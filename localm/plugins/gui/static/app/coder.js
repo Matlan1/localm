@@ -69,6 +69,94 @@ export function formatCoderElapsed(totalSecs) {
   return Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
 }
 
+// A card that still needs the user's answer: a confirm card not yet marked
+// answered (resolveConfirmCard keeps answered entries in the map).
+export function pendingConfirms(s) {
+  const out = [];
+  if (!s.confirmCards) return out;
+  for (const entry of s.confirmCards.values()) {
+    if (!entry.card.classList.contains("answered")) out.push(entry);
+  }
+  return out;
+}
+
+function waitingText(waiting, now) {
+  const oldest = Math.min(...waiting.map((e) => e.at || now));
+  const time = formatCoderElapsed((now - oldest) / 1000);
+  if (waiting.length === 1) {
+    return waiting[0].plan
+      ? t("coder.state.waitingPlan", { time })
+      : t("coder.state.waitingTool", { tool: waiting[0].tool, time });
+  }
+  return tn("coder.state.waitingMany", waiting.length, { time });
+}
+
+// While an answer is wanted the pill is also a button: a click brings the
+// oldest pending card into view.
+function setWaitingAffordance(node, on) {
+  node.classList.toggle("waiting-approval", on);
+  if (on) {
+    node.setAttribute("role", "button");
+    node.tabIndex = 0;
+  } else {
+    node.removeAttribute("role");
+    node.removeAttribute("tabindex");
+  }
+}
+
+let _baseTitle = "";
+let _shownPrefix = "";
+
+// A background tab shows that an answer is wanted, from any session.
+export function syncCoderTitle() {
+  let pending = 0;
+  for (const s of coder.sessions.values()) {
+    if (!s.closed) pending += pendingConfirms(s).length;
+  }
+  const current = document.title;
+  if (_shownPrefix && current.startsWith(_shownPrefix)) {
+    _baseTitle = current.slice(_shownPrefix.length);
+  } else {
+    _baseTitle = current;
+  }
+  _shownPrefix = pending > 0 ? t("coder.title.waiting") + " - " : "";
+  const want = _shownPrefix + _baseTitle;
+  if (current !== want) document.title = want;
+}
+
+/** Scroll a pending card into view and focus its first button. An answer is
+ *  wanted, so this overrides the "do not move the feed" rule of feedAppend.
+ *  `force` is a click on the pill; without it, a user typing into another
+ *  card's feedback box is left alone. */
+export function revealConfirmCard(s, card, force = false) {
+  if (!card || card.classList.contains("answered")) return;
+  const typing = document.activeElement;
+  if (!force && typing && typing !== document.body && s.feedEl.contains(typing)
+      && /^(TEXTAREA|INPUT)$/.test(typing.tagName)) return;
+  if (typeof card.scrollIntoView === "function") {
+    card.scrollIntoView({ block: "nearest" });
+  }
+  const first = card.querySelector(".buttons button");
+  if (first) first.focus({ preventScroll: true });
+}
+
+function revealOldestPending() {
+  const s = activeSession();
+  const waiting = s ? pendingConfirms(s) : [];
+  if (waiting.length > 0) revealConfirmCard(s, waiting[0].card, true);
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#coder-state.waiting-approval")) revealOldestPending();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  if (e.target.closest && e.target.closest("#coder-state.waiting-approval")) {
+    e.preventDefault();
+    revealOldestPending();
+  }
+});
+
 // Updates the busy pill with the time since the active session's current
 // phase began (the busy state, or the model's latest status such as loading
 // the model or processing the prompt). Keepalive comments do not touch it.
@@ -76,11 +164,19 @@ export function formatCoderElapsed(totalSecs) {
 // CODER_STALL_SECS, a "no output for" readout is appended. No-op unless the
 // active session is busy and its pill is currently showing the running state.
 export function tickCoderBusyIndicator() {
+  syncCoderTitle();
   const s = activeSession();
   if (!s || !s.busy || typeof s.phaseStartedAt !== "number") return;
   const node = $("coder-state");
   if (!node.classList.contains("st-running")) return;
   const now = Date.now();
+  const waiting = pendingConfirms(s);
+  setWaitingAffordance(node, waiting.length > 0);
+  if (waiting.length > 0) {
+    node.textContent = waitingText(waiting, now);
+    node.classList.add("st-warn");
+    return;
+  }
   const time = formatCoderElapsed((now - s.phaseStartedAt) / 1000);
   let text = s.statusText
     ? t("coder.state.workingStatus", { status: s.statusText, time })
@@ -405,6 +501,11 @@ export function activateSession(id) {
   if (s) {
     $("coder-cwd").textContent = s.info.cwd;
     setCoderState(s.busy ? "working" : "idle");
+    tickCoderBusyIndicator();
+    if (previousId !== id) {
+      const waiting = pendingConfirms(s);
+      if (waiting.length > 0) setTimeout(() => revealConfirmCard(s, waiting[0].card), 0);
+    }
     $("coder-usage").textContent = s.info.total_tokens
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
@@ -712,6 +813,7 @@ export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
   entry.card.classList.add("answered");
+  tickCoderBusyIndicator();
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
   if (entry.plan) {
@@ -787,7 +889,7 @@ export function buildPlanCard(s, ev) {
   buttons.appendChild(revise);
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, plan: true });
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, plan: true, at: Date.now() });
   return card;
 }
 
@@ -841,7 +943,7 @@ export function buildConfirmCard(s, ev) {
   if (!ev.exact) buttons.appendChild(allowLabel);
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool });
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, at: Date.now() });
   return card;
 }
 
@@ -960,7 +1062,12 @@ export function handleCoderEvent(s, ev) {
     }
     case "confirm_request": {
       flushAssistantBlock(s);
-      feedAppend(s, buildConfirmCard(s, ev));
+      const card = buildConfirmCard(s, ev);
+      feedAppend(s, card);
+      tickCoderBusyIndicator();
+      setTimeout(() => {
+        if (s.info.id === coder.activeId) revealConfirmCard(s, card);
+      }, 0);
       break;
     }
     case "confirm_resolved": {
