@@ -1019,14 +1019,18 @@ requires `plugins:admin`). PATCH therefore refuses both to a non-owner
 general route cannot be used to bypass a specific one. Their values stay
 readable.
 
-`GET /v1/config` returns the whole config plus up to ten read-only extras (the
+`GET /v1/config` returns the whole config plus up to twelve read-only extras (the
 two network ones only for the owner):
 `effective_mode`, `effective_chat_mode`, `effective_coder_mode`,
 `effective_net_mode` (the network access mode in force: the stored `net_mode`,
 or the server's `LOCALM_NET_MODE` when set), `net_mode_from_env` (true when
 `LOCALM_NET_MODE` sets it), `effective_ctx_max`, `effective_ctx_model`,
-`effective_ctx_model_key`, `instance_id` and `instance_port`.
-PATCH ignores those ten (and `warnings`), so a client can send back what it read, and returns
+`effective_ctx_model_key`, `instance_id`, `instance_port`, `tool_format` (the
+tool-call format the loaded model's chat template teaches: `qwen3_coder_xml`
+for templates with `<tool_call>`, `<function=` and `<parameter=` calls, else
+`json`; `null` when no model is loaded) and `chat_template_reasoning` (whether
+that template has a reasoning block; `null` when it cannot tell).
+PATCH ignores those twelve (and `warnings`), so a client can send back what it read, and returns
 the full merged config; a non-owner caller gets neither the owner-only keys nor
 their values. `hf_token` and `civitai_api_key` are kept in a separate owner-only
 file, not in `config.json`, and are written last, so an error leaves them

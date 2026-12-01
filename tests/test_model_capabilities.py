@@ -470,7 +470,8 @@ class TestCapabilityDispatch:
     def test_capabilities_report_always_carries_every_key(self, tmp_path):
         reg = _reg(m={"path": str(tmp_path / "m.gguf")})
         got = caps.model_capabilities("m", reg=reg)
-        assert set(got) == set(caps.BOOLEAN_CAPABILITIES) | {caps.CONTEXT_LENGTH}
+        assert set(got) == (set(caps.BOOLEAN_CAPABILITIES)
+                            | {caps.CONTEXT_LENGTH, caps.TOOL_FORMAT})
 
 
 class TestPositiveMembership:
