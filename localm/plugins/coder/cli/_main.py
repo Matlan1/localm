@@ -83,6 +83,8 @@ from .repl import _repl
 
 force_utf8_stdio()
 
+_AGENT_CONTEXT_RESERVE = HTTPBackend.AGENT_CONTEXT_RESERVE
+
 def _complete_model(ctx, param, incomplete):
     """Shell completion callback: suggest registered localm model names."""
     try:
@@ -1051,6 +1053,78 @@ def _serve_on_attached(base_url: str, token, model: str, *, machine_output: bool
     return model
 
 
+def _starting_server_line(home, work_dir) -> str:
+    """The line printed before a server is started for *work_dir*: names each
+    localm server already running (its project folder and port), since the new
+    one loads its own model beside them; says no server runs when none does."""
+    from rich.markup import escape
+
+    from localm import instances
+    try:
+        running = [e for e in instances.snapshot(home, reap=False)
+                   if e.get("alive")]
+    except Exception:
+        running = []
+    if not running:
+        return "[dim]No server running. Starting one in the background...[/dim]"
+    named = ", ".join(
+        f"{escape(str(e.get('root_dir') or '?'))} (port {e.get('port')})"
+        for e in running[:3])
+    more = f" and {len(running) - 3} more" if len(running) > 3 else ""
+    which = ("A localm is running for" if len(running) == 1
+             else f"{len(running)} localm servers are running for")
+    return (f"[dim]{which} {named}{more}; starting a separate one for "
+            f"{escape(str(work_dir))} in the background...[/dim]")
+
+
+def _stop_started_server(launch_tag: str, machine_output: bool) -> None:
+    """Stop the server this run started under *launch_tag* (a ``--new`` run) through
+    its own ``POST /v1/server/shutdown`` and wait for its process to end. Finds
+    it by the registry entry carrying the tag; nothing else is touched. A server
+    that does not stop gets a warning naming its port and ``localm stop`` id."""
+    import time
+
+    from localm import instances, tls
+    from localm.auth import resolve_bearer_headers
+    from localm.bindhost import is_own_address, self_connect_host
+    from localm.config import home_dir
+    from localm.loopback_http import local_request
+    try:
+        mine = [e for e in instances.list_entries(home_dir())
+                if e.get("launch_tag") == launch_tag]
+    except Exception:
+        mine = []
+    for entry in mine:
+        if instances.entry_process_state(entry)[0] == "gone":
+            continue
+        url = instances.attach_url(entry).rstrip("/")
+        stopped = False
+        try:
+            if not is_own_address(self_connect_host(entry.get("host"))):
+                raise requests.ConnectionError(
+                    f"registry host {entry.get('host')!r} is not an address "
+                    "this machine holds")
+            resp = local_request(
+                "POST", f"{url}/v1/server/shutdown", timeout=5,
+                headers=resolve_bearer_headers(entry.get("token")),
+                verify=tls.requests_verify(url))
+            if resp.status_code == 200:
+                deadline = time.monotonic() + instances.shutdown_wait(resp)
+                while time.monotonic() < deadline and not stopped:
+                    if instances.pid_alive(int(entry.get("pid") or -1)):
+                        time.sleep(0.25)
+                    else:
+                        stopped = True
+        except requests.RequestException:
+            pass
+        if not stopped:
+            print_warning(
+                f"The server this run started on port {entry.get('port')} did "
+                f"not stop and is still running. Stop it with: localm stop "
+                f"{str(entry.get('instance_id', ''))[:8]}",
+                to_stderr=machine_output)
+
+
 def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
                    force_new, work_dir, ci, probe_only=False, machine_output=False,
                    session_mode=None, check_registered=True):
@@ -1177,11 +1251,12 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 attach_key = api_key if _api_key_explicit else ""
                 backend = make_localm_backend(model, port=srv_port, api_key=attach_key)
             else:
-                console.print("[dim]No server running. Starting one in the background...[/dim]")
                 import subprocess
                 import time
                 from localm import instances
                 from localm.config import PortInUseError, home_dir, pick_port
+
+                console.print(_starting_server_line(home_dir(), work_dir))
 
                 # An explicit --port that is already busy is refused by localm gui
                 # in its OWN console, which this process never reads, so check up
@@ -1198,6 +1273,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 cmd = [sys.executable, "-m", "localm", "gui", "--no-browser", "--api-mode"]
                 if model:
                     cmd.append(model)
+                    cmd.extend(["--context-reserve",
+                                str(_AGENT_CONTEXT_RESERVE)])
                 else:
                     cmd.append("--no-model")
                 if port:
@@ -1282,6 +1359,9 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                             # ours flushes anything buffered before the
                             # early-exit read below.
                             child_log.close()
+                    if launch_tag:
+                        click.get_current_context().call_on_close(
+                            lambda: _stop_started_server(launch_tag, machine_output))
                     from ..display import ActivitySpinner
                     _tgt = None
                     with ActivitySpinner("Waiting for localm server to start..."):
