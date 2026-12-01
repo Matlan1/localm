@@ -28,6 +28,7 @@ from .base import (
 # classify files the same way.
 from .. import data_guard as _data_guard
 from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
+from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
 
 def _render_notebook(nb: dict) -> str:
@@ -315,12 +316,15 @@ def tool_write_file(cwd: Path, path: str, content: str,
             before = p.read_text(encoding="utf-8", errors="replace")
         except Exception:
             before = ""
+    rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    broken = _refusal_reason(p, before if existed else None, content)
+    if broken:
+        return ToolResult.error(_write_refusal(rel, existed, broken))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
     except Exception as e:
         return ToolResult.error(str(e))
-    rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     verb = "updated" if existed else "created"
     lines = _line_count(content)
     result = ToolResult.success(
@@ -336,7 +340,8 @@ def tool_write_file(cwd: Path, path: str, content: str,
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
-    return _with_test_shrink(result, [(p, before, content)])
+    changes = [(p, before, content)]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 # Bounds for the whitespace-tolerant edit fallback below.
@@ -548,14 +553,67 @@ def _numbered_region(text: str, first_line: int, last_line: int) -> str:
     return "\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(lo, hi + 1))
 
 
+def _cut_off(p: Path, text: str) -> Optional[str]:
+    """What is still open where *text*, the contents of *p*, ends (an unclosed
+    bracket, brace or string, an open block comment), else None. None as well
+    for a file type whose brackets cannot be read."""
+    return unclosed_end(p, text)
+
+
+def _refusal_reason(p: Path, before: Optional[str], after: str,
+                    syntax: bool = True) -> Optional[str]:
+    """Why a change of *p* from *before* (None for a new file) to *after* is
+    refused, else None. A ``.py`` or ``.toml`` file that parsed before and does
+    not now (when *syntax* is set), or a file whose text ends cut off where it
+    did not before. A file that was already broken or cut off is not judged."""
+    if before is not None and not before.strip():
+        before = None
+    if syntax and p.suffix.lower() in (".py", ".toml"):
+        warn = _verify_syntax(p, after)
+        if warn and (before is None or _verify_syntax(p, before) is None):
+            return warn
+    cut = _cut_off(p, after)
+    if cut and (before is None or _cut_off(p, before) is None):
+        return f"cut-off ending ({cut})"
+    return None
+
+
 def _broken_by_edit(p: Path, before: str, after: str) -> Optional[str]:
-    """The syntax error *after* has when *before* had none, else None. Only
-    ``.py`` and ``.toml`` files are judged; any other file returns None."""
-    if p.suffix.lower() not in (".py", ".toml"):
-        return None
-    if _verify_syntax(p, before) is not None:
-        return None
-    return _verify_syntax(p, after)
+    """The reason an edit of *p* from *before* to *after* is refused: a syntax
+    error in a ``.py`` or ``.toml`` file that parsed before, or an ending cut
+    off in a file that was not cut off before. None otherwise."""
+    return _refusal_reason(p, before, after)
+
+
+def _with_cut_notes(result: ToolResult, changes: list) -> ToolResult:
+    """*result* with a note for each ``(path, before, after)`` in *changes*
+    whose text ended cut off both before and after the change (such a change is
+    allowed, not refused)."""
+    notes = []
+    for path, before, after in changes:
+        if before is None or not before.strip():
+            continue
+        cut = _cut_off(path, after)
+        if cut and _cut_off(path, before):
+            notes.append(f"[cut off] {path.name} already ended cut off before this "
+                         f"change ({cut}), so the change was not refused.")
+    if not notes:
+        return result
+    return ToolResult.success(result.output + "\n\n" + "\n".join(notes),
+                              summary=result.summary + " ⚠ file was already cut off",
+                              changes=result.changes)
+
+
+def _write_refusal(rel, existed: bool, reason: str) -> str:
+    """The error for a write_file call refused because the new content would
+    end cut off or break the file's syntax."""
+    state = "is unchanged" if existed else "was not created"
+    return (
+        f"write_file NOT applied - {rel} {state}: the content would have a "
+        f"{reason}. The content stopped early: inside the JSON `content` string "
+        'a double quote must be written as \\" and a backslash as \\\\, because '
+        "an unescaped quote ends the string there. Send the whole file again, "
+        "complete, with every bracket, brace and string closed.")
 
 
 def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
@@ -565,7 +623,8 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     span = new.count("\n")
     return (
         f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
-        "Check the indentation of `new` against the lines around it, and make a "
+        "Check the indentation of `new` against the lines around it, that every "
+        "bracket, brace and string it opens is closed, and make a "
         "change that spans several lines (a new block and its body) in one edit. "
         "The edited region would have read:\n"
         + _numbered_region(after, line - 2, line + span + 2)
@@ -590,7 +649,7 @@ def _plan_edit(p: Path, text: str, old: str, new: str):
     if broken:
         shifted = _reindented(text, start, new)
         shifted_text = text[:start] + shifted + text[end:] if shifted is not None else None
-        if shifted_text is not None and _verify_syntax(p, shifted_text) is None:
+        if shifted_text is not None and _broken_by_edit(p, text, shifted_text) is None:
             new_text, reindented, broken = shifted_text, True, None
     return new_text, start, count, tolerant, reindented, broken
 
@@ -663,7 +722,8 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
-    return _with_test_shrink(result, [(p, text, new_text)])
+    changes = [(p, text, new_text)]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
@@ -837,7 +897,8 @@ def plan_edit_files(cwd: Path, edits: object,
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             return (f"Edits NOT applied - no file was changed: {rel} would have a "
                     f"{broken}. Check the indentation of each `new` against the lines "
-                    "around it.")
+                    "around it, and that every bracket, brace and string it opens is "
+                    "closed.")
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
 
 
@@ -909,9 +970,9 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
         summary += " ⚠ syntax error"
     result = _with_diagnostics(ToolResult.success(output, summary=summary),
                                cwd, syntax_ok, _restricted)
-    return _with_test_shrink(
-        result,
-        [(p, snapshots[p].decode("utf-8", "replace"), current[p]) for p in targets])
+    changes = [(p, snapshots[p].decode("utf-8", "replace"), current[p])
+               for p in targets]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def tool_patch_file(cwd: Path, path: str, diff: str,
@@ -962,7 +1023,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         return ToolResult.error(
             f"Patch NOT applied - {rel} is unchanged: the result would have a "
-            f"{broken}. Check the indentation of the added lines.")
+            f"{broken}. Check the indentation of the added lines, and that every "
+            "bracket, brace and string they open is closed.")
 
     try:
         _write_keeping_eol(p, raw, patched)
@@ -987,7 +1049,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
-    return _with_test_shrink(result, [(p, original, patched)])
+    changes = [(p, original, patched)]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
@@ -1660,6 +1723,12 @@ def tool_search_replace(
                 or (fp.exists() and has_other_hard_link(fp.resolve()))):
             locked.append(str(rel))
             continue
+        cut = _refusal_reason(fp, text, new_text, syntax=False)
+        if cut:
+            return ToolResult.error(
+                f"search_replace NOT applied - no file was changed: {rel} would "
+                f"have a {cut}. Make `replacement` close every bracket, brace and "
+                "string it opens.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
