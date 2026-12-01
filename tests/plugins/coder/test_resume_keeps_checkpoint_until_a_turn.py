@@ -224,7 +224,7 @@ def test_resume_with_a_task_that_finishes_keeps_a_finished_checkpoint(proj, monk
     # A question needs no file change, so the scripted plain reply is a finished
     # run; "add tests" asks for a change, and a reply that writes nothing is
     # reported as not finished (exit 1).
-    result, backend = _cli(proj, monkeypatch, "what did we do so far?", "--resume", "--yes")
+    result, backend = _cli(proj, monkeypatch, "what did we do so far?", "--mode", "log", "--resume", "--yes")
 
     assert "Resumed session" in result.output, result.output
     assert backend.calls >= 1, "the one-shot task must have run"

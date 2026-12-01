@@ -203,7 +203,9 @@ def test_checkpoint_failure_status_never_crosses_into_a_different_tasks_result(
 
     def controlled_save():
         calls.append(1)
-        if len(calls) == 1:
+        # Call 1 is the agent's own save at the end of the run; call 2 is this
+        # session's save after the task, which is the one held up here.
+        if len(calls) == 2:
             a_started.set()
             assert b_done.wait(timeout=10), "task B never finished"
             raise OSError("disk full")

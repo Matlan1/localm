@@ -145,6 +145,13 @@ def test_a_failed_finish_save_leaves_no_stale_interrupted_file(proj):
     assert list_checkpoints(proj) == []
 
 
+def test_a_save_that_raises_at_the_end_of_a_run_does_not_fail_the_run(proj):
+    agent = _agent(proj)
+    with patch.object(Agent, "save_checkpoint", side_effect=OSError("disk full")):
+        assert agent.run_task("what is in this project?").startswith("Done.")
+    assert list_checkpoints(proj) == []
+
+
 def test_cli_resume_after_a_finished_one_shot_continues_the_conversation(
         proj, monkeypatch):
     backend = _Backend()

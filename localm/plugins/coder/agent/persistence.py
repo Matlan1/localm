@@ -665,9 +665,16 @@ class _PersistenceMixin:
                  and not getattr(self, "restricted", False)
                  and getattr(self, "parent", None) is None
                  and bool(self._messages))
-        if keeps and self.save_checkpoint():
-            prune_finished_checkpoints(self.cwd, self._checkpoint_id)
-            return
+        if keeps:
+            try:
+                saved = self.save_checkpoint()
+            except Exception:
+                logger.warning("finish_checkpoint: saving the finished session "
+                               "raised", exc_info=True)
+                saved = False
+            if saved:
+                prune_finished_checkpoints(self.cwd, self._checkpoint_id)
+                return
         self.clear_checkpoint()
 
     def clear_checkpoint(self) -> None:
