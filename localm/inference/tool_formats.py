@@ -386,6 +386,8 @@ MAX_SPLIT_RETRIES = 32
 # Parameters one call may carry, and calls one strict chain is followed through.
 MAX_PARAMS = 64
 MAX_STRICT_CHAIN = 128
+# Calls searched for a later split, per parse_native_calls call.
+_MAX_ALTERNATIVE_SEARCHES = 4 * MAX_SPLIT_RETRIES
 # Longest value read with ast.literal_eval.
 _MAX_LITERAL_CHARS = 65536
 
@@ -628,7 +630,10 @@ class NativeCall:
     reply can carry one.
     ``contingent_on`` is the index of an earlier ambiguous call this call stands
     inside of under that call's alternative reading: the call exists only when
-    the earlier call is read with its earliest split."""
+    the earlier call is read with its earliest split.
+    ``unchecked`` is True when a closing tag stands behind the call but the
+    retry budget ran out before a later split was searched for: the call may
+    have been read too short."""
 
     name: str
     args: dict[str, Any]
@@ -639,6 +644,7 @@ class NativeCall:
     params: tuple[NativeParam, ...]
     alternative: Optional[NativeReading] = None
     contingent_on: Optional[int] = None
+    unchecked: bool = False
 
     @property
     def ambiguous(self) -> bool:
@@ -652,11 +658,14 @@ class NativeParse:
     ``calls``       complete calls, in order.
     ``unfinished``  the name of a call the text ends inside of (no closing
                     ``</tool_call>``, or ``</function>`` for a call without the
-                    wrapper), else "". ``unfinished_at`` is its start, else -1.
+                    wrapper; under *strict*, a first call with no reading; under
+                    *cut*, a last call that text follows), else "".
+                    ``unfinished_at`` is its start, else -1.
     ``malformed``   start offsets of calls that have their closing tag but no
                     valid reading.
-    ``exhausted``   the retry budget ran out: a call found after that was not
-                    checked for a second reading."""
+    ``exhausted``   the retry budget ran out: splits past that point were not
+                    searched, so a call may lack its alternative or its
+                    reading."""
 
     calls: list[NativeCall] = field(default_factory=list)
     unfinished: str = ""
@@ -1031,6 +1040,7 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
     ends past the tag. A call inside an alternative's span is ``contingent_on``
     the first call whose alternative covers it."""
     text = parser.text
+    searches = 0
     for k, call in enumerate(calls):
         tag = _closer_before_next_call(parser, call.end)
         if tag < 0:
@@ -1039,9 +1049,16 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
             cj = calls[j]
             if cj.alternative is not None:
                 continue
+            searches += 1
+            if searches > _MAX_ALTERNATIVE_SEARCHES or parser.budget.exhausted:
+                parser.budget.exhausted = True
+                cj.unchecked = True
+                continue
             later = next((s for s in parser.readings(cj.start) if s.end > tag), None)
             if later is not None:
                 cj.alternative = _reading(text, later, schemas)
+            elif parser.budget.exhausted:
+                cj.unchecked = True
     for i, call in enumerate(calls):
         alt = call.alternative
         if alt is None:
@@ -1078,9 +1095,10 @@ def native_attempt(text: str, tool_names: Optional[set] = None) -> bool:
 
 def needs_choice(call: NativeCall, read_only_tools: Sequence[str] | frozenset) -> bool:
     """Whether *call* must not run before the model picks a reading: it is
-    ambiguous and its tool is not one of *read_only_tools*. A read-only tool
-    runs its earliest split with :func:`ambiguity_note` in its result."""
-    return call.ambiguous and call.name not in set(read_only_tools)
+    ambiguous or ``unchecked``, and its tool is not one of *read_only_tools*. A
+    read-only tool runs its earliest split with :func:`ambiguity_note` in its
+    result."""
+    return (call.ambiguous or call.unchecked) and call.name not in set(read_only_tools)
 
 
 def _tail(value: str, size: int = 400) -> str:
@@ -1093,7 +1111,14 @@ def choice_message(call: NativeCall) -> str:
     that differ are shown side by side, each by its length and its end."""
     alt = call.alternative
     if alt is None:
-        return ""
+        if not call.unchecked:
+            return ""
+        return (f"[ambiguous call] Nothing ran. Your {call.name} call is followed by "
+                "a closing tag such as </parameter>, so a value may have been read too "
+                "short. As read, its values end:\n"
+                + "\n".join(f"{p.key} ({len(p.value):,} characters): {_tail(p.value)}"
+                            for p in call.params)
+                + "\nAnswer with exactly A to run it as read, or write the call again.")
     a = {p.key: p.value for p in call.params}
     b = {p.key: p.value for p in alt.params}
     lines = [
@@ -1129,17 +1154,19 @@ def apply_choice(calls: list[NativeCall], index: int, choice: str) -> list[Nativ
     """*calls* with the ambiguous call at *index* read as *choice*: ``"A"`` keeps
     its earliest split; ``"B"`` takes its alternative and drops the calls that
     exist only under the earliest split (``contingent_on == index``). The chosen
-    call carries no alternative. Raises ValueError for another *choice* or a
-    call that is not ambiguous."""
+    call carries no alternative and is not ``unchecked``. Raises ValueError for
+    another *choice*, a call with no such reading (``"B"`` needs an
+    alternative), or a call that is neither ambiguous nor unchecked."""
     call = calls[index]
-    if call.alternative is None or choice not in ("A", "B"):
+    readable = call.alternative is not None or (call.unchecked and choice == "A")
+    if not readable or choice not in ("A", "B"):
         raise ValueError(f"no reading {choice!r} for call {index}")
     if choice == "A":
-        chosen = replace(call, alternative=None)
+        chosen = replace(call, alternative=None, unchecked=False)
         return [*calls[:index], chosen, *calls[index + 1:]]
     alt = call.alternative
     chosen = replace(call, args=alt.args, params=alt.params, end=alt.end,
-                     raw=alt.raw, alternative=None)
+                     raw=alt.raw, alternative=None, unchecked=False)
     rest = [c for c in calls[index + 1:] if c.contingent_on != index]
     return [*calls[:index], chosen, *rest]
 
@@ -1149,7 +1176,11 @@ def ambiguity_note(call: NativeCall) -> str:
     read up to its first closing sequence, and how long it is."""
     alt = call.alternative
     if alt is None:
-        return ""
+        if not call.unchecked:
+            return ""
+        return (f"[note] This {call.name} call was followed by a closing tag such as "
+                "</parameter>, so a value may have been read too short. If so, call "
+                f"{call.name} again.")
     b = {p.key: p.value for p in alt.params}
     keys = [p.key for p in call.params if b.get(p.key) != p.value]
     key = keys[0] if keys else (call.params[-1].key if call.params else "")

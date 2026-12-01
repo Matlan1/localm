@@ -205,6 +205,27 @@ class TestUnfinished:
         assert parsed.calls == [] and parsed.malformed == [0]
 
 
+class TestBounded:
+    def test_many_closing_sequences_inside_a_value_parse_quickly(self):
+        import time
+        value = "x = '</parameter>' \n</parameter>\nnot a call\n" * 5000
+        text = _write(value)
+        for strict in (False, True):
+            started = time.monotonic()
+            call = tf.parse_native_calls(text, NAMES, SCHEMAS, strict=strict).calls[0]
+            assert time.monotonic() - started < 5.0
+            assert call.args["content"] == value
+
+    def test_many_calls_with_closing_tags_after_them_stay_bounded(self):
+        import time
+        one = Q.render_call("read_file", {"path": "a"}) + "\n</parameter>\n"
+        text = one * 300
+        started = time.monotonic()
+        parsed = tf.parse_native_calls(text, NAMES, SCHEMAS)
+        assert time.monotonic() - started < 10.0
+        assert len(parsed.calls) >= 1
+
+
 class TestOpeners:
     def test_a_qwen_reply_in_a_json_session_is_read(self):
         reply = ("I will write it.\n<tool_call>\n<function=write_file>\n<parameter=path>\n"
@@ -318,6 +339,18 @@ class TestChoice:
         assert tf.read_choice(rewrite) is None
         assert tf.parse_native_calls(rewrite, NAMES, SCHEMAS, strict=True).calls[0].args == {
             "path": "a.py", "content": "fixed"}
+
+    def test_a_call_left_unsearched_by_the_budget_is_asked_about(self, monkeypatch):
+        monkeypatch.setattr(tf, "_MAX_ALTERNATIVE_SEARCHES", 0)
+        value = 'f = """\n</parameter>\n</function>\n</tool_call>\n"""\nend'
+        parsed = tf.parse_native_calls(_write(value), NAMES, SCHEMAS)
+        call = parsed.calls[0]
+        assert parsed.exhausted and call.unchecked and not call.ambiguous
+        assert tf.needs_choice(call, {"read_file"})
+        assert "exactly A" in tf.choice_message(call) and "too short" in tf.ambiguity_note(call)
+        assert not tf.apply_choice(parsed.calls, 0, "A")[0].unchecked
+        with pytest.raises(ValueError):
+            tf.apply_choice(parsed.calls, 0, "B")
 
     def test_apply_choice_refuses_a_call_that_is_not_ambiguous(self):
         calls = tf.parse_native_calls(_write("x"), NAMES, SCHEMAS).calls
