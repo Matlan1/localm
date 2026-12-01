@@ -67,8 +67,6 @@ class _PersistenceMixin:
         @property
         def disabled_tools(self) -> frozenset: ...
 
-        def _add_user(self, content: str) -> None: ...
-
     _activated_tools: frozenset
     _activated_lock: threading.Lock
 
@@ -592,6 +590,7 @@ class _PersistenceMixin:
                 }
                 for key, entry in self._changed_files.items()
             },
+            "pending_undo_notes": list(self.__dict__.get("_pending_undo_notes", [])),
             "durable_notes": list(getattr(self, "_durable_notes", [])),
             "pinned_requests": list(getattr(self, "_pinned_requests", [])),
             "pinned_requests_dropped": int(getattr(self, "_pinned_requests_dropped", 0) or 0),
@@ -699,6 +698,10 @@ class _PersistenceMixin:
         self._restore_activated_tools(data.get("activated_tools"))
         self._restore_delegated(data.get("delegated"))
         self._restore_changed_files(data.get("changed_files"))
+        raw_notes = data.get("pending_undo_notes")
+        self.__dict__["_pending_undo_notes"] = (
+            [n for n in raw_notes if isinstance(n, str)]
+            if isinstance(raw_notes, list) else [])
         self._durable_notes = _restore_durable_notes(data.get("durable_notes"))
         self._pinned_requests = _restore_pinned_requests(data.get("pinned_requests"))
         dropped = data.get("pinned_requests_dropped")
@@ -848,4 +851,18 @@ class _PersistenceMixin:
         lines.append("What you changed there is no longer in place unless it says "
                      "FAILED. Read the file again before you rely on its content or "
                      "report it as done.")
-        self._add_user(" ".join(lines))
+        pending = self.__dict__.setdefault("_pending_undo_notes", [])
+        pending.append(" ".join(lines))
+        self.save_checkpoint()
+
+    def _with_pending_undo_notes(self, content):
+        """*content* with the notes of undos made since the last user message in
+        front of it, which are then cleared. The notes ride inside the next
+        user message so the conversation never holds two user messages in a row."""
+        pending = self.__dict__.get("_pending_undo_notes")
+        if not pending:
+            return content
+        from localm.textguard import compose
+        notes = "\n".join(pending)
+        pending.clear()
+        return compose(notes, "\n\n", content)

@@ -33,28 +33,29 @@ def _tc(name: str, **args) -> str:
     return "<tool_call>" + json.dumps({"name": name, "args": args}) + "</tool_call>"
 
 
-def _agent(tmp_path: Path, responses):
+def _agent(tmp_path: Path, responses, **kw):
     backend = _Recording(responses)
     with patch("localm.plugins.coder.agent.ProjectMap") as pm, \
          patch("localm.plugins.coder.agent.make_audit_log"), \
          patch("localm.plugins.coder.agent.load_memory", return_value=""):
         pm.build.return_value.file_count.return_value = 0
         agent = Agent(backend=backend, cwd=tmp_path, auto_approve=True,
-                      self_verify=False)
+                      self_verify=False, **kw)
     return agent, backend
 
 
-def _edited(tmp_path: Path):
+def _edited(tmp_path: Path, **kw):
     (tmp_path / "a.txt").write_text("1\n2\n3\n4\n5\n6\n", encoding="utf-8")
     agent, backend = _agent(tmp_path, [
-        _tc("write_file", path="a.txt", content="x\n"), "Done.", "Ok."])
+        _tc("write_file", path="a.txt", content="x\n"), "Done.", "Ok."], **kw)
     agent.run_task("shrink it")
     return agent, backend
 
 
 def _note_text(agent) -> str:
-    return "\n".join(str(m["content"]) for m in agent._messages
-                     if m["role"] == "user" and "[undo]" in str(m["content"]))
+    sent = [str(m["content"]) for m in agent._messages
+            if m["role"] == "user" and "[undo]" in str(m["content"])]
+    return "\n".join(sent + list(agent.__dict__.get("_pending_undo_notes", [])))
 
 
 def test_agent_undo_adds_a_note_the_next_turn_sees(tmp_path):
@@ -65,6 +66,31 @@ def test_agent_undo_adds_a_note_the_next_turn_sees(tmp_path):
     text = "\n".join(str(m["content"]) for m in backend.seen[-1])
     assert "[undo]" in text and "write_file" in text and "a.txt" in text
     assert text.index("[undo]") < text.index("now continue")
+
+
+def test_roles_alternate_and_the_note_is_inside_the_next_user_message(tmp_path):
+    agent, backend = _edited(tmp_path)
+    agent.undo()
+    assert agent._messages[-1]["role"] == "assistant"
+    agent.chat("what does the file contain now?")
+    roles = [m["role"] for m in agent._messages]
+    assert all(a != b for a, b in zip(roles, roles[1:], strict=False) if a == "user")
+    last_user = [m for m in agent._messages if m["role"] == "user"][-1]
+    assert "[undo]" in str(last_user["content"])
+    assert "what does the file contain now?" in str(last_user["content"])
+    assert list(agent.__dict__.get("_pending_undo_notes", [])) == []
+    assert sum("[undo]" in str(m["content"]) for m in agent._messages) == 1
+
+
+def test_pending_note_survives_a_saved_session(tmp_path):
+    from localm.plugins.coder.audit import SessionMode
+    agent, _ = _edited(tmp_path, mode=SessionMode.LOG)
+    agent.undo()
+    data = json.loads(agent._checkpoint_path.read_text(encoding="utf-8"))
+    assert any("[undo]" in n for n in data["pending_undo_notes"])
+    other, _ = _agent(tmp_path, ["Ok."], mode=SessionMode.LOG)
+    other.resume_checkpoint(agent.load_checkpoint())
+    assert any("[undo]" in n for n in other.__dict__["_pending_undo_notes"])
 
 
 def test_cli_undo_command_adds_the_note(tmp_path):

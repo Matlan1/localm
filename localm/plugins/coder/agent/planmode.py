@@ -108,6 +108,7 @@ class _PlanModeMixin:
 
         def _emit(self, event_type: str, **data) -> None: ...
         def _add_user(self, content) -> None: ...
+        def _with_pending_undo_notes(self, content) -> Any: ...
 
     _plan_mode: bool = False
     # (auto_approve, verify_cmd) as they were before an approved plan switched
@@ -164,7 +165,7 @@ class _PlanModeMixin:
             from localm.textguard import compose
             content = compose(content, "\n\n" + plan_mode_note(
                 "ask_user" not in getattr(self, "disabled_tools", frozenset())))
-        self._add_user(content)
+        self._add_user(self._with_pending_undo_notes(content))
 
     def _begin_plan_autorun(self) -> Optional[Any]:
         """Approve gated tools without asking and require the verification
