@@ -99,19 +99,26 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
     try:
         from localm import hwdetect
         det = hwdetect.detect()
-        diag["gpu_vendors"] = det.vendors or []
+        if det.gpu_state == "unknown":
+            # The adapter enumeration did not run: an empty list would read as
+            # "this box has no GPU".
+            diag["gpu_vendors"] = (
+                f"detection failed ({det.probe_error or 'adapter enumeration did not run'})")
+        else:
+            diag["gpu_vendors"] = det.vendors or []
         # recommended_install_backend, NOT det.recommended: the latter is the
         # blanket "vulkan whenever any GPU is present" value and can contradict
         # what the installer would actually provision.
         diag["recommended_backend"] = hwdetect.recommended_install_backend(det)
         diag["detect_source"] = det.source
-    except Exception:
-        diag["gpu_vendors"] = []
+    except Exception as e:
+        diag["gpu_vendors"] = f"detection failed ({type(e).__name__})"
 
     # NVIDIA driver / CUDA capability, when an NVIDIA GPU is involved.
     try:
         from localm.setup_llama import nvidia_preflight
-        if "nvidia" in diag.get("gpu_vendors", []) or context.get("backend") == "cuda":
+        vendors = diag.get("gpu_vendors")
+        if (isinstance(vendors, list) and "nvidia" in vendors) or context.get("backend") == "cuda":
             nv = nvidia_preflight()
             if nv.present:
                 diag["nvidia_gpu"] = nv.gpu_name or _NOT_DETECTED
@@ -161,7 +168,8 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
             diag["native_runtime_in_use"] = f"{use['backend'] or 'unknown'} (from {use['source']})"
         # "not recorded" rather than an omitted field, so an install with no
         # recorded tag stays distinguishable from a failed collection.
-        diag["native_runtime_build"] = build or "not recorded"
+        diag["native_runtime_build"] = (
+            setup_llama.describe_build(build, backend) if build else "not recorded")
         pin = setup_llama.pinned_tag()
         if pin:
             diag["native_runtime_pin"] = pin
