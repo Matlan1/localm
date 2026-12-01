@@ -16,6 +16,8 @@ memory_file     = ".localcoder/memory.md" # replaces the default memory search o
                                           # inside it
 max_tokens      = 2048
 temperature     = 0.7
+repeat_penalty  = 1.0                     # positive number; the coder sends 1.0 (no
+                                          # penalty) to a localm server unless set here
 mode            = "privacy"               # privacy | log | full
 seed            = 1234                    # RNG seed for reproducible sampling
 verify          = "pytest -x && ruff check"  # exit-code check for interactive
@@ -44,6 +46,7 @@ The file is optional; absent keys fall through to CLI defaults.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -143,10 +146,19 @@ def load_project_config(cwd: Path, *, trusted: bool | None = None) -> dict[str, 
     raw = read_project_config_file(path)
 
     _KNOWN = {"model", "max_turns", "auto_approve", "always_confirm",
-              "memory_file", "max_tokens", "temperature", "mode",
+              "memory_file", "max_tokens", "temperature", "repeat_penalty", "mode",
               "seed", "verify", "diagnostics", "auto_allow_read_only_shell",
               "compaction_flush", "model_refs"}
     cfg = {k: v for k, v in raw.items() if k in _KNOWN}
+    if "repeat_penalty" in cfg:
+        rp = cfg["repeat_penalty"]
+        if (isinstance(rp, bool) or not isinstance(rp, (int, float))
+                or not math.isfinite(rp) or rp <= 0):
+            from localm.debuglog import logger
+            logger.warning(
+                "project config %s: repeat_penalty must be a positive number, "
+                "got %r; using the default", path, rp)
+            del cfg["repeat_penalty"]
     gated = [k for k in ("auto_approve", "verify", "model", "memory_file") if k in cfg]
     widening = "mode" in cfg and mode_widens(cfg["mode"])
     if not gated and not widening:

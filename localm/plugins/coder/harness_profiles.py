@@ -10,6 +10,7 @@ single one-size default.
 
 It tunes generation kwargs only:
   - small models: a steadier ``temperature``.
+  - a localm server: ``repeat_penalty`` 1.0 (see ``backend_gen_defaults``).
   - thinking models: a larger ``max_tokens`` so the answer is not truncated after
     a long <think> scratchpad.
 
@@ -38,6 +39,9 @@ _PROFILES: dict = {
 # max_tokens is intentionally NOT here - see the module docstring.
 _AGENT_SAFE_GEN_KEYS = ("temperature",)
 
+# No repeat penalty: source code legitimately repeats tokens.
+CODE_REPEAT_PENALTY = 1.0
+
 # The CLI's prior hardcoded default, kept here so the baseline lives in one place.
 CLI_DEFAULT_MAX_TOKENS = 2048
 
@@ -55,14 +59,26 @@ def family_profile(model_name: str) -> dict:
     return dict(_PROFILES.get(_family(model_name), {}))
 
 
-def agent_gen_overrides(model_name: str) -> dict:
+def backend_gen_defaults(backend) -> dict:
+    """Sampling defaults for code, filled only for a backend that takes localm's
+    sampling extensions (``supports_grammar``): the server's own
+    ``repeat_penalty`` (1.1 by default) penalises tokens repeated within the
+    last 64, which strips the dots and brackets that recur in source code. Any
+    other server is sent nothing it might reject."""
+    if getattr(backend, "supports_grammar", False) is True:
+        return {"repeat_penalty": CODE_REPEAT_PENALTY}
+    return {}
+
+
+def agent_gen_overrides(model_name: str, backend=None) -> dict:
     """Gen-kwarg defaults safe to fill in the Agent for any path (explicit wins).
 
     Excludes ``max_tokens`` (see module docstring) so this never truncates a
     GUI/sub-agent call that relied on the backend's own default.
     """
     prof = family_profile(model_name)
-    return {k: v for k, v in prof.items() if k in _AGENT_SAFE_GEN_KEYS}
+    out = {k: v for k, v in prof.items() if k in _AGENT_SAFE_GEN_KEYS}
+    return {**backend_gen_defaults(backend), **out}
 
 
 def cli_max_tokens(model_name: str, baseline: int = CLI_DEFAULT_MAX_TOKENS) -> int:
