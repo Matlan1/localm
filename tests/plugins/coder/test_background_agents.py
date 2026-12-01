@@ -1290,3 +1290,33 @@ class TestChildBranchCleanup:
         assert out.get("branch_kept") is True
         assert out["branch"] == "coder/x-1"
         assert "coder/x-1" in _coder_branches(repo)
+
+
+class TestUnregisteredModel:
+    def test_a_background_child_whose_model_is_not_registered_runs_on_the_parents(
+            self, repo):
+        from localm.plugins.coder.backends.http import CoderServerError, HTTPBackend
+
+        def _run_task(self, task):
+            if self.backend.model_id == "no-such-model":
+                raise CoderServerError(
+                    "HTTP 404 error: Model 'no-such-model' is not registered.",
+                    status=404)
+            return f"ANSWER on {self.backend.model_id}"
+
+        parent = Agent(HTTPBackend("http://127.0.0.1:9123/v1", "parent-model",
+                                   api_key="k", localm_server=True),
+                       cwd=repo, auto_approve=True)
+        with patch.object(Agent, "run_task", _run_task):
+            bg = tool_spawn_agent_background(repo, "work", name="b",
+                                             model="no-such-model",
+                                             _parent_agent=parent)
+            assert bg.ok, bg.output
+            job_id = bg.output.split("as ")[1].split(",")[0]
+            _drain_all()
+            polled = tool_check_agent_job(repo, job_id)
+        parent.close()
+        assert polled.ok, polled.output
+        assert "requested model 'no-such-model' unavailable" in polled.output
+        assert "ran on the parent's model instead" in polled.output
+        assert "ANSWER on parent-model" in polled.output
