@@ -596,10 +596,7 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
     except (ProjectConfigUnreadable, InvalidSessionMode):
         # The doctor's own "config" check reports an unreadable project config.
         pass
-    if session_mode is None:
-        from localm.audit import effective_mode
-        session_mode = SessionMode(effective_mode("coder").value)
-    _warn_if_url_leaves_machine(session_mode, provider, url)
+    _warn_if_url_leaves_machine(session_mode or SessionMode.PRIVACY, provider, url)
     backend = _build_backend(
         provider, url, model or "localm", api_key, native_tools, port, False,
         False, work_dir, False, probe_only=True,
