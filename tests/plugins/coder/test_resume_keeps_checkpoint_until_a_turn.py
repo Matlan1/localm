@@ -222,7 +222,10 @@ def test_a_first_turn_after_resume_that_finishes_clears_the_checkpoint(
 def test_resume_with_a_task_that_finishes_clears_the_checkpoint(proj, monkeypatch):
     ckpt_id = _saved_session(proj)
 
-    result, backend = _cli(proj, monkeypatch, "now add tests", "--resume", "--yes")
+    # A question needs no file change, so the scripted plain reply is a finished
+    # run; "add tests" asks for a change, and a reply that writes nothing is
+    # reported as not finished (exit 1).
+    result, backend = _cli(proj, monkeypatch, "what did we do so far?", "--resume", "--yes")
 
     assert "Resumed session" in result.output, result.output
     assert backend.calls >= 1, "the one-shot task must have run"
@@ -234,7 +237,7 @@ def test_resume_with_a_task_that_finishes_clears_the_checkpoint(proj, monkeypatc
 
 
 # --------------------------------------------------------------------------- #
-#  The REPL's own /resume: same lifetime                                      #
+#  The REPL's own /resume: same lifetime                                     #
 # --------------------------------------------------------------------------- #
 
 def test_repl_resume_whose_turn_finishes_clears_the_checkpoint(proj):
