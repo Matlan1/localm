@@ -248,11 +248,13 @@ def test_the_fallbacks_and_the_choice_grammar_run(check):
     choice = Q.choice_grammar(tools)
     json_choice = tf.JSON.choice_grammar(tools)
     after_think = gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK
+    only_a = Q.choice_grammar(tools, with_b=False)
     got = check([(choice, "B"), (choice, "<think>the fixture</think>\nA"),
                  (choice, _write("rewritten")), (choice, "C"),
                  (json_choice, "A"),
                  (json_choice, tf.JSON.example("read_file", {"path": "a.py"})),
-                 (after_think, "<think>x</think>\n" + _write(SEED2))])
+                 (after_think, "<think>x</think>\n" + _write(SEED2)),
+                 (only_a, "A"), (only_a, "B")])
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
-        True, True, True, False, True, True, True]
+        True, True, True, False, True, True, True, True, False]

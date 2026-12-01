@@ -134,6 +134,21 @@ class TestRoundTrip:
         kept = tf.apply_choice(tf.apply_choice([first, second], 0, "A"), 1, "B")
         assert kept[1].args["content"] == value
 
+    def test_choice_b_drops_every_call_inside_its_span(self):
+        value = 'f = """\n</parameter>\n</function>\n</tool_call>\n"""\nend'
+        tail = "\n</parameter>\n</function>\n</tool_call>\n"
+        text = (_write("head" + tail + _write("x") + "\n"
+                       + Q.render_call("run_shell", {"command": "echo hi"}) + "\ntrailing")
+                + "\n" + _write(value))
+        names = NAMES | {"run_shell"}
+        calls = tf.parse_native_calls(text, names, SCHEMAS).calls
+        assert calls[0].ambiguous
+        for i, c in enumerate(calls):
+            if c.ambiguous:
+                kept = tf.apply_choice(calls, i, "B")
+                end = calls[i].alternative.end
+                assert all(k.start >= end for k in kept[i + 1:])
+
     def test_the_seed2_text_that_json_cut_is_parsed_whole(self):
         assert re.search(r'\{"\s*\}\s*\}\s*</tool_call>',
                          '<tool_call>{"name": "write_file", "args": {"path": "server.py", '
@@ -198,6 +213,27 @@ class TestUnfinished:
     def test_a_complete_call_in_a_cut_reply_still_runs(self):
         parsed = tf.parse_native_calls(_write("x") + "\n", NAMES, SCHEMAS, cut=True)
         assert [c.name for c in parsed.calls] == ["write_file"]
+
+    def test_a_bare_call_inside_the_value_of_a_cut_call_never_runs(self):
+        names = {"write_file", "run_shell"}
+        text = ('<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n'
+                '<parameter=content>\ns = "</tool_call>"\n<function=run_shell>\n'
+                "<parameter=command>\nrm -rf build\n</parameter>\n</function>\n")
+        parsed = tf.parse_native_calls(text, names, SCHEMAS)
+        assert parsed.calls == [] and parsed.malformed == [0]
+        parsed = tf.parse_native_calls(text, names, SCHEMAS, cut=True)
+        assert parsed.calls == [] and parsed.malformed == []
+        assert (parsed.unfinished, parsed.unfinished_at) == ("write_file", 0)
+
+    def test_a_write_before_a_malformed_call_is_asked_about(self):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\ndoc.md\n</parameter>\n"
+                "<parameter=content>\nExample:\n</parameter>\n</function>\n</tool_call>\n"
+                "<tool_call>\n<function=foo>\nmore text\n</parameter>\n</function>\n</tool_call>\n")
+        parsed = tf.parse_native_calls(text, {"write_file"}, SCHEMAS)
+        call = parsed.calls[0]
+        assert call.args["content"] == "Example:" and call.ambiguous
+        assert "<function=foo>" in call.alternative.args["content"]
+        assert tf.needs_choice(call, {"read_file"})
 
     def test_a_call_with_its_close_but_no_valid_split_is_malformed(self):
         text = "<tool_call>\n<function=write_file>\n<parameter=path>\na\n</function>\n</tool_call>"
@@ -372,15 +408,16 @@ class TestEditGroups:
         assert [c.args["path"] for c in calls] == ["x.py", "y.py", "z.py"]
         assert tf.atomic_edit_groups(calls) == [[0, 1, 2]]
 
-    def test_another_call_between_edits_splits_the_run(self):
+    def test_every_edit_of_the_reply_is_in_the_one_group(self):
         calls = [types.SimpleNamespace(name=n) for n in
                  ("edit_file", "edit_file", "read_file", "edit_file", "edit_file", "edit_file")]
-        assert tf.atomic_edit_groups(calls) == [[0, 1], [3, 4, 5]]
+        assert tf.atomic_edit_groups(calls) == [[0, 1, 3, 4, 5]]
 
     def test_a_single_edit_is_no_group_and_json_calls_are_not_grouped(self):
         calls = [types.SimpleNamespace(name="edit_file", native=n) for n in (True, False, True)]
         assert tf.atomic_edit_groups(calls[:1]) == []
-        assert tf.atomic_edit_groups(calls, is_native=lambda c: c.native) == []
+        assert tf.atomic_edit_groups(calls, is_native=lambda c: c.native) == [[0, 2]]
+        assert tf.atomic_edit_groups(calls[:2], is_native=lambda c: c.native) == []
 
 
 class TestHistory:
@@ -584,6 +621,8 @@ class TestGrammars:
             gbnf.check_grammar_structure(g)
             assert g.startswith('root ::= opt-think choice-ws ("A" | "B") choice-ws | ')
         assert J.choice_grammar([]).startswith('root ::= opt-think choice-ws ("A" | "B")')
+        assert Q.choice_grammar(tools, with_b=False).startswith(
+            'root ::= opt-think choice-ws "A" choice-ws | ')
 
     def test_triggers(self):
         assert Q.triggers(["read_file"]) == [gbnf.TOOL_CALL_TRIGGER]

@@ -993,10 +993,9 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_format", Widget.SELECT,
                  "Coder tool-call format",
-                 "auto: tool calls in the format the loaded model's chat template "
-                 "teaches where localm supports it (Qwen3-Coder XML, whose values "
-                 "need no escaping), else localm's JSON format. json: always the "
-                 "JSON format.",
+                 "auto: write tool calls in the format the model's chat template "
+                 "teaches where localm supports it (Qwen3-Coder XML, no escaping), "
+                 "else JSON. json: always JSON.",
                  group="Coder", owner="coder", options=["auto", "json"],
                  tier=Tier.CONFIG_WRITE),
     # Recall is free; the write half is skipped in privacy mode and for shared
