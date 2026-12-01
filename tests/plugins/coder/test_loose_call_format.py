@@ -1449,7 +1449,8 @@ def test_a_cut_off_call_beside_a_complete_one_is_named(tmp_path):
 def test_a_run_that_only_ever_cuts_off_ends_and_says_so(tmp_path):
     agent = _agent(tmp_path, _Backend([HALF_XML] * 10), max_turns=20)
     result = agent.run_task("write big.py")
-    assert "each attempt ended before the call was complete" in result
+    assert "kept ending before the call was complete" in result
+    assert HALF_XML not in result
     assert agent.last_run_ok is False
     assert agent.turns <= 4
 
@@ -1493,7 +1494,7 @@ def test_a_second_broken_attempt_at_an_owed_change_is_forced(tmp_path):
     agent = _agent(tmp_path, backend)
     agent.run_task("create a.txt containing 1")
     forced = ["grammar_lazy" not in kw for _m, kw in backend.calls]
-    assert forced == [False, False, True, False]
+    assert forced == [False, True, True, False]
     assert (tmp_path / "a.txt").read_text() == "1"
 
 
@@ -2033,3 +2034,57 @@ def test_a_doomed_edit_of_localms_own_data_is_asked_about_and_quotes_nothing(tmp
         agent.run_task("edit a.txt")
     assert person.asked == [("edit_file", True)]
     assert "secret one" not in "\n".join(_texts(agent, "user"))
+
+
+# --- a call that cannot be parsed ends the run honestly, or is forced -----
+
+BROKEN = '{"name": "write_file", "args": {"path": "a.py", "content": "s = ("", 1)"}}'
+
+
+def test_the_first_failed_repair_forces_the_call_grammar(tmp_path):
+    backend = _Backend([BROKEN, _xml("write_file", path="a.py", content="x = 1"), "Done."])
+    agent = _agent(tmp_path, backend)
+    agent.run_task("create a.py")
+    first, second, third = backend.calls
+    assert second[1]["grammar"] and "grammar_triggers" not in second[1]
+    assert first[1].get("grammar_triggers") and third[1].get("grammar_triggers")
+    assert "constrained" in str(second[0][-1]["content"])
+    assert (tmp_path / "a.py").read_text() == "x = 1"
+
+
+def test_a_run_that_ends_on_a_broken_call_says_so_and_names_the_files(tmp_path):
+    backend = _Backend([_xml("write_file", path="a.txt", content="1"),
+                        BROKEN, BROKEN, BROKEN, BROKEN])
+    agent = _agent(tmp_path, backend, max_turns=20)
+    result = agent.run_task("create a.txt, then create a.py")
+    assert "could not be parsed after" in result
+    assert "Files changed in this task: a.txt" in result
+    assert BROKEN not in result
+    assert agent.last_run_ok is False
+
+
+def test_a_run_that_changed_nothing_says_so_when_it_ends_on_a_broken_call(tmp_path):
+    agent = _agent(tmp_path, _Backend([BROKEN] * 6), max_turns=20)
+    result = agent.run_task("create a.py")
+    assert "No file was changed in this task" in result
+    assert BROKEN not in result
+
+
+def test_without_a_grammar_the_ladder_runs_and_the_end_is_a_statement(tmp_path):
+    backend = _Backend([BROKEN] * 6)
+    backend.supports_grammar = False
+    agent = _agent(tmp_path, backend, max_turns=20)
+    result = agent.run_task("create a.py")
+    assert all("grammar" not in kw for _m, kw in backend.calls)
+    assert "could not be parsed after" in result and BROKEN not in result
+
+
+def test_after_one_loose_call_later_ones_are_not_asked_about(tmp_path):
+    backend = _Backend([_loose("write_file", path=f"{n}.txt", content="1") for n in "abc"]
+                       + ["Done."])
+    agent = _agent(tmp_path, backend)
+    agent.run_task("create a.txt, b.txt and c.txt")
+    assert len(backend.checks) == 1
+    assert all((tmp_path / f"{n}.txt").exists() for n in "abc")
+    reminders = [t for t in _texts(agent, "user") if "Write every call inside" in t]
+    assert len(reminders) == 1
