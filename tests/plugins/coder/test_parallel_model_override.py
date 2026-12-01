@@ -171,3 +171,109 @@ def test_a_spawned_agent_on_a_server_that_is_not_a_localm_is_refused(tmp_path):
 def test_the_mcp_peer_coder_backend_refuses_overrides():
     from localm.plugins.mcpserver.tools.media_coder import PeerCoderBackend
     assert PeerCoderBackend.supports_model_override is False
+
+
+def _refusing_child_chat(monkeypatch):
+    from localm.plugins.coder.backends.http import CoderServerError
+
+    def refuse(self, messages, **kw):
+        raise CoderServerError(
+            f"HTTP 404 error from {self._base_url}/chat/completions: Model "
+            f"'{self.model_id}' is not registered.", status=404)
+    monkeypatch.setattr(HTTPBackend, "chat", refuse)
+
+
+class _Scripted(HTTPBackend):
+    script: list = []
+
+    def chat(self, messages, **kw):
+        return self.script.pop(0)
+
+
+def _scripted_agent(tmp_path, script):
+    from localm.plugins.coder.agent import Agent
+    from localm.plugins.coder.audit import SessionMode
+    backend = _Scripted("http://127.0.0.1:9123/v1", "parent-model",
+                        api_key="scoped-key", localm_server=True)
+    backend.script = list(script)
+    with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        MockPM.build.return_value.file_count.return_value = 0
+        return Agent(backend=backend, cwd=tmp_path, mode=SessionMode.LOG,
+                     auto_approve=True)
+
+
+def test_an_unregistered_model_runs_the_child_on_the_parents_model_with_the_detail(
+        tmp_path, monkeypatch):
+    _refusing_child_chat(monkeypatch)
+    parent = _scripted_agent(tmp_path, ["child answer"])
+    try:
+        res = ag.tool_spawn_agent(tmp_path, "do it", name="kid",
+                                  model="no-such-model", _parent_agent=parent)
+    finally:
+        parent.close()
+    assert res.ok, res.output
+    assert "requested model 'no-such-model' unavailable" in res.output
+    assert "is not registered" in res.output
+    assert "ran on the parent's model instead" in res.output
+    assert "child answer" in res.output
+
+
+def test_a_server_error_that_is_not_a_404_keeps_its_handling(tmp_path, monkeypatch):
+    from localm.plugins.coder.backends.http import CoderServerError
+
+    def broken(self, messages, **kw):
+        raise CoderServerError("HTTP 500 error: boom", status=500)
+    monkeypatch.setattr(HTTPBackend, "chat", broken)
+    parent = _scripted_agent(tmp_path, ["unused"])
+    try:
+        with pytest.raises(CoderServerError):
+            ag.tool_spawn_agent(tmp_path, "do it", name="kid",
+                                model="other-model", _parent_agent=parent)
+    finally:
+        parent.close()
+
+
+def test_the_real_dispatch_path_returns_the_detail_line_and_raises_nothing(
+        tmp_path, monkeypatch):
+    _refusing_child_chat(monkeypatch)
+    call = ('{"name": "spawn_agent", "args": {"task": "do it", "name": "kid", '
+            '"model": "no-such-model"}}')
+    parent = _scripted_agent(tmp_path, [call, "child answer", "all done"])
+    try:
+        out = parent.run_task("delegate it")
+        tool_msgs = [m["content"] for m in parent._messages
+                     if "requested model 'no-such-model'" in str(m.get("content"))]
+    finally:
+        parent.close()
+    assert tool_msgs, "the spawn_agent result never reached the parent's history"
+    assert "ran on the parent's model instead" in tool_msgs[0]
+    assert "all done" in out
+
+
+def test_a_parallel_child_with_an_unregistered_model_falls_back_with_the_detail(
+        tmp_path, monkeypatch):
+    _refusing_child_chat(monkeypatch)
+    outcome = par._ChildOutcome("kid")
+    parent = _scripted_agent(tmp_path, ["child answer"])
+    try:
+        par._run_one_child(parent, {"name": "kid", "task": "t",
+                                    "model": "no-such-model"},
+                           tmp_path, "b", 3, outcome)
+    finally:
+        parent.close()
+    assert "requested model 'no-such-model' unavailable" in outcome.detail
+    assert "child answer" in outcome.detail
+    assert outcome.model == "parent-model"
+
+
+@pytest.mark.parametrize("flag", ["anthropic", "native_tools"])
+def test_for_model_carries_the_wire_shape_flags_to_the_child(flag):
+    parent = HTTPBackend("http://127.0.0.1:9123/v1", "parent-model",
+                         api_key="k", localm_server=True, **{flag: True})
+    child = parent.for_model("other-model")
+    assert getattr(child, flag) is True
+    plain = HTTPBackend("http://127.0.0.1:9123/v1", "parent-model",
+                        api_key="k", localm_server=True).for_model("other-model")
+    assert getattr(plain, flag) is False

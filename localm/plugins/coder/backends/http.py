@@ -67,7 +67,12 @@ class CoderServerError(RuntimeError):
     body, or plain text), folded into the message - unlike
     ``resp.raise_for_status()``, which only reports the status line
     ("503 Server Error: Service Unavailable for url: ...") and never reads the
-    body."""
+    body. ``status`` is the HTTP status of the response, or None when the
+    error did not come from one."""
+
+    def __init__(self, message: str = "", *, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def _response_detail(resp) -> str:
@@ -123,7 +128,8 @@ def _raise_for_status(resp, auth_advice: str = _LOCALM_KEY_ADVICE) -> None:
     detail = _response_detail(resp)
     if detail:
         raise CoderServerError(
-            f"HTTP {resp.status_code} error from {resp.url}: {detail}")
+            f"HTTP {resp.status_code} error from {resp.url}: {detail}",
+            status=resp.status_code)
     resp.raise_for_status()
 
 

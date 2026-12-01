@@ -338,7 +338,13 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
     there is no read-modify-write across the two threads either.
     """
     from ..agent import Agent
-    from .agents import _isolated_verify_cmd, inherit_session_state, inherited_child_kwargs
+    from .agents import (
+        _isolated_verify_cmd,
+        inherit_session_state,
+        inherited_child_kwargs,
+        model_fallback_detail,
+        model_not_registered,
+    )
 
     backend, detail = _child_backend(parent.backend, spec.get("model"))
 
@@ -360,24 +366,37 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
     # parent's own pre-done verify_cmd (if any) never sees, and without an oracle
     # of its own a child would be reported ok on a diff nothing checked. See
     # _isolated_verify_cmd.
-    child = Agent(**inherited_child_kwargs(
-        parent,
-        backend=backend,
-        cwd=child_cwd,
-        name=spec["name"],
-        max_turns=max_turns,
-        # The serialising wrapper, so concurrent children cannot talk over each
-        # other on the parent's single confirmation channel.
-        confirm_handler=_serialised_confirm_handler(parent, spec["name"]),
-        verify_cmd=_isolated_verify_cmd(parent, child_cwd),
-    ))
-    inherit_session_state(parent, child)
-    # Make the child's location introspectable: a caller that reports on a finished
-    # child needs to know which worktree and branch its diff belongs to.
-    child.worktree_path = outcome.worktree or str(child_cwd)
-    child.worktree_branch = branch
+    def _build(on: Any) -> Any:
+        built = Agent(**inherited_child_kwargs(
+            parent,
+            backend=on,
+            cwd=child_cwd,
+            name=spec["name"],
+            max_turns=max_turns,
+            # The serialising wrapper, so concurrent children cannot talk over each
+            # other on the parent's single confirmation channel.
+            confirm_handler=_serialised_confirm_handler(parent, spec["name"]),
+            verify_cmd=_isolated_verify_cmd(parent, child_cwd),
+        ))
+        inherit_session_state(parent, built)
+        # Make the child's location introspectable: a caller that reports on a
+        # finished child needs to know which worktree and branch its diff belongs to.
+        built.worktree_path = outcome.worktree or str(child_cwd)
+        built.worktree_branch = branch
+        return built
 
-    result_text = child.run_task(spec["task"])
+    child = _build(backend)
+    try:
+        result_text = child.run_task(spec["task"])
+    except Exception as exc:
+        if backend is parent.backend or not model_not_registered(exc):
+            raise
+        child.close()
+        detail = model_fallback_detail(spec.get("model"), exc)
+        backend = parent.backend
+        outcome.publish(model=getattr(backend, "model_id", "") or "", detail=detail)
+        child = _build(backend)
+        result_text = child.run_task(spec["task"])
     if result_text:
         from localm.textguard import compose, untrusted_span
         detail = compose(detail + "\n" if detail else "",

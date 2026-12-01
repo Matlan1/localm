@@ -238,8 +238,20 @@ def child_backend(backend: Any, model: Any) -> tuple:
     try:
         return backend.for_model(model), "", False
     except Exception as exc:
-        return backend, (f"requested model '{model}' unavailable ({exc}); "
-                         "ran on the parent's model instead"), False
+        return backend, model_fallback_detail(model, exc), False
+
+
+def model_not_registered(exc: BaseException) -> bool:
+    """Whether *exc* is a localm server's answer that the requested model is
+    not registered: a ``CoderServerError`` carrying HTTP status 404."""
+    from ..backends.http import CoderServerError
+    return isinstance(exc, CoderServerError) and exc.status == 404
+
+
+def model_fallback_detail(model: Any, exc: BaseException) -> str:
+    """The detail line for a child whose requested *model* the server refused."""
+    return (f"requested model '{model}' unavailable ({exc}); "
+            "ran on the parent's model instead")
 
 
 def _prepare_child(
@@ -377,7 +389,25 @@ def tool_spawn_agent(
         child.report_progress = True
         child.progress_sink = sink
 
-    result_text = child.run_task(full_task)
+    try:
+        result_text = child.run_task(full_task)
+    except Exception as exc:
+        if not (model and child.backend is not _parent_agent.backend
+                and model_not_registered(exc)):
+            raise
+        child.close()
+        child, prepared = _prepare_child(
+            cwd, task, name, files, None, max_turns, role, _parent_agent,
+            confirm_handler=_inherited_confirm_handler(_parent_agent),
+            tool="spawn_agent",
+        )
+        if child is None:
+            return prepared
+        child.model_override_note = model_fallback_detail(model, exc)
+        if sink is not None:
+            child.report_progress = True
+            child.progress_sink = sink
+        result_text = child.run_task(prepared)
     turns_used  = child.turns
 
     # Fold the child's changed-files + failure trace into the parent so a
