@@ -1852,10 +1852,10 @@ class _LoopMixin:
         sensitive = self._sensitive_changes_notice()
         if unfinished:
             self._last_run_ok = False
-        elif self._claims_success_over_failed_tests(response):
+        elif (run := self._last_test_run) and self._claims_success_over_failed_tests(response):
             unfinished = ("\n\n[not finished: this answer reports success, but the "
                           "last test run failed "
-                          f"({describe_test_run(self._last_test_run)})]")
+                          f"({describe_test_run(run)})]")
             self._last_run_ok = False
             self._audit.notice("claim_over_failed_tests", unfinished.strip())
         final_text = (response + enforcement + unfinished + not_run + unverified
