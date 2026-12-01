@@ -523,8 +523,9 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
         from .. import instances
         from ..config import home_dir
         try:
-            target = instances.attach_target(
-                home_dir(), instances.resolve_root_dir())
+            from ..peer_routing import attach_target_if_ours
+            target = attach_target_if_ours(instances.attach_target(
+                home_dir(), instances.resolve_root_dir()))
         except Exception as e:
             # Log the failure at debug level and remember it, so the in-process
             # fallback below can say WHY it did not attach.
@@ -599,6 +600,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
             for _ in range(40):
                 time.sleep(0.5)
                 target = instances.attach_target(home_dir(), instances.resolve_root_dir())
+                from ..peer_routing import attach_target_if_ours
+                target = attach_target_if_ours(target)
                 if target:
                     from ..auth import resolve_bearer_token
                     from ..inference.http_engine import HttpEngine

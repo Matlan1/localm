@@ -351,7 +351,14 @@ project notes, and a skill whose file or folder is a link is refused.
   or the MCP server using a model another instance has loaded. A key holding
   anything but printable ASCII without spaces is refused without being sent or
   echoed. The peer's key lives in this process's memory only; it is never
-  written to disk or logged.
+  written to disk or logged. The peer offer shows the other instance's project
+  folder to the local operator only. `localm coder` attaching to an instance
+  of the same home (its own folder's, or another folder's holding the same
+  model) dials only an address this machine holds, an identity-verified
+  instance whose listening process this OS user runs, and sends that
+  instance's credential only to it; for another folder's instance only after
+  the question has been answered, and it pins that instance's model so a
+  request cannot make it load another.
 
 ## Outbound network policy
 

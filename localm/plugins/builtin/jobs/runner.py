@@ -1185,8 +1185,9 @@ def _coder_backend(job: Job):
         try:
             from localm import instances
             from localm.config import home_dir
-            entry = instances.attach_target(home_dir(),
-                                            instances.resolve_root_dir())
+            from localm.peer_routing import attach_target_if_ours
+            entry = attach_target_if_ours(instances.attach_target(
+                home_dir(), instances.resolve_root_dir()))
             self_url = entry.get("base_url") if entry else None
         except Exception:
             entry = None

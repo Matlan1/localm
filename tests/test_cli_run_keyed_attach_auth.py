@@ -191,3 +191,13 @@ def test_run_attach_uses_instance_token_when_open(patched):
     assert engine_spy.called
     _, kwargs = engine_spy.call_args
     assert kwargs["token"] == "raw-instance-token"
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

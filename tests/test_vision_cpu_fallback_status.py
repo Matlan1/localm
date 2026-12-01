@@ -187,3 +187,13 @@ class TestLlamaCppEmitsTheSharedFallbackConstant:
         assert statuses == ["Encoding image (GPU)...", VISION_CPU_FALLBACK_STATUS], (
             f"the CPU-retry path must emit the shared VISION_CPU_FALLBACK_STATUS "
             f"constant via on_status, not a hand-typed literal: {statuses!r}")
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

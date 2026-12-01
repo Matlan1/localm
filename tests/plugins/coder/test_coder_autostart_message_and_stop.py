@@ -149,3 +149,13 @@ def test_a_registry_host_this_machine_does_not_hold_is_never_dialed(monkeypatch,
     _main._stop_started_server("tag-mine", False)
     assert posts == []
     assert "localm stop abcdef12" in capsys.readouterr().out
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

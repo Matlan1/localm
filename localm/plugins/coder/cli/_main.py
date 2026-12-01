@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Optional, cast
+from typing import Any, Optional, cast
 
 import click
 
@@ -371,9 +371,7 @@ def main(
     # Every coder request needs structured tool calls. A localm server answers
     # one --model cannot serve with an installed model that can, unless pinned;
     # any other server ignores both.
-    if hasattr(backend, "model_pinned"):
-        backend.model_pinned = bool(pin_model)
-        backend.required_capabilities = ("tool_use",)
+    _apply_backend_pin(backend, pin_model)
     # A server that kept this session's model because a model that could have
     # answered was skipped or failed to load says so in the terminal.
     if hasattr(backend, "on_routing_note"):
@@ -1053,6 +1051,98 @@ def _serve_on_attached(base_url: str, token, model: str, *, machine_output: bool
     return model
 
 
+def _apply_backend_pin(backend, pin_model: bool) -> None:
+    """Set *backend*'s model pin and required capability. A backend attached
+    to the localm of another project folder is always pinned: a request must
+    never make that instance load another model."""
+    if hasattr(backend, "model_pinned"):
+        backend.model_pinned = bool(pin_model) or bool(
+            getattr(backend, "attached_to_other_folder", False))
+        backend.required_capabilities = ("tool_use",)
+
+
+def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
+                               explicit: bool, *,
+                               unattended: bool = False) -> Optional[dict]:
+    """A localm server of this home that serves another project folder than
+    *work_dir* and has *model* loaded, as ``{base_url, token, port, root_dir,
+    active}``, once the user agreed to use it, or None.
+
+    A candidate is a registry entry whose address this machine holds, whose
+    listener this OS user runs and that answers the identity handshake. It is
+    first asked for its model list WITHOUT a credential; the credential
+    (``_attach_credential``) is built only after the user answered (a run
+    outside a terminal is not asked), and is what confirms the model on a
+    server that wants one. The server is only read, never switched."""
+    import os
+
+    from localm import instances
+    from localm.bindhost import is_own_address, self_connect_host
+    from localm.inference.server_switch import (
+        active_model_if_requested,
+        requested_model_state,
+    )
+    from localm.peer_routing import peer_listener_is_ours
+
+    def _same(a, b) -> bool:
+        return os.path.normcase(os.path.realpath(str(a))) == \
+            os.path.normcase(os.path.realpath(str(b)))
+
+    try:
+        own_root = instances.resolve_root_dir(start=str(work_dir))
+        entries = sorted(instances.list_entries(home),
+                         key=lambda e: str(e.get("started") or ""))
+    except Exception:
+        return None
+    for entry in entries:
+        root = str(entry.get("root_dir") or "")
+        if not root or _same(root, own_root):
+            continue
+        try:
+            if not is_own_address(self_connect_host(entry.get("host"))):
+                continue
+            if not peer_listener_is_ours(entry.get("host"), entry.get("port")):
+                continue
+            if not instances.default_probe(entry):
+                continue
+        except Exception:
+            continue
+        base_url = instances.attach_url(entry).rstrip("/") + "/v1"
+        state, active = requested_model_state(base_url, None, model)
+        if state in ("other", "empty"):
+            continue
+        peer = {"base_url": base_url, "token": None, "port": entry.get("port"),
+                "root_dir": root, "active": active}
+        if not _attach_to_peer_decision(peer, model, unattended=unattended):
+            return None
+        token = _attach_credential(api_key, explicit, entry.get("token"))
+        found = active_model_if_requested(base_url, token, model)
+        if found is None:
+            continue
+        return {**peer, "token": token, "active": found}
+    return None
+
+
+def _attach_to_peer_decision(peer: dict, model: str, *,
+                             unattended: bool) -> bool:
+    """Whether this run uses *peer* (see ``_same_home_peer_with_model``)
+    instead of starting a server that loads its own copy. Asked in a terminal
+    (Yes is the default); outside one the same model is used, as the offer's
+    default. *peer*'s ``active`` is None when the server would not list its
+    model without a credential."""
+    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
+                   and not unattended)
+    if not interactive:
+        return True
+    where = f"{peer['root_dir']} (port {peer['port']})"
+    has = (f"already has {peer['active']} loaded" if peer.get("active")
+           else f"is running; use it if it has {model} loaded")
+    return click.confirm(
+        f"A localm for {where} {has}. Use it instead of loading a second "
+        "copy? Its model stays loaded; this run asks it for no larger window "
+        "than a request needs.", default=True)
+
+
 def _starting_server_line(home, work_dir) -> str:
     """The line printed before a server is started for *work_dir*: names each
     localm server already running (its project folder and port), since the new
@@ -1222,6 +1312,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 _tgt = instances.attach_target(home_dir(), _root)
             except Exception:
                 _tgt = None
+            from localm.peer_routing import attach_target_if_ours
+            _tgt = attach_target_if_ours(_tgt)
             if _tgt:
                 attach_key = _attach_credential(api_key, _api_key_explicit,
                                                 _tgt.get("token"))
@@ -1238,6 +1330,28 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                         f"[dim]Using the localm already running for[/dim] "
                         f"[cyan]{_root}[/cyan] [dim](port {_tgt['port']}, "
                         f"api server) - {_how}.[/dim]")
+
+        if attached is None and not (force_new or no_server or probe_only):
+            from localm.config import home_dir
+            peer = _same_home_peer_with_model(
+                home_dir(), work_dir, model, api_key, _api_key_explicit,
+                unattended=machine_output or ci)
+            if peer:
+                attached = HTTPBackend(peer["base_url"], peer["active"],
+                                       api_key=peer["token"],
+                                       native_tools=native_tools,
+                                       localm_server=True)
+                cast(Any, attached).AGENT_CONTEXT_RESERVE = None
+                attached.model_pinned = True
+                cast(Any, attached).attached_to_other_folder = True
+                line = (f"Using the localm already running for {peer['root_dir']} "
+                        f"(port {peer['port']}), which has {peer['active']} "
+                        f"loaded; this project's files stay in {work_dir}.")
+                if machine_output:
+                    click.echo(line, err=True)
+                else:
+                    from rich.markup import escape
+                    console.print(f"[dim]{escape(line)}[/dim]")
 
         if attached is not None:
             backend = attached

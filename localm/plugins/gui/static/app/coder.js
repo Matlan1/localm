@@ -10,7 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
-import { confirmLoadText, modelCache, refreshModels } from "./models-sidebar.js";
+import { confirmLoadText, maybeRoutePeer, modelCache, refreshModels } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
 import { composerEnterToSend, saveTextFile } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
@@ -1287,7 +1287,9 @@ function _needsModelConfirm(r, data) {
 
 // Asks with the same dialog the sidebar model picker uses. Resolves to the
 // fields a retry adds: {force: true} to go ahead, {keep_others: true} to load
-// beside the other models (an "unload_choice" answer), or null to stop.
+// beside the other models (an "unload_choice" answer), {} when the user chose
+// to use the copy another localm instance already has loaded (the retry then
+// loads nothing), or null to stop.
 async function _confirmModelLoad(detail) {
   if (detail && detail.reason === "unload_choice") {
     const names = (Array.isArray(detail.unloaded) ? detail.unloaded : [])
@@ -1300,6 +1302,11 @@ async function _confirmModelLoad(detail) {
     return choice === "beside" ? { keep_others: true } : { force: true };
   }
   const unloadAsk = detail && detail.reason === "unload_ask";
+  if (unloadAsk && detail.model && Array.isArray(detail.peers) && detail.peers.length) {
+    const peer = await maybeRoutePeer(detail.model);
+    if (peer.cancelled) return null;
+    if (peer.routed) return {};
+  }
   const ok = await confirmDangerAsync(
     t(unloadAsk ? "models.switch.unloadAskTitle" : "models.switch.confirmTitle"),
     confirmLoadText(detail),
@@ -1354,7 +1361,10 @@ export async function startCoderSession(opts = {}) {
     if (_cwdResumeInFlight.has(cwd)) return;
     _cwdResumeInFlight.add(cwd);
   }
-  $("setup-start").disabled = true;
+  const startBtn = $("setup-start");
+  const startLabel = startBtn.textContent;
+  startBtn.disabled = true;
+  startBtn.textContent = t("coder.setup.starting");
   try {
     const body = {
       cwd,
@@ -1384,7 +1394,10 @@ export async function startCoderSession(opts = {}) {
     const maxTurns = $("setup-max-turns").value.trim();
     if (maxTurns !== "") body.max_turns = Number(maxTurns);
     const model = opts.model || $("setup-model").value;
-    if (model) body.model = model;
+    if (model) {
+      body.model = model;
+      startBtn.textContent = t("coder.setup.loadingModel", { model });
+    }
     const temp = $("setup-temperature").value.trim();
     if (temp !== "") body.temperature = Number(temp);
     // Blank = no seed at all (a fresh random one per run), which is NOT the same
@@ -1479,7 +1492,8 @@ export async function startCoderSession(opts = {}) {
   } catch (e) {
     toast(t("coder.session.startFailed") + e.message, true);
   } finally {
-    $("setup-start").disabled = false;
+    startBtn.disabled = false;
+    startBtn.textContent = startLabel;
     if (resume) _cwdResumeInFlight.delete(cwd);
   }
 }
