@@ -515,6 +515,8 @@ class _SessionMixin:
         ]
         if tokens_line:
             lines.append(tokens_line)
+        if self.__dict__.get("_continues_finished"):
+            lines.append("**Continues**: a finished run  ")
         lines += ["", "---", ""]
 
         # tool_names mirrors the live agentic loop's own gate (loop.py's _loop

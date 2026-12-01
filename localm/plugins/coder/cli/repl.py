@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from ..agent import Agent
+from ..agent.checkpoint import STATE_FINISHED, checkpoint_state, describe_saved_session
 from ..agent.persistence import drop_created_and_deleted
 from ..audit import SessionMode
 from ..backends.http import CoderAuthError
@@ -488,32 +489,29 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                 console.print(
                     f"  [bold]{safe_markup(e['id'])}[/bold]  "
                     f"{safe_markup(e['title'])}  "
-                    f"[dim]({e['turns']} turns{changed}, {safe_markup(when)})[/dim]")
+                    f"[dim]({e['state']}, {e['turns']} turns{changed}, "
+                    f"{safe_markup(when)})[/dim]")
 
     elif cmd == "resume":
         # No id -> the most recent (the zero-argument default); an id from
         # /sessions resumes that SPECIFIC one, so several interrupted sessions
         # can coexist in one project.
-        ckpt = agent.load_checkpoint(arg or None)
+        ckpt = agent.resume_session(arg or None)
         if ckpt is None:
             if arg:
                 print_info(f"No saved session with id '{arg}'. Try /sessions "
                           "to list what is available.")
             else:
-                print_info("No interrupted session found.")
+                print_info("No saved session found.")
         else:
-            agent.resume_checkpoint(ckpt)
-            ts    = ckpt.get("interrupted_at", "unknown time")
-            turns = ckpt.get("turns", "?")
-            title = ckpt.get("title")
-            label = f' "{title}"' if title else ""
-            print_success(f"Resumed session{label} ({turns} turns, interrupted {ts}).")
-            try:
-                agent.chat("Continue from where we left off.", record_request=False)
-            except KeyboardInterrupt:
-                pass
-            except Exception as e:
-                print_error(f"Agent error: {e}")
+            print_success(describe_saved_session(ckpt))
+            if checkpoint_state(ckpt) != STATE_FINISHED:
+                try:
+                    agent.chat("Continue from where we left off.", record_request=False)
+                except KeyboardInterrupt:
+                    pass
+                except Exception as e:
+                    print_error(f"Agent error: {e}")
 
     elif cmd == "undo":
         msg = agent.undo()

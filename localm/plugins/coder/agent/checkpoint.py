@@ -42,6 +42,19 @@ def _project_map_path_for(cwd) -> Path:
     ``save_cache`` for the read/write side."""
     return _project_dir_for(cwd) / _PROJECT_MAP_NAME
 
+#: A checkpoint's "state": the run it holds ended normally (``finished``) or was
+#: cut off before it ended (``interrupted``). A file with no "state" key was
+#: written by a build that only kept interrupted sessions, so it reads as
+#: interrupted.
+STATE_FINISHED = "finished"
+STATE_INTERRUPTED = "interrupted"
+
+
+def checkpoint_state(data: dict) -> str:
+    """``STATE_FINISHED`` or ``STATE_INTERRUPTED`` for a parsed checkpoint."""
+    return STATE_FINISHED if data.get("state") == STATE_FINISHED else STATE_INTERRUPTED
+
+
 _ID_OK = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 
 
@@ -158,6 +171,7 @@ def _entry_from_checkpoint(checkpoint_id: str, data: dict) -> dict:
     return {
         "id": checkpoint_id,
         "title": data.get("title") or "(untitled session)",
+        "state": checkpoint_state(data),
         "interrupted_at": data.get("interrupted_at"),
         "turns": data.get("turns", len(data["messages"])),
         "total_tokens": data.get("total_tokens", 0),
@@ -215,6 +229,7 @@ def checkpoint_info(cwd) -> Optional[dict]:
         data = _read_checkpoint(p)
         if data is not None:
             return {
+                "state": checkpoint_state(data),
                 "interrupted_at": data.get("interrupted_at"),
                 "turns": data.get("turns", len(data["messages"])),
                 "total_tokens": data.get("total_tokens", 0),
@@ -242,6 +257,44 @@ def delete_checkpoint(cwd, checkpoint_id: str) -> bool:
     if os.path.lexists(p):
         raise OSError(f"{p.name} is still present after deleting it")
     return True
+
+
+def prune_finished_checkpoints(cwd, keep_id: str) -> int:
+    """Delete every FINISHED checkpoint of *cwd*'s project except *keep_id*, so a
+    project holds one finished session: the next run that finishes replaces it.
+    Interrupted checkpoints are never touched. Returns how many files were
+    removed; a file that cannot be removed is logged and left."""
+    d = _project_dir_for(cwd)
+    if not d.is_dir():
+        return 0
+    removed = 0
+    for p in _checkpoint_files(d):
+        if p.stem == keep_id:
+            continue
+        data = _read_checkpoint(p)
+        if data is None or checkpoint_state(data) != STATE_FINISHED:
+            continue
+        try:
+            p.unlink()
+            removed += 1
+        except OSError as e:
+            logger.warning("coder: could not remove the older finished session "
+                           "%s: %s", p.name, e)
+    return removed
+
+
+def describe_saved_session(data: dict) -> str:
+    """The one sentence the CLI, the REPL and the GUI feed share for a session
+    just restored from *data*: which kind it is and what comes next."""
+    finished = checkpoint_state(data) == STATE_FINISHED
+    title = data.get("title")
+    label = f' "{title}"' if title else ""
+    kind = "finished" if finished else "interrupted"
+    when = data.get("interrupted_at") or "unknown time"
+    tail = ("Your next message continues this conversation." if finished
+            else "Continue where you left off.")
+    return (f"Resumed session{label} ({kind}, {data.get('turns', '?')} turns, "
+            f"saved {when}). {tail}")
 
 
 def delete_project_checkpoints(cwd) -> int:

@@ -12,7 +12,7 @@ import difflib
 import json
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
@@ -23,7 +23,8 @@ from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
     _project_map_path_for, _read_checkpoint, list_checkpoints,
-    migrate_legacy_checkpoint,
+    migrate_legacy_checkpoint, prune_finished_checkpoints, STATE_FINISHED,
+    STATE_INTERRUPTED, checkpoint_state,
 )
 
 
@@ -76,6 +77,8 @@ class _PersistenceMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
+        mode: Any
+        _audit: Any
 
         @property
         def disabled_tools(self) -> frozenset: ...
@@ -587,6 +590,11 @@ class _PersistenceMixin:
             return True
         data = {
             "version": 1,
+            # "finished" once the last run ended normally, "interrupted" while a
+            # run is cut short or has not ended (finish_checkpoint sets it).
+            "state": STATE_FINISHED if self.__dict__.get("_run_finished") else STATE_INTERRUPTED,
+            # When this file was written, whichever state it holds (the key
+            # name predates finished checkpoints).
             "interrupted_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "turns": self._turns,
             "total_tokens": self._total_tokens,
@@ -642,6 +650,25 @@ class _PersistenceMixin:
             logger.warning("save_checkpoint: failed to persist %s", p, exc_info=True)
             return False
         return True
+
+    def finish_checkpoint(self) -> None:
+        """A run ended normally: keep the conversation as this project's
+        FINISHED checkpoint, so ``--resume`` and the GUI's "Continue last
+        session" continue it, and drop the project's older finished ones.
+
+        Privacy mode, a restricted (scoped-key) session and a sub-agent keep
+        nothing: for them this removes this agent's own file, as a finished run
+        always did. A save that fails also removes it, so the interrupted state
+        left from earlier in this run is never resumed as if it were current."""
+        self.__dict__["_run_finished"] = True
+        keeps = (self.mode != SessionMode.PRIVACY
+                 and not getattr(self, "restricted", False)
+                 and getattr(self, "parent", None) is None
+                 and bool(self._messages))
+        if keeps and self.save_checkpoint():
+            prune_finished_checkpoints(self.cwd, self._checkpoint_id)
+            return
+        self.clear_checkpoint()
 
     def clear_checkpoint(self) -> None:
         """Remove THIS agent's own saved checkpoint - its own per-session id under
@@ -711,16 +738,35 @@ class _PersistenceMixin:
                 return data
         return None
 
+    def resume_session(self, checkpoint_id: Optional[str] = None) -> dict | None:
+        """Load a saved session (the newest, or *checkpoint_id*) and restore it
+        into this agent. The one entry point the CLI ``--resume``, the REPL
+        ``/resume`` and the GUI's "Continue last session" all use. Returns the
+        checkpoint data, or None when there is nothing to resume."""
+        data = self.load_checkpoint(checkpoint_id)
+        if data is not None:
+            self.resume_checkpoint(data)
+        return data
+
     def resume_checkpoint(self, data: dict) -> None:
         """Restore agent state from a checkpoint dict.
 
-        This is the single restore path for every caller (the REPL /resume, the
-        CLI resume flag, and the GUI session), so restoring the task list here
-        is what makes it survive a pause/resume everywhere. The file is plain
-        user-writable JSON, so the todos go back through normalize_todos rather
-        than being trusted as-is."""
+        This is the restore step of :meth:`resume_session` (the REPL /resume,
+        the CLI resume flag and the GUI session all go through it), so
+        restoring the task list here is what makes it survive a pause/resume
+        everywhere. The file is plain user-writable JSON, so the todos go back
+        through normalize_todos rather than being trusted as-is.
+
+        A finished session stays finished until its next run starts; the audit
+        log records that the conversation continues a finished run."""
         from ..tools.tasks import normalize_todos
         from .checkpoint import _first_user_text
+        self.__dict__["_run_finished"] = checkpoint_state(data) == STATE_FINISHED
+        if self.__dict__["_run_finished"]:
+            self.__dict__["_continues_finished"] = True
+            self._audit.notice(
+                "resumed_finished_run",
+                "continues a finished run: " + str(data.get("title") or "(untitled session)"))
         self._messages     = data["messages"]
         self._turns        = data.get("turns", len(self._messages))
         self._total_tokens = data.get("total_tokens", 0)

@@ -29,6 +29,7 @@ from .diffutil import (
     compute_tool_diff,
     read_old_content,
 )
+from .agent.checkpoint import STATE_FINISHED, checkpoint_state
 from .agent.persistence import drop_created_and_deleted
 from .parser import strip_tool_calls
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
@@ -622,9 +623,10 @@ class CoderSession:
             finally:
                 with self._lock:
                     self.busy = False
-                # Save the conversation so it can be resumed later. The agent
-                # clears the checkpoint on a clean finish, so the current state
-                # is re-persisted here after every task. No-op in privacy mode.
+                # Save the conversation so it can be resumed later. A run that
+                # ended normally was already kept as the finished checkpoint by
+                # the agent; this re-saves the current state after every task
+                # (a run that raised stays interrupted). No-op in privacy mode.
                 self.persist_checkpoint(own_result)
                 # A message queued in the task's final moments would otherwise
                 # sit until the user sends again - run it as a follow-up task.
@@ -1010,19 +1012,21 @@ class CoderSession:
         An id that no longer resolves returns False rather than falling back to
         the newest conversation."""
         try:
-            data = self.agent.load_checkpoint(checkpoint_id)
+            data = self.agent.resume_session(checkpoint_id)
         except Exception:
             data = None
         if not data:
             return False
-        self.agent.resume_checkpoint(data)
+        finished = checkpoint_state(data) == STATE_FINISHED
         when = format_saved_time(data.get("interrupted_at"))
-        which = ("your last session here" if checkpoint_id is None
-                 else f"“{data.get('title') or 'a past session'}”")
+        kind = "finished" if finished else "interrupted"
+        which = (f"your last {kind} session here" if checkpoint_id is None
+                 else f"the {kind} session “{data.get('title') or 'a past session'}”")
+        tail = ("Your next message continues this conversation." if finished
+                else "Continue where you left off.")
         self._push({"type": "info",
                     "text": f"Resumed {which} (saved {when}, "
-                            f"{count_turns(data.get('turns', 0))}). Continue "
-                            "where you left off."})
+                            f"{count_turns(data.get('turns', 0))}). {tail}"})
         # Live-attribute access, not a top-level import, so a patched
         # agent.TOOL_REGISTRY is honoured, matching every read site inside the
         # agent package. Imported locally because sessions.py reaches into the
