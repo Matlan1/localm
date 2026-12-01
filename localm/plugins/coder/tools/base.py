@@ -83,6 +83,16 @@ class ToolResult:
 _MAX_OUTPUT = 8_000   # chars - truncate large outputs to spare context
 
 
+def _read_budget() -> int:
+    """Characters read_file shows before it cuts a file to head and tail: a
+    quarter of the running agent's context window (a token is about four
+    characters, so the window's token count), never below _MAX_OUTPUT. The
+    default when the window is not known."""
+    from ..spill import active_ctx_window
+    window = active_ctx_window()
+    return _MAX_OUTPUT if window is None else max(_MAX_OUTPUT, window)
+
+
 def _truncate(text: str, max_chars: int = _MAX_OUTPUT) -> tuple[str, bool]:
     """Head and tail of *text* within *max_chars*. Inside a running tool call
     the whole text is also kept in memory (see ..spill) and the marker names

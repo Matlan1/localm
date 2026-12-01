@@ -17,6 +17,7 @@ import contextlib
 import contextvars
 import threading
 from dataclasses import dataclass
+from typing import Callable
 
 MAX_ENTRIES = 24
 MAX_TOTAL_CHARS = 16_000_000
@@ -39,12 +40,16 @@ class SpillStore:
     are dropped first once MAX_ENTRIES or MAX_TOTAL_CHARS is exceeded."""
 
     def __init__(self, max_entries: int = MAX_ENTRIES,
-                 max_total_chars: int = MAX_TOTAL_CHARS) -> None:
+                 max_total_chars: int = MAX_TOTAL_CHARS,
+                 ctx_window: Callable[[], int | None] | None = None) -> None:
         self._lock = threading.Lock()
         self._entries: dict[str, SpilledOutput] = {}
         self._seq = 0
         self._max_entries = max_entries
         self._max_total = max_total_chars
+        # Returns the agent tree's context window in tokens, or None when it is
+        # not known; given by the agent that owns the store.
+        self.ctx_window = ctx_window
 
     def add(self, text: str, tool: str, untrusted: bool) -> str:
         if len(text) > self._max_total:
@@ -108,3 +113,19 @@ def spill(text: str) -> str | None:
         return None
     store, tool, untrusted = target
     return store.add(text, tool, untrusted)
+
+
+def active_ctx_window() -> int | None:
+    """The context window, in tokens, of the agent running the current tool
+    call, or None when no tool call is running or the window is not known."""
+    target = _active.get()
+    source = target[0].ctx_window if target else None
+    if source is None:
+        return None
+    try:
+        window = source()
+    except Exception:
+        return None
+    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
+        return window
+    return None
