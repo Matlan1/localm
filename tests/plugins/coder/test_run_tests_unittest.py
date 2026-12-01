@@ -255,3 +255,59 @@ def test_python_dash_c_argv_shape(monkeypatch):
     assert _python_dash_c_argv('python -c "a\nb"') is None
     monkeypatch.setattr(shell_mod.sys, "platform", "linux")
     assert _python_dash_c_argv('python -c "a\nb"') is None
+
+
+@pytest.mark.parametrize("command", ['"a"&echo X', '"x">out.txt', '"a"|b', '"a"^b'])
+def test_syntax_after_a_quoted_segment_is_still_syntax(command):
+    assert _dash_c_words(command) is None
+
+
+@pytest.mark.skipif(not _WIN, reason="python.bat shims are a Windows thing")
+def test_a_batch_python_shim_is_never_given_the_code(tmp_path, monkeypatch):
+    shim = tmp_path / "python.bat"
+    shim.write_text("@echo shim ran\r\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    command = 'python -c "print(\\"&echo INJECTED&\\")\nprint(2)"'
+    assert _python_dash_c_argv(command) is None
+    result = tool_run_shell(tmp_path, command, timeout=30)
+    assert not result.ok
+    assert "INJECTED" not in result.output
+
+
+def test_a_filter_that_deselects_everything_says_so(tmp_path, python_with_pytest):
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "test_a.py").write_text("def test_a():\n    assert True\n")
+    result = tool_run_tests(tmp_path, extra_args="-k nomatch")
+    assert not result.ok
+    assert "deselected every test" in result.output
+    assert "collected none" not in result.output
+
+
+def test_pytest_style_tests_without_pytest_keep_the_install_hint(tmp_path, python_only):
+    (tmp_path / "test_a.py").write_text("def test_a():\n    assert True\n")
+    result = tool_run_tests(tmp_path, runner="unittest")
+    assert not result.ok
+    assert "pip install pytest" in result.output
+    assert "runner=unittest" not in result.output
+
+
+def test_unittest_path_is_resolved_against_the_project(tmp_path, python_only):
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    (sub / "tests.py").write_text(_UNITTEST_SRC.format(sum=2))
+    for path in ("sub/tests.py", str(sub / "tests.py"), "sub/../sub/tests.py"):
+        result = tool_run_tests(tmp_path, runner="unittest", path=path)
+        assert result.ok, (path, result.output)
+        assert "Ran 1 test" in result.output
+
+
+def test_unittest_path_outside_the_project_is_refused(tmp_path, python_only):
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / "tests.py").write_text(_UNITTEST_SRC.format(sum=2))
+    (tmp_path / "other.py").write_text("x = 1\n")
+    for path in (str(tmp_path / "other.py"), "../other.py"):
+        result = tool_run_tests(project, runner="unittest", path=path)
+        assert not result.ok
+        assert "outside the project folder" in result.output

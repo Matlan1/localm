@@ -245,7 +245,7 @@ def _dash_c_words(command: str) -> list[tuple[str, bool]] | None:
                 words.append(("".join(buf), quoted))
             buf, quoted, started = [], False, False
         else:
-            if not quoted and ch in _DASH_C_SYNTAX:
+            if not in_double and ch in _DASH_C_SYNTAX:
                 return None
             buf.append(ch)
             started = True
@@ -268,7 +268,9 @@ def _python_dash_c_argv(command: str) -> list[str] | None:
     interpreter name, optional ``-flag`` words, ``-c``, the code word, then
     plain words; a trailing ``2>&1`` is dropped, because the result already
     carries both streams. Any other shell syntax outside quotes (pipes,
-    redirects, ``&``) returns None, so the command is refused as before.
+    redirects, ``&``) returns None, so the command is refused as before, and
+    so does an interpreter that resolves to a ``.cmd`` or ``.bat`` shim, which
+    Windows starts through cmd.exe and cmd.exe would parse the code.
     Windows only; ``sh`` runs these commands itself."""
     if sys.platform != "win32":
         return None
@@ -282,7 +284,7 @@ def _python_dash_c_argv(command: str) -> list[str] | None:
     if flags + 1 >= len(words) or words[flags][0] != "-c":
         return None
     resolved = resolve_runner(words[0][0])
-    if resolved is None:
+    if resolved is None or resolved.lower().endswith((".cmd", ".bat")):
         return None
     return [resolved, *(w for w, _ in words[1:])]
 
@@ -882,13 +884,47 @@ def _is_python_unittest(cmd: list[str]) -> bool:
 
 def _unittest_target(cwd: Path, path: str) -> list[str]:
     """The ``python -m unittest`` arguments that select *path*: discovery for the
-    project or a folder, a dotted module name for a file."""
+    project or a folder, a dotted module name for a file. *path* is resolved
+    against the project folder first; a path outside it raises ``ValueError``."""
     if not path or path == ".":
         return ["discover"]
-    target = cwd / path
+    root = cwd.resolve()
+    target = (root / path).resolve()
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        raise ValueError(
+            f"The test path '{path}' is outside the project folder.") from None
+    if rel == Path("."):
+        return ["discover"]
     if target.is_file() and target.suffix == ".py":
-        return [".".join(Path(path).with_suffix("").parts)]
-    return ["discover", "-s", path]
+        return [".".join(rel.with_suffix("").parts)]
+    return ["discover", "-s", rel.as_posix()]
+
+
+def _nothing_collected_note(cwd: Path, cmd: list[str], files: list[Path],
+                            output: str) -> str:
+    """The ``<note>`` for a Python run that ran no test although *files* exist,
+    worded for what happened: a filter that deselected everything, pytest
+    skipping files it does not collect, or unittest finding no TestCase while
+    pytest is not installed."""
+    names = ", ".join(f.name for f in files[:5])
+    label = _runner_label(cmd)
+    if "deselected" in output:
+        text = (f"{label} found test files ({names}) but the -k / -m filter "
+                "deselected every test, so none ran.")
+    elif _is_python_unittest(cmd):
+        text = (f"The project has test files ({names}) but unittest found no "
+                "TestCase in them. unittest does not run plain test functions.")
+        if _python_runner_kind(cwd) in ("pytest", "either"):
+            reason = find_project_python(cwd).reason
+            if reason:
+                text += f" They look written for pytest, which is not available: {reason}"
+    else:
+        text = (f"The project has test files ({names}) but {label} collected none "
+                "of them. pytest only collects test_*.py and *_test.py; a unittest "
+                "suite is run with runner=unittest, or pass the file as path.")
+    return f"\n<note>{text}</note>"
 
 
 def _is_python_pytest(cmd: list[str]) -> bool:
@@ -971,7 +1007,10 @@ def tool_run_tests(
 
     caller_args: list[str] = []
     if _is_python_unittest(cmd):
-        caller_args += _unittest_target(cwd, path)
+        try:
+            caller_args += _unittest_target(cwd, path)
+        except ValueError as e:
+            return ToolResult.error(str(e))
     elif path and path != ".":
         caller_args.append(path)
     if extra_args:
@@ -1014,11 +1053,7 @@ def tool_run_tests(
         ok = not files
         status = "no tests found"
         if files:
-            names = ", ".join(f.name for f in files[:5])
-            note = (f"\n<note>The project has test files ({names}) but "
-                    f"{_runner_label(cmd)} collected none of them. pytest only "
-                    "collects test_*.py and *_test.py; a unittest suite is run "
-                    "with runner=unittest, or pass the file as path.</note>")
+            note = _nothing_collected_note(cwd, cmd, files, combined)
     elif ok:
         status = "passed"
     else:
