@@ -1135,6 +1135,8 @@ class _ExecutionMixin:
                 self._remember_refusal(call, asked_again=unanswered or bool(ended))
                 if ended:
                     self._stop_for_prompt_end(ended)
+                    if interactive:
+                        _agent.print_warning(f"[stopped: {ended}]")
                     err_msg = (
                         f"{call.name} was not run: the approval prompt was "
                         "ended without an answer, so the run is stopping.")
