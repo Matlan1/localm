@@ -83,6 +83,8 @@ from .repl import _repl
 
 force_utf8_stdio()
 
+_AGENT_CONTEXT_RESERVE = HTTPBackend.AGENT_CONTEXT_RESERVE
+
 def _complete_model(ctx, param, incomplete):
     """Shell completion callback: suggest registered localm model names."""
     try:
@@ -1263,7 +1265,7 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 if model:
                     cmd.append(model)
                     cmd.extend(["--context-reserve",
-                                str(HTTPBackend.AGENT_CONTEXT_RESERVE)])
+                                str(_AGENT_CONTEXT_RESERVE)])
                 else:
                     cmd.append("--no-model")
                 if port:

@@ -35,7 +35,13 @@ def _stub_world(monkeypatch):
     monkeypatch.setattr(instances, "list_entries", lambda home: [])
     monkeypatch.setattr(instances, "snapshot", lambda home, **kw: [])
     monkeypatch.setattr("time.sleep", lambda s: None)
-    monkeypatch.setattr(instances, "attach_target", lambda *a, **kw: TARGET)
+    lookups = []
+
+    def attach_target(*a, **kw):
+        lookups.append(1)
+        return TARGET if len(lookups) > 1 else None
+
+    monkeypatch.setattr(instances, "attach_target", attach_target)
     spawned = []
     monkeypatch.setattr("subprocess.Popen",
                         lambda cmd, **kw: spawned.append(cmd) or _LiveProc())
