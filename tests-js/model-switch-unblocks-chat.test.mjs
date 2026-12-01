@@ -5,6 +5,16 @@ import assert from "node:assert/strict";
 
 import { loadApp, runScript } from "./harness.mjs";
 
+// loadApp() starts the page's own refreshModels() (init.js); its reply lands a few
+// microtasks later and overwrites modelCache.active. Let it land before the test
+// sets the state it checks, so the result does not depend on how many awaits the
+// switch under test takes.
+async function loadSettled() {
+  const app = loadApp();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return app;
+}
+
 // a fetch stub that answers the model load and records every call
 function _stub(window, { loadedName = "my-model" } = {}) {
   const calls = [];
@@ -32,7 +42,7 @@ const activeOf = (window) => {
 };
 
 test("switchModel updates modelCache.active as soon as the load lands", async () => {
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = '';");     // fresh start / gui --no-model
   _stub(window);
 
@@ -44,7 +54,7 @@ test("switchModel updates modelCache.active as soon as the load lands", async ()
 });
 
 test("switchModel records the model the SERVER reports, not the requested name", async () => {
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = '';");
   _stub(window, { loadedName: "resolved-alias" });
 
@@ -55,7 +65,7 @@ test("switchModel records the model the SERVER reports, not the requested name",
 
 test("a superseded load does NOT claim to be the active model", async () => {
   // another model was selected while this one loaded, so the server aborted it
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = '';");
   window.fetch = () => Promise.resolve({
     ok: true, status: 200,
@@ -101,7 +111,7 @@ function _confirmRequiredStub(window, calls) {
 }
 
 test("declining a confirm_required switch does not publish the new model as active", async () => {
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = 'other-model';");
   const calls = [];
   _confirmRequiredStub(window, calls);
@@ -117,7 +127,7 @@ test("declining a confirm_required switch does not publish the new model as acti
 });
 
 test("declining a confirm_required switch clears the sidebar loading status", async () => {
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = 'other-model';");
   _confirmRequiredStub(window, []);
   runScript(window, "confirmDangerAsync = async () => false;");
@@ -133,7 +143,7 @@ test("declining a confirm_required switch clears the sidebar loading status", as
 });
 
 test("confirming a confirm_required switch retries with force and publishes the new active model", async () => {
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = 'other-model';");
   const calls = [];
   _confirmRequiredStub(window, calls);
@@ -151,7 +161,7 @@ test("confirming a confirm_required switch retries with force and publishes the 
 test("picking a model in the sidebar lets the very next chat send through", async () => {
   // no model -> pick one in the sidebar -> send immediately, with no
   // refreshModels() poll in between
-  const { window } = loadApp();
+  const { window } = await loadSettled();
   runScript(window, "modelCache.active = '';");
   const calls = _stub(window);
 
