@@ -55,6 +55,10 @@ function setCoderState(stateKey) {
 }
 
 const CODER_STALL_SECS = 30;
+// The tool_result summary of a call the user refused: its confirm card already
+// narrates it, so the tool card is dropped. Same literal as REJECTED_SUMMARY in
+// agent/execution.py; a timed-out approval has its own summary and keeps its card.
+const REJECTED_SUMMARY = "rejected by user";
 
 export function formatCoderElapsed(totalSecs) {
   const n = Math.max(0, Math.floor(totalSecs));
@@ -926,7 +930,7 @@ export function handleCoderEvent(s, ev) {
         // "Rejected <tool>" (confirm_resolved, resolveConfirmCard) - this
         // tool_call card has no output and nothing left to add, so showing
         // both reads as the same rejection reported twice for one click.
-        if (ev.summary === "rejected by user") {
+        if (ev.summary === REJECTED_SUMMARY) {
           card.remove();
           break;
         }
@@ -946,7 +950,7 @@ export function handleCoderEvent(s, ev) {
         } else if (ev.output) {
           body.appendChild(el("pre", "tool-output", ev.output));
         }
-      } else if (ev.call_id && ev.summary !== "rejected by user") {
+      } else if (ev.call_id && ev.summary !== REJECTED_SUMMARY) {
         // A result for a call that never got a card (stopped or cancelled
         // before it ran): a line of its own, never another tool's card.
         flushAssistantBlock(s);

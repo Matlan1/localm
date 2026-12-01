@@ -192,6 +192,20 @@ def patch_mode_refusal(parent: Any, tool: str) -> Optional[ToolResult]:
     return None
 
 
+def background_terminal_refusal(parent: Any) -> Optional[str]:
+    """Why a background sub-agent cannot start under *parent*, which confirms
+    tools at the terminal, or None when it can. Also the check a caller makes
+    BEFORE asking anyone to approve the spawn."""
+    if (getattr(parent, "confirm_handler", None) is None
+            and not getattr(parent, "auto_approve", True)):
+        return (
+            "spawn_agent_background: this session confirms tools at the terminal, "
+            "and a background sub-agent cannot prompt there while you are still "
+            "working. Use spawn_agent (synchronous) instead, or start the session "
+            "with --yes to pre-approve.")
+    return None
+
+
 def inherit_session_state(parent: Any, child: Any) -> None:
     """Copy the confirmation state that is not a constructor argument from
     *parent* to *child*: whether untrusted content is in context, whether
@@ -582,12 +596,9 @@ def tool_spawn_agent_background(
     # here. An explicit confirm_handler (GUI/web) is a real async channel and is
     # fine; auto_approve means the user already said yes to everything.
     explicit_handler = getattr(_parent_agent, "confirm_handler", None)
-    if explicit_handler is None and not getattr(_parent_agent, "auto_approve", True):
-        return ToolResult.error(
-            "spawn_agent_background: this session confirms tools at the terminal, "
-            "and a background sub-agent cannot prompt there while you are still "
-            "working. Use spawn_agent (synchronous) instead, or start the session "
-            "with --yes to pre-approve.")
+    terminal_refusal = background_terminal_refusal(_parent_agent)
+    if terminal_refusal is not None:
+        return ToolResult.error(terminal_refusal)
 
     # The AUTHORITATIVE ceiling: one shared gate across every kind of concurrent
     # child, so background jobs and worktree-isolated parallel dispatch cannot

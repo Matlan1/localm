@@ -347,6 +347,10 @@ def _repl(agent: Agent) -> None:
             if agent.verbose:
                 traceback.print_exc()
 
+        if getattr(agent, "quit_requested", False) is True:
+            console.print("[dim]Bye.[/dim]")
+            break
+
 
 def _project_path(agent: Agent, arg: str) -> Path:
     """*arg* as a path; a relative one is taken from the project directory."""
@@ -542,7 +546,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                        if not delegated else "No files changed in this tree.")
         else:
             for f in files:
-                badge = "new" if f["created"] else "edited"
+                badge = ("captured (not written)" if f.get("captured")
+                         else "new" if f["created"] else "edited")
                 gone = "" if f["exists"] else "  [red](deleted since)[/red]"
                 console.print(
                     f"  [cyan]{safe_markup(f['path'])}[/cyan]  [dim]{badge}, "

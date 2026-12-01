@@ -523,8 +523,9 @@ class TestPatchModeGuard:
         assert (tmp_path / "a.py").read_text(encoding="utf-8") == "x = 1\n"
         diff = agent.flush_patch()
         assert "-x = 1" in diff and "+x = 2" in diff
-        # Not tracked as a real change.
-        assert agent.changed_files() == []
+        # The captured file is listed among the session's files, though nothing
+        # was written to it.
+        assert [f["path"] for f in agent.changed_files()] == ["a.py"]
 
     def test_search_replace_no_match_reports_uncaptured_not_blocked(self, tmp_path):
         """0 matches is "no change", not "unsupported operation": a real

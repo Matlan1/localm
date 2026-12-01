@@ -77,10 +77,25 @@ class _PersistenceMixin:
         Each entry: ``{path, writes, created, exists, last_tool}`` where
         *created* means the file did not exist before this session touched it
         and *exists* is its current on-disk state (False = since deleted).
+
+        The files patch mode captured a diff for are listed after them, each
+        with ``captured: True``: nothing was written to those, so ``created``
+        is False. Logic that depends on what is on disk (the verify gate, the
+        session record) leaves them out.
         """
         # Snapshot first - the GUI reads this from another thread while the
         # agent loop may be inserting entries.
-        return self._changed_files_of(dict(self._changed_files))
+        written = dict(self._changed_files)
+        out = self._changed_files_of(written)
+        for key, entry in sorted(dict(getattr(self, "_captured_files", {})).items()):
+            if key in written:
+                continue
+            out.append({
+                "path": key, "writes": entry["writes"], "created": False,
+                "exists": (self.cwd / key).is_file(),
+                "last_tool": entry["last_tool"], "captured": True,
+            })
+        return out
 
     def _changed_files_of(self, snapshot: dict) -> list[dict]:
         """:meth:`changed_files` entries for *snapshot*, a copy of

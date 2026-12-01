@@ -230,14 +230,15 @@ def test_ask_user_empty_answer_and_end_of_input(tmp_path, monkeypatch):
     r1 = agent._execute_tool(_call("ask_user", question="q?"), interactive=True)
     r2 = agent._execute_tool(_call("ask_user", question="q?"), interactive=True)
     assert r1.ok and "no answer" in r1.output
-    assert not r2.ok and "input ended" in r2.output
+    assert not r2.ok and "stopping" in r2.output
+    assert agent.stop_pending
 
 
-def test_ask_user_ctrl_c_interrupts_the_turn(tmp_path, monkeypatch):
+def test_ask_user_ctrl_c_stops_the_run(tmp_path, monkeypatch):
     _answers(monkeypatch, KeyboardInterrupt())
     agent = _agent(tmp_path)
-    with pytest.raises(KeyboardInterrupt):
-        agent._execute_tool(_call("ask_user", question="q?"), interactive=True)
+    result = agent._execute_tool(_call("ask_user", question="q?"), interactive=True)
+    assert not result.ok and agent.stop_pending
 
 
 def test_ask_user_caps_a_huge_answer(tmp_path, monkeypatch):
