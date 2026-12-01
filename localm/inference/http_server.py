@@ -7281,7 +7281,7 @@ def _debug_prompt_dump(messages: list, start: int = 0) -> str:
 
 _PROMPT_DUMP_HISTORY_MAX = 8
 _prompt_dump_lock = threading.Lock()
-_prompt_dump_history: "collections.deque[list[str]]" = collections.deque(
+_prompt_dump_history: collections.deque[list[str]] =collections.deque(
     maxlen=_PROMPT_DUMP_HISTORY_MAX)
 
 
