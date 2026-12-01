@@ -169,7 +169,7 @@ class _SessionMixin:
         from ..harness_profiles import agent_gen_overrides, cli_max_tokens
         explicit = {k: self.gen_kwargs[k] for k in self._explicit_gen_kwargs
                     if k in self.gen_kwargs}
-        new_gen_kwargs = {**agent_gen_overrides(model), **explicit}
+        new_gen_kwargs = {**agent_gen_overrides(model, getattr(self, "backend", None)), **explicit}
         if self._max_tokens_explicit is False:
             new_gen_kwargs["max_tokens"] = cli_max_tokens(model)
         elif "max_tokens" in self.gen_kwargs:

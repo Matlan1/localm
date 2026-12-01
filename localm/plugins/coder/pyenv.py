@@ -127,6 +127,25 @@ def _install_hint(venv_name: str) -> str:
     return "%s -m pip install pytest" % (Path(venv_name) / sub)
 
 
+def find_any_python(cwd: Path) -> PythonLookup:
+    """The interpreter that runs *cwd*'s standard-library tests (unittest), or a
+    message saying what to fix.
+
+    Same order as :func:`find_project_python` without the pytest requirement: a
+    project virtual environment, then ``python3`` / ``python`` on PATH outside
+    the project. localm's own interpreter is never used."""
+    cwd = Path(cwd)
+    for name in PROJECT_VENV_NAMES:
+        exe = _venv_python(cwd / name)
+        if exe is not None:
+            return PythonLookup(str(exe))
+    for exe in _path_interpreters(cwd):
+        return PythonLookup(exe)
+    return PythonLookup(None, "No Python interpreter was found for this project: "
+                              "it has no virtual environment (.venv, venv, env) "
+                              "and python/python3 is not on PATH.")
+
+
 def find_project_python(cwd: Path) -> PythonLookup:
     """The interpreter that runs *cwd*'s pytest, or a message saying what to fix."""
     cwd = Path(cwd)

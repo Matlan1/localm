@@ -155,6 +155,7 @@ def resolve_task_config(work_dir: Path, *, model: Optional[str] = None,
             max_tokens = cli_max_tokens(model)
     if temperature is None and "temperature" in proj_cfg:
         temperature = float(proj_cfg["temperature"])
+    repeat_penalty = proj_cfg.get("repeat_penalty")
     if seed is None and "seed" in proj_cfg:
         seed = int(proj_cfg["seed"])
     if not yes and not unattended and proj_cfg.get("auto_approve"):
@@ -187,6 +188,7 @@ def resolve_task_config(work_dir: Path, *, model: Optional[str] = None,
         ("temperature", temperature),
         ("max_tokens", max_tokens),
         ("seed", seed),
+        ("repeat_penalty", repeat_penalty),
     ] if v is not None}
     return TaskConfig(model=model, max_turns=max_turns, auto_approve=yes,
                       always_confirm=frozenset(always_confirm),

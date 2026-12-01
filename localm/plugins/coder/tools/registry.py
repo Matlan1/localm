@@ -651,11 +651,11 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="run_tests",
         fn=tool_run_tests,
         description=(
-            "Run the project test suite. Auto-detects pytest, cargo test, go test, or npm/yarn test "
+            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, or npm/yarn test "
             "from project files. Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, cargo, go, npm, yarn", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
         },
