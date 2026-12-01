@@ -396,18 +396,21 @@ def tool_spawn_agent(
                 and model_not_registered(exc)):
             raise
         child.close()
-        child, prepared = _prepare_child(
+        retry: Any
+        retask: Any
+        retry, retask = _prepare_child(
             cwd, task, name, files, None, max_turns, role, _parent_agent,
             confirm_handler=_inherited_confirm_handler(_parent_agent),
             tool="spawn_agent",
         )
-        if child is None:
-            return prepared
+        if retry is None:
+            return retask
+        child = retry
         child.model_override_note = model_fallback_detail(model, exc)
         if sink is not None:
             child.report_progress = True
             child.progress_sink = sink
-        result_text = child.run_task(prepared)
+        result_text = child.run_task(retask)
     turns_used  = child.turns
 
     # Fold the child's changed-files + failure trace into the parent so a

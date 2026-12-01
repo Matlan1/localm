@@ -367,7 +367,7 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
     # of its own a child would be reported ok on a diff nothing checked. See
     # _isolated_verify_cmd.
     def _build(on: Any) -> Any:
-        built = Agent(**inherited_child_kwargs(
+        built: Any = Agent(**inherited_child_kwargs(
             parent,
             backend=on,
             cwd=child_cwd,
