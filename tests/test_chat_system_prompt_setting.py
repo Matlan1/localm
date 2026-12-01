@@ -107,3 +107,13 @@ def test_an_empty_setting_still_means_no_system_prompt(
     assert captured
     assert "system" not in _roles(captured[0]), (
         "a blank setting must not inject an empty system message")
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

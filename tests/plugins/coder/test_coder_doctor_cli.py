@@ -421,3 +421,13 @@ def test_doctor_is_a_listed_slash_command_and_in_the_help():
     from localm.plugins.coder.cli import repl
     assert "/doctor" in repl._SLASH_COMMANDS
     assert "/doctor" in display.HELP_TEXT
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

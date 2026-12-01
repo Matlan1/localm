@@ -325,3 +325,13 @@ def test_run_autostart_loads_in_process_when_the_new_server_cannot_switch(
     assert "serves qwen2.5-0.5b" in flat and "could not switch" in flat
     assert "not the requested" not in flat
     assert "--no-server" not in flat
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

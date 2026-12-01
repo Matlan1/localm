@@ -370,3 +370,13 @@ class TestTheAutoStartLogIsNotLeftBehind:
         kept = _autostart_logs(tmp_path)
         assert len(kept) == 1
         assert kept[0] in _flat(capsys.readouterr())
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

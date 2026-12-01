@@ -794,6 +794,7 @@ def test_attach_target_for_running_instance(tmp_path):
         "base_url": "https://127.0.0.1:8651/v1",
         "token": "the-token",
         "port": 8651,
+        "host": "0.0.0.0",
         "scheme": "https",
         "mode": "full",
     }
