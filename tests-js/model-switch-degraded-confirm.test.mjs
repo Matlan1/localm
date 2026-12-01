@@ -154,3 +154,49 @@ test("the ask policy's question names what it unloads and what it frees", () => 
     "Loading 'coder' unloads 'chat-model', 'big' (port 9000) of another localm "
     + "instance, which frees about 4000 MB of VRAM.");
 });
+
+const RAM = {
+  status: "confirm_required", model: "coder", reason: "ram_short", ram_free_mb: 261,
+  ram_need_mb: 25343, ram_read_mb: 23295, ram_floor_mb: 2048, peers: [],
+  detail: "server ram text",
+};
+
+async function switchThrough(answers) {
+  const posts = [];
+  const fetchImpl = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.startsWith("/api/models/load")) {
+      posts.push(JSON.parse(opts.body));
+      const answer = answers[Math.min(posts.length - 1, answers.length - 1)];
+      return { ok: true, status: 200, json: async () => answer, text: async () => "" };
+    }
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+  };
+  const { window } = loadApp({ fetchImpl });
+  runScript(window, `
+    window.__asked = [];
+    confirmDangerAsync = async (title, text) => { window.__asked.push(text); return true; };
+    chooseAsync = async () => "unload";
+    window.__p = switchModel("coder");`);
+  const res = await window.__p;
+  return { res, posts, asked: window.__asked };
+}
+
+test("the RAM question shows the server's figures and is answered with ram_ok only", async () => {
+  const { res, posts, asked } = await switchThrough([RAM, { status: "loaded", model: "coder" }]);
+  assert.equal(res.status, "loaded");
+  assert.deepEqual([...asked], ["server ram text"]);
+  assert.deepEqual(posts[1], { model: "coder", ram_ok: true });
+});
+
+test("a RAM question after another answer is asked, not treated as a repeat", async () => {
+  const { res, posts } = await switchThrough([
+    CHOICE, RAM, { status: "loaded", model: "coder" }]);
+  assert.equal(res.status, "loaded");
+  assert.deepEqual(posts[1], { model: "coder", force: true });
+  assert.deepEqual(posts[2], { model: "coder", force: true, ram_ok: true });
+});
+
+test("a RAM question repeated after ram_ok was sent is a failed load", async () => {
+  await assert.rejects(switchThrough([RAM, RAM]), /server ram text/);
+});

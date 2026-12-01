@@ -100,6 +100,9 @@ class CreateSessionRequest(BaseModel):
     # Load the model beside the other models instead of unloading them (the
     # answer to a confirm_required with reason "unload_choice").
     keep_others: bool = False
+    # Load although the weights the CPU reads do not fit the free RAM (the
+    # answer to a confirm_required with reason "ram_short").
+    ram_ok: bool = False
     scope: str | None = None          # glob restricting file-access tools
     dry_run: bool = False             # destructive tools report but don't run
     # The CLI's --interactive-confirm: auto-approve file writes but STILL prompt
@@ -197,6 +200,8 @@ class SetModelRequest(BaseModel):
     force: bool = False
     # Load the model beside the other models instead of unloading them.
     keep_others: bool = False
+    # Load although the weights the CPU reads do not fit the free RAM.
+    ram_ok: bool = False
     # True: the session is always answered by this model. False: it is the
     # preferred model (the GUI's follow-the-loaded-model repoint), and a
     # request it cannot serve is answered by an installed model that can.
@@ -598,7 +603,8 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
 
 
 async def _ensure_model_loaded(request: Request, model: str, *,
-                               force: bool = False, keep_others: bool = False) -> None:
+                               force: bool = False, keep_others: bool = False,
+                               ram_ok: bool = False) -> None:
     """Load *model* as the shared engine through ``app.state.switch_model``.
 
     Returns without loading anything, and without raising, when *model* has an
@@ -606,8 +612,8 @@ async def _ensure_model_loaded(request: Request, model: str, *,
 
     Otherwise returns only when the switch reports ``loaded`` or
     ``already_active``, or reports no status at all (a minimal switch
-    callable). ``force`` and ``keep_others`` are passed to the switch only
-    when True.
+    callable). ``force``, ``keep_others`` and ``ram_ok`` are passed to the switch
+    only when True.
 
     Raises HTTPException, only for a model without a peer route:
       503  no switch_model is wired, or the load was superseded, cancelled or
@@ -615,7 +621,8 @@ async def _ensure_model_loaded(request: Request, model: str, *,
       409  the load needs confirmation; ``detail`` is the switch's
            ``confirm_required`` result (``status``, ``model``, ``detail`` and
            any figures it carries) and a retry with ``force`` proceeds, or with
-           ``keep_others`` for a ``reason`` "unload_choice";
+           ``keep_others`` for a ``reason`` "unload_choice", or with ``ram_ok``
+           for a ``reason`` "ram_short";
       500  the switch raised; an HTTPException it raised passes through
            unchanged.
     """
@@ -629,11 +636,14 @@ async def _ensure_model_loaded(request: Request, model: str, *,
     from localm.plugins.coder.backends.http import HTTPBackend
     request_context_window(model, HTTPBackend.AGENT_CONTEXT_RESERVE)
     try:
+        options: dict = {}
         if keep_others:
-            res = await switch_model(model, keep_others=True)
-        else:
-            res = await (switch_model(model, force=True) if force
-                         else switch_model(model))
+            options["keep_others"] = True
+        elif force:
+            options["force"] = True
+        if ram_ok:
+            options["ram_ok"] = True
+        res = await switch_model(model, **options)
     except HTTPException:
         raise
     except Exception as e:
@@ -767,7 +777,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
                         if req.model not in load_registry():
                             raise HTTPException(404, f"Model not registered: {req.model}")
                         await _ensure_model_loaded(request, req.model, force=req.force,
-                                          keep_others=req.keep_others)
+                                          keep_others=req.keep_others,
+                                          ram_ok=req.ram_ok)
                     _set_session_model(existing, req.model, pinned=True)
                 return {**existing.info(), "resumed": False,
                         "notes": ["Already open - joined the session already "
@@ -792,7 +803,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         if req.model not in load_registry():
             raise HTTPException(404, f"Model not registered: {req.model}")
         await _ensure_model_loaded(request, req.model, force=req.force,
-                                          keep_others=req.keep_others)
+                                          keep_others=req.keep_others,
+                                          ram_ok=req.ram_ok)
 
     from localm.audit import (effective_mode, mode_at_least_as_private, parse_mode,
                               project_mode)
@@ -1227,7 +1239,8 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
             if req.model not in load_registry():
                 raise HTTPException(404, f"Model not registered: {req.model}")
             await _ensure_model_loaded(request, req.model, force=req.force,
-                                          keep_others=req.keep_others)
+                                          keep_others=req.keep_others,
+                                          ram_ok=req.ram_ok)
     elif restricted:
         raise HTTPException(
             403, "Switching models needs the owner key; a scoped key uses the "

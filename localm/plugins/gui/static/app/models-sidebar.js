@@ -1636,13 +1636,15 @@ function _showServedModel() {
   if (modelSelect.value !== shown) modelSelect.value = "";
 }
 
-async function _postLoad(model, force, asChat = false, activate = true, keepOthers = false) {
+async function _postLoad(model, force, asChat = false, activate = true, keepOthers = false,
+                         ramOk = false) {
   const r = await fetch("/api/models/load", {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify({
       model, ...(force ? { force: true } : {}), ...(asChat ? { as_chat: true } : {}),
       ...(activate ? {} : { activate: false }), ...(keepOthers ? { keep_others: true } : {}),
+      ...(ramOk ? { ram_ok: true } : {}),
     }),
   });
   if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
@@ -1757,12 +1759,16 @@ export async function switchModel(model, { local = false, activate = true, selec
     let force = false;
     let asChat = false;
     let keepOthers = false;
+    let ramOk = false;
     data = await _postLoad(model, false, false, activate);
     while (data.status === "confirm_required") {
       const notChat = data.reason === "not_chat_model";
       const unloadAsk = data.reason === "unload_ask";
+      const ramShort = data.reason === "ram_short";
       // A confirm the server repeats after its flag was already sent is a failed load.
-      if (notChat ? asChat : (force || keepOthers)) throw new Error(data.detail || t("sidebar.status.loadFailed"));
+      // The RAM question has a flag of its own, so an answer to another question
+      // (force, keepOthers) neither answers it nor makes it a repeat.
+      if (notChat ? asChat : ramShort ? ramOk : (force || keepOthers)) throw new Error(data.detail || t("sidebar.status.loadFailed"));
       if (data.reason === "unload_choice") {
         const names = _unloadNames(data).join(", ");
         const choice = await chooseAsync(t("models.switch.confirmTitle"), confirmLoadText(data), [
@@ -1773,7 +1779,7 @@ export async function switchModel(model, { local = false, activate = true, selec
         if (choice === "beside") keepOthers = true;
         else force = true;
         setStatus("busy", t("sidebar.status.loading", { model }));
-        data = await _postLoad(model, force, asChat, activate, keepOthers);
+        data = await _postLoad(model, force, asChat, activate, keepOthers, ramOk);
         continue;
       }
       const confirmed = await confirmDangerAsync(
@@ -1784,9 +1790,10 @@ export async function switchModel(model, { local = false, activate = true, selec
           : unloadAsk ? "models.switch.unloadAskLabel" : "models.switch.confirmLabel"));
       if (!confirmed) return _declinedSwitch(model);
       if (notChat) asChat = true;
+      else if (ramShort) ramOk = true;
       else force = true;
       setStatus("busy", t("sidebar.status.loading", { model }));
-      data = await _postLoad(model, force, asChat, activate, keepOthers);
+      data = await _postLoad(model, force, asChat, activate, keepOthers, ramOk);
     }
   } catch (e) {
     // A failed load ends the busy pill and re-reads the server's model state.

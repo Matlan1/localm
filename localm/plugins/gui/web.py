@@ -427,6 +427,10 @@ class LoadModelRequest(BaseModel):
     # "unload_choice"} when the user chose to load beside the other models:
     # nothing is unloaded and the model gets the VRAM that is left.
     keep_others: bool = False
+    # Set on the retry after {"status": "confirm_required", "reason": "ram_short"}:
+    # load although the weights the CPU reads do not fit the free RAM. It answers
+    # that question only and does not let the switch unload other models.
+    ram_ok: bool = False
     # False: make the model resident without making it the active model (the
     # active model stays as it is; see switch_engine's *activate*).
     activate: bool = True

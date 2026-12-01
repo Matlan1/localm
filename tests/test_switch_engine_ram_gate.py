@@ -23,16 +23,21 @@ from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
 from tests.test_eviction_victim_race import GatedEngine
 from tests.test_moe_auto_placement import _backend, _free_fitting, _moe_model
 from tests.test_switch_engine_transition_matrix import (  # noqa: F401
+    GB,
+    NEED,
     _fresh_switch_state,
     _install,
+    _seat,
 )
+from tests.test_vram_eviction_safety import _knobs
 
 PLENTY_RAM = 10 ** 12
 
 
 class PlacingEngine(GatedEngine):
     """A fake engine whose ``predict_placement`` is a real GGUF backend's, under
-    the VRAM and RAM readings the test sets."""
+    the VRAM and RAM readings the test sets; it records the free VRAM the
+    server asked it to predict with (``seen_free``)."""
 
     def __init__(self, display_name, backend, *, free, ram_available):
         super().__init__(display_name)
@@ -40,6 +45,7 @@ class PlacingEngine(GatedEngine):
         self.free = free
         self.ram_available = ram_available
         self.predicted = 0
+        self.seen_free = []
         self.load_calls = 0
 
     def load(self):
@@ -48,6 +54,7 @@ class PlacingEngine(GatedEngine):
 
     def predict_placement(self, *args):
         self.predicted += 1
+        self.seen_free.append(args[0] if args else None)
         with patch.object(GgufBackend, "_split_free_total_bytes",
                           return_value=(None, None, 0)), \
                 patch.object(GgufBackend, "_free_vram_bytes", return_value=self.free), \
@@ -105,17 +112,27 @@ class TestExplicitSwitch:
         assert res["status"] == "loaded"
         assert engine.load_calls == 1 and engine.predicted == 1
 
-    @pytest.mark.parametrize("answer", [{"force": True}, {"keep_others": True}])
-    def test_a_confirmed_load_goes_ahead_and_says_why_in_the_log(
-            self, monkeypatch, tmp_path, caplog, answer):
+    @pytest.mark.parametrize("other", [{}, {"force": True}, {"keep_others": True}])
+    def test_the_answered_question_goes_ahead_and_says_why_in_the_log(
+            self, monkeypatch, tmp_path, caplog, other):
         read = _read_bytes(tmp_path)
         engine = _engine(tmp_path, ram_available=read)
 
         with caplog.at_level(logging.WARNING, logger="localm"):
-            env, res = _switch(monkeypatch, engine, **answer)
+            env, res = _switch(monkeypatch, engine, ram_ok=True, **other)
 
         assert res["status"] == "loaded" and engine.load_calls == 1
         assert any("on the user's confirmation" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.parametrize("other", [{"force": True}, {"keep_others": True}])
+    def test_an_answer_to_another_question_does_not_answer_this_one(
+            self, monkeypatch, tmp_path, other):
+        read = _read_bytes(tmp_path)
+        engine = _engine(tmp_path, ram_available=read)
+
+        env, res = _switch(monkeypatch, engine, **other)
+
+        assert res["reason"] == "ram_short" and engine.load_calls == 0
 
     def test_a_load_that_is_not_an_explicit_switch_is_left_to_the_backend(
             self, monkeypatch, tmp_path):
@@ -202,6 +219,70 @@ class TestExplicitSwitch:
         env, res = _switch(monkeypatch, engine)
 
         assert res["reason"] == "ram_short" and res["peers"] == []
+
+
+class TestNothingIsUnloadedBeforeTheAnswer:
+    """The box holds one idle resident model; the new model fits only after it
+    is evicted (10 GB total, one model fits), and its weights then do not fit
+    free RAM."""
+
+    @staticmethod
+    def _boxed(monkeypatch, tmp_path, **knobs):
+        victim = GatedEngine("model-a")
+        victim.vram_load_bytes = 6 * GB
+        read = _read_bytes(tmp_path)
+        engine = _engine(tmp_path, ram_available=read)
+        env = _install(monkeypatch, {"model-a": victim, "model-b": engine})
+        if knobs:
+            _knobs(monkeypatch, **knobs)
+        _seat("model-a", victim, active=True)
+        return victim, engine, env
+
+    def test_declining_leaves_the_resident_model_loaded(self, monkeypatch, tmp_path):
+        victim, engine, env = self._boxed(monkeypatch, tmp_path)
+
+        res = asyncio.run(hs.switch_engine("model-b", env.factory))
+
+        assert res["reason"] == "ram_short"
+        assert victim.loaded and victim.unload_calls == 0
+        assert hs._engines == {"model-a": victim}
+        assert hs._active_model_name == "model-a"
+        assert engine.load_calls == 0
+
+    def test_the_placement_is_predicted_with_the_vram_the_eviction_would_free(
+            self, monkeypatch, tmp_path):
+        victim, engine, env = self._boxed(monkeypatch, tmp_path)
+
+        asyncio.run(hs.switch_engine("model-b", env.factory))
+
+        assert engine.seen_free == [10 * GB - NEED + 6 * GB]
+
+    def test_answering_then_evicts_and_loads(self, monkeypatch, tmp_path):
+        victim, engine, env = self._boxed(monkeypatch, tmp_path)
+
+        res = asyncio.run(hs.switch_engine("model-b", env.factory, ram_ok=True))
+
+        assert res["status"] == "loaded" and engine.load_calls == 1
+        assert victim.unload_calls == 1 and "model-a" not in hs._engines
+
+    def test_the_answer_does_not_make_the_switch_unload_under_the_never_policy(
+            self, monkeypatch, tmp_path):
+        victim, engine, env = self._boxed(monkeypatch, tmp_path, unload_for_room="never")
+
+        res = asyncio.run(hs.switch_engine("model-b", env.factory, ram_ok=True))
+
+        assert res["reason"] == "unload_choice"
+        assert victim.loaded and victim.unload_calls == 0
+        assert engine.load_calls == 0
+
+    def test_the_never_policy_plans_no_eviction(self, monkeypatch, tmp_path):
+        victim, engine, env = self._boxed(monkeypatch, tmp_path, unload_for_room="never")
+
+        res = asyncio.run(hs.switch_engine("model-b", env.factory))
+
+        assert res["reason"] == "ram_short"
+        assert engine.seen_free == [None]
+        assert victim.loaded and victim.unload_calls == 0
 
 
 class TestPureDecisions:
