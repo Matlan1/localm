@@ -1312,15 +1312,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 _tgt = instances.attach_target(home_dir(), _root)
             except Exception:
                 _tgt = None
-            if _tgt:
-                from localm.peer_routing import peer_listener_is_ours
-                if not peer_listener_is_ours(_tgt.get("host"), _tgt.get("port")):
-                    print_warning(
-                        f"The process listening on port {_tgt.get('port')} is "
-                        "not run by this OS user, so the instance registered "
-                        "there is not used and its token is not sent.",
-                        to_stderr=machine_output)
-                    _tgt = None
+            from localm.peer_routing import attach_target_if_ours
+            _tgt = attach_target_if_ours(_tgt)
             if _tgt:
                 attach_key = _attach_credential(api_key, _api_key_explicit,
                                                 _tgt.get("token"))

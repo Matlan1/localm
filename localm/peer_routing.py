@@ -185,6 +185,22 @@ def peer_listener_is_ours(host: Optional[str], port: object) -> bool:
     return port_owned_by_current_user(port, dial_host(host))
 
 
+def attach_target_if_ours(target: Optional[dict]) -> Optional[dict]:
+    """*target* (``instances.attach_target``'s answer) when the process
+    listening on its port is run by this OS user, else None after a WARNING
+    naming the port. A caller sends the instance's token only to what this
+    returns."""
+    if not target:
+        return None
+    if peer_listener_is_ours(target.get("host"), target.get("port")):
+        return target
+    logger.warning(
+        "attach refused: the process listening on port %s is not run by this "
+        "OS user (or its owner cannot be read), so the instance registered "
+        "there is not used and its token is not sent", target.get("port"))
+    return None
+
+
 def local_identity(registry: dict, model_name: str) -> dict:
     """*model_name*'s file identity in this instance's *registry*:
     ``{"path", "size", "sha256"}``, each None when unknown. Same shape the

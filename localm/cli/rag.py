@@ -565,7 +565,9 @@ def _cli_rag_embed_fn(url):
         try:
             from localm import instances
             from localm.config import home_dir
-            entry = instances.attach_target(home_dir(), instances.resolve_root_dir())
+            from localm.peer_routing import attach_target_if_ours
+            entry = attach_target_if_ours(instances.attach_target(
+                home_dir(), instances.resolve_root_dir()))
             base = instances.attach_url(entry) if entry else None
         except Exception:
             base = None
