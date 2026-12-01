@@ -82,6 +82,20 @@ def _event_output(text: str) -> str:
             + text[-tail:])
 
 
+def prompt_end_phrase(ended: str) -> str:
+    """How an ended approval prompt reads to the model."""
+    if ended == PROMPT_EXIT:
+        return "the user stopped the run at the approval prompt"
+    return "the approval prompt was ended without an answer"
+
+
+def prompt_end_audit_summary(ended: str) -> str:
+    """How an ended approval prompt reads in the audit."""
+    if ended == PROMPT_EXIT:
+        return "stopped by the user (/exit)"
+    return "the approval prompt was ended without an answer"
+
+
 def _audit_state() -> dict:
     """The audit bookkeeping of the call the calling thread is executing."""
     state = getattr(_CALL_CONTEXT, "audit", None)
@@ -639,6 +653,20 @@ class _ExecutionMixin:
         self._audit.tool_result(call.name, result.ok, result.summary)
         _audit_state()["resulted"] = True
 
+    def _audit_refused(self, call: ToolCall, summary: str) -> None:
+        """Record a call refused before it ran as one audit tool_call and one
+        tool_result carrying *summary*, so the audit holds every call the
+        model made."""
+        args = call.args if isinstance(call.args, dict) else {}
+        self._audit_tool_call(ToolCall(name=call.name, args=args, raw="",
+                                       start=0, end=0))
+        self._audit_result_as(call, summary)
+
+    def _audit_result_as(self, call: ToolCall, summary: str) -> None:
+        """Write the audit tool_result of a failed *call* with *summary*."""
+        self._audit.tool_result(call.name, False, summary)
+        _audit_state()["resulted"] = True
+
     def _execute_tool_body(self, call: ToolCall, interactive: bool) -> ToolResult:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
         # A cancelled run executes nothing, whatever the model emits.
@@ -648,6 +676,7 @@ class _ExecutionMixin:
                 f"({self.cancel_reason}).")
             if interactive:
                 print_tool_error(call.name, result.output)
+            self._audit_refused(call, "not run: the run was cancelled")
             self._emit("tool_result", tool=call.name, ok=False,
                        summary="not run: the run was cancelled")
             return result
@@ -658,6 +687,7 @@ class _ExecutionMixin:
                 f"{call.name} was not run: the run was stopped.")
             if interactive:
                 print_tool_error(call.name, result.output)
+            self._audit_refused(call, "not run: the run was stopped")
             self._emit("tool_result", tool=call.name, ok=False,
                        summary="not run: the run was stopped")
             return result
@@ -671,6 +701,7 @@ class _ExecutionMixin:
                 f"'{call.name}' is disabled for this session and was not run.")
             if interactive:
                 print_tool_error(call.name, result.output)
+            self._audit_refused(call, "not run: disabled for this session")
             self._emit("tool_result", tool=call.name, ok=False,
                        summary="not run: disabled for this session")
             return result
@@ -681,12 +712,12 @@ class _ExecutionMixin:
         # INTERSECTION - a skill can only subtract, never hand back a tool the
         # operator disabled. No "tool_result" event is emitted here: no
         # "tool_call" event has been emitted yet (that happens after the registry
-        # lookup), so a result would have no call to attach to. The audit notice
-        # carries the refusal instead.
+        # lookup), so a result would have no call to attach to.
         skill_denial = self._skill_gate_denial(call.name)
         if skill_denial is not None:
             result = ToolResult.error(skill_denial)
             self._audit.notice("skill_tool_denied", skill_denial)
+            self._audit_refused(call, result.summary)
             if interactive:
                 print_tool_error(call.name, result.output)
             return result
@@ -699,6 +730,7 @@ class _ExecutionMixin:
             if plan_refusal is not None:
                 result = self._track_plan_refusal(call, plan_refusal)
                 self._audit.notice("plan_mode_refused", plan_refusal)
+                self._audit_refused(call, result.summary)
                 if interactive:
                     print_tool_error(call.name, result.output)
                 return result
@@ -708,6 +740,7 @@ class _ExecutionMixin:
                 f"Unknown tool '{call.name}'. "
                 f"Available: {', '.join(TOOL_REGISTRY)}"
             )
+            self._audit_refused(call, result.summary)
             if interactive:
                 print_tool_error(call.name, result.output)
             return result
@@ -1139,9 +1172,10 @@ class _ExecutionMixin:
                     if interactive:
                         _agent.print_warning(f"[stopped: {ended}]")
                     err_msg = (
-                        f"{call.name} was not run: the approval prompt was "
-                        "ended without an answer, so the run is stopping.")
+                        f"{call.name} was not run: {prompt_end_phrase(ended)}, "
+                        "so the run is stopping.")
                     summary = f"stopped: {ended}"
+                    self._audit_result_as(call, prompt_end_audit_summary(ended))
                 elif unanswered:
                     err_msg = (
                         f"{call.name} was not run: nobody answered the approval "
@@ -1586,7 +1620,7 @@ class _ExecutionMixin:
             ended = consume_prompt_ended()
             if ended:
                 self._stop_for_prompt_end(ended)
-                return "the approval prompt was ended without an answer"
+                return prompt_end_phrase(ended)
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
             return "the user declined to run it"
