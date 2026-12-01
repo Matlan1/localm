@@ -964,17 +964,6 @@ def _engine_factories(model, *, ctx, gpu_layers, mmproj, device):
     return _engine_for, _make_engine
 
 
-def _apply_context_reserve(engine, tokens) -> None:
-    """Make *engine*'s first load keep *tokens* of context usable, so a client
-    that needs that window finds it already loaded. No effect when *engine* is
-    None, *tokens* is empty, or the engine's backend cannot reserve a window."""
-    if engine is None or not tokens:
-        return
-    can = getattr(engine, "can_reserve_context", None)
-    if callable(can) and can() is True:
-        engine.reserve_context(int(tokens))
-
-
 def _build_startup_engine(console, engine_for, model, info, *, mmproj,
                           api_mode: bool):
     """Construct the startup model's unloaded Engine with --mmproj, else its
@@ -1377,18 +1366,13 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "safety). Implies --new.")
 @click.option("--api-mode", is_flag=True,
               help="Run as an API server only (do not mount the Web GUI).")
-@click.option("--context-reserve", "context_reserve", default=None,
-              type=click.IntRange(1), hidden=True,
-              help="Context window (tokens) the startup model's first load "
-                   "keeps usable. Passed by `localm coder` when it starts this "
-                   "server.")
 @click.option("--mmproj", default=None,
               help="Path to multimodal projector file (for LLaVA).")
 @click.option("--device", default=None,
               help="Explicit device (e.g., cuda:0, metal).")
 def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, debug,
          mode, keep_diagnostics, insecure, no_tls, tls_cert, tls_key, show_qr,
-         project, force_new, isolated, api_mode, context_reserve, mmproj, device):
+         project, force_new, isolated, api_mode, mmproj, device):
     """Open the localm web GUI - chat and the coder agent in your browser.
 
     \b
@@ -1429,7 +1413,6 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     if not model_less:
         engine, model_less = _build_startup_engine(
             console, engine_for, model, info, mmproj=mmproj, api_mode=api_mode)
-        _apply_context_reserve(engine, context_reserve)
     app = _build_app(engine, make_engine, plan, api_mode=api_mode)
     open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, model_less=model_less)
 
