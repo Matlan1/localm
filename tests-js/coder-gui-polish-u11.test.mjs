@@ -72,6 +72,44 @@ test("the continue button says 1 turn and 2 turns", async () => {
   assert.match(label(), /\(2 turns, /);
 });
 
+test("the continue button names whether the last session finished or was interrupted", async () => {
+  let state = "finished";
+  const { window } = loadApp({ fetchImpl: async (url) => {
+    if (String(url).includes("/api/coder/resumable")) {
+      return json({ resumable: true, turns: 3, state, interrupted_at: "2026-11-20T10:00:00" });
+    }
+    return json({});
+  } });
+  window.document.getElementById("setup-cwd").value = "Z:/proj";
+  const label = () => [...window.document.querySelectorAll("button")]
+    .map((b) => b.textContent).find((x) => x.startsWith("Continue last session ("));
+  await window.refreshResumable();
+  assert.match(label(), /\(finished, 3 turns, /);
+  state = "interrupted";
+  await window.refreshResumable();
+  assert.match(label(), /\(interrupted, 3 turns, /);
+});
+
+test("the continue button says a finished session is saved too when it continues an interrupted one", async () => {
+  let alternative = { id: "b", state: "finished", turns: 4 };
+  const { window } = loadApp({ fetchImpl: async (url) => {
+    if (String(url).includes("/api/coder/resumable")) {
+      return json({ resumable: true, turns: 2, state: "interrupted", alternative,
+                    interrupted_at: "2026-11-20T10:00:00" });
+    }
+    return json({});
+  } });
+  window.document.getElementById("setup-cwd").value = "Z:/proj";
+  const button = () => [...window.document.querySelectorAll("button")]
+    .find((b) => b.textContent.startsWith("Continue last session ("));
+  await window.refreshResumable();
+  assert.match(button().textContent, /\(interrupted, 2 turns, /);
+  assert.match(button().title, /finished, 4 turns/);
+  alternative = undefined;
+  await window.refreshResumable();
+  assert.equal(button().title, "");
+});
+
 test("a non-owner is told lessons and hooks are owner only", async () => {
   const { window } = loadApp({ fetchImpl: async (url) => {
     const u = String(url);

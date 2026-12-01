@@ -752,3 +752,33 @@ def test_recap_rows_names_tools_and_still_drops_empty_turns():
         'Reading it.\n<tool_call>{"name": "read_file", "args": {}}</tool_call>')}],
         names)
     assert [r["text"] for r in rows] == ["Reading it."]
+
+
+def test_probe_names_an_interrupted_session_hidden_behind_a_newer_finished_one(
+        tmp_path, monkeypatch):
+    from localm.plugins.coder.agent.checkpoint import _checkpoint_path_for
+    proj = tmp_path / "proj"; proj.mkdir()
+    app = _coder_app(tmp_path, monkeypatch, api_key="ownersecret")
+    app.state.root_dir = str(proj)
+    owner = {"Authorization": "Bearer ownersecret"}
+    msgs = [{"role": "user", "content": "task"},
+            {"role": "assistant", "content": "answer"}]
+
+    with TestClient(app) as client:
+        ids = []
+        for n, finished in enumerate((False, True)):
+            made = client.post("/api/coder/sessions", headers=owner,
+                               json={"cwd": str(proj), "mode": "log"})
+            assert made.status_code == 200
+            sess = app.state.coder_sessions.get(made.json()["id"])
+            sess.agent.__dict__["_run_finished"] = finished
+            _seed_checkpoint(app, made.json()["id"], msgs)
+            os.utime(_checkpoint_path_for(proj, sess.checkpoint_id),
+                     (1_000_000 * (n + 1), 1_000_000 * (n + 1)))
+            ids.append(sess.checkpoint_id)
+
+        probe = client.get("/api/coder/resumable",
+                           headers=owner, params={"cwd": str(proj)}).json()
+        assert probe["state"] == "interrupted" and probe["id"] == ids[0]
+        assert probe["alternative"]["id"] == ids[1]
+        assert probe["alternative"]["state"] == "finished"

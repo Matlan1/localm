@@ -753,6 +753,13 @@ export const I18N_EN = {
   "coder.session.continueLast": "Continue last session",
   "coder.session.continueLastDetail.one": "Continue last session ({turns} turn, {when})",
   "coder.session.continueLastDetail.other": "Continue last session ({turns} turns, {when})",
+  "coder.session.continueLastFinished.one": "Continue last session (finished, {turns} turn, {when})",
+  "coder.session.continueLastFinished.other": "Continue last session (finished, {turns} turns, {when})",
+  "coder.session.continueLastInterrupted.one": "Continue last session (interrupted, {turns} turn, {when})",
+  "coder.session.continueLastInterrupted.other": "Continue last session (interrupted, {turns} turns, {when})",
+  "coder.session.continueLastAlt": "The last saved session here ({kind}, {turns} turns) is another one: continue it from Past sessions.",
+  "coder.session.kind.finished": "finished",
+  "coder.session.kind.interrupted": "interrupted",
   "coder.session.continueTitle": "Continue this session",
   "coder.session.daysAgo": "{days}d ago",
   "coder.session.deleteConfirmBody":

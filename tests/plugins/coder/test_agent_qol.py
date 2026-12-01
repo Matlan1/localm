@@ -451,12 +451,15 @@ class TestCheckpoint:
                   if r.levelno >= logging.WARNING]
         assert any(str(target) in m for m in warned), warned
 
-    def test_clean_finish_discards_checkpoint(self, tmp_path):
+    def test_clean_finish_replaces_the_checkpoint_with_a_finished_one(self, tmp_path):
         agent = _make_agent(tmp_path, ["Done."], mode=SessionMode.LOG)
         agent._messages = [{"role": "user", "content": "stale"}]
         agent.save_checkpoint()
         agent.run_task("finish cleanly")
-        assert not agent._checkpoint_path.exists()
+        data = agent.load_checkpoint()
+        assert data is not None and data["state"] == "finished"
+        assert "finish cleanly" in str(data["messages"])
+        assert "stale" in str(data["messages"])
 
 
 # ---------------------------------------------------------------------------

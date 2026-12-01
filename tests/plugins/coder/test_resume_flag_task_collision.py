@@ -61,7 +61,7 @@ def test_bare_resume_with_no_saved_session_is_unaffected(tmp_path, monkeypatch):
     result = _invoke(tmp_path, monkeypatch, "--resume")
     assert result.exit_code == 0, result.output
     assert result.exception is None
-    assert "No interrupted session found to resume." in result.output
+    assert "No saved session found to resume." in result.output
     assert "checkpoint id" not in result.output
 
 

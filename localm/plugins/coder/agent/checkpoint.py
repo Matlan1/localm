@@ -42,6 +42,19 @@ def _project_map_path_for(cwd) -> Path:
     ``save_cache`` for the read/write side."""
     return _project_dir_for(cwd) / _PROJECT_MAP_NAME
 
+#: A checkpoint's "state": the run it holds ended normally (``finished``) or was
+#: cut off before it ended (``interrupted``). A file with no "state" key was
+#: written by a build that only kept interrupted sessions, so it reads as
+#: interrupted.
+STATE_FINISHED = "finished"
+STATE_INTERRUPTED = "interrupted"
+
+
+def checkpoint_state(data: dict) -> str:
+    """``STATE_FINISHED`` or ``STATE_INTERRUPTED`` for a parsed checkpoint."""
+    return STATE_FINISHED if data.get("state") == STATE_FINISHED else STATE_INTERRUPTED
+
+
 _ID_OK = re.compile(r"\A[A-Za-z0-9_-]{1,64}\Z")
 
 
@@ -158,6 +171,7 @@ def _entry_from_checkpoint(checkpoint_id: str, data: dict) -> dict:
     return {
         "id": checkpoint_id,
         "title": data.get("title") or "(untitled session)",
+        "state": checkpoint_state(data),
         "interrupted_at": data.get("interrupted_at"),
         "turns": data.get("turns", len(data["messages"])),
         "total_tokens": data.get("total_tokens", 0),
@@ -202,19 +216,36 @@ def list_checkpoints(cwd) -> list:
     dated.sort(key=lambda t: t[0], reverse=True)
     return [_entry_from_checkpoint(cid, data) for _mtime, cid, data in dated]
 
+def pick_resume_entry(entries: list) -> Optional[dict]:
+    """The row of *entries* (newest first) that a bare resume continues: the
+    newest INTERRUPTED session when there is one, so a newer finished session
+    never hides unfinished work; otherwise the newest."""
+    for e in entries:
+        if e["state"] == STATE_INTERRUPTED:
+            return e
+    return entries[0] if entries else None
+
+
 def checkpoint_info(cwd) -> Optional[dict]:
-    """Summary of the MOST RECENT saved checkpoint for *cwd* across every
-    session id, then the legacy single-file locations - used by the GUI resume
-    probe without building an Agent. The zero-argument default answers "my last
-    conversation here"; see ``list_checkpoints`` for choosing among all of
-    them."""
+    """Summary of the session a bare resume continues for *cwd* (see
+    ``pick_resume_entry``), then the legacy single-file locations - used by the
+    GUI resume probe and the REPL banner without building an Agent. When that
+    is an interrupted session and a finished one is saved as well, the newest
+    finished one rides along under ``alternative``; see ``list_checkpoints`` for
+    choosing among all of them."""
     entries = list_checkpoints(cwd)
-    if entries:
-        return entries[0]
+    picked = pick_resume_entry(entries)
+    if picked is not None:
+        if picked["state"] == STATE_INTERRUPTED:
+            finished = next((e for e in entries if e["state"] == STATE_FINISHED), None)
+            if finished is not None:
+                return {**picked, "alternative": finished}
+        return picked
     for p in (_legacy_home_checkpoint_path_for(cwd), _legacy_checkpoint_path_for(cwd)):
         data = _read_checkpoint(p)
         if data is not None:
             return {
+                "state": checkpoint_state(data),
                 "interrupted_at": data.get("interrupted_at"),
                 "turns": data.get("turns", len(data["messages"])),
                 "total_tokens": data.get("total_tokens", 0),
@@ -242,6 +273,86 @@ def delete_checkpoint(cwd, checkpoint_id: str) -> bool:
     if os.path.lexists(p):
         raise OSError(f"{p.name} is still present after deleting it")
     return True
+
+
+#: How many finished sessions a project keeps. Older ones are pruned when a
+#: newer run finishes, so finished sessions do not pile up; a session that is
+#: live is never pruned, and the margin covers a session open in another process
+#: (a terminal REPL) that this process cannot see.
+FINISHED_SESSIONS_KEPT = 5
+
+#: save_checkpoint writes "state" right after "version", so a finished file
+#: carries it in its first bytes and a prune can tell without parsing the file.
+_STATE_PEEK_BYTES = 256
+_FINISHED_HEAD = re.compile(rb'"state"\s*:\s*"finished"')
+
+_live_id_providers: list = []
+
+
+def register_live_checkpoint_ids(provider) -> None:
+    """Register a callable returning the checkpoint ids of the sessions that are
+    open in this process (the GUI's session registry), so pruning leaves them."""
+    if provider not in _live_id_providers:
+        _live_id_providers.append(provider)
+
+
+def _live_checkpoint_ids() -> set:
+    live: set = set()
+    for provider in list(_live_id_providers):
+        try:
+            live.update(provider())
+        except Exception:
+            logger.warning("coder: a live-session provider failed; its sessions "
+                           "are treated as not live for this prune", exc_info=True)
+    return live
+
+
+def prune_finished_checkpoints(cwd, keep_id: str,
+                               keep: int = FINISHED_SESSIONS_KEPT) -> int:
+    """Delete the oldest FINISHED checkpoints of *cwd*'s project beyond the
+    newest *keep*. *keep_id* and every session live in this process are never
+    deleted, and interrupted checkpoints are never touched. Returns how many
+    files were removed; a file that cannot be removed is logged and left."""
+    d = _project_dir_for(cwd)
+    if not d.is_dir():
+        return 0
+    finished = []
+    for p in _checkpoint_files(d):
+        try:
+            with open(p, "rb") as fh:
+                head = fh.read(_STATE_PEEK_BYTES)
+            if _FINISHED_HEAD.search(head) is None:
+                continue
+            finished.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    finished.sort(key=lambda t: t[0], reverse=True)
+    protected = _live_checkpoint_ids() | {keep_id}
+    removed = 0
+    for _mtime, p in finished[max(keep, 0):]:
+        if p.stem in protected:
+            continue
+        try:
+            p.unlink(missing_ok=True)
+            removed += 1
+        except OSError as e:
+            logger.warning("coder: could not remove the older finished session "
+                           "%s: %s", p.name, e)
+    return removed
+
+
+def describe_saved_session(data: dict) -> str:
+    """The one sentence the CLI, the REPL and the GUI feed share for a session
+    just restored from *data*: which kind it is and what comes next."""
+    finished = checkpoint_state(data) == STATE_FINISHED
+    title = data.get("title")
+    label = f' "{title}"' if title else ""
+    kind = "finished" if finished else "interrupted"
+    when = data.get("interrupted_at") or "unknown time"
+    tail = ("Your next message continues this conversation." if finished
+            else "Continue where you left off.")
+    return (f"Resumed session{label} ({kind}, {data.get('turns', '?')} turns, "
+            f"saved {when}). {tail}")
 
 
 def delete_project_checkpoints(cwd) -> int:
