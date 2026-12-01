@@ -10,7 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
-import { confirmLoadText, maybeRoutePeer, modelCache, refreshModels } from "./models-sidebar.js";
+import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, refreshModels } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
 import { composerEnterToSend, saveTextFile } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
@@ -1427,26 +1427,22 @@ async function _confirmModelLoad(detail) {
   return ramShort ? { ram_ok: true } : { force: true };
 }
 
-// Posts *body* with *post* and, while the server answers confirm_required,
-// asks (_confirmModelLoad) and posts again with the answer added to *body*.
-// Resolves to {r, data} of the last answer, or null when the user stopped. A
-// confirm of a reason the user already answered in this call is a failed load
-// (it throws the server's text), so a server that keeps asking cannot loop.
+// Posts *body* with *post* through the model picker's confirm loop
+// (confirmLoadLoop): while the server answers confirm_required, asks
+// (_confirmModelLoad) and posts again with the answers added to *body*.
+// Resolves to {r, data} of the last answer, or null when the user stopped; a
+// reason answered twice throws the server's text.
 async function _postConfirmingModelLoad(post, body) {
-  let r = await post(body);
-  let data = await r.json().catch(() => ({}));
-  const answered = new Set();
-  while (_needsModelConfirm(r, data)) {
-    const reason = data.detail.reason || "";
-    if (answered.has(reason)) throw new Error(_detailText(data) || r.statusText);
-    answered.add(reason);
-    const retry = await _confirmModelLoad(data.detail);
-    if (!retry) return null;
-    Object.assign(body, retry);
-    r = await post(body);
-    data = await r.json().catch(() => ({}));
-  }
-  return { r, data };
+  const done = await confirmLoadLoop({
+    post: async (answers) => {
+      const r = await post({ ...body, ...answers });
+      return { r, data: await r.json().catch(() => ({})) };
+    },
+    question: ({ r, data }) => (_needsModelConfirm(r, data) ? data.detail : null),
+    ask: (detail) => _confirmModelLoad(detail),
+    repeatError: (detail, { r, data }) => _detailText(data) || r.statusText,
+  });
+  return done ? done.resp : null;
 }
 
 // The server's error text, whether detail is a string, a {detail} object, or
