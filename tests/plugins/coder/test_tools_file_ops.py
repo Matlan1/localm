@@ -154,8 +154,9 @@ class TestWriteFile:
 
     def test_syntax_error_in_python_surfaced(self, tmp_path):
         r = tool_write_file(tmp_path, "broken.py", "def foo(\n  pass\n")
-        assert r.ok  # write succeeds even with syntax error
-        assert "syntax" in r.output.lower() or "syntax" in r.summary.lower()
+        assert not r.ok
+        assert "syntax" in r.output.lower()
+        assert not (tmp_path / "broken.py").exists()
 
     def test_valid_python_no_syntax_warning(self, tmp_path):
         r = tool_write_file(tmp_path, "valid.py", "def foo(): pass\n")

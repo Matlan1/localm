@@ -89,7 +89,8 @@ class TestWriteFile:
 
     def test_syntax_error_is_left_to_the_syntax_check(self, tmp_path, spawns):
         r = _write(tmp_path, content="def broken(:\n")
-        assert "[syntax check]" in r.output
+        assert not r.ok
+        assert "Python syntax error" in r.output
         assert "[ruff" not in r.output
         assert spawns == []
 

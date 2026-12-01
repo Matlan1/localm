@@ -253,9 +253,7 @@ def _scan_clike(text: str, lang: _Lang) -> Optional[str]:
         if not stack:
             raise _Unreadable
         opener = stack[-1][0]
-        if opener == "${" and c == "}":
-            stack.pop()
-        elif opener == want:
+        if opener == "${" and c == "}" or opener == want:
             stack.pop()
         else:
             raise _Unreadable
