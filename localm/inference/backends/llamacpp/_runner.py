@@ -987,6 +987,9 @@ class ModelRunner:
             logger.error("gguf worker native fault trace:\n%s", trace)
             first = trace.splitlines()[0].strip()
             report = (native, f" Native fault: {first} ({native_fault_hint()}).")
+        if native:
+            from ._gpu_targets import unsupported_gpu_detail
+            report = (native, unsupported_gpu_detail() + report[1])
         if proc is not None:
             self._death_cache = (proc, report)
         return report

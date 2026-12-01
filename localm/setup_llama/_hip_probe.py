@@ -3,7 +3,7 @@
 folder reports, one per line. Run in a child interpreter by
 :func:`localm.setup_llama.hip_libraries.gpu_archs`:
 
-    python -I _hip_probe.py <folder holding amdhip64_*.dll>
+    python -I _hip_probe.py <folder holding amdhip64_*.dll or libamdhip64.so*>
 
 Exit 0 with the names (none when the runtime finds no GPU), 2 when the runtime
 does not load or the device count fails, with the reason on stderr. Imports
@@ -39,17 +39,19 @@ def arch_from_properties(props: bytes) -> Optional[str]:
     return m.group(1).decode("ascii") if m else None
 
 
-def _runtime(folder: Path) -> Optional[Path]:
-    """The HIP runtime DLL in *folder* (the highest-numbered ``amdhip64_*.dll``)."""
-    found = sorted(folder.glob("amdhip64_*.dll"))
+def runtime_in(folder: Path) -> Optional[Path]:
+    """The HIP runtime library in *folder*: the highest-numbered
+    ``amdhip64_*.dll`` (Windows) or ``libamdhip64.so*`` (Linux), None when
+    there is none."""
+    found = sorted(folder.glob("amdhip64_*.dll")) or sorted(folder.glob("libamdhip64.so*"))
     return found[-1] if found else None
 
 
 def main(argv: list) -> int:
     folder = Path(argv[1])
-    runtime = _runtime(folder)
+    runtime = runtime_in(folder)
     if runtime is None:
-        sys.stderr.write(f"no amdhip64_*.dll in {folder}")
+        sys.stderr.write(f"no HIP runtime library in {folder}")
         return 2
     try:
         add_dll_directory = getattr(os, "add_dll_directory", None)
