@@ -895,8 +895,10 @@ ws     ::= [ \t\n\r]*
 
     def _compaction_say(self, text: str) -> None:
         """Announce a compaction step: an ``info`` event, plus the progress
-        sink or the console when no event sink is set."""
+        sink or the console when no event sink is set. The audit trail gets a
+        ``compaction`` notice with the same text."""
         self._emit("info", text=text)
+        self._audit.notice("compaction", text)
         if getattr(self, "on_event", None) is None:
             if getattr(self, "progress_sink", None) is not None:
                 self._say_progress(text)

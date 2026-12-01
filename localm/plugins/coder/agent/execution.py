@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from ..display import (
-    ActivitySpinner, console, consume_confirm_always, consume_reject_reason,
-    offering_session_allow, print_info, print_progress_tool_call,
+    ActivitySpinner, console, consume_confirm_always,
+    consume_prompt_ended, consume_reject_reason, offering_session_allow, print_info, print_progress_tool_call,
     requiring_exact_approval,
     print_tool_call, print_tool_error, print_tool_result, reset_diff_preview,
     tool_call_text,
@@ -57,6 +57,13 @@ _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
 _CALL_SEQUENCE = itertools.count(1)
 
+# The tool_result summaries the GUI tells apart (coder.js REJECTED_SUMMARY):
+# a user's "no" has its own confirm card, a timed-out card is not a refusal.
+REJECTED_SUMMARY = "rejected by user"
+APPROVAL_TIMEOUT_SUMMARY = "approval timed out"
+# User rejections in a row that stop the run (the loop's no-progress breaker).
+_REJECTED_ABORT = 4
+
 
 # The most characters of a tool's output a tool_result event carries.
 _EVENT_OUTPUT_MAX = 4000
@@ -72,6 +79,12 @@ def _event_output(text: str) -> str:
     head = _EVENT_OUTPUT_MAX - tail
     return (text[:head] + f"\n[... {len(text) - head - tail} characters not shown here ...]\n"
             + text[-tail:])
+
+
+def _audit_state() -> dict:
+    """The audit bookkeeping of the call the calling thread is executing."""
+    state = getattr(_CALL_CONTEXT, "audit", None)
+    return state if state is not None else {"called": False, "resulted": False}
 
 
 def current_call_id() -> Optional[str]:
@@ -246,6 +259,15 @@ class _ExecutionMixin:
         _project_map: Any
         patch_mode: bool
         _user_declines: int
+        _global_error_streak: int
+        _abort_no_progress: bool
+        _stop_requested: bool
+        detached: bool
+        parent: Any
+        _changed_files: dict
+
+        def _record_changed_file(self, path_arg: str, old_content: bytes | None,
+                                 tool: str) -> None: ...
         _lenient_denials: int
         _writing_commands: int
         _answered_with_example: set
@@ -276,6 +298,11 @@ class _ExecutionMixin:
         def disabled_tools(self) -> frozenset: ...
 
         def _emit(self, event_type: str, **data) -> None: ...
+
+    # Consecutive tool calls the user refused at an approval prompt, and why the
+    # run was told to stop (read by the loop's stopped text).
+    _reject_run: int = 0
+    _stop_reason: str = ""
 
     def _scope_rel(self, value: str) -> Optional[str]:
         """
@@ -573,11 +600,39 @@ class _ExecutionMixin:
 
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         previous = getattr(_CALL_CONTEXT, "call_id", None)
+        previous_audit = getattr(_CALL_CONTEXT, "audit", None)
         _CALL_CONTEXT.call_id = f"c{next(_CALL_SEQUENCE)}"
+        audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
         try:
-            return self._execute_tool_body(call, interactive)
+            result = self._execute_tool_body(call, interactive)
+        except BaseException as exc:
+            self._audit_unanswered_call(call, audit_state, False,
+                                        f"aborted: {type(exc).__name__}")
+            raise
+        else:
+            self._audit_unanswered_call(call, audit_state, result.ok,
+                                        result.summary)
+            return result
         finally:
             _CALL_CONTEXT.call_id = previous
+            _CALL_CONTEXT.audit = previous_audit
+
+    def _audit_unanswered_call(self, call: ToolCall, state: dict, ok: bool,
+                               summary: str) -> None:
+        """Write the audit tool_result of a call whose tool_call was recorded
+        and whose own path did not record a result, so every audit tool_call
+        has exactly one tool_result whichever way the call ended."""
+        if state["called"] and not state["resulted"]:
+            state["resulted"] = True
+            self._audit.tool_result(call.name, ok, summary or "")
+
+    def _audit_tool_call(self, call: ToolCall) -> None:
+        self._audit.tool_call(call.name, call.args)
+        _audit_state()["called"] = True
+
+    def _audit_tool_result(self, call: ToolCall, result: ToolResult) -> None:
+        self._audit.tool_result(call.name, result.ok, result.summary)
+        _audit_state()["resulted"] = True
 
     def _execute_tool_body(self, call: ToolCall, interactive: bool) -> ToolResult:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
@@ -658,7 +713,7 @@ class _ExecutionMixin:
         beside = call.beside if isinstance(call, ToolCall) else None
         call.args, _renamed = normalize_args(tool_def, call.args or {}, beside)
 
-        self._audit.tool_call(call.name, call.args)
+        self._audit_tool_call(call)
         if interactive:
             print_tool_call(call.name, call.args)
         elif self.report_progress and self.on_event is None:
@@ -747,6 +802,8 @@ class _ExecutionMixin:
                     targets = list(dict.fromkeys(_call_target_paths(call.name, call.args)))
                     covered = [t for t in targets if f"b/{t}" in chunk] or targets
                 label = ", ".join(covered) if covered else "?"
+                for captured in covered:
+                    self._record_captured_file(captured, call.name)
                 result = ToolResult.success(
                     f"[patch-mode] diff captured for {label}",
                     summary=f"[patch-mode] {call.name}",
@@ -957,10 +1014,8 @@ class _ExecutionMixin:
             needs_confirm = False
         # A call certain to fail is answered, not put to a person. Never for one
         # that reaches localm's own data: the answer quotes the file.
-        if (needs_confirm and data_hit is None
-                and call.name in ("edit_file", "edit_files")):
-            from ..tools.files import edit_call_refusal
-            doomed = edit_call_refusal(self.cwd, call.name, call.args)
+        if needs_confirm and data_hit is None:
+            doomed = self._pre_confirm_refusal(call)
             if doomed is not None:
                 result = self._track_tool_failure(call, ToolResult.error(doomed))
                 if interactive:
@@ -1001,6 +1056,7 @@ class _ExecutionMixin:
                 # "always allow") neither answers nor records it. A GUI handler
                 # never sets the answer flags, so consuming them there reads
                 # False and "".
+                consume_prompt_ended()
                 with offering_session_allow(session_allowable), \
                         requiring_exact_approval(not session_allowable):
                     if self.confirm_handler is not None:
@@ -1073,25 +1129,37 @@ class _ExecutionMixin:
             if not approved:
                 reject_reason = consume_reject_reason()
                 unanswered = consume_unanswered()
-                if not unanswered:
+                ended = consume_prompt_ended()
+                if not unanswered and not ended:
                     self._user_declines += 1
-                self._remember_refusal(call, asked_again=unanswered)
-                if unanswered:
+                self._remember_refusal(call, asked_again=unanswered or bool(ended))
+                if ended:
+                    self._stop_for_prompt_end(ended)
+                    err_msg = (
+                        f"{call.name} was not run: the approval prompt was "
+                        "ended without an answer, so the run is stopping.")
+                    summary = f"stopped: {ended}"
+                elif unanswered:
                     err_msg = (
                         f"{call.name} was not run: nobody answered the approval "
                         "request before it timed out. The user did not refuse "
                         "it; do not report that they did.")
+                    summary = APPROVAL_TIMEOUT_SUMMARY
                 elif reject_reason:
                     err_msg = f"Rejected by user: {reject_reason}"
+                    summary = REJECTED_SUMMARY
                 else:
                     err_msg = "Rejected by user."
+                    summary = REJECTED_SUMMARY
                 result = ToolResult.error(err_msg)
+                if summary == REJECTED_SUMMARY:
+                    result = self._track_tool_failure(call, result, rejected=True)
                 if interactive:
                     print_tool_result(call.name, result, verbose=False)
-                # The GUI matches this exact summary to drop its duplicate card.
+                # The GUI matches REJECTED_SUMMARY to drop its duplicate card.
                 # See test_rejection_event_summary_is_the_literal_the_gui_matches.
                 self._emit("tool_result", tool=call.name, ok=False,
-                           summary="rejected by user")
+                           summary=summary)
                 return result
 
         # Snapshot file content before undoable writes so /undo can restore it and
@@ -1219,7 +1287,7 @@ class _ExecutionMixin:
                     d for d in self._denied_unconfirmed
                     if not (d[0] == call.name and d[1] == key)]
 
-        self._audit.tool_result(call.name, result.ok, result.summary)
+        self._audit_tool_result(call, result)
         if interactive:
             print_tool_result(
                 call.name, result, verbose=self.verbose,
@@ -1239,6 +1307,40 @@ class _ExecutionMixin:
         self._post_tool_success(call, result, snapshots)
 
         return result
+
+    def _record_captured_file(self, path_arg: str, tool: str) -> None:
+        """List a file a patch-mode call captured a diff for among the files
+        this session changed, though nothing was written to it."""
+        try:
+            abs_path = (self.cwd / path_arg).resolve()
+            old_bytes = abs_path.read_bytes() if abs_path.is_file() else None
+        except OSError:
+            old_bytes = None
+        self._record_changed_file(path_arg, old_bytes, tool)
+
+    def _stop_for_prompt_end(self, reason: str) -> None:
+        """Stop this run, and every run blocked on it, because an approval
+        prompt ended without an answer: nobody is there to ask. The loop ends
+        at its next check with "[stopped: <reason>]"."""
+        agent = self
+        while agent is not None:
+            agent._stop_requested = True
+            agent._stop_reason = reason
+            if agent.detached:
+                break
+            agent = getattr(agent, "parent", None)
+
+    def _pre_confirm_refusal(self, call: ToolCall) -> Optional[str]:
+        """Why *call* is certain to be refused whatever the user answers, in the
+        words the tool itself would answer with, or None. Checked before anyone
+        is asked to approve the call."""
+        if call.name in ("edit_file", "edit_files"):
+            from ..tools.files import edit_call_refusal
+            return edit_call_refusal(self.cwd, call.name, call.args)
+        if call.name == "spawn_agent_background":
+            from ..tools.agents import background_terminal_refusal
+            return background_terminal_refusal(self)
+        return None
 
     def _remember_refusal(self, call: ToolCall, asked_again: bool = False) -> None:
         """A call that also stands in foreign text was refused: it did not run,
@@ -1458,6 +1560,10 @@ class _ExecutionMixin:
             consume_confirm_always()
             if approved:
                 return None
+            ended = consume_prompt_ended()
+            if ended:
+                self._stop_for_prompt_end(ended)
+                return "the approval prompt was ended without an answer"
             if consume_unanswered():
                 return "nobody answered the approval request before it timed out"
             return "the user declined to run it"
@@ -1569,11 +1675,25 @@ class _ExecutionMixin:
                               f"{markup_safe(text.splitlines()[0][:200])}")
         return replace(result, output=compose(*parts))
 
-    def _track_tool_failure(self, call: ToolCall, result: ToolResult) -> ToolResult:
+    def _track_tool_failure(self, call: ToolCall, result: ToolResult,
+                            rejected: bool = False) -> ToolResult:
         """Update the per-tool + global failure streaks and arm the circuit
         breakers; on a failure, fold escalating recovery hints into the result.
         Returns the (possibly augmented) result. Split out of _execute_tool; the
-        breaker flags it sets are checked back in _loop."""
+        breaker flags it sets are checked back in _loop.
+
+        *rejected* marks a call the user refused at an approval prompt: it
+        counts toward the global no-progress breaker and a run of
+        ``_REJECTED_ABORT`` of them in a row arms it, but it is not a tool
+        failure (no per-tool streak, no recovery hint, no error trace)."""
+        if rejected:
+            self._reject_run += 1
+            self._global_error_streak += 1
+            if (self._reject_run >= _REJECTED_ABORT
+                    or self._global_error_streak >= _GLOBAL_ERROR_ABORT):
+                self._abort_no_progress = True
+            return result
+        self._reject_run = 0
         # Track consecutive failures and inject escalating recovery hints;
         # at 4 identical failures the circuit breaker stops the task after
         # this batch (checked in _loop).

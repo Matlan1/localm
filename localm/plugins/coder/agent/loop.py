@@ -835,6 +835,8 @@ class _LoopMixin:
         patch_mode: bool
         dry_run: bool
         _user_declines: int
+        _reject_run: int
+        _stop_reason: str
         _lenient_denials: int
         _denied_lock: Any
         cwd: Path
@@ -1023,6 +1025,7 @@ class _LoopMixin:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
         self._stop_requested = False       # a stale stop must not kill a new task
+        self._stop_reason = ""
         self._user_stopped = False         # per-run: an earlier run's stop does not
                                            # mute this run's failure lesson
         self._last_run_ok = True           # per-run: an earlier run's failure does not
@@ -2630,12 +2633,23 @@ class _LoopMixin:
         # No-progress breaker: many tool calls failed in a row across ANY tools.
         if self._abort_no_progress:
             self._abort_no_progress = False
+            rejected = self._reject_run
+            all_rejected = rejected > 0 and rejected >= self._global_error_streak
             self._global_error_streak = 0
-            final_response = (
-                "[circuit breaker: many tool calls failed in a row with no "
-                "progress - stopping so you can take a look instead of burning "
-                "more turns. The conversation is intact; adjust and continue.]"
-            )
+            self._reject_run = 0
+            if all_rejected:
+                final_response = (
+                    f"[circuit breaker: you rejected the last {rejected} "
+                    "actions - stopping so you can say what you want instead "
+                    "of the agent trying more. The conversation is intact; "
+                    "tell it what to do and continue.]"
+                )
+            else:
+                final_response = (
+                    "[circuit breaker: many tool calls failed in a row with no "
+                    "progress - stopping so you can take a look instead of burning "
+                    "more turns. The conversation is intact; adjust and continue.]"
+                )
             print_warning(final_response)
             self._emit("info", text=final_response)
             self._last_run_ok = False
@@ -2674,6 +2688,9 @@ class _LoopMixin:
         """The final response of a run that stopped before finishing."""
         if self.cancelled:
             return f"[stopped: {self.cancel_reason}]"
+        reason, self._stop_reason = self._stop_reason, ""
+        if reason:
+            return f"[stopped: {reason}]"
         return "[stopped by user]"
 
     def _execute_tools(self, calls: list, interactive: bool) -> list[str]:
