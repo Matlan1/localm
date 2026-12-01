@@ -68,6 +68,18 @@ def _read_answer(prompt: Any, session: Any = None, answers: str = "") -> Optiona
             return None
 
 
+def _ended_result(tool: str, session: Any, tail: str = "") -> ToolResult:
+    """The error for *tool* whose prompt ended without an answer: the model
+    reads why the run is stopping, the audit summary names who stopped it."""
+    from ..agent.execution import prompt_end_audit_summary, prompt_end_phrase
+    ended = getattr(session, "_stop_reason", "") or ""
+    result = ToolResult.error(
+        f"{tool} got no answer: {prompt_end_phrase(ended)}, so the run is "
+        f"stopping.{tail}")
+    result.summary = f"ERROR: {tool} {prompt_end_audit_summary(ended)}"
+    return result
+
+
 def _stop_run(session: Any, reason: str) -> None:
     """Stop *session*'s run because a prompt ended without an answer."""
     from .. import display as _display
@@ -127,9 +139,7 @@ def tool_ask_user(cwd: Path, question=None, options=None,
                                                 style="cyan"), _session,
                        "your answer" if not opts else "a number or your own answer")
     if raw is None:
-        return ToolResult.error(
-            "ask_user got no answer: the prompt was ended, so the run is "
-            "stopping.")
+        return _ended_result("ask_user", _session)
     answer = raw.strip()[:MAX_ANSWER]
     if not answer:
         return ToolResult.success(
@@ -223,9 +233,8 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
     if channel == "terminal":
         verdict, feedback = _approve_on_terminal(plan, _session)
         if verdict == "none":
-            return ToolResult.error(
-                "exit_plan_mode got no answer: the prompt was ended, so the "
-                "run is stopping. Plan mode stays on.")
+            return _ended_result("exit_plan_mode", _session,
+                                 " Plan mode stays on.")
     elif channel == "handler":
         from ..confirm import invoke_confirm
         from ..parser import ToolCall

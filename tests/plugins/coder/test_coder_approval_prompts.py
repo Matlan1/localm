@@ -548,3 +548,86 @@ def test_eof_at_an_approval_still_reads_as_no_answer_in_the_audit(
     assert len(results) == 2
     assert "ended without an answer" in results[0]["summary"]
     assert "/exit" not in results[0]["summary"]
+
+
+# --- /exit at the plan and question prompts ----------------------------------
+
+@pytest.mark.parametrize("make_call,name", [(_plan_call, "exit_plan_mode"),
+                                            (_ask_call, "ask_user")])
+def test_exit_at_the_plan_and_question_prompts_is_audited_as_a_user_stop(
+        tmp_path, monkeypatch, make_call, name):
+    agent, _ = _plan_agent(tmp_path)
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    _answers(monkeypatch, ["/exit"])
+    result = agent._execute_tool(make_call(), interactive=True)
+    assert "/exit" not in result.output and "stopping" in result.output
+    results = [e["data"] for e in _events(log) if e["type"] == "tool_result"]
+    assert [r["name"] for r in results] == [name]
+    assert "stopped by the user (/exit)" in results[0]["summary"]
+    assert "without an answer" not in results[0]["summary"]
+
+
+@pytest.mark.parametrize("make_call,name", [(_plan_call, "exit_plan_mode"),
+                                            (_ask_call, "ask_user")])
+def test_eof_at_the_plan_and_question_prompts_is_audited_as_no_answer(
+        tmp_path, monkeypatch, make_call, name):
+    agent, _ = _plan_agent(tmp_path)
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    _answers(monkeypatch, [])
+    agent._execute_tool(make_call(), interactive=True)
+    results = [e["data"] for e in _events(log) if e["type"] == "tool_result"]
+    assert len(results) == 1
+    assert "ended without an answer" in results[0]["summary"]
+    assert "/exit" not in results[0]["summary"]
+
+
+# --- no early refusal skips the audit ----------------------------------------
+
+def _early_returns_without_audit() -> list[int]:
+    import ast
+    import inspect
+    from localm.plugins.coder.agent import execution
+
+    tree = ast.parse(inspect.getsource(execution))
+    func = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == "_execute_tool_body")
+
+    def calls(node, attr):
+        return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                   and c.func.attr == attr for c in ast.walk(node))
+
+    first_audit = min(
+        c.lineno for c in ast.walk(func)
+        if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+        and c.func.attr == "_audit_tool_call")
+    missing: list[int] = []
+
+    def visit(body):
+        for i, stmt in enumerate(body):
+            if isinstance(stmt, ast.Return) and stmt.lineno < first_audit:
+                if not any(calls(prev, "_audit_refused") for prev in body[:i]):
+                    missing.append(stmt.lineno)
+            for field in ("body", "orelse", "finalbody"):
+                child = getattr(stmt, field, None)
+                if isinstance(child, list) and child and isinstance(child[0], ast.stmt):
+                    visit(child)
+
+    visit(func.body)
+    return missing
+
+
+def test_every_return_before_the_audited_call_audits_the_refusal_first():
+    assert _early_returns_without_audit() == []
+
+
+def test_the_early_return_scan_sees_an_unaudited_return(monkeypatch):
+    import inspect
+    from localm.plugins.coder.agent import execution
+
+    real = inspect.getsource(execution)
+    broken = real.replace(
+        'self._audit_refused(call, "not run: disabled for this session")',
+        "pass", 1)
+    assert broken != real
+    monkeypatch.setattr(inspect, "getsource", lambda _obj: broken)
+    assert len(_early_returns_without_audit()) == 1
