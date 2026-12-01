@@ -835,6 +835,8 @@ class _LoopMixin:
         patch_mode: bool
         dry_run: bool
         _user_declines: int
+        _reject_run: int
+        _stop_reason: str
         _lenient_denials: int
         _denied_lock: Any
         cwd: Path
@@ -1023,6 +1025,8 @@ class _LoopMixin:
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
         self._stop_requested = False       # a stale stop must not kill a new task
+        self._stop_reason = ""
+        self._reject_run = 0
         self._user_stopped = False         # per-run: an earlier run's stop does not
                                            # mute this run's failure lesson
         self._last_run_ok = True           # per-run: an earlier run's failure does not
@@ -1057,7 +1061,7 @@ class _LoopMixin:
                              possible_write=False, announced_step="",
                              writes_at_start=self._write_total(),
                              files_at_start={f["path"]: f["writes"]
-                                             for f in self.changed_files()},
+                                             for f in self._written_files()},
                              start_turns=start_turns,
                              budget_reminded=0, invented_count=0,
                              question_answered=False, example_replies=0,
@@ -2362,7 +2366,7 @@ class _LoopMixin:
         from the response text, so it cannot be gamed by phrasing: it reports
         only what the harness recorded.
         """
-        changed = self.changed_files()
+        changed = self._written_files()
         if changed:
             names = ", ".join(sorted(f["path"] for f in changed))
             parts = [f"{len(changed)} file(s) changed: {names}"]
@@ -2379,6 +2383,10 @@ class _LoopMixin:
                          "changes are not recorded")
         if not parts:
             parts = ["no files changed"]
+        captured = sorted(f["path"] for f in self._written_files(captured=True))
+        if captured:
+            parts.append(f"{len(captured)} file(s) captured as a diff, not written: "
+                         f"{', '.join(captured)}")
         if self._files_read:
             parts.append(f"{len(self._files_read)} file(s) read")
         created = sorted(f["path"] for f in changed if f["created"])
@@ -2408,10 +2416,15 @@ class _LoopMixin:
             found.append(path)
         return found
 
+    def _written_files(self, captured: bool = False) -> list[dict]:
+        """changed_files() entries this session wrote, or with *captured* the
+        ones patch mode only captured a diff for."""
+        return [f for f in self.changed_files() if bool(f.get("captured")) == captured]
+
     def _files_changed_this_task(self, st) -> list[dict]:
         """changed_files() entries written since this task started."""
         before = getattr(st, "files_at_start", None) or {}
-        return [f for f in self.changed_files()
+        return [f for f in self._written_files()
                 if f.get("writes", 0) > before.get(f.get("path"), 0)]
 
     def _sensitive_changes_notice(self, files: list[dict] | None = None) -> str:
@@ -2430,7 +2443,7 @@ class _LoopMixin:
         try:
             from ..review_guard import classify_sensitive_changes, render_warning
             message = render_warning(classify_sensitive_changes(
-                self.changed_files() if files is None else files))
+                self._written_files() if files is None else files))
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("sensitive-changes notice skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
@@ -2460,7 +2473,7 @@ class _LoopMixin:
         try:
             from ..review_guard import classify_sensitive_changes, render_reviewer_note
             sensitive_note = render_reviewer_note(
-                classify_sensitive_changes(self.changed_files()))
+                classify_sensitive_changes(self._written_files()))
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("sensitive-changes reviewer note skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
@@ -2630,12 +2643,23 @@ class _LoopMixin:
         # No-progress breaker: many tool calls failed in a row across ANY tools.
         if self._abort_no_progress:
             self._abort_no_progress = False
+            rejected = self._reject_run
+            all_rejected = rejected > 0 and rejected >= self._global_error_streak
             self._global_error_streak = 0
-            final_response = (
-                "[circuit breaker: many tool calls failed in a row with no "
-                "progress - stopping so you can take a look instead of burning "
-                "more turns. The conversation is intact; adjust and continue.]"
-            )
+            self._reject_run = 0
+            if all_rejected:
+                final_response = (
+                    f"[circuit breaker: you rejected the last {rejected} "
+                    "actions - stopping so you can say what you want instead "
+                    "of the agent trying more. The conversation is intact; "
+                    "tell it what to do and continue.]"
+                )
+            else:
+                final_response = (
+                    "[circuit breaker: many tool calls failed in a row with no "
+                    "progress - stopping so you can take a look instead of burning "
+                    "more turns. The conversation is intact; adjust and continue.]"
+                )
             print_warning(final_response)
             self._emit("info", text=final_response)
             self._last_run_ok = False
@@ -2674,6 +2698,9 @@ class _LoopMixin:
         """The final response of a run that stopped before finishing."""
         if self.cancelled:
             return f"[stopped: {self.cancel_reason}]"
+        reason, self._stop_reason = self._stop_reason, ""
+        if reason:
+            return f"[stopped: {reason}]"
         return "[stopped by user]"
 
     def _execute_tools(self, calls: list, interactive: bool) -> list[str]:

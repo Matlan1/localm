@@ -153,7 +153,7 @@ class TestWriteFile:
         assert "updated" in r.summary.lower()
 
     def test_syntax_error_in_python_surfaced(self, tmp_path):
-        r = tool_write_file(tmp_path, "broken.py", "def foo(\n  pass\n")
+        r = tool_write_file(tmp_path, "broken.py", "def foo(:\n  pass\n")
         assert r.ok  # write succeeds even with syntax error
         assert "syntax" in r.output.lower() or "syntax" in r.summary.lower()
 
