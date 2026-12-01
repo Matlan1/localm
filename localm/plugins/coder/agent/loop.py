@@ -89,6 +89,93 @@ def acknowledges_failure(text: str) -> bool:
     return _RE_FAILURE_WORD.search(_RE_NO_FAILURE.sub(" ", text or "")) is not None
 
 
+_RE_CLAIM_VERB = re.compile(
+    r"\b(?:I(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:(?:\w+ly|also|then|just)\s+)*"
+    r"(?:created|wrote|written|added|edited|modified|updated|fixed|changed|"
+    r"implemented|saved|renamed|deleted|removed|rewrote|refactored)\b"
+    r"|\b(?:has|have|was|were)\s+(?:been\s+)?(?:\w+ly\s+)?"
+    r"(?:created|written|added|edited|modified|updated|fixed|changed|"
+    r"implemented|saved|renamed|deleted|removed|rewritten|refactored)\b",
+    re.IGNORECASE)
+_RE_BARE_VERB = re.compile(
+    r"^\s*(?:(?:\w+ly|also|then|just)\s+)*(?:created|wrote|added|edited|modified|"
+    r"updated|fixed|changed|implemented|saved|renamed|deleted|removed|rewrote|"
+    r"refactored)\b", re.IGNORECASE)
+_RE_CLAUSE_SPLIT = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
+_RE_CLAIM_OBJECT = re.compile(
+    r"\b(?:files?|scripts?|modules?|code|functions?|class(?:es)?|methods?|"
+    r"tests?|config(?:uration)?|implementation|bugs?)\b", re.IGNORECASE)
+_RE_CLAIM_EXCLUDE = re.compile(
+    r"\b(?:will|would|can|could|should|shall|may|might|if|once|when|unless|"
+    r"need\s+to|going\s+to|let\s+me|let's|please|not|never|no|yet|"
+    r"already\s+(?:exists?|existed))\b|n't|\?\s*$", re.IGNORECASE)
+_RE_NAMED_FILE = re.compile(
+    r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w.-]+\.(?:py|js|ts|tsx|jsx|json|md|"
+    r"txt|toml|ya?ml|html|css|c|cpp|h|java|go|rs|sh|rb|php|cs|sql|cfg|ini))\b")
+_RE_FENCE = re.compile(r"```.*?```", re.DOTALL)
+_RE_DQUOTE = re.compile(r"\"[^\"\n]*\"")
+
+
+def _claim_sentences(text: str) -> list[str]:
+    """The clauses of *text* that say, in the first person or the passive
+    past tense, that something was created or changed. Code blocks, quoted
+    lines and quoted text, plans, conditions, negations and questions are
+    left out. A clause that starts with a past-tense verb after a clause that
+    made such a claim is part of the claim."""
+    plain = _RE_DQUOTE.sub(" ", _RE_FENCE.sub(" ", text or ""))
+    found = []
+    for line in plain.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if (not _RE_CLAIM_VERB.search(sentence)
+                    or _RE_CLAIM_EXCLUDE.search(sentence)):
+                continue
+            active = False
+            for clause in _RE_CLAUSE_SPLIT.split(sentence):
+                if _RE_CLAIM_VERB.search(clause) or (
+                        active and _RE_BARE_VERB.match(clause)):
+                    active = True
+                    if (_RE_CLAIM_OBJECT.search(clause)
+                            or _RE_NAMED_FILE.search(clause)):
+                        found.append(clause)
+                else:
+                    active = False
+    return found
+
+
+def _named_files(sentence: str) -> list[str]:
+    return [m.replace("\\", "/") for m in _RE_NAMED_FILE.findall(sentence)]
+
+
+def _was_changed(name: str, changed: set) -> bool:
+    base = name.rsplit("/", 1)[-1]
+    return any(c == name or c.endswith("/" + name) or c.rsplit("/", 1)[-1] == base
+               for c in changed)
+
+
+def unmade_change_claim(text: str, changed: set) -> str:
+    """Why *text* claims a change the run did not make, or ``""``. *changed*
+    holds the paths this run changed. A sentence that names a changed file is
+    never flagged; one that names only untouched files is; one that names no
+    file is flagged only when the run changed nothing."""
+    unchanged = []
+    for sentence in _claim_sentences(text):
+        names = _named_files(sentence)
+        if names:
+            if not any(_was_changed(n, changed) for n in names):
+                unchanged += [n for n in names if n not in unchanged]
+        elif not changed:
+            return ("this answer says files were changed, but no file was "
+                    "changed in this run")
+    if unchanged:
+        return (f"this answer says {', '.join(unchanged)} "
+                f"{'was' if len(unchanged) == 1 else 'were'} changed, but "
+                "no tool changed " + ("it" if len(unchanged) == 1 else "them")
+                + " in this run")
+    return ""
+
+
 def describe_test_run(run: dict) -> str:
     """One short phrase for a recorded test run."""
     detail = f" ({run['detail']})" if run.get("detail") else ""
@@ -1860,6 +1947,10 @@ class _LoopMixin:
                           "not say so]")
             self._last_run_ok = False
             self._audit.notice("claim_over_failed_tests", unfinished.strip())
+        elif claim := self._unmade_change_claim(response, st):
+            unfinished = f"\n\n[not finished: {claim}]"
+            self._last_run_ok = False
+            self._audit.notice("claim_without_change", unfinished.strip())
         final_text = (response + enforcement + unfinished + not_run + unverified
                       + (footer or "") + sensitive)
         if interactive and self.on_event is None:
@@ -2248,6 +2339,16 @@ class _LoopMixin:
                 or self._last_verify_state == "passed"):
             return False
         return not acknowledges_failure(response)
+
+    def _unmade_change_claim(self, response: str, st) -> str:
+        """What is wrong with *response* when it says files were changed that
+        this run did not change, or ``""`` when nothing is. Not checked when
+        a command ran that may have written files, or in plan mode."""
+        if self.plan_mode or self._writing_commands:
+            return ""
+        changed = {f["path"] for f in self._files_changed_this_task(st)}
+        changed.update(self._changed_by_commands(changed))
+        return unmade_change_claim(response, changed)
 
     def _grounding_footer(self) -> str:
         """A factual line grounding the final answer in the session's own

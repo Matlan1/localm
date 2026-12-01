@@ -198,3 +198,67 @@ def test_failure_acknowledgement_wording():
     assert forbids_running_code("Do not run anything else.")
     assert forbids_running_code("don't test it")
     assert not forbids_running_code("run the tests and fix them")
+
+
+_NOT_CHANGED = "[not finished: this answer says"
+
+
+def test_a_claim_of_created_files_when_none_changed_is_flagged(tmp_path):
+    agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    result = _run(agent, "what did you do?", [
+        "I created app.py and updated test_app.py with the requested functions."])
+    assert (f"{_NOT_CHANGED} app.py, test_app.py were changed, but no tool changed "
+            "them in this run]") in result
+    assert agent._last_run_ok is False
+
+
+def test_a_claim_without_a_file_name_when_none_changed_is_flagged(tmp_path):
+    agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    result = _run(agent, "what did you do?", ["I fixed the bug in the code."])
+    assert (f"{_NOT_CHANGED} files were changed, but no file was changed in this run]"
+            ) in result
+    assert agent._last_run_ok is False
+
+
+def test_a_claim_about_the_file_the_run_changed_is_not_flagged(tmp_path):
+    agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    result = _run(agent, "write a.py", [
+        _call("write_file", path="a.py", content="x = 1\n"),
+        "I created a.py with the constant."])
+    assert "[not finished" not in result
+    assert agent._last_run_ok is True
+
+
+def test_a_claim_about_a_file_the_run_did_not_change_is_flagged(tmp_path):
+    agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    result = _run(agent, "write a.py", [
+        _call("write_file", path="a.py", content="x = 1\n"),
+        "I created a.py and I also updated b.py to use it."])
+    assert f"{_NOT_CHANGED} b.py was changed, but no tool changed it in this run]" in result
+    assert agent._last_run_ok is False
+
+
+@pytest.mark.parametrize("answer", [
+    "I will create app.py next.",
+    "Should I create app.py for you?",
+    "You could add a function to the file.",
+    "I have not created app.py yet.",
+    'The ticket said "I created app.py" but that is not this run.',
+    "> I created app.py\nThat quote is from the issue.",
+    "```\nI created app.py\n```\nThe snippet above is an example.",
+    "Voici le fichier app.py que j'ai cree.",
+    "The function returns the sum. Here is how it works.",
+])
+def test_plans_questions_quotes_and_other_text_are_not_flagged(tmp_path, answer):
+    agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    result = _run(agent, "explain", [answer])
+    assert "[not finished" not in result
+    assert agent._last_run_ok is True
+
+
+def test_a_run_whose_command_may_have_written_files_is_not_checked(tmp_path):
+    agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    result = _run(agent, "make a file", [
+        _call("run_shell", command="echo hi > made.txt"),
+        "I created made.txt."])
+    assert "[not finished" not in result
