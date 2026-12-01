@@ -5,13 +5,16 @@ import assert from "node:assert/strict";
 
 import { loadApp, runScript } from "./harness.mjs";
 
-// loadApp() starts the page's own refreshModels() (init.js); its reply lands a few
-// microtasks later and overwrites modelCache.active. Let it land before the test
-// sets the state it checks, so the result does not depend on how many awaits the
-// switch under test takes.
+// loadApp() starts the page's own refreshModels() (init.js), whose reply replaces
+// modelCache. Wait for that startup refresh before a test sets the state it
+// checks, so the test does not depend on how many awaits the switch takes.
 async function loadSettled() {
   const app = loadApp();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  for (let i = 0; !app.window.__localmModelsReady; i++) {
+    if (i > 1000) throw new Error("the page never started its model refresh");
+    await Promise.resolve();
+  }
+  await app.window.__localmModelsReady;
   return app;
 }
 
@@ -178,4 +181,29 @@ test("picking a model in the sidebar lets the very next chat send through", asyn
 
   assert.ok(calls.some((u) => u.includes("/chat/completions")),
     "chat must not be blocked right after the sidebar loaded a model");
+});
+
+test("a model list reply that was asked for before a switch does not revert the switched model", async () => {
+  const { window } = await loadSettled();
+  runScript(window, "modelCache.active = 'other-model';");
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const reply = (obj) => ({ ok: true, status: 200, json: async () => obj, text: async () => "" });
+  window.fetch = (url) => {
+    const u = String(url);
+    if (u.includes("/api/models?type=llm")) {
+      return held.then(() => reply({ models: [{ name: "other-model" }, { name: "my-model" }],
+                                    active: "other-model" }));
+    }
+    if (u.includes("/api/models/load")) return Promise.resolve(reply({ status: "loaded", model: "my-model" }));
+    return Promise.resolve(reply({}));
+  };
+  runScript(window, "window.__refresh = refreshModels();");   // asked for before the switch
+
+  await window.switchModel("my-model");
+  release();
+  await window.__refresh;                                      // lands after the switch
+
+  assert.equal(activeOf(window), "my-model", "the late reply must not revert the switch");
+  assert.equal(window.document.getElementById("status-text").textContent, "my-model");
 });

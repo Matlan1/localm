@@ -1167,6 +1167,20 @@ let _modelsEverRefreshed = false;
 /** Dispatches `localm:active-model-changed` (detail.model, possibly "") when
  *  modelCache.active differs from *previous*. Fires for every change, an
  *  unload to "" included, unlike `localm:model-switched`. */
+// Counts the publishes of the active model made by a user action (a switch, an
+// accepted peer route, an unload). refreshModels() reads it before its request
+// and keeps the active model a newer publish set when its reply lands.
+let _activeGeneration = 0;
+
+// The one writer of modelCache.active for a user action: sets *model* as the
+// active model (*previous* is what _publishActiveChange compares against),
+// bumps the publish generation and announces the change.
+function _setActive(model, previous = modelCache.active) {
+  _activeGeneration += 1;
+  modelCache.active = model;
+  _publishActiveChange(previous);
+}
+
 function _publishActiveChange(previous) {
   if (modelCache.active === previous) return;
   _refreshEmptyHint();
@@ -1175,6 +1189,7 @@ function _publishActiveChange(previous) {
 }
 
 export async function refreshModels() {
+  const generation = _activeGeneration;
   try {
     const r = await fetch("/api/models?type=llm", { headers: authHeaders() });
     if (r.status === 401) {
@@ -1215,12 +1230,21 @@ export async function refreshModels() {
     }
     const data = await r.json();
     const previousActive = modelCache.active;
+    const publishedMeanwhile = generation !== _activeGeneration;
+    const keptResumable = modelCache.resumable;
     // Tolerate a malformed or empty payload (an old server or a proxy returning
     // {}). Without this, iterating an undefined model list throws and the model
     // dropdown silently breaks - fall back to an empty list instead.
     modelCache = (data && Array.isArray(data.models))
       ? data
       : { models: [], active: (data && data.active) || "" };
+    if (publishedMeanwhile) {
+      // This reply was asked for before a switch published the active model, so
+      // it describes the earlier state: the list is refreshed, the active model
+      // stays the one the switch published.
+      modelCache.active = previousActive;
+      modelCache.resumable = keptResumable;
+    }
     if (_switchingTo && !modelCache.loading) modelCache.loading = _switchingTo;
     if (modelCache.active !== previousActive) _holdLoadFailed = false;
     // A model answered through an accepted peer route stays the selection
@@ -1313,7 +1337,7 @@ export async function refreshModels() {
           model: _peerSelected, host: peerRoute.host, port: peerRoute.port,
         }));
       } else {
-        setStatus("ok", data.active || data.resumable || t("sidebar.status.noModel"));
+        setStatus("ok", modelCache.active || modelCache.resumable || t("sidebar.status.noModel"));
       }
     }
     _renderLoadBanner();
@@ -1579,9 +1603,7 @@ export async function maybeRoutePeer(model) {
   }));
   _peerSelected = model;
   _storePeerSelected();
-  const previousActive = modelCache.active;
-  modelCache.active = model;
-  _publishActiveChange(previousActive);
+  _setActive(model);
   _showServedModel();
   toast(t("sidebar.peerRoute.routedToast", { model }));
   window.dispatchEvent(new CustomEvent("localm:model-switched", { detail: { model } }));
@@ -1841,9 +1863,7 @@ export async function switchModel(model, { local = false, activate = true, selec
   // the rest of the cache. Deliberately after the superseded/cancelled return:
   // that load was abandoned, so claiming it would publish a model that is not
   // loaded.
-  const previousActive = modelCache.active;
-  modelCache.active = data.model || model;
-  _publishActiveChange(previousActive);
+  _setActive(data.model || model);
   _showServedModel();
   window.dispatchEvent(new CustomEvent("localm:model-switched", { detail: { model: data.model || model } }));
   return data;
@@ -1906,9 +1926,8 @@ export async function reloadModel(model) {
 // Record that the active model *model* is no longer resident but still answers
 // the next message (the server keeps it for lazy reload).
 function _markUnloaded(model) {
-  modelCache.active = "";
   modelCache.resumable = model;
-  _publishActiveChange(model);
+  _setActive("", model);
 }
 
 // Toast the outcome of a switchModel() call, headed by *head* ("Model switched

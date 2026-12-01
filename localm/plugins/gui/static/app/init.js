@@ -695,6 +695,7 @@ window.bootAuthProbe = bootAuthProbe;
   // R25: hide the startup overlay once the model list resolves (the app is usable)
   // or fails - never leave it stuck over the shell.
   const modelsReady = refreshModels().then(() => populateSetupModels());
+  window.__localmModelsReady = modelsReady;   // tests await the startup model refresh
   // Server persistence depends on knowing the privacy state first.
   const convReady = refreshCtxLimit().then(connectStore);
   // AUD-INSTANCEID (see helpers.js reconcileInstanceId): the startup overlay is
