@@ -143,4 +143,4 @@ def test_coder_stub_names_the_plugin_not_an_extra(monkeypatch):
     maintenance._wire_plugin_cli_entries()
     out = CliRunner().invoke(maintenance.main, ["coder"]).output
     assert "localm plugin install coder" in out
-    assert "[coder]" not in out
+    assert "pip install" not in out
