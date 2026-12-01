@@ -72,6 +72,24 @@ test("the continue button says 1 turn and 2 turns", async () => {
   assert.match(label(), /\(2 turns, /);
 });
 
+test("the continue button names whether the last session finished or was interrupted", async () => {
+  let state = "finished";
+  const { window } = loadApp({ fetchImpl: async (url) => {
+    if (String(url).includes("/api/coder/resumable")) {
+      return json({ resumable: true, turns: 3, state, interrupted_at: "2026-11-20T10:00:00" });
+    }
+    return json({});
+  } });
+  window.document.getElementById("setup-cwd").value = "Z:/proj";
+  const label = () => [...window.document.querySelectorAll("button")]
+    .map((b) => b.textContent).find((x) => x.startsWith("Continue last session ("));
+  await window.refreshResumable();
+  assert.match(label(), /\(finished, 3 turns, /);
+  state = "interrupted";
+  await window.refreshResumable();
+  assert.match(label(), /\(interrupted, 3 turns, /);
+});
+
 test("a non-owner is told lessons and hooks are owner only", async () => {
   const { window } = loadApp({ fetchImpl: async (url) => {
     const u = String(url);

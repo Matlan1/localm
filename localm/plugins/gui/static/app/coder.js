@@ -329,7 +329,9 @@ export function removeDormantProject(proj) {
 function _dormantRow(projectPath, sess, available) {
   const item = el("div", "coder-session-item dormant");
   item.appendChild(el("span", "title", sess.title || t("coder.session.untitled")));
-  const meta = [_when(sess.interrupted_at), tn("coder.session.turnsCount", sess.turns || 0)]
+  const kind = sess.state === "finished" || sess.state === "interrupted"
+    ? t("coder.session.kind." + sess.state) : "";
+  const meta = [kind, _when(sess.interrupted_at), tn("coder.session.turnsCount", sess.turns || 0)]
     .filter(Boolean).join(" · ");
   item.appendChild(el("span", "coder-session-meta", meta));
   item.appendChild(_railDeleteButton(t("coder.session.deleteTitle"),
@@ -1631,8 +1633,10 @@ export async function refreshResumable() {
     if (r.ok && d.resumable) {
       const when = d.interrupted_at
         ? new Date(d.interrupted_at).toLocaleString() : t("coder.session.earlier");
-      btn.textContent = tn("coder.session.continueLastDetail", Number(d.turns) || 0,
-                           { turns: d.turns, when });
+      const labelKey = d.state === "finished" ? "coder.session.continueLastFinished"
+        : d.state === "interrupted" ? "coder.session.continueLastInterrupted"
+        : "coder.session.continueLastDetail";
+      btn.textContent = tn(labelKey, Number(d.turns) || 0, { turns: d.turns, when });
       btn.style.display = "";
     } else {
       if (r.ok && d.unreadable) {
