@@ -1637,6 +1637,10 @@ export async function refreshResumable() {
         : d.state === "interrupted" ? "coder.session.continueLastInterrupted"
         : "coder.session.continueLastDetail";
       btn.textContent = tn(labelKey, Number(d.turns) || 0, { turns: d.turns, when });
+      const alt = d.alternative;
+      btn.title = alt ? t("coder.session.continueLastAlt", {
+        kind: t("coder.session.kind." + alt.state), turns: alt.turns,
+      }) : "";
       btn.style.display = "";
     } else {
       if (r.ok && d.unreadable) {

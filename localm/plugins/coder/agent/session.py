@@ -90,6 +90,10 @@ class _SessionMixin:
         import uuid
         self._checkpoint_id = uuid.uuid4().hex[:12]
         self._session_title = ""
+        # Nothing of the dropped conversation is finished or continued: the next
+        # transcript and checkpoint must not carry its state.
+        self.__dict__["_run_finished"] = False
+        self.__dict__["_continues_finished"] = False
 
     def _rebuild_system_prompt(self) -> None:
         """Single source of truth for (re)building the system prompt.

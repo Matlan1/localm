@@ -216,15 +216,31 @@ def list_checkpoints(cwd) -> list:
     dated.sort(key=lambda t: t[0], reverse=True)
     return [_entry_from_checkpoint(cid, data) for _mtime, cid, data in dated]
 
+def pick_resume_entry(entries: list) -> Optional[dict]:
+    """The row of *entries* (newest first) that a bare resume continues: the
+    newest INTERRUPTED session when there is one, so a newer finished session
+    never hides unfinished work; otherwise the newest."""
+    for e in entries:
+        if e["state"] == STATE_INTERRUPTED:
+            return e
+    return entries[0] if entries else None
+
+
 def checkpoint_info(cwd) -> Optional[dict]:
-    """Summary of the MOST RECENT saved checkpoint for *cwd* across every
-    session id, then the legacy single-file locations - used by the GUI resume
-    probe without building an Agent. The zero-argument default answers "my last
-    conversation here"; see ``list_checkpoints`` for choosing among all of
-    them."""
+    """Summary of the session a bare resume continues for *cwd* (see
+    ``pick_resume_entry``), then the legacy single-file locations - used by the
+    GUI resume probe and the REPL banner without building an Agent. When that
+    is an interrupted session and a finished one is saved as well, the newest
+    finished one rides along under ``alternative``; see ``list_checkpoints`` for
+    choosing among all of them."""
     entries = list_checkpoints(cwd)
-    if entries:
-        return entries[0]
+    picked = pick_resume_entry(entries)
+    if picked is not None:
+        if picked["state"] == STATE_INTERRUPTED:
+            finished = next((e for e in entries if e["state"] == STATE_FINISHED), None)
+            if finished is not None:
+                return {**picked, "alternative": finished}
+        return picked
     for p in (_legacy_home_checkpoint_path_for(cwd), _legacy_checkpoint_path_for(cwd)):
         data = _read_checkpoint(p)
         if data is not None:
@@ -265,6 +281,11 @@ def delete_checkpoint(cwd, checkpoint_id: str) -> bool:
 #: (a terminal REPL) that this process cannot see.
 FINISHED_SESSIONS_KEPT = 5
 
+#: save_checkpoint writes "state" right after "version", so a finished file
+#: carries it in its first bytes and a prune can tell without parsing the file.
+_STATE_PEEK_BYTES = 256
+_FINISHED_HEAD = re.compile(rb'"state"\s*:\s*"finished"')
+
 _live_id_providers: list = []
 
 
@@ -297,10 +318,11 @@ def prune_finished_checkpoints(cwd, keep_id: str,
         return 0
     finished = []
     for p in _checkpoint_files(d):
-        data = _read_checkpoint(p)
-        if data is None or checkpoint_state(data) != STATE_FINISHED:
-            continue
         try:
+            with open(p, "rb") as fh:
+                head = fh.read(_STATE_PEEK_BYTES)
+            if _FINISHED_HEAD.search(head) is None:
+                continue
             finished.append((p.stat().st_mtime, p))
         except OSError:
             continue
@@ -311,7 +333,7 @@ def prune_finished_checkpoints(cwd, keep_id: str,
         if p.stem in protected:
             continue
         try:
-            p.unlink()
+            p.unlink(missing_ok=True)
             removed += 1
         except OSError as e:
             logger.warning("coder: could not remove the older finished session "

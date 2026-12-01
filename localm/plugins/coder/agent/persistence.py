@@ -23,7 +23,8 @@ from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
     _project_map_path_for, _read_checkpoint, list_checkpoints,
-    migrate_legacy_checkpoint, prune_finished_checkpoints, STATE_FINISHED,
+    migrate_legacy_checkpoint, pick_resume_entry, prune_finished_checkpoints,
+    STATE_FINISHED,
     STATE_INTERRUPTED, checkpoint_state,
 )
 
@@ -657,25 +658,27 @@ class _PersistenceMixin:
         continue it, and prune the project's oldest finished ones beyond the
         newest few (never one that is live).
 
-        Privacy mode, a restricted (scoped-key) session and a sub-agent keep
-        nothing: for them this removes this agent's own file, as a finished run
-        always did. A save that fails also removes it, so the interrupted state
-        left from earlier in this run is never resumed as if it were current."""
+        Privacy mode, a restricted (scoped-key) session and a sub-agent write
+        nothing and delete nothing: a file this agent resumed from disk stays as
+        it was. A save that fails removes this agent's file, so the interrupted
+        state left from earlier in this run is never resumed as if it were
+        current."""
         self.__dict__["_run_finished"] = True
         keeps = (self.mode != SessionMode.PRIVACY
                  and not getattr(self, "restricted", False)
                  and getattr(self, "parent", None) is None
                  and bool(self._messages))
-        if keeps:
-            try:
-                saved = self.save_checkpoint()
-            except Exception:
-                logger.warning("finish_checkpoint: saving the finished session "
-                               "raised", exc_info=True)
-                saved = False
-            if saved:
-                prune_finished_checkpoints(self.cwd, self._checkpoint_id)
-                return
+        if not keeps:
+            return
+        try:
+            saved = self.save_checkpoint()
+        except Exception:
+            logger.warning("finish_checkpoint: saving the finished session "
+                           "raised", exc_info=True)
+            saved = False
+        if saved:
+            prune_finished_checkpoints(self.cwd, self._checkpoint_id)
+            return
         self.clear_checkpoint()
 
     def clear_checkpoint(self) -> None:
@@ -730,12 +733,11 @@ class _PersistenceMixin:
             if data is not None:
                 self._checkpoint_id = checkpoint_id
             return data
-        entries = list_checkpoints(self.cwd)
-        if entries:
-            newest_id = entries[0]["id"]
-            data = _read_checkpoint(_checkpoint_path_for(self.cwd, newest_id))
+        picked = pick_resume_entry(list_checkpoints(self.cwd))
+        if picked is not None:
+            data = _read_checkpoint(_checkpoint_path_for(self.cwd, picked["id"]))
             if data is not None:
-                self._checkpoint_id = newest_id
+                self._checkpoint_id = picked["id"]
                 return data
         for legacy_path in (self._legacy_home_checkpoint_path,
                             self._legacy_checkpoint_path):
@@ -770,8 +772,8 @@ class _PersistenceMixin:
         from ..tools.tasks import normalize_todos
         from .checkpoint import _first_user_text
         self.__dict__["_run_finished"] = checkpoint_state(data) == STATE_FINISHED
+        self.__dict__["_continues_finished"] = self.__dict__["_run_finished"]
         if self.__dict__["_run_finished"]:
-            self.__dict__["_continues_finished"] = True
             self._audit.notice(
                 "resumed_finished_run",
                 "continues a finished run: " + str(data.get("title") or "(untitled session)"))

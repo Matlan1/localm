@@ -258,3 +258,108 @@ def test_the_resume_sentence_names_the_kind():
             "interrupted_at": "2026-12-01T10:00:00"}
     assert "(finished," in describe_saved_session({**base, "state": "finished"})
     assert "(interrupted," in describe_saved_session(base)
+
+
+def _interrupt_one(proj: Path, task: str = "refactor the parser") -> Agent:
+    agent = _agent(proj)
+    with patch.object(Agent, "_call_llm", side_effect=KeyboardInterrupt), \
+         pytest.raises(KeyboardInterrupt):
+        agent.chat(task)
+    return agent
+
+
+def _age(proj: Path, agent: Agent, mtime: int) -> None:
+    os.utime(_checkpoint_path_for(proj, agent._checkpoint_id), (mtime, mtime))
+
+
+def _cli(proj: Path, monkeypatch, *args, stdin: str = ""):
+    backend = _Backend()
+    monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
+    result = CliRunner().invoke(
+        _main.main, ["-m", "stub-model", "--cwd", str(proj), *args],
+        input=stdin, catch_exceptions=True)
+    return result, backend
+
+
+def test_clear_drops_the_finished_state_of_the_resumed_session(proj):
+    _finish_one(proj)
+    resumer = _agent(proj)
+    resumer.resume_session()
+    resumer.reset()
+    assert resumer.__dict__["_run_finished"] is False
+    resumer.chat("a new topic")
+    md = resumer._write_session_markdown(proj / "out.md").read_text(encoding="utf-8")
+    assert "Continues" not in md
+
+
+def test_resuming_an_interrupted_session_after_a_finished_one_is_not_a_continuation(
+        proj):
+    finished = _finish_one(proj)
+    interrupted = _interrupt_one(proj)
+    resumer = _agent(proj)
+    resumer.resume_session(finished._checkpoint_id)
+    resumer.resume_session(interrupted._checkpoint_id)
+    assert resumer.__dict__["_continues_finished"] is False
+    md = resumer._write_session_markdown(proj / "out.md").read_text(encoding="utf-8")
+    assert "Continues" not in md
+
+
+def test_a_newer_finished_session_does_not_hide_an_older_interrupted_one(proj):
+    interrupted = _interrupt_one(proj)
+    _age(proj, interrupted, 1_000_000)
+    finished = _finish_one(proj)
+    _age(proj, finished, 2_000_000)
+
+    info = checkpoint_info(proj)
+    assert info["id"] == interrupted._checkpoint_id and info["state"] == "interrupted"
+    assert info["alternative"]["id"] == finished._checkpoint_id
+    assert info["alternative"]["state"] == "finished"
+
+    resumer = _agent(proj)
+    assert resumer.resume_session()["state"] == "interrupted"
+    assert resumer._checkpoint_id == interrupted._checkpoint_id
+
+
+def test_the_repl_banner_names_the_interrupted_and_the_finished_session(
+        proj, monkeypatch):
+    interrupted = _interrupt_one(proj)
+    _age(proj, interrupted, 1_000_000)
+    finished = _finish_one(proj)
+    _age(proj, finished, 2_000_000)
+
+    result, _ = _cli(proj, monkeypatch, "--mode", "log", stdin="exit\n")
+
+    text = " ".join(result.output.split())
+    assert "Interrupted session found" in text, result.output
+    assert f"/resume {finished._checkpoint_id}" in text, result.output
+
+
+def test_bare_cli_resume_continues_the_interrupted_session(proj, monkeypatch):
+    interrupted = _interrupt_one(proj)
+    _age(proj, interrupted, 1_000_000)
+    finished = _finish_one(proj)
+    _age(proj, finished, 2_000_000)
+
+    result, _ = _cli(proj, monkeypatch, "--mode", "log", "--resume", stdin="exit\n")
+
+    text = " ".join(result.output.split())
+    assert "(interrupted," in text and "(finished," not in text, result.output
+
+
+@pytest.mark.parametrize("via", ["agent", "cli"])
+def test_a_privacy_resume_of_a_saved_file_leaves_it_byte_identical(
+        proj, monkeypatch, via):
+    saved = _finish_one(proj)
+    path = _checkpoint_path_for(proj, saved._checkpoint_id)
+    before = path.read_bytes()
+
+    if via == "agent":
+        resumer = _agent(proj, mode=SessionMode.PRIVACY)
+        resumer.resume_session()
+        resumer.run_task("and one more question")
+    else:
+        result, _ = _cli(proj, monkeypatch, "one more question", "--resume", "--yes")
+        assert result.exit_code == 0, result.output
+
+    assert path.is_file(), "a privacy run deleted the session it resumed"
+    assert path.read_bytes() == before, "a privacy run rewrote the session it resumed"

@@ -552,9 +552,15 @@ def main(
                             "start a new task."
                         )
                     else:
+                        alt = info.get("alternative")
+                        also = (f" The last finished session ({alt['turns']} turns, "
+                                f"{alt['interrupted_at']}) is saved too: "
+                                f"/resume {alt['id']} continues that one."
+                                if alt else "")
                         print_warning(
                             f"Interrupted session found ({turns} turns, {ts}). "
-                            "Type /resume to continue, or /sessions to see all of them."
+                            "Type /resume to continue it, or /sessions to see all "
+                            f"of them.{also}"
                         )
             _repl(agent)
     except (CoderAuthError, CoderServerError) as e:

@@ -589,6 +589,7 @@
   "coder.session.continueLastFinished.other": "Continuar la última sesión (terminada, {turns} turnos, {when})",
   "coder.session.continueLastInterrupted.one": "Continuar la última sesión (interrumpida, {turns} turno, {when})",
   "coder.session.continueLastInterrupted.other": "Continuar la última sesión (interrumpida, {turns} turnos, {when})",
+  "coder.session.continueLastAlt": "La última sesión guardada de aquí ({kind}, {turns} turnos) es otra: continúela desde Sesiones anteriores.",
   "coder.session.kind.finished": "terminada",
   "coder.session.kind.interrupted": "interrumpida",
   "coder.session.continueTitle": "Continuar esta sesión",

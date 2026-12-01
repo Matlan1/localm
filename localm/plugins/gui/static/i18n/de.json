@@ -581,6 +581,7 @@
   "coder.session.continueLastFinished.other": "Letzte Sitzung fortsetzen (beendet, {turns} Runden, {when})",
   "coder.session.continueLastInterrupted.one": "Letzte Sitzung fortsetzen (unterbrochen, {turns} Runde, {when})",
   "coder.session.continueLastInterrupted.other": "Letzte Sitzung fortsetzen (unterbrochen, {turns} Runden, {when})",
+  "coder.session.continueLastAlt": "Die zuletzt gespeicherte Sitzung hier ({kind}, {turns} Runden) ist eine andere: Setzen Sie sie unter Frühere Sitzungen fort.",
   "coder.session.kind.finished": "beendet",
   "coder.session.kind.interrupted": "unterbrochen",
   "coder.session.continueTitle": "Diese Sitzung fortsetzen",
