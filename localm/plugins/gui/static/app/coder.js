@@ -1396,9 +1396,11 @@ function _needsModelConfirm(r, data) {
 
 // Asks with the same dialog the sidebar model picker uses. Resolves to the
 // fields a retry adds: {force: true} to go ahead, {keep_others: true} to load
-// beside the other models (an "unload_choice" answer), {} when the user chose
-// to use the copy another localm instance already has loaded (the retry then
-// loads nothing), or null to stop.
+// beside the other models (an "unload_choice" answer), {ram_ok: true} to load
+// although the weights the CPU reads do not fit the free RAM (a "ram_short"
+// answer; it does not let the switch unload other models), {} when the user
+// chose to use the copy another localm instance already has loaded (the retry
+// then loads nothing), or null to stop.
 async function _confirmModelLoad(detail) {
   if (detail && detail.reason === "unload_choice") {
     const names = (Array.isArray(detail.unloaded) ? detail.unloaded : [])
@@ -1411,7 +1413,8 @@ async function _confirmModelLoad(detail) {
     return choice === "beside" ? { keep_others: true } : { force: true };
   }
   const unloadAsk = detail && detail.reason === "unload_ask";
-  if (unloadAsk && detail.model && Array.isArray(detail.peers) && detail.peers.length) {
+  const ramShort = detail && detail.reason === "ram_short";
+  if ((unloadAsk || ramShort) && detail.model && Array.isArray(detail.peers) && detail.peers.length) {
     const peer = await maybeRoutePeer(detail.model);
     if (peer.cancelled) return null;
     if (peer.routed) return {};
@@ -1420,7 +1423,30 @@ async function _confirmModelLoad(detail) {
     t(unloadAsk ? "models.switch.unloadAskTitle" : "models.switch.confirmTitle"),
     confirmLoadText(detail),
     t(unloadAsk ? "models.switch.unloadAskLabel" : "models.switch.confirmLabel"));
-  return ok ? { force: true } : null;
+  if (!ok) return null;
+  return ramShort ? { ram_ok: true } : { force: true };
+}
+
+// Posts *body* with *post* and, while the server answers confirm_required,
+// asks (_confirmModelLoad) and posts again with the answer added to *body*.
+// Resolves to {r, data} of the last answer, or null when the user stopped. A
+// confirm of a reason the user already answered in this call is a failed load
+// (it throws the server's text), so a server that keeps asking cannot loop.
+async function _postConfirmingModelLoad(post, body) {
+  let r = await post(body);
+  let data = await r.json().catch(() => ({}));
+  const answered = new Set();
+  while (_needsModelConfirm(r, data)) {
+    const reason = data.detail.reason || "";
+    if (answered.has(reason)) throw new Error(_detailText(data) || r.statusText);
+    answered.add(reason);
+    const retry = await _confirmModelLoad(data.detail);
+    if (!retry) return null;
+    Object.assign(body, retry);
+    r = await post(body);
+    data = await r.json().catch(() => ({}));
+  }
+  return { r, data };
 }
 
 // The server's error text, whether detail is a string, a {detail} object, or
@@ -1542,22 +1568,16 @@ export async function startCoderSession(opts = {}) {
     const verifyRetries = $("setup-verify-retries").value.trim();
     if (verifyRetries !== "") body.verify_max_retries = Number(verifyRetries);
 
-    const post = () => fetch("/api/coder/sessions", {
+    const post = (sent) => fetch("/api/coder/sessions", {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify(body),
+      body: JSON.stringify(sent),
     });
-    let r = await post();
-    let data = await r.json().catch(() => ({}));
     // Loading the chosen model needs the user's go-ahead: ask, then re-post
-    // with force. Declining leaves no session and no model change.
-    if (_needsModelConfirm(r, data)) {
-      const retry = await _confirmModelLoad(data.detail);
-      if (!retry) return;
-      Object.assign(body, retry);
-      r = await post();
-      data = await r.json().catch(() => ({}));
-    }
+    // with the answer. Declining leaves no session and no model change.
+    const posted = await _postConfirmingModelLoad(post, body);
+    if (!posted) return;
+    const { r, data } = posted;
     // The server refuses a resume naming a checkpoint other than the one this
     // folder already has open. Reached when this tab holds the live session but
     // its rail is out of date: a stale tab, or a second window.
@@ -2655,14 +2675,9 @@ export async function postSessionModel(sessionId, model, pin = true) {
   const post = (body) => fetch(`/api/coder/sessions/${sessionId}/model`, {
     method: "POST", headers: authHeaders(), body: JSON.stringify(body),
   });
-  let r = await post({ model, pin });
-  let data = await r.json().catch(() => ({}));
-  if (_needsModelConfirm(r, data)) {
-    const retry = await _confirmModelLoad(data.detail);
-    if (!retry) return null;
-    r = await post({ model, pin, ...retry });
-    data = await r.json().catch(() => ({}));
-  }
+  const posted = await _postConfirmingModelLoad(post, { model, pin });
+  if (!posted) return null;
+  const { r, data } = posted;
   if (!r.ok) throw new Error(_detailText(data) || r.statusText);
   return data;
 }

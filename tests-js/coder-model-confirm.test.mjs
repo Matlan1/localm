@@ -237,3 +237,116 @@ test("start: the start button says the model is loading until the server answers
   await tick();
   assert.equal(btn.textContent, before);
 });
+
+const RAM_409 = (peers = []) => [409, {
+  detail: { status: "confirm_required", model: "model-b", reason: "ram_short",
+            peers, detail: "ram text" },
+}];
+
+function withPeerOffers(inner, offers) {
+  return async (url, opts = {}) => {
+    if (String(url).includes("/peer-offer")) {
+      offers.push(String(url));
+      return reply([200, { available: false, peer: null }]);
+    }
+    return inner(url, opts);
+  };
+}
+
+test("start: a ram_short confirm is answered with ram_ok and never force", { timeout: 5000 }, async () => {
+  const calls = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, {
+    create: [RAM_409(), [200, { id: "s1", cwd: "/tmp/project", model: "model-b", notes: [] }]],
+  }) });
+  const asked = [];
+  win.confirmDangerAsync = async (title, message) => { asked.push(message); return true; };
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+
+  await win.startCoderSession({ model: "model-b" });
+  await tick();
+
+  assert.deepEqual([...asked], ["ram text"]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.ram_ok, true);
+  assert.equal(calls[1].body.force, undefined);
+});
+
+test("start: a ram_short confirm with a peer offers the peer's copy first", { timeout: 5000 }, async () => {
+  const calls = [];
+  const offers = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: withPeerOffers(makeFetch(calls, {
+    create: [RAM_409(["'model-b' (port 8642)"]),
+             [200, { id: "s1", cwd: "/tmp/project", model: "model-b", notes: [] }]],
+  }), offers) });
+  win.confirmDangerAsync = async () => true;
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+
+  await win.startCoderSession({ model: "model-b" });
+  await tick();
+
+  assert.equal(offers.length, 1);
+  assert.match(offers[0], /\/v1\/models\/model-b\/peer-offer$/);
+});
+
+test("start: a ram_short confirm without a peer does not look for one", { timeout: 5000 }, async () => {
+  const calls = [];
+  const offers = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: withPeerOffers(makeFetch(calls, {
+    create: [RAM_409(), [200, { id: "s1", cwd: "/tmp/project", model: "model-b", notes: [] }]],
+  }), offers) });
+  win.confirmDangerAsync = async () => true;
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+
+  await win.startCoderSession({ model: "model-b" });
+  await tick();
+
+  assert.deepEqual(offers, []);
+});
+
+test("start: a ram_short the server repeats after ram_ok is a failed start", { timeout: 5000 }, async () => {
+  const calls = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, {
+    create: [RAM_409(), RAM_409()],
+  }) });
+  win.confirmDangerAsync = async () => true;
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+
+  await win.startCoderSession({ model: "model-b" });
+  await tick();
+
+  assert.equal(calls.length, 2, "asked once, then stopped");
+  assert.match(win.document.getElementById("toast").textContent,
+    /Failed to start session: ram text/);
+});
+
+test("start: a second question after the RAM answer is asked and both answers are sent",
+  { timeout: 5000 }, async () => {
+    const calls = [];
+    const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, {
+      create: [RAM_409(), CONFIRM_409,
+               [200, { id: "s1", cwd: "/tmp/project", model: "model-b", notes: [] }]],
+    }) });
+    win.confirmDangerAsync = async () => true;
+    win.document.getElementById("setup-cwd").value = "/tmp/project";
+
+    await win.startCoderSession({ model: "model-b" });
+    await tick();
+
+    assert.equal(calls.length, 3);
+    assert.equal(calls[2].body.ram_ok, true);
+    assert.equal(calls[2].body.force, true);
+  });
+
+test("model switch: a ram_short confirm is answered with ram_ok", { timeout: 5000 }, async () => {
+  const calls = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, {
+    model: [RAM_409(), [200, { id: "s1", model: "model-b" }]],
+  }) });
+  win.confirmDangerAsync = async () => true;
+
+  const updated = await win.postSessionModel("s1", "model-b");
+
+  assert.deepEqual(calls.map((c) => c.body),
+    [{ model: "model-b", pin: true }, { model: "model-b", pin: true, ram_ok: true }]);
+  assert.equal(updated.model, "model-b");
+});
