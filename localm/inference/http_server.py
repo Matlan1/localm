@@ -7252,11 +7252,11 @@ def _messages_prompt_text(messages: list) -> str:
     )
 
 
-def _debug_prompt_dump(messages: list) -> str:
-    """One line per message: index, role, and its text; non-text content parts
-    (e.g. an image) are named, not embedded."""
+def _debug_prompt_lines(messages: list) -> list[str]:
+    """The text of each message, one string per message (role and content);
+    non-text content parts (e.g. an image) are named, not embedded."""
     lines = []
-    for i, m in enumerate(messages):
+    for m in messages:
         content = m.get("content")
         if isinstance(content, str):
             text = content
@@ -7268,23 +7268,69 @@ def _debug_prompt_dump(messages: list) -> str:
                 elif isinstance(p, dict):
                     parts.append(f"<{p.get('type', 'non-text')}>")
             text = " ".join(parts)
-        lines.append(f"[{i}] {m.get('role', '?')}: {text}")
-    return "\n".join(lines)
+        lines.append(f"{m.get('role', '?')}: {text}")
+    return lines
+
+
+def _debug_prompt_dump(messages: list, start: int = 0) -> str:
+    """One line per message from index *start*: index, role, and its text;
+    non-text content parts (e.g. an image) are named, not embedded."""
+    lines = _debug_prompt_lines(messages)
+    return "\n".join(f"[{i}] {lines[i]}" for i in range(start, len(lines)))
+
+
+_PROMPT_DUMP_HISTORY_MAX = 8
+_prompt_dump_lock = threading.Lock()
+_prompt_dump_history: "collections.deque[list[str]]" = collections.deque(
+    maxlen=_PROMPT_DUMP_HISTORY_MAX)
+
+
+def _prompt_dump_delta(lines: list[str]) -> tuple[int, str]:
+    """(count of leading messages identical to the longest earlier logged
+    request, hash of that shared prefix). (0, "") when no earlier request is a
+    prefix of *lines*. Records *lines* as the newest logged request in place of
+    the one it extends."""
+    digests = [hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()
+               for line in lines]
+    with _prompt_dump_lock:
+        best = None
+        for prev in _prompt_dump_history:
+            n = len(prev)
+            if n and n <= len(digests) and prev == digests[:n]:
+                if best is None or n > len(best):
+                    best = prev
+        if best is not None:
+            _prompt_dump_history.remove(best)
+        _prompt_dump_history.append(digests)
+    if best is None:
+        return 0, ""
+    return len(best), best[-1][:12]
 
 
 def _log_assembled_prompt(messages: list, raw_prompt: Optional[str] = None) -> None:
     """Debug-log the messages about to reach the backend, or with *raw_prompt*
-    that raw completion prompt, content-gated on debug_content_enabled(). See
-    test_assembled_prompt_debug_capture.py."""
+    that raw completion prompt, content-gated on debug_content_enabled(). A
+    request whose leading messages equal an earlier logged request logs a
+    note naming how many are unchanged (and the hash of the last of them),
+    then only the messages after them; any other request logs every message.
+    See test_assembled_prompt_debug_capture.py."""
     from localm.debuglog import debug_content_enabled, logger as _dbg
     if not debug_content_enabled():
         return
     if raw_prompt is not None:
         _dbg.debug("raw completion prompt (%d character(s), no chat template):\n%s",
                    len(raw_prompt), raw_prompt)
+        return
+    same, digest = _prompt_dump_delta(_debug_prompt_lines(messages))
+    if same:
+        _dbg.debug("assembled chat prompt (%d message(s)):\n"
+                   "[0..%d] unchanged since an earlier logged request (message %d hash %s); "
+                   "new messages follow\n%s",
+                   len(messages), same - 1, same - 1, digest,
+                   _debug_prompt_dump(messages, same))
     else:
         _dbg.debug("assembled chat prompt (%d message(s)):\n%s",
-                    len(messages), _debug_prompt_dump(messages))
+                   len(messages), _debug_prompt_dump(messages))
 
 
 def _log_chat_reply(reply: str, finish_reason: str = "stop") -> None:

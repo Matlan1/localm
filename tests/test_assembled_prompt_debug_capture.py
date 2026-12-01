@@ -284,3 +284,80 @@ class TestLogDigestRecognizesTheNewMarker:
         assert SECRET_TURN not in digest
         assert "Vandermeulen" not in digest
         assert "debug record(s) withheld" in digest
+
+
+class TestPromptDumpLogsOnlyNewMessages:
+    """The debug log must not re-dump the whole history on every turn of a
+    conversation: a later request logs a note plus the messages after the
+    ones already logged, and any request with no logged prefix logs in full."""
+
+    @staticmethod
+    def _capture(monkeypatch, enabled=True):
+        import localm.debuglog as dl
+        import localm.inference.http_server as hs
+        hs._prompt_dump_history.clear()
+        logged: list = []
+        monkeypatch.setattr(dl, "debug_content_enabled", lambda: enabled)
+        monkeypatch.setattr(dl.logger, "debug", lambda msg, *a, **k: logged.append(msg % a))
+        return hs._log_assembled_prompt, logged
+
+    def test_second_turn_logs_only_the_new_messages(self, monkeypatch):
+        log, logged = self._capture(monkeypatch)
+        turn1 = [{"role": "system", "content": "be terse"},
+                 {"role": "user", "content": "first question " + "x" * 500}]
+        turn2 = turn1 + [{"role": "assistant", "content": "first answer"},
+                         {"role": "user", "content": "second question"}]
+        log(turn1)
+        log(turn2)
+        assert "first question" in logged[0]
+        assert "first question" not in logged[1]
+        assert len(logged[1]) < len(logged[0])
+        assert "[2] assistant: first answer" in logged[1]
+        assert "[3] user: second question" in logged[1]
+        assert "assembled chat prompt (4 message(s)):" in logged[1]
+        assert "[0..1] unchanged" in logged[1]
+
+    def test_unrelated_conversation_is_logged_in_full(self, monkeypatch):
+        log, logged = self._capture(monkeypatch)
+        log([{"role": "user", "content": "alpha topic"}])
+        log([{"role": "user", "content": "beta topic"},
+             {"role": "assistant", "content": "beta answer"}])
+        assert "[0] user: beta topic" in logged[1]
+        assert "[1] assistant: beta answer" in logged[1]
+        assert "unchanged" not in logged[1]
+
+    def test_edited_history_is_logged_in_full(self, monkeypatch):
+        log, logged = self._capture(monkeypatch)
+        log([{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}])
+        log([{"role": "user", "content": "one edited"}, {"role": "assistant", "content": "two"},
+             {"role": "user", "content": "three"}])
+        assert "[0] user: one edited" in logged[1]
+        assert "[1] assistant: two" in logged[1]
+
+    def test_interleaved_conversations_each_log_only_their_delta(self, monkeypatch):
+        log, logged = self._capture(monkeypatch)
+        a1 = [{"role": "user", "content": "conversation A start"}]
+        b1 = [{"role": "user", "content": "conversation B start"}]
+        log(a1)
+        log(b1)
+        log(a1 + [{"role": "assistant", "content": "A reply"}])
+        assert "conversation A start" not in logged[2]
+        assert "[1] assistant: A reply" in logged[2]
+
+    def test_no_content_when_debug_content_is_off(self, monkeypatch):
+        log, logged = self._capture(monkeypatch, enabled=False)
+        msgs = [{"role": "user", "content": SECRET_TURN}]
+        log(msgs)
+        log(msgs + [{"role": "assistant", "content": SECRET_TURN}])
+        assert logged == []
+
+    def test_delta_record_is_still_a_content_record_for_bug_reports(self, monkeypatch):
+        log, logged = self._capture(monkeypatch)
+        msgs = [{"role": "user", "content": "q"}]
+        log(msgs)
+        log(msgs + [{"role": "assistant", "content": SECRET_TURN}])
+        header, *body = logged[1].split("\n")
+        assert ld.is_content_record({
+            "level": "DEBUG", "logger": "localm",
+            "lines": ["2026-12-01 10:00:00,000 DEBUG   localm: " + header, *body],
+        })
