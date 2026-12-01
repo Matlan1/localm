@@ -53,3 +53,12 @@ def test_other_build_tags_are_unchanged():
     assert describe_build("b9999", "vulkan") == "b9999"
     assert describe_build("b9999-cpu-b1", "vulkan") == "b9999-cpu-b1"
     assert describe_build(_ROCM_TAG, "amd-rocm") == _ROCM_TAG
+
+
+def test_report_labels_the_recorded_amd_rocm_build(monkeypatch):
+    import localm.setup_llama as sl
+    monkeypatch.setattr(sl, "installed_build", lambda: _ROCM_BUILD)
+    monkeypatch.setattr(sl, "installed_backend", lambda: "amd-rocm")
+    diag = bugreport.collect_diagnostics({})
+    assert diag["native_runtime_build"] == describe_build(_ROCM_BUILD, "amd-rocm")
+    assert "SIMD CPU backend" in diag["native_runtime_build"]
