@@ -638,6 +638,12 @@ class _ContextMixin:
             return cap
         return None
 
+    def _ctx_window_pending(self) -> bool:
+        """True while the backend is a localm server whose context window is
+        not known yet (the model has not loaded and no reply has reported
+        it)."""
+        return getattr(self.backend, "ctx_window_pending", False) is True
+
     def _ctx_window_tokens(self) -> int:
         """The context window to budget history against, in tokens.
 
@@ -700,7 +706,10 @@ class _ContextMixin:
 
     def _fill_ratio(self) -> float:
         """Fraction of the context window the next prompt is expected to take
-        (``_prompt_tokens_estimate`` over ``_ctx_window_tokens``)."""
+        (``_prompt_tokens_estimate`` over ``_ctx_window_tokens``); 0.0 while the
+        window is not known yet (``_ctx_window_pending``)."""
+        if self._known_ctx_window() is None and self._ctx_window_pending():
+            return 0.0
         return self._prompt_tokens_estimate() / max(1, self._ctx_window_tokens())
 
     def _compaction_bounds(self, window: int) -> tuple[int, int]:
@@ -1431,7 +1440,9 @@ ws     ::= [ \t\n\r]*
         bound (see ``_compact_to``). When the backend reports no window, the
         window is the configured ``n_ctx`` (``_ctx_window_tokens``) and the
         warning says it is assumed, for a backend with ``assume_ctx_window``;
-        any other backend is not compacted ahead of the server. When the history is still over the high
+        any other backend (a localm server included, which compacts for itself
+        until its first reply reports its window) is not compacted ahead of the
+        server. When the history is still over the high
         bound afterwards, warns once per session that the window is too small
         (on the console in an interactive session, else as an ``info``
         event)."""

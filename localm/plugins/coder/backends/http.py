@@ -27,6 +27,9 @@ _RETRY_STATUSES = {429, 500, 502, 503, 529}
 _MAX_RETRIES = 4
 _BACKOFF_BASE_S = 2.0
 
+# Seconds an explicit ``--url`` server has to answer the identity probe.
+_IDENTIFY_TIMEOUT_S = 5.0
+
 # 503 from OUR OWN local server is never retried at all, unlike 429/500/502/529,
 # which keep the full budget above (a cloud provider's genuine
 # rate-limit/overload signal). Every 503 reachable from this backend's own call
@@ -260,10 +263,23 @@ class HTTPBackend(BaseLLMBackend):
     session_mode: Optional[str] = None
     _ANTHROPIC_VERSION = "2023-06-01"
 
-    assume_ctx_window = False
-    """True for a backend reached by an explicit ``--url``: when its server
-    reports no context window, the agent budgets against the configured
-    ``n_ctx`` instead of not compacting ahead of the server's refusal."""
+    @property
+    def assume_ctx_window(self) -> bool:
+        """True for a backend reached by an explicit ``--url`` to a server that
+        is not localm: when that server reports no context window, the agent
+        budgets against the configured ``n_ctx`` instead of not compacting
+        ahead of the server's refusal. Setting it True marks the backend as
+        reached by an explicit URL, which lets it ask once whether the server
+        is a localm (see ``_identify_localm``); a localm server reports its
+        own window and compacts for itself, so this reads False for it."""
+        return self._explicit_url and not self._is_local_server
+
+    @assume_ctx_window.setter
+    def assume_ctx_window(self, value: bool) -> None:
+        self._explicit_url = bool(value)
+        if (self._explicit_url and not self._is_local_server
+                and not self.anthropic and not self.native_tools):
+            self._identify_localm()
 
     if TYPE_CHECKING:
         _last_usage: dict
@@ -312,6 +328,8 @@ class HTTPBackend(BaseLLMBackend):
         # is set, which would wrongly re-enable full 503 retries for the
         # localm_server=True, anthropic=True combination.
         self._is_local_server = bool(localm_server)
+        self._explicit_url = False
+        self._replies = 0
         # TLS verification for the POST. A localm network bind serves HTTPS via
         # its own local CA, so a loopback self-call must trust that CA; external
         # HTTPS (OpenAI/Anthropic) keeps normal public verification. verify=None
@@ -357,6 +375,44 @@ class HTTPBackend(BaseLLMBackend):
         # called with each new note.
         self.routing_note: Optional[str] = None
         self.on_routing_note: Optional[Callable[[str], None]] = None
+
+    def _identify_localm(self) -> None:
+        """Ask the server at this backend's own address, once, whether it is a
+        localm: ``GET <root>/whoami``, which every localm answers without a
+        credential, so none is sent. An answer naming ``app == "localm"`` makes
+        this backend treat the server as a localm (grammar, the server's window,
+        its routing fields); any other answer, or none, leaves it a third-party
+        server."""
+        base = self._base_url
+        root = base[:-3] if base.endswith("/v1") else base
+        from localm.debuglog import logger
+        try:
+            resp = self._get(f"{root}/whoami", credentials=False,
+                             timeout=_IDENTIFY_TIMEOUT_S)
+            data = resp.json() if resp.status_code == 200 else None
+        except Exception as exc:
+            logger.debug("coder identity probe: no usable answer from %s/whoami "
+                         "(%s: %s); treated as a third-party server",
+                         root, type(exc).__name__, exc)
+            return
+        from localm.instances import APP_NAME
+        if isinstance(data, dict) and data.get("app") == APP_NAME:
+            self._is_local_server = True
+            self.supports_grammar = True
+            logger.debug("coder identity probe: %s is a localm server", root)
+        else:
+            logger.debug("coder identity probe: %s/whoami (HTTP %s) is not a "
+                         "localm server; treated as a third-party server",
+                         root, resp.status_code)
+
+    @property
+    def ctx_window_pending(self) -> bool:
+        """True while this backend talks to a localm server whose context window
+        is not known yet: the model has not loaded and no reply has reported the
+        window (``usage.context_capacity``). A caller waits for it instead of
+        budgeting against an assumed size."""
+        return (self._is_local_server and self._ctx_capacity is None
+                and self._replies == 0)
 
     @property
     def supports_native_tools(self) -> bool:
@@ -404,6 +460,13 @@ class HTTPBackend(BaseLLMBackend):
         try:
             url = f"{self._base_url}/config"
             resp = self._get(url)
+            if resp.status_code in (401, 403):
+                from localm.debuglog import logger
+                logger.debug(
+                    "coder context probe: GET %s refused (HTTP %s): the server "
+                    "wants an API key or this instance's token and the backend "
+                    "holds none that it accepts; the window is read from the "
+                    "first reply instead", url, resp.status_code)
             if resp.ok:
                 body = resp.json()
                 v = body.get("effective_ctx_max")
@@ -422,16 +485,17 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
-    def _get(self, url: str):
-        """One GET of *url* with this backend's headers, TLS setting and
-        address pinning; redirects are refused."""
+    def _get(self, url: str, *, credentials: bool = True, timeout: float = 15):
+        """One GET of *url* with this backend's headers (none when *credentials*
+        is False), TLS setting and address pinning; redirects are refused."""
+        headers = self._headers() if credentials else {}
         if self._pinned:
             from localm import netpolicy
             resp = netpolicy.pinned_request(
-                "GET", url, headers=self._headers(), timeout=15,
+                "GET", url, headers=headers, timeout=timeout,
                 verify=self._verify, allow_redirects=False)
         else:
-            resp = requests.get(url, headers=self._headers(), timeout=15,
+            resp = requests.get(url, headers=headers, timeout=timeout,
                                 verify=self._verify, allow_redirects=False)
         _raise_on_redirect(resp, url)
         return resp
@@ -569,6 +633,7 @@ class HTTPBackend(BaseLLMBackend):
             self.model_pinned = bool(pinned)
         self._ctx_capacity_cached = False
         self._ctx_capacity = None
+        self._replies = 0
 
     def _note_routing(self, headers) -> None:
         """Record the ``note`` of the ``X-Localm-Model-Routing`` response header
@@ -616,6 +681,7 @@ class HTTPBackend(BaseLLMBackend):
         """Record which model answered, and the context capacity it reported
         (``usage.context_capacity``), which then answers ``context_capacity()``
         in place of the loaded model's."""
+        self._replies += 1
         if isinstance(model, str) and model:
             self.answered_model = model
         cap = usage.get("context_capacity") if isinstance(usage, dict) else None

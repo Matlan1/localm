@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The coder's own-server connections: the credential they present, how a
+``--url`` server is recognised as a localm, and what the agent does while a
+model's context window is not known yet.
+
+Driven against a real HTTP stub that answers the way a localm server does
+(``/whoami``, ``/v1/config`` with the open-mode refusal, chat replies carrying
+``usage.context_capacity``), so the requests the backend really sends are what
+the assertions read.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from localm.plugins.coder.audit import SessionMode
+from localm.plugins.coder.backends.http import HTTPBackend
+
+TOKEN = "instance-token-for-this-test"
+WINDOW = 12288
+
+
+class _Stub:
+    """A localm-shaped server: *localm* answers /whoami as one; *token*, when
+    set, is the only credential /v1/config accepts (the open-mode gate);
+    *loaded* says whether a model is resident (its window is reported)."""
+
+    def __init__(self, *, localm=True, token=None, loaded=True):
+        self.localm, self.token, self.loaded = localm, token, loaded
+        self.seen: list[tuple[str, str, str | None, dict | None]] = []
+        self.refusals = 0
+        stub = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, status, payload):
+                raw = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                auth = self.headers.get("Authorization")
+                stub.seen.append(("GET", self.path, auth, None))
+                if self.path == "/whoami":
+                    if stub.localm:
+                        return self._send(200, {"app": "localm", "version": "0"})
+                    return self._send(404, {"detail": "not found"})
+                if self.path == "/v1/config":
+                    if stub.token is not None and auth != f"Bearer {stub.token}":
+                        stub.refusals += 1
+                        return self._send(403, {"detail": "open-mode management "
+                                                          "without the shell token"})
+                    return self._send(200, {
+                        "effective_ctx_max": WINDOW if stub.loaded else None,
+                        "effective_ctx_model": "m" if stub.loaded else None,
+                        "effective_ctx_model_key": "m" if stub.loaded else None})
+                return self._send(404, {"detail": "not found"})
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                stub.seen.append(("POST", self.path,
+                                  self.headers.get("Authorization"), body))
+                usage = {"prompt_tokens": 10, "completion_tokens": 2,
+                         "total_tokens": 12}
+                if stub.localm:
+                    usage["context_capacity"] = WINDOW
+                self._send(200, {"model": "m", "usage": usage, "choices": [
+                    {"message": {"role": "assistant", "content": "hi"},
+                     "finish_reason": "stop"}]})
+
+        self._srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._srv.server_address[1]}/v1"
+        threading.Thread(target=self._srv.serve_forever, daemon=True).start()
+
+    def close(self):
+        self._srv.shutdown()
+        self._srv.server_close()
+
+    def posts(self):
+        return [s for s in self.seen if s[0] == "POST"]
+
+
+@pytest.fixture
+def stub_factory():
+    made: list[_Stub] = []
+
+    def make(**kw):
+        s = _Stub(**kw)
+        made.append(s)
+        return s
+    yield make
+    for s in made:
+        s.close()
+
+
+@pytest.fixture
+def keyless(monkeypatch):
+    monkeypatch.setattr("localm.auth.get_api_key", lambda: None)
+
+
+# --------------------------------------------------------------------------- #
+#  The GUI's self-connection presents the instance token in open mode          #
+# --------------------------------------------------------------------------- #
+
+def _self_backend(stub, **kw):
+    from localm.plugins.builtin.coder.plug import (CreateSessionRequest,
+                                                   _resolve_backend)
+    backend, _info, _notes = _resolve_backend(
+        CreateSessionRequest(cwd="."), self_url=stub.url, model_name="m",
+        restricted=False, session_mode="log", **kw)
+    return backend
+
+
+def test_the_gui_self_connection_reads_the_window_with_the_instance_token(
+        stub_factory, keyless):
+    stub = stub_factory(token=TOKEN)
+    backend = _self_backend(stub, instance_token=TOKEN)
+    assert backend.context_capacity() == WINDOW
+    assert stub.refusals == 0
+
+
+def test_a_configured_owner_key_still_wins_over_the_instance_token(
+        stub_factory, monkeypatch):
+    monkeypatch.setattr("localm.auth.get_api_key", lambda: "owner-key")
+    stub = stub_factory(token="owner-key")
+    backend = _self_backend(stub, instance_token=TOKEN)
+    assert backend.context_capacity() == WINDOW
+    assert stub.refusals == 0
+
+
+def test_the_self_connection_without_any_token_keeps_the_placeholder(
+        stub_factory, keyless):
+    stub = stub_factory(token=TOKEN)
+    backend = _self_backend(stub)
+    assert backend.context_capacity() is None
+    assert stub.refusals == 1
+
+
+# --------------------------------------------------------------------------- #
+#  --url: a localm server is recognised                                       #
+# --------------------------------------------------------------------------- #
+
+def _url_backend(stub, api_key="user-key"):
+    backend = HTTPBackend(stub.url, "m", api_key=api_key)
+    backend.assume_ctx_window = True
+    return backend
+
+
+def test_a_url_to_a_localm_server_is_treated_as_one(stub_factory):
+    stub = stub_factory(token=TOKEN)
+    backend = _url_backend(stub)
+    assert backend.supports_grammar is True
+    assert backend.assume_ctx_window is False
+    assert backend.ctx_window_pending is True
+    backend.chat([{"role": "user", "content": "hi"}], grammar="root ::= x")
+    (_m, _p, _auth, body), = stub.posts()
+    assert body["grammar"] == "root ::= x"
+    assert "context_reserve" in body
+    assert backend.context_capacity() == WINDOW
+    assert backend.ctx_window_pending is False
+
+
+def test_the_identity_probe_sends_no_credential(stub_factory):
+    stub = stub_factory()
+    backend = _url_backend(stub, api_key="secret-key")
+    assert backend.supports_grammar is True
+    probes = [s for s in stub.seen if s[1] == "/whoami"]
+    assert len(probes) == 1 and probes[0][2] is None
+
+
+def test_the_identity_probe_is_asked_once(stub_factory):
+    stub = stub_factory()
+    backend = _url_backend(stub)
+    for _ in range(3):
+        assert backend.supports_grammar is True
+    assert len([s for s in stub.seen if s[1] == "/whoami"]) == 1
+
+
+def test_a_server_that_is_not_a_localm_gets_no_localm_fields(stub_factory):
+    stub = stub_factory(localm=False)
+    backend = _url_backend(stub)
+    assert backend.supports_grammar is False
+    assert backend.assume_ctx_window is True
+    assert backend.ctx_window_pending is False
+    backend.chat([{"role": "user", "content": "hi"}])
+    (_m, _p, _auth, body), = stub.posts()
+    assert "grammar" not in body
+    assert "context_reserve" not in body and "pin_model" not in body
+
+
+def test_a_backend_not_reached_by_an_explicit_url_never_probes(stub_factory):
+    stub = stub_factory()
+    backend = HTTPBackend(stub.url, "m", api_key="k")
+    assert backend.supports_grammar is False
+    assert not [s for s in stub.seen if s[1] == "/whoami"]
+
+
+def test_a_native_tools_request_is_not_overridden_by_the_probe(stub_factory):
+    stub = stub_factory()
+    backend = HTTPBackend(stub.url, "m", api_key="k", native_tools=True)
+    backend.assume_ctx_window = True
+    assert backend.supports_grammar is False
+    assert not [s for s in stub.seen if s[1] == "/whoami"]
+
+
+def test_a_refused_window_probe_names_the_missing_credential(stub_factory):
+    stub = stub_factory(token=TOKEN)
+    backend = _url_backend(stub)
+    log = MagicMock()
+    with patch("localm.debuglog.logger", log):
+        assert backend.context_capacity() is None
+    lines = [c.args[0] % c.args[1:] for c in log.debug.call_args_list]
+    assert any("refused (HTTP 403)" in t and "API key" in t for t in lines)
+
+
+# --------------------------------------------------------------------------- #
+#  The agent while the window is not known yet                                 #
+# --------------------------------------------------------------------------- #
+
+def _agent(cwd, backend):
+    from localm.plugins.coder.agent import Agent
+    with patch("localm.plugins.coder.agent.ProjectMap") as PM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        PM.build.return_value.file_count.return_value = 0
+        PM.build.return_value.truncated = False
+        events: list = []
+        agent = Agent(backend, cwd=cwd, self_verify=False, mode=SessionMode.LOG,
+                      auto_approve=True, on_event=events.append)
+    agent.events = events
+    return agent
+
+
+def test_the_first_turn_on_an_unloaded_model_assumes_no_window(
+        stub_factory, tmp_path):
+    stub = stub_factory(token=TOKEN, loaded=False)
+    backend = _url_backend(stub)
+    agent = _agent(tmp_path, backend)
+    agent._system_prompt = "x" * 12000
+    agent._messages = [{"role": "user", "content": "go"},
+                       {"role": "assistant", "content": "ok"},
+                       {"role": "user", "content": "more"}]
+    before = [dict(m) for m in agent._messages]
+    with patch("localm.config.load_config", return_value={"n_ctx": 4096}):
+        agent._maybe_compact(interactive=False)
+        assert agent._fill_ratio() == 0.0
+    assert agent._messages == before
+    assert not [e for e in agent.events if "assumes n_ctx" in e.get("text", "")]
+
+    backend.chat([{"role": "user", "content": "hi"}])
+    assert agent._known_ctx_window() == WINDOW
+    assert agent._fill_ratio() > 0.0
+
+
+# --------------------------------------------------------------------------- #
+#  coder doctor and /doctor                                                    #
+# --------------------------------------------------------------------------- #
+
+def test_doctor_names_a_window_that_is_not_known_yet_and_a_known_one(
+        stub_factory, tmp_path):
+    from localm.plugins.coder.doctor import check_context
+
+    project_map = MagicMock()
+    project_map.to_context_string.return_value = "x" * 400
+    project_map.file_count.return_value = 3
+    pending = check_context(_url_backend(stub_factory(token=TOKEN, loaded=False)),
+                            tmp_path, project_map)
+    assert "not known yet" in pending.detail
+    known = check_context(_url_backend(stub_factory(loaded=True)),
+                          tmp_path, project_map)
+    assert f"window {WINDOW} tokens" in known.detail
+
+
+def test_coder_doctor_and_the_repl_doctor_run_the_same_checks():
+    import inspect
+
+    from localm.plugins.coder.cli import _main, repl
+    assert "run_doctor(work_dir, backend" in inspect.getsource(_main._run_doctor)
+    assert "run_doctor(" in inspect.getsource(repl)

@@ -434,7 +434,7 @@ def _tool_capability_note(model_name: str, pinned: bool = True) -> str:
 
 def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
                      model_name: str, restricted: bool, session_mode: str,
-                     model_pinned: bool = True):
+                     model_pinned: bool = True, instance_token=None):
     """Build this session's LLM backend and describe it honestly.
 
     Returns ``(backend, descriptor, notes)``. The descriptor is what
@@ -457,12 +457,12 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
     notes: list[str] = []
 
     if mode == "local":
-        from localm.auth import get_api_key
+        from localm.auth import resolve_bearer_token
         from localm.plugins.coder.backends.http import HTTPBackend
         backend = HTTPBackend(
             self_url,
             model=model_name,
-            api_key=get_api_key() or "localm",
+            api_key=resolve_bearer_token(instance_token) or "localm",
             localm_server=True,   # self-connection: grammar sampling available
             native_tools=req.native_tools,
             model_pinned=model_pinned,
@@ -831,7 +831,9 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                  model_name=req.model or active_model(),
                                  restricted=restricted,
                                  session_mode=session_mode,
-                                 model_pinned=bool(req.model)))
+                                 model_pinned=bool(req.model),
+                                 instance_token=getattr(
+                                     request.app.state, "instance_token", None)))
     # The request is wired to the backend for real; whether the backend sends it
     # is a separate question and the caller is told the answer rather than left
     # to assume. A localm self-connection runs on localm's own grammar-constrained
@@ -1997,12 +1999,13 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
     root = _episode_root(req.cwd)
     self_url = getattr(request.app.state, "self_url", None)
     active_model = getattr(request.app.state, "active_model", None)
+    instance_token = getattr(request.app.state, "instance_token", None)
     if not self_url or active_model is None:
         raise HTTPException(503, "Consolidation needs the localm GUI server "
                                  "(run `localm gui`).")
 
     def _consolidate():
-        from localm.auth import get_api_key
+        from localm.auth import resolve_bearer_token
         from localm.plugins.coder.backends.http import HTTPBackend
         from localm.plugins.coder.episodes import EpisodeStore, consolidate
         from localm.textnorm import strip_think
@@ -2015,7 +2018,7 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
         backend = HTTPBackend(
             self_url,
             model=active_model(),
-            api_key=get_api_key() or "localm",
+            api_key=resolve_bearer_token(instance_token) or "localm",
             localm_server=True,
         )
         backend.session_mode = effective_mode("coder", cwd=req.cwd).value
