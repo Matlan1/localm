@@ -207,14 +207,22 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
         call = ToolCall(name="exit_plan_mode", args={"plan": plan},
                         raw="", start=0, end=0)
         approved = invoke_confirm(_session.confirm_handler, call, agent=None)
-        from ..confirm import consume_unanswered
+        from ..confirm import consume_plan_verdict, consume_unanswered
+        detail = consume_plan_verdict()
         if not approved and consume_unanswered():
             return ToolResult.success(
                 "Nobody answered the plan approval before it timed out; the "
                 "user did not reject it. Plan mode stays on. Give the plan in "
                 "your reply, or call exit_plan_mode again later.",
                 summary="plan approval timed out")
-        verdict, feedback = ("approve" if approved else "revise"), ""
+        if approved:
+            verdict, feedback = "approve", ""
+            if detail is not None and detail[0] == "autorun":
+                verdict = "autorun"
+        else:
+            verdict, feedback = "revise", ""
+            if detail is not None and detail[0] == "revise":
+                feedback = detail[1][:MAX_ANSWER]
     else:
         return ToolResult.error(
             "exit_plan_mode cannot get an approval: this run is unattended. "

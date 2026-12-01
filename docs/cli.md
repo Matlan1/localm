@@ -953,8 +953,8 @@ The agent auto-starts `localm serve` when needed and plans with tool calls: read
 
 The agent ships 49 built-in tools. "Confirms" means the agent stops and asks
 before running it by default; "Restricted" means a shared, non-owner session may
-use it at all. The GUI coder has the same set except `ask_user` and the plan-mode
-tools, which only the terminal offers (see [gui.md](gui.md)).
+use it at all. The GUI coder has the same set except `ask_user`, which only the
+terminal offers; its plan-mode tools work through the plan card (see [gui.md](gui.md)).
 
 | Tool | What it does | Confirms | Restricted |
 |---|---|---|---|
@@ -1091,9 +1091,10 @@ reported as not verified), or `n` or any text (the agent stays in plan mode and 
 your feedback). A plan written as an ordinary reply never reaches that prompt, so the
 agent is told twice to present it with `exit_plan_mode`, and the task then ends as not
 finished. `/plan off` leaves plan mode without a plan. The agent can also ask you
-a question with `ask_user`, offering numbered options or taking a typed answer. Plan
-mode and `ask_user` are terminal features: the GUI coder and one-shot tasks do not offer
-them.
+a question with `ask_user`, offering numbered options or taking a typed answer. `ask_user`
+is a terminal feature: the GUI coder and one-shot tasks do not offer it. Plan mode is in the
+terminal and on the GUI Coder page, where the plan arrives on a card (see [gui.md](gui.md));
+one-shot tasks do not offer it.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs

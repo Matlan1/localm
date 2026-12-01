@@ -63,7 +63,7 @@ import json
 import os
 import queue
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -244,6 +244,10 @@ class ConfirmRequest(BaseModel):
     confirm_id: str
     approved: bool
     always_allow: bool = False        # approve + whitelist the tool this session
+    # A plan approval only: "autorun" approves and switches on auto-run for the
+    # task; "revise" (approved false) carries the note in feedback.
+    verdict: Literal["approve", "autorun", "revise"] | None = None
+    feedback: str = Field("", max_length=4000)
 
 
 # ------------------------------------------------------------------ #
@@ -1117,7 +1121,8 @@ async def session_patch_download(session_id: str, request: Request):
 async def session_confirm(session_id: str, req: ConfirmRequest, request: Request):
     session = request.state.coder_session
     if not session.answer_confirm(req.confirm_id, req.approved,
-                                  always_allow=req.always_allow):
+                                  always_allow=req.always_allow,
+                                  verdict=req.verdict, feedback=req.feedback):
         raise HTTPException(409, "No matching pending confirmation")
     return {"status": "answered", "approved": req.approved,
             "always_allow": req.approved and req.always_allow}

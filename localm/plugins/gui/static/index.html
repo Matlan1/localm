@@ -351,7 +351,10 @@
           <button class="send" id="coder-send" data-icon="send" title="Send" data-i18n-title="chat.send"></button>
         </div>
         <div class="composer-row">
-          <button class="btn-secondary" id="coder-estimate" title="Plan the task in the composer without running it: one turn, no tools, nothing written" data-i18n-title="coder.composer.estimateTitle" data-i18n="coder.composer.estimateBtn">estimate</button>
+          <span class="composer-actions">
+            <button class="btn-secondary" id="coder-estimate" title="Plan the task in the composer without running it: one turn, no tools, nothing written" data-i18n-title="coder.composer.estimateTitle" data-i18n="coder.composer.estimateBtn">estimate</button>
+            <button class="btn-secondary" id="coder-plan" aria-pressed="false" title="Plan mode: the agent only reads and proposes a plan, and nothing is written until you approve it" data-i18n-title="coder.composer.planTitle" data-i18n="coder.composer.planBtn">plan mode</button>
+          </span>
           <span id="coder-usage"></span>
         </div>
       </div>
