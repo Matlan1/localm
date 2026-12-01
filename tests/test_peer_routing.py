@@ -403,6 +403,27 @@ class TestPeerOfferEndpoint:
         r = self._client().get("/v1/models/shared-model/peer-offer")
         assert r.json()["peer"]["root_dir"] == str(tmp_path / "their-project")
 
+    def test_a_scoped_key_gets_no_project_folder(self, tmp_path, monkeypatch):
+        import localm.config as _cfg
+        from localm import auth, scopes
+        home = tmp_path / "user" / ".localm"
+        home.mkdir(parents=True)
+        monkeypatch.setenv("LOCALM_HOME", str(home))
+        monkeypatch.delenv("LOCALM_API_KEY", raising=False)
+        monkeypatch.setattr(_cfg, "HOME_DIR", home)
+        monkeypatch.setattr(_cfg, "CONFIG_FILE", home / "config.json")
+        monkeypatch.setattr(_cfg, "REGISTRY_FILE", home / "registry.json")
+        scoped = auth.create_key("k", [scopes.MODELS_READ],
+                                 allow_privileged=True)["key"]
+        peer = _write_peer(tmp_path / "reg", "peer-scoped", 9203, model="shared-model")
+        peer["root_dir"] = str(tmp_path / "their-project")
+        r = self._client().get("/v1/models/shared-model/peer-offer",
+                               headers={"Authorization": f"Bearer {scoped}"})
+        assert r.status_code == 200, r.text
+        body = r.json()["peer"]
+        assert body["port"] == 9203
+        assert body["root_dir"] is None
+
 
 class TestAcceptPeerRouteEndpoint:
     def _client(self):
