@@ -173,6 +173,24 @@ def test_a_url_to_a_localm_server_is_treated_as_one(stub_factory):
     assert backend.ctx_window_pending is False
 
 
+def test_an_off_machine_url_backend_contacts_nothing_until_first_use(monkeypatch):
+    monkeypatch.setattr("localm.netpolicy.check_url", lambda url, **kw: None)
+    dialled: list[str] = []
+
+    def _get(url, **kw):
+        dialled.append(url)
+        raise OSError("test: off-machine connect blocked")
+
+    monkeypatch.setattr("requests.get", _get)
+    backend = HTTPBackend("http://192.0.2.10:9/v1", "m", api_key="k",
+                          gate_mode="full", user_typed_remote=True)
+    backend.assume_ctx_window = True
+    assert backend.supports_grammar is False
+    assert dialled == []
+    backend.context_capacity()
+    assert dialled[0] == "http://192.0.2.10:9/whoami"
+
+
 def test_the_identity_probe_sends_no_credential(stub_factory):
     stub = stub_factory()
     backend = _url_backend(stub, api_key="secret-key")
@@ -295,7 +313,7 @@ def test_doctor_names_a_window_that_is_not_known_yet_and_a_known_one(
     assert "not loaded" not in refused.detail
     unreachable_backend = _url_backend(stub_factory())
     unreachable_backend._base_url = "http://127.0.0.1:1/v1"
-    unreachable_backend._is_local_server = True
+    unreachable_backend._local_server = True
     unreachable = check_context(unreachable_backend, tmp_path, project_map)
     assert "did not answer the window request" in unreachable.detail
     known = check_context(_url_backend(stub_factory(loaded=True)),

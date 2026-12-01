@@ -272,16 +272,49 @@ class HTTPBackend(BaseLLMBackend):
         budgets against the configured ``n_ctx`` instead of not compacting
         ahead of the server's refusal. Setting it True marks the backend as
         reached by an explicit URL, which lets it ask once whether the server
-        is a localm (see ``_identify_localm``); a localm server reports its
-        own window and compacts for itself, so this reads False for it."""
+        is a localm (see ``_identify_localm``): at once for a server on this
+        machine, and for any other host at the first contact with it (a
+        request, the window probe), after the off-machine warning and gate; a
+        localm server reports its own window and compacts for itself, so this
+        reads False for it."""
         return self._explicit_url and not self._is_local_server
 
     @assume_ctx_window.setter
     def assume_ctx_window(self, value: bool) -> None:
         self._explicit_url = bool(value)
-        if (self._explicit_url and not self._is_local_server
-                and not self.anthropic and not self.native_tools):
+        self._identify_armed = (
+            self._explicit_url and not self._local_server
+            and not self.anthropic and not self.native_tools)
+        if self._identify_armed:
+            from urllib.parse import urlsplit
+
+            from localm.bindhost import is_loopback_host
+            if is_loopback_host(urlsplit(self._base_url).hostname or ""):
+                self._identify_armed = False
+                self._identify_localm()
+
+    @property
+    def _is_local_server(self) -> bool:
+        """Whether this backend's server is a localm: built as one, or an
+        explicit ``--url`` server that answered the identity probe as one. The
+        probe is sent the first time this is read for an off-machine server;
+        every read is a contact with the server."""
+        if self._identify_armed:
+            self._identify_armed = False
             self._identify_localm()
+        return self._local_server
+
+    @property
+    def supports_grammar(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """Whether requests carry the tool-call grammar: only for a localm
+        server, and never for the Anthropic Messages shape. Reading it contacts
+        nothing: an off-machine ``--url`` server reads False until its first
+        contact identifies it."""
+        return self._local_server and self._grammar
+
+    @supports_grammar.setter
+    def supports_grammar(self, value: bool) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        self._grammar = bool(value)
 
     if TYPE_CHECKING:
         _last_usage: dict
@@ -329,7 +362,8 @@ class HTTPBackend(BaseLLMBackend):
         # supports_grammar below: that flag is ALSO False whenever anthropic
         # is set, which would wrongly re-enable full 503 retries for the
         # localm_server=True, anthropic=True combination.
-        self._is_local_server = bool(localm_server)
+        self._local_server = bool(localm_server)
+        self._identify_armed = False
         self._explicit_url = False
         self._replies = 0
         self.ctx_unknown_reason: Optional[str] = None
@@ -365,7 +399,7 @@ class HTTPBackend(BaseLLMBackend):
         # body fields can 400 there. A remote localm reached via a hand-typed
         # --backend URL loses grammar (conservative); the attach flow and
         # self-connections pass the flag.
-        self.supports_grammar = bool(localm_server) and not anthropic
+        self._grammar = bool(localm_server) and not anthropic
         self._ctx_capacity_cached = False
         self._ctx_capacity: Optional[int] = None
         self.model_pinned = bool(model_pinned)
@@ -398,8 +432,8 @@ class HTTPBackend(BaseLLMBackend):
             return
         from localm.instances import APP_NAME
         if isinstance(data, dict) and data.get("app") == APP_NAME:
-            self._is_local_server = True
-            self.supports_grammar = True
+            self._local_server = True
+            self._grammar = not self.anthropic
             logger.debug("coder identity probe: %s is a localm server", root)
         else:
             logger.debug("coder identity probe: %s/whoami is not a localm "
@@ -429,6 +463,12 @@ class HTTPBackend(BaseLLMBackend):
         except (ValueError, RecursionError):
             return None
         return data if isinstance(data, dict) else None
+
+    def identify(self) -> bool:
+        """Whether this backend's server is a localm, asking an explicit
+        ``--url`` server once if that has not happened yet (a contact with the
+        server)."""
+        return self._is_local_server
 
     @property
     def ctx_window_pending(self) -> bool:
@@ -481,6 +521,7 @@ class HTTPBackend(BaseLLMBackend):
         that does not report the model is cached as before."""
         if self._ctx_capacity_cached:
             return self._ctx_capacity
+        self.identify()
         latch = True
         try:
             url = f"{self._base_url}/config"
