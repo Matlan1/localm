@@ -981,7 +981,7 @@ tools, which only the terminal offers (see [gui.md](gui.md)).
 | `patch_file` | Apply a unified diff, more reliable than `edit_file` for multi-hunk | yes | yes |
 | `search_replace` | Regex search and replace across many files | yes | yes |
 | `read_env` | Read `.env` and environment, with secret-looking values masked | no | no |
-| `run_tests` | Run the detected suite (pytest, cargo, go, npm/yarn) | yes | no |
+| `run_tests` | Run the detected suite (pytest, unittest, cargo, go, npm/yarn) | yes | no |
 | `run_shell` | Execute a shell command | yes | no |
 | `run_shell_background` | Start a shell command in the background, returning a job id | yes | no |
 | `check_shell_job` | Check a background shell job's state and output | no | no |
