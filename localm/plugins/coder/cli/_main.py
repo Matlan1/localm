@@ -1064,10 +1064,7 @@ def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
 
     from localm import instances
     from localm.bindhost import is_own_address, self_connect_host
-    from localm.inference.http_engine import (
-        remote_model_status,
-        served_model_is_requested,
-    )
+    from localm.inference.server_switch import active_model_if_requested
 
     def _same(a, b) -> bool:
         return os.path.normcase(os.path.realpath(str(a))) == \
@@ -1092,10 +1089,8 @@ def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
             continue
         base_url = instances.attach_url(entry).rstrip("/") + "/v1"
         token = _attach_credential(api_key, explicit, entry.get("token"))
-        state, active = remote_model_status(base_url, token)
-        if state != "loaded" or not active:
-            continue
-        if not served_model_is_requested(base_url, token, active, model):
+        active = active_model_if_requested(base_url, token, model)
+        if active is None:
             continue
         return {"base_url": base_url, "token": token, "port": entry.get("port"),
                 "root_dir": root, "active": active}

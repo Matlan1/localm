@@ -3027,6 +3027,8 @@
   "sidebar.peerRoute.keyRequired": "Geben Sie den API-Schlüssel der anderen Instanz ein, um dorthin weiterzuleiten.",
   "sidebar.peerRoute.localButton": "Stattdessen hier laden",
   "sidebar.peerRoute.message": "Eine andere localm-Instanz unter {host}:{port} hat \"{model}\" bereits geladen. Anfragen dorthin weiterleiten, statt eine eigene Kopie zu laden? Geben Sie den API-Schlüssel dieser Instanz ein, um weiterzuleiten, oder laden Sie eine eigene Kopie hier.",
+  "sidebar.peerRoute.messageFolder": "Die localm-Instanz für {folder} (Port {port}) hat \"{model}\" bereits geladen. Anfragen dorthin leiten, statt eine eigene Kopie zu laden? Gib den API-Schlüssel dieser Instanz ein, oder lade hier eine eigene Kopie. Deine Sitzung arbeitet weiter in ihrem eigenen Projektordner.",
+  "sidebar.peerRoute.messageOpenFolder": "Die localm-Instanz für {folder} (Port {port}) hat \"{model}\" bereits geladen. Diese Kopie verwenden, statt eine eigene zu laden? Deine Sitzung arbeitet weiter in ihrem eigenen Projektordner.",
   "sidebar.peerRoute.messageOpen": "Eine andere localm-Instanz unter {host}:{port} hat \"{model}\" bereits geladen. Diese Kopie verwenden, statt eine eigene zu laden?",
   "sidebar.peerRoute.routeButton": "Weiterleiten",
   "sidebar.peerRoute.routeFailed": "Weiterleitung an Peer fehlgeschlagen: {detail}",

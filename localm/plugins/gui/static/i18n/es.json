@@ -3124,6 +3124,8 @@
   "sidebar.peerRoute.keyRequired": "Introduce la clave de API de la otra instancia para redirigir allí.",
   "sidebar.peerRoute.localButton": "Cargar aquí en su lugar",
   "sidebar.peerRoute.message": "Otra instancia de localm en {host}:{port} ya tiene \"{model}\" cargado. ¿Enviar las solicitudes allí en lugar de cargar tu propia copia? Introduce la clave de API de esa instancia para redirigir, o carga tu propia copia aquí.",
+  "sidebar.peerRoute.messageFolder": "La instancia de localm de {folder} (puerto {port}) ya tiene \"{model}\" cargado. ¿Enviar las solicitudes allí en lugar de cargar tu propia copia? Introduce la clave de API de esa instancia, o carga tu propia copia aquí. Tu sesión sigue trabajando en su propia carpeta de proyecto.",
+  "sidebar.peerRoute.messageOpenFolder": "La instancia de localm de {folder} (puerto {port}) ya tiene \"{model}\" cargado. ¿Usar esa copia en lugar de cargar la tuya? Tu sesión sigue trabajando en su propia carpeta de proyecto.",
   "sidebar.peerRoute.messageOpen": "Otra instancia de localm en {host}:{port} ya tiene \"{model}\" cargado. ¿Usar esa copia en lugar de cargar la tuya?",
   "sidebar.peerRoute.routeButton": "Redirigir",
   "sidebar.peerRoute.routeFailed": "No se pudo redirigir a la instancia par: {detail}",

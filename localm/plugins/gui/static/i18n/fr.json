@@ -3124,6 +3124,8 @@
   "sidebar.peerRoute.keyRequired": "Saisissez la clé API de l'autre instance pour y router.",
   "sidebar.peerRoute.localButton": "Charger ici à la place",
   "sidebar.peerRoute.message": "Une autre instance localm sur {host}:{port} a déjà chargé « {model} ». Y router les requêtes au lieu de charger votre propre copie ? Saisissez la clé API de cette instance pour router, ou chargez votre propre copie ici.",
+  "sidebar.peerRoute.messageFolder": "L'instance localm de {folder} (port {port}) a déjà \"{model}\" chargé. Envoyer les requêtes là-bas au lieu de charger votre propre copie ? Saisissez la clé API de cette instance, ou chargez votre propre copie ici. Votre session continue de travailler dans son propre dossier de projet.",
+  "sidebar.peerRoute.messageOpenFolder": "L'instance localm de {folder} (port {port}) a déjà \"{model}\" chargé. Utiliser cette copie au lieu de charger la vôtre ? Votre session continue de travailler dans son propre dossier de projet.",
   "sidebar.peerRoute.messageOpen": "Une autre instance localm sur {host}:{port} a déjà chargé « {model} ». Utiliser cette copie au lieu de charger la vôtre ?",
   "sidebar.peerRoute.routeButton": "Router",
   "sidebar.peerRoute.routeFailed": "Impossible de router vers l'instance pair : {detail}",

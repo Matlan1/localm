@@ -138,3 +138,17 @@ def serve_requested_model(base_url: str, token: Optional[str], model: str, *,
             f"The localm server here could not switch to {model} ({why}); "
             f"{then}."))
     return ServedModel(name, not_applied=load_options, switched=True)
+
+
+def active_model_if_requested(base_url: str, token: Optional[str],
+                              model: str) -> Optional[str]:
+    """The name under which the server at *base_url* (its ``/v1`` root) serves
+    *model* (the same name or the same file), or None when its loaded model is
+    another one, none is loaded, or its model list cannot be read. Only reads;
+    the server is never switched."""
+    from .http_engine import remote_model_status, served_model_is_requested
+    state, active = remote_model_status(base_url, token)
+    if state == "loaded" and active and served_model_is_requested(
+            base_url, token, active, model):
+        return active
+    return None
