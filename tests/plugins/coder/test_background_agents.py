@@ -135,6 +135,15 @@ class TestNonBlocking:
         assert "still running" not in poll.output, poll.output
         assert "finished" in poll.output and "child done" in poll.output
 
+    def test_start_result_says_the_child_stops_when_localm_exits(self, repo):
+        parent = _parent(repo)
+        with patch.object(Agent, "run_task", lambda self, task: "done"):
+            res = tool_spawn_agent_background(repo, "work", name="bg",
+                                              _parent_agent=parent)
+            _drain_all()
+        assert res.ok, res.output
+        assert "stopped when localm exits" in res.output
+
     def test_a_parent_stop_reaches_a_foreground_child_but_not_a_background_one(self, repo):
         parent = _parent(repo)
         seen: dict = {}

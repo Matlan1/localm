@@ -78,7 +78,7 @@ def test_estimate_wins_over_resume(proj, calls):
     assert result.exit_code == 0, result.output
     estimate.assert_called_once()
     run_task.assert_not_called()
-    agent.load_checkpoint.assert_not_called()
+    agent.resume_session.assert_not_called()
 
 
 def test_a_one_shot_task_reports_its_progress(proj, calls):

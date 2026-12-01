@@ -242,6 +242,13 @@ def test_resuming_restores_the_title_so_a_later_save_does_not_lose_it(home, tmp_
     assert saved["title"] == "the original task"
 
 
+def _save_interrupted(agent):
+    """Save *agent*'s conversation as an interrupted session: finished sessions
+    are one per project, interrupted ones coexist."""
+    agent.__dict__["_run_finished"] = False
+    agent.save_checkpoint()
+
+
 def test_reset_gives_a_cleared_conversation_a_fresh_identity(home, tmp_path):
     """reset() mints a fresh id, so the next interruption cannot overwrite the
     checkpoint of the session /clear just discarded."""
@@ -249,14 +256,14 @@ def test_reset_gives_a_cleared_conversation_a_fresh_identity(home, tmp_path):
     proj.mkdir()
     a = _agent(proj)
     a.run_task("session one")
-    a.save_checkpoint()
+    _save_interrupted(a)
     old_id, old_path = a._checkpoint_id, a._checkpoint_path
 
     a.reset()
     assert a._checkpoint_id != old_id
     assert a._session_title == ""
     a.run_task("session two")
-    a.save_checkpoint()
+    _save_interrupted(a)
 
     assert a._checkpoint_path != old_path
     assert "session one" in old_path.read_text(encoding="utf-8"), \
@@ -484,11 +491,11 @@ def test_resume_with_no_arg_still_picks_the_newest(home, tmp_path, monkeypatch):
 
     a = _agent(proj)
     a.run_task("older")
-    a.save_checkpoint()
+    _save_interrupted(a)
     _time.sleep(0.02)
     b = _agent(proj)
     b.run_task("newer")
-    b.save_checkpoint()
+    _save_interrupted(b)
 
     from localm.plugins.coder.cli.repl import _handle_command
     resumer = _agent(proj)
@@ -505,11 +512,11 @@ def test_resume_with_an_explicit_id_picks_that_session(home, tmp_path, monkeypat
 
     a = _agent(proj)
     a.run_task("target session")
-    a.save_checkpoint()
+    _save_interrupted(a)
     _time.sleep(0.02)
     b = _agent(proj)
     b.run_task("decoy, more recent")
-    b.save_checkpoint()
+    _save_interrupted(b)
 
     from localm.plugins.coder.cli.repl import _handle_command
     resumer = _agent(proj)

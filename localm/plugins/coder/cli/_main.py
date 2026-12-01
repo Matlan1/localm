@@ -46,6 +46,7 @@ from ..backends.http import (
     CoderAuthError,
     CoderServerError,
 )
+from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
 from ..audit import SessionMode
 from ..privacy import (
     clear_shell_history_traces,
@@ -462,7 +463,7 @@ def main(
             return
         if resume is not None:
             ckpt_id = resume.strip() or None
-            ckpt = agent.load_checkpoint(ckpt_id)
+            ckpt = agent.resume_session(ckpt_id)
             if ckpt is None:
                 if ckpt_id and not task:
                     print_warning(
@@ -474,18 +475,11 @@ def main(
                 elif ckpt_id:
                     print_warning(f"No saved session with id '{ckpt_id}'.")
                 else:
-                    print_warning("No interrupted session found to resume.")
+                    print_warning("No saved session found to resume.")
             else:
-                # The checkpoint stays on disk until the next turn clears or
-                # rewrites it. See
-                # test_leaving_the_repl_right_after_resume_keeps_the_session.
-                agent.resume_checkpoint(ckpt)
-                ts = ckpt.get("interrupted_at", "unknown time")
-                turns = ckpt.get("turns", "?")
-                title = ckpt.get("title")
-                label = f' "{title}"' if title else ""
-                print_success(
-                    f"Resumed session{label} ({turns} turns, interrupted {ts}) on {backend.model_id}.")
+                # The checkpoint stays on disk until the next turn rewrites it.
+                # See test_leaving_the_repl_right_after_resume_keeps_the_session.
+                print_success(f"{describe_saved_session(ckpt)} Model: {backend.model_id}.")
 
         if task:
             # Non-interactive single-task mode (optionally a verify-until-pass loop)
@@ -551,10 +545,23 @@ def main(
                 elif info:
                     ts = info.get("interrupted_at", "unknown time")
                     turns = info.get("turns", "?")
-                    print_warning(
-                        f"Interrupted session found ({turns} turns, {ts}). "
-                        "Type /resume to continue, or /sessions to see all of them."
-                    )
+                    if info.get("state") == STATE_FINISHED:
+                        print_info(
+                            f"The last session here finished ({turns} turns, {ts}). "
+                            "Type /resume to continue that conversation, or just "
+                            "start a new task."
+                        )
+                    else:
+                        alt = info.get("alternative")
+                        also = (f" The last finished session ({alt['turns']} turns, "
+                                f"{alt['interrupted_at']}) is saved too: "
+                                f"/resume {alt['id']} continues that one."
+                                if alt else "")
+                        print_warning(
+                            f"Interrupted session found ({turns} turns, {ts}). "
+                            "Type /resume to continue it, or /sessions to see all "
+                            f"of them.{also}"
+                        )
             _repl(agent)
     except (CoderAuthError, CoderServerError) as e:
         print_error(str(e))

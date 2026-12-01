@@ -91,7 +91,7 @@ class TestMessages:
         assert "Unattended one-shot" not in r.output
 
     def test_a_resumed_id_that_matches_nothing_explains_the_task_order(self, proj):
-        proj.agent.load_checkpoint.return_value = None
+        proj.agent.resume_session.return_value = None
         r = _invoke(proj, "-r", "fix")
         text = _flat(r.output)
         assert "No saved session with id 'fix'" in text

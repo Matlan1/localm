@@ -75,6 +75,11 @@ def test_plans_and_bullets_without_a_file_are_not_flagged(answer):
     assert unmade_change_claim(answer, {"server.py"}) == ""
 
 
+def test_a_bullet_without_a_file_is_not_a_claim_even_when_nothing_changed():
+    assert unmade_change_claim("- Added test cases to verify the behaviour", set()) == ""
+    assert unmade_change_claim("## Added in this release\n- Added a flag", set()) == ""
+
+
 def test_a_first_person_claim_about_a_route_with_no_change_is_flagged():
     assert unmade_change_claim("I implemented the new route.", set()) != ""
 

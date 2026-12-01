@@ -828,6 +828,8 @@ class _LoopMixin:
 
         def start_deferred_mcp(self) -> list: ...
 
+        def finish_checkpoint(self) -> None: ...
+
         # Set by Agent (core.py) through _ExecutionMixin.
         def _hooks_may_ask(self, calls) -> bool: ...
 
@@ -1041,6 +1043,7 @@ class _LoopMixin:
         print_warning = _agent.print_warning
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
+        self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
         self._stop_requested = False       # a stale stop must not kill a new task
         self._stop_reason = ""
         self._reject_run = 0
@@ -1511,8 +1514,7 @@ class _LoopMixin:
         else:
             if not self._last_run_ok and not self._user_stopped:
                 self._record_unanswered_end(final_response)
-            # Clean finish - discard any stale checkpoint
-            self.clear_checkpoint()
+            self.finish_checkpoint()
 
         finally:
             # Auto-run from an approved plan lasts for this run only.

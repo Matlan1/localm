@@ -2006,6 +2006,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   color: var(--yellow); border-color: var(--yellow);
   background: color-mix(in srgb, var(--yellow) 15%, transparent);
 }
+#coder-state.waiting-approval { cursor: pointer; }
+#coder-state.waiting-approval:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
 /* interrupted: the server stopped while the operation was in flight, so its
    outcome is UNKNOWN (localm/jobmanager.py _JOB_STATUSES). Yellow
    "needs attention", the same treatment st-skipped/st-unknown get - not the red
