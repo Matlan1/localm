@@ -101,7 +101,7 @@ _RE_BARE_VERB = re.compile(
     r"^\s*(?:(?:\w+ly|also|then|just)\s+)*(?:created|wrote|added|edited|modified|"
     r"updated|fixed|changed|implemented|saved|renamed|deleted|removed|rewrote|"
     r"refactored)\b", re.IGNORECASE)
-_RE_CLAUSE_SPLIT = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
+_RE_CLAIM_CLAUSE = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
 _RE_CLAIM_OBJECT = re.compile(
     r"\b(?:files?|scripts?|modules?|code|functions?|class(?:es)?|methods?|"
     r"tests?|config(?:uration)?|implementation|bugs?)\b", re.IGNORECASE)
@@ -132,7 +132,7 @@ def _claim_sentences(text: str) -> list[str]:
                     or _RE_CLAIM_EXCLUDE.search(sentence)):
                 continue
             active = False
-            for clause in _RE_CLAUSE_SPLIT.split(sentence):
+            for clause in _RE_CLAIM_CLAUSE.split(sentence):
                 if _RE_CLAIM_VERB.search(clause) or (
                         active and _RE_BARE_VERB.match(clause)):
                     active = True
@@ -182,6 +182,8 @@ def describe_test_run(run: dict) -> str:
     if run["state"] == "failed":
         return "FAILED" + detail
     return run["state"] + detail
+
+
 _QUESTION_OPENERS = frozenset({
     "why", "what", "whats", "what's", "how", "when", "where", "who", "which",
     "is", "are", "was", "were", "does", "do", "did", "has", "have", "had",

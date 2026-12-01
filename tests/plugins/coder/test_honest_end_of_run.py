@@ -155,8 +155,10 @@ def test_run_tests_results_are_read_from_the_real_tool(tmp_path):
     _suite(tmp_path, passing=False)
     failed = tool_run_tests(tmp_path, runner="unittest")
     assert read_test_run("run_tests", "", failed) == {"state": "failed", "detail": "exit 1"}
-    _suite(tmp_path, passing=True)
-    passed = tool_run_tests(tmp_path, runner="unittest")
+    other = tmp_path / "second"
+    other.mkdir()
+    _suite(other, passing=True)
+    passed = tool_run_tests(other, runner="unittest")
     assert read_test_run("run_tests", "", passed) == {"state": "passed", "detail": ""}
 
 
@@ -262,3 +264,18 @@ def test_a_run_whose_command_may_have_written_files_is_not_checked(tmp_path):
         _call("run_shell", command="echo hi > made.txt"),
         "I created made.txt."])
     assert "[not finished" not in result
+
+
+def test_loop_module_defines_no_name_twice():
+    import ast
+    import localm.plugins.coder.agent.loop as loop_module
+    tree = ast.parse(Path(loop_module.__file__).read_text(encoding="utf-8"))
+    seen: dict[str, int] = {}
+    for node in tree.body:
+        targets = (node.targets if isinstance(node, ast.Assign)
+                   else [node.target] if isinstance(node, ast.AnnAssign) else [])
+        for target in targets:
+            if isinstance(target, ast.Name):
+                assert target.id not in seen, (
+                    f"{target.id} is assigned at line {seen[target.id]} and {node.lineno}")
+                seen[target.id] = node.lineno
