@@ -27,8 +27,10 @@ _RETRY_STATUSES = {429, 500, 502, 503, 529}
 _MAX_RETRIES = 4
 _BACKOFF_BASE_S = 2.0
 
-# Seconds an explicit ``--url`` server has to answer the identity probe.
+# Seconds an explicit ``--url`` server has in all to answer the identity probe,
+# and the most bytes of its answer that are read.
 _IDENTIFY_TIMEOUT_S = 5.0
+_IDENTIFY_MAX_BYTES = 4096
 
 # 503 from OUR OWN local server is never retried at all, unlike 429/500/502/529,
 # which keep the full budget above (a cloud provider's genuine
@@ -330,6 +332,7 @@ class HTTPBackend(BaseLLMBackend):
         self._is_local_server = bool(localm_server)
         self._explicit_url = False
         self._replies = 0
+        self.ctx_unknown_reason: Optional[str] = None
         # TLS verification for the POST. A localm network bind serves HTTPS via
         # its own local CA, so a loopback self-call must trust that CA; external
         # HTTPS (OpenAI/Anthropic) keeps normal public verification. verify=None
@@ -387,9 +390,7 @@ class HTTPBackend(BaseLLMBackend):
         root = base[:-3] if base.endswith("/v1") else base
         from localm.debuglog import logger
         try:
-            resp = self._get(f"{root}/whoami", credentials=False,
-                             timeout=_IDENTIFY_TIMEOUT_S)
-            data = resp.json() if resp.status_code == 200 else None
+            data = self._read_identity(f"{root}/whoami")
         except Exception as exc:
             logger.debug("coder identity probe: no usable answer from %s/whoami "
                          "(%s: %s); treated as a third-party server",
@@ -401,9 +402,33 @@ class HTTPBackend(BaseLLMBackend):
             self.supports_grammar = True
             logger.debug("coder identity probe: %s is a localm server", root)
         else:
-            logger.debug("coder identity probe: %s/whoami (HTTP %s) is not a "
-                         "localm server; treated as a third-party server",
-                         root, resp.status_code)
+            logger.debug("coder identity probe: %s/whoami is not a localm "
+                         "server; treated as a third-party server", root)
+
+    def _read_identity(self, url: str) -> Optional[dict]:
+        """The JSON object *url* answers with, read without a credential, or
+        None when the answer is not a 200 with a JSON object. The read stops at
+        ``_IDENTIFY_MAX_BYTES`` bytes and at ``_IDENTIFY_TIMEOUT_S`` seconds in
+        all; an answer over either limit is None."""
+        import json as _json
+        deadline = time.monotonic() + _IDENTIFY_TIMEOUT_S
+        resp = self._get(url, credentials=False, timeout=_IDENTIFY_TIMEOUT_S,
+                         stream=True)
+        try:
+            if resp.status_code != 200:
+                return None
+            raw = b""
+            for chunk in resp.iter_content(chunk_size=1024):
+                raw += chunk
+                if len(raw) > _IDENTIFY_MAX_BYTES or time.monotonic() > deadline:
+                    return None
+        finally:
+            resp.close()
+        try:
+            data = _json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
 
     @property
     def ctx_window_pending(self) -> bool:
@@ -460,7 +485,12 @@ class HTTPBackend(BaseLLMBackend):
         try:
             url = f"{self._base_url}/config"
             resp = self._get(url)
+            self.ctx_unknown_reason = None
             if resp.status_code in (401, 403):
+                self.ctx_unknown_reason = (
+                    f"the server refused the window request (HTTP "
+                    f"{resp.status_code}): it wants an API key or this "
+                    "instance's token")
                 from localm.debuglog import logger
                 logger.debug(
                     "coder context probe: GET %s refused (HTTP %s): the server "
@@ -476,27 +506,39 @@ class HTTPBackend(BaseLLMBackend):
                         or self._model in ("", "localm"))
                 if not mine or reported is None:
                     latch = False
+                    self.ctx_unknown_reason = "the model is not loaded yet"
                 elif isinstance(v, int) and v > 0:
                     self._ctx_capacity = v
+                else:
+                    self.ctx_unknown_reason = "the server reported no window"
+            elif resp.status_code not in (401, 403):
+                self.ctx_unknown_reason = (
+                    f"the server answered the window request with HTTP "
+                    f"{resp.status_code}")
             if latch and self._ctx_capacity is None and not self._is_local_server:
                 self._ctx_capacity = self._llama_server_ctx()
-        except Exception:
+        except Exception as exc:
             self._ctx_capacity = None
+            self.ctx_unknown_reason = (
+                f"the server did not answer the window request "
+                f"({type(exc).__name__})")
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
-    def _get(self, url: str, *, credentials: bool = True, timeout: float = 15):
+    def _get(self, url: str, *, credentials: bool = True, timeout: float = 15,
+             stream: bool = False):
         """One GET of *url* with this backend's headers (none when *credentials*
         is False), TLS setting and address pinning; redirects are refused."""
         headers = self._headers() if credentials else {}
         if self._pinned:
             from localm import netpolicy
             resp = netpolicy.pinned_request(
-                "GET", url, headers=headers, timeout=timeout,
+                "GET", url, headers=headers, timeout=timeout, stream=stream,
                 verify=self._verify, allow_redirects=False)
         else:
             resp = requests.get(url, headers=headers, timeout=timeout,
-                                verify=self._verify, allow_redirects=False)
+                                stream=stream, verify=self._verify,
+                                allow_redirects=False)
         _raise_on_redirect(resp, url)
         return resp
 
@@ -634,6 +676,7 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = False
         self._ctx_capacity = None
         self._replies = 0
+        self.ctx_unknown_reason = None
 
     def _note_routing(self, headers) -> None:
         """Record the ``note`` of the ``X-Localm-Model-Routing`` response header

@@ -30,8 +30,9 @@ class _Stub:
     set, is the only credential /v1/config accepts (the open-mode gate);
     *loaded* says whether a model is resident (its window is reported)."""
 
-    def __init__(self, *, localm=True, token=None, loaded=True):
+    def __init__(self, *, localm=True, token=None, loaded=True, whoami_pad=0):
         self.localm, self.token, self.loaded = localm, token, loaded
+        self.whoami_pad = whoami_pad
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
         self.refusals = 0
         stub = self
@@ -53,7 +54,8 @@ class _Stub:
                 stub.seen.append(("GET", self.path, auth, None))
                 if self.path == "/whoami":
                     if stub.localm:
-                        return self._send(200, {"app": "localm", "version": "0"})
+                        return self._send(200, {"app": "localm", "version": "0",
+                                                "pad": "x" * stub.whoami_pad})
                     return self._send(404, {"detail": "not found"})
                 if self.path == "/v1/config":
                     if stub.token is not None and auth != f"Bearer {stub.token}":
@@ -206,6 +208,13 @@ def test_a_backend_not_reached_by_an_explicit_url_never_probes(stub_factory):
     assert not [s for s in stub.seen if s[1] == "/whoami"]
 
 
+def test_an_oversized_identity_answer_is_not_a_localm(stub_factory):
+    stub = stub_factory(whoami_pad=200_000)
+    backend = _url_backend(stub)
+    assert backend.supports_grammar is False
+    assert backend.assume_ctx_window is True
+
+
 def test_a_native_tools_request_is_not_overridden_by_the_probe(stub_factory):
     stub = stub_factory()
     backend = HTTPBackend(stub.url, "m", api_key="k", native_tools=True)
@@ -277,6 +286,18 @@ def test_doctor_names_a_window_that_is_not_known_yet_and_a_known_one(
     pending = check_context(_url_backend(stub_factory(token=TOKEN, loaded=False)),
                             tmp_path, project_map)
     assert "not known yet" in pending.detail
+    not_loaded = check_context(
+        _url_backend(stub_factory(loaded=False)), tmp_path, project_map)
+    assert "model is not loaded yet" in not_loaded.detail
+    refused_backend = _url_backend(stub_factory(token=TOKEN, loaded=False))
+    refused = check_context(refused_backend, tmp_path, project_map)
+    assert "refused the window request (HTTP 403)" in refused.detail
+    assert "not loaded" not in refused.detail
+    unreachable_backend = _url_backend(stub_factory())
+    unreachable_backend._base_url = "http://127.0.0.1:1/v1"
+    unreachable_backend._is_local_server = True
+    unreachable = check_context(unreachable_backend, tmp_path, project_map)
+    assert "did not answer the window request" in unreachable.detail
     known = check_context(_url_backend(stub_factory(loaded=True)),
                           tmp_path, project_map)
     assert f"window {WINDOW} tokens" in known.detail
