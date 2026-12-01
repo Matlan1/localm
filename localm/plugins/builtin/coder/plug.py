@@ -2110,7 +2110,7 @@ async def coder_hooks(request: Request, cwd: str = ""):
                  "trusted_calls": bool(spec.get("trusted", False)),
                  "line": line}
                 for (name, spec), line in zip(hooks.mcp_servers.items(),
-                                              hooks.describe_mcp(), strict=True)
+                                              hooks.describe_mcp(trust_note=False), strict=True)
             ],
         }
 

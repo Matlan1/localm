@@ -549,11 +549,12 @@ class ToolHooks:
                 "the check cannot run. The user can trust them (/hooks trust or "
                 "--trust-hooks) or remove them.")
 
-    def describe_mcp(self) -> list[str]:
+    def describe_mcp(self, trust_note: bool = True) -> list[str]:
         """One line per MCP server, for display to the user: its name, the
         command line it starts as a JSON list, its env, and whether its tool
         calls skip confirmation. Control and non-ASCII characters are shown as
-        ``\\uXXXX`` escapes."""
+        ``\\uXXXX`` escapes. *trust_note* False leaves the trailing "trusted"
+        note off, for a caller that shows it in its own words."""
         from .mcp import mcp_argv
         lines = []
         for name, spec in self.mcp_servers.items():
@@ -563,7 +564,7 @@ class ToolHooks:
             env = spec.get("env")
             if env:
                 line += f" env {json.dumps(env, ensure_ascii=True, sort_keys=True, default=str)}"
-            if spec.get("trusted"):
+            if trust_note and spec.get("trusted"):
                 line += " (trusted = true: its tool calls are not confirmed)"
             lines.append(line)
         return lines

@@ -118,6 +118,30 @@ class _PendingConfirm:
     approved: bool = False
 
 
+def format_saved_time(stamp) -> str:
+    """*stamp* (an ISO time string) as local ``YYYY-MM-DD HH:MM``; "earlier"
+    when absent and the text as given when it does not parse."""
+    if not stamp:
+        return "earlier"
+    from datetime import datetime
+    try:
+        parsed = datetime.fromisoformat(str(stamp))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone()
+        return parsed.strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return str(stamp)
+
+
+def count_turns(turns) -> str:
+    """``1 turn`` or ``N turns``."""
+    try:
+        n = int(turns)
+    except (TypeError, ValueError):
+        n = 0
+    return f"{n} turn" if n == 1 else f"{n} turns"
+
+
 def _tool_only_recap(calls: list, malformed: int) -> str:
     """The recap row for a turn whose prose is empty but which did call tools.
 
@@ -985,13 +1009,13 @@ class CoderSession:
         if not data:
             return False
         self.agent.resume_checkpoint(data)
-        when = data.get("interrupted_at") or "earlier"
+        when = format_saved_time(data.get("interrupted_at"))
         which = ("your last session here" if checkpoint_id is None
                  else f"“{data.get('title') or 'a past session'}”")
         self._push({"type": "info",
                     "text": f"Resumed {which} (saved {when}, "
-                            f"{data.get('turns', 0)} turns). Continue where you "
-                            "left off."})
+                            f"{count_turns(data.get('turns', 0))}). Continue "
+                            "where you left off."})
         # Live-attribute access, not a top-level import, so a patched
         # agent.TOOL_REGISTRY is honoured, matching every read site inside the
         # agent package. Imported locally because sessions.py reaches into the

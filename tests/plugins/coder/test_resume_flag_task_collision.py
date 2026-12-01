@@ -39,19 +39,19 @@ def _invoke(tmp_path, monkeypatch, *extra_args):
     )
 
 
-def test_resume_with_a_task_shaped_value_warns_instead_of_crashing(tmp_path, monkeypatch):
+def test_resume_with_a_task_shaped_value_is_refused_instead_of_crashing(tmp_path, monkeypatch):
     result = _invoke(tmp_path, monkeypatch, "-r", "continue the refactor")
-    assert result.exit_code == 0, result.output
-    assert result.exception is None, (
-        f"--resume swallowing a task must not raise: {result.exception!r}")
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit), (
+        f"--resume swallowing a task must exit, not raise: {result.exception!r}")
     assert "checkpoint id" in result.output
     assert "--resume ID TASK" in result.output
 
 
 def test_resume_with_a_task_shaped_value_long_form_also_warns(tmp_path, monkeypatch):
     result = _invoke(tmp_path, monkeypatch, "--resume", "fix the bug in main.py")
-    assert result.exit_code == 0, result.output
-    assert result.exception is None
+    assert result.exit_code == 2, result.output
+    assert isinstance(result.exception, SystemExit)
     assert "checkpoint id" in result.output
 
 

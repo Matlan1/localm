@@ -601,9 +601,11 @@ def extract_bytes(data: bytes, filename: str,
     if suffix not in EXTRACTABLE_SUFFIXES:
         inferred = sniff_format(data, filename)
         if not inferred:
+            listed = (EXTRACTABLE_SUFFIXES if describe_image_fn is not None
+                      else EXTRACTABLE_SUFFIXES - _IMAGE_SUFFIXES)
             raise ExtractError(
                 f"Unsupported or binary file format for '{suffix}' ({filename}). Supported: "
-                + ", ".join(sorted(EXTRACTABLE_SUFFIXES)))
+                + ", ".join(sorted(listed)))
         inferred_ext = inferred
 
     if inferred_ext == ".zip":
