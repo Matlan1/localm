@@ -723,7 +723,7 @@ class TestRequiredMcpArguments:
         try:
             td = TOOL_REGISTRY["plugin_x_run"]
             msg = bad_args_message("plugin_x_run", td, {})
-            assert "Missing: sql" in msg and "_hidden" not in msg
+            assert "Missing: sql." in msg and "Missing: sql, _hidden" not in msg
             assert bad_args_message("plugin_x_run", td, {"sql": "s"}) is None
         finally:
             TOOL_REGISTRY.pop("plugin_x_run", None)
