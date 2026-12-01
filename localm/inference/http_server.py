@@ -7296,7 +7296,7 @@ def _prompt_dump_delta(lines: list[str]) -> tuple[int, str]:
         best = None
         for prev in _prompt_dump_history:
             n = len(prev)
-            if n and n <= len(digests) and prev == digests[:n]:
+            if n and n < len(digests) and prev == digests[:n]:
                 if best is None or n > len(best):
                     best = prev
         if best is not None:
@@ -7310,7 +7310,8 @@ def _prompt_dump_delta(lines: list[str]) -> tuple[int, str]:
 def _log_assembled_prompt(messages: list, raw_prompt: Optional[str] = None) -> None:
     """Debug-log the messages about to reach the backend, or with *raw_prompt*
     that raw completion prompt, content-gated on debug_content_enabled(). A
-    request whose leading messages equal an earlier logged request logs a
+    request that extends an earlier logged request (its leading messages equal
+    that request's messages and it has more) logs a
     note naming how many are unchanged (and the hash of the last of them),
     then only the messages after them; any other request logs every message.
     See test_assembled_prompt_debug_capture.py."""

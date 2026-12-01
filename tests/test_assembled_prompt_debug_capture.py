@@ -326,6 +326,13 @@ class TestPromptDumpLogsOnlyNewMessages:
         assert "[1] assistant: beta answer" in logged[1]
         assert "unchanged" not in logged[1]
 
+    def test_identical_request_is_logged_in_full(self, monkeypatch):
+        log, logged = self._capture(monkeypatch)
+        msgs = [{"role": "user", "content": "same again"}]
+        log(msgs)
+        log(msgs)
+        assert "[0] user: same again" in logged[1]
+
     def test_edited_history_is_logged_in_full(self, monkeypatch):
         log, logged = self._capture(monkeypatch)
         log([{"role": "user", "content": "one"}, {"role": "assistant", "content": "two"}])
