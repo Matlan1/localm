@@ -434,3 +434,222 @@ def test_the_rejection_run_resets_with_the_session_and_each_task(tmp_path):
     agent._reject_run = 3
     agent.run_task("say hi")
     assert agent._reject_run == 0
+
+
+# --- every refused call is audited -------------------------------------------
+
+def _arm_cancelled(agent):
+    agent.cancel("test")
+
+
+def _arm_stopped(agent):
+    agent._stop_requested = True
+
+
+def _arm_disabled(agent):
+    agent.disabled_tools = {"read_file"}
+
+
+def _arm_skill(agent):
+    agent._activate_skill("demo", ["list_files"])
+
+
+def _arm_plan(agent):
+    agent.set_plan_mode(True)
+
+
+def _arm_nothing(agent):
+    return None
+
+
+_REFUSALS = [
+    ("cancelled", _arm_cancelled, "read_file", "was cancelled"),
+    ("stopped", _arm_stopped, "read_file", "the run was stopped"),
+    ("disabled", _arm_disabled, "read_file", "disabled for this session"),
+    ("skill", _arm_skill, "read_file", "allowed-tools"),
+    ("plan", _arm_plan, "write_file", "plan"),
+    ("unknown", _arm_nothing, "no_such_tool", "Unknown tool"),
+]
+
+
+@pytest.mark.parametrize("arm,name,reason", [r[1:] for r in _REFUSALS],
+                         ids=[r[0] for r in _REFUSALS])
+def test_each_early_refusal_is_audited_as_one_call_and_one_result(
+        tmp_path, monkeypatch, arm, name, reason):
+    agent, _ = _agent(tmp_path, ["Done."], auto_approve=True)
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    arm(agent)
+    call = ToolCall(name=name, args={"path": "e.txt", "content": "x"},
+                    raw="", start=0, end=0)
+    result = agent._execute_tool(call, interactive=False)
+    assert result.ok is False
+    events = _events(log)
+    calls = [e for e in events if e["type"] == "tool_call"]
+    results = [e for e in events if e["type"] == "tool_result"]
+    assert [e["data"]["name"] for e in calls] == [name]
+    assert len(results) == 1
+    assert results[0]["data"]["ok"] is False
+    assert reason in results[0]["data"]["summary"]
+    assert not (tmp_path / "e.txt").exists()
+
+
+def test_every_refusal_kind_keeps_the_audit_balanced(tmp_path, monkeypatch):
+    total = 0
+    for _, arm, name, _reason in _REFUSALS:
+        agent, _ = _agent(tmp_path, ["Done."], auto_approve=True)
+        log = _real_audit(agent, tmp_path, monkeypatch)
+        arm(agent)
+        agent._execute_tool(ToolCall(name=name, args={"path": "e.txt"},
+                                     raw="", start=0, end=0), interactive=False)
+        called, resulted = _balanced(_events(log))
+        assert len(called) == 1 and called == resulted
+        total += 1
+    assert total == len(_REFUSALS)
+
+
+def test_a_refused_call_with_odd_args_is_still_audited(tmp_path, monkeypatch):
+    agent, _ = _agent(tmp_path, ["Done."], auto_approve=True)
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    agent.disabled_tools = {"read_file"}
+    call = ToolCall(name="read_file", args=None, raw="", start=0, end=0)
+    agent._execute_tool(call, interactive=False)
+    called, resulted = _balanced(_events(log))
+    assert called == resulted == ["read_file"]
+
+
+def _run_two_calls_then_answer(tmp_path, monkeypatch, answers):
+    reply = (_tc("write_file", path="a.py", content="x = 1\n")
+             + _tc("write_file", path="b.py", content="x = 2\n"))
+    agent, backend = _agent(tmp_path, [reply, "Done."])
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    _answers(monkeypatch, answers)
+    final = agent.chat("make files")
+    return final, _events(log), backend
+
+
+def test_exit_at_an_approval_audits_the_skipped_call_and_names_the_exit(
+        tmp_path, monkeypatch):
+    final, events, backend = _run_two_calls_then_answer(
+        tmp_path, monkeypatch, ["/exit"])
+    assert "stopped: you typed /exit" in final
+    calls = [e for e in events if e["type"] == "tool_call"]
+    results = [e["data"] for e in events if e["type"] == "tool_result"]
+    assert len(calls) == 2 and len(results) == 2
+    assert "stopped by the user (/exit)" in results[0]["summary"]
+    assert "without an answer" not in results[0]["summary"]
+    assert results[1]["summary"] == "not run: the run was stopped"
+    assert not (tmp_path / "a.py").exists() and not (tmp_path / "b.py").exists()
+
+
+def test_eof_at_an_approval_still_reads_as_no_answer_in_the_audit(
+        tmp_path, monkeypatch):
+    _, events, _ = _run_two_calls_then_answer(tmp_path, monkeypatch, [])
+    results = [e["data"] for e in events if e["type"] == "tool_result"]
+    assert len(results) == 2
+    assert "ended without an answer" in results[0]["summary"]
+    assert "/exit" not in results[0]["summary"]
+
+
+# --- /exit at the plan and question prompts ----------------------------------
+
+@pytest.mark.parametrize("make_call,name", [(_plan_call, "exit_plan_mode"),
+                                            (_ask_call, "ask_user")])
+def test_exit_at_the_plan_and_question_prompts_is_audited_as_a_user_stop(
+        tmp_path, monkeypatch, make_call, name):
+    agent, _ = _plan_agent(tmp_path)
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    _answers(monkeypatch, ["/exit"])
+    result = agent._execute_tool(make_call(), interactive=True)
+    assert "/exit" not in result.output and "stopping" in result.output
+    results = [e["data"] for e in _events(log) if e["type"] == "tool_result"]
+    assert [r["name"] for r in results] == [name]
+    assert "stopped by the user (/exit)" in results[0]["summary"]
+    assert "without an answer" not in results[0]["summary"]
+
+
+@pytest.mark.parametrize("make_call,name", [(_plan_call, "exit_plan_mode"),
+                                            (_ask_call, "ask_user")])
+def test_eof_at_the_plan_and_question_prompts_is_audited_as_no_answer(
+        tmp_path, monkeypatch, make_call, name):
+    agent, _ = _plan_agent(tmp_path)
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    _answers(monkeypatch, [])
+    agent._execute_tool(make_call(), interactive=True)
+    results = [e["data"] for e in _events(log) if e["type"] == "tool_result"]
+    assert len(results) == 1
+    assert "ended without an answer" in results[0]["summary"]
+    assert "/exit" not in results[0]["summary"]
+
+
+# --- no early refusal skips the audit ----------------------------------------
+
+def _early_returns_without_audit(source=None, name="_execute_tool_body") -> list[int]:
+    import ast
+    import inspect
+    from localm.plugins.coder.agent import execution
+
+    tree = ast.parse(source if source is not None else inspect.getsource(execution))
+    func = next(n for n in ast.walk(tree)
+                if isinstance(n, ast.FunctionDef) and n.name == name)
+
+    def method_call(node, attr):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == attr)
+
+    def audits(stmt):
+        return (isinstance(stmt, ast.Expr) and method_call(stmt.value, "_audit_refused"))
+
+    first_audit = min(c.lineno for c in ast.walk(func)
+                      if method_call(c, "_audit_tool_call"))
+    missing: list[int] = []
+
+    def visit(body):
+        for i, stmt in enumerate(body):
+            if isinstance(stmt, ast.Return) and stmt.lineno < first_audit:
+                if not any(audits(prev) for prev in body[:i]):
+                    missing.append(stmt.lineno)
+            blocks = [getattr(stmt, f, None) for f in ("body", "orelse", "finalbody")]
+            blocks += [h.body for h in getattr(stmt, "handlers", [])]
+            blocks += [c.body for c in getattr(stmt, "cases", [])]
+            for block in blocks:
+                if isinstance(block, list) and block and isinstance(block[0], ast.stmt):
+                    visit(block)
+
+    visit(func.body)
+    return missing
+
+
+def test_every_return_before_the_audited_call_audits_the_refusal_first():
+    assert _early_returns_without_audit() == []
+
+
+def test_the_early_return_scan_sees_an_unaudited_return():
+    import inspect
+    from localm.plugins.coder.agent import execution
+
+    real = inspect.getsource(execution)
+    broken = real.replace(
+        'self._audit_refused(call, "not run: disabled for this session")',
+        "pass", 1)
+    assert broken != real
+    assert len(_early_returns_without_audit(broken)) == 1
+
+
+_SYNTHETIC = """
+def gate(self, a, c):
+    if a:
+        self._audit_refused(c, "x")
+        return 1
+    try:
+        pass
+    except Exception:
+        return 2
+    return 3
+    self._audit_tool_call(c)
+"""
+
+
+def test_the_early_return_scan_rejects_returns_after_an_audited_branch():
+    lines = {n: _SYNTHETIC.splitlines()[n - 1].strip()
+             for n in _early_returns_without_audit(_SYNTHETIC, "gate")}
+    assert sorted(lines.values()) == ["return 2", "return 3"]
