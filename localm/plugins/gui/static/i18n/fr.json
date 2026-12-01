@@ -2248,6 +2248,8 @@
   "settings.field.coderReviewerModel.label": "Nom du modèle relecteur",
   "settings.field.coderToolGrammar.help": "Dès que le modèle commence un <tool_call>, impose un JSON d'appel d'outil valide (backends locaux compatibles grammaire uniquement). Si le modèle continue de répondre sans appel, une nouvelle tentative n'autorise que la réflexion et un appel.",
   "settings.field.coderToolGrammar.label": "Contraindre les appels d'outils du Coder par grammaire",
+  "settings.field.coderToolFormat.help": "auto : écrit les appels d'outils dans le format qu'enseigne le gabarit de discussion du modèle lorsque localm le prend en charge (XML Qwen3-Coder, sans échappement), sinon JSON. json : toujours JSON.",
+  "settings.field.coderToolFormat.label": "Format des appels d'outils du Coder",
   "settings.field.coderUnattendedNetwork.help": "Accès réseau sur ask : les exécutions du Coder sans surveillance (tâche, MCP run_coder_task, tâche planifiée) peuvent-elles utiliser web, navigateur et git_push sans demander ? Sur off : non.",
   "settings.field.coderUnattendedNetwork.label": "Outils réseau dans les exécutions du Coder sans surveillance",
   "settings.field.coderUntrustedProvenance.help": "Marque les résultats d'outils du Coder issus du web, de la recherche web et des serveurs MCP externes comme non fiables et demande au modèle de ne pas leur obéir. Cela étiquette, cela ne bloque pas. Laissez activé. S'applique aux nouvelles sessions.",
