@@ -395,6 +395,14 @@ class TestPeerOfferEndpoint:
         # Never leaks the coordination_token to a client.
         assert "coordination_token" not in body["peer"]
 
+    def test_the_offer_names_the_peer_project_folder(self, tmp_path, monkeypatch):
+        d = tmp_path / "reg"
+        peer = _write_peer(d, "peer-root", 9202, model="shared-model")
+        peer["root_dir"] = str(tmp_path / "their-project")
+        _make_live(monkeypatch)
+        r = self._client().get("/v1/models/shared-model/peer-offer")
+        assert r.json()["peer"]["root_dir"] == str(tmp_path / "their-project")
+
 
 class TestAcceptPeerRouteEndpoint:
     def _client(self):
