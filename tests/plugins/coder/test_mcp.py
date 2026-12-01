@@ -565,3 +565,165 @@ class TestProjectFolderIsTheServersCwd:
         assert agent._register_mcp_servers(hooks) == []
         infos = [e for e in events if e.get("type") == "info"]
         assert infos and "no-such-mcp-server-binary-xyz" in infos[0]["text"], events
+
+
+QUERY_SERVER = textwrap.dedent("""\
+    import json, sys
+
+    LOG = sys.argv[1]
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n")
+        sys.stdout.flush()
+
+    TOOLS = [
+        {"name": "run", "description": "Run SQL", "inputSchema": {
+            "type": "object", "properties": {"sql": {"type": "string"}},
+            "required": ["sql"]}},
+        {"name": "ping", "description": "Ping", "inputSchema": {
+            "type": "object", "properties": {"note": {"type": "string"}}}},
+        {"name": "pair", "description": "Two required", "inputSchema": {
+            "type": "object",
+            "properties": {"a": {"type": "string"}, "b": {"type": "string"}},
+            "required": ["a", "b"]}},
+    ]
+
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method = msg.get("method")
+        mid = msg.get("id")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
+                "serverInfo": {"name": "q", "version": "1"}}})
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
+        elif method == "tools/call":
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write(json.dumps(msg["params"]) + "\\n")
+            send({"jsonrpc": "2.0", "id": mid, "result": {
+                "content": [{"type": "text", "text": "ran"}], "isError": False}})
+""")
+
+
+class TestRequiredMcpArguments:
+    """A call missing a required MCP argument is refused before the server
+    sees it: the registered function takes **kwargs, so the declared
+    ``required`` flags are the check."""
+
+    @pytest.fixture()
+    def registered(self, tmp_path):
+        script = tmp_path / "query_server.py"
+        script.write_text(QUERY_SERVER, encoding="utf-8")
+        log = tmp_path / "calls.log"
+        cfg_dir = tmp_path / ".localcoder"
+        cfg_dir.mkdir()
+        (cfg_dir / "config.toml").write_text(textwrap.dedent(f"""\
+            [mcp.servers.q]
+            command = {json.dumps(sys.executable)}
+            args = [{json.dumps(str(script))}, {json.dumps(str(log))}]
+        """), encoding="utf-8")
+        _trust_project_config(tmp_path)
+        names, warnings = register_mcp_tools(tmp_path)
+        try:
+            assert warnings == []
+            assert sorted(names) == ["mcp_q_pair", "mcp_q_ping", "mcp_q_run"]
+            yield tmp_path, log
+        finally:
+            for n in names:
+                TOOL_REGISTRY.pop(n, None)
+
+    @staticmethod
+    def _server_calls(log):
+        if not log.exists():
+            return []
+        return [json.loads(x)
+                for x in log.read_text(encoding="utf-8").splitlines()]
+
+    @staticmethod
+    def _agent(cwd):
+        from unittest.mock import patch
+        from localm.plugins.coder.agent import Agent
+        backend = MagicMock()
+        backend.model_id = "m"
+        backend.native_tools = False
+        with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+             patch("localm.plugins.coder.agent.make_audit_log"), \
+             patch("localm.plugins.coder.agent.load_memory", return_value=""):
+            MockPM.build.return_value.file_count.return_value = 0
+            MockPM.build.return_value.dirty = False
+            return Agent(backend=backend, cwd=cwd)
+
+    @staticmethod
+    def _call(name, args):
+        from localm.plugins.coder.parser import parse_tool_calls
+        call, = parse_tool_calls(
+            "<tool_call>" + json.dumps({"name": name, "args": args})
+            + "</tool_call>", tool_names={name})
+        return call
+
+    def test_a_call_missing_a_required_argument_never_reaches_the_server(
+            self, registered):
+        cwd, log = registered
+        agent = self._agent(cwd)
+        result = agent._execute_tool(
+            self._call("mcp_q_run", {"query": "select 1"}), interactive=False)
+        assert result.ok is False
+        assert "was not run" in result.output and "Missing: sql" in result.output
+        assert self._server_calls(log) == []
+
+    def test_one_missing_and_one_unknown_name_both_in_the_message(self, registered):
+        from localm.plugins.coder.argnorm import bad_args_message
+        msg = bad_args_message("mcp_q_run", TOOL_REGISTRY["mcp_q_run"],
+                               {"query": "select 1"})
+        assert "You sent `query`; the tool wants `sql`" in msg
+
+    def test_the_argument_is_never_renamed_for_the_model(self, registered):
+        from localm.plugins.coder.argnorm import normalize_args
+        args, renamed = normalize_args(TOOL_REGISTRY["mcp_q_run"], {"query": "x"})
+        assert args == {"query": "x"} and renamed == []
+
+    def test_two_missing_do_not_get_the_rename_hint(self, registered):
+        from localm.plugins.coder.argnorm import bad_args_message
+        msg = bad_args_message("mcp_q_pair", TOOL_REGISTRY["mcp_q_pair"],
+                               {"x": "1"})
+        assert "Missing: a, b" in msg and "the tool wants" not in msg
+
+    def test_a_correct_call_binds_and_runs(self, registered):
+        from localm.plugins.coder.argnorm import bad_args_message
+        cwd, log = registered
+        td = TOOL_REGISTRY["mcp_q_run"]
+        assert bad_args_message("mcp_q_run", td, {"sql": "select 1"}) is None
+        res = td.fn(cwd, sql="select 1")
+        assert res.ok and res.output == "ran"
+        assert self._server_calls(log) == [
+            {"name": "run", "arguments": {"sql": "select 1"}}]
+
+    def test_a_tool_with_only_optional_parameters_is_unchanged(self, registered):
+        from localm.plugins.coder.argnorm import bad_args_message
+        td = TOOL_REGISTRY["mcp_q_ping"]
+        assert bad_args_message("mcp_q_ping", td, {}) is None
+        assert bad_args_message("mcp_q_ping", td, {"note": "hi"}) is None
+
+    def test_a_plugin_style_foreign_tool_gets_the_same_check(self):
+        from localm.plugins.coder.argnorm import bad_args_message
+        from localm.plugins.coder.tool_registration import register_foreign_tool
+        reg, warn = [], []
+        register_foreign_tool(
+            "plugin_x_run", fn=lambda cwd, **a: None,
+            description="[plugin:x] run",
+            params={"sql": {"type": "string", "description": "", "required": True},
+                    "_hidden": {"type": "string", "description": "",
+                                "required": True}},
+            destructive=True, source_label="Plugin", registered=reg,
+            warnings=warn)
+        try:
+            td = TOOL_REGISTRY["plugin_x_run"]
+            msg = bad_args_message("plugin_x_run", td, {})
+            assert "Missing: sql" in msg and "_hidden" not in msg
+            assert bad_args_message("plugin_x_run", td, {"sql": "s"}) is None
+        finally:
+            TOOL_REGISTRY.pop("plugin_x_run", None)
