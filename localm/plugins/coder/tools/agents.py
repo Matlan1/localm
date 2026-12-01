@@ -322,7 +322,7 @@ def _prepare_child(
     if preload_text:
         full_task = f"Context files:\n{preload_text}\n\nTask:\n{task}"
 
-    child = Agent(**inherited_child_kwargs(
+    child: Any = Agent(**inherited_child_kwargs(
         parent, backend=backend, cwd=cwd, name=name, max_turns=max_turns,
         confirm_handler=confirm_handler, role=role,
         verify_cmd=_isolated_verify_cmd(parent, cwd) if isolated else None,

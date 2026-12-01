@@ -319,7 +319,7 @@ class HTTPBackend(BaseLLMBackend):
         may contact an explicit ``--url`` server once (the identity probe)."""
         return self._is_local_server and not self.anthropic
 
-    def for_model(self, model: str) -> "HTTPBackend":
+    def for_model(self, model: str) -> HTTPBackend:
         """A backend for *model* on this backend's own server: the same base
         URL, TLS setting, address pinning, credential, timeout, capability
         requirements and session mode; only the model differs. The credential
