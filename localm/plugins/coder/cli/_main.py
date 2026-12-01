@@ -608,9 +608,10 @@ def _refuse_resume_misuse(resume: str) -> None:
 def _incomplete_summary(response, denied) -> str:
     """The one line a one-shot prints when it did not finish: what ended it
     (the first line of its last message) and how to go on."""
-    first = next((ln.strip() for ln in str(response or "").splitlines()
-                  if ln.strip()), "")
-    first = first.strip("[]").strip()
+    lines = [ln.strip() for ln in str(response or "").splitlines() if ln.strip()]
+    notes = [ln for ln in lines if ln.startswith("[")
+             and not ln.startswith("[session record")]
+    first = (notes or lines or [""])[0].strip("[]").strip().rstrip(".")
     if len(first) > 200:
         first = first[:197].rstrip() + "..."
     why = first or "the run ended without a final answer"

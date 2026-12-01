@@ -71,6 +71,14 @@ class TestOneShotThatDoesNotFinish:
         assert "circuit breaker" in text
         assert "To continue, run localm coder again" in text
 
+    def test_a_change_request_answered_without_writing_exits_1_naming_why(
+            self, proj, monkeypatch):
+        backend = _Scripted(["Done."])
+        monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
+        r = _invoke(proj, "--yes", "now add tests")
+        assert r.exit_code == 1, r.output
+        assert "Task not finished (exit 1): tool use not achieved" in _flat(r.output)
+
     def test_a_finished_run_exits_0_without_the_line(self, proj, monkeypatch):
         backend = _Scripted(["All done."])
         monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
