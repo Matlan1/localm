@@ -124,6 +124,13 @@ def check_context(backend, work_dir: Path, project_map=None) -> Check:
     map_tokens = len(project_map.to_context_string()) // 4
     files = project_map.file_count()
     if not isinstance(cap, int) or cap <= 0:
+        if getattr(backend, "ctx_window_pending", False) is True:
+            why = (getattr(backend, "ctx_unknown_reason", None)
+                   or "no reply has reported it")
+            return Check("context", INFO,
+                         f"window not known yet: {why}; the first reply "
+                         f"reports it; repo map is ~{map_tokens} tokens "
+                         f"({files} files)")
         return Check("context", INFO,
                      f"window not reported by this server; repo map is "
                      f"~{map_tokens} tokens ({files} files)")

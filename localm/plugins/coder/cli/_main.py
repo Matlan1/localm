@@ -630,14 +630,17 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
     """``localm coder doctor``: print the report and exit 1 when a check fails.
     Starts no model server; it reports on the one the session would use."""
     from ..doctor import render, report_ok, run_doctor
+    session_mode = None
     try:
-        model = resolve_task_config(
+        resolved = resolve_task_config(
             work_dir, model=model, max_turns=None, max_tokens=None,
             temperature=None, seed=None, yes=False, interactive_confirm=False,
-            mode=None).model
+            mode=None)
+        model, session_mode = resolved.model, resolved.session_mode
     except (ProjectConfigUnreadable, InvalidSessionMode):
         # The doctor's own "config" check reports an unreadable project config.
         pass
+    _warn_if_url_leaves_machine(session_mode or SessionMode.PRIVACY, provider, url)
     backend = _build_backend(
         provider, url, model or "localm", api_key, native_tools, port, False,
         False, work_dir, False, probe_only=True,
