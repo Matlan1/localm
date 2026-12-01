@@ -655,6 +655,8 @@ Long chats compact automatically before they collide with the ceiling. See [docs
 
 `unload_for_room` decides what a model switch does when the new model needs video memory other models hold: `always` (the default) unloads this instance's idle models, `ask` asks first and names them (only a model switch you make is asked; any other load, such as an API request that names another model, behaves as `never`), `never` keeps them loaded and gives the new model the video memory that is left. A switch that does not fit under `never` offers to load beside them, slower, or to unload them for this load only. A model of another localm instance is unloaded only after you confirm a switch.
 
+A model switch also asks before it loads a model whose weights the CPU reads while generating (layers on the CPU, or a Mixture-of-Experts model's experts kept in system RAM) do not fit the free system RAM with 2 GiB to spare, the same threshold `use_mmap` auto uses. The question gives the free and needed RAM and names another localm instance that already has the same model loaded, which you can use instead of loading a second copy. Confirming loads it anyway, and generation then reads those weights from disk. A load that is not a model switch you make, such as an API request that names another model, is not asked and keeps the warning it prints when the load runs.
+
 ### Multi-GPU: picking the main device
 
 On a multi-GPU system a GGUF model is spread over every GPU by default (see the next section); the main GPU is where an HF (transformers) model loads, where a GGUF model's vision projector goes and where native music starts (KoboldCpp's CUDA or Vulkan build). `localm gpus` lists every detected device (index, name, VRAM) and marks the configured one:

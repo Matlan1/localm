@@ -456,7 +456,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         # authoritative status: loaded, already_active, superseded (a newer
         # selection took over), or cancelled (aborted for any other reason) -
         # none of these is an error.
-        # force, activate and keep_others are passed only when they differ from
+        # force, activate, keep_others and ram_ok are passed only when they differ from
         # their defaults, so a single-argument switch_model callable keeps working.
         options = {}
         if req.force:
@@ -465,6 +465,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             options["activate"] = False
         if req.keep_others:
             options = {"keep_others": True, **({"activate": False} if not req.activate else {})}
+        if req.ram_ok:
+            options["ram_ok"] = True
         try:
             result = await switch_model(req.model, **options)
         except Exception as e:

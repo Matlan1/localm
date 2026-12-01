@@ -1164,6 +1164,20 @@ function _refreshEmptyHint() {
 // distinguish them. See the truthiness note below.
 let _modelsEverRefreshed = false;
 
+// Counts the publishes of the active model made by a user action (a switch, an
+// accepted peer route, an unload). refreshModels() reads it before its request
+// and keeps the active model a newer publish set when its reply lands.
+let _activeGeneration = 0;
+
+// The one writer of modelCache.active for a user action: sets *model* as the
+// active model (*previous* is what _publishActiveChange compares against),
+// bumps the publish generation and announces the change.
+function _setActive(model, previous = modelCache.active) {
+  _activeGeneration += 1;
+  modelCache.active = model;
+  _publishActiveChange(previous);
+}
+
 /** Dispatches `localm:active-model-changed` (detail.model, possibly "") when
  *  modelCache.active differs from *previous*. Fires for every change, an
  *  unload to "" included, unlike `localm:model-switched`. */
@@ -1175,6 +1189,7 @@ function _publishActiveChange(previous) {
 }
 
 export async function refreshModels() {
+  const generation = _activeGeneration;
   try {
     const r = await fetch("/api/models?type=llm", { headers: authHeaders() });
     if (r.status === 401) {
@@ -1215,12 +1230,21 @@ export async function refreshModels() {
     }
     const data = await r.json();
     const previousActive = modelCache.active;
+    const publishedMeanwhile = generation !== _activeGeneration;
+    const keptResumable = modelCache.resumable;
     // Tolerate a malformed or empty payload (an old server or a proxy returning
     // {}). Without this, iterating an undefined model list throws and the model
     // dropdown silently breaks - fall back to an empty list instead.
     modelCache = (data && Array.isArray(data.models))
       ? data
       : { models: [], active: (data && data.active) || "" };
+    if (publishedMeanwhile) {
+      // This reply was asked for before a switch published the active model, so
+      // it describes the earlier state: the list is refreshed, the active model
+      // stays the one the switch published.
+      modelCache.active = previousActive;
+      modelCache.resumable = keptResumable;
+    }
     if (_switchingTo && !modelCache.loading) modelCache.loading = _switchingTo;
     if (modelCache.active !== previousActive) _holdLoadFailed = false;
     // A model answered through an accepted peer route stays the selection
@@ -1313,7 +1337,7 @@ export async function refreshModels() {
           model: _peerSelected, host: peerRoute.host, port: peerRoute.port,
         }));
       } else {
-        setStatus("ok", data.active || data.resumable || t("sidebar.status.noModel"));
+        setStatus("ok", modelCache.active || modelCache.resumable || t("sidebar.status.noModel"));
       }
     }
     _renderLoadBanner();
@@ -1579,9 +1603,7 @@ export async function maybeRoutePeer(model) {
   }));
   _peerSelected = model;
   _storePeerSelected();
-  const previousActive = modelCache.active;
-  modelCache.active = model;
-  _publishActiveChange(previousActive);
+  _setActive(model);
   _showServedModel();
   toast(t("sidebar.peerRoute.routedToast", { model }));
   window.dispatchEvent(new CustomEvent("localm:model-switched", { detail: { model } }));
@@ -1636,13 +1658,15 @@ function _showServedModel() {
   if (modelSelect.value !== shown) modelSelect.value = "";
 }
 
-async function _postLoad(model, force, asChat = false, activate = true, keepOthers = false) {
+async function _postLoad(model, force, asChat = false, activate = true, keepOthers = false,
+                         ramOk = false) {
   const r = await fetch("/api/models/load", {
     method: "POST",
     headers: authHeaders(),
     body: JSON.stringify({
       model, ...(force ? { force: true } : {}), ...(asChat ? { as_chat: true } : {}),
       ...(activate ? {} : { activate: false }), ...(keepOthers ? { keep_others: true } : {}),
+      ...(ramOk ? { ram_ok: true } : {}),
     }),
   });
   if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
@@ -1692,6 +1716,33 @@ export function confirmLoadText(data) {
     : (data.moe ? "models.switch.degradedMoe" : "models.switch.degradedDense");
   return t(worded, {
     model: data.model, plan: data.plan_mb, full: data.full_mb, where });
+}
+
+// Runs a model load through the server's confirm_required questions; the one
+// loop the model picker and the Coder page share. post(answers) sends the
+// request with every answer collected so far and resolves to the reply;
+// question(reply) returns the confirm_required object (its reason names the
+// question) or null when the reply is not one; ask(question, answers) shows the
+// caller's own dialog and resolves to the fields that answer adds, or null when
+// the user declines. Each reason is asked once: a confirm of a reason already
+// answered is a failed load (it throws repeatError(question, reply)). beforeRetry
+// runs before each re-post. Resolves to {resp, answers}, or null when the user
+// declined.
+export async function confirmLoadLoop({ post, question, ask, repeatError, beforeRetry }) {
+  const answers = {};
+  const answered = new Set();
+  let resp = await post(answers);
+  for (let q = question(resp); q; q = question(resp)) {
+    const reason = q.reason || "";
+    if (answered.has(reason)) throw new Error(repeatError(q, resp));
+    answered.add(reason);
+    const add = await ask(q, answers);
+    if (!add) return null;
+    Object.assign(answers, add);
+    if (beforeRetry) beforeRetry();
+    resp = await post(answers);
+  }
+  return { resp, answers };
 }
 
 // Switch the active model. Returns the server status object
@@ -1754,40 +1805,36 @@ export async function switchModel(model, { local = false, activate = true, selec
     _switchActivates = select && activate;
     modelCache.loading = model;
     _renderLoadBanner();
-    let force = false;
-    let asChat = false;
-    let keepOthers = false;
-    data = await _postLoad(model, false, false, activate);
-    while (data.status === "confirm_required") {
-      const notChat = data.reason === "not_chat_model";
-      const unloadAsk = data.reason === "unload_ask";
-      // A confirm the server repeats after its flag was already sent is a failed load.
-      if (notChat ? asChat : (force || keepOthers)) throw new Error(data.detail || t("sidebar.status.loadFailed"));
-      if (data.reason === "unload_choice") {
-        const names = _unloadNames(data).join(", ");
-        const choice = await chooseAsync(t("models.switch.confirmTitle"), confirmLoadText(data), [
-          { key: "beside", label: t("models.switch.loadBeside") },
-          { key: "unload", label: t("models.switch.unloadForThis", { names }), danger: true },
-        ]);
-        if (!choice) return _declinedSwitch(model);
-        if (choice === "beside") keepOthers = true;
-        else force = true;
-        setStatus("busy", t("sidebar.status.loading", { model }));
-        data = await _postLoad(model, force, asChat, activate, keepOthers);
-        continue;
-      }
-      const confirmed = await confirmDangerAsync(
-        t(notChat ? "models.notChat.title"
-          : unloadAsk ? "models.switch.unloadAskTitle" : "models.switch.confirmTitle"),
-        confirmLoadText(data),
-        t(notChat ? "models.notChat.confirmLabel"
-          : unloadAsk ? "models.switch.unloadAskLabel" : "models.switch.confirmLabel"));
-      if (!confirmed) return _declinedSwitch(model);
-      if (notChat) asChat = true;
-      else force = true;
-      setStatus("busy", t("sidebar.status.loading", { model }));
-      data = await _postLoad(model, force, asChat, activate, keepOthers);
-    }
+    const done = await confirmLoadLoop({
+      post: (a) => _postLoad(model, !!a.force, !!a.as_chat, activate, !!a.keep_others, !!a.ram_ok),
+      question: (d) => (d && d.status === "confirm_required" ? d : null),
+      repeatError: (d) => d.detail || t("sidebar.status.loadFailed"),
+      beforeRetry: () => setStatus("busy", t("sidebar.status.loading", { model })),
+      ask: async (d) => {
+        const notChat = d.reason === "not_chat_model";
+        const unloadAsk = d.reason === "unload_ask";
+        if (d.reason === "unload_choice") {
+          const names = _unloadNames(d).join(", ");
+          const choice = await chooseAsync(t("models.switch.confirmTitle"), confirmLoadText(d), [
+            { key: "beside", label: t("models.switch.loadBeside") },
+            { key: "unload", label: t("models.switch.unloadForThis", { names }), danger: true },
+          ]);
+          if (!choice) return null;
+          return choice === "beside" ? { keep_others: true } : { force: true };
+        }
+        const confirmed = await confirmDangerAsync(
+          t(notChat ? "models.notChat.title"
+            : unloadAsk ? "models.switch.unloadAskTitle" : "models.switch.confirmTitle"),
+          confirmLoadText(d),
+          t(notChat ? "models.notChat.confirmLabel"
+            : unloadAsk ? "models.switch.unloadAskLabel" : "models.switch.confirmLabel"));
+        if (!confirmed) return null;
+        if (notChat) return { as_chat: true };
+        return d.reason === "ram_short" ? { ram_ok: true } : { force: true };
+      },
+    });
+    if (!done) return _declinedSwitch(model);
+    data = done.resp;
   } catch (e) {
     // A failed load ends the busy pill and re-reads the server's model state.
     _lastLoadFailed = model;
@@ -1816,9 +1863,7 @@ export async function switchModel(model, { local = false, activate = true, selec
   // the rest of the cache. Deliberately after the superseded/cancelled return:
   // that load was abandoned, so claiming it would publish a model that is not
   // loaded.
-  const previousActive = modelCache.active;
-  modelCache.active = data.model || model;
-  _publishActiveChange(previousActive);
+  _setActive(data.model || model);
   _showServedModel();
   window.dispatchEvent(new CustomEvent("localm:model-switched", { detail: { model: data.model || model } }));
   return data;
@@ -1881,9 +1926,8 @@ export async function reloadModel(model) {
 // Record that the active model *model* is no longer resident but still answers
 // the next message (the server keeps it for lazy reload).
 function _markUnloaded(model) {
-  modelCache.active = "";
   modelCache.resumable = model;
-  _publishActiveChange(model);
+  _setActive("", model);
 }
 
 // Toast the outcome of a switchModel() call, headed by *head* ("Model switched

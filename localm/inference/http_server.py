@@ -723,7 +723,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
                         allow_embedding: bool = False,
                         reserve_ctx: Optional[int] = None,
                         keep_others: bool = False, own_pins: int = 0,
-                        claim: bool = False) -> dict:
+                        claim: bool = False, ram_ok: bool = False) -> dict:
     """Make model *name* resident and, with *activate*, the active model.
     An embedding-typed *name* (an embedding model, a reranker, a media text
     encoder) is refused with a 422 unless *allow_embedding*.
@@ -822,7 +822,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
             on_status=on_status, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
-            claim=claim)
+            claim=claim, ram_ok=ram_ok)
     finally:
         _forget_routing_reading()
         left = _loads_in_flight.get(name, 1) - 1
@@ -896,7 +896,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 allow_embedding: bool = False,
                                 reserve_ctx: Optional[int] = None,
                                 keep_others: bool = False, own_pins: int = 0,
-                                claim: bool = False) -> dict:
+                                claim: bool = False, ram_ok: bool = False) -> dict:
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
     global _engine_factory, _switch_desired
 
@@ -1050,6 +1050,14 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     else None)
                 attempt.release_wait_extended = release.extended
                 evictions.append(release)
+            if healing is None and budget is not None:
+                ask = await _switch_ram_gate(
+                    loop, name, _engines.get(name) or built, budget, preempt=preempt,
+                    force=force, keep_others=keep_others, ram_ok=ram_ok, reading=reading)
+                if ask is not None:
+                    if preempt and _switch_desired != name:
+                        return _superseded_result(name)
+                    return ask
             if budget is not None:
                 early = await _switch_make_room(loop, budget, preempt=preempt,
                                                 force=force, activate=activate,
@@ -1985,6 +1993,120 @@ def _peer_model_names() -> list:
     return [f"'{peer.get('model')}' (port {peer.get('port')})" for peer in peers
             if peer.get("model") and (peer.get("gpu_index") is None
                                       or peer.get("gpu_index") in my_gpus)]
+
+
+def _same_model_peer_names(name: str) -> list:
+    """``"'<model>' (port <port>)"`` for a live sibling localm instance that
+    already has the same model as *name* loaded (matched by file, as
+    ``peer_routing.find_offer`` does); [] when this instance is not registered
+    for coordination, no such peer is live, or the lookup fails (logged at
+    INFO). Blocking network IO; must not run on the event loop thread."""
+    if not _gpu_coord:
+        return []
+    try:
+        from localm import peer_routing
+        from localm.config import load_registry
+        registry = load_registry()
+        canonical, aliases = peer_routing.registry_name_and_aliases(registry, name)
+        peer = peer_routing.find_offer(
+            canonical, aliases, exclude_self_id=_gpu_coord.get("instance_id"),
+            identity=peer_routing.local_identity(registry, canonical))
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("switch_engine: could not look for a peer instance holding '%s' (%s: %s)",
+                  name, type(exc).__name__, exc)
+        return []
+    if peer is None:
+        return []
+    return [f"'{peer.get('matched_model') or peer.get('model')}' (port {peer.get('port')})"]
+
+
+async def _switch_planned_free_vram(loop, budget: switch_admission.LoadBudget,
+                                    probe: switch_admission.VramProbe, mode: str
+                                    ) -> Optional[int]:
+    """The free VRAM *budget*'s load would see once the eviction loop has freed
+    what it plans to, without evicting anything: *probe*'s free VRAM plus the
+    VRAM held by each idle resident model the loop would evict, in its order,
+    until the whole model fits and the resident cap is met. Only under the
+    "always" unload policy (*mode*) is anything evicted; a victim whose hold is
+    unknown counts as 0. None when *probe* carries no trusted device-wide
+    reading. Blocking reads run off the event loop."""
+    if not probe.probe_ok or probe.free is None or probe.process_scoped:
+        return None
+    free = probe.free
+    if mode != switch_admission.UNLOAD_ALWAYS:
+        return free
+    remaining = list(_eviction_order())
+    engines = dict(_engines)
+    while remaining:
+        over_cap = residency.exceeds_resident_cap(remaining, budget.name, budget.resident_cap)
+        if free >= budget.needed_bytes and not over_cap:
+            break
+        victim = residency.pick_eviction_victim(
+            remaining, engines, requested=budget.name, pinned=budget.pinned)
+        if victim is None:
+            break
+        remaining.remove(victim)
+        hold = await loop.run_in_executor(None, _resident_vram_hold, engines[victim])
+        free += max(0, hold)
+    return free
+
+
+async def _switch_ram_gate(loop, name: str, engine, budget: switch_admission.LoadBudget, *,
+                           preempt: bool, force: bool, keep_others: bool, ram_ok: bool,
+                           reading: Optional[_FirstPassReading]) -> Optional[dict]:
+    """The RAM check of an explicit switch (*preempt*), made before the eviction
+    loop frees or unloads anything: the placement *engine* would get once the
+    planned evictions have freed their VRAM
+    (``_switch_planned_free_vram``; ``engine.predict_placement`` read under
+    *reading*) against the available system RAM. Returns
+    ``switch_admission.ram_short_confirm`` when the weights the CPU would read
+    while generating do not fit available RAM with ``HOST_RAM_HEADROOM_BYTES`` to
+    spare (the backend's own mmap threshold, so the question and the load's
+    warning agree) and the user has not answered it (*ram_ok*, a flag of its own:
+    *force* and *keep_others* answer other questions and are not read here, but
+    *force* and *keep_others* set the unload policy the plan follows); the result
+    names a sibling instance that holds the same model. None otherwise: for a
+    load that is not an explicit switch (it has nobody to ask; the backend warns
+    when the load runs), an engine that cannot predict its placement, RAM that
+    cannot be read, a placement that cannot be computed (logged at WARNING) and
+    an answered question (logged at WARNING with the figures)."""
+    predict = getattr(engine, "predict_placement", None)
+    if not preempt or not callable(predict):
+        return None
+    from localm.debuglog import logger as _dbg
+    mode = switch_admission.effective_unload_policy(
+        budget.unload_policy, preempt=preempt, force=force, keep_others=keep_others)
+    try:
+        probe = await _switch_probe_vram(loop, budget, reading=reading)
+        planned = await _switch_planned_free_vram(loop, budget, probe, mode)
+        read = (predict if planned is None or planned == probe.free or probe.implicit_split
+                else functools.partial(predict, planned))
+        placement = await _FirstPassReading.run(loop, reading, read)
+    except Exception as exc:
+        _dbg.warning("switch_engine: could not predict where '%s' keeps its weights (%s: %s); "
+                     "free RAM is not checked for this load", name, type(exc).__name__, exc)
+        return None
+    from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+    short = switch_admission.ram_shortfall(placement, HOST_RAM_HEADROOM_BYTES)
+    if short is None:
+        if (isinstance(placement, dict) and placement.get("ram_available") is None
+                and placement.get("cpu_read_bytes")):
+            _dbg.info("switch_engine: available RAM could not be read; admitting '%s' "
+                      "without a RAM check", name)
+        return None
+    mb = 1024 ** 2
+    if ram_ok:
+        _dbg.warning("switch_engine: loading '%s' on the user's confirmation although the "
+                     "~%s MB of weights the CPU reads need ~%s MB of RAM free and ~%s MB is "
+                     "free", name, short.read_bytes // mb, short.need_bytes // mb,
+                     short.available // mb)
+        return None
+    peers = await loop.run_in_executor(None, _same_model_peer_names, name)
+    _dbg.info("switch_engine: asking before loading '%s': ~%s MB of RAM needed, ~%s MB free%s",
+              name, short.need_bytes // mb, short.available // mb,
+              f", already held by {peers}" if peers else "")
+    return switch_admission.ram_short_confirm(name, short, peers)
 
 
 async def _switch_ask_peers(loop, probe: switch_admission.VramProbe,
@@ -5625,11 +5747,11 @@ def mount_gui_surface(app) -> bool:
         )
 
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
-                           keep_others: bool = False) -> dict:
+                           keep_others: bool = False, ram_ok: bool = False) -> dict:
         # Preemptive switch: a newer selection aborts an in-flight load rather
         # than waiting for the abandoned model to finish (see switch_engine).
         return await switch_engine(name, _build_engine, force=force, activate=activate,
-                                   keep_others=keep_others)
+                                   keep_others=keep_others, ram_ok=ram_ok)
 
     from localm.plugins.gui.web import attach_gui
     # Marks the GUI mounted before attaching; unless attach_gui returns, the routes

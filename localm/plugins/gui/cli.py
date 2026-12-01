@@ -1001,7 +1001,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     app = hs.create_app(engine, api_landing=api_mode)
 
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
-                           keep_others: bool = False) -> dict:
+                           keep_others: bool = False, ram_ok: bool = False) -> dict:
         """Swap engines, PREEMPTING any in-flight load so the latest selection
         wins immediately instead of waiting for an abandoned model to finish
         loading (see http_server.switch_engine). Serialised on the inference
@@ -1009,7 +1009,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
         model is made resident without becoming the active model. *keep_others*
         loads beside the other models instead of unloading them."""
         return await hs.switch_engine(name, make_engine, force=force, activate=activate,
-                                      keep_others=keep_others)
+                                      keep_others=keep_others, ram_ok=ram_ok)
 
     if not api_mode:
         attach_gui(
