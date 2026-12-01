@@ -650,6 +650,8 @@ def test_pre_done_review_passes_the_sensitive_file_note_to_the_reviewer_prompt(t
     reviewer model itself should be told which hunks are which, not just the
     human reading the final answer."""
     agent = _agent_that_changed_something(tmp_path)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_x.py").write_text("x = 1\n", encoding="utf-8")
     agent._record_changed_file("tests/test_x.py", None, "write_file")
     agent._reviewer = Reviewer(_backend_returning('{"approved": true, "blocking": []}'))
     agent._audit = MagicMock()
