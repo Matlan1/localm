@@ -70,3 +70,16 @@ def test_the_extract_refusal_lists_no_image_types_without_an_image_reader():
         extract_bytes(b"\x00\x01\x02\x03" * 8, "pic.bmp",
                       describe_image_fn=lambda data, name: None)
     assert ".png" in str(described.value)
+
+
+def test_the_hooks_route_server_line_has_no_trust_note(tmp_path, monkeypatch):
+    from tests.test_coder_mcp_trust import _owner_app
+
+    project = _mcp_project(tmp_path)
+    app, owner = _owner_app(tmp_path, monkeypatch, project)
+    with TestClient(app) as client:
+        data = client.get("/api/coder/hooks", headers=owner,
+                          params={"cwd": str(project)}).json()
+    (srv,) = data["mcp_servers"]
+    assert srv["trusted_calls"] is True
+    assert "trusted" not in srv["line"], srv["line"]
