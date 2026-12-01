@@ -25,7 +25,9 @@ from typing import Optional
 from localm.debuglog import logger
 
 # The command that replaces the installed runtime with the build for the card.
-SETUP_COMMAND = "localm setup-llama --backend amd-rocm --force"
+SETUP_COMMAND = (
+    "localm setup-llama --backend amd-rocm --force" if sys.platform == "win32"
+    else "localm setup-llama --backend hip --force")
 
 _TARGET_RE = re.compile(rb"gfx[0-9a-f]{3,4}")
 _HIP_LIBRARIES = ("ggml-hip.dll", "libggml-hip.so")
@@ -51,14 +53,13 @@ def runtime_kernel_targets(binary_dir: Path) -> Optional[set[str]]:
 
 def _card_archs(binary_dir: Path) -> list[str]:
     """The architecture names of the GPUs the runtime's HIP library reports;
-    empty when it cannot be asked (no HIP runtime beside the library, no
-    Windows self-contained build)."""
-    if sys.platform != "win32":
-        return []
+    empty when it cannot be asked (no HIP runtime library beside the ggml-hip
+    library or in its HIP libraries folder)."""
     from localm.inference.backends.llamacpp._loader import hip_library_dirs
     from localm.setup_llama import HipLibrariesError, hip_gpu_archs
+    from localm.setup_llama._hip_probe import runtime_in
     for folder in [Path(binary_dir), *hip_library_dirs(binary_dir)]:
-        if not any(folder.glob("amdhip64_*.dll")):
+        if runtime_in(folder) is None:
             continue
         try:
             return hip_gpu_archs(folder)

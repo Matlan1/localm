@@ -37,7 +37,7 @@ class TestUnsupportedGpuDetail:
         text = gt.unsupported_gpu_detail(d)
         assert "gfx1201" in text
         assert "not supported by the installed runtime" in text
-        assert "localm setup-llama --backend amd-rocm --force" in text
+        assert gt.SETUP_COMMAND in text
 
     def test_a_covered_card_adds_nothing(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1201", "gfx1200"])
@@ -53,6 +53,37 @@ class TestUnsupportedGpuDetail:
             raise RuntimeError("probe failed")
         monkeypatch.setattr(gt, "_card_archs", boom)
         assert gt.unsupported_gpu_detail(d) == ""
+
+
+class TestLinuxLibraryTree:
+    """A Linux runtime folder holds libggml-hip.so and libamdhip64.so*; the
+    card's name is asked of that library through the shared probe."""
+
+    def _tree(self, tmp_path):
+        d = tmp_path / "linux-rt"
+        d.mkdir()
+        (d / "libggml-hip.so").write_bytes(b"gfx1030\x00gfx1031\x00")
+        (d / "libamdhip64.so.7").write_bytes(b"")
+        return d
+
+    def test_probe_finds_the_so_runtime(self, tmp_path):
+        from localm.setup_llama._hip_probe import runtime_in
+        d = self._tree(tmp_path)
+        assert runtime_in(d) == d / "libamdhip64.so.7"
+
+    def test_missing_target_is_found_without_a_dll(self, tmp_path, monkeypatch):
+        import localm.setup_llama as sl
+        d = self._tree(tmp_path)
+        asked = []
+
+        def fake_archs(folder):
+            asked.append(folder)
+            return ["gfx1201"]
+        monkeypatch.setattr(sl, "hip_gpu_archs", fake_archs)
+        text = gt.unsupported_gpu_detail(d)
+        assert asked == [d]
+        assert "gfx1201" in text
+        assert gt.SETUP_COMMAND in text
 
 
 class TestWorkerDeathReport:
@@ -75,7 +106,7 @@ class TestWorkerDeathReport:
         message = self._abort_message(monkeypatch, d)
         assert "Native inference fault" in message
         assert "gfx1201" in message
-        assert "localm setup-llama --backend amd-rocm --force" in message
+        assert gt.SETUP_COMMAND in message
 
     def test_abort_on_a_supported_card_has_no_runtime_advice(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1201"])
