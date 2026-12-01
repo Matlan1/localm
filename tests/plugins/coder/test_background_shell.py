@@ -1688,7 +1688,7 @@ def test_a_turn_boundary_drain_takes_only_the_jobs_this_agent_spawned(
     assert any("theirs" in n for n in later), later
 
 
-def test_background_tool_texts_tell_the_job_lifetime(tmp_path):
+def test_background_tool_texts_tell_the_job_lifetime(tmp_path, _py):
     from localm.plugins.coder.tools.registry import TOOL_REGISTRY
 
     for name in ("run_shell_background", "spawn_agent_background"):
