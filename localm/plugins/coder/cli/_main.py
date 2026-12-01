@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Optional, cast
+from typing import Any, Optional, cast
 
 import click
 
@@ -1314,7 +1314,7 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                                        api_key=peer["token"],
                                        native_tools=native_tools,
                                        localm_server=True)
-                attached.AGENT_CONTEXT_RESERVE = None
+                cast(Any, attached).AGENT_CONTEXT_RESERVE = None
                 line = (f"Using the localm already running for {peer['root_dir']} "
                         f"(port {peer['port']}), which has {peer['active']} "
                         f"loaded; this project's files stay in {work_dir}.")
