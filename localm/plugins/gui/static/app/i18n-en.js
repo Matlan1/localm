@@ -40,6 +40,8 @@ export const I18N_EN = {
   "sidebar.peerRoute.keyRequired": "Enter the other instance's API key to route there.",
   "sidebar.peerRoute.localButton": "Load here instead",
   "sidebar.peerRoute.message": "Another localm instance at {host}:{port} already has \"{model}\" loaded. Route requests there instead of loading your own copy? Enter that instance's API key to route, or load your own copy here.",
+  "sidebar.peerRoute.messageFolder": "The localm instance for {folder} (port {port}) already has \"{model}\" loaded. Route requests there instead of loading your own copy? Enter that instance's API key to route, or load your own copy here. Your session keeps working in its own project folder.",
+  "sidebar.peerRoute.messageOpenFolder": "The localm instance for {folder} (port {port}) already has \"{model}\" loaded. Use that copy instead of loading your own? Your session keeps working in its own project folder.",
   "sidebar.peerRoute.messageOpen": "Another localm instance at {host}:{port} already has \"{model}\" loaded. Use that copy instead of loading your own?",
   "sidebar.peerRoute.routeButton": "Route",
   "sidebar.peerRoute.routeFailed": "Could not route to peer: {detail}",

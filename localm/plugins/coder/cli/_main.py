@@ -1053,6 +1053,110 @@ def _serve_on_attached(base_url: str, token, model: str, *, machine_output: bool
     return model
 
 
+def _peer_window(base_url: str, token, active: str):
+    """The context window the localm server at *base_url* holds for its
+    loaded model *active* (``/v1/config`` ``effective_ctx_max``), or None when
+    it does not say or names another model."""
+    from localm.model_manager import names_same_model
+    try:
+        resp = requests.get(f"{base_url.rstrip('/')}/config",
+                            headers=({"Authorization": f"Bearer {token}"}
+                                     if token else {}),
+                            timeout=5, allow_redirects=False)
+        if resp.status_code != 200:
+            return None
+        body = resp.json()
+    except (requests.RequestException, ValueError):
+        return None
+    window = body.get("effective_ctx_max")
+    owner = body.get("effective_ctx_model")
+    if not isinstance(window, int) or window <= 0:
+        return None
+    if isinstance(owner, str) and owner and not names_same_model(owner, active):
+        return None
+    return window
+
+
+def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
+                               explicit: bool) -> Optional[dict]:
+    """A localm server of this home that this machine runs, serves another
+    project folder than *work_dir* and has *model* loaded, as ``{base_url,
+    token, port, root_dir, active, window}`` (the bearer credential comes from
+    ``_attach_credential``), or None. Nothing is asked of it beyond reading
+    its model list and settings."""
+    import os
+
+    from localm import instances
+    from localm.bindhost import is_own_address, self_connect_host
+    from localm.inference.http_engine import (
+        remote_model_status,
+        served_model_is_requested,
+    )
+
+    def _same(a, b) -> bool:
+        return os.path.normcase(os.path.realpath(str(a))) == \
+            os.path.normcase(os.path.realpath(str(b)))
+
+    try:
+        own_root = instances.resolve_root_dir(start=str(work_dir))
+        entries = sorted(instances.list_entries(home),
+                         key=lambda e: str(e.get("started") or ""))
+    except Exception:
+        return None
+    for entry in entries:
+        root = str(entry.get("root_dir") or "")
+        if not root or _same(root, own_root):
+            continue
+        try:
+            if not is_own_address(self_connect_host(entry.get("host"))):
+                continue
+            if not instances.default_probe(entry):
+                continue
+        except Exception:
+            continue
+        base_url = instances.attach_url(entry).rstrip("/") + "/v1"
+        token = _attach_credential(api_key, explicit, entry.get("token"))
+        state, active = remote_model_status(base_url, token)
+        if state != "loaded" or not active:
+            continue
+        if not served_model_is_requested(base_url, token, active, model):
+            continue
+        return {"base_url": base_url, "token": token, "port": entry.get("port"),
+                "root_dir": root, "active": active,
+                "window": _peer_window(base_url, token, active)}
+    return None
+
+
+def _attach_to_peer_decision(peer: dict, *, machine_output: bool) -> bool:
+    """Whether this run uses *peer* (see ``_same_home_peer_with_model``)
+    instead of starting a server that loads its own copy.
+
+    A peer whose window holds the coder's reserve is used without asking
+    outside a terminal, and offered with Yes as the default in one. A peer
+    whose window is smaller, or unknown, would be reloaded by this run's first
+    request: that is offered with No as the default, and is never done
+    without a terminal."""
+    reserve = _AGENT_CONTEXT_RESERVE
+    window = peer.get("window")
+    fits = isinstance(window, int) and window >= reserve
+    where = f"{peer['root_dir']} (port {peer['port']})"
+    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
+                   and not machine_output)
+    if fits and not interactive:
+        return True
+    if not interactive:
+        return False
+    if fits:
+        question = (f"A localm for {where} already has {peer['active']} loaded. "
+                    "Use it instead of loading a second copy?")
+        return click.confirm(question, default=True)
+    held = f"a window of {window} tokens" if window else "a window it does not report"
+    question = (f"A localm for {where} already has {peer['active']} loaded with "
+                f"{held}; this coder asks for {reserve}, so using it reloads that "
+                "model with a larger window and interrupts its work. Use it anyway?")
+    return click.confirm(question, default=False)
+
+
 def _starting_server_line(home, work_dir) -> str:
     """The line printed before a server is started for *work_dir*: names each
     localm server already running (its project folder and port), since the new
@@ -1238,6 +1342,25 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                         f"[dim]Using the localm already running for[/dim] "
                         f"[cyan]{_root}[/cyan] [dim](port {_tgt['port']}, "
                         f"api server) - {_how}.[/dim]")
+
+        if attached is None and not (force_new or no_server or probe_only):
+            from localm.config import home_dir
+            peer = _same_home_peer_with_model(home_dir(), work_dir, model,
+                                              api_key, _api_key_explicit)
+            if peer and _attach_to_peer_decision(peer,
+                                                 machine_output=machine_output):
+                attached = HTTPBackend(peer["base_url"], peer["active"],
+                                       api_key=peer["token"],
+                                       native_tools=native_tools,
+                                       localm_server=True)
+                line = (f"Using the localm already running for {peer['root_dir']} "
+                        f"(port {peer['port']}), which has {peer['active']} "
+                        f"loaded; this project's files stay in {work_dir}.")
+                if machine_output:
+                    click.echo(line, err=True)
+                else:
+                    from rich.markup import escape
+                    console.print(f"[dim]{escape(line)}[/dim]")
 
         if attached is not None:
             backend = attached

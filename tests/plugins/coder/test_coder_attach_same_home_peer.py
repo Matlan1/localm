@@ -1,0 +1,176 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A coder run for one project folder attaches to the localm of the same home
+that serves ANOTHER folder and already has the requested model loaded, instead
+of starting a server that loads a second copy.
+
+A real local HTTP listener stands in for the other instance (identity,
+model list and settings routes, recording every request) and is registered in
+a throwaway home through ``instances.register_instance``; the real
+``_build_backend`` runs with only the spawn stubbed."""
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import click
+import pytest
+
+import localm.config as lconfig
+import localm.instances as instances
+import localm.plugins.coder.cli as ccli
+from localm.plugins.coder.cli import _main
+
+IID = "peer0000aaaa"
+
+
+class _Peer:
+    def __init__(self, model="Big-Model", window=65536):
+        self.requests = []
+        peer = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def _send(self, body):
+                raw = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_GET(self):
+                peer.requests.append(("GET", self.path,
+                                      self.headers.get("Authorization")))
+                if self.path == "/whoami":
+                    self._send({"app": "localm", "instance_id": IID, "mode": "full"})
+                elif self.path == "/v1/models":
+                    self._send({"data": [{"id": model, "loaded": True,
+                                          "active": True}]})
+                elif self.path == "/v1/config":
+                    self._send({"effective_ctx_max": window,
+                                "effective_ctx_model": model})
+                else:
+                    self.send_error(404)
+
+            def do_POST(self):
+                peer.requests.append(("POST", self.path, None))
+                self.send_error(500)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    mine = tmp_path / "mine"
+    other = tmp_path / "other"
+    mine.mkdir()
+    other.mkdir()
+    monkeypatch.setattr(lconfig, "home_dir", lambda: home)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    made = []
+
+    def start(model="Big-Model", window=65536, root=None):
+        peer = _Peer(model, window)
+        made.append(peer)
+        instances.register_instance(
+            home, instance_id=IID, port=peer.port, host="127.0.0.1",
+            root_dir=str(root or other), mode="full", token="peer-token")
+        return peer
+
+    yield start, home, mine
+    for p in made:
+        p.close()
+
+
+def _no_spawn(monkeypatch):
+    spawned = []
+
+    class _P:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr("subprocess.Popen",
+                        lambda cmd, **kw: spawned.append(cmd) or _P())
+    monkeypatch.setattr(instances, "attach_target", _own_root_up_after_spawn())
+    return spawned
+
+
+def _own_root_up_after_spawn():
+    calls = {"n": 0}
+
+    def attach_target(*a, **k):
+        calls["n"] += 1
+        return ({"base_url": "http://127.0.0.1:1/v1", "token": None, "port": 1,
+                 "mode": "api"} if calls["n"] > 1 else None)
+
+    return attach_target
+
+
+def _build(mine, *, force_new=False):
+    from click.core import ParameterSource
+    with click.Context(ccli.main) as ctx:
+        ctx.set_parameter_source("api_key", ParameterSource.DEFAULT)
+        return _main._build_backend(None, None, "Big-Model", "k", False, None,
+                                    False, force_new, str(mine), False)
+
+
+def test_peer_with_the_model_is_found_and_only_read(world):
+    start, home, mine = world
+    peer = start()
+    found = _main._same_home_peer_with_model(home, mine, "Big-Model", "k", False)
+    assert found and found["port"] == peer.port
+    assert found["active"] == "Big-Model" and found["window"] == 65536
+    assert found["token"] == "peer-token"
+    assert {m for m, _p, _a in peer.requests} == {"GET"}
+
+
+def test_another_model_is_not_a_match(world):
+    start, home, mine = world
+    start(model="Other-Model")
+    assert _main._same_home_peer_with_model(home, mine, "Big-Model", "k", False) is None
+
+
+def test_the_project_own_instance_is_not_a_foreign_peer(world):
+    start, home, mine = world
+    start(root=mine)
+    assert _main._same_home_peer_with_model(home, mine, "Big-Model", "k", False) is None
+
+
+def test_run_attaches_without_spawning_or_changing_the_peer(world, monkeypatch):
+    start, home, mine = world
+    peer = start()
+    spawned = _no_spawn(monkeypatch)
+    backend = _build(mine)
+    assert not spawned
+    assert f":{peer.port}/v1" in backend._base_url
+    assert all(m == "GET" for m, _p, _a in peer.requests)
+    assert ("GET", "/v1/models", "Bearer peer-token") in peer.requests
+
+
+def test_new_forces_its_own_server(world, monkeypatch):
+    start, home, mine = world
+    peer = start()
+    spawned = _no_spawn(monkeypatch)
+    _build(mine, force_new=True)
+    assert spawned
+    assert not [r for r in peer.requests if r[1].startswith("/v1")]
+
+
+def test_small_window_is_not_used_without_a_terminal(world, monkeypatch):
+    start, home, mine = world
+    start(window=4096)
+    spawned = _no_spawn(monkeypatch)
+    _build(mine)
+    assert spawned

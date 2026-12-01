@@ -1481,9 +1481,10 @@ function _offerPeerRoute(model, peer, error = "") {
       resolve(value);
     };
     openModal(t("sidebar.peerRoute.title"), (body) => {
+      const folder = typeof peer.root_dir === "string" && peer.root_dir ? "Folder" : "";
       body.appendChild(el("p", "", t(
-        needsKey ? "sidebar.peerRoute.message" : "sidebar.peerRoute.messageOpen", {
-          model, host: peer.host, port: peer.port,
+        (needsKey ? "sidebar.peerRoute.message" : "sidebar.peerRoute.messageOpen") + folder, {
+          model, host: peer.host, port: peer.port, folder: peer.root_dir || "",
         })));
       if (needsKey) {
         input = el("input");
@@ -1538,7 +1539,7 @@ function _offerPeerRoute(model, peer, error = "") {
 // cancelled the dialog, or {local: true} when there is no offer, the offer
 // check itself fails, or the user chose to load it here. A refused route asks
 // again with the server's reason shown in the dialog.
-async function _maybeRoutePeer(model) {
+export async function maybeRoutePeer(model) {
   let offer;
   try {
     const r = await fetch(`/v1/models/${encodeURIComponent(model)}/peer-offer`,
@@ -1703,7 +1704,7 @@ export function confirmLoadText(data) {
 // would flash a model that never actually loaded). Callers should skip their
 // success toast for both. "peer_routed" means the user accepted an offer to
 // route to a live sibling instance instead of loading a local copy - see
-// _maybeRoutePeer, which always asks before ever touching /api/models/load.
+// maybeRoutePeer, which always asks before ever touching /api/models/load.
 //
 // A "confirm_required" response (something else is in the way - a busy peer
 // that will not clear, or a load the server's own estimate says will degrade
@@ -1740,7 +1741,7 @@ function _declinedSwitch(model) {
 export async function switchModel(model, { local = false, activate = true, select = true } = {}) {
   let data;
   try {
-    const peer = local ? { local: true } : await _maybeRoutePeer(model);
+    const peer = local ? { local: true } : await maybeRoutePeer(model);
     if (peer.routed) return peer.routed;
     if (peer.cancelled) return _declinedSwitch(model);
     if (select) {

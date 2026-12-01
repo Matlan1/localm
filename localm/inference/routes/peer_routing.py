@@ -92,6 +92,7 @@ def register(app: FastAPI, ctx) -> None:
             "port": peer.get("port"),
             "scheme": peer.get("scheme") or "http",
             "model": peer.get("matched_model") or peer.get("model"),
+            "root_dir": peer.get("root_dir") if isinstance(peer.get("root_dir"), str) else None,
             "requires_key": requires_key,
         }}
 
