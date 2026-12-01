@@ -754,7 +754,7 @@ export function buildPlanCard(s, ev) {
   inner.appendChild(title);
   const body = el("div", "plan-body");
   const plan = ev.args && typeof ev.args.plan === "string" ? ev.args.plan : "";
-  renderMarkdown(body, plan, { document: true });
+  renderMarkdown(body, plan, { document: true, imageScope: "coder:" + s.info.id });
   inner.appendChild(body);
   const buttons = el("div", "buttons plan-actions");
   const feedback = document.createElement("textarea");

@@ -184,3 +184,16 @@ test("a replayed resolved plan and a timed-out plan say what happened", () => {
   assert.deepEqual(titles, ["Plan approval timed out; plan mode stays on",
                             "Plan sent back for revision"]);
 });
+
+
+test("the plan card renders its markdown in the session's own image consent scope", () => {
+  const { window: win } = loadApp({ fetchImpl: makeFetch([]) });
+  const s = seed(win);
+  const seen = [];
+  const real = win.renderMarkdown;
+  win.renderMarkdown = (target, text, opts) => { seen.push(opts); return real(target, text, opts); };
+  win.handleCoderEvent(s, planRequest());
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].imageScope, "coder:s1");
+  assert.equal(seen[0].document, true);
+});

@@ -1138,6 +1138,8 @@ class CoderSession:
                 and pending.tool != "exit_plan_mode"):
             self.allowed_tools.add(pending.tool)
         pending.approved = approved
+        pending.verdict = None
+        pending.feedback = ""
         if pending.tool == "exit_plan_mode":
             if approved and verdict == "autorun":
                 pending.verdict = "autorun"

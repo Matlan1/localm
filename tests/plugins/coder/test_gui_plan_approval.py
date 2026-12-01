@@ -227,3 +227,21 @@ def test_a_handler_that_answers_only_yes_or_no_still_approves(tmp_path):
     res = tool_exit_plan_mode(tmp_path, plan=PLAN, _session=agent, _interactive=False)
     assert res.success and "approved the plan" in res.output
     assert agent.plan_mode is False
+
+
+def test_a_second_answer_to_the_same_plan_replaces_the_first(tmp_path, monkeypatch):
+    from localm.plugins.coder.sessions import _PendingConfirm
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        sid = _start(client, owner, proj)
+        s = app.state.coder_sessions.get(sid)
+        pending = _PendingConfirm(id="p1", tool="exit_plan_mode", args={"plan": PLAN}, diff=None)
+        s._pending["p1"] = pending
+        assert s.answer_confirm("p1", True, verdict="autorun")
+        assert pending.verdict == "autorun"
+        assert s.answer_confirm("p1", True, verdict="approve")
+        assert pending.verdict is None
+        assert s.answer_confirm("p1", False, verdict="revise", feedback="x")
+        assert (pending.verdict, pending.feedback) == ("revise", "x")
+        assert s.answer_confirm("p1", True)
+        assert (pending.verdict, pending.feedback) == (None, "")
