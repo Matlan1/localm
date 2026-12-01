@@ -479,6 +479,7 @@ def print_task_footer(
     files_changed: list[str] | None = None,
     verify_status: str | None = None,
     ctx_ratio: float | None = None,
+    last_test_run: str | None = None,
 ) -> None:
     """Print a one-line turn summary footer at the end of an interactive task."""
     parts: list[str] = [f"{turns_used} turn{'s' if turns_used != 1 else ''}"]
@@ -491,6 +492,9 @@ def print_task_footer(
     if verify_status:
         v_col = "green" if verify_status == "passed" else "yellow"
         parts.append(f"[{v_col}]verify: {safe_markup(verify_status)}[/{v_col}]")
+    if last_test_run:
+        t_col = "red" if last_test_run.startswith("FAILED") else "green"
+        parts.append(f"[{t_col}]last test run: {safe_markup(last_test_run)}[/{t_col}]")
     if ctx_ratio is not None and ctx_ratio > 0:
         pct = min(ctx_ratio, 1.0) * 100
         color = "red" if ctx_ratio >= 0.85 else ("yellow" if ctx_ratio >= 0.65 else "dim")

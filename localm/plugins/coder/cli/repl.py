@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from ..agent import Agent
+from ..agent.persistence import drop_created_and_deleted
 from ..audit import SessionMode
 from ..backends.http import CoderAuthError
 from ..display import (
@@ -272,7 +273,7 @@ def _warn_goal_run_sensitive_changes(agent: Agent, before: dict) -> None:
 
     See test_goal_run_warning_is_scoped_to_that_run_not_the_whole_session."""
     try:
-        touched = [f for f in agent.changed_files()
+        touched = [f for f in drop_created_and_deleted(agent.changed_files())
                    if f["writes"] > before.get(f["path"], 0)]
         message = render_warning(classify_sensitive_changes(touched))
         if message:

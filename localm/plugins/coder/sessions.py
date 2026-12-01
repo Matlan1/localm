@@ -29,6 +29,7 @@ from .diffutil import (
     compute_tool_diff,
     read_old_content,
 )
+from .agent.persistence import drop_created_and_deleted
 from .parser import strip_tool_calls
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -603,7 +604,7 @@ class CoderSession:
                     "turns": self.agent.turns,
                     "total_tokens": self.agent.total_tokens,
                     # The files this task wrote, not every file of the session.
-                    "changed_files": [f["path"] for f in self.agent.changed_files()
+                    "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
                                       if f["writes"] != before.get(f["path"])],
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so

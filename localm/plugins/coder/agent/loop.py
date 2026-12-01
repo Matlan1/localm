@@ -24,6 +24,7 @@ from ..parser import (
 )
 from ..tools import ToolResult
 from ..audit import SessionMode
+from .persistence import drop_created_and_deleted
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -104,7 +105,9 @@ _RE_BARE_VERB = re.compile(
 _RE_CLAIM_CLAUSE = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
 _RE_CLAIM_OBJECT = re.compile(
     r"\b(?:files?|scripts?|modules?|code|functions?|class(?:es)?|methods?|"
-    r"tests?|config(?:uration)?|implementation|bugs?)\b", re.IGNORECASE)
+    r"tests?|config(?:uration)?|implementation|bugs?|routes?|endpoints?|"
+    r"handlers?|commands?|migrations?)\b", re.IGNORECASE)
+_RE_LIST_MARK = re.compile(r"^\s*(?:[-*+\u2022]|\d+[.)]|#{1,6})\s+")
 _RE_CLAIM_EXCLUDE = re.compile(
     r"\b(?:will|would|can|could|should|shall|may|might|if|once|when|unless|"
     r"need\s+to|going\s+to|let\s+me|let's|please|not|never|no|yet|"
@@ -121,12 +124,22 @@ def _claim_sentences(text: str) -> list[str]:
     past tense, that something was created or changed. Code blocks, quoted
     lines and quoted text, plans, conditions, negations and questions are
     left out. A clause that starts with a past-tense verb after a clause that
-    made such a claim is part of the claim."""
+    made such a claim is part of the claim. A list item or heading that starts
+    with a past-tense verb and names a file is a claim too; markdown emphasis
+    marks are ignored."""
     plain = _RE_DQUOTE.sub(" ", _RE_FENCE.sub(" ", text or ""))
     found = []
     for line in plain.splitlines():
         if line.lstrip().startswith(">"):
             continue
+        line = line.replace("**", "").replace("__", "")
+        marked = _RE_LIST_MARK.match(line)
+        if marked:
+            item = line[marked.end():]
+            if (_RE_BARE_VERB.match(item) and _RE_NAMED_FILE.search(item)
+                    and not _RE_CLAIM_EXCLUDE.search(item)):
+                found.append(item)
+                continue
         for sentence in re.split(r"(?<=[.!?])\s+", line):
             if (not _RE_CLAIM_VERB.search(sentence)
                     or _RE_CLAIM_EXCLUDE.search(sentence)):
@@ -771,6 +784,10 @@ class _LoopMixin:
         name: str
         turn_budget: int
         _messages: list
+        job_owner: Any
+
+        def changed_files(self) -> list[dict]: ...
+        def created_and_deleted_files(self) -> list[str]: ...
 
         def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
 
@@ -1061,7 +1078,7 @@ class _LoopMixin:
                              possible_write=False, announced_step="",
                              writes_at_start=self._write_total(),
                              files_at_start={f["path"]: f["writes"]
-                                             for f in self._written_files()},
+                                             for f in self._written_files(keep_gone=True)},
                              start_turns=start_turns,
                              budget_reminded=0, invented_count=0,
                              question_answered=False, example_replies=0,
@@ -1694,6 +1711,7 @@ class _LoopMixin:
         # sit unverified. Fires at most once per task.
         if (
             self.self_verify
+            and not attempt
             and not st.verify_nudged
             and self._unverified_writes
             and not self.plan_mode
@@ -1973,15 +1991,20 @@ class _LoopMixin:
             task_sensitive = self._sensitive_changes_notice(task_files) if task_files else ""
             if task_sensitive.strip():
                 print_warning(task_sensitive.strip())
+                self._note_sensitive_printed(task_sensitive)
             if st.tool_calls_made > 0:
                 print_task_footer(
                     turns_used=max(1, self._turns - getattr(st, "start_turns", self._turns - 1)),
                     files_changed=[c["path"] for c in task_files],
                     verify_status=self._last_verify_state,
                     ctx_ratio=self._fill_ratio(),
+                    last_test_run=(describe_test_run(self._last_test_run)
+                                   if self._last_test_run else None),
                 )
         elif not interactive and self.on_event is None:
             print_assistant_response(final_text, name=self.name)
+            if sensitive.strip():
+                self._note_sensitive_printed(sensitive)
         self._add_assistant(_with_notices(response, enforcement, unfinished, unverified))
         return (True, final_text)
 
@@ -2352,7 +2375,7 @@ class _LoopMixin:
         a command ran that may have written files, or in plan mode."""
         if self.plan_mode or self._writing_commands:
             return ""
-        changed = {f["path"] for f in self._files_changed_this_task(st)}
+        changed = {f["path"] for f in self._files_changed_this_task(st, keep_gone=True)}
         changed.update(self._changed_by_commands(changed))
         return unmade_change_claim(response, changed)
 
@@ -2392,10 +2415,17 @@ class _LoopMixin:
         created = sorted(f["path"] for f in changed if f["created"])
         if created:
             parts.append(f"{len(created)} file(s) created: {', '.join(created)}")
+        gone = self.created_and_deleted_files()
+        if gone:
+            parts.append(f"created and deleted again: {', '.join(gone)}")
         if self._last_test_run:
             parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
         if self.verify_cmd is not None and self._last_verify_state:
             parts.append(f"verify: {self._last_verify_state}")
+        jobs = self._running_job_labels()
+        if jobs:
+            parts.append(f"{len(jobs)} background job(s) still running, stopped when "
+                         f"localm exits: {', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
 
     def _changed_by_commands(self, known: set) -> list[str]:
@@ -2416,16 +2446,37 @@ class _LoopMixin:
             found.append(path)
         return found
 
-    def _written_files(self, captured: bool = False) -> list[dict]:
-        """changed_files() entries this session wrote, or with *captured* the
-        ones patch mode only captured a diff for."""
-        return [f for f in self.changed_files() if bool(f.get("captured")) == captured]
+    def _running_job_labels(self) -> list[str]:
+        """``id (label)`` of each background job of this agent that is still
+        running. Empty when the registry cannot be read."""
+        try:
+            from ..background import get_registry
+            return [f"{st['id']} ({str(st.get('label') or '')[:60]})"
+                    for st in get_registry().list_status(owner=self.job_owner)
+                    if st.get("state") == "running"]
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("running background jobs not listed: %r", e)   # The record then omits the jobs line; nothing else depends on it.
+            return []
 
-    def _files_changed_this_task(self, st) -> list[dict]:
+    def _written_files(self, captured: bool = False,
+                       keep_gone: bool = False) -> list[dict]:
+        """changed_files() entries this session wrote, or with *captured* the
+        ones patch mode only captured a diff for. Files created and deleted
+        again are left out unless *keep_gone*."""
+        found = [f for f in self.changed_files() if bool(f.get("captured")) == captured]
+        return found if keep_gone else drop_created_and_deleted(found)
+
+    def _files_changed_this_task(self, st, keep_gone: bool = False) -> list[dict]:
         """changed_files() entries written since this task started."""
         before = getattr(st, "files_at_start", None) or {}
-        return [f for f in self._written_files()
+        return [f for f in self._written_files(keep_gone=keep_gone)
                 if f.get("writes", 0) > before.get(f.get("path"), 0)]
+
+    def _note_sensitive_printed(self, message: str) -> None:
+        """Remember a sensitive-files notice the console showed, so the close
+        step does not print the same text again."""
+        self.__dict__.setdefault("_sensitive_shown", set()).add(message.strip())
 
     def _sensitive_changes_notice(self, files: list[dict] | None = None) -> str:
         """A footer noting files a passing check cannot vouch for on its own

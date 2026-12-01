@@ -59,6 +59,19 @@ def _restore_pinned_requests(raw) -> list[str]:
     return [r for r in items if r][-_MAX_PINNED_REQUESTS:]
 
 
+def is_created_and_deleted(entry: dict) -> bool:
+    """True for a :meth:`_PersistenceMixin.changed_files` entry of a file this
+    session created and that is gone again. An entry without an ``exists``
+    key counts as existing."""
+    return bool(entry.get("created")) and entry.get("exists") is False
+
+
+def drop_created_and_deleted(entries: list[dict]) -> list[dict]:
+    """*entries* without the files this session created and deleted again:
+    nothing is left of them to review."""
+    return [f for f in entries if not is_created_and_deleted(f)]
+
+
 class _PersistenceMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -96,6 +109,17 @@ class _PersistenceMixin:
                 "last_tool": entry["last_tool"], "captured": True,
             })
         return out
+
+    def net_changed_files(self) -> list[dict]:
+        """:meth:`changed_files` without the files this session created and
+        deleted again. A file that existed before the run and is now deleted
+        stays: that is a change to review."""
+        return drop_created_and_deleted(self.changed_files())
+
+    def created_and_deleted_files(self) -> list[str]:
+        """Paths this session created and that are gone again."""
+        return sorted(f["path"] for f in self.changed_files()
+                      if is_created_and_deleted(f))
 
     def _changed_files_of(self, snapshot: dict) -> list[dict]:
         """:meth:`changed_files` entries for *snapshot*, a copy of

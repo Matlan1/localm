@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional
 
 from .agent import Agent
+from .agent.persistence import drop_created_and_deleted
 from .agent.constants import EXECUTES_PROJECT_CODE
 from .audit import SessionMode, parse_mode
 from .display import print_warning
@@ -355,8 +356,9 @@ def warn_sensitive_changes(agent) -> None:
     session."""
     try:
         from .review_guard import classify_sensitive_changes, render_warning
-        message = render_warning(classify_sensitive_changes(agent.changed_files()))
-        if message:
+        message = render_warning(classify_sensitive_changes(
+            drop_created_and_deleted(agent.changed_files())))
+        if message and message.strip() not in getattr(agent, "_sensitive_shown", ()):
             print_warning(message)
     except Exception as e:                                  # noqa: BLE001
         from localm.debuglog import logger
