@@ -2080,7 +2080,8 @@ def test_without_a_grammar_the_ladder_runs_and_the_end_is_a_statement(tmp_path):
 
 
 def test_after_one_loose_call_later_ones_are_not_asked_about(tmp_path):
-    backend = _Backend([_loose("write_file", path=f"{n}.txt", content="1") for n in "abc"]
+    backend = _Backend(["Writing.\n" + _loose("write_file", path=f"{n}.txt", content="1")
+                        for n in "abc"]
                        + ["Done."])
     agent = _agent(tmp_path, backend)
     agent.run_task("create a.txt, b.txt and c.txt")
