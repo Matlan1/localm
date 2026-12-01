@@ -377,3 +377,88 @@ def test_ace_step_15_parts_have_their_music_kind(arch, kind):
     implied = mc._gguf_kind(meta)
     assert implied.kind == kind
     assert implied.allowed == mc.KIND_TYPES[kind]
+
+
+# TEMPORARY DIAGNOSTIC (test-only, to be removed): records what creates an
+# entry inside a census test's tmp_path. It never changes a test's outcome.
+@pytest.fixture(autouse=True)
+def _census_diag(tmp_path, monkeypatch):
+    import os
+    import threading
+    import time
+    import traceback
+
+    records: list = []
+    root = str(tmp_path).replace("\\", "/")
+    stop = threading.Event()
+
+    def _inside(p) -> bool:
+        try:
+            return str(p).replace("\\", "/").startswith(root)
+        except Exception:
+            return False
+
+    def _note(kind, target):
+        try:
+            records.append(
+                f"{kind} {target} thread={threading.current_thread().name}\n"
+                + "".join(traceback.format_stack(limit=25)))
+        except Exception:
+            pass
+
+    real_os_mkdir = os.mkdir
+    real_path_mkdir = Path.mkdir
+
+    def os_mkdir(path, *a, **k):
+        if _inside(path):
+            _note("os.mkdir", path)
+        return real_os_mkdir(path, *a, **k)
+
+    def path_mkdir(self, *a, **k):
+        if _inside(self):
+            _note("Path.mkdir", self)
+        return real_path_mkdir(self, *a, **k)
+
+    def _threads():
+        return [f"{t.name}|{getattr(t, '_target', None)}|daemon={t.daemon}"
+                for t in threading.enumerate()]
+
+    seen: list = []
+
+    def _poll():
+        while not stop.is_set():
+            try:
+                names = os.listdir(root)
+                if ".localm" in names and not seen:
+                    seen.append((time.monotonic(), names, _threads()))
+            except Exception:
+                pass
+            time.sleep(0.0005)
+
+    watcher = None
+    try:
+        monkeypatch.setattr(os, "mkdir", os_mkdir)
+        monkeypatch.setattr(Path, "mkdir", path_mkdir)
+        watcher = threading.Thread(target=_poll, name="census-diag-poll", daemon=True)
+        watcher.start()
+    except Exception:
+        watcher = None
+    try:
+        before = (os.listdir(root), _threads())
+    except Exception:
+        before = None
+    yield
+    try:
+        stop.set()
+        if watcher is not None:
+            watcher.join(2)
+        after = (os.listdir(root), _threads())
+        lines = [f"CENSUS-DIAG tmp_path={root}",
+                 f"CENSUS-DIAG at start: {before}",
+                 f"CENSUS-DIAG at teardown: {after}",
+                 f"CENSUS-DIAG first sighting of .localm: {seen}"]
+        for r in records:
+            lines.append("CENSUS-DIAG mkdir inside tmp_path: " + r)
+        print("\n".join(lines), file=sys.stderr)
+    except Exception:
+        pass
