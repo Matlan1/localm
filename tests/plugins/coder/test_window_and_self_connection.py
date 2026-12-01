@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import MagicMock, patch
 
@@ -30,9 +31,11 @@ class _Stub:
     set, is the only credential /v1/config accepts (the open-mode gate);
     *loaded* says whether a model is resident (its window is reported)."""
 
-    def __init__(self, *, localm=True, token=None, loaded=True, whoami_pad=0):
+    def __init__(self, *, localm=True, token=None, loaded=True, whoami_pad=0,
+                 whoami_delay=0.0, whoami_drip=0.0):
         self.localm, self.token, self.loaded = localm, token, loaded
         self.whoami_pad = whoami_pad
+        self.whoami_delay, self.whoami_drip = whoami_delay, whoami_drip
         self.seen: list[tuple[str, str, str | None, dict | None]] = []
         self.refusals = 0
         stub = self
@@ -53,6 +56,20 @@ class _Stub:
                 auth = self.headers.get("Authorization")
                 stub.seen.append(("GET", self.path, auth, None))
                 if self.path == "/whoami":
+                    time.sleep(stub.whoami_delay)
+                    if stub.localm and stub.whoami_drip:
+                        raw = json.dumps({"app": "localm", "version": "0"}).encode()
+                        self.send_response(200)
+                        self.send_header("Content-Length", str(len(raw)))
+                        self.end_headers()
+                        try:
+                            for i in range(len(raw)):
+                                self.wfile.write(raw[i:i + 1])
+                                self.wfile.flush()
+                                time.sleep(stub.whoami_drip)
+                        except OSError:
+                            pass
+                        return None
                     if stub.localm:
                         return self._send(200, {"app": "localm", "version": "0",
                                                 "pad": "x" * stub.whoami_pad})
@@ -231,6 +248,114 @@ def test_an_oversized_identity_answer_is_not_a_localm(stub_factory):
     backend = _url_backend(stub)
     assert backend.supports_grammar is False
     assert backend.assume_ctx_window is True
+
+
+def test_a_dripping_identity_answer_is_cut_off_at_the_total_deadline(
+        stub_factory, monkeypatch):
+    monkeypatch.setattr(
+        "localm.plugins.coder.backends.http._IDENTIFY_TIMEOUT_S", 0.5)
+    stub = stub_factory(whoami_drip=0.2)
+    started = time.monotonic()
+    backend = _url_backend(stub)
+    assert backend.identify() is False
+    assert time.monotonic() - started < 3.0
+
+
+def test_an_interrupted_identity_probe_leaves_the_server_unclassified(
+        stub_factory, monkeypatch):
+    stub = stub_factory()
+    backend = HTTPBackend(stub.url, "m", api_key="k")
+    real = HTTPBackend._read_identity
+    calls = []
+
+    def interrupted(self, url):
+        calls.append(url)
+        if len(calls) == 1:
+            raise KeyboardInterrupt
+        return real(self, url)
+
+    monkeypatch.setattr(HTTPBackend, "_read_identity", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        backend.assume_ctx_window = True
+    assert backend.identify() is True
+    assert len(calls) == 2
+
+
+def test_setting_is_local_server_disarms_the_probe(stub_factory):
+    stub = stub_factory()
+    backend = HTTPBackend(stub.url, "m", api_key="k")
+    backend._explicit_url = True
+    backend._identify_armed = True
+    backend._is_local_server = False
+    assert backend.identify() is False
+    assert stub.seen == []
+    backend._is_local_server = True
+    assert backend.identify() is True
+
+
+def test_concurrent_first_reads_send_one_probe_and_all_see_its_answer(
+        stub_factory):
+    stub = stub_factory(whoami_delay=0.5)
+    backend = HTTPBackend(stub.url, "m", api_key="k")
+    backend._explicit_url = True
+    backend._identify_armed = True
+    answers: list[bool] = []
+    gate = threading.Barrier(3)
+
+    def read():
+        gate.wait()
+        answers.append(backend.identify())
+
+    threads = [threading.Thread(target=read) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert answers == [True, True, True]
+    assert len([s for s in stub.seen if s[1] == "/whoami"]) == 1
+
+
+def test_coder_doctor_warns_before_contacting_an_off_machine_url_in_privacy_mode(
+        tmp_path, monkeypatch):
+    import socket
+
+    from click.testing import CliRunner
+
+    from localm.plugins.coder.cli._main import main
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    monkeypatch.delenv("LOCALCODER_URL", raising=False)
+    import localm.config as cfg
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    monkeypatch.setattr(cfg, "MODELS_DIR", home / "models")
+    monkeypatch.setattr(cfg, "CONFIG_FILE", home / "config.json")
+    monkeypatch.setattr(cfg, "REGISTRY_FILE", home / "registry.json")
+    from localm.plugins.engine import PluginManager
+    PluginManager(None).set_installed_state("coder", True)
+    monkeypatch.setattr("localm.netpolicy.check_url", lambda url, **kw: None)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    events: list[str] = []
+    real_connect = socket.socket.connect
+
+    def _connect(sock, address):
+        if isinstance(address, tuple) and address and address[0] == "192.0.2.10":
+            events.append("dial")
+            raise OSError("test: off-machine connect blocked")
+        return real_connect(sock, address)
+
+    monkeypatch.setattr(socket.socket, "connect", _connect)
+    with patch("localm.plugins.coder.privacy.err_console") as console:
+        console.print.side_effect = lambda *a, **k: events.append(
+            "warn" if "off-machine model server" in str(a[0]) else "other")
+        CliRunner().invoke(
+            main, ["--cwd", str(proj), "-m", "stub", "--url",
+                   "http://192.0.2.10:9/v1", "doctor"], catch_exceptions=True)
+    assert "warn" in events
+    assert events.index("warn") < (events.index("dial") if "dial" in events
+                                   else len(events))
 
 
 def test_a_native_tools_request_is_not_overridden_by_the_probe(stub_factory):

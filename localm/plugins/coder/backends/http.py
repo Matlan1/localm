@@ -290,8 +290,9 @@ class HTTPBackend(BaseLLMBackend):
 
             from localm.bindhost import is_loopback_host
             if is_loopback_host(urlsplit(self._base_url).hostname or ""):
-                self._identify_armed = False
-                self._identify_localm()
+                self.identify()
+
+    _identify_armed = False
 
     @property
     def _is_local_server(self) -> bool:
@@ -300,9 +301,16 @@ class HTTPBackend(BaseLLMBackend):
         probe is sent the first time this is read for an off-machine server;
         every read is a contact with the server."""
         if self._identify_armed:
-            self._identify_armed = False
-            self._identify_localm()
+            with self._identify_lock:
+                if self._identify_armed:
+                    self._identify_localm()
+                    self._identify_armed = False
         return self._local_server
+
+    @_is_local_server.setter
+    def _is_local_server(self, value: bool) -> None:
+        self._local_server = bool(value)
+        self._identify_armed = False
 
     @property
     def supports_grammar(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -364,6 +372,7 @@ class HTTPBackend(BaseLLMBackend):
         # localm_server=True, anthropic=True combination.
         self._local_server = bool(localm_server)
         self._identify_armed = False
+        self._identify_lock = threading.RLock()
         self._explicit_url = False
         self._replies = 0
         self.ctx_unknown_reason: Optional[str] = None
@@ -441,20 +450,48 @@ class HTTPBackend(BaseLLMBackend):
 
     def _read_identity(self, url: str) -> Optional[dict]:
         """The JSON object *url* answers with, read without a credential, or
-        None when the answer is not a 200 with a JSON object. The read stops at
-        ``_IDENTIFY_MAX_BYTES`` bytes and at ``_IDENTIFY_TIMEOUT_S`` seconds in
-        all; an answer over either limit is None."""
+        None when the answer is not a 200 with a JSON object. The whole exchange
+        (DNS, connect, headers, body) gets ``_IDENTIFY_TIMEOUT_S`` seconds in
+        all and the body at most ``_IDENTIFY_MAX_BYTES`` bytes; an answer over
+        either limit is None. The exchange runs on its own thread so the caller
+        never waits past the deadline; a thread still reading is cut off by
+        closing its response."""
+        box: dict = {}
+
+        def _run() -> None:
+            try:
+                box["data"] = self._fetch_identity(url, box)
+            except Exception as exc:
+                box["exc"] = exc
+
+        worker = threading.Thread(target=_run, daemon=True,
+                                  name="coder-identity-probe")
+        worker.start()
+        worker.join(_IDENTIFY_TIMEOUT_S)
+        if worker.is_alive():
+            resp = box.get("resp")
+            if resp is not None:
+                threading.Thread(target=resp.close, daemon=True,
+                                 name="coder-identity-close").start()
+            return None
+        if "exc" in box:
+            raise box["exc"]
+        return box.get("data")
+
+    def _fetch_identity(self, url: str, box: dict) -> Optional[dict]:
+        """The exchange of ``_read_identity``; the response is put in *box* so
+        the caller can close it at the deadline."""
         import json as _json
-        deadline = time.monotonic() + _IDENTIFY_TIMEOUT_S
         resp = self._get(url, credentials=False, timeout=_IDENTIFY_TIMEOUT_S,
                          stream=True)
+        box["resp"] = resp
         try:
             if resp.status_code != 200:
                 return None
             raw = b""
             for chunk in resp.iter_content(chunk_size=1024):
                 raw += chunk
-                if len(raw) > _IDENTIFY_MAX_BYTES or time.monotonic() > deadline:
+                if len(raw) > _IDENTIFY_MAX_BYTES:
                     return None
         finally:
             resp.close()
