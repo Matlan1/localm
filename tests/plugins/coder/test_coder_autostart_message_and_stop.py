@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The coder's auto-started server: the start line names the localm servers already running, and a
+"""The coder's auto-started server: it loads the model once at the coder's
+context window, the start line names the localm servers already running, and a
 `--new` run stops the server it started while a plain run leaves its server up.
 
 The real backend builder runs; the spawn, the clock and attach discovery are
 stubbed (as in test_coder_new_starts_own_server)."""
 
 import click
+import pytest
 
 import localm.instances as instances
 import localm.plugins.coder.cli as ccli
+from localm.plugins.coder.backends.http import HTTPBackend
 from localm.plugins.coder.cli import _main
+from localm.plugins.gui import cli as guicli
 
 TARGET = {"base_url": "http://127.0.0.1:2222/v1", "token": None, "port": 2222,
           "mode": "api"}
@@ -49,6 +53,39 @@ def _build(tmp_path, *, force_new):
     with click.Context(ccli.main):
         _main._build_backend(None, None, "m", "k", False, None, False, force_new,
                              str(tmp_path), False)
+
+
+class _FakeEngine:
+    def __init__(self, can):
+        self._can = can
+        self.reserved = None
+
+    def can_reserve_context(self):
+        return self._can
+
+    def reserve_context(self, tokens):
+        self.reserved = tokens
+
+
+def test_autostart_child_is_given_the_coders_context_reserve(monkeypatch, tmp_path):
+    spawned = _stub_world(monkeypatch)
+    _build(tmp_path, force_new=False)
+    cmd = spawned[0]
+    assert cmd[cmd.index("--context-reserve") + 1] == str(
+        HTTPBackend.AGENT_CONTEXT_RESERVE)
+
+
+def test_gui_startup_reserves_the_window_on_the_first_load():
+    engine = _FakeEngine(True)
+    guicli._apply_context_reserve(engine, 32768)
+    assert engine.reserved == 32768
+
+
+@pytest.mark.parametrize("engine,tokens", [
+    (_FakeEngine(False), 32768), (_FakeEngine(True), None), (None, 32768)])
+def test_gui_startup_loads_as_before_when_nothing_can_be_reserved(engine, tokens):
+    guicli._apply_context_reserve(engine, tokens)
+    assert engine is None or engine.reserved is None
 
 
 def test_start_line_names_the_localm_already_running(monkeypatch, tmp_path):
