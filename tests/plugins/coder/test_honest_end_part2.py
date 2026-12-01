@@ -87,6 +87,8 @@ def test_a_reply_cut_inside_a_call_reaches_the_model_before_the_verify_nudge(tmp
         _call("write_file", path="a.py", content="x = 1\n"),
         cut,
         "Done.",
+        "Done after the check.",
+        "Done.",
     ])
     users = [m["content"] for m in agent._messages if m["role"] == "user"]
     cut_at = next(i for i, u in enumerate(users) if "ended in the middle" in u)
