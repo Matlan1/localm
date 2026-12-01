@@ -605,7 +605,7 @@ export function splitFinalNotes(text) {
   for (;;) {
     const m = FINAL_NOTE_RE.exec(body);
     if (!m) break;
-    notes.unshift(m[0].slice(1, -1));
+    notes.unshift(m[0]);
     body = body.slice(0, m.index).trim();
   }
   return { body, notes };

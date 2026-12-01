@@ -42,7 +42,7 @@ def test_the_resume_feed_line_uses_both(tmp_path, monkeypatch):
         pushed = []
         monkeypatch.setattr(sess, "_push", pushed.append)
         assert sess.resume_from_checkpoint() is True
-    text = pushed[-1]["text"]
+    text = next(e["text"] for e in pushed if e["type"] == "info")
     assert "T" not in text.split("(saved ", 1)[1].split(",", 1)[0], text
     assert "1 turn)" in text, text
 

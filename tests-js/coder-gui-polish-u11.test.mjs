@@ -35,7 +35,7 @@ test("a max-turns run whose answer was streamed shows the answer once and the no
     text: `${ANSWER}\n\n[max_turns=40 reached]\n\n[session record: 4 file(s) changed: a.py]` });
   const lines = infoLines(s);
   assert.ok(!lines.some((l) => l.includes("What I did")), JSON.stringify(lines));
-  assert.deepEqual(lines, ["max_turns=40 reached \u00b7 session record: 4 file(s) changed: a.py"]);
+  assert.deepEqual(lines, ["[max_turns=40 reached] \u00b7 [session record: 4 file(s) changed: a.py]"]);
 });
 
 test("a final text that differs from the streamed one still shows, without its notes", () => {
@@ -44,14 +44,14 @@ test("a final text that differs from the streamed one still shows, without its n
   window.handleCoderEvent(s, { type: "token", text: "partial" });
   window.handleCoderEvent(s, { type: "final", ok: false, turns: 1, total_tokens: 5,
     changed_files: [], text: "the closing summary\n\n[max_turns=1 reached]" });
-  assert.deepEqual(infoLines(s), ["the closing summary", "max_turns=1 reached"]);
+  assert.deepEqual(infoLines(s), ["the closing summary", "[max_turns=1 reached]"]);
 });
 
 test("splitFinalNotes leaves bracketed text inside the answer alone", () => {
   const { window } = loadApp();
   const out = window.splitFinalNotes("see [1] and [max_turns=3 reached] here\n\n[session record: no files changed]");
   assert.equal(out.body, "see [1] and [max_turns=3 reached] here");
-  assert.deepEqual([...out.notes], ["session record: no files changed"]);
+  assert.deepEqual([...out.notes], ["[session record: no files changed]"]);
 });
 
 test("the continue button says 1 turn and 2 turns", async () => {
@@ -83,7 +83,7 @@ test("a non-owner is told lessons and hooks are owner only", async () => {
   await window.openEpisodesModal("live");
   await settle();
   assert.match(window.document.getElementById("modal-body").textContent, /private to the server owner/);
-  assert.doesNotMatch(window.document.getElementById("modal-body").textContent, /No lessons|stored/i);
+  assert.doesNotMatch(window.document.getElementById("modal-body").textContent, /No (stored )?lessons|No tool hooks/i);
   await window.openHooksModal();
   await settle();
   assert.match(window.document.getElementById("modal-body").textContent, /private to the server owner/);
