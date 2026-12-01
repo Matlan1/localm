@@ -694,6 +694,9 @@ def tool_spawn_agent_background(
         child.worktree_path = str(info["worktree"])
         child.worktree_branch = info["branch"]
 
+        retry_cwd, worktree_path, worktree_branch = (
+            child.cwd, child.worktree_path, child.worktree_branch)
+
         def _fallback(exc: BaseException):
             if not (model and child.backend is not _parent_agent.backend
                     and model_not_registered(exc)):
@@ -701,14 +704,14 @@ def tool_spawn_agent_background(
             retry: Any
             retask: Any
             retry, retask = _prepare_child(
-                child_cwd, task, name, files, None, max_turns, role,
+                retry_cwd, task, name, files, None, max_turns, role,
                 _parent_agent, confirm_handler=explicit_handler,
                 tool="spawn_agent_background", isolated=True)
             if retry is None:
                 return None
             retry.detached = True
-            retry.worktree_path = str(info["worktree"])
-            retry.worktree_branch = info["branch"]
+            retry.worktree_path = worktree_path
+            retry.worktree_branch = worktree_branch
             return retry, retask, model_fallback_detail(model, exc)
 
         job = get_registry().submit(
