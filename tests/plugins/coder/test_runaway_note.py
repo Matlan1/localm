@@ -42,3 +42,15 @@ def test_a_run_that_only_ever_loops_ends_saying_it_repeated(tmp_path):
     assert "kept repeating itself" in result
     assert "kept ending before" not in result
     assert agent.last_run_ok is False
+
+
+def test_a_recorded_runaway_does_not_leak_into_the_next_cut_off(tmp_path):
+    backend = _Backend([_LOOP, HALF_XML, _xml("write_file", path="big.py", content="x = 1"),
+                        "Done."])
+    agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False)
+    agent.run_task("write big.py")
+    assert [kw["max_tokens"] for _m, kw in backend.calls] == [100, 100, 200, 200]
+    users = _texts(agent, "user")
+    assert sum("kept repeating" in t for t in users) == 1
+    assert sum("200 tokens from here on" in t for t in users) == 1
+    assert agent._runaway_reason == ""

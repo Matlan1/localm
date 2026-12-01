@@ -2210,6 +2210,10 @@ ws     ::= [ \t\n\r]*
         ``on_status(text, code)`` channel.
         """
         full = ""
+        # Why the stream guard stopped this reply inside a call, "" when it did
+        # not. The loop reads it to tell a looping call from one that ran out
+        # of room; it does not depend on the audit log (a no-op in privacy mode).
+        self._runaway_reason = ""
         reasoning_parts: list[str] = []
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
@@ -2233,6 +2237,7 @@ ws     ::= [ \t\n\r]*
                 yield chunk
                 runaway = guard.feed(chunk)
                 if runaway:
+                    self._runaway_reason = runaway
                     _log.info("coder reply stopped inside a tool call: %s", runaway)
                     self._audit.notice(
                         "runaway_generation",

@@ -1179,6 +1179,7 @@ class _LoopMixin:
 
                 # ---- call LLM -------------------------------------------
                 messages = self._build_messages()
+                self._runaway_reason = ""
                 response = self._call_llm(messages, interactive=interactive)
                 # One-shot: the forcing grammar applies only to the turn the
                 # ladder armed it for. Cleared here, next to the single call that
@@ -1383,9 +1384,7 @@ class _LoopMixin:
                               and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
                     st.partial_notice_count += 1
-                    result_blocks.append(self._cut_off_note(
-                        cut_off, interactive,
-                        self._ran_away(response, tool_names)))
+                    result_blocks.append(self._cut_off_note(cut_off, interactive))
                 elif as_command or looks_like_tool_attempt(leftover, tool_names):
                     if st.partial_notice_count < _MAX_TOOL_REPAIRS:
                         st.partial_notice_count += 1
@@ -1644,20 +1643,13 @@ class _LoopMixin:
             self._reply_limit = current * 2
         return max(current, self._reply_limit or 0)
 
-    @staticmethod
-    def _ran_away(response: str, tool_names) -> str:
-        """The reason the runaway guard gives for *response* (a call that fell
-        into a loop and was stopped early), "" for a reply that simply ran out
-        of room. The same detector that stopped the stream reads the reply it
-        left behind, so the two cases are told apart wherever a note is built."""
-        from .context import _RunawayGuard
-        return _RunawayGuard(set(tool_names)).feed(response or "")
-
-    def _cut_off_note(self, name: str, interactive: bool, ran_away: str = "") -> str:
+    def _cut_off_note(self, name: str, interactive: bool) -> str:
         """Tell the model, and the person, that the reply ended in the middle of
         a call to *name*. A reply stopped because the call kept repeating
-        (*ran_away* holds the reason) gets its own note and keeps the limit:
-        more room would only let the same loop run longer."""
+        (the guard's recorded reason) gets its own note and keeps the limit:
+        more room would only let the same loop run longer. The reason is the
+        one the stream guard recorded for the reply just read."""
+        ran_away = getattr(self, "_runaway_reason", "")
         if ran_away:
             self._audit.notice("call_runaway",
                                f"a {name} call kept repeating and was stopped: {ran_away}")
@@ -1784,8 +1776,7 @@ class _LoopMixin:
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             st.cut_off_count += 1
             self._add_assistant(response)
-            ran_away = self._ran_away(response, tool_names)
-            self._add_user(self._cut_off_note(cut_off, interactive, ran_away))
+            self._add_user(self._cut_off_note(cut_off, interactive))
             return (False, "")
         if (
             not cut_off
@@ -1846,7 +1837,7 @@ class _LoopMixin:
             notice = (
                 f"[Stopped: my {cut_off} call kept repeating itself and was "
                 "stopped, so it was not run."
-                if cut_off and self._ran_away(response, tool_names) else
+                if cut_off and getattr(self, "_runaway_reason", "") else
                 f"[Stopped: my {cut_off} call kept ending before the call was "
                 "complete, so it was not run."
                 if cut_off else
