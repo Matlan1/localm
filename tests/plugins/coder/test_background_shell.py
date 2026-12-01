@@ -1686,3 +1686,20 @@ def test_a_turn_boundary_drain_takes_only_the_jobs_this_agent_spawned(
     # The sibling's completion is still there for the agent that spawned it.
     later = _PersistenceMixin._drain_background_agents(sibling)
     assert any("theirs" in n for n in later), later
+
+
+def test_background_tool_texts_tell_the_job_lifetime(tmp_path):
+    from localm.plugins.coder.tools.registry import TOOL_REGISTRY
+
+    for name in ("run_shell_background", "spawn_agent_background"):
+        assert "localm exits" in TOOL_REGISTRY[name].description, name
+    assert "never tell" in TOOL_REGISTRY["run_shell_background"].description
+
+    res = tool_run_shell_background(tmp_path, _py("import time; time.sleep(120)"))
+    job_id = res.output.split("<job>")[1].split("</job>")[0]
+    try:
+        assert res.ok
+        assert "stopped when localm exits" in res.output
+        assert "do not tell the user it keeps running" in res.output
+    finally:
+        tool_kill_shell_job(tmp_path, job_id)
