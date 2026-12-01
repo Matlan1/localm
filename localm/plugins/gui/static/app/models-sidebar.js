@@ -1760,15 +1760,18 @@ export async function switchModel(model, { local = false, activate = true, selec
     let asChat = false;
     let keepOthers = false;
     let ramOk = false;
+    let ramAsks = 0;
     data = await _postLoad(model, false, false, activate);
     while (data.status === "confirm_required") {
       const notChat = data.reason === "not_chat_model";
       const unloadAsk = data.reason === "unload_ask";
       const ramShort = data.reason === "ram_short";
+      if (ramShort) ramAsks += 1;
       // A confirm the server repeats after its flag was already sent is a failed load.
       // The RAM question has a flag of its own, so an answer to another question
-      // (force, keepOthers) neither answers it nor makes it a repeat.
-      if (notChat ? asChat : ramShort ? ramOk : (force || keepOthers)) throw new Error(data.detail || t("sidebar.status.loadFailed"));
+      // (force, keepOthers) neither answers it nor makes it a repeat; it is asked
+      // once, whatever was sent.
+      if (notChat ? asChat : ramShort ? ramAsks > 1 : (force || keepOthers)) throw new Error(data.detail || t("sidebar.status.loadFailed"));
       if (data.reason === "unload_choice") {
         const names = _unloadNames(data).join(", ");
         const choice = await chooseAsync(t("models.switch.confirmTitle"), confirmLoadText(data), [

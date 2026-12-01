@@ -182,14 +182,14 @@ async function switchThrough(answers) {
   return { res, posts, asked: window.__asked };
 }
 
-test("the RAM question shows the server's figures and is answered with ram_ok only", async () => {
+test("the RAM question shows the server's figures and is answered with ram_ok only", { timeout: 5000 }, async () => {
   const { res, posts, asked } = await switchThrough([RAM, { status: "loaded", model: "coder" }]);
   assert.equal(res.status, "loaded");
   assert.deepEqual([...asked], ["server ram text"]);
   assert.deepEqual(posts[1], { model: "coder", ram_ok: true });
 });
 
-test("a RAM question after another answer is asked, not treated as a repeat", async () => {
+test("a RAM question after another answer is asked, not treated as a repeat", { timeout: 5000 }, async () => {
   const { res, posts } = await switchThrough([
     CHOICE, RAM, { status: "loaded", model: "coder" }]);
   assert.equal(res.status, "loaded");
@@ -197,6 +197,6 @@ test("a RAM question after another answer is asked, not treated as a repeat", as
   assert.deepEqual(posts[2], { model: "coder", force: true, ram_ok: true });
 });
 
-test("a RAM question repeated after ram_ok was sent is a failed load", async () => {
+test("a RAM question repeated after ram_ok was sent is a failed load", { timeout: 5000 }, async () => {
   await assert.rejects(switchThrough([RAM, RAM]), /server ram text/);
 });
