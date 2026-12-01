@@ -166,10 +166,35 @@ def test_correct_file_is_written_never_refused(tmp_path: Path, name: str) -> Non
     assert (tmp_path / fname).read_text(encoding="utf-8") == text
 
 
-def test_python_syntax_error_on_write_is_refused(tmp_path: Path) -> None:
-    result = tool_write_file(tmp_path, "a.py", "def f(:\n    pass\n")
-    assert not result.ok and "Python syntax error" in result.output
-    assert not (tmp_path / "a.py").exists()
+@pytest.mark.parametrize("fname,text", [
+    ("a.py", "x = foo(1,\n"),
+    ("a.py", "s = 'abc\n"),
+    ("a.py", "def f():\n"),
+    ("a.py", "s = '''abc\n"),
+    ("a.toml", "a = \"\"\"abc\n"),
+    ("a.toml", "a = [1, 2,\n"),
+])
+def test_python_or_toml_text_that_ends_open_on_write_is_refused(
+        tmp_path: Path, fname: str, text: str) -> None:
+    result = tool_write_file(tmp_path, fname, text)
+    assert not result.ok and "NOT applied" in result.output
+    assert not (tmp_path / fname).exists()
+
+
+@pytest.mark.parametrize("fname,text", [
+    ("a.py", "print \"x\"\n"),
+    ("a.py", "def f(:\n    pass\n"),
+    ("a.py", "x = = 1\n"),
+    ("a.toml", "a = = 1\n"),
+])
+def test_complete_but_invalid_python_or_toml_is_written_with_an_error_note(
+        tmp_path: Path, fname: str, text: str) -> None:
+    result = tool_write_file(tmp_path, fname, text)
+    assert result.ok, result.output
+    assert (tmp_path / fname).read_text(encoding="utf-8") == text
+    assert result.output.startswith("[syntax check] ERROR")
+    assert "was written but does not parse" in result.output
+    assert "syntax error" in result.summary
 
 
 def test_write_over_a_file_already_broken_is_allowed_with_the_soft_note(tmp_path: Path) -> None:

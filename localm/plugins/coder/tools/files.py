@@ -317,7 +317,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
         except Exception:
             before = ""
     rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-    broken = _refusal_reason(p, before if existed else None, content)
+    broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
         return ToolResult.error(_write_refusal(rel, existed, broken))
     try:
@@ -331,11 +331,11 @@ def tool_write_file(cwd: Path, path: str, content: str,
         f"{verb} {rel} ({lines} lines)",
         summary=f"{verb} {rel} ({lines} lines)",
     )
-    # Soft syntax check - surface obvious errors immediately
     warn = _verify_syntax(p, content)
     if warn:
         result = ToolResult.success(
-            result.output + f"\n\n[syntax check] {warn}",
+            f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
+            + result.output,
             summary=result.summary + " ⚠ syntax error",
         )
     else:
@@ -560,18 +560,43 @@ def _cut_off(p: Path, text: str) -> Optional[str]:
     return unclosed_end(p, text)
 
 
+_END_OF_INPUT_MARKERS = ("was never closed", "unterminated", "unexpected eof",
+                         "end of document", "end of file")
+
+
+def _syntax_cut_off(p: Path, text: str) -> Optional[str]:
+    """The parse error of the ``.py`` or ``.toml`` file *p* holding *text* when
+    it is an end-of-input error (an open bracket or string, an unexpected end,
+    a block header with no body), else None. Any other syntax error is None."""
+    warn = _verify_syntax(p, text)
+    if not warn:
+        return None
+    low = warn.lower()
+    if any(m in low for m in _END_OF_INPUT_MARKERS):
+        return warn
+    if "expected an indented block" in low and text.rstrip().endswith(":"):
+        return warn
+    return None
+
+
 def _refusal_reason(p: Path, before: Optional[str], after: str,
-                    syntax: bool = True) -> Optional[str]:
+                    syntax: bool = True, whole: bool = False) -> Optional[str]:
     """Why a change of *p* from *before* (None for a new file) to *after* is
     refused, else None. A ``.py`` or ``.toml`` file that parsed before and does
-    not now (when *syntax* is set), or a file whose text ends cut off where it
-    did not before. A file that was already broken or cut off is not judged."""
+    not now (when *syntax* is set; with *whole*, a whole-file write, only an
+    end-of-input error counts), or a file whose text ends cut off where it did
+    not before. A file that was already broken or cut off is not judged."""
     if before is not None and not before.strip():
         before = None
     if syntax and p.suffix.lower() in (".py", ".toml"):
-        warn = _verify_syntax(p, after)
-        if warn and (before is None or _verify_syntax(p, before) is None):
-            return warn
+        if whole:
+            warn = _syntax_cut_off(p, after)
+            if warn and (before is None or _syntax_cut_off(p, before) is None):
+                return warn
+        else:
+            warn = _verify_syntax(p, after)
+            if warn and (before is None or _verify_syntax(p, before) is None):
+                return warn
     cut = _cut_off(p, after)
     if cut and (before is None or _cut_off(p, before) is None):
         return f"cut-off ending ({cut})"
