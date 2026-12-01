@@ -46,6 +46,26 @@ def consume_unanswered() -> bool:
     return value
 
 
+_PLAN_VERDICT: contextvars.ContextVar[Optional[tuple[str, str]]] = contextvars.ContextVar(
+    "coder_confirm_plan_verdict", default=None)
+
+
+def mark_plan_verdict(verdict: str, feedback: str = "") -> None:
+    """Record the answer to a plan approval (``exit_plan_mode``) that carries
+    more than approved or not: *verdict* is "autorun" or "revise" and
+    *feedback* the user's note for a revision. A handler calls it in the thread
+    that asked, just before it returns."""
+    _PLAN_VERDICT.set((verdict, feedback))
+
+
+def consume_plan_verdict() -> Optional[tuple[str, str]]:
+    """Return and clear the ``(verdict, feedback)`` pair :func:`mark_plan_verdict`
+    set, or None when the handler gave only approved or not."""
+    value = _PLAN_VERDICT.get()
+    _PLAN_VERDICT.set(None)
+    return value
+
+
 def handler_accepts_agent(handler: Any) -> bool:
     """True when *handler* can be passed the ``agent=`` keyword.
 
@@ -82,6 +102,7 @@ def invoke_confirm(handler: Any, call: Any, agent: Optional[str] = None) -> bool
     (:func:`mark_unanswered`) is cleared before the handler runs.
     """
     _UNANSWERED.set(False)
+    _PLAN_VERDICT.set(None)
     if handler_accepts_agent(handler):
         return handler(call, **{_AGENT_KW: agent})
     return handler(call)

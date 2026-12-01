@@ -134,6 +134,7 @@ class _PlanModeMixin:
         self._plan_refusals = {}
         self._abort_plan_refused = None
         self._emit("info", text="plan mode on" if on else "plan mode off")
+        self._emit("plan_mode", on=bool(on))
 
     def _track_plan_refusal(self, call: Any, refusal: str) -> Any:
         """The error result for *call*, refused by plan mode with *refusal*.

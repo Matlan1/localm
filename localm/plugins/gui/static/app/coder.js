@@ -404,6 +404,7 @@ export function activateSession(id) {
     $("coder-usage").textContent = s.info.total_tokens
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
+    syncPlanToggle(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
       modelBtn.textContent = s.info.model || "";
@@ -703,18 +704,91 @@ export function buildToolCard(ev) {
 /** Mark a confirm card as resolved. Idempotent - fed both by the local
  *  button click and by the confirm_resolved event from the server (which is
  *  also what replay sends for already-answered confirmations). */
-export function resolveConfirmCard(s, confirmId, approved, timedOut) {
+export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
   entry.card.classList.add("answered");
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
+  if (entry.plan) {
+    let key = "coder.plan.revised";
+    if (timedOut) key = "coder.plan.timedOut";
+    else if (approved) key = verdict === "autorun" ? "coder.plan.approvedAutorun" : "coder.plan.approved";
+    entry.title.appendChild(document.createTextNode(t(key)));
+    return;
+  }
   entry.title.appendChild(document.createTextNode(timedOut
     ? t("coder.confirm.timedOut", { tool: entry.tool })
     : t(approved ? "coder.confirm.approved" : "coder.confirm.rejected") + entry.tool));
 }
 
+/** POST the user's answer to a pending confirmation. Resolves true when the
+ *  server took it; a confirmation that is no longer pending (answered in
+ *  another tab, timed out) toasts and resolves false, and the confirm_resolved
+ *  event carries the real outcome. */
+async function postConfirmAnswer(s, confirmId, payload) {
+  try {
+    const r = await fetch(`/api/coder/sessions/${s.info.id}/confirm`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ confirm_id: confirmId, ...payload }),
+    });
+    if (!r.ok) {
+      toast(t("coder.confirm.noLongerPending"), true);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    toast(t("coder.confirm.answerFailed") + e.message, true);
+    return false;
+  }
+}
+
+/** The approval card for a plan (the agent's exit_plan_mode call): the plan as
+ *  rendered markdown, approve, approve with auto-run, or send it back with an
+ *  optional note. Answers through the same /confirm route as every other card. */
+export function buildPlanCard(s, ev) {
+  const card = el("div", "confirm-card plan-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title", t("coder.plan.cardTitle"));
+  inner.appendChild(title);
+  const body = el("div", "plan-body");
+  const plan = ev.args && typeof ev.args.plan === "string" ? ev.args.plan : "";
+  renderMarkdown(body, plan, { document: true });
+  inner.appendChild(body);
+  const buttons = el("div", "buttons plan-actions");
+  const feedback = document.createElement("textarea");
+  feedback.className = "plan-feedback";
+  feedback.placeholder = t("coder.plan.feedbackPlaceholder");
+  feedback.maxLength = 4000;
+  const approve = el("button", "btn-primary", t("coder.plan.approveBtn"));
+  const autorun = el("button", "btn-secondary", t("coder.plan.autorunBtn"));
+  autorun.title = t("coder.plan.autorunTitle");
+  const revise = el("button", "btn-danger", t("coder.plan.reviseBtn"));
+  const answer = async (approved, verdict) => {
+    for (const b of [approve, autorun, revise]) b.disabled = true;
+    const ok = await postConfirmAnswer(s, ev.confirm_id, {
+      approved, verdict,
+      feedback: approved ? "" : feedback.value.trim(),
+    });
+    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, verdict);
+    else for (const b of [approve, autorun, revise]) b.disabled = false;
+  };
+  approve.onclick = () => answer(true, "approve");
+  autorun.onclick = () => answer(true, "autorun");
+  revise.onclick = () => answer(false, "revise");
+  buttons.appendChild(feedback);
+  buttons.appendChild(approve);
+  buttons.appendChild(autorun);
+  buttons.appendChild(revise);
+  inner.appendChild(buttons);
+  card.appendChild(inner);
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, plan: true });
+  return card;
+}
+
 export function buildConfirmCard(s, ev) {
+  if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   const card = el("div", "confirm-card");
   const inner = el("div", "inner");
   const title = el("div", "title");
@@ -748,28 +822,12 @@ export function buildConfirmCard(s, ev) {
   allowLabel.appendChild(document.createTextNode(
     t("coder.confirm.alwaysAllow", { tool: ev.tool })));
   const answer = async (approved) => {
-    try {
-      const r = await fetch(`/api/coder/sessions/${s.info.id}/confirm`, {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          confirm_id: ev.confirm_id, approved,
-          always_allow: approved && allowCb.checked,
-        }),
-      });
-      if (!r.ok) {
-        // Already answered elsewhere (another tab) or timed out server-side -
-        // the confirm_resolved event carries the real outcome.
-        toast(t("coder.confirm.noLongerPending"), true);
-        return;
-      }
-      if (approved && allowCb.checked) {
-        toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
-      }
-      resolveConfirmCard(s, ev.confirm_id, approved, false);
-    } catch (e) {
-      toast(t("coder.confirm.answerFailed") + e.message, true);
-    }
+    const alwaysAllow = approved && allowCb.checked;
+    const ok = await postConfirmAnswer(s, ev.confirm_id,
+                                       { approved, always_allow: alwaysAllow });
+    if (!ok) return;
+    if (alwaysAllow) toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
+    resolveConfirmCard(s, ev.confirm_id, approved, false);
   };
   yes.onclick = () => answer(true);
   no.onclick = () => answer(false);
@@ -902,7 +960,12 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "confirm_resolved": {
-      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out);
+      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict);
+      break;
+    }
+    case "plan_mode": {
+      s.info.plan_mode = !!ev.on;
+      syncPlanToggle(s);
       break;
     }
     case "user": {
@@ -2318,7 +2381,35 @@ export async function estimateCoderTask() {
   }
 }
 
+/** Show *s*'s plan-mode state on the composer switch. Only the session on
+ *  screen drives it. */
+export function syncPlanToggle(s = activeSession()) {
+  const btn = $("coder-plan");
+  if (!btn || !s || s.info.id !== coder.activeId) return;
+  const on = !!s.info.plan_mode;
+  btn.classList.toggle("active", on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+}
+
+/** Switch the active session's plan mode (the REPL's `/plan`). */
+export async function toggleCoderPlanMode() {
+  const s = activeSession();
+  if (!s) { toast(t("coder.session.none"), true); return; }
+  const btn = $("coder-plan");
+  btn.disabled = true;
+  try {
+    const d = await postSessionSettings({ plan_mode: !s.info.plan_mode }, s);
+    syncPlanToggle(s);
+    toast(t(d.plan_mode ? "coder.plan.on" : "coder.plan.off"));
+  } catch (e) {
+    toast(t("coder.plan.toggleFailed") + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 $("coder-files").onclick = openFilesModal;
+$("coder-plan").onclick = toggleCoderPlanMode;
 $("coder-patch").onclick = downloadCoderPatch;
 $("coder-estimate").onclick = estimateCoderTask;
 $("setup-episodes").onclick = openEpisodesModal;

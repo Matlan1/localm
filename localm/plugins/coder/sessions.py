@@ -116,6 +116,8 @@ class _PendingConfirm:
     exact: bool = False
     answered: threading.Event = field(default_factory=threading.Event)
     approved: bool = False
+    verdict: Optional[str] = None
+    feedback: str = ""
 
 
 def format_saved_time(stamp) -> str:
@@ -519,11 +521,15 @@ class CoderSession:
             "tool": pending.tool,
             "approved": pending.approved if answered else False,
             "timed_out": not answered,
+            "verdict": pending.verdict if answered else None,
         })
         if not answered:
             from .confirm import mark_unanswered
             mark_unanswered()
             return False
+        if pending.verdict is not None:
+            from .confirm import mark_plan_verdict
+            mark_plan_verdict(pending.verdict, pending.feedback)
         return pending.approved
 
     def _diff_preview(self, call) -> Optional[str]:
@@ -1109,13 +1115,20 @@ class CoderSession:
         return self.agent.current_patch()
 
     def answer_confirm(self, confirm_id: str, approved: bool,
-                       always_allow: bool = False) -> bool:
+                       always_allow: bool = False,
+                       verdict: Optional[str] = None,
+                       feedback: str = "") -> bool:
         """Resolve a pending confirmation. False if id doesn't match.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
         the rest of the session - later calls skip the confirmation flow. It
         is ignored for a confirmation asked under
-        ``display.requiring_exact_approval``."""
+        ``display.requiring_exact_approval``.
+
+        ``verdict`` ("approve", "autorun" or "revise") and ``feedback`` apply
+        to a plan approval (``exit_plan_mode``) only: "autorun" approves it and
+        switches on auto-run for the task, "revise" rejects it with the user's
+        note. A verdict that contradicts ``approved`` is ignored."""
         with self._lock:
             pending = self._pending.get(confirm_id)
         if pending is None:
@@ -1125,6 +1138,12 @@ class CoderSession:
                 and pending.tool != "exit_plan_mode"):
             self.allowed_tools.add(pending.tool)
         pending.approved = approved
+        if pending.tool == "exit_plan_mode":
+            if approved and verdict == "autorun":
+                pending.verdict = "autorun"
+            elif not approved:
+                pending.verdict = "revise"
+                pending.feedback = (feedback or "").strip()
         pending.answered.set()
         return True
 
