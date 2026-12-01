@@ -53,7 +53,11 @@ from ..privacy import (
     warn_external_provider,
     warn_external_url,
 )
-from ..project_config import ProjectConfigUnreadable, load_project_config
+from ..project_config import (
+    ProjectConfigUnreadable,
+    ignored_untrusted_keys,
+    load_project_config,
+)
 from ..runner import (
     InvalidSessionMode,
     browser_enabled as _browser_enabled,
@@ -198,7 +202,8 @@ def _complete_model(ctx, param, incomplete):
               help=(
                   "Custom system instructions for the agent (conventions, style, "
                   "constraints). Overrides .localcoder/system.md for this run; when "
-                  "omitted, that file is used automatically if present."
+                  "omitted, that file is used automatically if present and the "
+                  "project is trusted (see --trust-hooks)."
               ))
 @click.option("--episodes", "show_episodes", is_flag=True, default=False,
               help="List the episodic-memory lessons stored for this project and exit.")
@@ -316,6 +321,15 @@ def main(
     if until_cmd and not task:
         print_error("--until requires a TASK to work on.")
         sys.exit(2 if ci else 1)
+
+    # --estimate and a misused --resume are settled from the arguments alone, so
+    # they refuse before any server is attached, model switched or transcript
+    # saved.
+    if estimate and not task:
+        print_error("--estimate requires a TASK to estimate.")
+        sys.exit(2 if ci else 1)
+    if resume is not None and not estimate:
+        _refuse_resume_misuse(resume)
 
     # The project's trust decides which of its settings and files apply, so it
     # is settled before they are read.
@@ -444,47 +458,34 @@ def main(
 
     try:
         if estimate:
-            if not task:
-                print_error("--estimate requires a TASK to estimate.")
-                sys.exit(2 if ci else 1)
             _run_estimate(agent, task, output_format)
             return
         if resume is not None:
             ckpt_id = resume.strip() or None
-            from ..agent.checkpoint import is_valid_checkpoint_id
-            if ckpt_id and not is_valid_checkpoint_id(ckpt_id):
-                print_warning(
-                    f"--resume/-r took '{ckpt_id}' as a checkpoint id, not a task: a "
-                    "value right after --resume/-r is read as the id, not as TASK. To "
-                    "resume the latest session and give it a task, put the task first: "
-                    'localm coder "TASK" --resume. To resume one specific saved session '
-                    "with a task, name its id: --resume ID TASK."
-                )
-            else:
-                ckpt = agent.load_checkpoint(ckpt_id)
-                if ckpt is None:
-                    if ckpt_id and not task:
-                        print_warning(
-                            f"No saved session with id '{ckpt_id}'. A value right "
-                            "after --resume/-r is read as a session id; to resume "
-                            'the latest session with a task, put the task first: '
-                            f'localm coder "{ckpt_id}" --resume. /sessions lists '
-                            "the saved ids.")
-                    elif ckpt_id:
-                        print_warning(f"No saved session with id '{ckpt_id}'.")
-                    else:
-                        print_warning("No interrupted session found to resume.")
+            ckpt = agent.load_checkpoint(ckpt_id)
+            if ckpt is None:
+                if ckpt_id and not task:
+                    print_warning(
+                        f"No saved session with id '{ckpt_id}'. A value right "
+                        "after --resume/-r is read as a session id; to resume "
+                        'the latest session with a task, put the task first: '
+                        f'localm coder "{ckpt_id}" --resume. /sessions lists '
+                        "the saved ids.")
+                elif ckpt_id:
+                    print_warning(f"No saved session with id '{ckpt_id}'.")
                 else:
-                    # The checkpoint stays on disk until the next turn clears or
-                    # rewrites it. See
-                    # test_leaving_the_repl_right_after_resume_keeps_the_session.
-                    agent.resume_checkpoint(ckpt)
-                    ts = ckpt.get("interrupted_at", "unknown time")
-                    turns = ckpt.get("turns", "?")
-                    title = ckpt.get("title")
-                    label = f' "{title}"' if title else ""
-                    print_success(
-                        f"Resumed session{label} ({turns} turns, interrupted {ts}) on {backend.model_id}.")
+                    print_warning("No interrupted session found to resume.")
+            else:
+                # The checkpoint stays on disk until the next turn clears or
+                # rewrites it. See
+                # test_leaving_the_repl_right_after_resume_keeps_the_session.
+                agent.resume_checkpoint(ckpt)
+                ts = ckpt.get("interrupted_at", "unknown time")
+                turns = ckpt.get("turns", "?")
+                title = ckpt.get("title")
+                label = f' "{title}"' if title else ""
+                print_success(
+                    f"Resumed session{label} ({turns} turns, interrupted {ts}) on {backend.model_id}.")
 
         if task:
             # Non-interactive single-task mode (optionally a verify-until-pass loop)
@@ -519,10 +520,17 @@ def main(
                 else:
                     sys.stdout.write(_json.dumps(result, indent=2) + "\n")
 
-            # Goal mode: a failed verification is a real non-zero exit, not only
-            # under --ci.
-            if (until_cmd or ci) and not success:
-                sys.exit(1)
+            # A one-shot that did not finish exits 1 (the --ci contract: 1 =
+            # incomplete) and says how it ended and how to go on. A run the
+            # user stopped is not a failure of the task: exit 0 unless --ci or
+            # --until asked for the strict code.
+            if not success:
+                stopped = bool(getattr(agent, "_user_stopped", False))
+                if not stopped:
+                    print_warning(_incomplete_summary(response, denied),
+                                  to_stderr=True)
+                if until_cmd or ci or not stopped:
+                    sys.exit(1)
         else:
             # Interactive REPL
             print_banner(backend.model_id, work_dir,
@@ -579,6 +587,38 @@ def main(
             print_info(f"Session transcript saved → {md_path}")
         if session_mode == SessionMode.PRIVACY:
             clear_shell_history_traces()
+
+
+def _refuse_resume_misuse(resume: str) -> None:
+    """Exit 2 when the value of --resume/-r cannot be a checkpoint id, which is
+    what a task typed right after the flag turns out to be."""
+    ckpt_id = resume.strip()
+    from ..agent.checkpoint import is_valid_checkpoint_id
+    if not ckpt_id or is_valid_checkpoint_id(ckpt_id):
+        return
+    print_error(
+        f"--resume/-r took '{ckpt_id}' as a checkpoint id, not a task: a "
+        "value right after --resume/-r is read as the id, not as TASK. To "
+        "resume the latest session and give it a task, put the task first: "
+        'localm coder "TASK" --resume. To resume one specific saved session '
+        "with a task, name its id: --resume ID TASK.")
+    sys.exit(2)
+
+
+def _incomplete_summary(response, denied) -> str:
+    """The one line a one-shot prints when it did not finish: what ended it
+    (the first line of its last message) and how to go on."""
+    first = next((ln.strip() for ln in str(response or "").splitlines()
+                  if ln.strip()), "")
+    first = first.strip("[]").strip()
+    if len(first) > 200:
+        first = first[:197].rstrip() + "..."
+    why = first or "the run ended without a final answer"
+    if denied:
+        why += f" ({len(denied)} tool call(s) were denied)"
+    return (f"Task not finished (exit 1): {why}. To continue, run localm coder "
+            "again in this folder with a task that says what is left; the "
+            "files the run changed stay as they are.")
 
 
 def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
@@ -658,9 +698,9 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                 f"{restore_episode_id} could not be looked up. The archive file "
                 f"exists ({store.archive_path.name}); it may be locked by another "
                 f"process. Nothing was changed - try again.", err=True)
-            # Non-zero: the lookup did not happen, which a script must be able to
-            # tell apart from a genuine no-such-episode.
-            sys.exit(1)
+            # Exit 3: the lookup did not happen, which a script must be able to
+            # tell apart from a genuine no-such-episode (exit 1).
+            sys.exit(3)
         else:
             click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
             sys.exit(1)
@@ -675,7 +715,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                 f"file exists ({store.archive_path.name}) but could not be read, "
                 f"so this list would be INCOMPLETE - it may be locked by another "
                 f"process. Try again.", err=True)
-            sys.exit(1)          # not the same outcome as an empty archive
+            sys.exit(3)          # not the same outcome as an empty archive
         if not rows:
             click.echo("No dropped episodes archived for this project.")
             return True
@@ -786,6 +826,7 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
         print_error(str(exc))
         sys.exit(2 if ci else 1)
     model, max_turns, yes = cfg.model, cfg.max_turns, cfg.auto_approve
+    _warn_untrusted_project_model(work_dir, model)
     always_confirm = set(cfg.always_confirm)
     session_mode = cfg.session_mode
     gen_kw = dict(cfg.gen_kw)
@@ -805,6 +846,23 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
         warn_external_provider(provider)
     return (model, max_turns, yes, always_confirm, session_mode, gen_kw,
             cfg.max_tokens_explicit)
+
+
+def _warn_untrusted_project_model(work_dir, model) -> None:
+    """Tell the user when the project config names a ``model`` that is not used
+    because the project is not trusted and no model was given another way."""
+    if model:
+        return
+    try:
+        ignored = ignored_untrusted_keys(Path(work_dir))
+    except ProjectConfigUnreadable:
+        return
+    if "model" in ignored:
+        print_warning(
+            "The project's .localcoder/config.toml sets `model`, which is "
+            "ignored because the project is not trusted. Trust it with "
+            "--trust-hooks (or answer the trust prompt in a terminal), or "
+            "pass --model.", to_stderr=True)
 
 
 def _warn_if_url_leaves_machine(session_mode, provider, url) -> None:
@@ -1098,7 +1156,7 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                     console.print(
                         f"[dim]Using the localm already running for[/dim] "
                         f"[cyan]{_root}[/cyan] [dim](port {_tgt['port']}, "
-                        f"mode {_tgt.get('mode')}) - {_how}.[/dim]")
+                        f"api server) - {_how}.[/dim]")
 
         if attached is not None:
             backend = attached
