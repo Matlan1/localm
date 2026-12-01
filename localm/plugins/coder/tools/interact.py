@@ -49,14 +49,32 @@ def _top_level_only(session: Any, tool: str) -> Optional[ToolResult]:
     return None
 
 
-def _read_answer(prompt: Any) -> Optional[str]:
-    """One line from the terminal, or None on end of input. A Ctrl-C
-    propagates and interrupts the turn."""
+def _read_answer(prompt: Any, session: Any = None, answers: str = "") -> Optional[str]:
+    """One line from the terminal, or None when the prompt ended without an
+    answer: end of input, Ctrl-C, or an exit command, any of which stops
+    *session*'s run (nobody is there to ask). Any other /command is refused and
+    the prompt asks again."""
     from .. import display as _display
-    try:
-        return _display.console.input(prompt)
-    except EOFError:
-        return None
+    while True:
+        try:
+            raw = _display.console.input(prompt)
+        except (EOFError, KeyboardInterrupt):
+            _stop_run(session, _display.PROMPT_NO_ANSWER)
+            return None
+        if not raw.strip().startswith("/"):
+            return raw
+        if _display._command_at_prompt(raw.strip(), answers):
+            _stop_run(session, _display.consume_prompt_ended())
+            return None
+
+
+def _stop_run(session: Any, reason: str) -> None:
+    """Stop *session*'s run because a prompt ended without an answer."""
+    from .. import display as _display
+    stop = getattr(session, "_stop_for_prompt_end", None)
+    if callable(stop):
+        stop(reason)
+        _display.print_warning(f"[stopped: {reason}]")
 
 
 def tool_ask_user(cwd: Path, question=None, options=None,
@@ -106,11 +124,12 @@ def tool_ask_user(cwd: Path, question=None, options=None,
         console.print(f"  [bold]{i}[/bold]. {_display.safe_markup(opt)}")
     hint = "number or your own answer" if opts else "your answer"
     raw = _read_answer(_display._sanitized_text(f"  Answer ({hint}): ",
-                                                style="cyan"))
+                                                style="cyan"), _session,
+                       "your answer" if not opts else "a number or your own answer")
     if raw is None:
         return ToolResult.error(
-            "ask_user got no answer: the terminal input ended. Decide "
-            "yourself and state the assumption.")
+            "ask_user got no answer: the prompt was ended, so the run is "
+            "stopping.")
     answer = raw.strip()[:MAX_ANSWER]
     if not answer:
         return ToolResult.success(
@@ -147,9 +166,10 @@ def tool_enter_plan_mode(cwd: Path, reason=None,
         summary="plan mode on")
 
 
-def _approve_on_terminal(plan: str) -> tuple[str, str]:
+def _approve_on_terminal(plan: str, session: Any = None) -> tuple[str, str]:
     """Show *plan* and ask for a verdict. Returns (verdict, feedback) with
-    verdict "approve", "autorun" or "revise"."""
+    verdict "approve", "autorun", "revise", or "none" when the prompt ended
+    without an answer and the run is stopping."""
     from .. import display as _display
     console = _display.console
     console.print()
@@ -161,9 +181,10 @@ def _approve_on_terminal(plan: str) -> tuple[str, str]:
         "[bold]a[/bold] approve and auto-run until verified   "
         "[bold]n[/bold] or type what to change: revise")
     raw = _read_answer(_display._sanitized_text("  Plan? [y/a/n or feedback]: ",
-                                                style="yellow"))
+                                                style="yellow"), session,
+                       "y, a, n or your feedback")
     if raw is None:
-        return "revise", ""
+        return "none", ""
     answer = raw.strip()
     low = answer.lower()
     if low in _APPROVE:
@@ -200,7 +221,11 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
 
     channel = _channel(_session, _interactive)
     if channel == "terminal":
-        verdict, feedback = _approve_on_terminal(plan)
+        verdict, feedback = _approve_on_terminal(plan, _session)
+        if verdict == "none":
+            return ToolResult.error(
+                "exit_plan_mode got no answer: the prompt was ended, so the "
+                "run is stopping. Plan mode stays on.")
     elif channel == "handler":
         from ..confirm import invoke_confirm
         from ..parser import ToolCall

@@ -70,17 +70,37 @@ class _PersistenceMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
 
-    def changed_files(self) -> list[dict]:
+    def changed_files(self, include_captured: bool = True) -> list[dict]:
         """
         Files this session has written, with change counts.
 
         Each entry: ``{path, writes, created, exists, last_tool}`` where
         *created* means the file did not exist before this session touched it
         and *exists* is its current on-disk state (False = since deleted).
+
+        With *include_captured* the files patch mode captured a diff for are
+        listed after them, each with ``captured: True``: nothing was written to
+        those, so ``created`` is False. Logic that depends on what is on disk
+        (the verify gate, the session record) passes False.
         """
         # Snapshot first - the GUI reads this from another thread while the
         # agent loop may be inserting entries.
-        return self._changed_files_of(dict(self._changed_files))
+        written = dict(self._changed_files)
+        out = self._changed_files_of(written)
+        if include_captured:
+            for key, entry in sorted(dict(getattr(self, "_captured_files", {})).items()):
+                if key in written:
+                    continue
+                out.append({
+                    "path": key, "writes": entry["writes"], "created": False,
+                    "exists": (self.cwd / key).is_file(),
+                    "last_tool": entry["last_tool"], "captured": True,
+                })
+        return out
+
+    def captured_files(self) -> list[dict]:
+        """The :meth:`changed_files` entries that patch mode only captured."""
+        return [f for f in self.changed_files() if f.get("captured")]
 
     def _changed_files_of(self, snapshot: dict) -> list[dict]:
         """:meth:`changed_files` entries for *snapshot*, a copy of

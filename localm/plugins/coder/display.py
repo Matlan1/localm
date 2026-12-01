@@ -671,15 +671,18 @@ def _answer_hint(full: bool = False) -> str:
     return "[" + "/".join(parts) + "] "
 
 
-def _command_at_prompt(line: str) -> bool:
+def _command_at_prompt(line: str, answers: str = "") -> bool:
     """A /command typed at an approval prompt. Returns True for an exit
     command, which ends the prompt without an answer; any other command is
-    refused and the prompt asks again."""
+    refused and the prompt asks again. *answers* says what the prompt takes
+    (default: y or n, with a when it is offered)."""
     word = line.split(None, 1)[0].lower()
     if word in _EXIT_COMMANDS:
         _prompt_ended.set(PROMPT_EXIT)
         return True
-    answers = "y or n, or a to allow it for this session" if _offer_session_allow.get() else "y or n"
+    if not answers:
+        answers = ("y or n, or a to allow it for this session"
+                   if _offer_session_allow.get() else "y or n")
     print_warning(f"  {word} was not run: answer {answers}, or /exit to stop this run.")
     return False
 

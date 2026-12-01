@@ -546,7 +546,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                        if not delegated else "No files changed in this tree.")
         else:
             for f in files:
-                badge = "new" if f["created"] else "edited"
+                badge = ("captured (not written)" if f.get("captured")
+                         else "new" if f["created"] else "edited")
                 gone = "" if f["exists"] else "  [red](deleted since)[/red]"
                 console.print(
                     f"  [cyan]{safe_markup(f['path'])}[/cyan]  [dim]{badge}, "

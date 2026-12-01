@@ -49,6 +49,7 @@ class _SessionMixin:
         self._compact_warned = False
         self._consecutive_errors.clear()
         self._global_error_streak = 0
+        self._reject_run = 0
         self._abort_no_progress = False
         self._plan_refusals = {}
         self._abort_plan_refused = None
@@ -341,7 +342,7 @@ class _SessionMixin:
             return
         if self.mode == SessionMode.PRIVACY or self.restricted:
             return
-        changed = self.changed_files()
+        changed = self.changed_files(include_captured=False)
         diff_override = None
         if not changed:
             # run_shell writes (git apply, formatters, codegen) are invisible to

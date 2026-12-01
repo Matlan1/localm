@@ -274,7 +274,8 @@ def test_patch_mode_calls_are_audited_and_listed_as_changed(tmp_path, monkeypatc
     assert not (tmp_path / "new.py").exists()
     files = agent.changed_files()
     assert [f["path"] for f in files] == ["new.py"]
-    assert files[0]["writes"] == 1 and files[0]["created"] is True
+    assert files[0]["captured"] is True and files[0]["created"] is False
+    assert agent.changed_files(include_captured=False) == []
     called, resulted = _balanced(_events(log))
     assert called == resulted == ["write_file"]
 
@@ -329,3 +330,107 @@ def test_eof_at_an_approval_prompt_does_not_set_quit(tmp_path, monkeypatch):
     _answers(monkeypatch, [])
     agent.chat("make a.py")
     assert agent.quit_requested is False
+
+
+# --- patch mode is not a write ---------------------------------------------
+
+def test_a_captured_diff_is_not_a_write_for_the_verify_gate_or_the_record(tmp_path):
+    import sys
+    cmd = [sys.executable, "-c", "pass"]
+    call = _tc("write_file", path="new.py", content="x = 1\n")
+    patch_agent, _ = _agent(tmp_path, [call, "Done."], auto_approve=True,
+                            patch_mode=True, verify_cmd=cmd)
+    final = patch_agent.run_task("make new.py")
+    assert "verify:" not in final and "verification" not in final.lower()
+    assert "file(s) changed" not in final and "created" not in final
+    assert "1 file(s) captured as a diff, not written: new.py" in final
+    assert patch_agent._write_total() == 0
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real_agent, _ = _agent(real_dir, [call, "Done."], auto_approve=True, verify_cmd=cmd)
+    real_final = real_agent.run_task("make new.py")
+    assert "verify: passed" in real_final and "1 file(s) changed: new.py" in real_final
+
+
+# --- the other terminal prompts ----------------------------------------------
+
+def _plan_agent(tmp_path):
+    agent, backend = _agent(tmp_path, ["Done."], interactive_tools=True)
+    agent.set_plan_mode(True)
+    return agent, backend
+
+
+def _plan_call():
+    return ToolCall(name="exit_plan_mode", args={"plan": "1. do it"}, raw="", start=0, end=0)
+
+
+def _ask_call():
+    return ToolCall(name="ask_user", args={"question": "Which file?"}, raw="", start=0, end=0)
+
+
+@pytest.mark.parametrize("make_call", [_plan_call, _ask_call])
+def test_eof_at_the_plan_and_question_prompts_stops_the_run(tmp_path, monkeypatch, make_call):
+    agent, _ = _plan_agent(tmp_path)
+    _answers(monkeypatch, [])
+    result = agent._execute_tool(make_call(), interactive=True)
+    assert result.ok is False and "stopping" in result.output
+    assert agent.stop_pending and agent._stop_reason == display.PROMPT_NO_ANSWER
+    assert agent.quit_requested is False
+    assert agent.plan_mode is True
+
+
+@pytest.mark.parametrize("make_call", [_plan_call, _ask_call])
+def test_exit_at_the_plan_and_question_prompts_stops_and_quits(tmp_path, monkeypatch, make_call):
+    agent, _ = _plan_agent(tmp_path)
+    asked = _answers(monkeypatch, ["/plan off", "/exit"])
+    result = agent._execute_tool(make_call(), interactive=True)
+    assert result.ok is False and "/exit" not in result.output and "/plan" not in result.output
+    assert len(asked) == 2
+    assert agent.stop_pending and agent.quit_requested is True
+
+
+@pytest.mark.parametrize("make_call", [_plan_call, _ask_call])
+def test_ctrl_c_at_the_plan_and_question_prompts_stops_the_run(tmp_path, monkeypatch, make_call):
+    agent, _ = _plan_agent(tmp_path)
+
+    def interrupt(prompt=""):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(display.console, "input", interrupt)
+    result = agent._execute_tool(make_call(), interactive=True)
+    assert result.ok is False and agent.stop_pending
+
+
+# --- unattended denials stay recorded ----------------------------------------
+
+@pytest.mark.parametrize("call", [
+    ToolCall(name="edit_file", args={"path": "nosuch.py", "old": "a", "new": "b"},
+             raw="", start=0, end=0),
+    ToolCall(name="spawn_agent_background", args={"task": "t", "name": "bg"},
+             raw="", start=0, end=0),
+])
+def test_a_refused_call_in_an_unattended_run_is_still_recorded_as_denied(tmp_path, monkeypatch, call):
+    agent, _ = _agent(tmp_path, ["Done."])
+    log = _real_audit(agent, tmp_path, monkeypatch)
+    events: list[dict] = []
+    agent.on_event = events.append
+    result = agent._execute_tool(call, interactive=False)
+    assert result.ok is False
+    assert [d[0] for d in agent.denied_unconfirmed] == [call.name]
+    assert any(e["type"] == "notice" and e["data"]["kind"] == "confirmation_denied"
+               for e in _events(log))
+    assert [e["summary"] for e in events if e["type"] == "tool_result"] == [
+        "denied: confirmation required, none available"]
+
+
+# --- the rejection run resets ------------------------------------------------
+
+def test_the_rejection_run_resets_with_the_session_and_each_task(tmp_path):
+    agent, _ = _agent(tmp_path, ["Done."], auto_approve=True)
+    agent._reject_run = 3
+    agent.reset()
+    assert agent._reject_run == 0
+    agent._reject_run = 3
+    agent.run_task("say hi")
+    assert agent._reject_run == 0

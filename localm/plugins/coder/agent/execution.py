@@ -1022,6 +1022,8 @@ class _ExecutionMixin:
             doomed = self._pre_confirm_refusal(call)
             if doomed is not None:
                 result = self._track_tool_failure(call, ToolResult.error(doomed))
+                if not can_ask:
+                    return self._deny_unconfirmed(call, result, "unconfirmable")
                 if interactive:
                     print_tool_error(call.name, result.output)
                 self._emit("tool_result", tool=call.name, ok=False,
@@ -1123,13 +1125,7 @@ class _ExecutionMixin:
                         "interactively, or use the restricted coder for "
                         "unattended runs.)")
                     reason = "unconfirmable"
-                self._remember_refusal(call)
-                with self._denied_lock:
-                    self._denied_unconfirmed.append((call.name, _call_key(call), reason))
-                self._audit.notice("confirmation_denied", result.output)
-                self._emit("tool_result", tool=call.name, ok=False,
-                           summary="denied: confirmation required, none available")
-                return result
+                return self._deny_unconfirmed(call, result, reason)
             if not approved:
                 reject_reason = consume_reject_reason()
                 unanswered = consume_unanswered()
@@ -1314,15 +1310,32 @@ class _ExecutionMixin:
 
         return result
 
+    def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
+                          reason: str) -> ToolResult:
+        """Record that *call* needed a confirmation nobody could give, so the
+        run's denial record, audit trail and event stream carry it, and return
+        *result* as the call's answer."""
+        self._remember_refusal(call)
+        with self._denied_lock:
+            self._denied_unconfirmed.append((call.name, _call_key(call), reason))
+        self._audit.notice("confirmation_denied", result.output)
+        self._emit("tool_result", tool=call.name, ok=False,
+                   summary="denied: confirmation required, none available")
+        return result
+
     def _record_captured_file(self, path_arg: str, tool: str) -> None:
-        """List a file a patch-mode call captured a diff for among the files
-        this session changed, though nothing was written to it."""
+        """Record a file a patch-mode call captured a diff for. Kept apart from
+        the files this session wrote: nothing was written to it, so it never
+        counts as a write for the verify gate or the session record."""
+        abs_path = (self.cwd / path_arg).resolve()
         try:
-            abs_path = (self.cwd / path_arg).resolve()
-            old_bytes = abs_path.read_bytes() if abs_path.is_file() else None
-        except OSError:
-            old_bytes = None
-        self._record_changed_file(path_arg, old_bytes, tool)
+            key = abs_path.relative_to(self.cwd.resolve()).as_posix()
+        except ValueError:
+            key = str(abs_path)
+        captured = self.__dict__.setdefault("_captured_files", {})
+        entry = captured.setdefault(key, {"writes": 0, "last_tool": tool})
+        entry["writes"] += 1
+        entry["last_tool"] = tool
 
     def _stop_for_prompt_end(self, reason: str) -> None:
         """Stop this run, and every run blocked on it, because an approval
