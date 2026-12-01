@@ -1076,6 +1076,14 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     None, _engine_factory, name)
             if healing is None:
                 _apply_requested_context(name, new_engine, reserve_ctx)
+            if healing is None:
+                ask = await _switch_ram_gate(
+                    loop, name, new_engine, preempt=preempt, force=force,
+                    keep_others=keep_others, reading=reading)
+                if ask is not None:
+                    if preempt and _switch_desired != name:
+                        return _superseded_result(name)
+                    return ask
             if guarded and healing is None:
                 fit = await loop.run_in_executor(None, _routed_load_fit, name, new_engine)
                 if fit.needs_ask:
@@ -1985,6 +1993,80 @@ def _peer_model_names() -> list:
     return [f"'{peer.get('model')}' (port {peer.get('port')})" for peer in peers
             if peer.get("model") and (peer.get("gpu_index") is None
                                       or peer.get("gpu_index") in my_gpus)]
+
+
+def _same_model_peer_names(name: str) -> list:
+    """``"'<model>' (port <port>)"`` for a live sibling localm instance that
+    already has the same model as *name* loaded (matched by file, as
+    ``peer_routing.find_offer`` does); [] when this instance is not registered
+    for coordination, no such peer is live, or the lookup fails (logged at
+    INFO). Blocking network IO; must not run on the event loop thread."""
+    if not _gpu_coord:
+        return []
+    try:
+        from localm import peer_routing
+        from localm.config import load_registry
+        registry = load_registry()
+        canonical, aliases = peer_routing.registry_name_and_aliases(registry, name)
+        peer = peer_routing.find_offer(
+            canonical, aliases, exclude_self_id=_gpu_coord.get("instance_id"),
+            identity=peer_routing.local_identity(registry, canonical))
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("switch_engine: could not look for a peer instance holding '%s' (%s: %s)",
+                  name, type(exc).__name__, exc)
+        return []
+    if peer is None:
+        return []
+    return [f"'{peer.get('matched_model') or peer.get('model')}' (port {peer.get('port')})"]
+
+
+async def _switch_ram_gate(loop, name: str, engine, *, preempt: bool, force: bool,
+                           keep_others: bool,
+                           reading: Optional[_FirstPassReading]) -> Optional[dict]:
+    """The last admission check of an explicit switch (*preempt*), after
+    VRAM has been made room for and before *engine* loads: the load's placement
+    (``engine.predict_placement``, read under *reading*) against the available
+    system RAM. Returns ``switch_admission.ram_short_confirm`` when the weights
+    the CPU would read while generating do not fit available RAM with
+    ``HOST_RAM_HEADROOM_BYTES`` to spare (the backend's own mmap threshold, so
+    the question and the load's warning agree) and the user has not yet
+    confirmed (*force*, *keep_others*); the result names a sibling instance that
+    holds the same model. None otherwise: for a load that is not an explicit
+    switch (it has nobody to ask; the backend warns when the load runs), an
+    engine that cannot predict its placement, RAM that cannot be read, a
+    placement that cannot be computed (logged at WARNING) and a confirmed load
+    (logged at WARNING with the figures)."""
+    predict = getattr(engine, "predict_placement", None)
+    if not preempt or not callable(predict):
+        return None
+    from localm.debuglog import logger as _dbg
+    try:
+        placement = await _FirstPassReading.run(loop, reading, predict)
+    except Exception as exc:
+        _dbg.warning("switch_engine: could not predict where '%s' keeps its weights (%s: %s); "
+                     "free RAM is not checked for this load", name, type(exc).__name__, exc)
+        return None
+    from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+    short = switch_admission.ram_shortfall(placement, HOST_RAM_HEADROOM_BYTES)
+    if short is None:
+        if (isinstance(placement, dict) and placement.get("ram_available") is None
+                and placement.get("cpu_read_bytes")):
+            _dbg.info("switch_engine: available RAM could not be read; admitting '%s' "
+                      "without a RAM check", name)
+        return None
+    mb = 1024 ** 2
+    if force or keep_others:
+        _dbg.warning("switch_engine: loading '%s' on the user's confirmation although the "
+                     "~%s MB of weights the CPU reads need ~%s MB of RAM free and ~%s MB is "
+                     "free", name, short.read_bytes // mb, short.need_bytes // mb,
+                     short.available // mb)
+        return None
+    peers = await loop.run_in_executor(None, _same_model_peer_names, name)
+    _dbg.info("switch_engine: asking before loading '%s': ~%s MB of RAM needed, ~%s MB free%s",
+              name, short.need_bytes // mb, short.available // mb,
+              f", already held by {peers}" if peers else "")
+    return switch_admission.ram_short_confirm(name, short, peers)
 
 
 async def _switch_ask_peers(loop, probe: switch_admission.VramProbe,
