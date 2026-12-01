@@ -574,6 +574,10 @@ class _PersistenceMixin:
     def _legacy_home_checkpoint_path(self) -> Path:
         return _legacy_home_checkpoint_path_for(self.cwd)
 
+    def _checkpoint_writable(self) -> bool:
+        """Whether this session may write a checkpoint: not in privacy mode."""
+        return self.mode != SessionMode.PRIVACY
+
     def save_checkpoint(self) -> bool:
         """Persist current conversation state so it can be resumed later.
 
@@ -587,7 +591,7 @@ class _PersistenceMixin:
         logged at WARNING); a caller that needs to surface that condition
         checks the return value, and every other caller can keep ignoring
         it exactly as before."""
-        if self.mode == SessionMode.PRIVACY:
+        if not self._checkpoint_writable():
             return True
         data = {
             "version": 1,
@@ -664,7 +668,7 @@ class _PersistenceMixin:
         state left from earlier in this run is never resumed as if it were
         current."""
         self.__dict__["_run_finished"] = True
-        keeps = (self.mode != SessionMode.PRIVACY
+        keeps = (self._checkpoint_writable()
                  and not getattr(self, "restricted", False)
                  and getattr(self, "parent", None) is None
                  and bool(self._messages))
