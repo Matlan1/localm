@@ -652,9 +652,10 @@ class _PersistenceMixin:
         return True
 
     def finish_checkpoint(self) -> None:
-        """A run ended normally: keep the conversation as this project's
-        FINISHED checkpoint, so ``--resume`` and the GUI's "Continue last
-        session" continue it, and drop the project's older finished ones.
+        """A run ended normally: keep the conversation as a FINISHED
+        checkpoint, so ``--resume`` and the GUI's "Continue last session"
+        continue it, and prune the project's oldest finished ones beyond the
+        newest few (never one that is live).
 
         Privacy mode, a restricted (scoped-key) session and a sub-agent keep
         nothing: for them this removes this agent's own file, as a finished run

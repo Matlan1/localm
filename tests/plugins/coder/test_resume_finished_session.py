@@ -2,10 +2,11 @@
 """A run that ends normally keeps its conversation as a FINISHED checkpoint, so
 `--resume`, the REPL's /resume and the GUI's "Continue last session" continue it.
 An interrupted run keeps behaving as before, privacy mode writes nothing, and a
-project holds one finished session at a time."""
+project keeps its newest finished sessions and never prunes a live one."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,6 +14,8 @@ import pytest
 from click.testing import CliRunner
 
 from localm.plugins.coder.agent import Agent
+from localm.plugins.coder.agent import checkpoint as checkpoint_mod
+from localm.plugins.coder.agent import persistence as persistence_mod
 from localm.plugins.coder.agent.checkpoint import (
     _checkpoint_path_for,
     checkpoint_info,
@@ -122,16 +125,52 @@ def test_a_sub_agent_keeps_no_checkpoint(proj):
     assert list_checkpoints(proj) == []
 
 
-def test_the_next_finished_run_replaces_the_finished_one_and_spares_interrupted(proj):
+def test_finished_sessions_beyond_the_newest_are_pruned_and_interrupted_are_spared(
+        proj, monkeypatch):
+    monkeypatch.setattr(checkpoint_mod, "FINISHED_SESSIONS_KEPT", 2)
+    monkeypatch.setattr(persistence_mod, "prune_finished_checkpoints",
+                        lambda cwd, keep_id: checkpoint_mod.prune_finished_checkpoints(
+                            cwd, keep_id, keep=2))
     interrupted = _agent(proj)
     with patch.object(Agent, "_call_llm", side_effect=KeyboardInterrupt), \
          pytest.raises(KeyboardInterrupt):
         interrupted.chat("half done")
-    first = _finish_one(proj, "first task")
-    second = _finish_one(proj, "second task")
-    assert _states(proj) == {interrupted._checkpoint_id: "interrupted",
-                             second._checkpoint_id: "finished"}
-    assert not _checkpoint_path_for(proj, first._checkpoint_id).exists()
+    runs = []
+    for n in range(4):
+        runs.append(_finish_one(proj, f"task {n}"))
+        os.utime(_checkpoint_path_for(proj, runs[-1]._checkpoint_id),
+                 (1_000_000 + n, 1_000_000 + n))
+    states = _states(proj)
+    assert states[interrupted._checkpoint_id] == "interrupted"
+    assert {runs[2]._checkpoint_id, runs[3]._checkpoint_id} <= set(states)
+    assert runs[0]._checkpoint_id not in states
+
+
+def test_two_live_gui_sessions_on_one_project_both_keep_their_finished_checkpoint(
+        proj, monkeypatch):
+    from localm.plugins.coder.sessions import CoderSession, SessionManager
+    monkeypatch.setattr(persistence_mod, "prune_finished_checkpoints",
+                        lambda cwd, keep_id: checkpoint_mod.prune_finished_checkpoints(
+                            cwd, keep_id, keep=1))
+    mgr = SessionManager()
+    sessions = []
+    try:
+        for n in range(2):
+            session = CoderSession(proj, _Backend(), auto_approve=True, mode="log")
+            mgr.create(session)
+            sessions.append(session)
+            assert session.send_message(f"task {n}") == "started"
+            session._thread.join(timeout=20)
+            os.utime(_checkpoint_path_for(proj, session.checkpoint_id),
+                     (1_000_000 + n, 1_000_000 + n))
+        for session in sessions:
+            assert _checkpoint_path_for(proj, session.checkpoint_id).is_file(), (
+                "a finished save in one live session deleted another live "
+                "session's checkpoint")
+    finally:
+        for session in sessions:
+            mgr.remove(session.id)
+            session.close()
 
 
 def test_a_failed_finish_save_leaves_no_stale_interrupted_file(proj):

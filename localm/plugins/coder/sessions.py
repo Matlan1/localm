@@ -29,7 +29,7 @@ from .diffutil import (
     compute_tool_diff,
     read_old_content,
 )
-from .agent.checkpoint import STATE_FINISHED, checkpoint_state
+from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
 from .parser import strip_tool_calls
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
@@ -1183,6 +1183,16 @@ class CoderSession:
             close_for_owner(getattr(self.agent, "job_owner", ""))
         except Exception:
             pass
+
+
+def _live_checkpoint_ids() -> set:
+    """The checkpoint id of every session live in this process."""
+    with _live_managers_lock:
+        managers = list(_live_managers)
+    return {s.checkpoint_id for m in managers for s in m.snapshot()}
+
+
+register_live_checkpoint_ids(_live_checkpoint_ids)
 
 
 class SessionManager:

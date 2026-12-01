@@ -259,20 +259,56 @@ def delete_checkpoint(cwd, checkpoint_id: str) -> bool:
     return True
 
 
-def prune_finished_checkpoints(cwd, keep_id: str) -> int:
-    """Delete every FINISHED checkpoint of *cwd*'s project except *keep_id*, so a
-    project holds one finished session: the next run that finishes replaces it.
-    Interrupted checkpoints are never touched. Returns how many files were
-    removed; a file that cannot be removed is logged and left."""
+#: How many finished sessions a project keeps. Older ones are pruned when a
+#: newer run finishes, so finished sessions do not pile up; a session that is
+#: live is never pruned, and the margin covers a session open in another process
+#: (a terminal REPL) that this process cannot see.
+FINISHED_SESSIONS_KEPT = 5
+
+_live_id_providers: list = []
+
+
+def register_live_checkpoint_ids(provider) -> None:
+    """Register a callable returning the checkpoint ids of the sessions that are
+    open in this process (the GUI's session registry), so pruning leaves them."""
+    if provider not in _live_id_providers:
+        _live_id_providers.append(provider)
+
+
+def _live_checkpoint_ids() -> set:
+    live: set = set()
+    for provider in list(_live_id_providers):
+        try:
+            live.update(provider())
+        except Exception:
+            logger.warning("coder: a live-session provider failed; its sessions "
+                           "are treated as not live for this prune", exc_info=True)
+    return live
+
+
+def prune_finished_checkpoints(cwd, keep_id: str,
+                               keep: int = FINISHED_SESSIONS_KEPT) -> int:
+    """Delete the oldest FINISHED checkpoints of *cwd*'s project beyond the
+    newest *keep*. *keep_id* and every session live in this process are never
+    deleted, and interrupted checkpoints are never touched. Returns how many
+    files were removed; a file that cannot be removed is logged and left."""
     d = _project_dir_for(cwd)
     if not d.is_dir():
         return 0
-    removed = 0
+    finished = []
     for p in _checkpoint_files(d):
-        if p.stem == keep_id:
-            continue
         data = _read_checkpoint(p)
         if data is None or checkpoint_state(data) != STATE_FINISHED:
+            continue
+        try:
+            finished.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    finished.sort(key=lambda t: t[0], reverse=True)
+    protected = _live_checkpoint_ids() | {keep_id}
+    removed = 0
+    for _mtime, p in finished[max(keep, 0):]:
+        if p.stem in protected:
             continue
         try:
             p.unlink()
