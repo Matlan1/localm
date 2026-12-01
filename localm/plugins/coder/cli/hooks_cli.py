@@ -104,9 +104,10 @@ def ask_trust(hooks) -> str:
             refused += "; calls a pre_tool_use hook checks are refused"
     if hooks.has_commands() and hooks.has_project_items():
         refused += "; the project settings and files listed are not used"
+    verb = "Run them?" if hooks.has_commands() else "Use them?"
     try:
         answer = console.input(
-            "[yellow]Run them? \\[y] this session, \\[a] always (until they "
+            f"[yellow]{verb} \\[y] this session, \\[a] always (until they "
             f"change), \\[N] no ({refused}): [/yellow]").strip().lower()
     except (KeyboardInterrupt, EOFError):
         return "no"

@@ -50,12 +50,10 @@ def _wire_plugin_cli_entries() -> None:
     if "coder" not in wired:
         @main.command("coder", context_settings={"ignore_unknown_options": True})
         def _coder_stub(**_):
-            """Offline AI coding agent (run: pip install "localm[coder]" to enable)."""
+            """Offline AI coding agent (run: localm plugin install coder to enable)."""
             console.print(
-                '[yellow]The coder plugin could not be loaded.[/yellow]\n'
-                'Install its dependencies with:  [bold]pip install "localm[coder]"[/bold]\n'
-                '  or (editable):  [bold]pip install -e ".[coder]"[/bold]\n'
-                'then activate it with:  [bold]localm plugin install coder[/bold]'
+                '[yellow]The coder plugin is not installed or could not be loaded.[/yellow]\n'
+                'Install it with:  [bold]localm plugin install coder[/bold]'
             )
 
 
