@@ -611,7 +611,10 @@ def _incomplete_summary(response, denied) -> str:
     lines = [ln.strip() for ln in str(response or "").splitlines() if ln.strip()]
     notes = [ln for ln in lines if ln.startswith("[")
              and not ln.startswith("[session record")]
-    first = (notes or lines or [""])[0].strip("[]").strip().rstrip(".")
+    first = (notes or lines or [""])[-1]
+    if first.startswith("[") and first.endswith("]"):
+        first = first[1:-1]
+    first = first.strip().removeprefix("not finished:").strip().rstrip(".")
     if len(first) > 200:
         first = first[:197].rstrip() + "..."
     why = first or "the run ended without a final answer"

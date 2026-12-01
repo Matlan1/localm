@@ -77,7 +77,8 @@ class TestOneShotThatDoesNotFinish:
         monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
         r = _invoke(proj, "--yes", "now add tests")
         assert r.exit_code == 1, r.output
-        assert "Task not finished (exit 1): tool use not achieved" in _flat(r.output)
+        assert ("Task not finished (exit 1): nothing was written to any file"
+                in _flat(r.output))
 
     def test_a_finished_run_exits_0_without_the_line(self, proj, monkeypatch):
         backend = _Scripted(["All done."])
