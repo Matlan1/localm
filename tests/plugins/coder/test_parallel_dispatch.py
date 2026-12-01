@@ -467,13 +467,17 @@ def test_task_objects_and_bare_strings_are_both_accepted(repo):
 def test_two_distinct_models_surface_the_residency_condition(repo, monkeypatch):
     """Two models only run side by side if both fit in VRAM, and the report
     says so."""
-    def fake_backend(model, port=8642):
-        return type("B", (), {"model_id": model, "_base_url": ""})()
+    class _Backend:
+        _base_url = ""
 
-    import localm.plugins.coder.backends.http as http_mod
-    monkeypatch.setattr(http_mod, "make_localm_backend", fake_backend)
+        def __init__(self, model_id):
+            self.model_id = model_id
+
+        def for_model(self, model):
+            return _Backend(model)
 
     parent = DummyParent(repo)
+    parent.backend = _Backend("test-model")
     res = par.tool_dispatch_parallel(
         repo,
         tasks=[{"task": "a", "name": "c1", "model": "model-a"},

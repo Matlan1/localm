@@ -731,10 +731,15 @@ class AgentJob(BackgroundJob):
 
     def __init__(self, child: Any, task: str, *, label: str,
                  token: Any = None, finalize: Any = None,
-                 owner: Optional[str] = None) -> None:
+                 owner: Optional[str] = None, fallback: Any = None) -> None:
         super().__init__(label, owner=owner)
         self._child = child
         self._task = task
+        # Optional ``fallback(exc) -> (child, task, detail) | None``, asked on
+        # THIS job's worker thread when the child raises: a replacement child
+        # to run instead (with a detail line for the result), or None to let
+        # the error end the job.
+        self._fallback = fallback
         # Optional teardown run on THIS job's worker thread once the child stops:
         # ``finalize(child) -> dict`` merged into the terminal payload. It must
         # never touch parent state; the parent folds the payload in at its own
@@ -760,7 +765,14 @@ class AgentJob(BackgroundJob):
         absorbs at ITS turn boundary, so there is no cross-thread mutation of
         the parent's _changed_files / _error_trace from here."""
         try:
-            text = self._child.run_task(self._task)
+            try:
+                text = self._child.run_task(self._task)
+            except Exception as exc:                  # noqa: BLE001 - asked below
+                swap = self._fallback(exc) if self._fallback is not None else None
+                if swap is None:
+                    raise
+                self._child, self._task, detail = swap
+                text = f"[{detail}]\n\n" + str(self._child.run_task(self._task))
             # run_task RETURNS its failure message rather than raising, so record
             # the child's own verdict.
             outcome = {"summary": text, "turns": getattr(self._child, "turns", 0),

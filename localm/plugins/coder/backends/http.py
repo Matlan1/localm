@@ -67,7 +67,12 @@ class CoderServerError(RuntimeError):
     body, or plain text), folded into the message - unlike
     ``resp.raise_for_status()``, which only reports the status line
     ("503 Server Error: Service Unavailable for url: ...") and never reads the
-    body."""
+    body. ``status`` is the HTTP status of the response, or None when the
+    error did not come from one."""
+
+    def __init__(self, message: str = "", *, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def _response_detail(resp) -> str:
@@ -123,7 +128,8 @@ def _raise_for_status(resp, auth_advice: str = _LOCALM_KEY_ADVICE) -> None:
     detail = _response_detail(resp)
     if detail:
         raise CoderServerError(
-            f"HTTP {resp.status_code} error from {resp.url}: {detail}")
+            f"HTTP {resp.status_code} error from {resp.url}: {detail}",
+            status=resp.status_code)
     resp.raise_for_status()
 
 
@@ -311,6 +317,31 @@ class HTTPBackend(BaseLLMBackend):
     def _is_local_server(self, value: bool) -> None:
         self._local_server = bool(value)
         self._identify_armed = False
+
+    @property
+    def supports_model_override(self) -> bool:
+        """Whether a sub-agent may run on another model of this backend's
+        server: only for a localm server speaking the OpenAI shape. Reading it
+        may contact an explicit ``--url`` server once (the identity probe)."""
+        return self._is_local_server and not self.anthropic
+
+    def for_model(self, model: str) -> HTTPBackend:
+        """A backend for *model* on this backend's own server: the same base
+        URL, TLS setting, address pinning, credential, timeout, capability
+        requirements and session mode; only the model differs. The credential
+        is this backend's own value, so a backend with none (the ``"localm"``
+        placeholder) hands none on. A localm server identified here stays
+        identified, with no second probe. The destination already passed the
+        off-machine gate when this backend was built."""
+        child = HTTPBackend(
+            self._base_url, model, api_key=self._api_key,
+            timeout=self._timeout, native_tools=self.native_tools,
+            anthropic=self.anthropic, localm_server=self._is_local_server,
+            verify=self._verify, pinned=self._pinned,
+            required_capabilities=self.required_capabilities,
+            trusted_peer=True, **self._extra)
+        child.session_mode = self.session_mode
+        return child
 
     @property
     def supports_grammar(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
