@@ -582,6 +582,11 @@ def _advance_name_key_gate(g: _NameKeyGate, buf: str, tool_names) -> str | None:
 
 
 class _ContextMixin:
+    # Session level: the model answered [run] for a loosely written call, so its
+    # later loose calls are not asked about, and the format is re-taught once.
+    _loose_run_confirmed: bool = False
+    _format_reminder_due: bool = False
+
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
@@ -1803,7 +1808,10 @@ ws     ::= [ \t\n\r]*
         ``_loose_unasked``. Where the backend can enforce a grammar the reply is
         held to those two answers; elsewhere it counts only when it is exactly
         one of them. The exchange is not kept in the conversation."""
+        from .loop import demands_action
         answers: dict = {}
+        request = getattr(self, "_last_user_request", "") or ""
+        confirmed_before = self._loose_run_confirmed
         for i, call in enumerate(calls):
             reason = self._never_meant(call)
             if reason:
@@ -1813,10 +1821,19 @@ ws     ::= [ \t\n\r]*
                 answers[id(call)] = None
             elif i >= _MAX_CALLS_ASKED:
                 answers[id(call)] = None
+            elif confirmed_before and demands_action(request):
+                answers[id(call)] = True
+                self._audit.notice(
+                    "loose_call_check",
+                    f"{call.name} was not asked about: the model answered [run] "
+                    "for a loose call earlier in this session")
             else:
                 start = max((c.end for c in parsed if c.end <= call.start), default=0)
                 answers[id(call)] = self._ask_if_call_meant(
                     call, response[start:call.end].strip())
+                if answers[id(call)] is True:
+                    self._loose_run_confirmed = True
+                    self._format_reminder_due = True
         return answers
 
     def _ask_if_call_meant(self, call, shown: str) -> Optional[bool]:

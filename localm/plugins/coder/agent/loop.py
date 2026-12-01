@@ -1197,6 +1197,15 @@ class _LoopMixin:
                         final_response = fr
                         break
                     continue
+                if getattr(self, "_format_reminder_due", False):
+                    self._format_reminder_due = False
+                    result_blocks.append(
+                        "[tool-call format] Write every call inside "
+                        "<tool_call> and </tool_call> tags, as "
+                        '<tool_call>{"name": "TOOL_NAME", "args": {...}}'
+                        "</tool_call>: a call written as bare JSON is only run "
+                        "after an extra check, and its quotes are not "
+                        "enforced.")
                 if invented:
                     result_blocks.append(
                         "[invented result] Your reply went on with a <tool_result> "
@@ -1606,10 +1615,11 @@ class _LoopMixin:
         ):
             st.repair_count += 1
             self._add_assistant(response)
-            if st.repair_count > 1 and (
-                    self._change_still_owed(request, st)
-                    or self._tool_demanded(request, st)):
-                self._arm_forced_call()
+            forced = False
+            if (self._change_still_owed(request, st)
+                    or self._tool_demanded(request, st)
+                    or (attempt and demands_action(request))):
+                forced = self._arm_forced_call()
             self._add_user(
                 "[tool-call format] That looked like a tool call, "
                 "but I could not parse it. Re-emit it in EXACTLY "
@@ -1620,8 +1630,11 @@ class _LoopMixin:
                 "The args must be valid JSON: use a single double-quoted "
                 'string with \\n escapes for multi-line "content" - NOT a '
                 "Python triple-quoted string. Use one of the available "
-                "tools by its exact name. If you did NOT mean to call a "
-                "tool, ignore this and give your final answer as plain text."
+                "tools by its exact name. "
+                + ("This turn is constrained: the only output accepted is a "
+                   "tool call." if forced else
+                   "If you did NOT mean to call a tool, ignore this and give "
+                   "your final answer as plain text.")
             )
             if interactive:
                 print_info(
@@ -1630,21 +1643,30 @@ class _LoopMixin:
             return (False, "")
 
         # Still looks like an unparseable tool call after the repair attempts:
-        # surface the raw attempt instead of finalising a hidden <tool_call>
-        # block, which the streaming display hides.
+        # the run ends with a statement of that and of the files it left
+        # changed. The attempt stays in the conversation, not in the answer.
         if attempt:
+            tries = st.repair_count + st.cut_off_count + 1
+            task_files = self._files_changed_this_task(st)
+            if task_files:
+                names = ", ".join(sorted(f["path"] for f in task_files))
+                left = f" Files changed in this task: {names}."
+            else:
+                left = " No file was changed in this task."
             self._emit("info", text=(
-                "the model tried to call a tool but emitted invalid output "
-                f"{st.repair_count + st.cut_off_count + 1} times - surfacing its "
-                "raw attempt (nothing was run or written)"))
+                f"the model's tool call could not be used after {tries} "
+                "attempts - nothing was run for it"))
+            self._audit.notice(
+                "tool_call_unusable",
+                f"the run ended on a tool call that could not be used after "
+                f"{tries} attempts")
             notice = (
-                f"[I tried to call {cut_off}, but each attempt ended before the "
-                "call was complete, so it was not run. My last attempt was:]"
+                f"[Stopped: my {cut_off} call kept ending before the call was "
+                "complete, so it was not run."
                 if cut_off else
-                "[I tried to call a tool but could not produce valid "
-                "tool-call JSON after several attempts, so nothing was run "
-                "or written. My raw attempt was:]"
-            ) + "\n\n" + response
+                "[Stopped: my last tool call could not be parsed after "
+                f"{tries} attempts, so it was not run."
+            ) + left + " The task is not finished.]"
             if not interactive and self.on_event is None:
                 print_assistant_response(notice, name=self.name)
             self._add_assistant(response)

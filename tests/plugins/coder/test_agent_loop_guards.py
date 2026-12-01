@@ -240,13 +240,14 @@ class TestRepairTurn:
     def test_repair_capped_then_surfaces_raw_attempt(self, tmp_path):
         agent = _make_agent(tmp_path)
         # The model keeps emitting the same unparseable attempt: repair fires up to
-        # the cap, then the raw attempt is surfaced.
+        # the cap, then the run ends with a statement, not the raw attempt.
         raw = '{"name": "read_file", "args": {"path"'
         with patch.object(agent, "_call_llm", return_value=raw):
             result = agent.run_task("task")
         assert len(self._repairs(agent)) == 2          # capped at _MAX_TOOL_REPAIRS
-        assert "could not produce valid tool-call JSON" in result
-        assert raw in result                           # the raw attempt is not lost
+        assert "could not be parsed after" in result
+        assert raw not in result
+        assert raw in str(agent._messages[-1]["content"])  # the attempt stays in history
 
     def test_no_repair_on_plain_answer(self, tmp_path):
         agent = _make_agent(tmp_path)
@@ -277,9 +278,9 @@ class TestRepairTurn:
         with patch.object(agent, "_call_llm", return_value=raw):
             result = agent.run_task("Add a docstring to the add function in sample.py")
         assert len(self._repairs(agent)) == 2          # capped at _MAX_TOOL_REPAIRS
-        assert "could not produce valid tool-call JSON" in result
-        assert "nothing was run or written" in result
-        assert raw in result                           # the raw attempt is not lost
+        assert "could not be parsed after" in result
+        assert "so it was not run" in result
+        assert raw not in result
 
     def test_bare_json_call_parses_without_repair(self, tmp_path):
         """A well-formed bare JSON call parses and runs, with no repair turn."""

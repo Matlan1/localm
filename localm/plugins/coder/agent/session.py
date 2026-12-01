@@ -53,6 +53,8 @@ class _SessionMixin:
         self._plan_refusals = {}
         self._abort_plan_refused = None
         self._last_response_fp = ""
+        self._loose_run_confirmed = False
+        self._format_reminder_due = False
         self._repeat_response_count = 0
         # Cleared with them: the similarity breaker compares against this history,
         # so a new session must not trip on responses the user can no longer see.

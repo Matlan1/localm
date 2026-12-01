@@ -83,7 +83,8 @@ def test_prose_tool_call_ends_the_run_not_finished(tmp_path):
     agent = _make_agent(tmp_path, max_turns=8)
     with _scripted(agent, ['run_shell({"command": "pytest"})'] * 6):
         result = agent.run_task("Run the tests with run_tests and tell me what failed.")
-    assert result.startswith("[I tried to call a tool")
+    assert result.startswith("[Stopped: my last tool call could not be parsed")
+    assert "pytest" not in result
     assert agent.last_run_ok is False
 
 
