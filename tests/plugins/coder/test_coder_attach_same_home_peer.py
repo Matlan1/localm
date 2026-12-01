@@ -131,7 +131,7 @@ def test_peer_with_the_model_is_found_and_only_read(world):
     peer = start()
     found = _main._same_home_peer_with_model(home, mine, "Big-Model", "k", False)
     assert found and found["port"] == peer.port
-    assert found["active"] == "Big-Model" and found["window"] == 65536
+    assert found["active"] == "Big-Model"
     assert found["token"] == "peer-token"
     assert {m for m, _p, _a in peer.requests} == {"GET"}
 
@@ -168,9 +168,22 @@ def test_new_forces_its_own_server(world, monkeypatch):
     assert not [r for r in peer.requests if r[1].startswith("/v1")]
 
 
-def test_small_window_is_not_used_without_a_terminal(world, monkeypatch):
+def test_attached_backend_asks_the_peer_for_no_larger_window(world, monkeypatch):
     start, home, mine = world
-    start(window=4096)
+    start()
+    _no_spawn(monkeypatch)
+    assert _build(mine).AGENT_CONTEXT_RESERVE is None
+
+
+def test_declining_the_offer_loads_its_own_copy(world, monkeypatch):
+    start, home, mine = world
+    peer = start()
     spawned = _no_spawn(monkeypatch)
+    monkeypatch.setattr(_main.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(_main.sys.stdout, "isatty", lambda: True, raising=False)
+    asked = []
+    monkeypatch.setattr(click, "confirm",
+                        lambda text, default=None: asked.append(text) or False)
     _build(mine)
     assert spawned
+    assert str(peer.port) in asked[0] and "other" in asked[0]

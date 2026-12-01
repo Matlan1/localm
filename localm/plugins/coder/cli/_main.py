@@ -1053,35 +1053,11 @@ def _serve_on_attached(base_url: str, token, model: str, *, machine_output: bool
     return model
 
 
-def _peer_window(base_url: str, token, active: str):
-    """The context window the localm server at *base_url* holds for its
-    loaded model *active* (``/v1/config`` ``effective_ctx_max``), or None when
-    it does not say or names another model."""
-    from localm.model_manager import names_same_model
-    try:
-        resp = requests.get(f"{base_url.rstrip('/')}/config",
-                            headers=({"Authorization": f"Bearer {token}"}
-                                     if token else {}),
-                            timeout=5, allow_redirects=False)
-        if resp.status_code != 200:
-            return None
-        body = resp.json()
-    except (requests.RequestException, ValueError):
-        return None
-    window = body.get("effective_ctx_max")
-    owner = body.get("effective_ctx_model")
-    if not isinstance(window, int) or window <= 0:
-        return None
-    if isinstance(owner, str) and owner and not names_same_model(owner, active):
-        return None
-    return window
-
-
 def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
                                explicit: bool) -> Optional[dict]:
     """A localm server of this home that this machine runs, serves another
     project folder than *work_dir* and has *model* loaded, as ``{base_url,
-    token, port, root_dir, active, window}`` (the bearer credential comes from
+    token, port, root_dir, active}`` (the bearer credential comes from
     ``_attach_credential``), or None. Nothing is asked of it beyond reading
     its model list and settings."""
     import os
@@ -1122,39 +1098,24 @@ def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
         if not served_model_is_requested(base_url, token, active, model):
             continue
         return {"base_url": base_url, "token": token, "port": entry.get("port"),
-                "root_dir": root, "active": active,
-                "window": _peer_window(base_url, token, active)}
+                "root_dir": root, "active": active}
     return None
 
 
 def _attach_to_peer_decision(peer: dict, *, machine_output: bool) -> bool:
     """Whether this run uses *peer* (see ``_same_home_peer_with_model``)
-    instead of starting a server that loads its own copy.
-
-    A peer whose window holds the coder's reserve is used without asking
-    outside a terminal, and offered with Yes as the default in one. A peer
-    whose window is smaller, or unknown, would be reloaded by this run's first
-    request: that is offered with No as the default, and is never done
-    without a terminal."""
-    reserve = _AGENT_CONTEXT_RESERVE
-    window = peer.get("window")
-    fits = isinstance(window, int) and window >= reserve
-    where = f"{peer['root_dir']} (port {peer['port']})"
+    instead of starting a server that loads its own copy. Asked in a terminal
+    (Yes is the default); outside one the same model is used, as the offer's
+    default."""
     interactive = (sys.stdin.isatty() and sys.stdout.isatty()
                    and not machine_output)
-    if fits and not interactive:
-        return True
     if not interactive:
-        return False
-    if fits:
-        question = (f"A localm for {where} already has {peer['active']} loaded. "
-                    "Use it instead of loading a second copy?")
-        return click.confirm(question, default=True)
-    held = f"a window of {window} tokens" if window else "a window it does not report"
-    question = (f"A localm for {where} already has {peer['active']} loaded with "
-                f"{held}; this coder asks for {reserve}, so using it reloads that "
-                "model with a larger window and interrupts its work. Use it anyway?")
-    return click.confirm(question, default=False)
+        return True
+    return click.confirm(
+        f"A localm for {peer['root_dir']} (port {peer['port']}) already has "
+        f"{peer['active']} loaded. Use it instead of loading a second copy? "
+        "Its model stays loaded; this run asks it for no larger window than "
+        "a request needs.", default=True)
 
 
 def _starting_server_line(home, work_dir) -> str:
@@ -1353,6 +1314,7 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                                        api_key=peer["token"],
                                        native_tools=native_tools,
                                        localm_server=True)
+                attached.AGENT_CONTEXT_RESERVE = None
                 line = (f"Using the localm already running for {peer['root_dir']} "
                         f"(port {peer['port']}), which has {peer['active']} "
                         f"loaded; this project's files stay in {work_dir}.")
