@@ -895,7 +895,7 @@ def _is_python_pytest(cmd: list[str]) -> bool:
     return len(cmd) >= 3 and cmd[1:3] == ["-m", "pytest"]
 
 
-def _collected_nothing(cmd: list[str], returncode: int, output: str) -> bool:
+def _collected_nothing(cmd: list[str], returncode: int | None, output: str) -> bool:
     """True when the Python runner *cmd* ran no test: pytest exits 5; unittest
     exits 5 from Python 3.12 and 0 before it, and says ``NO TESTS RAN`` or
     ``Ran 0 tests`` either way."""
