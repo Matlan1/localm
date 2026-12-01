@@ -1164,9 +1164,6 @@ function _refreshEmptyHint() {
 // distinguish them. See the truthiness note below.
 let _modelsEverRefreshed = false;
 
-/** Dispatches `localm:active-model-changed` (detail.model, possibly "") when
- *  modelCache.active differs from *previous*. Fires for every change, an
- *  unload to "" included, unlike `localm:model-switched`. */
 // Counts the publishes of the active model made by a user action (a switch, an
 // accepted peer route, an unload). refreshModels() reads it before its request
 // and keeps the active model a newer publish set when its reply lands.
@@ -1181,6 +1178,9 @@ function _setActive(model, previous = modelCache.active) {
   _publishActiveChange(previous);
 }
 
+/** Dispatches `localm:active-model-changed` (detail.model, possibly "") when
+ *  modelCache.active differs from *previous*. Fires for every change, an
+ *  unload to "" included, unlike `localm:model-switched`. */
 function _publishActiveChange(previous) {
   if (modelCache.active === previous) return;
   _refreshEmptyHint();
