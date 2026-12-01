@@ -205,7 +205,7 @@
   "chat.status.loadingModel": "Modell wird geladen…",
   "chat.status.loadingRouted": "'{model}' wird für diese Anfrage geladen: '{current}' fehlt {needs}…",
   "chat.status.loadingBeside": "'{model}' wird neben {resident} geladen (nicht entladbar): Es ist nicht genug GPU-Speicher frei, daher läuft ein Teil auf der CPU (langsamer)…",
-  "chat.status.loadDegraded": "'{model}' läuft teilweise von der Festplatte oder der CPU ({offloaded} von {total} Schichten auf der GPU): Die Generierung wird langsam sein; geben Sie Speicher frei oder wählen Sie ein kleineres Modell",
+  "chat.status.loadDegraded": "'{model}' läuft teilweise von der Festplatte oder der CPU ({offloaded} von {total} Schichten vollständig auf der GPU): Die Generierung wird langsam sein; geben Sie Speicher frei oder wählen Sie ein kleineres Modell",
   "chat.status.windowShort": "Das Kontextfenster konnte nicht wachsen: Es fasst {have} Tokens, diese Anfrage brauchte {wanted}; geben Sie Speicher frei oder wählen Sie ein kleineres Modell für ein längeres Fenster",
   "chat.status.processing": "Prompt wird verarbeitet…",
   "chat.status.processingLayers": "Prompt wird verarbeitet… (Schicht {done} von {total})",

@@ -2956,12 +2956,32 @@ def _layers_moved_off_gpu(engine) -> bool:
                                              getattr(engine, "gpu_sizing", None)))
 
 
+def _experts_chosen_in_ram(engine) -> int:
+    """How many layers keep their routed experts in system RAM although the
+    configuration did not ask for it (``Engine.gpu_placement``'s
+    ``moe_cpu_layers`` with an auto-chosen ``n_cpu_moe``), else 0."""
+    placement = getattr(engine, "gpu_placement", None)
+    if not isinstance(placement, dict):
+        return 0
+    moe = placement.get("moe_cpu_layers")
+    if not (isinstance(moe, int) and moe > 0):
+        return 0
+    sizing = getattr(engine, "gpu_sizing", None)
+    if isinstance(sizing, dict) and sizing.get("mode") == "configured" \
+            and not sizing.get("n_cpu_moe_auto") \
+            and moe <= int(sizing.get("n_cpu_moe") or 0):
+        return 0
+    return moe
+
+
 _GB = 1024 ** 3
 
 
 def _announce_load_degraded(name: str, engine, on_status) -> None:
     """Tell the waiting caller, through *on_status*, that the load of *name*
-    just committed runs partly on the CPU (``_layers_moved_off_gpu``) or reads
+    just committed runs partly on the CPU (``_layers_moved_off_gpu``, or the
+    routed experts of some layers in system RAM, ``_experts_chosen_in_ram``;
+    ``offloaded`` then counts the layers wholly on the GPU) or reads
     its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk`` or
     ``mmap_ram_short``), as a ``load_degraded`` status. Nothing for a load
     that is not degraded or without *on_status*. A failure building or
@@ -2974,18 +2994,22 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
         mmap_state = mmap_state if isinstance(mmap_state, dict) else {}
         from_disk = bool(mmap_state.get("mmap_cpu_from_disk")
                          or mmap_state.get("mmap_ram_short"))
-        if not (_layers_moved_off_gpu(engine) or from_disk):
+        moe = _experts_chosen_in_ram(engine)
+        if not (_layers_moved_off_gpu(engine) or moe or from_disk):
             return
         placement = getattr(engine, "gpu_placement", None)
         placement = placement if isinstance(placement, dict) else {}
+        offloaded = placement.get("gpu_layers_offloaded")
+        if moe and isinstance(offloaded, int):
+            offloaded = max(0, offloaded - moe)
         read = mmap_state.get("mmap_cpu_read_bytes")
         free = mmap_state.get("mmap_ram_available_bytes")
-        sized = isinstance(read, int) and isinstance(free, int) and from_disk
+        read_gb = (read / _GB if from_disk and isinstance(read, int)
+                   and isinstance(free, int) else None)
+        free_gb = free / _GB if read_gb is not None and isinstance(free, int) else None
         from localm.inference.protocol import load_degraded_status
         on_status(load_degraded_status(
-            name, placement.get("gpu_layers_offloaded"),
-            placement.get("gpu_layers_total"),
-            read / _GB if sized else None, free / _GB if sized else None))
+            name, offloaded, placement.get("gpu_layers_total"), read_gb, free_gb))
     except Exception as exc:
         _dbg.debug("switch_engine: the load_degraded status for '%s' was not "
                    "sent (%s: %s)", name, type(exc).__name__, exc)

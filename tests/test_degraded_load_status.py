@@ -25,7 +25,7 @@ class _PlacedBackend(_GrowableBackend):
     """A backend whose load reports *offloaded* of *total* layers on the GPU
     and, optionally, a CPU-from-disk mmap load."""
 
-    def __init__(self, offloaded=20, total=40, mmap=None, capacity=4096):
+    def __init__(self, offloaded=20, total=40, mmap=None, capacity=100):
         super().__init__(capacity)
         self.gpu_layers_offloaded = offloaded
         self.gpu_layers_total = total
@@ -73,7 +73,7 @@ class TestLoadDegraded:
         degraded = [s for s in said if status_code_of(s) == "load_degraded"]
         assert len(degraded) == 1
         assert degraded[0].args == {"model": "m", "offloaded": "20", "total": "40"}
-        assert "20 of 40 layers on the GPU" in degraded[0]
+        assert "20 of 40 layers fully on the GPU" in degraded[0]
         assert "expect slow generation" in degraded[0]
 
     def test_a_load_reading_its_weights_from_disk_says_how_much(self):
@@ -84,6 +84,15 @@ class TestLoadDegraded:
         degraded = [s for s in said if status_code_of(s) == "load_degraded"]
         assert len(degraded) == 1
         assert "reads 30.0 GB from disk with 6.0 GB of memory free" in degraded[0]
+
+    def test_experts_chosen_in_ram_say_so_with_the_layers_wholly_on_the_gpu(self):
+        backend = _PlacedBackend(offloaded=40, total=40)
+        backend.moe_cpu_layers = 24
+        _result, said = _reload(backend)
+
+        degraded = [s for s in said if status_code_of(s) == "load_degraded"]
+        assert len(degraded) == 1
+        assert degraded[0].args["offloaded"] == "16"
 
     def test_the_text_carries_no_path_or_username(self):
         _result, said = _reload(_PlacedBackend())
@@ -116,8 +125,9 @@ class TestLoadDegraded:
         hs._engines["m"] = engine
         hs._engines_lru.append("m")
 
-        def _broken(_text):
-            raise RuntimeError("sink gone")
+        def _broken(text):
+            if status_code_of(text) == "load_degraded":
+                raise RuntimeError("sink gone")
 
         async def _go():
             return await hs.switch_engine("m", None, preempt=False, activate=False,
@@ -136,6 +146,15 @@ class _StuckBackend(_GrowableBackend):
         self._loaded = True
         self.unloaded = False
         self.loads += 1
+
+
+class _SlowStuckBackend(_StuckBackend):
+    """A stuck reload slow enough that the stream opens before it ends."""
+
+    def load(self):
+        import time
+        time.sleep(0.7)
+        super().load()
 
 
 class TestWindowShort:
@@ -189,11 +208,11 @@ class TestReachesTheCoder:
         from localm.plugins.coder.agent.context import _ProgressLines
         from localm.plugins.coder.backends.http import HTTPBackend
 
-        backend = _StuckBackend(capacity=8192)
+        backend = _SlowStuckBackend(capacity=8192)
         client = TestClient(create_app(_EngineWithBackend(backend)))
         resp = _post_messages(client, [
             {"role": "system", "content": "Never refer to yourself in the third person."},
-            {"role": "user", "content": "hi"}], stream=True, context_reserve=32768)
+            {"role": "user", "content": "x" * 7000}], stream=True)
         assert resp.status_code == 200, resp.text
 
         reply = MagicMock()
@@ -213,14 +232,14 @@ class TestReachesTheCoder:
         assert not any("\\" in ln for ln in lines)
 
     def test_the_stream_carries_the_code_and_args_for_the_chat_page(self):
-        backend = _StuckBackend(capacity=8192)
+        backend = _SlowStuckBackend(capacity=8192)
         client = TestClient(create_app(_EngineWithBackend(backend)))
         resp = _post_messages(client, [
             {"role": "system", "content": "Never refer to yourself in the third person."},
-            {"role": "user", "content": "hi"}], stream=True, context_reserve=32768)
+            {"role": "user", "content": "x" * 7000}], stream=True)
 
         deltas = [json.loads(ln[6:])["choices"][0]["delta"] for ln in resp.text.splitlines()
                   if ln.startswith("data: {") and json.loads(ln[6:]).get("choices")]
         short = [d for d in deltas if d.get("status_code") == "window_short"]
         assert len(short) == 1
-        assert short[0]["status_args"] == {"have": "8192", "wanted": "32768"}
+        assert short[0]["status_args"] == {"have": "8192", "wanted": "16384"}

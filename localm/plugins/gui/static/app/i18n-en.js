@@ -348,7 +348,7 @@ export const I18N_EN = {
   "chat.status.loadingModel": "Loading model…",
   "chat.status.loadingRouted": "Loading '{model}' for this request: '{current}' lacks {needs}…",
   "chat.status.loadingBeside": "Loading '{model}' beside {resident}, which could not be unloaded: not enough GPU memory is free, so part of it will run on the CPU (slower)…",
-  "chat.status.loadDegraded": "'{model}' runs partly from disk or the CPU ({offloaded} of {total} layers on the GPU): expect slow generation; free memory or pick a smaller model",
+  "chat.status.loadDegraded": "'{model}' runs partly from disk or the CPU ({offloaded} of {total} layers fully on the GPU): expect slow generation; free memory or pick a smaller model",
   "chat.status.windowShort": "The context window could not grow: it holds {have} tokens and this request wanted {wanted}; free memory or pick a smaller model for a longer one",
   "chat.status.processing": "Processing prompt…",
   "chat.status.processingProgress": "Processing prompt… ({done} of {total} tokens)",

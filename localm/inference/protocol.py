@@ -471,7 +471,7 @@ CHECKING_GRAMMAR_STATUS = "Checking grammar..."
 # Status for a model load that went ahead partly on the CPU or reading its
 # weights from disk, sent once the load commits.
 LOAD_DEGRADED_STATUS = ("'{model}' runs partly from disk or the CPU ({offloaded} of "
-                        "{total} layers on the GPU): expect slow generation; free "
+                        "{total} layers fully on the GPU): expect slow generation; free "
                         "memory or pick a smaller model")
 
 # Status for a request whose context window could not grow to what it needs.
