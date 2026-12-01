@@ -57,6 +57,133 @@ def _echoes_harness_prompt(text: str) -> bool:
     """True when *text* opens with one of the harness's own re-prompt tags: the
     model has repeated what it was told, which is not an answer."""
     return _RE_HARNESS_TAG.match(text) is not None
+
+
+_RE_NO_RUN_ORDER = re.compile(
+    r"\b(?:do\s+not|don'?t|never|without|no\s+need\s+to)\s+"
+    r"(?:(?:ever|actually|also|even|try\s+to|attempt\s+to)\s+)?"
+    r"(?:run|running|execute|executing|test|testing)\b", re.IGNORECASE)
+
+
+def forbids_running_code(request: str) -> bool:
+    """True when the user's request says not to run or test anything."""
+    return _RE_NO_RUN_ORDER.search(request or "") is not None
+
+
+_RE_NO_FAILURE = re.compile(
+    r"\b(?:no|zero|without|0|not\s+any|never)\s+(?:\w+\s+)?"
+    r"(?:fail\w*|errors?|regressions?)\b|\bfail(?:s|ed|ing)?\s+to\s+reproduce\b",
+    re.IGNORECASE)
+_RE_FAILURE_WORD = re.compile(
+    r"\b(?:fail(?:s|ed|ing|ure|ures)?|not\s+pass(?:ing|es)?|(?:does|do|did)n'?t\s+pass"
+    r"|still\s+(?:broken|red|wrong|open)|broken|unsolved|unresolved|errors?"
+    r"|issues?|problems?|unable|cannot|can't|could\s+not|couldn't|no\s+tests\s+(?:were\s+)?(?:ran|run|found|collected)"
+    r"|not\s+able|doesn'?t\s+work|did\s+not\s+work"
+    r"|not\s+(?:yet\s+)?(?:fixed|resolved|working|complete|finished|done))\b",
+    re.IGNORECASE)
+
+
+def acknowledges_failure(text: str) -> bool:
+    """True when *text* says something failed or is unresolved, after leaving
+    out phrases that deny a failure ("no failures", "0 errors")."""
+    return _RE_FAILURE_WORD.search(_RE_NO_FAILURE.sub(" ", text or "")) is not None
+
+
+_RE_CLAIM_VERB = re.compile(
+    r"\b(?:I(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:(?:\w+ly|also|then|just)\s+)*"
+    r"(?:created|wrote|written|added|edited|modified|updated|fixed|changed|"
+    r"implemented|saved|renamed|deleted|removed|rewrote|refactored)\b"
+    r"|\b(?:has|have|was|were)\s+(?:been\s+)?(?:\w+ly\s+)?"
+    r"(?:created|written|added|edited|modified|updated|fixed|changed|"
+    r"implemented|saved|renamed|deleted|removed|rewritten|refactored)\b",
+    re.IGNORECASE)
+_RE_BARE_VERB = re.compile(
+    r"^\s*(?:(?:\w+ly|also|then|just)\s+)*(?:created|wrote|added|edited|modified|"
+    r"updated|fixed|changed|implemented|saved|renamed|deleted|removed|rewrote|"
+    r"refactored)\b", re.IGNORECASE)
+_RE_CLAIM_CLAUSE = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
+_RE_CLAIM_OBJECT = re.compile(
+    r"\b(?:files?|scripts?|modules?|code|functions?|class(?:es)?|methods?|"
+    r"tests?|config(?:uration)?|implementation|bugs?)\b", re.IGNORECASE)
+_RE_CLAIM_EXCLUDE = re.compile(
+    r"\b(?:will|would|can|could|should|shall|may|might|if|once|when|unless|"
+    r"need\s+to|going\s+to|let\s+me|let's|please|not|never|no|yet|"
+    r"already\s+(?:exists?|existed))\b|n't|\?\s*$", re.IGNORECASE)
+_RE_NAMED_FILE = re.compile(
+    r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w.-]+\.(?:py|js|ts|tsx|jsx|json|md|"
+    r"txt|toml|ya?ml|html|css|c|cpp|h|java|go|rs|sh|rb|php|cs|sql|cfg|ini))\b")
+_RE_FENCE = re.compile(r"```.*?```", re.DOTALL)
+_RE_DQUOTE = re.compile(r"\"[^\"\n]*\"")
+
+
+def _claim_sentences(text: str) -> list[str]:
+    """The clauses of *text* that say, in the first person or the passive
+    past tense, that something was created or changed. Code blocks, quoted
+    lines and quoted text, plans, conditions, negations and questions are
+    left out. A clause that starts with a past-tense verb after a clause that
+    made such a claim is part of the claim."""
+    plain = _RE_DQUOTE.sub(" ", _RE_FENCE.sub(" ", text or ""))
+    found = []
+    for line in plain.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if (not _RE_CLAIM_VERB.search(sentence)
+                    or _RE_CLAIM_EXCLUDE.search(sentence)):
+                continue
+            active = False
+            for clause in _RE_CLAIM_CLAUSE.split(sentence):
+                if _RE_CLAIM_VERB.search(clause) or (
+                        active and _RE_BARE_VERB.match(clause)):
+                    active = True
+                    if (_RE_CLAIM_OBJECT.search(clause)
+                            or _RE_NAMED_FILE.search(clause)):
+                        found.append(clause)
+                else:
+                    active = False
+    return found
+
+
+def _named_files(sentence: str) -> list[str]:
+    return [m.replace("\\", "/") for m in _RE_NAMED_FILE.findall(sentence)]
+
+
+def _was_changed(name: str, changed: set) -> bool:
+    base = name.rsplit("/", 1)[-1]
+    return any(c == name or c.endswith("/" + name) or c.rsplit("/", 1)[-1] == base
+               for c in changed)
+
+
+def unmade_change_claim(text: str, changed: set) -> str:
+    """Why *text* claims a change the run did not make, or ``""``. *changed*
+    holds the paths this run changed. A sentence that names a changed file is
+    never flagged; one that names only untouched files is; one that names no
+    file is flagged only when the run changed nothing."""
+    unchanged = []
+    for sentence in _claim_sentences(text):
+        names = _named_files(sentence)
+        if names:
+            if not any(_was_changed(n, changed) for n in names):
+                unchanged += [n for n in names if n not in unchanged]
+        elif not changed:
+            return ("this answer says files were changed, but no file was "
+                    "changed in this run")
+    if unchanged:
+        return (f"this answer says {', '.join(unchanged)} "
+                f"{'was' if len(unchanged) == 1 else 'were'} changed, but "
+                "no tool changed " + ("it" if len(unchanged) == 1 else "them")
+                + " in this run")
+    return ""
+
+
+def describe_test_run(run: dict) -> str:
+    """One short phrase for a recorded test run."""
+    detail = f" ({run['detail']})" if run.get("detail") else ""
+    if run["state"] == "failed":
+        return "FAILED" + detail
+    return run["state"] + detail
+
+
 _QUESTION_OPENERS = frozenset({
     "why", "what", "whats", "what's", "how", "when", "where", "who", "which",
     "is", "are", "was", "were", "does", "do", "did", "has", "have", "had",
@@ -901,6 +1028,7 @@ class _LoopMixin:
         self._last_run_ok = True           # per-run: an earlier run's failure does not
                                            # label this run failed. _had_any_failure is
                                            # the session-wide flag, set in the finally.
+        self._last_test_run = None         # per-run: no test run seen yet
         self._last_verify_state = None     # per-run: this run is unverified until
                                            # its own gate says otherwise
         self._plan_refusals = {}           # per-run: plan-mode refusals per tool
@@ -1566,6 +1694,7 @@ class _LoopMixin:
             and self._unverified_writes
             and not self.plan_mode
             and self._task_turns_left()
+            and not forbids_running_code(request)
         ):
             st.verify_nudged = True
             files = ", ".join(sorted(self._unverified_writes))
@@ -1814,6 +1943,16 @@ class _LoopMixin:
         sensitive = self._sensitive_changes_notice()
         if unfinished:
             self._last_run_ok = False
+        elif (run := self._last_test_run) and self._claims_success_over_failed_tests(response):
+            unfinished = ("\n\n[not finished: the last test run failed "
+                          f"({run['detail'] or 'exit code not read'}) and this answer does "
+                          "not say so]")
+            self._last_run_ok = False
+            self._audit.notice("claim_over_failed_tests", unfinished.strip())
+        elif claim := self._unmade_change_claim(response, st):
+            unfinished = f"\n\n[not finished: {claim}]"
+            self._last_run_ok = False
+            self._audit.notice("claim_without_change", unfinished.strip())
         final_text = (response + enforcement + unfinished + not_run + unverified
                       + (footer or "") + sensitive)
         if interactive and self.on_event is None:
@@ -2194,6 +2333,25 @@ class _LoopMixin:
             "constrained sampling"))
         return (False, "")
 
+    def _claims_success_over_failed_tests(self, response: str) -> bool:
+        """True when the run's last test run failed, no later check passed, and
+        *response* does not say anything failed."""
+        run = self._last_test_run
+        if (not run or run["state"] != "failed" or not (response or "").strip()
+                or self._last_verify_state == "passed"):
+            return False
+        return not acknowledges_failure(response)
+
+    def _unmade_change_claim(self, response: str, st) -> str:
+        """What is wrong with *response* when it says files were changed that
+        this run did not change, or ``""`` when nothing is. Not checked when
+        a command ran that may have written files, or in plan mode."""
+        if self.plan_mode or self._writing_commands:
+            return ""
+        changed = {f["path"] for f in self._files_changed_this_task(st)}
+        changed.update(self._changed_by_commands(changed))
+        return unmade_change_claim(response, changed)
+
     def _grounding_footer(self) -> str:
         """A factual line grounding the final answer in the session's own
         record, appended UNCONDITIONALLY - never gated on what the response
@@ -2223,6 +2381,11 @@ class _LoopMixin:
             parts = ["no files changed"]
         if self._files_read:
             parts.append(f"{len(self._files_read)} file(s) read")
+        created = sorted(f["path"] for f in changed if f["created"])
+        if created:
+            parts.append(f"{len(created)} file(s) created: {', '.join(created)}")
+        if self._last_test_run:
+            parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
         if self.verify_cmd is not None and self._last_verify_state:
             parts.append(f"verify: {self._last_verify_state}")
         return "\n\n[session record: " + "; ".join(parts) + "]"

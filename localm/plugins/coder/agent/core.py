@@ -386,6 +386,9 @@ class Agent(
         # answers. Consumers that want "was this verified" read this;
         # _last_run_ok keeps meaning "did the run itself complete".
         self._last_verify_state: Optional[str] = None
+        # Per-run: the newest test run of this run (run_tests, or a run_shell
+        # test command), as {"state", "detail"}; None when none ran.
+        self._last_test_run: Optional[dict] = None
         # Session-level: True once ANY run this session failed. The close-time
         # episodic reflection (session.py) needs the session-wide answer and
         # reads this one, so _last_run_ok being per-run does not narrow "did this

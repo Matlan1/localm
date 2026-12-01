@@ -89,6 +89,68 @@ if TYPE_CHECKING:
     from ..patch_overlay import PatchOverlay
 
 
+# A shell command that runs a project's tests: a known runner, or a python
+# call of a script named like a test file. Pipes and ';' are excluded by the
+# caller, because the exit code is then not the runner's.
+_RUNNER_PREFIX = r"[\"']?(?:[^\s\"']*[/\\])?"
+_RE_TEST_RUNNER = re.compile(
+    r"^" + _RUNNER_PREFIX + r"(?:"
+    r"pytest|py\.test|tox|nosetests|ctest|rspec|phpunit"
+    r"|python[\d.]*(?:\.exe)?[\"']?\s+-m\s+(?:pytest|unittest|tox)"
+    r"|(?:npm|yarn|pnpm)(?:\.cmd)?\s+(?:run\s+)?test|npm\s+t"
+    r"|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test"
+    r")(?:\.exe)?(?=$|[\s\"'])", re.IGNORECASE)
+_RE_TEST_SCRIPT = re.compile(
+    r"^" + _RUNNER_PREFIX + r"python[\d.]*(?:\.exe)?[\"']?\s+(?:-\w+\s+)*"
+    r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
+    r"(?=$|[\s\"'])", re.IGNORECASE)
+_RE_EXIT_CODE = re.compile(r"<exit_code>\s*(-?\d+)\s*</exit_code>")
+_RE_RUN_STATUS = re.compile(r"<status>([^<]*)</status>")
+
+
+def is_test_command(command: str) -> bool:
+    """True when *command* is one test run whose exit code is the runner's: no
+    pipe or ';' or line break, and the last ``&&`` part runs a test runner."""
+    text = str(command or "").strip()
+    if not text or any(c in text for c in "|;\r\n"):
+        return False
+    last = text.split("&&")[-1].strip()
+    return bool(_RE_TEST_RUNNER.match(last) or _RE_TEST_SCRIPT.match(last))
+
+
+def read_test_run(tool: str, command: str, result) -> Optional[dict]:
+    """What one finished call says about the project's tests, as
+    ``{"state": "passed" | "failed" | "did not finish", "detail": str}``, or
+    None when the call is not a test run or its result cannot be read."""
+    if tool == "run_tests":
+        output = result.output or ""
+        status = _RE_RUN_STATUS.search(output)
+        if status is not None:
+            text = status.group(1).strip()
+            if text.startswith("passed"):
+                return {"state": "passed", "detail": ""}
+            if text.startswith("failed"):
+                return {"state": "failed",
+                        "detail": text[len("failed"):].strip(" ()")}
+            return ({"state": "failed", "detail": text} if not result.ok
+                    else None)
+    elif tool == "run_shell" and is_test_command(command):
+        code = _RE_EXIT_CODE.search(result.output or "")
+        if code is not None:
+            if code.group(1) == "0":
+                return {"state": "passed", "detail": ""}
+            return {"state": "failed", "detail": f"exit {code.group(1)}"}
+    else:
+        return None
+    head = (result.output or "").lstrip()
+    if not result.ok and head.startswith(
+            ("Test run killed", "Test run timed out", "Command killed",
+             "Command timed out")):
+        return {"state": "did not finish",
+                "detail": "timed out" if "timed out" in head[:40] else "stopped"}
+    return None
+
+
 def _executed_forms(tool: str, command: str) -> list[str]:
     """*command* plus the text the platform shell actually runs for it, for
     the shell tools (``tools.shell.executed_forms``); *command* alone for any
@@ -1143,6 +1205,10 @@ class _ExecutionMixin:
                 self._writing_commands += 1
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
+        if call.name in ("run_tests", "run_shell"):
+            run = read_test_run(call.name, str(call.args.get("command", "")), result)
+            if run is not None:
+                self._last_test_run = run
 
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
