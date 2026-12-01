@@ -6,6 +6,7 @@ and message assembly. Mixed into Agent."""
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from pathlib import Path
@@ -17,7 +18,8 @@ from ..display import (
     print_reasoning_token, print_status, print_streaming_done,
     print_streaming_token, print_thinking, spinner_available,
 )
-from ..parser import _EXPLICIT_FENCE_LANGS, _try_parse_body, invented_result_at
+from ..parser import (
+    _EXPLICIT_FENCE_LANGS, _try_parse_body, invented_result_at, unfinished_call)
 from .constants import (
     _COMPACT_AUTO_RATIO, _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
@@ -308,6 +310,65 @@ _RE_ARGUMENTS_KEY = re.compile(
 
 # Seconds between two reports of a call that is still being written.
 _CALL_PROGRESS_INTERVAL_S = 10.0
+
+
+# Longest run of blank characters (spaces, tabs, newlines, and their JSON
+# escapes) in the repo's own sources and tests is 83; a call whose tail is a
+# run this long is a loop, not code.
+_RUNAWAY_BLANK_CHARS = 600
+# A tail this long made of one short unit repeated over and over.
+_RUNAWAY_REPEAT_CHARS = 1200
+_RUNAWAY_MAX_PERIOD = 16
+_RUNAWAY_REPEAT_STEP = 100
+
+_log = logging.getLogger(__name__)
+
+
+class _RunawayGuard:
+    """Spots a reply that has fallen into a loop inside an open tool call: a
+    long run of blank characters, or one short unit repeated, with the call
+    still unfinished. ``feed`` returns a reason once it sees one, else ""."""
+
+    def __init__(self, tool_names: set) -> None:
+        self._tool_names = tool_names
+        self._blank = 0
+        self._escape = False
+        self._next_blank_check = _RUNAWAY_BLANK_CHARS
+        self._seen = ""
+        self._next_repeat_check = _RUNAWAY_REPEAT_CHARS
+
+    def feed(self, chunk: str) -> str:
+        self._seen += chunk
+        for c in chunk:
+            if c in " \t\r\n":
+                self._blank += 1
+            elif c == "\\":
+                self._escape = True
+                continue
+            elif self._escape and c in "ntr":
+                self._blank += 2
+            else:
+                self._blank = 0
+            self._escape = False
+        if self._blank >= self._next_blank_check:
+            self._next_blank_check = self._blank + _RUNAWAY_BLANK_CHARS
+            if self._in_open_call():
+                return f"{self._blank} blank characters in a row"
+        if len(self._seen) >= self._next_repeat_check:
+            self._next_repeat_check = len(self._seen) + _RUNAWAY_REPEAT_STEP
+            window = self._seen[-_RUNAWAY_REPEAT_CHARS:]
+            for period in range(1, _RUNAWAY_MAX_PERIOD + 1):
+                if window[period:] == window[:-period] and self._in_open_call():
+                    return (f"{len(window)} characters of one "
+                            f"{period}-character unit repeated")
+        return ""
+
+    def _in_open_call(self) -> bool:
+        try:
+            return bool(unfinished_call(self._seen, self._tool_names))
+        except Exception:
+            _log.debug("runaway guard: call check failed", exc_info=True)
+            return False
 
 
 class _CallProgress:
@@ -2166,9 +2227,17 @@ ws     ::= [ \t\n\r]*
 
         def _tapped_stream():
             raw_seen = ""
+            guard = _RunawayGuard(tool_names)
             for chunk in raw_stream:
                 raw_seen += chunk
                 yield chunk
+                runaway = guard.feed(chunk)
+                if runaway:
+                    _log.info("coder reply stopped inside a tool call: %s", runaway)
+                    self._audit.notice(
+                        "runaway_generation",
+                        f"the reply was stopped inside a tool call: {runaway}")
+                    return
                 if self.stop_pending or (
                         "<tool_result" in chunk or "<tool_result" in raw_seen[-60:]
                         ) and invented_result_at(raw_seen, tool_names) >= 0:
