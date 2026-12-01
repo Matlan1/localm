@@ -275,7 +275,7 @@ def test_patch_mode_calls_are_audited_and_listed_as_changed(tmp_path, monkeypatc
     files = agent.changed_files()
     assert [f["path"] for f in files] == ["new.py"]
     assert files[0]["captured"] is True and files[0]["created"] is False
-    assert agent.changed_files(include_captured=False) == []
+    assert agent._written_files() == []
     called, resulted = _balanced(_events(log))
     assert called == resulted == ["write_file"]
 

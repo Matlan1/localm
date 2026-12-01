@@ -342,7 +342,8 @@ class _SessionMixin:
             return
         if self.mode == SessionMode.PRIVACY or self.restricted:
             return
-        changed = self.changed_files(include_captured=False)
+        changed = self.changed_files()
+        changed = [f for f in changed if not f.get("captured")]
         diff_override = None
         if not changed:
             # run_shell writes (git apply, formatters, codegen) are invisible to

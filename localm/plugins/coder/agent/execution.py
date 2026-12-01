@@ -260,6 +260,7 @@ class _ExecutionMixin:
         _project_map: Any
         patch_mode: bool
         _user_declines: int
+        _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool
         _stop_requested: bool
