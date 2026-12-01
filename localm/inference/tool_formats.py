@@ -1165,6 +1165,8 @@ def apply_choice(calls: list[NativeCall], index: int, choice: str) -> list[Nativ
         chosen = replace(call, alternative=None, unchecked=False)
         return [*calls[:index], chosen, *calls[index + 1:]]
     alt = call.alternative
+    if alt is None:
+        raise ValueError(f"no reading {choice!r} for call {index}")
     chosen = replace(call, args=alt.args, params=alt.params, end=alt.end,
                      raw=alt.raw, alternative=None, unchecked=False)
     rest = [c for c in calls[index + 1:] if c.contingent_on != index]

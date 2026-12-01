@@ -418,8 +418,7 @@ def model_capabilities(name: str, *, reg: Optional[dict] = None,
     if out[TOOL_USE] is None:
         out[TOOL_USE] = _template_signals(name, reg, TOOL_USE)[0]
     out[CONTEXT_LENGTH] = model_context_length(name, reg=reg)
-    out[TOOL_FORMAT] = model_tool_format(name, reg=reg)
-    return out
+    return {**out, TOOL_FORMAT: model_tool_format(name, reg=reg)}
 
 
 def models_with_capability(capability: str, *, reg: Optional[dict] = None,
