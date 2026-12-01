@@ -62,7 +62,7 @@ def test_a_success_claim_over_a_failed_test_run_is_flagged(tmp_path):
         "All tests pass. The task is fully accomplished.",
     ])
     assert "last test run: FAILED (exit 1)" in result
-    assert "[not finished: this answer reports success, but the last test run failed" in result
+    assert "[not finished: the last test run failed (exit 1) and this answer does not say so]" in result
     assert agent._last_run_ok is False
 
 
@@ -192,6 +192,7 @@ def test_test_command_detection(command, expected):
 def test_failure_acknowledgement_wording():
     assert acknowledges_failure("The test still fails.")
     assert acknowledges_failure("2 tests failed and I could not fix them")
+    assert acknowledges_failure("The test session ended without finding any tests; there may be an issue.")
     assert not acknowledges_failure("All tests pass, no failures.")
     assert not acknowledges_failure("Fixed it. 0 errors now.")
     assert forbids_running_code("Do not run anything else.")

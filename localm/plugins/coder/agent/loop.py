@@ -77,6 +77,8 @@ _RE_NO_FAILURE = re.compile(
 _RE_FAILURE_WORD = re.compile(
     r"\b(?:fail(?:s|ed|ing|ure|ures)?|not\s+pass(?:ing|es)?|(?:does|do|did)n'?t\s+pass"
     r"|still\s+(?:broken|red|wrong|open)|broken|unsolved|unresolved|errors?"
+    r"|issues?|problems?|unable|cannot|can't|could\s+not|couldn't|no\s+tests\s+(?:were\s+)?(?:ran|run|found|collected)"
+    r"|not\s+able|doesn'?t\s+work|did\s+not\s+work"
     r"|not\s+(?:yet\s+)?(?:fixed|resolved|working|complete|finished|done))\b",
     re.IGNORECASE)
 
@@ -1853,9 +1855,9 @@ class _LoopMixin:
         if unfinished:
             self._last_run_ok = False
         elif (run := self._last_test_run) and self._claims_success_over_failed_tests(response):
-            unfinished = ("\n\n[not finished: this answer reports success, but the "
-                          "last test run failed "
-                          f"({describe_test_run(run)})]")
+            unfinished = ("\n\n[not finished: the last test run failed "
+                          f"({run['detail'] or 'exit code not read'}) and this answer does "
+                          "not say so]")
             self._last_run_ok = False
             self._audit.notice("claim_over_failed_tests", unfinished.strip())
         final_text = (response + enforcement + unfinished + not_run + unverified
