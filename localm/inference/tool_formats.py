@@ -875,7 +875,7 @@ def _typed_value(value: str, schema: Any) -> Any:
         if kind == "number":
             try:
                 num = json.loads(t)
-            except ValueError:
+            except (ValueError, RecursionError):
                 num = None
             if isinstance(num, (int, float)) and not isinstance(num, bool):
                 return num

@@ -282,6 +282,12 @@ class TestTypedValues:
         assert self._args(n="forty")["n"] == "forty"
         assert self._args(items="not a list")["items"] == "not a list"
 
+    def test_hostile_nesting_stays_text(self):
+        deep = "[" * 200_000
+        args = self._args(x=deep, items=deep, obj="{" * 200_000)
+        assert args == {"x": deep, "items": deep, "obj": "{" * 200_000}
+        assert self._args(items="[" * 30_000 + "]" * 30_000)["items"] == "[" * 30_000 + "]" * 30_000
+
     def test_null_is_none_for_a_non_string_parameter(self):
         assert self._args(n="null")["n"] is None
 
