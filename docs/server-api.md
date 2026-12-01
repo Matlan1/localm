@@ -111,12 +111,15 @@ in all), `encoding_image`, `encoding_image_gpu`, `encoding_image_cpu`,
 `audio_cpu_retry`, `loading_model`, `growing_context`, `recalling_memory`,
 `downloading_embedder` (the embedding model memory recall needs, on its first
 download), `chat_hooks` (chat plugins' inlet hooks are running),
-`checking_grammar`, `generating` and `loading_beside` (the model loads beside
+`checking_grammar`, `generating`, `loading_beside` (the model loads beside
 models that could not be unloaded, so part of it runs on the CPU; its delta also
 carries `status_args` with `model`, the name of the model, and `resident`, the quoted names of those
-models), and `loading_routed` (capability routing loads another model for this request because the
+models), `loading_routed` (capability routing loads another model for this request because the
 current one lacks what it needs; its delta also carries `status_args` with `model`, the model being
-loaded, `current`, the model that lacks it, and `needs`, what it lacks in words). A streaming request that is compacted
+loaded, `current`, the model that lacks it, and `needs`, what it lacks in words),
+`load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
+carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all) and
+`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
 `finish_reason: "error"` instead of an HTTP 413.

@@ -300,3 +300,25 @@ test("statusLabel keeps the server text when a status code's args are missing", 
   assert.equal(window.statusLabel("Loading model...", "loading_model"), "Modell wird geladen…");
 });
 
+
+test("load_degraded and window_short take the warning style and a localized label", async () => {
+  const window = await loadGerman();
+  const doc = window.document;
+  const body = doc.createElement("div");
+  body.className = "msg-body";
+  doc.body.appendChild(body);
+
+  window.updateStatusIndicator(body, "'m' runs partly from disk or the CPU (20 of 40 layers on the GPU): ...",
+    "load_degraded", { model: "m", offloaded: "20", total: "40" });
+  const ind = body.querySelector(".msg-status-indicator");
+  assert.match(ind.querySelector(".status-text").textContent, /^'m' läuft teilweise von der Festplatte/);
+  assert.ok(ind.classList.contains("st-warn"), "load_degraded uses the warning style");
+
+  window.updateStatusIndicator(body, "The context window could not grow: ...",
+    "window_short", { have: "8192", wanted: "32768" });
+  assert.match(ind.querySelector(".status-text").textContent, /^Das Kontextfenster konnte nicht wachsen: Es fasst 8192 Tokens/);
+  assert.ok(ind.classList.contains("st-warn"), "window_short uses the warning style");
+
+  window.removeStatusIndicator(body);
+  body.remove();
+});

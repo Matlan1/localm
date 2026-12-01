@@ -194,6 +194,8 @@
   "chat.status.growingContext": "Recargando el modelo con una ventana de contexto mayor…",
   "chat.status.loadingRouted": "Cargando '{model}' para esta solicitud: a '{current}' le falta {needs}…",
   "chat.status.loadingBeside": "Cargando '{model}' junto a {resident}, sin poder liberar memoria: no hay suficiente memoria de GPU libre, así que una parte se ejecutará en la CPU (más lento)…",
+  "chat.status.loadDegraded": "'{model}' se ejecuta en parte desde el disco o la CPU ({offloaded} de {total} capas en la GPU): la generación será lenta; libere memoria o elija un modelo más pequeño",
+  "chat.status.windowShort": "La ventana de contexto no pudo crecer: contiene {have} tokens y esta solicitud necesitaba {wanted}; libere memoria o elija un modelo más pequeño para una ventana más larga",
   "chat.status.loadingModel": "Cargando modelo…",
   "chat.status.processing": "Procesando el prompt…",
   "chat.status.processingLayers": "Procesando el prompt… (capa {done} de {total})",
