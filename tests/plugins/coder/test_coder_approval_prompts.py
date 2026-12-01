@@ -583,34 +583,37 @@ def test_eof_at_the_plan_and_question_prompts_is_audited_as_no_answer(
 
 # --- no early refusal skips the audit ----------------------------------------
 
-def _early_returns_without_audit() -> list[int]:
+def _early_returns_without_audit(source=None, name="_execute_tool_body") -> list[int]:
     import ast
     import inspect
     from localm.plugins.coder.agent import execution
 
-    tree = ast.parse(inspect.getsource(execution))
+    tree = ast.parse(source if source is not None else inspect.getsource(execution))
     func = next(n for n in ast.walk(tree)
-                if isinstance(n, ast.FunctionDef) and n.name == "_execute_tool_body")
+                if isinstance(n, ast.FunctionDef) and n.name == name)
 
-    def calls(node, attr):
-        return any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
-                   and c.func.attr == attr for c in ast.walk(node))
+    def method_call(node, attr):
+        return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == attr)
 
-    first_audit = min(
-        c.lineno for c in ast.walk(func)
-        if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
-        and c.func.attr == "_audit_tool_call")
+    def audits(stmt):
+        return (isinstance(stmt, ast.Expr) and method_call(stmt.value, "_audit_refused"))
+
+    first_audit = min(c.lineno for c in ast.walk(func)
+                      if method_call(c, "_audit_tool_call"))
     missing: list[int] = []
 
     def visit(body):
         for i, stmt in enumerate(body):
             if isinstance(stmt, ast.Return) and stmt.lineno < first_audit:
-                if not any(calls(prev, "_audit_refused") for prev in body[:i]):
+                if not any(audits(prev) for prev in body[:i]):
                     missing.append(stmt.lineno)
-            for field in ("body", "orelse", "finalbody"):
-                child = getattr(stmt, field, None)
-                if isinstance(child, list) and child and isinstance(child[0], ast.stmt):
-                    visit(child)
+            blocks = [getattr(stmt, f, None) for f in ("body", "orelse", "finalbody")]
+            blocks += [h.body for h in getattr(stmt, "handlers", [])]
+            blocks += [c.body for c in getattr(stmt, "cases", [])]
+            for block in blocks:
+                if isinstance(block, list) and block and isinstance(block[0], ast.stmt):
+                    visit(block)
 
     visit(func.body)
     return missing
@@ -620,7 +623,7 @@ def test_every_return_before_the_audited_call_audits_the_refusal_first():
     assert _early_returns_without_audit() == []
 
 
-def test_the_early_return_scan_sees_an_unaudited_return(monkeypatch):
+def test_the_early_return_scan_sees_an_unaudited_return():
     import inspect
     from localm.plugins.coder.agent import execution
 
@@ -629,5 +632,24 @@ def test_the_early_return_scan_sees_an_unaudited_return(monkeypatch):
         'self._audit_refused(call, "not run: disabled for this session")',
         "pass", 1)
     assert broken != real
-    monkeypatch.setattr(inspect, "getsource", lambda _obj: broken)
-    assert len(_early_returns_without_audit()) == 1
+    assert len(_early_returns_without_audit(broken)) == 1
+
+
+_SYNTHETIC = """
+def gate(self, a, c):
+    if a:
+        self._audit_refused(c, "x")
+        return 1
+    try:
+        pass
+    except Exception:
+        return 2
+    return 3
+    self._audit_tool_call(c)
+"""
+
+
+def test_the_early_return_scan_rejects_returns_after_an_audited_branch():
+    lines = {n: _SYNTHETIC.splitlines()[n - 1].strip()
+             for n in _early_returns_without_audit(_SYNTHETIC, "gate")}
+    assert sorted(lines.values()) == ["return 2", "return 3"]
