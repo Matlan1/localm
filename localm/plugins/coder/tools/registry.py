@@ -262,7 +262,12 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "immediately, without waiting for it to finish. Use for a dev server "
             "you then want to talk to, a long build, or a watcher; poll it with "
             "check_shell_job and stop it with kill_shell_job. Use run_shell "
-            "instead when you just need the command's result."
+            "instead when you just need the command's result. A background job "
+            "never outlives localm: it is stopped when localm exits, and a "
+            "one-shot run exits right after your final answer. So never tell "
+            "the user a job is still running or will stay running after you "
+            "finish; say it stops with the run, and give them the command to "
+            "start it themselves."
         ),
         params={
             "command": {"type": "string", "description": "Shell command", "required": True},
@@ -477,7 +482,9 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         description=(
             "Start a sub-agent in the background and get a job id back immediately, "
             "so you can keep working while it runs. Check it with check_agent_job. "
-            "Use spawn_agent instead when you need the result before continuing."
+            "Use spawn_agent instead when you need the result before continuing. "
+            "A background sub-agent is stopped when localm exits, which for a "
+            "one-shot run is right after your final answer."
         ),
         params={
             "task":      {"type": "string", "description": "What the sub-agent should do",  "required": True},

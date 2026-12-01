@@ -745,7 +745,9 @@ def tool_spawn_agent_background(
         f"its own worktree on branch '{info['branch']}'.\n"
         f"Check it with check_agent_job('{job.id}'); its result is also folded "
         "in automatically at the start of a later turn. Its changes land on that "
-        "branch and are NEVER merged into your working tree automatically.",
+        "branch and are NEVER merged into your working tree automatically. "
+        "It is stopped when localm exits, which for a one-shot run is right "
+        "after your final answer.",
         summary=f"sub-agent '{name}' started in background ({job.id})",
     )
 
