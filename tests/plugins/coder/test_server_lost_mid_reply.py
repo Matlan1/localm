@@ -30,7 +30,7 @@ class _Cutter(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     mode = "stream"
 
-    def log_message(self, *_a):
+    def log_message(self, format, *args):
         pass
 
     def do_GET(self):

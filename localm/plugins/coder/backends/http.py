@@ -266,7 +266,7 @@ def _lost_server_error(exc: BaseException, url: str, *,
 def _guarded_lines(resp, url: str) -> Iterator:
     """``resp.iter_lines()`` where a connection that breaks mid-reply raises
     the CoderServerError of :func:`_lost_server_error`."""
-    lines = resp.iter_lines()
+    lines = iter(resp.iter_lines())
     while True:
         try:
             line = next(lines)
