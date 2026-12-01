@@ -1383,7 +1383,9 @@ class _LoopMixin:
                               and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
                     st.partial_notice_count += 1
-                    result_blocks.append(self._cut_off_note(cut_off, interactive))
+                    result_blocks.append(self._cut_off_note(
+                        cut_off, interactive,
+                        self._ran_away(response, tool_names)))
                 elif as_command or looks_like_tool_attempt(leftover, tool_names):
                     if st.partial_notice_count < _MAX_TOOL_REPAIRS:
                         st.partial_notice_count += 1
@@ -1642,9 +1644,36 @@ class _LoopMixin:
             self._reply_limit = current * 2
         return max(current, self._reply_limit or 0)
 
-    def _cut_off_note(self, name: str, interactive: bool) -> str:
+    @staticmethod
+    def _ran_away(response: str, tool_names) -> str:
+        """The reason the runaway guard gives for *response* (a call that fell
+        into a loop and was stopped early), "" for a reply that simply ran out
+        of room. The same detector that stopped the stream reads the reply it
+        left behind, so the two cases are told apart wherever a note is built."""
+        from .context import _RunawayGuard
+        return _RunawayGuard(set(tool_names)).feed(response or "")
+
+    def _cut_off_note(self, name: str, interactive: bool, ran_away: str = "") -> str:
         """Tell the model, and the person, that the reply ended in the middle of
-        a call to *name*."""
+        a call to *name*. A reply stopped because the call kept repeating
+        (*ran_away* holds the reason) gets its own note and keeps the limit:
+        more room would only let the same loop run longer."""
+        if ran_away:
+            self._audit.notice("call_runaway",
+                               f"a {name} call kept repeating and was stopped: {ran_away}")
+            self._emit("info", text=(
+                f"a {name} call kept repeating, so it was stopped and not run"))
+            if interactive:
+                _agent.print_warning(
+                    f"  A {name} call kept repeating, so it was stopped and "
+                    "not run. The model was told.")
+            return ("[tool-call format] Your " + name + " call kept repeating "
+                    f"itself ({ran_away}), so it was stopped and was NOT run. "
+                    "The reply limit is unchanged. Do not send that call "
+                    "again: write a shorter call that ends, with only the text "
+                    "that is really needed. For a long file, write the first "
+                    "part with write_file, then add each next part with "
+                    "edit_file.")
         before = self._reply_limit or self.gen_kwargs.get("max_tokens")
         now = self._raise_reply_limit()
         limit = (f" One reply can be at most {before} tokens long."
@@ -1755,7 +1784,8 @@ class _LoopMixin:
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             st.cut_off_count += 1
             self._add_assistant(response)
-            self._add_user(self._cut_off_note(cut_off, interactive))
+            ran_away = self._ran_away(response, tool_names)
+            self._add_user(self._cut_off_note(cut_off, interactive, ran_away))
             return (False, "")
         if (
             not cut_off
@@ -1814,6 +1844,9 @@ class _LoopMixin:
                 f"the run ended on a tool call that could not be used after "
                 f"{tries} attempts")
             notice = (
+                f"[Stopped: my {cut_off} call kept repeating itself and was "
+                "stopped, so it was not run."
+                if cut_off and self._ran_away(response, tool_names) else
                 f"[Stopped: my {cut_off} call kept ending before the call was "
                 "complete, so it was not run."
                 if cut_off else
