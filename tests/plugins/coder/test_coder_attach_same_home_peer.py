@@ -187,3 +187,93 @@ def test_declining_the_offer_loads_its_own_copy(world, monkeypatch):
     _build(mine)
     assert spawned
     assert str(peer.port) in asked[0] and "other" in asked[0]
+    assert not [r for r in peer.requests if r[2]], "no credential before the answer"
+
+
+def test_credential_is_sent_only_after_the_user_agreed(world, monkeypatch):
+    start, home, mine = world
+    peer = start()
+    _no_spawn(monkeypatch)
+    monkeypatch.setattr(_main.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(_main.sys.stdout, "isatty", lambda: True, raising=False)
+    seen_at_question = []
+    monkeypatch.setattr(
+        click, "confirm",
+        lambda text, default=None: seen_at_question.append(
+            [r for r in peer.requests if r[2]]) or True)
+    backend = _build(mine)
+    assert seen_at_question == [[]]
+    assert f":{peer.port}/v1" in backend._base_url
+    assert ("GET", "/v1/models", "Bearer peer-token") in peer.requests
+
+
+def test_attached_backend_pins_the_peer_model(world, monkeypatch):
+    start, home, mine = world
+    start()
+    _no_spawn(monkeypatch)
+    backend = _build(mine)
+    assert backend.attached_to_other_folder is True
+    backend.model_pinned = False
+    _main._apply_backend_pin(backend, False)
+    assert backend.model_pinned is True, "the run's own pin setting cannot unpin it"
+
+
+def test_a_backend_for_the_own_folder_follows_the_pin_option(monkeypatch):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:1/v1", "m", localm_server=True)
+    _main._apply_backend_pin(backend, False)
+    assert backend.model_pinned is False
+    _main._apply_backend_pin(backend, True)
+    assert backend.model_pinned is True
+
+
+def test_a_listener_run_by_another_user_gets_no_credential(world, monkeypatch):
+    import localm.listeners as listeners
+    start, home, mine = world
+    peer = start()
+    monkeypatch.setattr(listeners, "port_owned_by_current_user",
+                        lambda port, dial="127.0.0.1", **kw: False)
+    assert _main._same_home_peer_with_model(home, mine, "Big-Model", "k", False) is None
+    assert peer.requests == []
+
+
+def _spawn_only(monkeypatch):
+    spawned = []
+
+    class _P:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    monkeypatch.setattr("subprocess.Popen",
+                        lambda cmd, **kw: spawned.append(cmd) or _P())
+    return spawned
+
+
+def test_same_root_attach_uses_an_instance_whose_listener_is_ours(world, monkeypatch):
+    start, home, mine = world
+    peer = start(root=mine)
+    spawned = _spawn_only(monkeypatch)
+    backend = _build(mine)
+    assert not spawned
+    assert f":{peer.port}/v1" in backend._base_url
+
+
+def test_same_root_attach_sends_no_token_to_a_listener_not_ours(world, monkeypatch):
+    import localm.listeners as listeners
+    start, home, mine = world
+    peer = start(root=mine)
+    monkeypatch.setattr(listeners, "port_owned_by_current_user",
+                        lambda port, dial="127.0.0.1", **kw: False)
+    spawned = []
+
+    def stop_at_spawn(cmd, **kw):
+        spawned.append(cmd)
+        raise SystemExit(0)
+
+    monkeypatch.setattr("subprocess.Popen", stop_at_spawn)
+    with pytest.raises(SystemExit):
+        _build(mine)
+    assert spawned, "its own server is started instead"
+    assert not [r for r in peer.requests if r[2]], "no credential reached it"

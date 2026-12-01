@@ -265,6 +265,13 @@ loads the model itself. Reached with any other key, that instance records at
 its own mode as checked before each request, so a change it makes to its own
 mode while a request is running is not covered.
 
+`localm coder` run for another project folder can also use the model another
+instance of the same home has loaded (see `docs/cli.md`). That is a client
+request to that instance, like the coder's attach to the instance of its own
+folder: the request names the session mode of the coder run, and the instance
+records at its own mode, no less private than that. Its project folder is shown
+only to the local operator.
+
 ### The list of running processes
 
 In every session mode each running localm process, and each long-lived program it

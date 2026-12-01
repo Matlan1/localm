@@ -837,7 +837,7 @@ def attach_target(home: Path, root_dir: str,
 
     A CLI chat / coder client uses this to talk to the running instance's ``/v1``
     (with its registry ``token``) instead of starting its own server + model.
-    Returns ``{base_url, token, port, scheme, mode}`` (loopback - same
+    Returns ``{base_url, token, port, host, scheme, mode}`` (loopback - same
     machine). *exclude_ids* and *launch_tag* as for find_attachable."""
     entry = find_attachable(home, root_dir, probe=probe, exclude_ids=exclude_ids,
                             launch_tag=launch_tag)
@@ -850,6 +850,7 @@ def attach_target(home: Path, root_dir: str,
         "base_url": f"{scheme}://{_h}:{entry.get('port')}/v1",
         "token": entry.get("token"),
         "port": entry.get("port"),
+        "host": entry.get("host"),
         "scheme": scheme,
         "mode": entry.get("mode"),
     }

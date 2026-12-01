@@ -152,3 +152,19 @@ def active_model_if_requested(base_url: str, token: Optional[str],
             base_url, token, active, model):
         return active
     return None
+
+
+def requested_model_state(base_url: str, token: Optional[str],
+                          model: str) -> tuple[str, Optional[str]]:
+    """What the server at *base_url* (its ``/v1`` root) holds, read without
+    switching it, as ``(state, name)``: ``("match", name)`` when it serves
+    *model* under *name*, ``("other", name)`` when it serves another model,
+    ``("empty", None)`` when it answered with no model loaded and
+    ``("unknown", None)`` when its model list cannot be read with *token* (a
+    server that wants a credential answers this to a request without one)."""
+    from .http_engine import remote_model_status
+    state, active = remote_model_status(base_url, token)
+    if state != "loaded" or not active:
+        return state, None
+    found = active_model_if_requested(base_url, token, model)
+    return ("match", found) if found else ("other", active)
