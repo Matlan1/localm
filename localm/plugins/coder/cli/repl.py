@@ -347,6 +347,10 @@ def _repl(agent: Agent) -> None:
             if agent.verbose:
                 traceback.print_exc()
 
+        if getattr(agent, "quit_requested", False) is True:
+            console.print("[dim]Bye.[/dim]")
+            break
+
 
 def _project_path(agent: Agent, arg: str) -> Path:
     """*arg* as a path; a relative one is taken from the project directory."""

@@ -20,7 +20,8 @@ from typing import TYPE_CHECKING, Any, Optional
 import localm.plugins.coder.agent as _agent
 from ..display import (
     ActivitySpinner, console, consume_confirm_always,
-    consume_prompt_ended, consume_reject_reason, offering_session_allow, print_info, print_progress_tool_call,
+    PROMPT_EXIT, consume_prompt_ended, consume_reject_reason, offering_session_allow,
+    print_info, print_progress_tool_call,
     requiring_exact_approval,
     print_tool_call, print_tool_error, print_tool_result, reset_diff_preview,
     tool_call_text,
@@ -303,6 +304,9 @@ class _ExecutionMixin:
     # run was told to stop (read by the loop's stopped text).
     _reject_run: int = 0
     _stop_reason: str = ""
+    # True once the user typed an exit command at an approval prompt: the
+    # terminal REPL quits after the run that was stopped.
+    quit_requested: bool = False
 
     def _scope_rel(self, value: str) -> Optional[str]:
         """
@@ -1324,10 +1328,13 @@ class _ExecutionMixin:
         """Stop this run, and every run blocked on it, because an approval
         prompt ended without an answer: nobody is there to ask. The loop ends
         at its next check with "[stopped: <reason>]"."""
+        quit_session = reason == PROMPT_EXIT
         agent = self
         while agent is not None:
             agent._stop_requested = True
             agent._stop_reason = reason
+            if quit_session:
+                agent.quit_requested = True
             if agent.detached:
                 break
             agent = getattr(agent, "parent", None)

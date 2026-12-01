@@ -300,3 +300,32 @@ def test_a_compaction_step_writes_an_audit_notice(tmp_path, monkeypatch):
     notices = [e["data"] for e in _events(log) if e["type"] == "notice"]
     assert {"kind": "compaction",
             "message": "Compacting the session history to free context..."} in notices
+
+
+# --- quitting from a prompt --------------------------------------------------
+
+def test_exit_at_an_approval_prompt_quits_the_repl(tmp_path, monkeypatch):
+    from localm.plugins.coder.cli import repl as repl_mod
+    agent, backend = _agent(tmp_path, [_tc("write_file", path="a.py", content="x = 1\n"), "Done."])
+    asked = _answers(monkeypatch, ["Make a.py", "/exit", "a second task", "n"])
+    printed: list[str] = []
+    real_print = repl_mod.console.print
+
+    def recording_print(*args, **kwargs):
+        printed.append(str(args[0]) if args else "")
+        return real_print(*args, **kwargs)
+
+    monkeypatch.setattr(repl_mod.console, "print", recording_print)
+    repl_mod._repl(agent)
+    assert backend.calls == 1
+    assert not any("a second task" in str(m["content"]) for m in agent._messages)
+    assert len(asked) == 2
+    assert any("Bye." in line for line in printed)
+    assert not (tmp_path / "a.py").exists()
+
+
+def test_eof_at_an_approval_prompt_does_not_set_quit(tmp_path, monkeypatch):
+    agent, _ = _agent(tmp_path, [_tc("write_file", path="a.py", content="x = 1\n"), "Done."])
+    _answers(monkeypatch, [])
+    agent.chat("make a.py")
+    assert agent.quit_requested is False
