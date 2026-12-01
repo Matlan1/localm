@@ -522,7 +522,7 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py]")
+            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 1\n"
 
     def test_footer_reports_search_replace_changes(self, tmp_path):
@@ -566,7 +566,7 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write two files")
         assert result == (
-            "Done.\n\n[session record: 2 file(s) changed: a.py, b.py]")
+            "Done.\n\n[session record: 2 file(s) changed: a.py, b.py; 2 file(s) created: a.py, b.py]")
 
     def test_footer_not_stored_in_assistant_history(self, tmp_path):
         """The stored conversation history must stay an ACCURATE record of
@@ -612,7 +612,7 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write and verify app.py")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py; verify: passed]")
+            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; verify: passed]")
         assert agent._last_verify_state == "passed"
 
     def test_footer_reports_an_inconclusive_verify_state(self, tmp_path):
@@ -639,7 +639,7 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py; "
+            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
             "verify: inconclusive]")
         assert agent._last_verify_state == "inconclusive"
 
@@ -666,7 +666,7 @@ class TestGroundingFooter:
             result = agent.run_task("write app.py")
         assert "[verification FAILED]" in result
         assert result.endswith(
-            "[session record: 1 file(s) changed: app.py; verify: failed]")
+            "[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; verify: failed]")
         assert agent._last_verify_state == "failed"
 
     def test_no_verify_state_omitted_when_verify_cmd_not_configured(self, tmp_path):
