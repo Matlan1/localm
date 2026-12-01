@@ -27,6 +27,7 @@
 | `_runner.py` | Subprocess isolation for the whole GGUF model lifecycle (load, generate, tokenize, grammar-check, unload), so a native abort in the child kills only that child |
 | `_worker.py` | `GgufWorker`: owns the real native model; runs only inside the isolated child process spawned by `_runner.py` |
 | `_sizing.py` | VRAM measurement and load-sizing logic shared by `GgufBackend` (preflight checks before spawning) and `GgufWorker` (mid-generation context-grow checks) |
+| `_gpu_targets.py` | Checks the installed ROCm runtime's GPU kernels against the card's gfx target after a native fault, so the error can name the unsupported card and the `localm setup-llama` command that fixes it |
 | `_vram_probe.py` | Standalone daemon entry point that answers the native ggml backend's VRAM-view query out-of-process, so a native abort inside the query cannot take down the caller |
 | `__init__.py` | Exports `LlamaCpp` |
 
