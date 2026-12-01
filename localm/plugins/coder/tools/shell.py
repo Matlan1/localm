@@ -532,6 +532,13 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
     return "\n".join(lines), summary, trunc, st
 
 
+BACKGROUND_LIFETIME_NOTE = (
+    "This job is stopped when localm exits, and a one-shot run exits right "
+    "after your final answer, so do not tell the user it keeps running; say "
+    "it stops with this run and give them the command to start it themselves."
+)
+
+
 def tool_run_shell_background(
     cwd: Path,
     command: str,
@@ -578,7 +585,7 @@ def tool_run_shell_background(
             f"<pid>{job.pid}</pid>\n"
             f"<note>Started in the background. Poll it with "
             f"check_shell_job(job_id=\"{job.id}\") and stop it with "
-            f"kill_shell_job(job_id=\"{job.id}\").</note>"
+            f"kill_shell_job(job_id=\"{job.id}\"). {BACKGROUND_LIFETIME_NOTE}</note>"
         ),
         summary=f"{job.id} started $ {command[:50]}",
     )
