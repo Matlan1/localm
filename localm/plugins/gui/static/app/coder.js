@@ -593,6 +593,24 @@ function renderLiveBlock(s) {
   if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
 }
 
+// The bracketed lines the harness appends to a run's final text.
+const FINAL_NOTE_RE =
+  /\[(?:max_turns=\d+ reached|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
+
+/** The final text without the harness's trailing bracketed lines
+ *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
+export function splitFinalNotes(text) {
+  let body = String(text || "").trim();
+  const notes = [];
+  for (;;) {
+    const m = FINAL_NOTE_RE.exec(body);
+    if (!m) break;
+    notes.unshift(m[0].slice(1, -1));
+    body = body.slice(0, m.index).trim();
+  }
+  return { body, notes };
+}
+
 export function flushAssistantBlock(s) {
   // CODER-EMPTY-MODEL: when the assistant turn produced no VISIBLE text (it emitted
   // only a tool call, or its text scrubbed to nothing), drop the empty "Model" row
@@ -958,9 +976,12 @@ export function handleCoderEvent(s, ev) {
       }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
-      const reason = (ev.text || "").trim();
-      if (!ev.ok && reason && reason !== (s.lastAssistantText || "").trim()) {
-        feedAppend(s, el("div", "feed-info", reason));
+      if (!ev.ok) {
+        const { body: reason, notes } = splitFinalNotes(ev.text);
+        if (reason && reason !== (s.lastAssistantText || "").trim()) {
+          feedAppend(s, el("div", "feed-info", reason));
+        }
+        if (notes.length) feedAppend(s, el("div", "feed-info", notes.join(" · ")));
       }
       feedAppend(s, el("div", "feed-final", finalLine));
       break;
@@ -1422,7 +1443,8 @@ export async function refreshResumable() {
     if (r.ok && d.resumable) {
       const when = d.interrupted_at
         ? new Date(d.interrupted_at).toLocaleString() : t("coder.session.earlier");
-      btn.textContent = t("coder.session.continueLastDetail", { turns: d.turns, when });
+      btn.textContent = tn("coder.session.continueLastDetail", Number(d.turns) || 0,
+                           { turns: d.turns, when });
       btn.style.display = "";
     } else {
       if (r.ok && d.unreadable) {
@@ -2068,6 +2090,10 @@ export async function openEpisodesModal(view = "live") {
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const rows = (view === "archive" ? data.archived : data.episodes) || [];
     openModal(t(view === "archive" ? "coder.episodes.droppedTitle" : "coder.episodes.storedTitle"), (body) => {
+      if (data.authorized === false) {
+        body.appendChild(el("div", "sub", t("coder.episodes.ownerOnly")));
+        return;
+      }
       const tabs = el("div", "actions");
       const liveBtn = el("button", "btn-secondary", t("coder.episodes.storedTab"));
       liveBtn.onclick = () => openEpisodesModal("live");
@@ -2188,6 +2214,10 @@ export async function openHooksModal() {
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const mcpTitle = (data.mcp_servers || []).length > 0;
     openModal(t(mcpTitle ? "coder.hooks.titleMcp" : "coder.hooks.title"), (body) => {
+      if (data.authorized === false) {
+        body.appendChild(el("div", "sub", t("coder.hooks.ownerOnly")));
+        return;
+      }
       for (const w of data.warnings || []) body.appendChild(el("p", "sub", w));
       if (!data.configured) {
         body.appendChild(emptyState("book", t("coder.hooks.emptyTitle"), t("coder.hooks.emptyHint")));
@@ -2206,8 +2236,7 @@ export async function openHooksModal() {
       for (const m of servers) {
         const card = el("div", "card");
         card.appendChild(el("div", "row", m.line));
-        if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));
-        body.appendChild(card);
+        if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));        body.appendChild(card);
       }
       for (const line of data.project || []) {
         const card = el("div", "card");
@@ -2790,7 +2819,7 @@ export async function openCoderMemoryModal(s = activeSession()) {
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || r.statusText);
-        toast(t("coder.memory.remembered"));
+        toast(t(d.added === false ? "coder.memory.alreadyRemembered" : "coder.memory.remembered"));
         openCoderMemoryModal(s);
       } catch (e) { toast(t("coder.memory.addFailed") + e.message, true); }
       finally { addBtn.disabled = false; }
