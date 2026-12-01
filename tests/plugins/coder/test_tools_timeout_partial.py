@@ -126,6 +126,14 @@ class TestGoalVerifyTimeout:
     primitive, so goal.py gets the same partial-output behaviour rather than a
     bare 'timed out' message."""
 
+    @pytest.fixture(autouse=True)
+    def _program_resolves(self, monkeypatch):
+        """The launch is stubbed, so the fake program names stand for a program
+        that exists; the lookup of a missing program is tested in
+        test_undo_tells_agent.py."""
+        monkeypatch.setattr(
+            "localm.plugins.coder.verify._missing_program", lambda *_a, **_k: None)
+
     def test_partial_output_included(self, tmp_path):
         import localm.plugins.coder.cli as cli
 
