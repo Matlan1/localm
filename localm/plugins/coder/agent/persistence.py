@@ -67,6 +67,8 @@ class _PersistenceMixin:
         @property
         def disabled_tools(self) -> frozenset: ...
 
+        def _add_user(self, content: str) -> None: ...
+
     _activated_tools: frozenset
     _activated_lock: threading.Lock
 
@@ -788,7 +790,7 @@ class _PersistenceMixin:
                 return f"deleted {path} (file was new)", True
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(old)
-            lines = old.count(b"\n") + 1
+            lines = len(old.decode("utf-8", errors="replace").splitlines())
             return f"restored {path} ({lines} lines)", True
         except Exception as e:
             return f"FAILED to restore {path}: {e}", False
@@ -823,11 +825,27 @@ class _PersistenceMixin:
             (parts if ok else failures).append(desc)
 
         if len(group) == 1 and not failures:
-            return f"Undid {tool}: {parts[0]}"
-        summary = f"Undid {tool}: {len(parts)} of {len(group)} file(s) - " + "; ".join(parts)
-        if failures:
-            # A partial undo must never read as a complete one.
-            summary += ("\nWARNING: the undo did NOT fully succeed: "
-                        + "; ".join(failures)
-                        + " - these files still hold the change.")
+            summary = f"Undid {tool}: {parts[0]}"
+        else:
+            summary = (f"Undid {tool}: {len(parts)} of {len(group)} file(s) - "
+                       + "; ".join(parts))
+            if failures:
+                # A partial undo must never read as a complete one.
+                summary += ("\nWARNING: the undo did NOT fully succeed: "
+                            + "; ".join(failures)
+                            + " - these files still hold the change.")
+        self._tell_agent_of_undo(tool, parts, failures)
         return summary
+
+    def _tell_agent_of_undo(self, tool: str, parts: list[str],
+                            failures: list[str]) -> None:
+        """Add a note to the conversation saying the user undid *tool*, so the
+        model does not go on from the undone state."""
+        lines = [f"[undo] The user undid your {tool} call: " + "; ".join(parts + failures)
+                 + "."]
+        if failures:
+            lines.append("The files named FAILED still hold your change.")
+        lines.append("What you changed there is no longer in place unless it says "
+                     "FAILED. Read the file again before you rely on its content or "
+                     "report it as done.")
+        self._add_user(" ".join(lines))

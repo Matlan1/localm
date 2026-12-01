@@ -13,6 +13,11 @@ the CLI and its tests expect them.
 
 from __future__ import annotations
 
+import os
+import re
+import shlex
+import shutil
+import sys
 from pathlib import Path
 from typing import Optional, Union
 
@@ -51,6 +56,48 @@ def launch_failed(outcome) -> bool:
     return bool(getattr(outcome, "launch_failed", False))
 
 
+_SHELL_BUILTINS = frozenset({
+    ".", ":", "[", "alias", "assert", "break", "call", "cd", "chdir", "cls", "color",
+    "continue", "copy", "date", "del", "dir", "echo", "eval", "exec", "exit", "export",
+    "false", "for", "if", "md", "mkdir", "mklink", "move", "path", "popd", "pushd",
+    "pwd", "rd", "read", "ren", "rename", "rmdir", "set", "setlocal", "shift", "source",
+    "start", "test", "time", "title", "true", "type", "ulimit", "umask", "unset",
+    "ver", "verify", "vol", "wait",
+})
+
+_ENV_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def _missing_program(command: VerifyCommand, work_dir: Path) -> Optional[str]:
+    """The first word of a shell-string *command* when it names a program that
+    does not exist (not on PATH, not in *work_dir*, not a shell builtin), else
+    None. A list command is executed directly and reports a missing program
+    itself, so it is never looked up here. Any doubt (an assignment, a
+    redirect, a path, an unparsable line) answers None."""
+    if not isinstance(command, str):
+        return None
+    try:
+        words = shlex.split(command, posix=sys.platform != "win32")
+    except ValueError:
+        return None
+    if not words:
+        return None
+    first = words[0].strip("\"'")
+    if (not first or first.lower() in _SHELL_BUILTINS or _ENV_ASSIGNMENT.match(first)
+            or any(c in first for c in "/\\%$`()<>|&;*?~!{}")):
+        return None
+    try:
+        if shutil.which(first) is not None:
+            return None
+        exts = [""] + (os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";")
+                       if sys.platform == "win32" else [])
+        if any((work_dir / (first + ext)).exists() for ext in exts):
+            return None
+    except OSError:
+        return None
+    return first
+
+
 def run_verify(command: VerifyCommand, work_dir: Path,
                timeout: int = VERIFY_TIMEOUT_S) -> VerifyOutcome:
     """Run the verification *command* in *work_dir*; return (exit_code, output).
@@ -63,6 +110,10 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     spaces. Either way the harness - not the model - runs it, so its exit code is
     an un-gameable judge of success. On a timeout, any output the command
     produced before the kill is preserved."""
+    missing = _missing_program(command, work_dir)
+    if missing is not None:
+        return VerifyOutcome(125, "failed to run verification command: command "
+                             "not found: %s" % missing, launch_failed=True)
     result = run_subprocess(command, work_dir, timeout=timeout,
                             shell_wrap=isinstance(command, str))
     if result.timed_out:
