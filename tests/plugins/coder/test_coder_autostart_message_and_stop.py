@@ -141,3 +141,11 @@ def test_a_server_that_does_not_stop_is_named_in_a_warning(monkeypatch, capsys):
     _main._stop_started_server("tag-mine", False)
     out = capsys.readouterr().out
     assert "2222" in out and "localm stop abcdef12" in out
+
+
+def test_a_registry_host_this_machine_does_not_hold_is_never_dialed(monkeypatch, capsys):
+    foreign = {**MINE, "host": "203.0.113.5"}
+    posts = _fake_shutdown(monkeypatch, [foreign])
+    _main._stop_started_server("tag-mine", False)
+    assert posts == []
+    assert "localm stop abcdef12" in capsys.readouterr().out

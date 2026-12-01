@@ -1083,7 +1083,9 @@ def _stop_started_server(launch_tag: str, machine_output: bool) -> None:
 
     from localm import instances, tls
     from localm.auth import resolve_bearer_headers
+    from localm.bindhost import is_own_address, self_connect_host
     from localm.config import home_dir
+    from localm.loopback_http import local_request
     try:
         mine = [e for e in instances.list_entries(home_dir())
                 if e.get("launch_tag") == launch_tag]
@@ -1095,8 +1097,12 @@ def _stop_started_server(launch_tag: str, machine_output: bool) -> None:
         url = instances.attach_url(entry).rstrip("/")
         stopped = False
         try:
-            resp = requests.post(
-                f"{url}/v1/server/shutdown", timeout=5, allow_redirects=False,
+            if not is_own_address(self_connect_host(entry.get("host"))):
+                raise requests.ConnectionError(
+                    f"registry host {entry.get('host')!r} is not an address "
+                    "this machine holds")
+            resp = local_request(
+                "POST", f"{url}/v1/server/shutdown", timeout=5,
                 headers=resolve_bearer_headers(entry.get("token")),
                 verify=tls.requests_verify(url))
             if resp.status_code == 200:
