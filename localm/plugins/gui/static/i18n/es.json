@@ -637,6 +637,8 @@
   "coder.setup.cwdPlaceholder": "ruta a tu proyecto",
   "coder.setup.dryLabel": "Simulación (no se escribe ni se ejecuta nada)",
   "coder.setup.dryTitle": "Las herramientas destructivas informan de lo que harían sin tocar nada",
+  "coder.setup.loadingModel": "Cargando {model}...",
+  "coder.setup.starting": "Iniciando la sesión...",
   "coder.setup.enterDirectory": "Introduce un directorio de proyecto",
   "coder.setup.episodesBtn": "lecciones",
   "coder.setup.episodesTitle": "Lecciones que el coder ha guardado de sesiones anteriores en este proyecto",

@@ -629,6 +629,8 @@
   "coder.setup.cwdPlaceholder": "Pfad zu Ihrem Projekt",
   "coder.setup.dryLabel": "Testlauf (nichts wird geschrieben oder ausgeführt)",
   "coder.setup.dryTitle": "Destruktive Tools melden, was sie tun würden, ohne etwas anzufassen",
+  "coder.setup.loadingModel": "{model} wird geladen...",
+  "coder.setup.starting": "Sitzung wird gestartet...",
   "coder.setup.enterDirectory": "Geben Sie ein Projektverzeichnis ein",
   "coder.setup.episodesBtn": "Lektionen",
   "coder.setup.episodesTitle": "Lektionen, die der Coder aus vergangenen Sitzungen zu diesem Projekt gespeichert hat",

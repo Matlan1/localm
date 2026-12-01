@@ -810,6 +810,8 @@ export const I18N_EN = {
   "coder.setup.cwdPlaceholder": "path to your project",
   "coder.setup.dryLabel": "Dry run (nothing is written or executed)",
   "coder.setup.dryTitle": "Destructive tools report what they would do without touching anything",
+  "coder.setup.loadingModel": "Loading {model}...",
+  "coder.setup.starting": "Starting session...",
   "coder.setup.enterDirectory": "Enter a project directory",
   "coder.setup.episodesBtn": "lessons",
   "coder.setup.episodesTitle": "Lessons the coder has stored from past sessions on this project",
