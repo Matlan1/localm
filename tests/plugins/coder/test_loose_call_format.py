@@ -2089,3 +2089,14 @@ def test_after_one_loose_call_later_ones_are_not_asked_about(tmp_path):
     assert all((tmp_path / f"{n}.txt").exists() for n in "abc")
     reminders = [t for t in _texts(agent, "user") if "Write every call inside" in t]
     assert len(reminders) == 1
+
+
+def test_a_reset_session_asks_about_a_loose_call_again(tmp_path):
+    reply = "Writing.\n" + _loose("write_file", path="a.txt", content="1")
+    backend = _Backend([reply, "Done.", reply, "Done."])
+    agent = _agent(tmp_path, backend)
+    agent.run_task("create a.txt")
+    assert len(backend.checks) == 1
+    agent.reset()
+    agent.run_task("create a.txt")
+    assert len(backend.checks) == 2
