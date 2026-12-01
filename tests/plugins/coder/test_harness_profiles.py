@@ -93,3 +93,81 @@ def test_agent_does_not_inject_max_tokens(tmp_path):
     # Even a thinking model gets no max_tokens from the Agent path (CLI owns that).
     agent = _make_agent(tmp_path, "deepseek-r1-7b")
     assert "max_tokens" not in agent.gen_kwargs
+
+
+# --------------------------------------------------------------------------- #
+#  repeat_penalty for code (CD-03)                                             #
+# --------------------------------------------------------------------------- #
+
+def _agent_over(tmp_path: Path, backend, **kwargs):
+    from localm.plugins.coder.agent import Agent
+    with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        MockPM.build.return_value.file_count.return_value = 0
+        return Agent(backend=backend, cwd=tmp_path, **kwargs)
+
+
+def _body_of(agent, backend) -> dict:
+    return backend._body([{"role": "user", "content": "x"}], False,
+                         **agent._llm_kwargs())
+
+
+def test_localm_server_body_carries_repeat_penalty_1(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(tmp_path, backend)
+    assert _body_of(agent, backend)["repeat_penalty"] == 1.0
+
+
+def test_explicit_repeat_penalty_wins_over_the_code_default(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(tmp_path, backend, repeat_penalty=1.15)
+    assert _body_of(agent, backend)["repeat_penalty"] == 1.15
+
+
+def test_third_party_server_body_has_no_repeat_penalty(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m")
+    agent = _agent_over(tmp_path, backend)
+    assert "repeat_penalty" not in _body_of(agent, backend)
+
+
+def test_model_switch_keeps_the_code_default(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(tmp_path, backend)
+    agent.gen_kwargs.pop("repeat_penalty")
+    with patch.object(backend, "set_model", create=True):
+        agent.set_model("other-model")
+    assert agent.gen_kwargs["repeat_penalty"] == 1.0
+
+
+def _project_with(tmp_path: Path, monkeypatch, toml: str) -> Path:
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (proj / ".localcoder" / "config.toml").write_text(toml, encoding="utf-8")
+    return proj
+
+
+def test_project_config_repeat_penalty_reaches_the_request_body(tmp_path, monkeypatch):
+    from localm.plugins.coder import runner
+    from localm.plugins.coder.backends.http import HTTPBackend
+    proj = _project_with(tmp_path, monkeypatch, "repeat_penalty = 1.15\n")
+    gen_kw = runner.resolve_task_config(proj).gen_kw
+    assert gen_kw["repeat_penalty"] == 1.15
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(proj, backend, **gen_kw)
+    assert _body_of(agent, backend)["repeat_penalty"] == 1.15
+
+
+def test_project_config_bad_repeat_penalty_warns_and_keeps_default(
+        tmp_path, monkeypatch, caplog):
+    from localm.plugins.coder import runner
+    proj = _project_with(tmp_path, monkeypatch, 'repeat_penalty = "high"\n')
+    with caplog.at_level("WARNING"):
+        gen_kw = runner.resolve_task_config(proj).gen_kw
+    assert "repeat_penalty" not in gen_kw
+    assert any("repeat_penalty" in r.getMessage() for r in caplog.records)
