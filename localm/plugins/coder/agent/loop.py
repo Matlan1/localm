@@ -19,7 +19,7 @@ from ..display import (
     print_tool_result, print_turn_divider, safe_markup,
 )
 from ..parser import (
-    invented_result_at, invented_result_without_call, looks_like_tool_attempt,
+    ends_in_call_opener, invented_result_at, invented_result_without_call, looks_like_tool_attempt,
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
@@ -34,7 +34,7 @@ from .constants import (
     _BROWSER_TOOLS, _SKILL_STATE_TOOLS, confirm_forced,
 )
 from .planmode import INTERACTION_TOOLS
-from localm.textguard import compose, compose_join
+from localm.textguard import compose, compose_join, strip_provenance_tags
 
 _RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|\.+(?=\s|$)")
 _RE_WORD = re.compile(r"[a-z']+")
@@ -789,6 +789,13 @@ def _args_phrase(fmt) -> str:
     (``ToolFormat.args_phrase``)."""
     return fmt.args_phrase()
 
+
+def _call_rule(fmt) -> str:
+    """How a call in *fmt* is written so that it runs without the check a call
+    written as plain JSON gets (``ToolFormat.call_rule``)."""
+    return fmt.call_rule()
+
+
 def _with_notices(response: str, *notices: str) -> str:
     """*response* as it is kept in the conversation, with the harness's own
     notices about how the run ended in front of it: the saved transcript cuts a
@@ -1376,7 +1383,7 @@ class _LoopMixin:
                 if interactive and not getattr(self, "_streamed_to_terminal", False):
                     for seg in segments:
                         if isinstance(seg, str) and seg.strip():
-                            console.print(safe_markup(seg.strip()))
+                            console.print(safe_markup(strip_provenance_tags(seg.strip())))
 
                 # The event-sink (GUI) surface streamed the RAW response live,
                 # before parse_tool_calls could know which spans were real calls,
@@ -1385,8 +1392,8 @@ class _LoopMixin:
                 # the source of truth for what was consumed as a call, so re-send
                 # the real leftover text and the GUI replaces what it streamed,
                 # for every call shape. A no-op when nothing leaked.
-                self._emit("assistant_text",
-                          text="".join(seg for seg in segments if isinstance(seg, str)))
+                self._emit("assistant_text", text=strip_provenance_tags(
+                    "".join(seg for seg in segments if isinstance(seg, str))))
 
                 # A native call that can be read two ways waits for the model's
                 # choice; several native edit_file calls become one change.
@@ -1442,12 +1449,7 @@ class _LoopMixin:
                 if getattr(self, "_format_reminder_due", False):
                     self._format_reminder_due = False
                     result_blocks.append(
-                        "[tool-call format] Write every call inside "
-                        "<tool_call> and </tool_call> tags, as "
-                        + _inline_example(self.tool_format)
-                        + ": a call written as bare JSON is only run "
-                        "after an extra check, and its quotes are not "
-                        "enforced.")
+                        "[tool-call format] " + _call_rule(self.tool_format))
                 if invented:
                     result_blocks.append(
                         "[invented result] Your reply went on with a <tool_result> "
@@ -1625,7 +1627,7 @@ class _LoopMixin:
             if not self._last_run_ok and not self._user_stopped:
                 self._had_any_failure = True
 
-        return final_response
+        return strip_provenance_tags(final_response)
 
     def _arm_forced_call(self, but_not=()) -> bool:
         """Hold the next turn of this task to a tool call, to none of *but_not*.
@@ -1647,14 +1649,14 @@ class _LoopMixin:
         """Show a reply whose calls are all examples whole: the live display
         hides a call."""
         if self.on_event is not None:
-            self._emit("assistant_text", text=response)
+            self._emit("assistant_text", text=strip_provenance_tags(response))
         elif interactive:
             if getattr(self, "_streamed_to_terminal", False):
                 parts = [response[c.start:c.end].strip() for c in calls]
             else:
                 parts = [response.strip()]
             for part in parts:
-                console.print(safe_markup(part))
+                console.print(safe_markup(strip_provenance_tags(part)))
             print_info(f"({note})")
 
     def _send_example_back(self, interactive: bool) -> None:
@@ -1733,7 +1735,7 @@ class _LoopMixin:
             if str(self._messages[-1].get("content", "")).startswith("[run ending]"):
                 self._messages.pop()
             return ""
-        return text
+        return strip_provenance_tags(text)
 
     def _close_unanswered_end(self, final_response: str, interactive: bool) -> str:
         """Give a run that ended without an answer the session record and the
@@ -1980,8 +1982,7 @@ class _LoopMixin:
             and self._task_turns_left()
             and (attempt
                  or (not examples and invented < 0
-                     and demands_action(request)
-                     and names_a_tool_as_command(response, tool_names)))
+                     and self._tool_as_command(response, request, st, tool_names)))
         ):
             st.repair_count += 1
             self._add_assistant(response)
@@ -2182,6 +2183,7 @@ class _LoopMixin:
                    if examples and st.refused_calls else "")
         footer = self._grounding_footer()
         sensitive = self._sensitive_changes_notice()
+        response = strip_provenance_tags(response)
         if unfinished:
             self._last_run_ok = False
         elif (run := self._last_test_run) and self._claims_success_over_failed_tests(response):
@@ -2405,6 +2407,23 @@ class _LoopMixin:
             return True
         names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
         return any(w in names for w in _RE_TOOL_WORD.findall(request.lower()))
+
+    def _tool_as_command(self, text: str, request: str, st, tool_names: set) -> bool:
+        """True, for a reply with no call, when *request* asks for an action and
+        *text* ends where a JSON or tool-call block opens
+        (``ends_in_call_opener``), or writes a tool as a command in a code
+        block (``names_a_tool_as_command``) while what the request asks for is
+        still owed: a change nothing has written yet (``_change_still_owed``),
+        or a tool run while no tool has run (``_tool_demanded``). Once that work
+        is done, such a block is a call shown to the user, as an answer that
+        tells them how to check or stop a job does, and not an attempt to call."""
+        if not demands_action(request):
+            return False
+        if ends_in_call_opener(text):
+            return True
+        return (names_a_tool_as_command(text, tool_names)
+                and (self._change_still_owed(request, st)
+                     or self._tool_demanded(request, st)))
 
     def _plan_owed(self, request: str, response: str, st) -> bool:
         """True in plan mode when the request asks for a change, the plan was

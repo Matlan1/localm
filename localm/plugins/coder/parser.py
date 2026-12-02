@@ -43,6 +43,7 @@ can reconstruct the text with results inserted in-place.
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 from dataclasses import dataclass, field
@@ -150,11 +151,14 @@ def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool
     When *tool_names* is supplied, ALSO recognises an XML-ish open tag naming
     one of those tools - ``<read_file``, ``<edit_file ...>`` - even with none
     of the markers above, which is the shape some finetunes emit instead of
-    this project's ``<tool_call>`` wrapper. A native ``<function=NAME>`` call
-    (``tool_formats.native_attempt``) is an attempt too, unless it stands
-    without its wrapper in a code block or inline code. A false hit costs one
-    repair re-prompt, which tells the model to give its plain-text final answer
-    if it did not mean to call a tool."""
+    this project's ``<tool_call>`` wrapper, and a tool written as a function
+    called with an object (``read_file({...})``). Like a native
+    ``<function=NAME>`` call (``tool_formats.native_attempt``) written without
+    its wrapper, neither of these is an attempt inside a code block or inline
+    code (:func:`_code_spans`): there it is a call shown, as an answer that
+    tells the user how to use a tool does. A false hit costs one repair
+    re-prompt, which tells the model to give its plain-text final answer if it
+    did not mean to call a tool."""
     if (_RE_TOOL_MARKER.search(text) or _RE_TOOL_FENCE.search(text)
             or _RE_MISTRAL_ATTEMPT.search(text)):
         return True
@@ -165,15 +169,31 @@ def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool
         return True
     if tool_names:
         names = "|".join(re.escape(n) for n in tool_names)
-        if re.search(r"<\s*(?:" + names + r")\b", text, re.IGNORECASE):
-            return True
-        if re.search(r"\b(?:" + names + r")\s*\(\s*[{\[]", text):
-            return True
+        code: Optional[list[tuple[int, int]]] = None
+        for pattern, flags in ((r"<\s*(?:" + names + r")\b", re.IGNORECASE),
+                               (r"\b(?:" + names + r")\s*\(\s*[{\[]", 0)):
+            for m in re.finditer(pattern, text, flags):
+                if code is None:
+                    code = _code_spans(text)
+                if not _in_spans(code, m.start()):
+                    return True
     return False
+
+
+def _in_spans(spans: list[tuple[int, int]], i: int) -> bool:
+    """Whether *i* stands in one of the sorted, non-overlapping *spans*."""
+    k = bisect.bisect_right(spans, (i, float("inf"))) - 1
+    return k >= 0 and spans[k][0] <= i < spans[k][1]
 
 
 # A reply that ends right after the line that opens a JSON or tool-call block.
 _RE_DANGLING_FENCE = re.compile(r"```[ \t]*(?:json|tool_call|tool_code)[ \t]*\s*\Z")
+
+
+def ends_in_call_opener(text: str) -> bool:
+    """True when *text* ends right after the line that opens a JSON or
+    tool-call block: what it was about to write is not there to show."""
+    return _RE_DANGLING_FENCE.search(text) is not None
 
 
 def names_a_tool_as_command(text: str, tool_names: set) -> bool:
@@ -184,7 +204,7 @@ def names_a_tool_as_command(text: str, tool_names: set) -> bool:
     Comment lines at the start of a block are skipped. Only names with an
     underscore count: ``grep`` and ``tree`` are commands of their own. Weaker
     than :func:`looks_like_tool_attempt`: such a block can be part of an answer."""
-    if _RE_DANGLING_FENCE.search(text):
+    if ends_in_call_opener(text):
         return True
     names = "|".join(re.escape(n) for n in sorted(tool_names) if "_" in n)
     if not names:
@@ -397,6 +417,67 @@ def _iter_xml_tool_calls(text: str):
     for opener, closer in _pair_delimited(text, _RE_XML_OPEN, _RE_XML_CLOSE):
         yield (opener.start(), closer.end(), opener.group("name_attr"),
                text[opener.end():closer.start()])
+
+
+_TC_OPEN = "<tool_call>"
+_TC_CLOSE = "</tool_call>"
+# The white space the JSON call grammar's opt-ws allows around a block's object.
+_GRAMMAR_OPT_WS = 3
+
+
+def _reject_constant(name: str):
+    raise ValueError(name)
+
+
+_GRAMMAR_DECODER = json.JSONDecoder(parse_constant=_reject_constant)
+
+
+def _skip_opt_ws(text: str, i: int) -> int:
+    """*i* past at most ``_GRAMMAR_OPT_WS`` characters of white space."""
+    end = min(len(text), i + _GRAMMAR_OPT_WS)
+    while i < end and text[i] in " \t\n\r":
+        i += 1
+    return i
+
+
+def _grammar_ended_block(text: str):
+    """``(start, end, name, args, body)`` of the last ``<tool_call>`` block of
+    *text* when the text from its first ``<tool_call>`` on is a sequence of
+    blocks exactly as the JSON call grammar (``gbnf.TOOL_CALLS_ONLY``) writes
+    them, and that last block ends the text without its closing tag; else None.
+
+    Each block is ``<tool_call>``, an object of a string ``"name"`` and then an
+    object ``"args"`` or ``"arguments"``, and ``</tool_call>``, with at most three
+    characters of white space around the object and after the tag; only the last
+    block may end after its object. A text any other way is not one the grammar
+    wrote, so its unclosed block keeps the reading of loose text."""
+    i = text.find(_TC_OPEN)
+    if i < 0:
+        return None
+    n = len(text)
+    while True:
+        j = _skip_opt_ws(text, i + len(_TC_OPEN))
+        if j >= n or text[j] != "{":
+            return None
+        try:
+            obj, obj_end = _GRAMMAR_DECODER.raw_decode(text, j)
+        except (ValueError, RecursionError):
+            return None
+        keys = list(obj) if isinstance(obj, dict) else []
+        if keys not in (["name", "args"], ["name", "arguments"]):
+            return None
+        name, args = obj["name"], obj[keys[1]]
+        if not isinstance(name, str) or not isinstance(args, dict):
+            return None
+        k = _skip_opt_ws(text, obj_end)
+        if k == n:
+            return i, n, name, args, text[j:obj_end]
+        if not text.startswith(_TC_CLOSE, k):
+            return None
+        k = _skip_opt_ws(text, k + len(_TC_CLOSE))
+        if not text.startswith(_TC_OPEN, k):
+            return None
+        i = k
 
 
 def strip_xml_tool_calls(text: str) -> tuple[list[tuple[Optional[str], str]], str]:
@@ -714,8 +795,15 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
 
 def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                      schemas: Optional[dict] = None, strict: bool = False,
-                     bare_trigger: bool = False, cut: bool = False) -> list[ToolCall]:
+                     bare_trigger: bool = False, cut: bool = False,
+                     grammar_closed: bool = False) -> list[ToolCall]:
     """Extract all tool calls from a model response string.
+
+    With *grammar_closed* (the reply was written under the JSON call grammar,
+    ``gbnf.TOOL_CALLS_ONLY``, and was not cut), a last ``<tool_call>`` block
+    that ends the reply without its closing tag, as that grammar allows, is a
+    call like a closed one, when the text from the first ``<tool_call>`` on is
+    exactly what the grammar writes (:func:`_grammar_ended_block`).
 
     Calls in the model's own native format (``<tool_call>\\n<function=NAME>\\n
     <parameter=KEY>\\nvalue\\n</parameter>...``, and a bare ``<function=NAME>``
@@ -761,7 +849,7 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     response keeps every name-gated call lenient.
     """
     from localm.inference.gbnf import NATIVE_OPENER
-    outer = _parse_passes(text, tool_names, [])
+    outer = _parse_passes(text, tool_names, [], grammar_closed=grammar_closed)
     if NATIVE_OPENER not in text:
         return outer
     native, rest, broken = _native_pass(text, tool_names, schemas, strict, bare_trigger,
@@ -773,7 +861,7 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
         ask = not nc.tagged and (not strict or _in_open_code(text, nc.start))
         natives.append(ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start,
                                 end=nc.end, native=nc, lenient=ask, always_ask=ask))
-    calls = _parse_passes(rest, tool_names, natives)
+    calls = _parse_passes(rest, tool_names, natives, grammar_closed=grammar_closed)
     if broken >= 0:
         for c in calls:
             if c.start >= broken:
@@ -791,9 +879,10 @@ def _in_open_code(text: str, i: int) -> bool:
 
 
 def _parse_passes(text: str, tool_names: Optional[set],
-                  natives: list[ToolCall]) -> list[ToolCall]:
+                  natives: list[ToolCall], *, grammar_closed: bool = False) -> list[ToolCall]:
     """The calls of *text* read by every pass but the native one, with the
-    already read *natives* holding their spans (see :func:`parse_tool_calls`)."""
+    already read *natives* holding their spans (see :func:`parse_tool_calls`,
+    also for *grammar_closed*)."""
     calls: list[ToolCall] = list(natives)
     seen_spans: list[tuple[int, int]] = [(c.start, c.end) for c in natives]
 
@@ -814,6 +903,10 @@ def _parse_passes(text: str, tool_names: Optional[set],
         parsed = _try_parse_body(body, name_attr)
         if parsed is not None:
             _accept(parsed[0], parsed[1], text[start:end], start, end, body=body)
+    ended = _grammar_ended_block(text) if grammar_closed else None
+    if ended is not None and not _overlaps(ended[0], ended[1]):
+        start, end, name, args, body = ended
+        _accept(name, args, text[start:end], start, end, body=body)
 
     # Name-gated calls (a ```json / bare ``` fence, or a bare object) with
     # whether each body is an exact call object; resolved after pass 4.

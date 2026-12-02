@@ -2279,8 +2279,16 @@ ws     ::= [ \t\n\r]*
 
     def _parse_options(self) -> dict:
         """Keyword arguments of ``parse_tool_calls`` for the reply just made: the
-        tools' schemas and the reading of that reply (:meth:`_reply_reading`)."""
-        return {"schemas": self._call_schemas(), **self._reply_reading()}
+        tools' schemas, the reading of that reply (:meth:`_reply_reading`), and
+        ``grammar_closed`` when it was made under the JSON call grammar and not
+        cut (``_reply_cut``): that grammar may end the reply after the object of
+        its last call, without the closing tag."""
+        from localm.inference.tool_formats import TOOL_FORMAT_JSON
+        grammar = getattr(self, "_reply_grammar", None)
+        closed = (bool(grammar) and grammar[0] == TOOL_FORMAT_JSON
+                  and not getattr(self, "_reply_cut", False))
+        return {"schemas": self._call_schemas(), **self._reply_reading(),
+                "grammar_closed": closed}
 
     def _reply_reading(self) -> dict:
         """``{"strict", "bare_trigger"}`` for the reply just made: the strict
@@ -2772,6 +2780,8 @@ ws     ::= [ \t\n\r]*
                     if progress is not None:
                         on_tool_progress(*progress)
 
+        from localm.textguard import ProvenanceTagScrubber
+        shown = ProvenanceTagScrubber()
         try:
             # _llm_kwargs, not raw gen_kwargs: every dispatch branch gets the lazy
             # tool-call grammar through this shared helper.
@@ -2781,9 +2791,14 @@ ws     ::= [ \t\n\r]*
             ):
                 full += piece
                 if not hidden:
-                    on_token(piece)
+                    visible = shown.feed(piece)
+                    if visible:
+                        on_token(visible)
                 if self.stop_pending:
                     break
+            rest = shown.finish()
+            if rest:
+                on_token(rest)
         except KeyboardInterrupt:
             if on_interrupt is None:
                 raise

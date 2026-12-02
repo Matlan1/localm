@@ -374,3 +374,76 @@ def split_by_trust(text: str, spans) -> list[tuple[str, bool]]:
     if pos < len(text) or not out:
         out.append((text[pos:], False))
     return out
+
+
+# The fence localm writes around untrusted content in what the model reads
+# (coder provenance.build_result_block, the jobs web tool). It is markup for the
+# model, never part of an answer.
+PROVENANCE_TAGS = ("<untrusted_content>", "</untrusted_content>")
+_TAG_KEEP = max(len(t) for t in PROVENANCE_TAGS) - 1
+_RE_PROVENANCE_TAG = re.compile(r"</?untrusted_content>", re.IGNORECASE)
+
+
+class ProvenanceTagScrubber:
+    """Removes the provenance fence tags (``PROVENANCE_TAGS``, any case) from a
+    model's answer, given whole or as a stream of pieces: the text they wrap
+    stays. A tag that stands in code, after a code fence no fence has closed
+    yet or after an unmatched backtick on its line, is text the answer shows
+    and stays. :meth:`feed` returns the text that can be shown so far, holding
+    back at most the start of one tag; :meth:`finish` returns the rest."""
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._fences = 0          # code fences before the pending text
+        self._line_ticks = 0      # backticks on the pending text's line before it
+
+    def _count(self, seg: str) -> None:
+        self._fences += seg.count("```")
+        nl = seg.rfind("\n")
+        if nl >= 0:
+            self._line_ticks = seg.count("`", nl + 1)
+        else:
+            self._line_ticks += seg.count("`")
+
+    def _in_code(self) -> bool:
+        return self._fences % 2 == 1 or self._line_ticks % 2 == 1
+
+    def feed(self, piece: str) -> str:
+        text = self._pending + piece
+        out: list[str] = []
+        pos = 0
+        for m in _RE_PROVENANCE_TAG.finditer(text):
+            seg = text[pos:m.start()]
+            self._count(seg)
+            out.append(seg)
+            if self._in_code():
+                out.append(m.group(0))
+                self._count(m.group(0))
+            pos = m.end()
+        rest = text[pos:]
+        # A code fence is counted in a run of backticks three at a time, so the
+        # rest of a run at the end waits for the next piece, as does the start
+        # of a tag.
+        keep = (len(rest) - len(rest.rstrip("`"))) % 3
+        lt = rest.rfind("<", max(0, len(rest) - _TAG_KEEP))
+        if lt >= 0 and any(t.startswith(rest[lt:].lower()) for t in PROVENANCE_TAGS):
+            keep = len(rest) - lt
+        shown = rest[:len(rest) - keep]
+        self._count(shown)
+        out.append(shown)
+        self._pending = rest[len(rest) - keep:]
+        return "".join(out)
+
+    def finish(self) -> str:
+        rest, self._pending = self._pending, ""
+        self._count(rest)
+        return rest
+
+
+def strip_provenance_tags(text: str) -> str:
+    """*text*, a model's answer, without the provenance fence tags outside code
+    (:class:`ProvenanceTagScrubber`)."""
+    if not isinstance(text, str) or "untrusted_content" not in text.lower():
+        return text
+    scrubber = ProvenanceTagScrubber()
+    return scrubber.feed(text) + scrubber.finish()
