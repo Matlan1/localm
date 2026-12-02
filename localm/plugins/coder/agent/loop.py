@@ -1186,6 +1186,14 @@ class _LoopMixin:
                     if interactive:
                         print_info("(background sub-agent finished)")
 
+                # The ports this run's background shell jobs opened, and whether
+                # the user kept them, at the same point.
+                if self.parent is None and self._has_shell_jobs():
+                    from ..jobs_run import port_notes
+                    for note in port_notes(self):
+                        self._add_user(compose("[background job]\n", note))
+                        self._emit("info", text="background job note delivered")
+
                 self._turns += 1
                 prev_turn_tokens = self._last_turn_tokens
                 self._last_turn_tokens = 0   # reset counter for this turn
@@ -2630,8 +2638,8 @@ class _LoopMixin:
             parts.append(f"verify: {self._last_verify_state}")
         jobs = self._running_job_labels()
         if jobs:
-            parts.append(f"{len(jobs)} background job(s) still running, stopped when "
-                         f"localm exits: {', '.join(jobs)}")
+            parts.append(f"{len(jobs)} background job(s) still running: "
+                         f"{', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
 
     def _changed_by_commands(self, known: set) -> list[str]:
@@ -2652,18 +2660,37 @@ class _LoopMixin:
             found.append(path)
         return found
 
-    def _running_job_labels(self) -> list[str]:
-        """``id (label)`` of each background job of this agent that is still
-        running. Empty when the registry cannot be read."""
+    def _has_shell_jobs(self) -> bool:
+        """Whether this run started a background shell job, here or on the
+        localm server that holds its jobs."""
         try:
             from ..background import get_registry
-            return [f"{st['id']} ({str(st.get('label') or '')[:60]})"
-                    for st in get_registry().list_status(owner=self.job_owner)
-                    if st.get("state") == "running"]
+            if any(st.get("kind") == "shell"
+                   for st in get_registry().list_status(owner=self.job_owner)):
+                return True
+        except Exception:
+            return False
+        holds = getattr(getattr(self, "job_host", None), "holds", None)
+        return bool(callable(holds) and holds(self.job_owner))
+
+    def _running_job_labels(self) -> list[str]:
+        """``id (label)`` of each background sub-agent of this agent that is
+        still running, and ``id (command, url, lifetime)`` of each running
+        shell job (jobs_run.record_entries). Empty when nothing can be read."""
+        out = []
+        try:
+            from ..background import get_registry
+            out = [f"{st['id']} ({str(st.get('label') or '')[:60]})"
+                   for st in get_registry().list_status(kind="agent",
+                                                        owner=self.job_owner)
+                   if st.get("state") == "running"]
         except Exception as e:
             from localm.debuglog import logger
-            logger.debug("running background jobs not listed: %r", e)   # The record then omits the jobs line; nothing else depends on it.
-            return []
+            logger.debug("running background sub-agents not listed: %r", e)   # The record then omits them; nothing else depends on it.
+        if self._has_shell_jobs():
+            from ..jobs_run import record_entries
+            out += record_entries(self)
+        return out
 
     def _written_files(self, captured: bool = False,
                        keep_gone: bool = False) -> list[dict]:

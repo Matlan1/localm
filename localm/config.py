@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, comgr_temp, mgmt_events
+from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -513,7 +513,7 @@ def user_command_env(base: Optional[dict] = None) -> dict:
         pin = env.pop(_gpu_pin_marker(var), None)
         if pin is not None and env.get(var) == pin:
             del env[var]
-    return env
+    return hiprtc_std.without(env)
 
 
 TEMP_DIR_ENV = "LOCALM_TMPDIR"
@@ -642,6 +642,7 @@ REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
 contain_gpu_caches()
+hiprtc_std.contain()
 contain_temp_dir()
 comgr_temp.set_home(home_dir)
 
@@ -1118,6 +1119,14 @@ DEFAULT_CONFIG: dict = {
     # Whether an unattended coder run (no one to ask) may use network tools
     # while net_mode is "ask": "deny" or "allow". net_mode "off" still refuses them.
     "coder_unattended_network": "deny",
+    # What happens to a coder background job when its run ends: "ask" (a job
+    # that opens a port is asked about; the rest stop), "keep" (until the localm
+    # server stops) or "stop". A session's or project's own answer wins.
+    "coder_background_servers": "ask",
+    # How many coder background jobs one run or session, and the whole server,
+    # may have running at once.
+    "coder_background_jobs_per_run": 4,
+    "coder_background_jobs_per_server": 12,
     # Pre-done self-review: before the coder declares done, a reviewer model reads
     # the diff and feeds blocking issues back for one more fix pass. Off by default
     # (adds a model round-trip per task that changed files).

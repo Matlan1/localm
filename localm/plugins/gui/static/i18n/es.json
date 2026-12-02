@@ -3309,5 +3309,11 @@
   "chat.usage.firstToken": "primer token a los {ms} ms",
   "chat.status.waitingForModel": "Esperando a que se cargue {model}",
   "chat.modelLoadFailed": "{model} no se cargó, así que este mensaje no se respondió. Vuelve a enviarlo cuando haya un modelo cargado.",
-  "coder.controls.verifyNoCheckReason": "Ninguna comprobación puede ejecutarse en este proyecto: {reason}"
+  "coder.controls.verifyNoCheckReason": "Ninguna comprobación puede ejecutarse en este proyecto: {reason}",
+  "settings.field.coderBackgroundServers.label": "Servidores en segundo plano del coder",
+  "settings.field.coderBackgroundServers.help": "Qué ocurre con un trabajo en segundo plano del coder (servidor de desarrollo, watcher) cuando termina su ejecución: ask (se pregunta por un trabajo con puerto, los demás se detienen), keep hasta que localm se detenga, o stop. La respuesta de un proyecto prevalece.",
+  "settings.field.coderBackgroundJobsPerRun.label": "Trabajos en segundo plano del coder por ejecución",
+  "settings.field.coderBackgroundJobsPerRun.help": "Cuántos trabajos en segundo plano puede tener en marcha a la vez una ejecución o sesión del coder.",
+  "settings.field.coderBackgroundJobsPerServer.label": "Trabajos en segundo plano del coder por servidor",
+  "settings.field.coderBackgroundJobsPerServer.help": "Cuántos trabajos en segundo plano del coder puede tener en marcha a la vez el servidor de localm, entre todas las ejecuciones y sesiones."
 }

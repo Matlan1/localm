@@ -1448,8 +1448,14 @@ class _ExecutionMixin:
         # model-supplied "_owner" cannot attribute a job to another session. The
         # sibling spawn_agent_background needs no injection - it already receives
         # _parent_agent and reads job_owner off it.
-        if call.name == "run_shell_background":
+        # The shell job tools also get the run's job host (this process, or the
+        # localm server that holds a CLI run's jobs) and find only this run's
+        # jobs; starting one also gets the run's own answer for its jobs.
+        if call.name in ("run_shell_background", "check_shell_job", "kill_shell_job"):
             args["_owner"] = self.job_owner
+            args["_jobs"] = getattr(self, "job_host", None)
+        if call.name == "run_shell_background":
+            args["_job_choice"] = getattr(self, "job_choice", None)
         # The run's cancel token, so a cancelled run kills the tool's child
         # process rather than waiting out its timeout.
         if call.name in _CANCELLABLE_SUBPROCESS_TOOLS:

@@ -324,6 +324,16 @@ class Agent(
         # would land under two different owners.
         self.job_owner: str = (getattr(parent, "job_owner", None)
                                or uuid.uuid4().hex[:12])
+        # Where this run's background shell jobs live (jobctl.host_of): None
+        # for this process, or a jobs_remote.RemoteJobs when a localm server
+        # holds the jobs of a CLI run. job_choice is the run's own answer for
+        # its jobs ("ask", "keep" or "stop", job_choices.py), None until the
+        # user gives one for this session. Both inherited from the parent.
+        self.job_host: Any = getattr(parent, "job_host", None)
+        self.job_choice: Optional[str] = getattr(parent, "job_choice", None)
+        # Whether someone can be asked about this run's background jobs: False
+        # for an unattended run, None when the caller did not say.
+        self.job_questions: Optional[bool] = getattr(parent, "job_questions", None)
         # The raw, pre-episodic-preamble text of this session's first task/
         # message - captured once in loop.py's run_task/chat, restored by
         # resume_checkpoint() so it survives a pause/resume. save_checkpoint()
@@ -1375,9 +1385,13 @@ class Agent(
                 from localm.debuglog import logger
                 logger.debug("cancel: backend abort raised: %s", e)
         try:
-            from ..jobctl import log_stopped, release
-            log_stopped(release(self.job_owner, kind="shell"),
-                        f"its run was cancelled: {self._cancel_reason}")
+            from ..jobctl import host_of, local_jobs, log_stopped
+            why = f"its run was cancelled: {self._cancel_reason}"
+            log_stopped(local_jobs.release(self.job_owner), why)
+            host = host_of(self)
+            holds = getattr(host, "holds", None)
+            if host is not local_jobs and (not callable(holds) or holds(self.job_owner)):
+                log_stopped(host.release(self.job_owner), why)
         except Exception:                                 # noqa: BLE001
             from localm.debuglog import logger
             logger.warning("cancel: the run's background shell jobs could not be "

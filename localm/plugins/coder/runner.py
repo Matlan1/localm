@@ -350,6 +350,23 @@ def stop_unfinished_background(agent, reason: str = "the run that started it end
     return stopped
 
 
+def end_background_jobs(agent) -> list[str]:
+    """End the background shell jobs of an unattended run (nobody can be
+    asked): each stops with the run unless the choice for its folder is keep
+    (``jobs_run.finish``). Each outcome is logged and returned. Never raises."""
+    from localm.debuglog import logger
+    try:
+        from .jobs_run import finish
+        lines = finish(agent)
+    except Exception:                                       # noqa: BLE001
+        logger.warning("coder: the background jobs of an unattended run could "
+                       "not be ended", exc_info=True)
+        return []
+    for line in lines:
+        logger.info("coder: background job %s", line)
+    return lines
+
+
 def warn_sensitive_changes(agent) -> None:
     """Surface test / CI-config edits so a green check over rewritten tests is
     reviewed, not trusted. Best-effort: never let this advisory break the
@@ -416,6 +433,8 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
     long-lived, so the close-time reflection runs on its own thread."""
     box: dict = {}
     agent.reflect_in_background = True
+    # Nobody is asked about this run's background jobs.
+    agent.job_questions = False
 
     def _work():
         try:
@@ -423,6 +442,7 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
         except BaseException as e:     # noqa: BLE001
             box["error"] = e
         finally:
+            box["job_lines"] = end_background_jobs(agent)
             try:
                 finish_agent(agent)
             except Exception as e:     # noqa: BLE001
@@ -448,7 +468,7 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
             raise box["error"]
         if "close_error" in box:
             raise box["close_error"]
-        return box["result"]
+        return _with_job_lines(box["result"], box.get("job_lines"))
     box["cancelled"] = True
     shown = timeout if requested_timeout is None else requested_timeout
     agent.cancel(f"timed out after {shown:g}s")
@@ -468,6 +488,16 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
     return TaskResult(success=False, response=response, turns=agent.turns,
                       total_tokens=agent.total_tokens, timed_out=True,
                       denied=tuple(agent.denied_unconfirmed))
+
+
+def _with_job_lines(result: TaskResult, lines) -> TaskResult:
+    """*result* with one line per background job the run ended
+    (:func:`end_background_jobs`) after its response."""
+    if not lines:
+        return result
+    import dataclasses
+    text = "\n".join(f"[background job] {line}" for line in lines)
+    return dataclasses.replace(result, response=f"{result.response}\n\n{text}")
 
 
 def _report_late_failure(box: dict) -> None:

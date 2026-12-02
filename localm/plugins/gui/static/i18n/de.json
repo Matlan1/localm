@@ -3309,5 +3309,11 @@
   "chat.usage.firstToken": "erstes Token nach {ms} ms",
   "chat.status.waitingForModel": "Warte auf das Laden von {model}",
   "chat.modelLoadFailed": "{model} wurde nicht geladen, daher wurde diese Nachricht nicht beantwortet. Sende sie erneut, sobald ein Modell geladen ist.",
-  "coder.controls.verifyNoCheckReason": "Keine Prüfung kann in diesem Projekt laufen: {reason}"
+  "coder.controls.verifyNoCheckReason": "Keine Prüfung kann in diesem Projekt laufen: {reason}",
+  "settings.field.coderBackgroundServers.label": "Hintergrund-Server des Coders",
+  "settings.field.coderBackgroundServers.help": "Was mit einem Hintergrund-Job des Coders (Dev-Server, Watcher) passiert, wenn sein Lauf endet: ask (ein Job mit Port wird erfragt, andere enden), keep bis localm stoppt, oder stop. Die Antwort eines Projekts gilt vor.",
+  "settings.field.coderBackgroundJobsPerRun.label": "Hintergrund-Jobs des Coders pro Lauf",
+  "settings.field.coderBackgroundJobsPerRun.help": "Wie viele Hintergrund-Jobs ein Coder-Lauf oder eine Sitzung gleichzeitig laufen lassen darf.",
+  "settings.field.coderBackgroundJobsPerServer.label": "Hintergrund-Jobs des Coders pro Server",
+  "settings.field.coderBackgroundJobsPerServer.help": "Wie viele Hintergrund-Jobs des Coders der localm-Server gleichzeitig laufen lassen darf, über alle Läufe und Sitzungen."
 }

@@ -1113,6 +1113,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
     )
     from localm.plugins.coder.runner import unattended_network_setting
     agent.unattended_network = unattended_network_setting()
+    # A scheduled run has nobody to ask about its background jobs.
+    agent.job_questions = False
+    ended = False
     live = _current_live_run()
     if live is not None:
         live.agent = agent
@@ -1145,6 +1148,12 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if notes:
             joined = "\n\n".join(notes)
             out = f"{joined}\n\n{out}" if out else joined
+        from localm.plugins.coder.runner import end_background_jobs
+        ended = True
+        job_lines = end_background_jobs(agent)
+        if job_lines:
+            text = "\n".join(f"[background job] {line}" for line in job_lines)
+            out = f"{out}\n\n{text}" if out else text
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
         if denied or getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
@@ -1152,6 +1161,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
                 part for part in (out, describe_denied(denied)) if part))
         return out
     finally:
+        if not ended:
+            from localm.plugins.coder.runner import end_background_jobs
+            end_background_jobs(agent)
         close = getattr(agent, "close", None)
         if callable(close):
             try:

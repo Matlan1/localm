@@ -9,6 +9,7 @@ non-owner key sees and acts on only its own jobs and its own sessions' jobs.
 
 from __future__ import annotations
 
+import itertools
 import logging
 import os
 import sys
@@ -70,7 +71,12 @@ def _key(scopes, privileged=False):
     return {"Authorization": f"Bearer {made['key']}"}
 
 
-def _start_body(tmp_path, owner="run-1", code="import time; time.sleep(60)", env=None):
+_starts = itertools.count()
+
+
+def _start_body(tmp_path, owner="run-1", code=None, env=None):
+    if code is None:
+        code = f"import time; time.sleep(60)  # start {next(_starts)}"
     return {"argv": [sys.executable, "-c", code], "cwd": str(tmp_path),
             "owner": owner, "env": env}
 
