@@ -40,10 +40,34 @@ class TestEffectiveMode:
         ("log", SessionMode.LOG),
     ])
     def test_global_mode_applies_to_all_surfaces(self, mode, expected):
-        with patch("localm.config.load_config", return_value=_cfg(mode=mode)):
+        with patch("localm.config.load_config", return_value=_cfg(mode=mode)), \
+             patch("localm.config.config_key_stored", return_value=True):
             assert effective_mode("chat") == expected
             assert effective_mode("coder") == expected
             assert effective_mode("server") == expected
+
+    def test_the_coder_runs_full_until_a_global_mode_is_chosen(self):
+        from localm.config import update_config
+        assert effective_mode("coder") == SessionMode.FULL
+        assert effective_mode("chat") == SessionMode.PRIVACY
+        assert effective_mode("server") == SessionMode.PRIVACY
+        update_config(lambda c: c.__setitem__("mode", "privacy"))
+        assert effective_mode("coder") == SessionMode.PRIVACY
+        update_config(lambda c: c.__setitem__("mode", "log"))
+        assert effective_mode("coder") == SessionMode.LOG
+        update_config(lambda c: c.__setitem__("coder_mode", "privacy"))
+        assert effective_mode("coder") == SessionMode.PRIVACY
+
+    def test_an_unanswerable_mode_choice_means_privacy_for_the_coder(self):
+        with patch("localm.config.config_key_stored", side_effect=OSError("boom")):
+            assert effective_mode("coder") == SessionMode.PRIVACY
+            assert effective_mode("chat") == SessionMode.PRIVACY
+
+    def test_default_mode_per_surface(self):
+        from localm.audit import default_mode
+        assert default_mode("coder") == SessionMode.FULL
+        for surface in ("chat", "server", "mcp"):
+            assert default_mode(surface) == SessionMode.PRIVACY
 
     def test_per_surface_overrides_global(self):
         cfg = _cfg(mode="log", chat_mode="full", coder_mode="privacy")

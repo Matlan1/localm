@@ -428,22 +428,20 @@ def save_settings(data: dict) -> str | None:
     return None
 
 
-def surface_mode(mode: str, glob: str, chat: str, coder: str) -> str:
-    """The session mode of the surface launch *mode* starts: the chat or coder
-    choice when it is not USE_GLOBAL, else the global one (privacy when empty)."""
-    glob = glob or "privacy"
-    own = {"chat": chat, "coder": coder}.get(mode, USE_GLOBAL)
-    return own if own and own != USE_GLOBAL else glob
-
-
-def config_privacy_modes() -> tuple | None:
-    """``(global, chat, coder)`` session modes from localm's config.json, with
-    USE_GLOBAL for a surface that has no mode of its own, or None when the
-    config cannot be read."""
+def read_privacy_config() -> tuple | None:
+    """``(global, chat, coder, global_chosen, coder_is_default)`` from localm's
+    config.json, or None when it cannot be read. *chat* and *coder* are
+    USE_GLOBAL for a surface with no mode of its own, except that *coder* is the
+    coder's own default mode (``localm.audit.default_mode``) while no global mode
+    is stored either; *coder_is_default* says so. *global_chosen* says whether
+    config.json stores a global mode."""
     try:
         sys.path.insert(0, str(REPO_DIR))
-        from localm.config import load_config
+        from localm.audit import default_mode
+        from localm.config import config_key_stored, load_config
         cfg = load_config()
+        global_chosen = config_key_stored("mode")
+        coder_default = default_mode("coder").value
     except Exception:
         return None
     glob = cfg.get("mode") if cfg.get("mode") in PRIVACY_MODES else "privacy"
@@ -451,7 +449,18 @@ def config_privacy_modes() -> tuple | None:
     def _surface(key):
         value = cfg.get(key)
         return value if value in PRIVACY_MODES else USE_GLOBAL
-    return glob, _surface("chat_mode"), _surface("coder_mode")
+    coder = _surface("coder_mode")
+    coder_is_default = coder == USE_GLOBAL and not global_chosen
+    if coder_is_default:
+        coder = coder_default
+    return glob, _surface("chat_mode"), coder, global_chosen, coder_is_default
+
+
+def config_privacy_modes() -> tuple | None:
+    """``(global, chat, coder)`` as :func:`read_privacy_config` gives them, or
+    None when the config cannot be read."""
+    read = read_privacy_config()
+    return None if read is None else read[:3]
 
 
 # Terminal programs tried on Linux for the terminal modes, with the argument
@@ -522,11 +531,17 @@ class Launcher(tk.Tk):
         self._style()
 
         saved = load_settings()
-        modes = config_privacy_modes()
-        if modes is None:
+        read = read_privacy_config()
+        if read is None:
             modes = (saved.get("privacy_global", "privacy"),
                      saved.get("privacy_chat", USE_GLOBAL),
                      saved.get("privacy_coder", USE_GLOBAL))
+            self._global_chosen, self._coder_is_default = True, False
+        else:
+            modes = read[:3]
+            self._global_chosen, self._coder_is_default = read[3], read[4]
+        # The config keys of the privacy boxes the user picked in this window.
+        self._privacy_picked: set = set()
         self.mode = tk.StringVar(value=saved.get("mode", "gui"))
         self.model = tk.StringVar(value=saved.get("model", ""))
         self.debug = tk.BooleanVar(value=saved.get("debug", False))
@@ -759,19 +774,25 @@ class Launcher(tk.Tk):
 
         ttk.Label(priv_card, text="Global", style="Card.TLabel").grid(
             row=2, column=0, sticky="w")
-        ttk.Combobox(priv_card, textvariable=self.privacy_global,
-                     values=PRIVACY_MODES, state="readonly", width=12).grid(
-            row=3, column=0, sticky="w")
+        global_box = ttk.Combobox(priv_card, textvariable=self.privacy_global,
+                                  values=PRIVACY_MODES, state="readonly", width=12)
+        global_box.grid(row=3, column=0, sticky="w")
+        global_box.bind("<<ComboboxSelected>>", lambda _e: self._pick_privacy("mode"))
         ttk.Label(priv_card, text="Chat", style="Card.TLabel").grid(
             row=2, column=1, sticky="w", padx=(14, 0))
-        ttk.Combobox(priv_card, textvariable=self.privacy_chat,
-                     values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
-                     width=12).grid(row=3, column=1, sticky="w", padx=(14, 0))
+        chat_box = ttk.Combobox(priv_card, textvariable=self.privacy_chat,
+                                values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
+                                width=12)
+        chat_box.grid(row=3, column=1, sticky="w", padx=(14, 0))
+        chat_box.bind("<<ComboboxSelected>>", lambda _e: self._pick_privacy("chat_mode"))
         ttk.Label(priv_card, text="Coder", style="Card.TLabel").grid(
             row=2, column=2, sticky="w", padx=(14, 0))
-        ttk.Combobox(priv_card, textvariable=self.privacy_coder,
-                     values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
-                     width=12).grid(row=3, column=2, sticky="w", padx=(14, 0))
+        coder_box = ttk.Combobox(priv_card, textvariable=self.privacy_coder,
+                                 values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
+                                 width=12)
+        coder_box.grid(row=3, column=2, sticky="w", padx=(14, 0))
+        coder_box.bind("<<ComboboxSelected>>",
+                       lambda _e: self._pick_privacy("coder_mode"))
         # Privacy mode saves nothing - including the diagnostics a bug report
         # needs. This keeps hang/crash diagnostics + a debug log even in privacy
         # mode (never chat content). Passed as --keep-diagnostics at launch.
@@ -1050,8 +1071,8 @@ class Launcher(tk.Tk):
         port = self.port.get().strip()
         if port:
             cmd += ["-p", port]
-        cmd += ["--mode", self.privacy_global.get() or "privacy"]
         problem = self._save_privacy_config()
+        cmd = self._gui_mode_fallback(cmd, problem)
         if problem:
             self.status_msg(f"Your privacy choice applies to this download only: {problem}",
                             error=True)
@@ -1231,29 +1252,67 @@ class Launcher(tk.Tk):
             if self.coder_yes.get():
                 cmd += ["--yes"]
             # coder has no --debug flag; the env var below covers it
-        cmd += ["--mode", surface_mode(mode, self.privacy_global.get(),
-                                       self.privacy_chat.get(), self.privacy_coder.get())]
+        if mode in ("chat", "coder"):
+            chosen = self._chosen_mode(mode)
+            if chosen:
+                cmd += ["--mode", chosen]
         return cmd
 
+    def _pick_privacy(self, key: str) -> None:
+        """Record that the user picked the privacy box of config key *key*. A
+        global pick moves a Coder box that still shows the coder's own default,
+        untouched, to USE_GLOBAL."""
+        self._privacy_picked.add(key)
+        if key == "coder_mode":
+            self._coder_is_default = False
+        elif key == "mode" and self._coder_is_default:
+            self._coder_is_default = False
+            self.privacy_coder.set(USE_GLOBAL)
+
+    def _chosen_mode(self, surface: str) -> str | None:
+        """The session mode the user chose for launch mode *surface* (gui, serve,
+        chat or coder): a chat or coder box that names a mode, else a global mode
+        that is stored in config.json or was picked here. None when nothing was
+        chosen, so localm applies its own defaults."""
+        own = {"chat": self.privacy_chat.get(),
+               "coder": self.privacy_coder.get()}.get(surface, USE_GLOBAL)
+        if surface == "coder" and self._coder_is_default:
+            return None
+        if own and own != USE_GLOBAL:
+            return own
+        if self._global_chosen or "mode" in self._privacy_picked:
+            return self.privacy_global.get() or "privacy"
+        return None
+
     def _save_privacy_config(self) -> str | None:
-        """Persist the privacy choices in localm's config.json, the one place
-        every surface reads them from. Returns None on success, else why it
-        failed."""
+        """Persist the privacy boxes the user picked in this window in localm's
+        config.json, the one place every surface reads them from. Returns None
+        on success, else why it failed."""
+        picked = set(self._privacy_picked)
+        if not picked:
+            return None
         try:
             sys.path.insert(0, str(REPO_DIR))
             from localm.config import update_config
-            glob = self.privacy_global.get() or "privacy"
-            chat = self.privacy_chat.get()
-            coder = self.privacy_coder.get()
+            values = {"mode": self.privacy_global.get() or "privacy",
+                      "chat_mode": self.privacy_chat.get(),
+                      "coder_mode": self.privacy_coder.get()}
 
             def _mutate(cfg: dict) -> None:
-                cfg["mode"] = glob
-                cfg["chat_mode"] = None if chat == USE_GLOBAL else chat
-                cfg["coder_mode"] = None if coder == USE_GLOBAL else coder
+                for key in picked:
+                    value = values[key]
+                    cfg[key] = None if value == USE_GLOBAL else value
             update_config(_mutate)
         except Exception as e:
             return str(e) or type(e).__name__
         return None
+
+    def _gui_mode_fallback(self, cmd: list, config_problem: str | None) -> list:
+        """*cmd* with ``--mode`` and the chosen global mode added when the
+        privacy choices could not be saved (*config_problem*), so they apply to
+        this launch; else *cmd* unchanged."""
+        chosen = self._chosen_mode("gui") if config_problem else None
+        return cmd + ["--mode", chosen] if chosen else cmd
 
     @staticmethod
     def _expose_key_plan(mode, host_lan, current_key, auth_mod):
@@ -1336,6 +1395,8 @@ class Launcher(tk.Tk):
             "privacy_coder": self.privacy_coder.get(),
         })
         config_problem = self._save_privacy_config()
+        if self.mode.get() in ("gui", "serve"):
+            cmd = self._gui_mode_fallback(cmd, config_problem)
 
         try:
             _spawn_detached(cmd, cwd=str(REPO_DIR), env=env,
