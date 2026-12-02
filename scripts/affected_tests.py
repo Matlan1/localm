@@ -80,9 +80,9 @@ pyproject.toml or uv.lock (a checkout where none does). A changed dependency
 declared only in the dev extra, or only locked as another package's
 dependency, selects only the test files the import and name rules reach,
 possibly none: such a package reaches the code through a declared package
-that depends on it, which the rules above follow as well. A dependency change wider than
---max-share names on stderr the distributions that select the most test
-files.
+that depends on it, which the rules above follow as well. A dependency
+change wider than --max-share names on stderr the distributions that select
+the most test files.
 
 Changes are read from git: the diff from the merge base with --base (default
 origin/master) to HEAD, plus staged, unstaged and untracked work. --files takes
