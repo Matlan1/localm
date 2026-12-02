@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 
 from localm.plugins.coder import background as bg
 from localm.plugins.coder import jobctl, jobs_run
@@ -306,7 +306,6 @@ def test_cancelling_a_cli_run_ends_its_server_jobs(coder_app, cli_side, tmp_path
 
 def _stub_server(answer):
     """A server whose start route answers with *answer(request)*."""
-    from fastapi import Request
     app = FastAPI()
 
     @app.post("/api/coder/jobs")
@@ -347,6 +346,23 @@ def test_a_start_whose_answer_is_lost_starts_nothing_here_and_keeps_the_lease(
         assert not res.ok and "Could not tell whether" in res.output
         assert bg.get_registry().ids() == []
         assert host.holds("cli-9") and host.unusable is None
+    finally:
+        host.close()
+        served.stop()
+
+
+def test_an_answer_that_is_no_job_record_is_not_taken_for_a_job(tmp_path):
+    async def _empty(request):
+        return {}
+
+    served = _stub_server(_empty)
+    host = RemoteJobs(served.root, None)
+    try:
+        res = tool_run_shell_background(_project(tmp_path), _sleeper(), _owner="cli-12",
+                                        _jobs=host)
+        assert not res.ok and "Could not tell whether" in res.output
+        assert "not a job record" in res.output
+        assert bg.get_registry().ids() == []
     finally:
         host.close()
         served.stop()

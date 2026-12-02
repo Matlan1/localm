@@ -110,7 +110,13 @@ class _Lease:
                     timeout=(5.0, _LEASE_READ_TIMEOUT_S))
                 with self._lock:
                     self._resp = resp
-                if resp.status_code in (401, 403, 404):
+                if resp.status_code == 404:
+                    from localm.debuglog import logger
+                    logger.debug("coder: the server has no lease route for "
+                                 "background jobs (HTTP 404); the job start says "
+                                 "where the jobs run instead")   # The start's own refusal is the warning the user sees.
+                    return
+                if resp.status_code in (401, 403):
                     from localm.debuglog import logger
                     logger.warning("coder: the server refused the lease on the "
                                    "background jobs of this run (HTTP %d); it stops "
@@ -192,8 +198,9 @@ class RemoteJobs:
             headers["Authorization"] = f"Bearer {self.token}"
         return headers
 
-    def _call(self, method: str, path: str, *, timeout: float = _TIMEOUT_S, **kw):
+    def _call(self, method: str, path: str, *, timeout: Optional[float] = None, **kw):
         import requests
+        timeout = _TIMEOUT_S if timeout is None else timeout
         try:
             resp = requests.request(method, self.url(path), headers=self.headers(),
                                     verify=self.verify, timeout=timeout,
@@ -217,6 +224,14 @@ class RemoteJobs:
             raise JobsUnavailable(f"{self.where} answered something that is not "
                                   "a job record", uncertain=True)
         return data
+
+    def _record(self, resp) -> dict:
+        """The job record *resp* carries; one without an id is no record."""
+        rec = self._json(resp)
+        if not isinstance(rec.get("id"), str) or not rec.get("id"):
+            raise JobsUnavailable(f"{self.where} answered something that is not "
+                                  "a job record", uncertain=True)
+        return rec
 
     @staticmethod
     def _detail(resp) -> str:
@@ -267,7 +282,7 @@ class RemoteJobs:
                 raise OSError(detail)
             if resp.status_code != 200:
                 raise self._refusal(resp)
-            rec = self._json(resp)
+            rec = self._record(resp)
         except JobsUnavailable as e:
             if opened and not e.uncertain:
                 self.drop(owner)
@@ -289,7 +304,7 @@ class RemoteJobs:
             return None
         if resp.status_code != 200:
             raise self._refusal(resp)
-        return RemoteJob(self._json(resp), self)
+        return RemoteJob(self._record(resp), self)
 
     def list(self, owner) -> list[dict]:
         params = {"owner": owner} if owner else {}
