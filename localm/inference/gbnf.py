@@ -220,10 +220,10 @@ def native_opener_trigger(tool_names) -> Optional[str]:
 _HARMONY_HEAD_C_RE = r"(<\|channel\|>(?:commentary|analysis)[ \t]{0,4}to=[\s\S]*)"
 _HARMONY_HEAD_R_RE = r"(<\|start\|>assistant[ \t]{0,4}to=[\s\S]*)"
 HARMONY_CALL_TRIGGERS = (
-    r"^[ \t\r\n]{0,4}" + _HARMONY_HEAD_C_RE + "$",
-    r"^[ \t\r\n]{0,4}" + _HARMONY_HEAD_R_RE + "$",
-    r"<\|end\|>[ \t\r\n]{0,4}<\|start\|>assistant" + _HARMONY_HEAD_C_RE,
-    r"<\|end\|>[ \t\r\n]{0,4}" + _HARMONY_HEAD_R_RE,
+    r"^[ \t\r\n]*" + _HARMONY_HEAD_C_RE + "$",
+    r"^[ \t\r\n]*" + _HARMONY_HEAD_R_RE + "$",
+    r"<\|end\|>[ \t\r\n]*<\|start\|>assistant" + _HARMONY_HEAD_C_RE,
+    r"<\|end\|>[ \t\r\n]*" + _HARMONY_HEAD_R_RE,
 )
 
 # The header of a harmony call in its two forms, for one tool: HARMONY_HEAD_C or

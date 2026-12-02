@@ -837,6 +837,11 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
         params = tool.parameters
         if isinstance(params, dict) and params:
             loosened, dropped, error = loosen_schema(params)
+            if loosened is not None:
+                try:
+                    _Compiler(None).visit(loosened, "h-try")
+                except SchemaGrammarError as exc:
+                    loosened, error = None, exc
             if loosened is None:
                 notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
                              "any JSON object is accepted")
@@ -1609,9 +1614,10 @@ _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.S)
 
 
 def read_choice(reply: str) -> Optional[str]:
-    """``"A"`` or ``"B"`` when *reply*, without its reasoning block, is that one
+    """``"A"`` or ``"B"`` when *reply*, without its reasoning block (and
+    anything up to a ``</think>`` left without its opening), is that one
     letter; else None (the reply is a rewritten call, or no answer)."""
-    answer = _THINK_BLOCK_RE.sub("", reply or "").strip()
+    answer = _THINK_BLOCK_RE.sub("", reply or "").rpartition("</think>")[2].strip()
     return answer if answer in ("A", "B") else None
 
 

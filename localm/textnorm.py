@@ -180,13 +180,15 @@ class _ScrubState:
     A call header is a call only where a harmony message starts: at the start of
     the text, or at a ``<|start|>`` that follows the end marker of the message
     before it (``<|end|>``, ``<|call|>``, ``<|return|>``) with only white space
-    between. A header written inside a message (in prose, a code block or the
-    analysis text) is kept as text, its special markers removed, and is no
-    call. A marker inside a string of the arguments is removed and the call
-    stays open."""
+    between, and no code fence of that message left open. A header written
+    inside a message (in prose, a code block or the analysis text) is kept as
+    text, its special markers removed, and is no call. A marker inside the
+    arguments of an open call (in a string, or before the object closes) is
+    removed and the call is never closed, so it never runs."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
-                 "_call_ended_think", "_msg_start", "_ended")
+                 "_call_ended_think", "_msg_start", "_ended", "_tainted", "_fence",
+                 "_ticks")
 
     def __init__(self) -> None:
         self.think = False
@@ -199,6 +201,9 @@ class _ScrubState:
         self._call_ended_think = False   # a call header closed the last think block
         self._msg_start = True   # a harmony message may start here
         self._ended = False      # a message end marker, then only white space
+        self._tainted = False    # a marker stood inside the open call's arguments
+        self._fence = False      # a code fence of the current message is open
+        self._ticks = 0          # backticks at the end of the text so far
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
@@ -228,7 +233,19 @@ class _ScrubState:
         self.see(noted)
         if not noted.isspace() and noted:
             self._msg_start = self._ended = False
+        if self._ticks or "`" in noted:
+            for ch in noted:
+                if ch == "`":
+                    self._ticks += 1
+                    continue
+                if self._ticks >= 3:
+                    self._fence = not self._fence
+                self._ticks = 0
         return end
+
+    def _in_fence(self) -> bool:
+        """Whether a code fence of the current message is open."""
+        return self._fence != (self._ticks >= 3)
 
     def _args_end(self, seg: str) -> int:
         for i, ch in enumerate(seg):
@@ -257,17 +274,23 @@ class _ScrubState:
         return -1
 
     def close(self) -> str:
-        """The close of the open call, noted as written."""
+        """The close of the open call, noted as written; nothing for a call
+        whose arguments held a marker."""
         self.call = self._scan = False
+        if self._tainted:
+            self._tainted = False
+            return ""
         self.see(_CALL_CLOSE)
         return _CALL_CLOSE
 
     def marker(self, m: re.Match[str]) -> str:
         """The replacement for scrub match *m*, noted as written. A marker inside
-        a string of an open call's arguments is removed and leaves the call
-        open: it is text of that string, not a message boundary."""
+        the arguments of an open call is removed, and that call is never
+        closed (:meth:`close`): a message boundary there leaves its arguments
+        unfinished."""
         group = str(m.lastgroup)
-        if self._scan and self._quote:
+        if self._scan and (self._quote or self._depth > 0):
+            self._tainted = True
             return ""
         out = ""
         if self.call and (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
@@ -278,7 +301,8 @@ class _ScrubState:
         builtin = (name_match is not None and not name_match.group(1)
                    and _HARMONY_BUILTIN_RE.fullmatch(name) is not None)
         source = m.group()
-        opens = self._msg_start or (self._ended and source.startswith("<|start|>"))
+        opens = self._msg_start or (self._ended and source.startswith("<|start|>")
+                                    and not self._in_fence())
         if builtin:
             replacement = _SCRUB_NO_CALL_RE.sub(
                 lambda inner: _SCRUB_REPLACEMENTS[str(inner.lastgroup)], m.group())
@@ -300,9 +324,12 @@ class _ScrubState:
         if _HARMONY_END_RE.fullmatch(source):
             self._msg_start, self._ended = False, True
         elif source.startswith("<|start|>") and group != _G_CALL:
-            self._msg_start, self._ended = self._msg_start or self._ended, False
+            self._msg_start = (self._msg_start or self._ended) and not self._in_fence()
+            self._ended = False
         else:
             self._msg_start = self._ended = False
+        if self._msg_start or (group == _G_CALL and opens):
+            self._fence, self._ticks = False, 0
         return out + replacement
 
 
