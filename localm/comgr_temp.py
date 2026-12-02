@@ -77,12 +77,12 @@ def _unwritable_reason(folder: str) -> Optional[str]:
     for _ in range(3):
         name = os.path.join(folder, f".localm-probe-{secrets.token_hex(6)}")
         try:
-            fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            probe = open(name, "xb")
         except FileExistsError:
             continue
         except OSError as e:
             return str(e)
-        os.close(fd)
+        probe.close()
         try:
             os.unlink(name)
         except OSError as e:
