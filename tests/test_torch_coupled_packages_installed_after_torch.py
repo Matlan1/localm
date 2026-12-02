@@ -22,7 +22,9 @@ def _name(req: str) -> str:
 
 
 def _floor(req: str) -> str:
-    return re.search(r">=\s*([\d.]+)", req).group(1)
+    found = re.search(r">=\s*([\d.]+)", req)
+    assert found, req
+    return found.group(1)
 
 
 def test_the_list_names_timm_and_open_clip_with_the_floors_the_extra_and_on_demand_use():
@@ -42,8 +44,11 @@ def test_the_list_names_timm_and_open_clip_with_the_floors_the_extra_and_on_dema
 def test_the_markers_leave_out_only_what_the_platform_gaps_leave_out(plat, machine):
     from packaging.requirements import Requirement
     env = {"sys_platform": plat, "platform_machine": machine}
-    got = {_name(r) for r in COUPLED
-           if Requirement(r).marker is None or Requirement(r).marker.evaluate(env)}
+    got = set()
+    for r in COUPLED:
+        marker = Requirement(r).marker
+        if marker is None or marker.evaluate(env):
+            got.add(_name(r))
     assert ("open-clip-torch" in got) == missing_packages.PLATFORM_GAPS["open_clip"](plat, machine)
     assert "timm" in got
 
