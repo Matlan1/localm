@@ -468,6 +468,44 @@ RUNNING_CHAT_HOOKS_STATUS = "Running chat plugins..."
 CHECKING_GRAMMAR_STATUS = "Checking grammar..."
 
 
+# Status for a model load that went ahead partly on the CPU or reading its
+# weights from disk, sent once the load commits.
+LOAD_DEGRADED_STATUS = ("'{model}' runs partly from disk or the CPU ({offloaded} of "
+                        "{total} layers fully on the GPU): expect slow generation; free "
+                        "memory or pick a smaller model")
+
+# Status for a request whose context window could not grow to what it needs.
+WINDOW_SHORT_STATUS = ("The context window could not grow: it holds {have} tokens "
+                       "and this request wanted {wanted}; free memory or pick a "
+                       "smaller model for a longer one")
+
+
+def load_degraded_status(model: str, offloaded, total,
+                         read_gb: Optional[float] = None,
+                         free_gb: Optional[float] = None) -> StatusText:
+    """LOAD_DEGRADED_STATUS for *model* with *offloaded* of *total* layers on
+    the GPU (``"?"`` when the backend did not report them), as a StatusText
+    with code ``load_degraded`` and args ``model``, ``offloaded`` and
+    ``total``. The English text also says how much the load reads from disk
+    against how much memory is free when *read_gb* and *free_gb* are given."""
+    args = {"model": model,
+            "offloaded": "?" if offloaded is None else str(offloaded),
+            "total": "?" if total is None else str(total)}
+    text = LOAD_DEGRADED_STATUS.format(**args)
+    if read_gb is not None and free_gb is not None:
+        text += (f" (it reads {read_gb:.1f} GB from disk with {free_gb:.1f} GB "
+                 "of memory free)")
+    return StatusText(text, "load_degraded", args)
+
+
+def window_short_status(have: int, wanted: int) -> StatusText:
+    """WINDOW_SHORT_STATUS for a window of *have* tokens when the request
+    wanted *wanted*, as a StatusText with code ``window_short`` and args
+    ``have`` and ``wanted``."""
+    args = {"have": str(have), "wanted": str(wanted)}
+    return StatusText(WINDOW_SHORT_STATUS.format(**args), "window_short", args)
+
+
 # Stable ids for the status strings backends pass to on_status(), keyed by the
 # exact English text. `status` always carries the English text for CLI, MCP,
 # and any other client that does not know the code.
@@ -498,6 +536,8 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "loading_routed": ("model", "current", "needs"),
     "processing_progress": ("done", "total"),
     "processing_layers": ("done", "total"),
+    "load_degraded": ("model", "offloaded", "total"),
+    "window_short": ("have", "wanted"),
 }
 
 

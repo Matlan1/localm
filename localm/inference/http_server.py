@@ -1113,6 +1113,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                            on_active=on_active)
             loaded = True
             _log_switch_placement(name, new_engine, evictions)
+            _announce_load_degraded(name, new_engine, on_status)
             _record_placement_heal(name, new_engine,
                                    budget.pinned if budget is not None else frozenset(),
                                    evictions, allowed=healing is None,
@@ -2938,15 +2939,96 @@ def _log_switch_placement(name: str, engine, evictions=()) -> None:
     at INFO (a Mixture-of-Experts load with routed experts in system RAM
     included)."""
     from localm.debuglog import logger as _dbg
-    from localm.inference.engine import placement_moves_layers
     line = "switch_engine: " + _describe_load_placement(name, engine, evictions)
-    placement = getattr(engine, "gpu_placement", None)
-    if (isinstance(placement, dict) and placement_moves_layers(placement)
-            and not _placement_as_configured(placement,
-                                             getattr(engine, "gpu_sizing", None))):
+    if _layers_moved_off_gpu(engine):
         _dbg.warning(line)
     else:
         _dbg.info(line)
+
+
+def _layers_moved_off_gpu(engine) -> bool:
+    """Whether fewer than all layers of *engine*'s load landed on the GPU
+    and that is not the configured placement (``_placement_as_configured``)."""
+    from localm.inference.engine import placement_moves_layers
+    placement = getattr(engine, "gpu_placement", None)
+    return (isinstance(placement, dict) and placement_moves_layers(placement)
+            and not _placement_as_configured(placement,
+                                             getattr(engine, "gpu_sizing", None)))
+
+
+def _experts_chosen_in_ram(engine) -> int:
+    """How many layers keep their routed experts in system RAM although the
+    configuration did not ask for it (``Engine.gpu_placement``'s
+    ``moe_cpu_layers`` with an auto-chosen ``n_cpu_moe``), else 0."""
+    placement = getattr(engine, "gpu_placement", None)
+    if not isinstance(placement, dict):
+        return 0
+    moe = placement.get("moe_cpu_layers")
+    if not (isinstance(moe, int) and moe > 0):
+        return 0
+    sizing = getattr(engine, "gpu_sizing", None)
+    if isinstance(sizing, dict) and sizing.get("mode") == "configured" \
+            and not sizing.get("n_cpu_moe_auto") \
+            and moe <= int(sizing.get("n_cpu_moe") or 0):
+        return 0
+    return moe
+
+
+_GB = 1024 ** 3
+
+
+def _announce_load_degraded(name: str, engine, on_status) -> None:
+    """Tell the waiting caller, through *on_status*, that the load of *name*
+    just committed runs partly on the CPU (``_layers_moved_off_gpu``, or the
+    routed experts of some layers in system RAM, ``_experts_chosen_in_ram``;
+    ``offloaded`` then counts the layers wholly on the GPU) or reads
+    its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk`` or
+    ``mmap_ram_short``), as a ``load_degraded`` status. Nothing for a load
+    that is not degraded or without *on_status*. A failure building or
+    sending the status is logged at debug and never fails the load."""
+    if on_status is None:
+        return
+    from localm.debuglog import logger as _dbg
+    try:
+        mmap_state = getattr(engine, "mmap_state", None)
+        mmap_state = mmap_state if isinstance(mmap_state, dict) else {}
+        from_disk = bool(mmap_state.get("mmap_cpu_from_disk")
+                         or mmap_state.get("mmap_ram_short"))
+        moe = _experts_chosen_in_ram(engine)
+        if not (_layers_moved_off_gpu(engine) or moe or from_disk):
+            return
+        placement = getattr(engine, "gpu_placement", None)
+        placement = placement if isinstance(placement, dict) else {}
+        offloaded = placement.get("gpu_layers_offloaded")
+        if moe and isinstance(offloaded, int):
+            offloaded = max(0, offloaded - moe)
+        read = mmap_state.get("mmap_cpu_read_bytes")
+        free = mmap_state.get("mmap_ram_available_bytes")
+        read_gb = (read / _GB if from_disk and isinstance(read, int)
+                   and isinstance(free, int) else None)
+        free_gb = free / _GB if read_gb is not None and isinstance(free, int) else None
+        from localm.inference.protocol import load_degraded_status
+        on_status(load_degraded_status(
+            name, offloaded, placement.get("gpu_layers_total"), read_gb, free_gb))
+    except Exception as exc:
+        _dbg.debug("switch_engine: the load_degraded status for '%s' was not "
+                   "sent (%s: %s)", name, type(exc).__name__, exc)
+
+
+def _announce_window_short(name: str, have, wanted, on_status) -> None:
+    """Tell the waiting caller, through *on_status*, that the context window
+    of *name* holds *have* tokens although *wanted* are needed, as a
+    ``window_short`` status. A failure building or sending it is logged at
+    debug and never fails the request."""
+    if on_status is None:
+        return
+    from localm.debuglog import logger as _dbg
+    try:
+        from localm.inference.protocol import window_short_status
+        on_status(window_short_status(int(have), int(wanted)))
+    except Exception as exc:
+        _dbg.debug("context: the window_short status for '%s' was not sent "
+                   "(%s: %s)", name, type(exc).__name__, exc)
 
 
 def _resolve_unnamed_model_name() -> str | None:
@@ -8727,10 +8809,12 @@ async def grow_context_window(engine, tokens: int, *,
     capacity = engine.context_capacity()
     if not (isinstance(capacity, int) and capacity < target):
         return engine
+    name = next((n for n, e in _engines.items() if e is engine), None)
     failed = getattr(engine, "context_grow_failed", None)
     if isinstance(failed, int) and target >= failed:
+        if name is not None:
+            _announce_window_short(name, capacity, target, on_status)
         return engine
-    name = next((n for n, e in _engines.items() if e is engine), None)
     if name is None:
         return engine
     _dbg.info("context: '%s' has a %s-token window and a request needs %s; "
@@ -8778,6 +8862,8 @@ async def grow_context_window(engine, tokens: int, *,
         answering.context_grow_failed = target
         _dbg.info("context: reloading '%s' did not grow its %s-token window; not "
                   "reloading it again for a window of %s or more", name, capacity, target)
+        _announce_window_short(name, new_capacity if isinstance(new_capacity, int)
+                               else capacity, target, on_status)
     return answering
 
 
