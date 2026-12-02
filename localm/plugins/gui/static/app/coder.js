@@ -766,6 +766,13 @@ export function flushAssistantBlock(s) {
     if (row) row.remove();
   }
   if (s.liveText && s.liveText.trim()) s.lastAssistantText = s.liveText;
+  // A turn that reasoned and then went straight to a tool call or another event
+  // never got answer text, so its reasoning block was never closed and would
+  // read "Thinking..." for good. Closing it here is what a finished turn is.
+  if (s.liveBody && s.liveReasoning && !s.liveText) {
+    renderMarkdown(s.liveBody, liveThinkText(s.liveReasoning, s.liveText, true),
+                   { imageScope: "coder:" + s.info.id });
+  }
   s.liveBody = null;
   s.liveText = "";
   s.liveReasoning = "";
@@ -910,7 +917,7 @@ export function buildPlanCard(s, ev) {
   const approve = el("button", "btn-primary", t("coder.plan.approveBtn"));
   const autorun = el("button", "btn-secondary", t("coder.plan.autorunBtn"));
   autorun.title = t("coder.plan.autorunTitle");
-  const revise = el("button", "btn-danger", t("coder.plan.reviseBtn"));
+  const revise = el("button", "btn-secondary", t("coder.plan.reviseBtn"));
   const answer = async (approved, verdict) => {
     for (const b of [approve, autorun, revise]) b.disabled = true;
     const ok = await postConfirmAnswer(s, ev.confirm_id, {
@@ -965,7 +972,7 @@ export function buildConfirmCard(s, ev) {
   }
   const buttons = el("div", "buttons");
   const yes = el("button", "btn-primary", t("coder.confirm.approveBtn"));
-  const no = el("button", "btn-danger", t("coder.confirm.rejectBtn"));
+  const no = el("button", "btn-secondary", t("coder.confirm.rejectBtn"));
   // "always allow" lives inside .buttons so the answered-state CSS hides it
   const allowCb = document.createElement("input");
   allowCb.type = "checkbox";
@@ -3248,7 +3255,7 @@ export function buildCoderJobRow(job, onDone) {
     }
     return btn;
   };
-  const stop = el("button", "btn-danger", t("coder.jobs.stopBtn"));
+  const stop = el("button", "btn-secondary btn-danger", t("coder.jobs.stopBtn"));
   stop.dataset.action = "stop";
   stop.onclick = () => act("stop", stop);
   const toggle = kept

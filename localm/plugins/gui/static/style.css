@@ -1208,6 +1208,8 @@ pre:hover .canvas-btn { opacity: 1; }
 .confirm-card .exact-banner { margin: 0 0 8px; }
 .coder-job .actions { margin-top: 8px; }
 .coder-job .job-addresses { font-family: var(--mono); }
+.coder-job .job-addresses a { color: var(--accent); }
+.coder-job .job-addresses a:hover { text-decoration: underline; }
 .confirm-card pre.diff {
   background: var(--code-bg);
   border: 1px solid var(--border);
