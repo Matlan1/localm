@@ -1474,6 +1474,33 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             return []
         return [name for name, value in options.items() if value != 0]
 
+    def _note_grammar_fault(self, done: dict, grammar: Optional[str],
+                            grammar_lazy: bool) -> bool:
+        """Apply the worker's report *done* of a reply that sent *grammar*: when
+        its grammar sampler faulted (``grammar_unsupported``), the worker
+        regenerated the reply without it, so a lazy grammar sets
+        ``last_grammar_dropped``, and the first fault latches
+        ``_grammar_unsupported`` with a warning. True when the reply must be
+        reported as failed: a forced grammar that faulted, whether or not this
+        reply latched the fault."""
+        faulted = bool(done.get("grammar_unsupported")) and bool(grammar)
+        grammar_failed = faulted and not grammar_lazy
+        if faulted and grammar_lazy:
+            self.last_grammar_dropped = True
+        if done.get("grammar_unsupported") and not self._grammar_unsupported:
+            self._grammar_unsupported = True
+            outcome = ("this reply is reported as failed" if grammar_failed
+                       else "this reply was generated without the grammar")
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("native grammar sampler faulted; %s and later grammar "
+                         "requests to this model are refused", outcome)
+            console.print(
+                "[yellow]grammar is not supported by this native llama "
+                f"build; {outcome} and later grammar requests to this model "
+                "are refused.[/yellow]"
+            )
+        return grammar_failed
+
     def validate_grammar(self, grammar: Optional[str], *, lazy: bool = False) -> None:
         """Raise :class:`InvalidGrammarError` for a malformed GBNF string, up front,
         so a bad grammar is a clean 400 rather than a native fault that would latch
@@ -1669,12 +1696,15 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 raise UnsupportedInputError(
                     "logprobs cannot be returned by a diffusion language model")
 
-        # Once a native grammar fault has been seen, skip grammar up-front and
-        # generate unconstrained, so a grammar request never breaks chat.
+        # Once a native grammar fault has been seen, a forced grammar is refused
+        # and a lazy one is left out of this reply (last_grammar_dropped).
         if grammar and getattr(self, "_grammar_unsupported", False):
+            if not grammar_lazy:
+                from .base import GRAMMAR_FAULTED_MESSAGE, GrammarUnsupportedError
+                raise GrammarUnsupportedError(GRAMMAR_FAULTED_MESSAGE)
             console.print(
                 "[yellow]grammar is not supported by this native llama build; "
-                "generating without constraint.[/yellow]"
+                "generating this reply without its lazy grammar.[/yellow]"
             )
             grammar = None
             self.last_grammar_dropped = True
@@ -1723,6 +1753,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 stop_on_request=self.is_diffusion,
                 on_logprobs=on_logprobs,
                 **kwargs)
+        except GeneratorExit:
+            # Closed before its end: the runner drained the worker's report first.
+            if runner is not None:
+                self._note_grammar_fault(getattr(runner, "last_done", None) or {},
+                                         grammar, grammar_lazy)
+            raise
         except RuntimeError as failure:
             # The isolated worker crashed or stalled and the model is gone. Drop it
             # so the next request triggers a clean reload.
@@ -1766,27 +1802,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             context = done.get("context")
             if isinstance(context, dict):
                 self.live_context = context
-            # The worker regenerated this reply without its grammar: a forced
-            # grammar fails the reply, a lazy one leaves it as generated and sets
-            # last_grammar_dropped, whether or not this reply latched the fault.
-            faulted = bool(done.get("grammar_unsupported")) and bool(grammar)
-            grammar_failed = faulted and not grammar_lazy
-            if faulted and grammar_lazy:
-                self.last_grammar_dropped = True
-            if done.get("grammar_unsupported") and not self._grammar_unsupported:
-                # First time this model has shown it cannot do grammar: latch it, so
-                # later calls skip sending grammar at all, and surface the degrade.
-                self._grammar_unsupported = True
-                outcome = ("this reply is reported as failed" if grammar_failed
-                           else "this reply was generated without the grammar")
-                from localm.debuglog import logger as _dbg
-                _dbg.warning("native grammar sampler faulted; %s and later grammar "
-                             "requests to this model are refused", outcome)
-                console.print(
-                    "[yellow]grammar is not supported by this native llama "
-                    f"build; {outcome} and later grammar requests to this model "
-                    "are refused.[/yellow]"
-                )
+            grammar_failed = self._note_grammar_fault(done, grammar, grammar_lazy)
             if done.get("chatml_fallback_reason") and not self._chatml_fallback:
                 # First time this model has needed the ChatML fallback: latch it and
                 # surface the degrade on the console, not only in the debug log.

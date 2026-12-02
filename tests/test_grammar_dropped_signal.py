@@ -37,7 +37,9 @@ class _Worker:
     """Stands in for the GGUF worker process: each generation answers the next
     of *replies* (then "Done."), or *check* when the last message is the
     coder's "[tool-call check]" question, and the done report says the grammar
-    sampler faulted for a request that carried a grammar when *faults*."""
+    sampler faulted for a request that carried a grammar when *faults*. A
+    generation closed before its end still stores its done report, as
+    ``ModelRunner.chat_stream`` does when it drains the worker."""
 
     def __init__(self, replies=(), *, faults: bool = True, check: str = "[run]") -> None:
         self.replies = list(replies)
@@ -63,10 +65,16 @@ class _Worker:
             reply = self.check
         else:
             reply = self.replies.pop(0) if self.replies else "Done."
-        for i in range(0, len(reply), 9):
-            yield reply[i:i + 9]
-        self.last_done = {"finish_reason": "stop",
-                          "grammar_unsupported": bool(self.faults and kwargs.get("grammar"))}
+        done = {"finish_reason": "stop",
+                "grammar_unsupported": bool(self.faults and kwargs.get("grammar"))}
+        try:
+            for i in range(0, len(reply), 9):
+                yield reply[i:i + 9]
+        except GeneratorExit:
+            # Closed early: the real runner drains the worker's done report.
+            self.last_done = done
+            raise
+        self.last_done = done
 
 
 def gguf(worker: _Worker, n_ctx: int = 4096) -> GgufBackend:
@@ -177,7 +185,41 @@ def test_a_lazy_reply_that_faulted_beside_the_one_that_latched_is_marked():
     assert backend.last_grammar_dropped is True
 
 
+def test_a_reply_closed_before_its_end_is_still_marked_and_latches():
+    backend = gguf(_Worker([_REPLY]))
+    gen = backend.chat_stream(_MSG, grammar=_GRAMMAR, grammar_lazy=True,
+                              grammar_triggers=_TRIGGERS)
+    next(gen)
+    gen.close()
+    assert backend.last_grammar_dropped is True
+    assert backend._grammar_unsupported is True
+
+
+def test_a_forced_grammar_after_the_latch_is_refused_not_dropped():
+    worker = _Worker(["{x}"])
+    backend = gguf(worker)
+    backend._grammar_unsupported = True
+    with pytest.raises(GrammarUnsupportedError) as err:
+        "".join(backend.chat_stream(_MSG, grammar=_GRAMMAR))
+    assert str(err.value) == GRAMMAR_FAULTED_MESSAGE
+    assert worker.requests == []
+
+
 # --- /v1/chat/completions ---------------------------------------------------
+
+@pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
+def test_a_reply_a_stop_sequence_ended_still_says_so(stream):
+    engine = EngineOver(gguf(_Worker(["Hello there STOP and a long tail of more text"])))
+    with TestClient(create_app(engine)) as client:
+        r = client.post("/v1/chat/completions", json=_lazy(stream=stream, stop=["STOP"]))
+        again = client.post("/v1/chat/completions", json=_lazy())
+    assert r.status_code == 200, r.text
+    if stream:
+        assert grammar_dropped_in(_finish_chunks(_sse(r.text))[0])
+    else:
+        assert r.json()[GRAMMAR_FIELD] == GRAMMAR_DROPPED
+    assert again.status_code == 400 and GRAMMAR_FAULTED_MESSAGE in again.text
+
 
 @pytest.mark.parametrize("stream", [False, True], ids=["complete", "stream"])
 def test_the_chat_route_says_a_reply_was_made_without_its_grammar(stream):
