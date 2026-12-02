@@ -115,7 +115,8 @@ def test_other_devices_keep_their_dtype(device, expected):
 
 
 def test_an_mps_load_turns_on_the_cpu_fallback_for_missing_operations(monkeypatch):
-    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
+    monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", "set by the test")
+    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK")
     assert _resolve_device(_FakeTorch(mps=_Mps()), None) == ("mps", None, [])
     assert os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] == "1"
 
@@ -184,3 +185,25 @@ def test_on_demand_experts_read_the_pinned_gpu(monkeypatch):
     monkeypatch.setattr(_hf_on_demand_experts, "worth_using", lambda path, free: True)
     assert _on_demand_experts_device(torch, "unused", "cuda", {"device_map": {"": 1}}) == 1
     assert asked == [1]
+
+
+@pytest.mark.parametrize("available,line", [(True, "GPU: Apple GPU (mps)"), (False, "torch.cuda.is_available() = False")])
+def test_doctor_reports_the_apple_gpu(monkeypatch, available, line):
+    import importlib
+    import io
+    import sys
+    from unittest.mock import MagicMock
+
+    from rich.console import Console
+
+    from localm.inference.backends.llamacpp import _loader
+    doctor_mod = importlib.import_module("localm.cli.doctor")
+    monkeypatch.setattr(_loader, "native_lib_loaded", lambda: False)
+    torch = MagicMock()
+    torch.cuda.is_available.return_value = False
+    torch.backends.mps.is_available.return_value = available
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    out = io.StringIO()
+    monkeypatch.setattr(doctor_mod, "console", Console(file=out, force_terminal=False, width=200))
+    assert doctor_mod._check_vram_torch() is available
+    assert line in out.getvalue()

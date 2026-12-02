@@ -184,6 +184,7 @@ class TestCheckVramTorchSkipsTorchWhenNativeLibLoaded:
 
         probed = MagicMock()
         probed.cuda.is_available.return_value = False
+        probed.backends.mps.is_available.return_value = False
         monkeypatch.setitem(sys.modules, "torch", probed)
         monkeypatch.setattr(doctor_mod, "console",
                             Console(file=io.StringIO(), force_terminal=False))
