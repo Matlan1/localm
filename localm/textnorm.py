@@ -182,7 +182,8 @@ class _ScrubState:
     before it (``<|end|>``, ``<|call|>``, ``<|return|>``) with only white space
     between. A header written inside a message (in prose, a code block or the
     analysis text) is kept as text, its special markers removed, and is no
-    call."""
+    call. A marker inside a string of the arguments is removed and the call
+    stays open."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended")
@@ -262,8 +263,12 @@ class _ScrubState:
         return _CALL_CLOSE
 
     def marker(self, m: re.Match[str]) -> str:
-        """The replacement for scrub match *m*, noted as written."""
+        """The replacement for scrub match *m*, noted as written. A marker inside
+        a string of an open call's arguments is removed and leaves the call
+        open: it is text of that string, not a message boundary."""
         group = str(m.lastgroup)
+        if self._scan and self._quote:
+            return ""
         out = ""
         if self.call and (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
                           or _HARMONY_BOUNDARY_RE.match(m.group())):

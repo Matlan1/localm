@@ -210,13 +210,20 @@ def native_opener_trigger(tool_names) -> Optional[str]:
 # way, so it names one of the session's functions. The triggers fire only where
 # a message starts: at the start of the reply, or after the <|end|> of the
 # message before it. A header written inside a message (in prose, a code block
-# or reasoning) fires neither. The grammar starts at the channel or role marker
+# or reasoning) fires none. The grammar starts at the channel or role marker
 # (capture group 1); the arguments are one JSON object, after which only the end
 # of generation (<|call|>) is allowed.
+# The start of the reply is a pattern anchored at both ends, which llama.cpp
+# matches against the whole text so far: an unanchored "^" also matches after a
+# line break in the Windows runtime's regex, where a header quoted in a code
+# block stands.
+_HARMONY_HEAD_C_RE = r"(<\|channel\|>(?:commentary|analysis)[ \t]{0,4}to=[\s\S]*)"
+_HARMONY_HEAD_R_RE = r"(<\|start\|>assistant[ \t]{0,4}to=[\s\S]*)"
 HARMONY_CALL_TRIGGERS = (
-    r"(?:^|<\|end\|>[ \t\r\n]{0,4}<\|start\|>assistant)"
-    r"(<\|channel\|>(?:commentary|analysis)[ \t]{0,4}to=[\s\S]*)",
-    r"(?:^|<\|end\|>)[ \t\r\n]{0,4}(<\|start\|>assistant[ \t]{0,4}to=[\s\S]*)",
+    r"^[ \t\r\n]{0,4}" + _HARMONY_HEAD_C_RE + "$",
+    r"^[ \t\r\n]{0,4}" + _HARMONY_HEAD_R_RE + "$",
+    r"<\|end\|>[ \t\r\n]{0,4}<\|start\|>assistant" + _HARMONY_HEAD_C_RE,
+    r"<\|end\|>[ \t\r\n]{0,4}" + _HARMONY_HEAD_R_RE,
 )
 
 # The header of a harmony call in its two forms, for one tool: HARMONY_HEAD_C or

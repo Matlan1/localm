@@ -382,7 +382,7 @@ def test_the_lazy_harmony_grammar_fires_only_where_a_message_starts(harmony_chec
         '<|channel|>commentary json<|message|>{"path": "a.py"}',
         _ANALYSIS + _h("read_file", '{"path": "a.py"}', channel="analysis"),
         "<|channel|>final<|message|>Run it as\n```\n" + quoted + "\n```\nok",
-        "<|channel|>analysis<|message|>maybe " + quoted + " later",
+        "<|channel|>analysis<|message|>maybe\n" + quoted + " later",
         "<|channel|>final<|message|>Like <|start|>assistant to=functions.run_shell"
         '<|channel|>commentary code<|message|>{"command": "x"}',
         _ANALYSIS + '<|channel|>commentary to=functions.read_file code<|message|>{"path": "a"}',

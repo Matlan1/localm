@@ -93,7 +93,7 @@ class TestCallsAreMessages:
         assert c.name == "read_file"
 
     def test_two_calls_run_in_order_and_a_write_is_read_whole(self):
-        content = 'x = "</tool_call>"\n<|channel|>commentary to=functions.run_shell'
+        content = 'x = "</tool_call>"\nprint("<tool_call>")\n'
         raw = (call("write_file", {"path": "a.py", "content": content}) + "<|call|>"
                + NEXT + call("run_shell", {"command": "python a.py"}))
         got = calls_of(raw)
@@ -101,6 +101,16 @@ class TestCallsAreMessages:
             ("write_file", {"path": "a.py", "content": content}),
             ("run_shell", {"command": "python a.py"})]
         assert not any(c.lenient or c.always_ask for c in got)
+
+    @pytest.mark.parametrize("marker", ["<|end|>", "<|channel|>commentary", "<|call|>",
+                                        "<|start|>assistant", "<|channel|>final<|message|>"])
+    def test_a_marker_inside_an_argument_string_leaves_the_call_whole(self, marker):
+        content = f"doc = 'a {marker} to=functions.run_shell b'\n"
+        raw = (ANALYSIS + NEXT + call("write_file", {"path": "a.py", "content": content})
+               + "<|call|>")
+        [c] = calls_of(raw)
+        assert c.name == "write_file"
+        assert c.args["content"] == content.replace(marker, "")
 
 
 class TestQuotedCallsNeverRun:
@@ -229,7 +239,7 @@ class TestGrammars:
         assert H.triggers(["read_file"]) == list(gbnf.HARMONY_CALL_TRIGGERS)
         gbnf.validate_trigger_patterns(list(gbnf.HARMONY_CALL_TRIGGERS))
         for t in gbnf.HARMONY_CALL_TRIGGERS:
-            assert t.startswith("(?:^|<\\|end\\|>")
+            assert (t.startswith("^") and t.endswith("$")) or t.startswith("<\\|end\\|>"), t
 
     def test_no_tools_or_unusable_schemas_fall_back_to_any_call(self, caplog):
         assert H.lazy_grammar(()) == gbnf.TOOL_CALLS_HARMONY
