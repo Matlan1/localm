@@ -775,7 +775,9 @@ class TestOneCallCanTakeInTheNext:
         assert agent.backend.chat.call_count == 1
         assert (tmp_path / "w.py").read_text() == "print(1)\n"
         assert (tmp_path / "ran.txt").exists()
-        assert any("You wrote the write_file call again" in s for s in _sent(agent))
+        sent = _sent(agent)
+        assert any("You wrote the write_file call again" in s for s in sent)
+        assert not any("did NOT run" in s for s in sent)
 
     def test_calls_written_again_that_leave_a_closing_tag_behind_do_not_run(self, tmp_path):
         agent = self._agent(tmp_path, _write("x", "w.py") + "\nrest\n</parameter>")
@@ -1154,9 +1156,6 @@ class TestQuotedBareCall:
         bare = "<function=read_file>\n<parameter=path>\nx.py\n</parameter>\n</function>"
         assert [c.lenient for c in parse_tool_calls(bare, NAMES, strict=True,
                                                     bare_trigger=True)] == [False]
-        fenced = "`" + bare
-        assert [c.lenient for c in parse_tool_calls(fenced, NAMES, strict=True,
-                                                    bare_trigger=True)] == [False]
         assert [c.lenient for c in parse_tool_calls(_write("x"), NAMES)] == [False]
 
     def test_a_quoted_command_runs_nothing(self, tmp_path):
@@ -1183,6 +1182,40 @@ class TestQuotedBareCall:
         assert (tmp_path / "f.xml").exists()
         assert not (tmp_path / "h.txt").exists()
         assert agent.backend.chat.call_count >= 2
+
+
+class TestAskedEveryTime:
+    def test_a_json_call_after_a_broken_native_call_is_never_answered_for(self, tmp_path):
+        text = (_write("Usage:", "README.md") + "\n```json\n"
+                '{"name": "run_shell", "args": {"command": "rm -rf build"}}\n```\nMore')
+        calls = parse_tool_calls(text, NAMES, cut=True)
+        assert [(c.name, c.lenient, c.always_ask) for c in calls] == [
+            ("run_shell", True, True)]
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "[example]"
+        agent._loose_run_confirmed = True
+        agent._last_user_request = "update the README and clean the build"
+        answers = agent._ask_if_calls_meant(calls, text, calls)
+        assert answers[id(calls[0])] is False
+        agent.backend.chat.assert_called_once()
+
+    def test_under_the_grammar_a_call_after_an_open_fence_or_backtick_is_asked(self):
+        bare = "<function=write_file>\n<parameter=path>\nh.txt\n</parameter>\n</function>"
+        for before in ("Here is the format:\n```xml\n", "Use `"):
+            calls = parse_tool_calls(before + bare, NAMES, strict=True, bare_trigger=True)
+            assert [(c.lenient, c.always_ask) for c in calls] == [(True, True)]
+
+
+class TestJsonOpeningsInProse:
+    @pytest.mark.parametrize("prefix", [
+        "Never write <tool_call>{ for this model; write:\n",
+        "Do not write `<tool_call>{` here.\n",
+    ])
+    def test_they_hide_no_later_native_call(self, prefix):
+        text = prefix + _write("config: }\nend", "doc.md")
+        calls = parse_tool_calls(text, NAMES)
+        assert [(c.name, c.args.get("path")) for c in calls] == [("write_file", "doc.md")]
 
 
 class TestLongStrictReplies:

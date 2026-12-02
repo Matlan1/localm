@@ -2299,9 +2299,9 @@ ws     ::= [ \t\n\r]*
         not asked about and has no answer; its reason is put into
         ``_loose_unasked``. Where the backend can enforce a grammar the reply is
         held to those two answers; elsewhere it counts only when it is exactly
-        one of them. A JSON call is not asked about once the model answered
-        [run] for a loose call earlier in the session and the request asks for
-        an action; a native call written without its wrapper always is. The
+        one of them. A call is not asked about once the model answered [run]
+        for a loose call earlier in the session and the request asks for an
+        action, unless it is ``always_ask`` (``parse_tool_calls``). The
         exchange is not kept in the conversation."""
         from .loop import demands_action
         answers: dict = {}
@@ -2317,7 +2317,7 @@ ws     ::= [ \t\n\r]*
             elif i >= _MAX_CALLS_ASKED:
                 answers[id(call)] = None
             elif (confirmed_before and demands_action(request)
-                  and getattr(call, "native", None) is None):
+                  and not getattr(call, "always_ask", False)):
                 answers[id(call)] = True
                 self._audit.notice(
                     "loose_call_check",
@@ -3011,7 +3011,7 @@ ws     ::= [ \t\n\r]*
         if fmt.name == tf.TOOL_FORMAT_JSON and tf.gbnf.NATIVE_OPENER not in content:
             return message
         cache = self.__dict__.setdefault("_rerendered", {})
-        key = (fmt.name, content, content in self.__dict__.get("_settled_calls", {}))
+        key = (fmt.name, content)
         new = cache.get(key)
         if new is None:
             settled = self.__dict__.get("_settled_calls", {}).get(content)

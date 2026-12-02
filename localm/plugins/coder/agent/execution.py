@@ -358,8 +358,9 @@ class _ExecutionMixin:
         one question more, and every call after it, do not run, with a note.
         When a call could be read another way and no call was written again,
         the calls kept are recorded for *reply* (``_settled_calls``), which the
-        history sent back is rewritten from. Then each run of two or more native edit_file calls next to each other
-        becomes ONE edit_files call (``tool_formats.atomic_edit_groups``),
+        history sent back is rewritten from, and the kept rewrites
+        (``_rerendered``) are dropped. Then each run of two or more native
+        edit_file calls next to each other becomes ONE edit_files call (``tool_formats.atomic_edit_groups``),
         applied all or none and undone as one step, with a note."""
         from localm.inference import tool_formats as tf
         notes: list[str] = []
@@ -412,6 +413,13 @@ class _ExecutionMixin:
                              f"with reading {answer}." + dropped)
                 i += 1
             elif rewritten:
+                again = [(c.name, c.args) for c in rewritten]
+                left = [c.name for c in covered if (c.name, c.args) not in again]
+                dropped = ("" if not left else
+                           " The call(s) written after it that this call's later "
+                           "reading takes in and that you did not write again ("
+                           + ", ".join(left) + ") did NOT run; write them again if "
+                           "they are still needed.")
                 for c in rewritten:
                     c.start, c.end = call.start, call.end
                 out[i:i + 1] = rewritten
@@ -436,6 +444,7 @@ class _ExecutionMixin:
             if len(settled) >= _MAX_SETTLED_KEPT:
                 settled.clear()
             settled[reply] = list(out)
+            self.__dict__.get("_rerendered", {}).clear()
         return self._group_native_edits(out, notes)
 
     def _group_native_edits(self, calls: list, notes: list[str]) -> tuple[list, list[str]]:

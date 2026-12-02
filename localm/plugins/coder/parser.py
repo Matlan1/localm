@@ -75,6 +75,10 @@ class ToolCall:
     # model's own <function=NAME> format, else None. Its ``alternative`` and
     # ``unchecked`` say whether the call can be read another way.
     native: Optional[Any] = None
+    # True when the model is asked about this lenient call every time, never
+    # answered for by an earlier [run]: a native call written without its
+    # wrapper, or a call after a native call that is broken off.
+    always_ask: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -727,11 +731,13 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     ``lenient``: it may stand inside that call's value, so the model is asked
     before it runs. A text with no native call is read exactly as by the passes
     below. A native call carries its native reading in ``ToolCall.native``. A
-    native call written without its ``<tool_call>`` wrapper is ``lenient``,
-    as a bare JSON call object is, unless *strict* (the native grammar wrote
-    it): such a call is also what quoting one in prose or a string looks like,
-    so the model is asked before it runs. Outside *strict*, one in a code
-    block or inline code is no call at all.
+    native call written without its ``<tool_call>`` wrapper is ``lenient``
+    and ``always_ask``, as a bare JSON call object is lenient, unless *strict*
+    (the native grammar wrote it) and no code fence or backtick left open
+    before it: such a call is also what quoting one in prose or a string looks
+    like, so the model is asked before it runs. Outside *strict*, one in a
+    code block or inline code is no call at all. The calls read after a broken
+    native call are lenient and ``always_ask`` too.
 
     Recognised unconditionally (the wrapper itself signals intent):
       - ``<tool_call>...</tool_call>`` (with or without a ``name=`` attribute)
@@ -762,15 +768,26 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                                         cut, outer)
     if rest is None:
         return outer
-    calls = _parse_passes(rest, tool_names, [
-        ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start, end=nc.end,
-                 native=nc, lenient=not strict and not nc.tagged)
-        for nc in native.calls])
+    natives = []
+    for nc in native.calls:
+        ask = not nc.tagged and (not strict or _in_open_code(text, nc.start))
+        natives.append(ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start,
+                                end=nc.end, native=nc, lenient=ask, always_ask=ask))
+    calls = _parse_passes(rest, tool_names, natives)
     if broken >= 0:
         for c in calls:
             if c.start >= broken:
-                c.lenient = True
+                c.lenient = c.always_ask = True
     return calls
+
+
+def _in_open_code(text: str, i: int) -> bool:
+    """Whether *i* stands after an opening code fence that no fence closes
+    before it, or after an unmatched backtick on its own line."""
+    if text.count("```", 0, i) % 2:
+        return True
+    line = text.rfind("\n", 0, i) + 1
+    return text.count("`", line, i) % 2 == 1
 
 
 def _parse_passes(text: str, tool_names: Optional[set],

@@ -24,6 +24,7 @@ Pure Python: no engine, no web framework."""
 from __future__ import annotations
 
 import ast
+import bisect
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -303,6 +304,7 @@ _JSON_TARGET_PROGRESS_RE = re.compile(
 _RE_ARGUMENTS_KEY = re.compile(
     r'^(root-body(?:-\d+)?-arguments-kv ::= )"\\"arguments\\""', re.MULTILINE)
 _JSON_BODY_START_RE = re.compile(r"<tool_call>\s*\{")
+_JSON_OBJECT_START_RE = re.compile(r"<tool_call>\s*(\{)\s*\"")
 
 
 class JsonFormat(ToolFormat):
@@ -832,18 +834,27 @@ class _Parser:
 
     def past_other_call(self, i: int) -> int:
         """Where to look for the next call opening after an opening at *i* that
-        is not a native one: past the *skip* span *i* stands in, past the JSON
-        object of a ``<tool_call>`` whose body is one (a span then added to
-        *skip*: a native opening inside its strings is text of that call), else
-        one character on."""
+        is not a native one: past the *skip* span *i* stands in; past the JSON
+        object of a ``<tool_call>`` whose body is one, outside the code spans of
+        *bare_skip* (a span then added to *skip*: a native opening inside its
+        strings is text of that call), when the object is still open at the end
+        of the text or closes as valid JSON; else one character on."""
         end = self.owner_end(i)
         if end >= 0:
             return end
-        m = _JSON_BODY_START_RE.match(self.text, i)
-        if m is None:
+        m = _JSON_OBJECT_START_RE.match(self.text, i)
+        if m is None or any(s <= i < e for s, e in self.bare_skip):
             return i + 1
-        end = _json_object_end(self.text, m.end() - 1)
-        self.skip = sorted([*self.skip, (i, end)])
+        brace = m.start(1)
+        end = _json_object_end(self.text, brace)
+        if end < 0:
+            end = len(self.text)
+        else:
+            try:
+                json.loads(self.text[brace:end], strict=False)
+            except (ValueError, RecursionError):
+                return i + 1
+        bisect.insort(self.skip, (i, end))
         return end
 
     def opener_at(self, i: int) -> Optional[tuple[str, bool, int]]:
@@ -1152,8 +1163,8 @@ _JSON_SCAN_RE = re.compile(r'[{}"\\]')
 
 def _json_object_end(text: str, i: int) -> int:
     """End of the JSON object whose ``{`` stands at *i*: just past its closing
-    ``}``, reading strings and escapes, or the end of *text* when it is still
-    open there."""
+    ``}``, reading strings and escapes, or -1 when it is still open at the end
+    of *text*."""
     depth = 0
     in_str = False
     skip_to = -1
@@ -1174,7 +1185,7 @@ def _json_object_end(text: str, i: int) -> int:
             depth -= 1
             if depth == 0:
                 return j + 1
-    return len(text)
+    return -1
 
 
 _CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
