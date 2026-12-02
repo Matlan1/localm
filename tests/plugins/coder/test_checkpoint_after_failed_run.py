@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from localm.plugins.coder.audit import SessionMode
+from localm.audit import SessionMode
 from localm.plugins.coder.backends.http import CoderServerError, HTTPBackend
 from tests.plugins.coder.test_server_lost_mid_reply import _Cutter
 
