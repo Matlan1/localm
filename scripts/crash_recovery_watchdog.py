@@ -524,14 +524,33 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
 
 
 def _group_alive(pgid: int) -> bool:
-    """Whether process group *pgid* still has a member."""
+    """Whether process group *pgid* still has a member that has not ended.
+    On Linux the members are read from /proc, where an ended member that its
+    parent has not reaped yet (a zombie) is told apart; elsewhere a member is
+    whatever ``killpg(pgid, 0)`` reaches."""
     try:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
     except PermissionError:
         return True
-    return True
+    if not sys.platform.startswith("linux"):
+        return True
+    try:
+        names = os.listdir("/proc")
+    except OSError:
+        return True
+    for name in names:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as fh:
+                fields = fh.read().rpartition(b")")[2].split()
+        except OSError:
+            continue
+        if len(fields) > 2 and fields[2] == str(pgid).encode() and fields[0] not in (b"Z", b"X"):
+            return True
+    return False
 
 
 def _stop_tree_posix(pid: int, start: str, log_path: Optional[Path]) -> str:
