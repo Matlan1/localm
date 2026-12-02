@@ -259,6 +259,12 @@ def test_a_listing_that_fails_gives_no_note_and_a_warning(tmp_path, caplog):
 #  REPL: Ctrl+C and /bg                                                        #
 # --------------------------------------------------------------------------- #
 
+def _flat(text: str) -> str:
+    """*text* with every run of whitespace as one space, as the console wraps
+    long lines at its width."""
+    return " ".join(text.split())
+
+
 def _repl_agent(tmp_path, owner="repl-run") -> Any:
     return SimpleNamespace(
         cwd=tmp_path, job_owner=owner, job_host=None, job_choice=None,
@@ -291,7 +297,7 @@ def test_ctrl_c_in_the_repl_stops_the_runs_jobs_but_not_a_kept_one(
     monkeypatch.setattr(repl, "_read_input", _read)
     try:
         repl._repl(agent)
-        out = capsys.readouterr().out
+        out = _flat(capsys.readouterr().out)
         assert _wait_state(plain) == "killed"
         assert kept.state == "running" and other.state == "running"
         assert stop_spy == [plain.id]
@@ -310,7 +316,7 @@ def test_bg_keep_is_refused_where_the_job_cannot_outlive_the_run(tmp_path, capsy
     job = jobctl.start(_sleeper("cli"), tmp_path, owner=agent.job_owner)
     try:
         _handle_command(f"/bg keep {job.id}", agent)
-        out = capsys.readouterr().out
+        out = _flat(capsys.readouterr().out)
         assert job.disposition == "with_run"
         assert "cannot be kept" in out and "not attached to a localm server" in out
         assert "localm coder jobs stop" not in out
@@ -327,16 +333,16 @@ def test_bg_stop_keep_and_unkeep(tmp_path, stop_spy, capsys, monkeypatch):
     try:
         assert _handle_command(f"/bg keep {job.id}", agent) is False
         assert job.disposition == "keep"
-        assert f"localm coder jobs stop {job.id}" in capsys.readouterr().out
+        assert f"localm coder jobs stop {job.id}" in _flat(capsys.readouterr().out)
         _handle_command(f"/bg unkeep {job.id}", agent)
         assert job.disposition == "with_run"
         _handle_command(f"/bg stop {job.id}", agent)
         assert _wait_state(job) == "killed"
         assert stop_spy == [job.id]
         _handle_command("/bg stop job_999", agent)
-        assert "No background job job_999" in capsys.readouterr().out
+        assert "No background job job_999" in _flat(capsys.readouterr().out)
         _handle_command("/bg frobnicate job_1", agent)
-        assert "Usage: /bg" in capsys.readouterr().out
+        assert "Usage: /bg" in _flat(capsys.readouterr().out)
     finally:
         job.kill()
 
@@ -359,9 +365,11 @@ def test_one_unreadable_record_does_not_hide_the_others(tmp_path, monkeypatch, c
             listed = {j["id"]: j for j in jobctl.list_jobs()}
         assert listed[good.id]["state"] == "running"
         assert listed[bad.id]["state"] == "unreadable"
-        assert "state lost" in listed[bad.id]["error"]
+        assert "could not be read" in listed[bad.id]["error"]
+        assert "state lost" not in listed[bad.id]["error"], "the exception reached the record"
         assert listed[bad.id]["label"] == "broken one"
-        assert any(bad.id in r.getMessage() for r in caplog.records)
+        assert any(bad.id in r.getMessage() and r.exc_info
+                   and "state lost" in str(r.exc_info[1]) for r in caplog.records)
     finally:
         monkeypatch.undo()
         good.kill()

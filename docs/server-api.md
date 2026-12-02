@@ -1528,7 +1528,7 @@ program may hold.
 | Route | Purpose |
 |---|---|
 | `POST /api/coder/jobs` | Start a job. Body `{"argv", "cwd", "env", "owner", "run_label", "label", "disposition"}`: `argv` is an argument list or a Windows shell command line, `cwd` an absolute folder, `env` the job's environment (never logged), `label` the command as written, `disposition` `"with_run"` (default) or `"keep"`. When the run already runs the same command in the same folder, that job is returned with `"duplicate": true` and nothing starts; a new copy of a command the run had kept is kept too (`"inherited_keep": true`). 409 at the per-run or per-server job limit (the `coder_background_jobs_per_run` and `coder_background_jobs_per_server` settings), naming the running jobs; 400 when it cannot start. |
-| `GET /api/coder/jobs` | The jobs, oldest first. `?owner=` narrows to one run. A job whose record cannot be read is listed with `"state": "unreadable"` and the reason in `error`. |
+| `GET /api/coder/jobs` | The jobs, oldest first. `?owner=` narrows to one run. A job whose record cannot be read is listed with `"state": "unreadable"`; the cause goes to the server's log. |
 | `DELETE /api/coder/jobs` | Take the jobs that have ended out of the list (a non-owner key: its own). Running jobs stay. Returns `{"cleared": [ids]}`. |
 | `GET /api/coder/jobs/lease?owner=<run>` | An event stream that holds the run open, with a keepalive comment every 15 s. When the last stream of a run closes and none opens within 10 s, the run's jobs that are not kept stop. |
 | `POST /api/coder/jobs/release` | The run ended. Body `{"owner"}`. Stops its jobs that are not kept and returns `{"stopped": [{"id", "outcome"}]}`. |

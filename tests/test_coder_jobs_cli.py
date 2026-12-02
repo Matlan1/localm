@@ -36,6 +36,20 @@ def _clean_registry():
     bg.reset_registry()
 
 
+@pytest.fixture(autouse=True)
+def _wide_console():
+    """The coder's consoles are 250 columns wide here, so a table cell or a
+    line is never folded at the width of the terminal the tests run in."""
+    from localm.plugins.coder import display
+    consoles = {id(c): c for c in (display.console, jobs_cli.console)}.values()
+    saved = [(c, c._width) for c in consoles]
+    for c, _width in saved:
+        c.width = 250
+    yield
+    for c, width in saved:
+        c._width = width
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))

@@ -148,10 +148,10 @@ def describe(job: bg.BackgroundJob, *, output_chars: int = 0) -> dict:
     return st
 
 
-def _unreadable(job: bg.BackgroundJob, error: BaseException) -> dict:
+def _unreadable(job: bg.BackgroundJob) -> dict:
     """The record of a job whose status could not be read: its id, command,
-    owner and folder as far as they can be read, state ``unreadable`` and the
-    error."""
+    owner and folder as far as they can be read, and state ``unreadable``. The
+    error itself goes to the server's log, not into the record."""
     def _attr(name, default=None):
         try:
             return getattr(job, name, default)
@@ -164,15 +164,15 @@ def _unreadable(job: bg.BackgroundJob, error: BaseException) -> dict:
             "run_label": None, "disposition": _attr("disposition", "with_run"),
             "ports": [], "started_at": started if isinstance(started, (int, float)) else 0.0,
             "finished_at": None, "elapsed": 0.0, "result": None,
-            "error": f"its record could not be read: {type(error).__name__}: {error}",
+            "error": "its record could not be read; the server's log has the cause",
             "warnings": []}
 
 
 def list_jobs(*, principal=ANY, owners=None, owner=ANY) -> list[dict]:
     """Every shell job a caller may see (see :func:`visible`), narrowed to
     one *owner* when given, oldest first. A job whose record cannot be read is
-    listed with state ``unreadable`` and the error (logged at WARNING); the
-    others are listed as usual."""
+    listed with state ``unreadable`` (its error logged at WARNING); the others
+    are listed as usual."""
     reg = bg.get_registry()
     jobs = [reg.get(i) for i in reg.ids(kind="shell")]
     out = []
@@ -182,11 +182,11 @@ def list_jobs(*, principal=ANY, owners=None, owner=ANY) -> list[dict]:
             continue
         try:
             out.append(describe(j))
-        except Exception as e:                              # noqa: BLE001
+        except Exception:                                   # noqa: BLE001
             from localm.debuglog import logger
             logger.warning("coder: the record of background job %s could not be "
                            "read", getattr(j, "id", "?"), exc_info=True)
-            out.append(_unreadable(j, e))
+            out.append(_unreadable(j))
     return sorted(out, key=lambda s: s.get("started_at") or 0.0)
 
 

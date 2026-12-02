@@ -89,6 +89,16 @@ def _running(proc: psutil.Process) -> bool:
         return False
 
 
+def _end(proc: psutil.Process) -> None:
+    """Kill *proc* if it still runs; one that ends between the check and the
+    kill counts as ended."""
+    if _running(proc):
+        try:
+            proc.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+
 class _StandIn:
     """A stand-in server with one kept coder job and that job's child."""
 
@@ -124,8 +134,7 @@ class _StandIn:
 
     def cleanup(self) -> None:
         for proc in self.mine:
-            if _running(proc):
-                proc.kill()
+            _end(proc)
         if self.launcher.poll() is None:
             self.launcher.kill()
             self.launcher.wait(timeout=10)
@@ -601,8 +610,7 @@ def test_a_failed_read_before_the_stop_is_tried_again(tmp_path, monkeypatch):
         assert outcome.startswith("stopped"), outcome
     finally:
         for p in tree:
-            if _running(p):
-                p.kill()
+            _end(p)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
@@ -639,8 +647,7 @@ def test_when_every_read_before_the_stop_fails_the_tree_is_read_after_it(
         assert not outcome.startswith("stopped"), outcome
     finally:
         for p in tree:
-            if _running(p):
-                p.kill()
+            _end(p)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
