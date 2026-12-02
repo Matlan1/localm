@@ -193,11 +193,13 @@ def test_a_bad_start_is_refused(app, tmp_path):
 
 
 def test_a_port_sample_that_hangs_answers_with_the_last_ports(app, tmp_path, monkeypatch):
+    import sys
     import threading
-    route = next(r for r in app.routes
-                 if getattr(r, "path", "") == "/api/coder/jobs/{job_id}"
-                 and "GET" in getattr(r, "methods", ()))
-    monkeypatch.setitem(route.endpoint.__globals__, "_PORT_SAMPLE_TIMEOUT_S", 0.3)
+    plugs = [m for m in list(sys.modules.values())
+             if hasattr(m, "coder_job_get") and hasattr(m, "_PORT_SAMPLE_TIMEOUT_S")]
+    assert plugs, "the coder plug module was not found"
+    for module in plugs:
+        monkeypatch.setattr(module, "_PORT_SAMPLE_TIMEOUT_S", 0.3)
     release = threading.Event()
     monkeypatch.setattr(jobctl, "ports", lambda job: release.wait(30) and [])
     last = [{"port": 5173, "host": "127.0.0.1", "url": "http://localhost:5173",
