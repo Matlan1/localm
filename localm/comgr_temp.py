@@ -55,6 +55,7 @@ _registered_pid: Optional[int] = None
 _exit_hooked = False
 _fallback_note: Optional[str] = None
 _note_logged = False
+_pending_notes: list = []
 
 
 _home: Optional[Callable[[], Path]] = None
@@ -68,27 +69,44 @@ def set_home(home: Callable[[], Path]) -> None:
     ensure_usable_temp_folder()
 
 
+_PROBE_FLAGS = (os.O_CREAT | os.O_WRONLY | getattr(os, "O_TEMPORARY", 0)
+                | getattr(os, "O_BINARY", 0))
+
+
 def _unwritable_reason(folder: str) -> Optional[str]:
-    """None when a file can be created in *folder*, else why not. A few
-    exclusive creates of a random name: ``tempfile.mkstemp`` retries a refused
-    create thousands of times on Windows when the folder denies writing to its
-    owner, which would stall every start-up."""
-    why = "no unused file name"
+    """None when a file can be created in *folder*, else why not. One create of a
+    random name, retried only on a name clash: ``tempfile.mkstemp`` retries a
+    refused create thousands of times on Windows when the folder denies writing
+    to its owner, which would stall every start-up. On Windows the file is opened
+    delete-on-close, so it goes even when the process ends first; elsewhere it is
+    unlinked at once. A file that is still there afterwards is reported."""
     for _ in range(3):
         name = os.path.join(folder, f".localm-probe-{secrets.token_hex(6)}")
-        try:
-            probe = open(name, "xb")
-        except FileExistsError:
+        if os.path.lexists(name):
             continue
+        try:
+            fd = os.open(name, _PROBE_FLAGS)
         except OSError as e:
             return str(e)
-        probe.close()
         try:
-            os.unlink(name)
+            if not hasattr(os, "O_TEMPORARY"):
+                os.unlink(name)
         except OSError as e:
-            logger.debug("comgr temp: probe file %s stays (%s)", name, e)
+            _report(f"[localm] WARNING: the probe file {name!r} could not be removed ({e}).")
+        finally:
+            os.close(fd)
+        if os.path.lexists(name):
+            _report(f"[localm] WARNING: the probe file {name!r} is still there after it "
+                    "was closed; remove it by hand.")
         return None
-    return why
+    return "no unused file name"
+
+
+def _report(note: str) -> None:
+    """Say *note* on stderr now and in the log at the next :func:`register` or
+    :func:`watch`, when logging is set up."""
+    print(note, file=sys.stderr)
+    _pending_notes.append(note)
 
 
 def ensure_usable_temp_folder() -> Optional[str]:
@@ -135,7 +153,9 @@ def _log_fallback_note() -> None:
     global _note_logged
     if _fallback_note and not _note_logged:
         _note_logged = True
-        logger.warning("%s", _fallback_note)
+        _pending_notes.insert(0, _fallback_note)
+    while _pending_notes:
+        logger.warning("%s", _pending_notes.pop(0))
 
 
 def records_dir() -> Path:

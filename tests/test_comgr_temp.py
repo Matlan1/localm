@@ -438,3 +438,41 @@ def test_a_folder_that_denies_writing_is_found_unusable_without_a_stall(tmp_path
                        check=True, capture_output=True)
     assert r.returncode == 0, r.stderr
     assert "Permission denied" in r.stdout
+
+
+def test_the_probe_leaves_no_file_in_a_usable_folder(tmp_path):
+    assert comgr_temp._unwritable_reason(str(tmp_path)) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="delete-on-close is a Windows open flag")
+def test_a_probe_file_goes_even_when_the_process_ends_before_it_closes_it(tmp_path):
+    code = ("import os, sys; from localm import comgr_temp; "
+            "os.open(os.path.join(sys.argv[1], '.localm-probe-killed'), comgr_temp._PROBE_FLAGS); "
+            "os._exit(3)")
+    r = subprocess.run([sys.executable, "-P", "-c", code, str(tmp_path)],
+                       env={**os.environ, "PYTHONPATH": str(_REPO)},
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 3, r.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_probe_file_that_stays_is_reported_on_stderr_and_in_the_log(
+        temp_env, monkeypatch, capsys, caplog):
+    seen = set()
+    real = os.path.lexists
+
+    def lexists(path):
+        if os.path.basename(str(path)).startswith(".localm-probe-"):
+            first = path not in seen
+            seen.add(path)
+            return not first
+        return real(path)
+
+    monkeypatch.setattr(comgr_temp.os.path, "lexists", lexists)
+    monkeypatch.setattr(comgr_temp, "_pending_notes", [])
+    assert comgr_temp._unwritable_reason(str(temp_env / "ok")) is None
+    assert "is still there" in capsys.readouterr().err
+    with caplog.at_level("WARNING", logger="localm"):
+        comgr_temp._log_fallback_note()
+    assert any("is still there" in r.getMessage() for r in caplog.records)
