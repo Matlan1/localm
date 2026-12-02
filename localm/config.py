@@ -623,8 +623,13 @@ def contain_temp_dir() -> None:
 
 
 def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
-    """:func:`temp_dir`, or None when that folder could not be created at start-up
-    (:func:`contain_temp_dir` then left the system temp folder in use)."""
+    """The folder temporary files go to: the data folder's ``tmp`` when
+    :func:`comgr_temp.ensure_usable_temp_folder` replaced a folder that could not be
+    written to; else :func:`temp_dir`, or None when that folder could not be created
+    at start-up (:func:`contain_temp_dir` then left the system temp folder in use)."""
+    replaced = comgr_temp.fallback_in_use()
+    if replaced is not None:
+        return Path(replaced[0])
     target = temp_dir(home, warn=False)
     if target is not None and os.path.abspath(str(target)) in _unusable_temp_dirs:
         return None

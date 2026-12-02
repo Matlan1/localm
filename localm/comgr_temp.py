@@ -54,6 +54,7 @@ _watcher: Optional[threading.Thread] = None
 _registered_pid: Optional[int] = None
 _exit_hooked = False
 _fallback_note: Optional[str] = None
+_fallback_folder: Optional[str] = None
 _note_logged = False
 _pending_notes: list = []
 
@@ -118,7 +119,7 @@ def ensure_usable_temp_folder() -> Optional[str]:
     message is logged by :func:`watch` and :func:`register`. Returns that message,
     or None when nothing had to change. Never raises: when the data folder's
     ``tmp`` cannot be used either, says so on stderr and changes nothing."""
-    global _fallback_note
+    global _fallback_note, _fallback_folder
     folder = why = ""
     try:
         folder = _temp_folder()
@@ -142,11 +143,20 @@ def ensure_usable_temp_folder() -> Optional[str]:
     for var in ("TMP", "TEMP", "TMPDIR"):
         os.environ[var] = fallback
     tempfile.tempdir = fallback
+    _fallback_folder = fallback
     _fallback_note = (f"[localm] WARNING: the temp folder {folder!r} cannot be written to "
                       f"({why}); temporary files of localm and the processes it starts go "
                       f"to {fallback!r} instead.")
     print(_fallback_note, file=sys.stderr)
     return _fallback_note
+
+
+def fallback_in_use() -> Optional[tuple]:
+    """``(folder, message)`` when :func:`ensure_usable_temp_folder` replaced an
+    unusable temp folder in this process, else None."""
+    if _fallback_folder is None or _fallback_note is None:
+        return None
+    return _fallback_folder, _fallback_note
 
 
 def _log_fallback_note() -> None:

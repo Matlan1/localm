@@ -1896,6 +1896,10 @@ def info():
             ("binaries", binaries_s), ("install", mode_s), ("temp dir", temp_s))
     for label, value in rows:
         console.print(f"  [bold]{label:<11}[/bold]   {value}")
+    from .. import comgr_temp
+    replaced = comgr_temp.fallback_in_use()
+    if replaced is not None:
+        console.print(f"  [dim]{'':<11}   {escape(replaced[1])}[/dim]")
     console.print()
     for k, v in sorted(cfg.items()):
         # `cfg` is DEFAULT_CONFIG overlaid with the raw contents of
