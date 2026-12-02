@@ -769,6 +769,19 @@ class TestOneCallCanTakeInTheNext:
         assert not (tmp_path / "w.py").exists() and not (tmp_path / "ran.txt").exists()
         assert any("(run_shell) did NOT run either" in s for s in _sent(agent))
 
+    def test_both_calls_written_again_run_as_written(self, tmp_path):
+        agent = self._agent(tmp_path, self._reply().split("\n", 1)[1])
+        _run(agent, "write and run", [self._reply(), "Done."])
+        assert agent.backend.chat.call_count == 1
+        assert (tmp_path / "w.py").read_text() == "print(1)\n"
+        assert (tmp_path / "ran.txt").exists()
+        assert any("You wrote the write_file call again" in s for s in _sent(agent))
+
+    def test_calls_written_again_that_leave_a_closing_tag_behind_do_not_run(self, tmp_path):
+        agent = self._agent(tmp_path, _write("x", "w.py") + "\nrest\n</parameter>")
+        _run(agent, "write and run", [self._reply(), "Done."])
+        assert not (tmp_path / "w.py").exists() and not (tmp_path / "ran.txt").exists()
+
     def test_a_read_before_a_command_is_asked_too(self, tmp_path):
         agent = self._agent(tmp_path)
         (tmp_path / "r.py").write_text("x\n")

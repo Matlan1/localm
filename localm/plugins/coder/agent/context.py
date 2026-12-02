@@ -462,6 +462,17 @@ class _CallFloodGuard:
         return ""
 
 
+_NATIVE_CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
+
+
+def _closer_outside(text: str, calls: list) -> bool:
+    """Whether a closing tag of the native format stands in *text* outside the
+    spans of *calls*: what a value read too short leaves behind."""
+    spans = sorted((c.start, c.end) for c in calls)
+    return any(not any(s <= m.start() < e for s, e in spans)
+               for m in _NATIVE_CLOSER_RE.finditer(text))
+
+
 def _finish_reason(backend) -> str:
     """Why *backend*'s most recent reply ended (``last_finish_reason``, such as
     "length" for the token limit), or "" when it does not say."""
@@ -2408,8 +2419,12 @@ ws     ::= [ \t\n\r]*
         later reading takes in: ``("A" or "B", [])``, or
         ``("", calls)`` with the calls of a reply that writes the call again,
         or ``("", [])`` for any other reply, a failed request or a stop. Held to
-        the session format's choice grammar where the backend can force one, and
-        not kept in the conversation."""
+        the session format's choice grammar where the backend can force one
+        (read then as the native grammar wrote it), and not kept in the
+        conversation. The calls written again are taken as written, each with
+        its earliest reading, when no closing tag of the format stands outside
+        them: the model wrote them as separate calls when asked how its reply
+        was meant. One that leaves such a tag behind counts as no answer."""
         from localm.inference import tool_formats as tf
         from ..parser import parse_tool_calls
         if self.stop_pending:
@@ -2448,12 +2463,17 @@ ws     ::= [ \t\n\r]*
         if answer:
             return answer, []
         names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        forced = "grammar" in kw and self.tool_format.name != tf.TOOL_FORMAT_JSON
         calls = [c for c in parse_tool_calls(said, tool_names=names,
-                                             schemas=self._call_schemas())
+                                             schemas=self._call_schemas(), strict=forced)
                  if not c.lenient and not c.in_reasoning]
+        if not calls or _closer_outside(said, calls):
+            return "", []
+        from dataclasses import replace
         for c in calls:
             if c.native is not None and c.native.open_reading:
-                return "", []
+                c.native = replace(c.native, alternative=None, contingent_on=None,
+                                   unchecked=False, stopped=False)
         return "", calls
 
     def _never_meant(self, call) -> str:
