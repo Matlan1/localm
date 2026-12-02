@@ -41,7 +41,8 @@ class TestEffectiveMode:
     ])
     def test_global_mode_applies_to_all_surfaces(self, mode, expected):
         with patch("localm.config.load_config", return_value=_cfg(mode=mode)), \
-             patch("localm.config.config_key_stored", return_value=True):
+             patch("localm.config.config_keys_stored_checked",
+                   return_value=(frozenset({"mode"}), True)):
             assert effective_mode("chat") == expected
             assert effective_mode("coder") == expected
             assert effective_mode("server") == expected
@@ -59,9 +60,15 @@ class TestEffectiveMode:
         assert effective_mode("coder") == SessionMode.PRIVACY
 
     def test_an_unanswerable_mode_choice_means_privacy_for_the_coder(self):
-        with patch("localm.config.config_key_stored", side_effect=OSError("boom")):
+        with patch("localm.config.config_keys_stored_checked",
+                   side_effect=OSError("boom")):
             assert effective_mode("coder") == SessionMode.PRIVACY
             assert effective_mode("chat") == SessionMode.PRIVACY
+
+    def test_an_unreadable_read_of_the_chosen_keys_means_privacy_for_the_coder(self):
+        with patch("localm.config.config_keys_stored_checked",
+                   return_value=(frozenset(), False)):
+            assert effective_mode("coder") == SessionMode.PRIVACY
 
     def test_default_mode_per_surface(self):
         from localm.audit import default_mode

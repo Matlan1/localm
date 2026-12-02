@@ -124,6 +124,38 @@ def test_a_chosen_global_full_or_log_still_applies_to_the_coder(proj):
     assert effective_mode("coder", cwd=proj) == SessionMode.LOG
 
 
+def test_the_doctor_probe_is_built_in_the_project_pinned_mode(proj, monkeypatch):
+    (proj / ".localcoder").mkdir()
+    (proj / ".localcoder" / "config.toml").write_text('mode = "privacy"\n',
+                                                     encoding="utf-8")
+    seen: dict = {}
+
+    def _capture(*args, **kwargs):
+        seen.update(kwargs)
+        raise SystemExit(0)
+    monkeypatch.setattr(_main, "_build_backend", _capture)
+    with pytest.raises(SystemExit):
+        _main._run_doctor(proj, "stub-model", "http://192.0.2.10:8642/v1", None,
+                          False, None, None, None, "text")
+    assert seen.get("session_mode") == SessionMode.PRIVACY
+
+
+def test_the_settings_route_reports_and_keeps_a_chosen_privacy_mode(proj, monkeypatch):
+    monkeypatch.setenv("LOCALM_API_KEY", "u39-route-test-key")
+    from localm.inference.http_server import create_app
+    headers = {"Authorization": "Bearer u39-route-test-key"}
+    with TestClient(create_app(None)) as client:
+        def chosen():
+            fields = client.get("/v1/config/schema", headers=headers).json()["fields"]
+            return next(f for f in fields if f["key"] == "mode")["chosen"]
+        assert chosen() is False
+        assert effective_mode("coder") == SessionMode.FULL
+        r = client.patch("/v1/config", json={"mode": "privacy"}, headers=headers)
+        assert r.status_code == 200, r.text
+        assert chosen() is True
+    assert effective_mode("coder") == SessionMode.PRIVACY
+
+
 def test_chat_and_the_server_keep_privacy_as_their_default(proj):
     assert effective_mode("chat") == SessionMode.PRIVACY
     assert effective_mode("server") == SessionMode.PRIVACY

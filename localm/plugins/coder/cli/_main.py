@@ -649,12 +649,13 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
     except (ProjectConfigUnreadable, InvalidSessionMode):
         # The doctor's own "config" check reports an unreadable project config.
         pass
-    _warn_if_url_leaves_machine(session_mode or SessionMode.PRIVACY, provider, url)
+    session_mode = session_mode or SessionMode.PRIVACY
+    _warn_if_url_leaves_machine(session_mode, provider, url)
     backend = _build_backend(
         provider, url, model or "localm", api_key, native_tools, port, False,
         False, work_dir, False, probe_only=True,
         machine_output=(output_format or "text").lower() in ("json", "jsonl"),
-        check_registered=bool(model))
+        session_mode=session_mode, check_registered=bool(model))
     checks = run_doctor(work_dir, backend, verify_cmd=verify_cmd)
     click.echo(render(checks, output_format))
     if not report_ok(checks):

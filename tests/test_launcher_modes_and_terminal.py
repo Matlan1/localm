@@ -156,7 +156,7 @@ def test_a_picked_global_privacy_is_kept_and_the_coder_follows_it(
     finally:
         app.destroy()
     assert coder_box == mod.USE_GLOBAL
-    assert cmd[cmd.index("--mode") + 1] == "privacy"
+    assert "--mode" not in cmd
     assert _stored_keys().get("mode") == "privacy"
     from localm.audit import SessionMode, effective_mode
     monkeypatch.delenv("LOCALM_MODE", raising=False)
@@ -176,6 +176,43 @@ def test_a_use_global_coder_pick_keeps_the_global_mode_shown(mod, monkeypatch, t
     assert _stored_keys().get("mode") == shown == "privacy"
     from localm.audit import SessionMode, effective_mode
     assert effective_mode("coder") == SessionMode.PRIVACY
+
+
+def test_a_coder_launch_resolves_like_localm_coder_so_a_project_pin_wins(
+        mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (proj / ".localcoder" / "config.toml").write_text('mode = "privacy"\n',
+                                                      encoding="utf-8")
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_coder.set("full")
+        app._pick_privacy("coder_mode")
+        app.coder_dir.set(str(proj))
+        cmd, _ = _launch_capture(mod, monkeypatch, app, mode="coder")
+    finally:
+        app.destroy()
+    assert "--mode" not in cmd
+    assert _stored_keys().get("coder_mode") == "full"
+    from localm.audit import SessionMode
+    from localm.plugins.coder.runner import resolve_task_config
+    assert resolve_task_config(proj).session_mode == SessionMode.PRIVACY
+
+
+@pytest.mark.parametrize("launch", ["chat", "coder"])
+def test_a_failed_save_passes_the_chosen_mode_to_a_terminal_launch(
+        mod, monkeypatch, tmp_path, launch):
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        box = app.privacy_chat if launch == "chat" else app.privacy_coder
+        box.set("log")
+        app._pick_privacy("chat_mode" if launch == "chat" else "coder_mode")
+        monkeypatch.setattr(app, "_save_privacy_config", lambda: "disk full")
+        cmd, _ = _launch_capture(mod, monkeypatch, app, mode=launch)
+    finally:
+        app.destroy()
+    assert cmd[cmd.index("--mode") + 1] == "log"
 
 
 def test_a_coder_full_pick_reaches_the_gui_coder_under_a_privacy_global(

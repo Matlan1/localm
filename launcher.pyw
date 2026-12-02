@@ -438,12 +438,15 @@ def read_privacy_config() -> tuple | None:
     try:
         sys.path.insert(0, str(REPO_DIR))
         from localm.audit import default_mode
-        from localm.config import config_key_stored, load_config
-        cfg = load_config()
-        global_chosen = config_key_stored("mode")
+        from localm.config import config_keys_stored_checked, load_config_checked
+        cfg, read_ok = load_config_checked()
+        stored, keys_ok = config_keys_stored_checked()
         coder_default = default_mode("coder").value
     except Exception:
         return None
+    if not (read_ok and keys_ok):
+        return None
+    global_chosen = "mode" in stored
     glob = cfg.get("mode") if cfg.get("mode") in PRIVACY_MODES else "privacy"
 
     def _surface(key):
@@ -1072,7 +1075,7 @@ class Launcher(tk.Tk):
         if port:
             cmd += ["-p", port]
         problem = self._save_privacy_config()
-        cmd = self._gui_mode_fallback(cmd, problem)
+        cmd = self._mode_fallback(cmd, problem)
         if problem:
             self.status_msg(f"Your privacy choice applies to this download only: {problem}",
                             error=True)
@@ -1252,10 +1255,6 @@ class Launcher(tk.Tk):
             if self.coder_yes.get():
                 cmd += ["--yes"]
             # coder has no --debug flag; the env var below covers it
-        if mode in ("chat", "coder"):
-            chosen = self._chosen_mode(mode)
-            if chosen:
-                cmd += ["--mode", chosen]
         return cmd
 
     def _pick_privacy(self, key: str) -> None:
@@ -1310,11 +1309,13 @@ class Launcher(tk.Tk):
             return str(e) or type(e).__name__
         return None
 
-    def _gui_mode_fallback(self, cmd: list, config_problem: str | None) -> list:
-        """*cmd* with ``--mode`` and the chosen global mode added when the
-        privacy choices could not be saved (*config_problem*), so they apply to
-        this launch; else *cmd* unchanged."""
-        chosen = self._chosen_mode("gui") if config_problem else None
+    def _mode_fallback(self, cmd: list, config_problem: str | None,
+                       surface: str = "gui") -> list:
+        """*cmd* with ``--mode`` and the mode chosen for launch mode *surface*
+        added when the privacy choices could not be saved (*config_problem*), so
+        they apply to this launch; else *cmd* unchanged, and the launch resolves
+        its mode from config.json like any other start in that folder."""
+        chosen = self._chosen_mode(surface) if config_problem else None
         return cmd + ["--mode", chosen] if chosen else cmd
 
     @staticmethod
@@ -1398,8 +1399,7 @@ class Launcher(tk.Tk):
             "privacy_coder": self.privacy_coder.get(),
         })
         config_problem = self._save_privacy_config()
-        if self.mode.get() in ("gui", "serve"):
-            cmd = self._gui_mode_fallback(cmd, config_problem)
+        cmd = self._mode_fallback(cmd, config_problem, self.mode.get())
 
         try:
             _spawn_detached(cmd, cwd=str(REPO_DIR), env=env,

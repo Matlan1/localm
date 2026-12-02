@@ -77,7 +77,7 @@ localm gui -H 0.0.0.0            # bind to all interfaces (requires auth key)
 localm gui --qr                  # [PoC] scannable QR of LAN URL for phones (needs a network bind)
 localm gui -p 8650               # explicit port (must be free, else errors)
 localm gui -c 8192 -g 99         # context window, GPU layers
-localm gui --mode log            # privacy (default) | log | full session persistence
+localm gui --mode log            # privacy | log | full for every surface of this server (the coder's own default is full)
 localm gui --keep-diagnostics    # keep diagnostics (hang trace, debug log) even in privacy mode
 localm gui --project D:\path\to\project   # project root that keys this instance
 localm gui --new                 # start a fresh server instead of attaching to the running one
@@ -102,7 +102,7 @@ localm serve mymodel --ctx 8192             # context window
 localm serve mymodel --gpu-layers 99        # GPU layers
 localm serve mymodel -H 0.0.0.0              # bind to all interfaces
 localm serve mymodel --debug                # debug logging
-localm serve mymodel --mode log             # privacy (default) | log | full session persistence
+localm serve mymodel --mode log             # privacy | log | full for every surface (the coder's own default is full)
 localm serve mymodel --new                  # start another server even if one already serves this project
 ```
 
@@ -949,7 +949,7 @@ model. In the GUI coder, a session started without choosing a model follows
 the model selected in the sidebar the same way, while a session given a
 model is pinned to it.
 
-The agent auto-starts `localm serve` when needed and plans with tool calls: reading and searching the project, writing and patching files, running the shell and the test suite, git, web fetch and search, image generation, Knowledge-collection search, background jobs, and delegating to sub-agents. Plus any MCP server tools, plugin-exported tools, and Agent Skills available in that project. The full list is in [Built-in tools](#built-in-tools) below. It asks before destructive actions, tracks a turn budget so it asks for help instead of guessing forever, and verifies its own code changes before answering. Privacy mode is the default: nothing is persisted unless you opt into `--mode log` or `--mode full`.
+The agent auto-starts `localm serve` when needed and plans with tool calls: reading and searching the project, writing and patching files, running the shell and the test suite, git, web fetch and search, image generation, Knowledge-collection search, background jobs, and delegating to sub-agents. Plus any MCP server tools, plugin-exported tools, and Agent Skills available in that project. The full list is in [Built-in tools](#built-in-tools) below. It asks before destructive actions, tracks a turn budget so it asks for help instead of guessing forever, and verifies its own code changes before answering. It keeps its sessions by default (full mode: a checkpoint for `--resume`, an audit log, a transcript and lessons for the project); `--mode privacy`, the `coder_mode` setting or the project's `.localcoder/config.toml` keeps a session private.
 
 ### Built-in tools
 

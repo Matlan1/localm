@@ -323,13 +323,15 @@ def effective_mode(surface: str, cwd=None) -> SessionMode:
 
     if surface in _OWN_DEFAULT_MODE:
         try:
-            from localm.config import config_key_stored
-            chosen = config_key_stored("mode")
+            from localm.config import config_keys_stored_checked
+            stored, keys_ok = config_keys_stored_checked()
         except Exception as e:
             logger.warning("could not tell whether a session mode was chosen "
                            "(%s); the %s uses privacy mode", e, surface)
             return SessionMode.PRIVACY
-        if not chosen:
+        if not keys_ok:
+            return SessionMode.PRIVACY
+        if "mode" not in stored:
             return _OWN_DEFAULT_MODE[surface]
 
     glob = cfg.get("mode")
@@ -341,7 +343,8 @@ def effective_mode(surface: str, cwd=None) -> SessionMode:
 
 # The mode a surface runs in when no setting names one for it, for the surfaces
 # whose default differs from the global ``mode`` default. The global ``mode``
-# applies to such a surface only once somebody set it (``config_key_stored``).
+# applies to such a surface only once somebody set it
+# (``config_keys_stored_checked``).
 _OWN_DEFAULT_MODE = {"coder": SessionMode.FULL}
 
 

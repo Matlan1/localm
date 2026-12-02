@@ -429,6 +429,14 @@ def _running_session_mode(existing: dict):
     """The session mode (``privacy``, ``log`` or ``full``) the instance
     *existing* reports as ``effective_mode`` on ``GET /v1/config``, or None when
     it cannot be read."""
+    return _running_session_modes(existing).get("effective_mode")
+
+
+def _running_session_modes(existing: dict) -> dict:
+    """The session modes the instance *existing* reports on ``GET /v1/config``:
+    each of ``effective_mode``, ``effective_chat_mode`` and
+    ``effective_coder_mode`` it answers with, lower-cased. Empty when the
+    config cannot be read."""
     import requests
 
     from localm import tls
@@ -440,12 +448,65 @@ def _running_session_mode(existing: dict):
                          timeout=5, allow_redirects=False,
                          verify=tls.requests_verify(url))
         if r.status_code != 200:
-            return None
+            return {}
         body = response_json(r)
     except (requests.RequestException, ValueError):
-        return None
-    mode = body.get("effective_mode") if isinstance(body, dict) else None
-    return mode.lower() if isinstance(mode, str) and mode else None
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    return {k: v.lower() for k in ("effective_mode", "effective_chat_mode",
+                                   "effective_coder_mode")
+            if isinstance(v := body.get(k), str) and v}
+
+
+# (stored config key, surface, the key a server reports that surface's mode
+# under, how a conflict names it), for _chosen_mode_conflicts.
+_CHOSEN_MODE_SURFACES = (
+    ("mode", "server", "effective_mode", "Session persistence"),
+    ("chat_mode", "chat", "effective_chat_mode", "chat persistence"),
+    ("coder_mode", "coder", "effective_coder_mode", "coder persistence"),
+)
+
+
+def _chosen_mode_conflicts(existing: dict) -> list:
+    """The session modes set in config.json that the instance *existing* does
+    not apply, as conflict strings for _attach_conflicts. A surface is checked
+    when its own key or the global ``mode`` is stored; it conflicts when the
+    mode this home resolves for it differs from the one *existing* reports, or
+    when *existing* reports none. Empty when config.json cannot be read."""
+    from localm.audit import effective_mode
+    from localm.config import config_keys_stored_checked
+    stored, ok = config_keys_stored_checked()
+    if not ok:
+        return []
+    checked = [s for s in _CHOSEN_MODE_SURFACES
+               if s[0] in stored or "mode" in stored]
+    if not checked:
+        return []
+    running = _running_session_modes(existing)
+    conflicts: list = []
+    for _key, surface, reported, label in checked:
+        want = effective_mode(surface).value
+        have = running.get(reported)
+        if have is None:
+            conflicts.append(f"your {label} setting {want} (the running "
+                             f"server's {surface} mode could not be read)")
+        elif have != want:
+            conflicts.append(f"your {label} setting {want} (the running "
+                             f"server records {surface} in {have} mode)")
+    return conflicts
+
+
+def _mode_from_env() -> bool:
+    """True when ``LOCALM_MODE`` in this process names a session mode."""
+    import os
+
+    from localm.audit import MODE_ENV_VAR, parse_mode
+    try:
+        parse_mode(os.environ.get(MODE_ENV_VAR, ""))
+    except ValueError:
+        return False
+    return True
 
 
 def _attach_conflicts(ctx, existing: dict) -> list:
@@ -476,6 +537,8 @@ def _attach_conflicts(ctx, existing: dict) -> list:
         elif have != want:
             conflicts.append(f"--mode {want} (the running server records in "
                              f"{have} mode)")
+    elif not _mode_from_env():
+        conflicts.extend(_chosen_mode_conflicts(existing))
     for name, flag in _ATTACH_CONFLICT_FLAGS.items():
         if _explicit(ctx, name):
             conflicts.append(flag)
@@ -1339,9 +1402,10 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "EXCEPT in privacy mode (chat content is never written there).")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence [default: config 'mode', else privacy]. "
-                   "privacy = nothing saved; log = JSONL audit of chat traffic; "
-                   "full = log + markdown transcript.")
+              help="Session persistence for every surface of this server, the "
+                   "coder's included [default: the settings: chat and the server "
+                   "privacy, the coder full]. privacy = nothing saved; log = JSONL "
+                   "audit of chat traffic; full = log + markdown transcript.")
 @click.option("--keep-diagnostics", "keep_diagnostics", is_flag=True,
               help="Keep diagnostics (a hang stack trace, restart breadcrumbs, and "
                    "a debug log) even in privacy mode, so a bug report has "

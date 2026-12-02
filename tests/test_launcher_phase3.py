@@ -257,7 +257,7 @@ def test_launch_handler_uses_helper_on_posix(launcher_mod, monkeypatch):
             self.port = _Var("")
             self.privacy_global = _Var("privacy")
 
-        _gui_mode_fallback = Launcher._gui_mode_fallback
+        _mode_fallback = Launcher._mode_fallback
 
         # --- the handful of collaborators the spawn path calls ---
         def status_msg(self, text, error=False):
