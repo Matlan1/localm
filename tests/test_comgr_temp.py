@@ -365,7 +365,7 @@ def test_a_temp_folder_that_cannot_be_used_falls_back_to_the_data_folder(
     _set_temp(monkeypatch, bad)
     note = comgr_temp.ensure_usable_temp_folder()
     fallback = (temp_env / "home" / "tmp").resolve()
-    assert note and "cannot be written to" in note and str(fallback) in note
+    assert note and "cannot be written to" in note and repr(str(fallback)) in note
     assert note in capsys.readouterr().err
     for var in ("TMP", "TEMP", "TMPDIR"):
         assert Path(os.environ[var]).resolve() == fallback
