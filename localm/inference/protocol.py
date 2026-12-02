@@ -541,6 +541,20 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
 }
 
 
+# Stable ids of the statuses that call for a warning: a caller must be told
+# each one, so a stream never drops one in favour of a later status. The chat
+# page's WARN_STATUS_CODES lists the same codes.
+WARN_STATUS_CODES: frozenset[str] = frozenset({
+    "vision_cpu_retry", "audio_cpu_retry", "loading_beside",
+    "load_degraded", "window_short",
+})
+
+
+def is_warn_status(text: str) -> bool:
+    """True when status *text* carries one of WARN_STATUS_CODES."""
+    return status_code_of(text) in WARN_STATUS_CODES
+
+
 class StreamChoice(BaseModel):
     index: int = 0
     delta: ChoiceDelta

@@ -19,7 +19,8 @@ import localm.inference.http_server as hs
 from localm.inference.backends.base import LOADING_MODEL_STATUS
 from localm.inference.engine import Engine
 from localm.inference.protocol import (
-    RECALLING_MEMORY_STATUS, STATUS_CODE_BY_TEXT,
+    RECALLING_MEMORY_STATUS, STATUS_CODE_BY_TEXT, load_degraded_status,
+    window_short_status,
 )
 
 SLOW_LOAD_S = 1.0
@@ -400,6 +401,74 @@ class TestStreamAfterPrep:
             return released
 
         assert self._run(_drive()) == ["the-engine"]
+
+
+class TestWarnStatusesAreNeverCoalesced:
+    """A warn-coded status is queued and sent once, in order; plain statuses
+    keep the latest."""
+
+    def _stream(self, sets, after_first=None):
+        async def _drive():
+            progress = hs.PrepProgress()
+            gate = asyncio.Event()
+
+            async def _prep():
+                progress.set(LOADING_MODEL_STATUS)
+                await gate.wait()
+                return "p"
+
+            async def _reply(prepared, chunk_id):
+                yield "data: done\n\n"
+
+            task = asyncio.ensure_future(_prep())
+            await asyncio.sleep(0)
+            gen = hs.stream_after_prep(task, progress, "m", _reply,
+                                       engine_of=lambda p: None,
+                                       headers_of=lambda p: {})
+            await gen.__anext__()
+            await gen.__anext__()
+            for s in sets:
+                progress.set(s)
+            gate.set()
+            return [line async for line in gen]
+
+        lines = asyncio.run(_drive())
+        payloads = [json.loads(line[6:]) for line in lines
+                    if line.startswith("data: {")]
+        return [_delta(p)["status"] for p in payloads if _delta(p).get("status")]
+
+    def test_a_warn_status_overwritten_at_once_is_still_sent(self):
+        warn = load_degraded_status("m", 3, 40)
+        got = self._stream([warn, RECALLING_MEMORY_STATUS])
+        assert got == [str(warn), RECALLING_MEMORY_STATUS]
+
+    def test_two_warns_are_sent_in_order_once_each(self):
+        w1 = load_degraded_status("m", 3, 40)
+        w2 = window_short_status(2048, 8192)
+        got = self._stream([w1, w2, RECALLING_MEMORY_STATUS])
+        assert got == [str(w1), str(w2), RECALLING_MEMORY_STATUS]
+
+    def test_plain_statuses_still_coalesce_to_the_latest(self):
+        got = self._stream([RECALLING_MEMORY_STATUS, "Checking grammar...",
+                            "Running chat plugins..."])
+        assert got == ["Running chat plugins..."]
+
+    def test_the_warn_codes_match_the_chat_page_list(self):
+        import re
+        from pathlib import Path
+        from localm.inference.protocol import WARN_STATUS_CODES
+        js = (Path(hs.__file__).resolve().parents[1] / "plugins" / "gui" / "static"
+              / "app" / "chat.js").read_text(encoding="utf-8")
+        body = re.search(r"const WARN_STATUS_CODES = new Set\(\[(.*?)\]\)", js, re.S)
+        assert body
+        assert set(re.findall(r'"(\w+)"', body.group(1))) == set(WARN_STATUS_CODES)
+
+    def test_progress_text_is_the_latest_status(self):
+        progress = hs.PrepProgress()
+        warn = window_short_status(1, 2)
+        progress.set(warn)
+        progress.set(RECALLING_MEMORY_STATUS)
+        assert progress.text == RECALLING_MEMORY_STATUS
 
 
 class TestEngineReloadReportsLoading:
