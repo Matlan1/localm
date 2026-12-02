@@ -806,11 +806,13 @@ def _skip_ws(text: str, i: int) -> int:
 
 class _Parser:
     def __init__(self, text: str, names: Optional[set], strict: bool,
-                 skip: Sequence[tuple[int, int]] = ()) -> None:
+                 skip: Sequence[tuple[int, int]] = (),
+                 bare_skip: Sequence[tuple[int, int]] = ()) -> None:
         self.text = text
         self.names = names
         self.strict = strict
         self.skip = sorted((s, e) for s, e in skip if e > s)
+        self.bare_skip = sorted((s, e) for s, e in bare_skip if e > s)
         self.budget = _Budget(MAX_SPLIT_RETRIES)
         self._valid_from: dict[int, bool] = {}
         self._depth = 0
@@ -849,7 +851,8 @@ class _Parser:
         a head that a ``<parameter=`` or ``</function>`` follows, past white
         space, or that the text ends after with the start of one of them. A
         head that other text follows, such as a head quoted in prose, and an
-        opening inside a *skip* span are none."""
+        opening inside a *skip* span, or a bare one inside a *bare_skip* span,
+        are none."""
         text = self.text
         if self.skip and self.owner_end(i) >= 0:
             return None
@@ -863,6 +866,8 @@ class _Parser:
         else:
             m = _BARE_OPENER_RE.match(text, i)
             if m is None or (self.names is not None and m.group(1) not in self.names):
+                return None
+            if any(s <= i < e for s, e in self.bare_skip):
                 return None
             tagged = False
         j = _skip_ws(text, m.end())
@@ -1067,7 +1072,8 @@ _OPENER_SCAN_RE = re.compile(r"<tool_call>|<function=")
 def parse_native_calls(text: str, tool_names: Optional[set] = None,
                        schemas: Optional[dict] = None, *, strict: bool = False,
                        bare_trigger: bool = False, cut: bool = False,
-                       skip: Sequence[tuple[int, int]] = ()) -> NativeParse:
+                       skip: Sequence[tuple[int, int]] = (),
+                       bare_skip: Sequence[tuple[int, int]] = ()) -> NativeParse:
     """Every native call in *text*, left to right.
 
     *tool_names* gates a call written without its ``<tool_call>`` wrapper: such a
@@ -1107,12 +1113,14 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
 
     *skip* holds ``(start, end)`` spans of calls written in another format: an
     opening strictly inside one is not a call opening, and a closing tag inside
-    one is not left behind by a native call.
+    one is not left behind by a native call. Outside *strict*, a call opening
+    without its ``<tool_call>`` wrapper inside a *bare_skip* span (such as a
+    code block or inline code, where a quoted call stands) is not one either.
 
     Never raises."""
     if not text or gbnf.NATIVE_OPENER not in text:
         return NativeParse()
-    parser = _Parser(text, tool_names, strict, skip)
+    parser = _Parser(text, tool_names, strict, skip, () if strict else bare_skip)
     if not strict:
         return _apply_cut(text, _parse(parser, schemas, 0), cut)
     start = _strict_start(parser, bare_trigger)
@@ -1278,13 +1286,15 @@ def _apply_cut(text: str, parsed: NativeParse, cut: bool) -> NativeParse:
     return parsed
 
 
-def native_attempt(text: str, tool_names: Optional[set] = None) -> bool:
+def native_attempt(text: str, tool_names: Optional[set] = None,
+                   bare_skip: Sequence[tuple[int, int]] = ()) -> bool:
     """Whether *text* tries a native call: a ``<tool_call>`` followed by
     ``<function=``, or a ``<function=NAME>`` (NAME one of *tool_names* when
-    given) followed by ``<parameter=`` or ``</function>``."""
+    given, outside the spans of *bare_skip*) followed by ``<parameter=`` or
+    ``</function>``."""
     if not text or gbnf.NATIVE_OPENER not in text:
         return False
-    parser = _Parser(text, tool_names, strict=False)
+    parser = _Parser(text, tool_names, strict=False, bare_skip=bare_skip)
     for m in re.finditer(r"<tool_call>|<function=", text):
         if parser.opener_at(m.start()) is not None:
             return True

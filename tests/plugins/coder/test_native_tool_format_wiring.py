@@ -1129,24 +1129,47 @@ class TestQuotedBareCall:
                 "The file then holds:\n```xml\n" + self._LINE + "\n```\nand `"
                 + self._LINE + "` is its only line.")
 
+    def test_a_call_without_its_wrapper_in_code_is_no_call(self):
+        assert parse_tool_calls(self._reply(), NAMES) == []
+        assert not looks_like_tool_attempt(self._reply(), NAMES)
+        assert unfinished_call("```xml\n<function=run_shell>\n<parameter=command>\nls",
+                               NAMES) == "run_shell"
+
     def test_a_call_without_its_wrapper_is_lenient_unless_the_grammar_wrote_it(self):
-        calls = parse_tool_calls(self._reply(), NAMES)
-        assert calls and all(c.name == "run_shell" and c.lenient for c in calls)
+        calls = parse_tool_calls("The line is " + self._LINE + " exactly.", NAMES)
+        assert [(c.name, c.lenient) for c in calls] == [("run_shell", True)]
         bare = "<function=read_file>\n<parameter=path>\nx.py\n</parameter>\n</function>"
         assert [c.lenient for c in parse_tool_calls(bare, NAMES, strict=True,
                                                     bare_trigger=True)] == [False]
+        fenced = "`" + bare
+        assert [c.lenient for c in parse_tool_calls(fenced, NAMES, strict=True,
+                                                    bare_trigger=True)] == [False]
         assert [c.lenient for c in parse_tool_calls(_write("x"), NAMES)] == [False]
 
-    def test_a_quoted_command_does_not_run_when_the_model_says_example(self, tmp_path):
+    def test_a_quoted_command_runs_nothing(self, tmp_path):
         agent = _make_agent(tmp_path, signals=None)
         agent.backend.supports_grammar = True
         agent.backend.chat.return_value = "[example]"
         _run(agent, "Create fixture.xml whose only line is: " + self._LINE,
-             [self._reply(), "Done."])
+             [self._reply(), "The line is " + self._LINE + " exactly.", "Done."])
         assert not (tmp_path / "h.txt").exists()
-        question = agent.backend.chat.call_args_list[0].args[0][-1]["content"]
-        assert question.startswith("[tool-call check] Your reply contains a call written "
-                                   "without its <tool_call> wrapper that names a tool")
+        questions = [c.args[0][-1]["content"] for c in agent.backend.chat.call_args_list]
+        assert any(q.startswith("[tool-call check] Your reply contains a call written "
+                                "without its <tool_call> wrapper that names a tool")
+                   for q in questions)
+
+    def test_it_is_asked_about_after_a_loose_json_call_ran(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        answers = iter(["[run]", "[example]"])
+        agent.backend.chat.side_effect = lambda *a, **k: next(answers, "[example]")
+        loose = ('{"name": "write_file", "args": {"path": "f.xml", "content": "x"}}\n'
+                 "Written.")
+        _run(agent, "Create f.xml and then run the line " + self._LINE,
+             [loose, "Done: the line is " + self._LINE + " now.", "Done."])
+        assert (tmp_path / "f.xml").exists()
+        assert not (tmp_path / "h.txt").exists()
+        assert agent.backend.chat.call_count >= 2
 
 
 class TestLongStrictReplies:

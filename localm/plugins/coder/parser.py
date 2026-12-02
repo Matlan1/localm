@@ -147,14 +147,15 @@ def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool
     one of those tools - ``<read_file``, ``<edit_file ...>`` - even with none
     of the markers above, which is the shape some finetunes emit instead of
     this project's ``<tool_call>`` wrapper. A native ``<function=NAME>`` call
-    (``tool_formats.native_attempt``) is an attempt too. A false hit costs one
+    (``tool_formats.native_attempt``) is an attempt too, unless it stands
+    without its wrapper in a code block or inline code. A false hit costs one
     repair re-prompt, which tells the model to give its plain-text final answer
     if it did not mean to call a tool."""
     if (_RE_TOOL_MARKER.search(text) or _RE_TOOL_FENCE.search(text)
             or _RE_MISTRAL_ATTEMPT.search(text)):
         return True
     from localm.inference.tool_formats import native_attempt
-    if native_attempt(text, tool_names):
+    if "<function=" in text and native_attempt(text, tool_names, _code_spans(text)):
         return True
     if _RE_NAME_KEY.search(text) and _RE_ARGS_KEY.search(text):
         return True
@@ -642,6 +643,20 @@ def _iter_mistral_calls(text: str):
         pos = max(end, opener.end())
 
 
+_RE_INLINE_CODE = re.compile(r"`[^`\n]+`")
+
+
+def _code_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of every fenced code block of *text* and every inline
+    code span outside them: where a quoted call stands."""
+    fences = [(s, e) for s, e, _lang, _body in _iter_fenced_blocks(text)]
+    spans = list(fences)
+    for m in _RE_INLINE_CODE.finditer(text):
+        if not any(s <= m.start() < e for s, e in fences):
+            spans.append((m.start(), m.end()))
+    return sorted(spans)
+
+
 def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
     """*text* with each of the sorted, non-overlapping *spans* replaced by as
     many spaces. Offsets are unchanged."""
@@ -671,7 +686,8 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
     from localm.inference.tool_formats import parse_native_calls
     owned = sorted((c.start, c.end) for c in outer if c.end > c.start)
     found = parse_native_calls(text, tool_names, schemas, strict=strict,
-                               bare_trigger=bare_trigger, cut=cut, skip=owned)
+                               bare_trigger=bare_trigger, cut=cut, skip=owned,
+                               bare_skip=_code_spans(text))
     broken = found.unfinished_at if found.unfinished_at >= 0 else (
         found.malformed[0] if found.malformed else -1)
     if not found.calls and broken < 0:
@@ -713,8 +729,9 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     below. A native call carries its native reading in ``ToolCall.native``. A
     native call written without its ``<tool_call>`` wrapper is ``lenient``,
     as a bare JSON call object is, unless *strict* (the native grammar wrote
-    it): such a call is also what quoting one in prose, a code block or a
-    string looks like, so the model is asked before it runs.
+    it): such a call is also what quoting one in prose or a string looks like,
+    so the model is asked before it runs. Outside *strict*, one in a code
+    block or inline code is no call at all.
 
     Recognised unconditionally (the wrapper itself signals intent):
       - ``<tool_call>...</tool_call>`` (with or without a ``name=`` attribute)
@@ -1081,6 +1098,7 @@ def _unfinished_native(text: str, tool_names: Optional[set], cut: bool) -> str:
     if NATIVE_OPENER not in text:
         return ""
     ended = text.rstrip().endswith(("</tool_call>", "</function>"))
+    code = _code_spans(text)
 
     def _name(found: NativeParse) -> str:
         if found.unfinished:
@@ -1090,10 +1108,10 @@ def _unfinished_native(text: str, tool_names: Optional[set], cut: bool) -> str:
             return m.group(1) if m else ""
         return ""
 
-    if not _name(parse_native_calls(text, tool_names, cut=cut)):
+    if not _name(parse_native_calls(text, tool_names, cut=cut, bare_skip=code)):
         return ""
     owned = [(c.start, c.end) for c in _parse_passes(text, tool_names, []) if c.end > c.start]
-    return _name(parse_native_calls(text, tool_names, cut=cut, skip=owned))
+    return _name(parse_native_calls(text, tool_names, cut=cut, skip=owned, bare_skip=code))
 
 
 _RE_NATIVE_HEAD = re.compile(r"(?:<tool_call>\s*)?<function=([A-Za-z0-9_.-]{1,64})>")

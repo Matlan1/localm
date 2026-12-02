@@ -2288,7 +2288,10 @@ ws     ::= [ \t\n\r]*
         not asked about and has no answer; its reason is put into
         ``_loose_unasked``. Where the backend can enforce a grammar the reply is
         held to those two answers; elsewhere it counts only when it is exactly
-        one of them. The exchange is not kept in the conversation."""
+        one of them. A JSON call is not asked about once the model answered
+        [run] for a loose call earlier in the session and the request asks for
+        an action; a native call written without its wrapper always is. The
+        exchange is not kept in the conversation."""
         from .loop import demands_action
         answers: dict = {}
         request = getattr(self, "_last_user_request", "") or ""
@@ -2302,7 +2305,8 @@ ws     ::= [ \t\n\r]*
                 answers[id(call)] = None
             elif i >= _MAX_CALLS_ASKED:
                 answers[id(call)] = None
-            elif confirmed_before and demands_action(request):
+            elif (confirmed_before and demands_action(request)
+                  and getattr(call, "native", None) is None):
                 answers[id(call)] = True
                 self._audit.notice(
                     "loose_call_check",
