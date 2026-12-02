@@ -642,47 +642,62 @@ def _iter_mistral_calls(text: str):
         pos = max(end, opener.end())
 
 
+def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with each of the sorted, non-overlapping *spans* replaced by as
+    many spaces. Offsets are unchanged."""
+    parts: list[str] = []
+    pos = 0
+    for start, end in spans:
+        parts.append(text[pos:start])
+        parts.append(" " * (end - start))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
-                 strict: bool, bare_trigger: bool):
-    """``(native parse, text with every native call span blanked)``: the calls
-    written in the model's own ``<function=NAME>`` format, read first, and the
-    text the other passes read, in which those spans are spaces so no other
-    pass sees inside them. Offsets are unchanged."""
+                 strict: bool, bare_trigger: bool, cut: bool, outer: list[ToolCall]):
+    """``(native parse, text the other passes read)`` for *text*, which holds a
+    native call opening.
+
+    *outer* is what the other passes read in *text* as it is. A call of those
+    owns its span: a native opening strictly inside it is text of that call.
+    The native calls found, and everything from the opening of a native call
+    that is unfinished or has no valid reading on, are blanked in the text
+    returned, so no other pass sees inside them. Offsets are unchanged. The
+    text is None when there is nothing to blank: *outer* is then the answer."""
     from localm.inference.tool_formats import parse_native_calls
+    owned = sorted((c.start, c.end) for c in outer if c.end > c.start)
     found = parse_native_calls(text, tool_names, schemas, strict=strict,
-                               bare_trigger=bare_trigger)
+                               bare_trigger=bare_trigger, cut=cut, skip=owned)
     broken = found.unfinished_at if found.unfinished_at >= 0 else (
         found.malformed[0] if found.malformed else -1)
     if not found.calls and broken < 0:
-        return found, text
-    parts: list[str] = []
-    pos = 0
-    for nc in found.calls:
-        parts.append(text[pos:nc.start])
-        parts.append(" " * (nc.end - nc.start))
-        pos = nc.end
-    if broken >= pos:
-        parts.append(text[pos:broken])
-        parts.append(" " * (len(text) - broken))
-    else:
-        parts.append(text[pos:])
-    return found, "".join(parts)
+        return found, None
+    spans = [(nc.start, nc.end) for nc in found.calls]
+    if broken >= (spans[-1][1] if spans else 0):
+        spans.append((broken, len(text)))
+    return found, _blank_spans(text, spans)
 
 
 def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                      schemas: Optional[dict] = None, strict: bool = False,
-                     bare_trigger: bool = False) -> list[ToolCall]:
+                     bare_trigger: bool = False, cut: bool = False) -> list[ToolCall]:
     """Extract all tool calls from a model response string.
 
-    Read first, in every session: calls in the model's own native format
-    (``<tool_call>\\n<function=NAME>\\n<parameter=KEY>\\nvalue\\n</parameter>
-    ...``, and a bare ``<function=NAME>`` block when NAME is one of
-    *tool_names*), by ``tool_formats.parse_native_calls`` with *schemas*,
-    *strict* and *bare_trigger* (see there). Such a call carries its native
-    reading in ``ToolCall.native``; the passes below never read inside it, nor
+    Calls in the model's own native format (``<tool_call>\\n<function=NAME>\\n
+    <parameter=KEY>\\nvalue\\n</parameter>...``, and a bare ``<function=NAME>``
+    block when NAME is one of *tool_names*) are read in every session, by
+    ``tool_formats.parse_native_calls`` with *schemas*, *strict*,
+    *bare_trigger* and *cut* (see there). The call whose opening comes first
+    owns the text inside it: a native opening inside a call the passes below
+    read in the text as it is (such as a JSON string value) is not a call, and
+    the passes below never read inside a native call. Nor do they read
     anything from the opening of a native call that is unfinished or has no
     valid reading on (see :func:`unfinished_call` and
-    :func:`looks_like_tool_attempt`).
+    :func:`looks_like_tool_attempt`). A text with no native call is read
+    exactly as by the passes below. A native call carries its native reading
+    in ``ToolCall.native``.
 
     Recognised unconditionally (the wrapper itself signals intent):
       - ``<tool_call>...</tool_call>`` (with or without a ``name=`` attribute)
@@ -705,8 +720,25 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     Prose, a heading, a wrapper tag or a thinking block anywhere in the
     response keeps every name-gated call lenient.
     """
-    calls: list[ToolCall] = []
-    seen_spans: list[tuple[int, int]] = []
+    from localm.inference.gbnf import NATIVE_OPENER
+    outer = _parse_passes(text, tool_names, [])
+    if NATIVE_OPENER not in text:
+        return outer
+    native, rest = _native_pass(text, tool_names, schemas, strict, bare_trigger, cut,
+                                outer)
+    if rest is None:
+        return outer
+    return _parse_passes(rest, tool_names, [
+        ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start, end=nc.end,
+                 native=nc) for nc in native.calls])
+
+
+def _parse_passes(text: str, tool_names: Optional[set],
+                  natives: list[ToolCall]) -> list[ToolCall]:
+    """The calls of *text* read by every pass but the native one, with the
+    already read *natives* holding their spans (see :func:`parse_tool_calls`)."""
+    calls: list[ToolCall] = list(natives)
+    seen_spans: list[tuple[int, int]] = [(c.start, c.end) for c in natives]
 
     def _overlaps(start: int, end: int) -> bool:
         return any(s < end and e > start for s, e in seen_spans)
@@ -717,14 +749,6 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                                end=end, lenient=lenient,
                                beside=_beside_args(body) if body else {}))
         seen_spans.append((start, end))
-
-    # 0. The model's own native format, then every other pass on the text with
-    #    the native spans blanked.
-    native, text = _native_pass(text, tool_names, schemas, strict, bare_trigger)
-    for nc in native.calls:
-        calls.append(ToolCall(name=nc.name, args=nc.args, raw=nc.raw,
-                              start=nc.start, end=nc.end, native=nc))
-        seen_spans.append((nc.start, nc.end))
 
     # 1. Canonical XML wrapper
     for start, end, name_attr, body in _iter_xml_tool_calls(text):
@@ -974,16 +998,20 @@ def split_response(text: str, calls: list[ToolCall]) -> list[str | ToolCall]:
 _RE_INVENTED_RESULT = re.compile(r"^[ \t]*<tool_res(?:ult|ponse)\b", re.MULTILINE)
 
 
-def invented_result_at(text: str, tool_names: Optional[set] = None) -> int:
+def invented_result_at(text: str, tool_names: Optional[set] = None, *,
+                       strict: bool = False, bare_trigger: bool = False) -> int:
     """Where *text*, a model's reply, starts to invent the result of a call it
     makes: the first ``<tool_result`` (or the Qwen template's
     ``<tool_response``) at the start of a line after at least one recognised
     call and outside every call; -1 when there is none. Only the harness writes
-    results, so nothing after that point rests on one."""
+    results, so nothing after that point rests on one. *strict* and
+    *bare_trigger* read native calls as :func:`parse_tool_calls` does: a reply
+    made under the native grammar has nothing outside its calls."""
     first = _RE_INVENTED_RESULT.search(text)
     if first is None:
         return -1
-    calls = parse_tool_calls(text, tool_names=tool_names)
+    calls = parse_tool_calls(text, tool_names=tool_names, strict=strict,
+                             bare_trigger=bare_trigger)
     for m in _RE_INVENTED_RESULT.finditer(text):
         at = m.start()
         if any(c.start <= at < c.end for c in calls):
@@ -1022,7 +1050,34 @@ _RE_CALL_NAME_HEAD = re.compile(r"""(?:(?:#|//)[^\n]*\n\s*)*\{\s*["']name["']\s*
 _MAX_UNFINISHED_SCANS = 32
 
 
-def unfinished_call(text: str, tool_names: Optional[set] = None) -> str:
+def _unfinished_native(text: str, tool_names: Optional[set], cut: bool) -> str:
+    """The name of the native call *text* ends inside of, or "" (see
+    :func:`unfinished_call`)."""
+    from localm.inference.gbnf import NATIVE_OPENER
+    from localm.inference.tool_formats import NativeParse, parse_native_calls
+    if NATIVE_OPENER not in text:
+        return ""
+    ended = text.rstrip().endswith(("</tool_call>", "</function>"))
+
+    def _name(found: NativeParse) -> str:
+        if found.unfinished:
+            return found.unfinished
+        if found.malformed and not ended:
+            m = _RE_NATIVE_HEAD.match(text, found.malformed[0])
+            return m.group(1) if m else ""
+        return ""
+
+    if not _name(parse_native_calls(text, tool_names, cut=cut)):
+        return ""
+    owned = [(c.start, c.end) for c in _parse_passes(text, tool_names, []) if c.end > c.start]
+    return _name(parse_native_calls(text, tool_names, cut=cut, skip=owned))
+
+
+_RE_NATIVE_HEAD = re.compile(r"(?:<tool_call>\s*)?<function=([A-Za-z0-9_.-]{1,64})>")
+
+
+def unfinished_call(text: str, tool_names: Optional[set] = None, *,
+                    cut: bool = False) -> str:
     """The name of the tool whose call *text* ends in the middle of, or "".
 
     That is a call opener (a ``<tool_call>`` tag or a code fence) followed by the start of one JSON object that names a tool
@@ -1033,14 +1088,16 @@ def unfinished_call(text: str, tool_names: Optional[set] = None) -> str:
     A native call (``<tool_call>\\n<function=NAME>`` or a bare
     ``<function=NAME>`` with NAME one of *tool_names*) is unfinished when the
     text ends inside it: ``tool_formats.parse_native_calls`` reports it
-    ``unfinished``, read as a cut reply (``cut=True``) unless the text ends
-    with a closing tag, so a ``</tool_call>`` inside the value the reply was
-    cut in does not make the call read as complete but malformed."""
+    ``unfinished``, or reports it ``malformed`` while the text does not end with
+    a closing tag (a ``</tool_call>`` inside the value being written does not
+    make the call complete). With *cut* (the reply was stopped by the token
+    limit), a last native call that text follows is unfinished too
+    (``parse_native_calls`` with ``cut``). A native opening inside a call that
+    :func:`parse_tool_calls` reads in another format, such as a JSON string
+    value, is text of that call, not a call."""
     scans = 0
     text = text or ""
-    from localm.inference.tool_formats import parse_native_calls
-    ended = text.rstrip().endswith(("</tool_call>", "</function>"))
-    native = parse_native_calls(text, tool_names, cut=not ended).unfinished
+    native = _unfinished_native(text, tool_names, cut)
     if native and (tool_names is None or native in tool_names):
         return native
     for m in _RE_ANY_OPENER.finditer(text):

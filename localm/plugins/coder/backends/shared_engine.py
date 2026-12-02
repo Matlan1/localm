@@ -145,6 +145,17 @@ class SharedEngineBackend(BaseLLMBackend):
         return getattr(self._local, "reasoning", "")
 
     @property
+    def last_finish_reason(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """Why this thread's most recent generation ran to its end: the engine's
+        ``last_finish_reason`` ("length" for the token limit), "" when it does
+        not say or the generation was cut short by a cancel."""
+        return getattr(self._local, "finish", "")
+
+    def _record_finish(self) -> None:
+        reason = getattr(self._engine, "last_finish_reason", "")
+        self._local.finish = reason if isinstance(reason, str) else ""
+
+    @property
     def cancelled(self) -> bool:
         return self._cancel_reason is not None
 
@@ -209,6 +220,7 @@ class SharedEngineBackend(BaseLLMBackend):
     def chat(self, messages: list[dict], **kwargs) -> str:
         self._local.usage = {}
         self._local.reasoning = ""
+        self._local.finish = ""
         self._check_cancelled()
         gen = self._gen(kwargs)
         parts: list[str] = []
@@ -220,6 +232,8 @@ class SharedEngineBackend(BaseLLMBackend):
                     parts.append(piece)
                     if self._cancel_reason is not None:
                         break
+                else:
+                    self._record_finish()
             finally:
                 try:
                     self._record_usage(messages, "".join(parts))
@@ -235,6 +249,7 @@ class SharedEngineBackend(BaseLLMBackend):
                     **kwargs) -> Iterator[str]:
         self._local.usage = {}
         self._local.reasoning = ""
+        self._local.finish = ""
         self._check_cancelled()
         gen = self._gen(kwargs)
         if on_status is not None:
@@ -262,6 +277,8 @@ class SharedEngineBackend(BaseLLMBackend):
                         yield content
                     if self._cancel_reason is not None:
                         break
+                else:
+                    self._record_finish()
                 content, reasoning = splitter.flush()
                 if reasoning:
                     reasoning_parts.append(reasoning)

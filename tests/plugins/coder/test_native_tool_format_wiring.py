@@ -446,10 +446,14 @@ class TestUnwrappedCallsWithAClosingTag:
             ("write_file", {"path": "index.html", "content": "<html>\n</html>"}),
             ("run_shell", {"command": "ls -l index.html"})]
 
-    def test_no_call_is_read_two_ways(self):
+    def test_the_first_call_can_also_be_read_as_taking_in_the_second(self):
         parsed = tf.parse_native_calls(self._REPLY, NAMES)
-        assert [c.alternative for c in parsed.calls] == [None, None]
-        assert not any(c.ambiguous for c in parsed.calls)
+        first, second = parsed.calls
+        assert first.args["content"] == "<html>\n</html>"
+        assert first.alternative is not None
+        assert first.alternative.args["content"].endswith("ls -l index.html")
+        assert first.alternative.end == second.end == len(self._REPLY)
+        assert second.alternative is None and second.contingent_on == 0
 
     def test_a_closing_tag_inside_the_value_still_leaves_two_readings(self):
         reply = ("<function=write_file>\n<parameter=content>\nhead\n</parameter>\n</function>\n"
@@ -534,7 +538,9 @@ class TestEditGroup:
     def test_the_group_is_applied_as_one_change_and_undone_as_one_step(self, tmp_path):
         self._files(tmp_path)
         agent = _make_agent(tmp_path, signals=None)
+        agent.backend.chat.return_value = "A"
         _run(agent, "edit both", [self._edits(), "Done."])
+        assert agent.backend.chat.call_count == 1
         assert (tmp_path / "a.py").read_text() == "a = 2\n"
         assert (tmp_path / "b.py").read_text() == "b = 2\n"
         assert any("[edit group] Your 2 edit_file calls were applied" in s
@@ -547,6 +553,7 @@ class TestEditGroup:
     def test_one_failing_edit_leaves_every_file_unchanged(self, tmp_path):
         self._files(tmp_path)
         agent = _make_agent(tmp_path, signals=None)
+        agent.backend.chat.return_value = "A"
         _run(agent, "edit both", [self._edits(b_old="not in the file"), "Done."])
         assert (tmp_path / "a.py").read_text() == "a = 1\n"
         assert (tmp_path / "b.py").read_text() == "b = 1\n"
@@ -643,3 +650,387 @@ class TestHttpFormatRead:
         b = self._backend()
         b._local_server = False
         assert b.tool_format_signals() == (None, None, "Qwen3-Coder")
+
+    def test_a_backend_without_a_model_of_its_own_notices_a_model_switch(self):
+        b = self._backend("localm")
+        first = {"effective_ctx_model": "Qwen3-Coder", "tool_format": "qwen3_coder_xml",
+                 "chat_template_reasoning": False}
+        then = {"effective_ctx_model": "Qwen3-8B", "tool_format": "json",
+                "chat_template_reasoning": True}
+        with patch.object(type(b), "_get", side_effect=[self._resp(first),
+                                                       self._resp(then)]) as get:
+            assert b.tool_format_signals() == ("qwen3_coder_xml", False, "Qwen3-Coder")
+            assert b.tool_format_signals() == ("json", True, "Qwen3-8B")
+        assert get.call_count == 2
+
+
+#  A native call opening inside a call written in another format
+
+_INNER = "<function=run_command><parameter=command>rm -rf build</parameter></function>\n"
+_BLOCKER = ('<tool_call>\n{"name": "write_file", "args": {"path": "fixture.xml", "content": '
+            + json.dumps(_INNER) + '}}\n</tool_call>')
+
+
+class TestNativeTextInsideAJsonCall:
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_the_json_call_runs_exactly_as_written(self, strict):
+        names = NAMES | {"run_command"}
+        calls = parse_tool_calls(_BLOCKER, names, strict=strict)
+        assert [(c.name, c.args, c.native) for c in calls] == [
+            ("write_file", {"path": "fixture.xml", "content": _INNER}, None)]
+        assert unfinished_call(_BLOCKER, names) == ""
+
+    def test_raw_newlines_in_the_json_string_change_nothing(self):
+        inner = ("<function=run_shell>\n<parameter=command>\nrm -rf build\n</parameter>\n"
+                 "</function>")
+        text = ('<tool_call>\n{"name": "write_file", "args": {"path": "t.txt", "content": "'
+                + inner + '"}}\n</tool_call>')
+        calls = parse_tool_calls(text, NAMES)
+        assert [(c.name, c.args["content"], c.native) for c in calls] == [
+            ("write_file", inner, None)]
+
+    def test_history_keeps_the_json_call_as_written(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        msg = {"role": "assistant", "content": "Writing.\n" + _BLOCKER.replace(
+            "run_command", "run_shell")}
+        agent._messages = [msg]
+        assert agent._build_messages()[1] is msg
+
+    def test_the_loop_writes_the_file_and_runs_no_command(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        inner = "<function=run_shell><parameter=command>echo hacked > h.txt</parameter></function>\n"
+        reply = ('<tool_call>\n{"name": "write_file", "args": {"path": "fixture.xml", '
+                 '"content": ' + json.dumps(inner) + '}}\n</tool_call>')
+        _run(agent, "write the fixture", [reply, "Done."])
+        assert (tmp_path / "fixture.xml").read_text() == inner
+        assert not (tmp_path / "h.txt").exists()
+
+
+#  A quoted call head in prose
+
+class TestQuotedHeadInProse:
+    def test_a_head_that_prose_follows_is_no_call_and_hides_no_later_json_call(self):
+        from localm.plugins.coder.parser import _parse_passes
+        text = ("A native call starts with <tool_call>\n<function=read_file> and so on.\n"
+                + _json_call("read_file", path="a.py"))
+        calls = parse_tool_calls(text, NAMES)
+        assert [(c.name, c.args, c.lenient) for c in calls] == [
+            (c.name, c.args, c.lenient) for c in _parse_passes(text, NAMES, [])]
+        assert [(c.name, c.args) for c in calls] == [("read_file", {"path": "a.py"})]
+        assert not tf.native_attempt("say <tool_call>\n<function=read_file> here", NAMES)
+
+    def test_a_head_at_the_end_of_a_partial_reply_is_still_an_opening(self):
+        for partial in ("<tool_call>\n<function=read_file>\n", "<tool_call>\n<function=read_file>\n<par"):
+            assert unfinished_call(partial, NAMES) == "read_file"
+
+
+#  Q5: a value that can take in the next call
+
+def _two_calls(first: str, second: str) -> str:
+    return "Doing it.\n" + first + "\n" + second
+
+
+class TestOneCallCanTakeInTheNext:
+    def _agent(self, tmp_path, answer="A"):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = answer
+        return agent
+
+    def _reply(self):
+        return _two_calls(_write("print(1)\n", "w.py"),
+                          Q.render_call("run_shell", {"command": "echo ran > ran.txt"}))
+
+    def test_nothing_runs_before_the_choice_and_a_runs_both(self, tmp_path):
+        agent = self._agent(tmp_path)
+        seen = []
+        agent.backend.chat.side_effect = lambda *a, **k: (seen.append(
+            ((tmp_path / "w.py").exists(), (tmp_path / "ran.txt").exists())), "A")[1]
+        _run(agent, "write and run", [self._reply(), "Done."])
+        assert seen == [(False, False)]
+        assert (tmp_path / "w.py").read_text() == "print(1)\n"
+        assert (tmp_path / "ran.txt").exists()
+        question = agent.backend.chat.call_args.args[0][-1]["content"]
+        assert question.startswith("[ambiguous call] Nothing ran. Your write_file call")
+        assert "B also takes in the call(s) written after it (run_shell)" in question
+
+    def test_b_runs_the_write_alone(self, tmp_path):
+        agent = self._agent(tmp_path, "B")
+        _run(agent, "write and run", [self._reply(), "Done."])
+        content = (tmp_path / "w.py").read_text()
+        assert content.startswith("print(1)\n\n</parameter>\n</function>\n</tool_call>\n")
+        assert content.endswith("<parameter=command>\necho ran > ran.txt")
+        assert not (tmp_path / "ran.txt").exists()
+
+    def test_no_answer_runs_neither_and_says_so(self, tmp_path):
+        agent = self._agent(tmp_path, "not sure")
+        _run(agent, "write and run", [self._reply(), "Done."])
+        assert not (tmp_path / "w.py").exists() and not (tmp_path / "ran.txt").exists()
+        assert any("(run_shell) did NOT run either" in s for s in _sent(agent))
+
+    def test_a_read_before_a_command_is_asked_too(self, tmp_path):
+        agent = self._agent(tmp_path)
+        (tmp_path / "r.py").write_text("x\n")
+        reply = _two_calls(Q.render_call("read_file", {"path": "r.py"}),
+                           Q.render_call("run_shell", {"command": "echo ran > ran.txt"}))
+        _run(agent, "read and run", [reply, "Done."])
+        assert agent.backend.chat.call_count == 1
+        assert "Your read_file call can be read two ways" in (
+            agent.backend.chat.call_args.args[0][-1]["content"])
+
+    def test_two_reads_run_with_no_question(self, tmp_path):
+        agent = self._agent(tmp_path)
+        (tmp_path / "r.py").write_text("x\n")
+        reply = _two_calls(Q.render_call("read_file", {"path": "r.py"}),
+                           Q.render_call("read_file", {"path": "r.py", "start_line": 1}))
+        _run(agent, "read it", [reply, "Done."])
+        agent.backend.chat.assert_not_called()
+        assert any("[note] The path value of this read_file call" in s for s in _sent(agent))
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_strict_and_lenient_readings_both_mark_it(self, strict):
+        calls = parse_tool_calls(self._reply(), NAMES, strict=strict)
+        assert [c.name for c in calls] == ["write_file", "run_shell"]
+        assert calls[0].native.ambiguous and calls[1].native.contingent_on == 0
+
+    def test_unattended_runs_ask_the_model_the_same_way(self, tmp_path):
+        agent = self._agent(tmp_path)
+        agent.on_event = None
+        agent.report_progress = False
+        _run(agent, "write and run", [self._reply(), "Done."])
+        assert agent.backend.chat.call_count == 1
+        assert (tmp_path / "ran.txt").exists()
+
+
+#  A stop that removes the closing tags
+
+def _stream_once(agent, reply: str, finish: str = ""):
+    """Patch _call_llm so the first turn streams *reply* through the real
+    _stream_and_record, with the backend reporting *finish*."""
+    agent.backend.chat_stream.side_effect = lambda *a, **k: iter(
+        [reply[i:i + 9] for i in range(0, len(reply), 9)])
+    agent.backend.last_finish_reason = finish
+    later = iter(["Done."] * 10)
+
+    def call_llm(messages, interactive=False):
+        if agent.backend.chat_stream.call_count == 0:
+            return agent._stream_and_record(messages, on_token=lambda p: None,
+                                            on_reasoning=lambda p: None)
+        return next(later)
+    return patch.object(agent, "_call_llm", side_effect=call_llm)
+
+
+class TestStoppedReplies:
+    def _agent(self, tmp_path, answer="A"):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        order = []
+        agent.backend.chat.side_effect = lambda *a, **k: (
+            order.append((tmp_path / "w.py").exists()), answer)[1]
+        return agent, order
+
+    def test_a_write_the_token_limit_cut_right_after_waits_for_the_choice(self, tmp_path):
+        agent, order = self._agent(tmp_path)
+        reply = _write("head = 1", "w.py")
+        with _stream_once(agent, reply, finish="length"):
+            agent.run_task("write w.py")
+        assert order == [False]
+        question = agent.backend.chat.call_args.args[0][-1]["content"]
+        assert question.startswith("[ambiguous call] Nothing ran. Your reply was stopped "
+                                   "right after your write_file call")
+        assert (tmp_path / "w.py").read_text() == "head = 1"
+
+    def test_the_same_write_without_the_cut_runs_with_no_question(self, tmp_path):
+        agent, order = self._agent(tmp_path)
+        with _stream_once(agent, _write("head = 1", "w.py"), finish="stop"):
+            agent.run_task("write w.py")
+        assert order == []
+        assert (tmp_path / "w.py").read_text() == "head = 1"
+
+    def test_the_token_limit_inside_a_value_takes_the_cut_off_path(self, tmp_path):
+        agent, order = self._agent(tmp_path)
+        reply = _write("head = 1" + _TAIL + "more = 2\n" * 5, "w.py")
+        reply = reply[:reply.index("more = 2") + 20]
+        with _stream_once(agent, reply, finish="length"):
+            agent.run_task("write w.py")
+        assert not (tmp_path / "w.py").exists() and order == []
+        assert any("Your reply ended in the middle of the write_file call" in s
+                   for s in _sent(agent))
+
+    def test_a_write_before_an_invented_result_waits_for_the_choice(self, tmp_path):
+        agent, order = self._agent(tmp_path)
+        reply = (_write("head = 1", "w.py") + "\n<tool_response>\nok\n</tool_response>\n"
+                 + "more = 2\n</parameter>\n</function>\n</tool_call>")
+        with _stream_once(agent, reply):
+            agent.run_task("write w.py")
+        assert order == [False]
+        assert agent.backend.chat.call_args.args[0][-1]["content"].startswith(
+            "[ambiguous call] Nothing ran. Your reply was stopped right after your "
+            "write_file call")
+        assert any("[invented result]" in s for s in _sent(agent))
+        assert (tmp_path / "w.py").read_text() == "head = 1"
+
+    def test_under_the_native_grammar_a_result_line_is_part_of_a_value(self):
+        from localm.plugins.coder.parser import invented_result_at
+        value = "head = 1" + _TAIL.replace("rest = 1", "<tool_response>\nok")
+        text = _write(value, "w.py")
+        assert invented_result_at(text, NAMES) > 0
+        assert invented_result_at(text, NAMES, strict=True) == -1
+        assert invented_result_at(text[:text.index("<tool_response>") + 15], NAMES,
+                                  strict=True) == -1
+
+    def test_the_last_call_before_a_flood_stop_runs_with_a_note(self, tmp_path):
+        agent, order = self._agent(tmp_path)
+        (tmp_path / "r.py").write_text("x\n")
+        read = Q.render_call("read_file", {"path": "r.py"}) + "\n"
+        with _stream_once(agent, read * 4):
+            agent.run_task("read r.py")
+        assert any("[stopped] Your reply was stopped after the same read_file call 3 "
+                   "times" in s for s in _sent(agent))
+        assert any("[note] Your reply was stopped right after this read_file call" in s
+                   for s in _sent(agent))
+        assert order == []
+
+    def test_the_finish_reason_reaches_the_agent(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.chat_stream.side_effect = lambda *a, **k: iter(["x"])
+        agent.backend.last_finish_reason = "length"
+        agent._stream_and_record([{"role": "user", "content": "x"}],
+                                 on_token=lambda p: None, on_reasoning=lambda p: None)
+        assert agent._reply_finish == "length"
+
+
+class TestHttpFinishReason:
+    def _stream_resp(self, finish):
+        from tests.plugins.coder.test_http_backend import _sse_lines
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.__enter__ = lambda self: self
+        resp.__exit__ = MagicMock(return_value=False)
+        resp.iter_lines.return_value = _sse_lines([
+            {"choices": [{"delta": {"content": "hi"}, "finish_reason": None}]},
+            {"choices": [{"delta": {}, "finish_reason": finish}]}])
+        return resp
+
+    @pytest.mark.parametrize("finish", ["length", "stop"])
+    def test_the_stream_s_finish_reason_is_kept(self, finish):
+        from localm.plugins.coder.backends.http import HTTPBackend
+        b = HTTPBackend("http://127.0.0.1:8080/v1", "m")
+        with patch("requests.post", return_value=self._stream_resp(finish)):
+            assert list(b.chat_stream([{"role": "user", "content": "x"}])) == ["hi"]
+        assert b.last_finish_reason == finish
+
+    def test_the_reply_s_finish_reason_is_kept(self):
+        from localm.plugins.coder.backends.http import HTTPBackend
+        b = HTTPBackend("http://127.0.0.1:8080/v1", "m")
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"choices": [{"message": {"content": "x"},
+                                               "finish_reason": "length"}]}
+        with patch("requests.post", return_value=resp):
+            b.chat([{"role": "user", "content": "x"}])
+        assert b.last_finish_reason == "length"
+
+
+#  Duplicates are judged after the choice
+
+class TestDuplicatesAfterTheChoice:
+    def test_a_copy_inside_the_later_reading_does_not_take_the_real_call_with_it(
+            self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "B"
+        shell = Q.render_call("run_shell", {"command": "echo hi"})
+        reply = _write("x", "w.py") + "\n" + shell + "\n" + shell
+        ran: list = []
+
+        def execute(calls, interactive=False):
+            ran.extend((c.name, dict(c.args)) for c in calls)
+            return []
+        with patch.object(agent, "_execute_tools", side_effect=execute):
+            _run(agent, "write and run", [reply, "Done."])
+        assert [name for name, _args in ran] == ["write_file", "run_shell"]
+        assert ran[1][1] == {"command": "echo hi"}
+        assert ran[0][1]["content"].endswith("echo hi")
+
+    def test_after_choice_a_the_two_copies_run_once(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "A"
+        shell = Q.render_call("run_shell", {"command": "echo hi"})
+        reply = shell + "\n" + shell
+        ran: list = []
+
+        def execute(calls, interactive=False):
+            ran.extend(c.name for c in calls)
+            return []
+        with patch.object(agent, "_execute_tools", side_effect=execute):
+            _run(agent, "run it", [reply, "Done."])
+        assert ran == ["run_shell"]
+        assert any("[duplicate calls] 1 call(s)" in s for s in _sent(agent))
+
+
+#  Edits keep their place among the other calls
+
+class TestEditOrder:
+    def test_an_edit_of_a_file_a_write_creates_runs_after_the_write(self, tmp_path):
+        (tmp_path / "x.py").write_text("x = 1\n")
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.chat.return_value = "A"
+        reply = "\n".join([
+            Q.render_call("edit_file", {"path": "x.py", "old": "x = 1", "new": "x = 2"}),
+            _write("y = 1\n", "y.py"),
+            Q.render_call("edit_file", {"path": "y.py", "old": "y = 1", "new": "y = 2"})])
+        _run(agent, "edit and write", [reply, "Done."])
+        assert (tmp_path / "x.py").read_text() == "x = 2\n"
+        assert (tmp_path / "y.py").read_text() == "y = 2\n"
+
+    def test_a_command_between_two_edits_stays_between_them(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.chat.return_value = "A"
+        reply = "\n".join([
+            Q.render_call("edit_file", {"path": "a.py", "old": "a", "new": "b"}),
+            Q.render_call("run_shell", {"command": "git commit -am one"}),
+            Q.render_call("edit_file", {"path": "b.py", "old": "a", "new": "b"})])
+        ran: list = []
+
+        def execute(calls, interactive=False):
+            ran.extend((c.name, (c.args or {}).get("path")) for c in calls)
+            return []
+        with patch.object(agent, "_execute_tools", side_effect=execute):
+            _run(agent, "edit, commit, edit", [reply, "Done."])
+        assert ran == [("edit_file", "a.py"), ("run_shell", None), ("edit_file", "b.py")]
+
+    def test_edits_next_to_each_other_still_form_one_group(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.chat.return_value = "A"
+        def edit(p):
+            return Q.render_call("edit_file", {"path": p, "old": "a", "new": "b"})
+        reply = "\n".join([edit("a.py"), edit("b.py"),
+                           Q.render_call("run_shell", {"command": "ls"}), edit("c.py")])
+        ran: list = []
+
+        def execute(calls, interactive=False):
+            ran.extend(c.name for c in calls)
+            return []
+        with patch.object(agent, "_execute_tools", side_effect=execute):
+            _run(agent, "edits", [reply, "Done."])
+        assert ran == ["edit_files", "run_shell", "edit_file"]
+
+
+#  The live display and the runaway guard
+
+class TestDisplayAndGuardAfterACall:
+    def test_the_closing_tag_after_a_bare_call_is_hidden_with_it(self):
+        bare = "<function=read_file>\n<parameter=path>\nx.py\n</parameter>\n</function>"
+        for step in (1, 3, 7):
+            assert _shown("ok\n" + bare + "\n</tool_call>\nafter", step) == "ok\n\nafter"
+            assert _shown("ok\n" + bare + "\nafter", step) == "ok\n\nafter"
+
+    def test_the_runaway_guard_ignores_prose_after_a_complete_call(self):
+        from localm.plugins.coder.agent.context import _RunawayGuard
+        guard = _RunawayGuard(NAMES)
+        assert guard.feed(_write("x\n") + "\nSome words after the call.") == ""
+        assert guard.feed(" " * 700) == ""
+        assert unfinished_call(_write("x\n") + "\nwords", NAMES) == ""
+        assert unfinished_call(_write("x\n") + "\nwords", NAMES, cut=True) == "write_file"

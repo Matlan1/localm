@@ -462,6 +462,13 @@ class _CallFloodGuard:
         return ""
 
 
+def _finish_reason(backend) -> str:
+    """Why *backend*'s most recent reply ended (``last_finish_reason``, such as
+    "length" for the token limit), or "" when it does not say."""
+    reason = getattr(backend, "last_finish_reason", "")
+    return reason if isinstance(reason, str) else ""
+
+
 class _RunawayGuard:
     """Spots a reply that has fallen into a loop inside an open tool call: a
     long run of blank characters, or one short unit repeated, with the call
@@ -1783,6 +1790,7 @@ ws     ::= [ \t\n\r]*
         _FENCE = "```"
 
         _FN_OPEN = "<function="
+        _TC_CLOSE = "</tool_call>"
         _NAME_KEY = '"name"'
         openers = cls._TC_OPENERS + ((_FN_OPEN,) if tool_names else ())
 
@@ -1853,14 +1861,20 @@ ws     ::= [ \t\n\r]*
         def _native_end(haystack, closer):
             """Where the native call at the start of *haystack* ends: its end,
             or -1 while no valid reading of it has arrived (a closing tag inside
-            a value being written does not end it). Read only when *closer*
-            stands in *haystack*."""
+            a value being written does not end it), or while a call without its
+            wrapper may still take a ``</tool_call>`` that has not fully
+            arrived. Read only when *closer* stands in *haystack*."""
             if closer not in haystack:
                 return -1
             found = parse_native_calls(haystack, tool_names)
-            if found.calls and found.calls[0].start == 0:
-                return found.calls[0].end
-            return -1
+            if not (found.calls and found.calls[0].start == 0):
+                return -1
+            call = found.calls[0]
+            if not call.tagged and not call.raw.endswith(_TC_CLOSE):
+                rest = haystack[call.end:].lstrip(" \t\r\n")
+                if _TC_CLOSE.startswith(rest):
+                    return -1
+            return call.end
 
         def _fence_header(buf, fence_start):
             """(lang, body_start) once buf[fence_start:] holds a COMPLETE
@@ -2237,14 +2251,18 @@ ws     ::= [ \t\n\r]*
 
     def _parse_options(self) -> dict:
         """Keyword arguments of ``parse_tool_calls`` for the reply just made: the
-        tools' schemas, and the strict native reading when that reply was made
-        under a native grammar (``_reply_grammar``), with the bare opener when
-        its trigger was armed."""
+        tools' schemas and the reading of that reply (:meth:`_reply_reading`)."""
+        return {"schemas": self._call_schemas(), **self._reply_reading()}
+
+    def _reply_reading(self) -> dict:
+        """``{"strict", "bare_trigger"}`` for the reply just made: the strict
+        native reading when it was made under a native grammar
+        (``_reply_grammar``), with the bare opener when its trigger was
+        armed."""
         from localm.inference.tool_formats import TOOL_FORMAT_QWEN3_CODER_XML
         grammar = getattr(self, "_reply_grammar", None)
         native = bool(grammar) and grammar[0] == TOOL_FORMAT_QWEN3_CODER_XML
-        return {"schemas": self._call_schemas(), "strict": native,
-                "bare_trigger": native and bool(grammar and grammar[1])}
+        return {"strict": native, "bare_trigger": native and bool(grammar and grammar[1])}
 
     def _ask_if_calls_meant(self, calls: list, response: str = "",
                             parsed=()) -> dict:
@@ -2364,9 +2382,10 @@ ws     ::= [ \t\n\r]*
             return ""
         return answer
 
-    def _ask_call_choice(self, call, reply: str) -> tuple[str, list]:
+    def _ask_call_choice(self, call, reply: str, covered=()) -> tuple[str, list]:
         """The model's answer to ``tool_formats.choice_message`` for the native
-        *call* (a ``NativeCall``) of its *reply*: ``("A" or "B", [])``, or
+        *call* (a ``NativeCall``) of its *reply*, naming the *covered* calls its
+        later reading takes in: ``("A" or "B", [])``, or
         ``("", calls)`` with the calls of a reply that writes the call again,
         or ``("", [])`` for any other reply, a failed request or a stop. Held to
         the session format's choice grammar where the backend can force one, and
@@ -2375,7 +2394,7 @@ ws     ::= [ \t\n\r]*
         from ..parser import parse_tool_calls
         if self.stop_pending:
             return "", []
-        question = tf.choice_message(call)
+        question = tf.choice_message(call, covered)
         messages = self._build_messages()
         if messages[-1].get("role") != "assistant":
             messages.append({"role": "assistant", "content": reply})
@@ -2413,7 +2432,7 @@ ws     ::= [ \t\n\r]*
                                              schemas=self._call_schemas())
                  if not c.lenient and not c.in_reasoning]
         for c in calls:
-            if c.native is not None and (c.native.ambiguous or c.native.unchecked):
+            if c.native is not None and c.native.open_reading:
                 return "", []
         return "", calls
 
@@ -2650,6 +2669,11 @@ ws     ::= [ \t\n\r]*
         # Why the stream was stopped after a run of complete calls, "" when it
         # was not (_CallFloodGuard); the loop tells the model.
         self._call_flood_reason = ""
+        # True when the stream was stopped at a tool result the model began to
+        # write itself.
+        self._invented_stop = False
+        self._reply_finish = ""
+        stopped_early = False
         reasoning_parts: list[str] = []
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
@@ -2666,15 +2690,18 @@ ws     ::= [ \t\n\r]*
             **self._llm_kwargs())
 
         def _tapped_stream():
+            nonlocal stopped_early
             raw_seen = ""
             guard = _RunawayGuard(tool_names)
             flood = _CallFloodGuard(tool_names)
+            reading = self._reply_reading()
             for chunk in raw_stream:
                 raw_seen += chunk
                 yield chunk
                 flooded = flood.feed(chunk)
                 if flooded:
                     self._call_flood_reason = flooded
+                    stopped_early = True
                     _log.info("coder reply stopped after its calls: %s", flooded)
                     self._audit.notice("call_flood",
                                        f"the reply was stopped after its calls: {flooded}")
@@ -2682,14 +2709,18 @@ ws     ::= [ \t\n\r]*
                 runaway = guard.feed(chunk)
                 if runaway:
                     self._runaway_reason = runaway
+                    stopped_early = True
                     _log.info("coder reply stopped inside a tool call: %s", runaway)
                     self._audit.notice(
                         "runaway_generation",
                         f"the reply was stopped inside a tool call: {runaway}")
                     return
-                if self.stop_pending or (
-                        "<tool_res" in chunk or "<tool_res" in raw_seen[-60:]
-                        ) and invented_result_at(raw_seen, tool_names) >= 0:
+                if self.stop_pending:
+                    stopped_early = True
+                    return
+                if ("<tool_res" in chunk or "<tool_res" in raw_seen[-60:]
+                        ) and invented_result_at(raw_seen, tool_names, **reading) >= 0:
+                    self._invented_stop = stopped_early = True
                     return
                 if on_tool_progress is not None and len(raw_seen) - len(full) >= 12:
                     progress = _call_progress(raw_seen[len(full):], self.tool_format,
@@ -2717,6 +2748,7 @@ ws     ::= [ \t\n\r]*
             close = getattr(raw_stream, "close", None)
             if callable(close):
                 close()
+            self._reply_finish = "" if stopped_early else _finish_reason(self.backend)
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -2805,6 +2837,7 @@ ws     ::= [ \t\n\r]*
                     # No live display, but last_reasoning (when the backend
                     # supports it) still records a separate audit trail.
                     result = self.backend.chat(messages, **self._llm_kwargs())
+                    self._reply_finish = _finish_reason(self.backend)
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     reasoning = getattr(self.backend, "last_reasoning", "") or ""

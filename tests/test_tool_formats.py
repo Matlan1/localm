@@ -159,14 +159,24 @@ class TestRoundTrip:
             assert call.args["content"] == SEED2_CONTENT
             assert '{"id": 1' in call.args["content"]
 
-    def test_two_calls_in_a_row_are_two_calls_and_not_ambiguous(self):
+    def test_two_calls_in_a_row_are_two_calls_and_the_first_can_take_in_the_second(self):
         text = _write("one") + "\n" + Q.render_call("read_file", {"path": "b.py"})
         for strict in (False, True):
             calls = tf.parse_native_calls(text, NAMES, SCHEMAS, strict=strict).calls
             assert [(c.name, c.args) for c in calls] == [
                 ("write_file", {"path": "a.py", "content": "one"}),
                 ("read_file", {"path": "b.py"})]
-            assert not any(c.ambiguous for c in calls)
+            first, second = calls
+            assert first.alternative is not None and first.alternative.end == len(text)
+            assert first.alternative.args["content"].endswith("<parameter=path>\nb.py")
+            assert second.contingent_on == 0 and not second.ambiguous
+            assert tf.covered_by(first, calls[1:]) == [second]
+            assert tf.needs_choice(first, {"read_file"}, ["read_file"])
+            read_first = tf.parse_native_calls(
+                Q.render_call("read_file", {"path": "b.py"}) + "\n" + _write("one"),
+                NAMES, SCHEMAS, strict=strict).calls
+            assert tf.needs_choice(read_first[0], {"read_file"}, ["write_file"])
+            assert not tf.needs_choice(read_first[0], {"read_file"}, ["read_file"])
 
     def test_a_param_head_inside_a_value_reads_as_a_param_and_the_tool_refuses_it(self):
         value = "a\n</parameter>\n<parameter=other>\nb"
@@ -408,16 +418,22 @@ class TestEditGroups:
         assert [c.args["path"] for c in calls] == ["x.py", "y.py", "z.py"]
         assert tf.atomic_edit_groups(calls) == [[0, 1, 2]]
 
-    def test_every_edit_of_the_reply_is_in_the_one_group(self):
+    def test_each_run_of_edits_next_to_each_other_is_one_group(self):
         calls = [types.SimpleNamespace(name=n) for n in
                  ("edit_file", "edit_file", "read_file", "edit_file", "edit_file", "edit_file")]
-        assert tf.atomic_edit_groups(calls) == [[0, 1, 3, 4, 5]]
+        assert tf.atomic_edit_groups(calls) == [[0, 1], [3, 4, 5]]
+
+    def test_a_call_between_two_edits_keeps_them_apart(self):
+        for between in ("write_file", "run_shell"):
+            calls = [types.SimpleNamespace(name=n) for n in ("edit_file", between, "edit_file")]
+            assert tf.atomic_edit_groups(calls) == []
 
     def test_a_single_edit_is_no_group_and_json_calls_are_not_grouped(self):
-        calls = [types.SimpleNamespace(name="edit_file", native=n) for n in (True, False, True)]
+        calls = [types.SimpleNamespace(name="edit_file", native=n)
+                 for n in (True, False, True, True)]
         assert tf.atomic_edit_groups(calls[:1]) == []
-        assert tf.atomic_edit_groups(calls, is_native=lambda c: c.native) == [[0, 2]]
-        assert tf.atomic_edit_groups(calls[:2], is_native=lambda c: c.native) == []
+        assert tf.atomic_edit_groups(calls, is_native=lambda c: c.native) == [[2, 3]]
+        assert tf.atomic_edit_groups(calls[:3], is_native=lambda c: c.native) == []
 
 
 class TestHistory:

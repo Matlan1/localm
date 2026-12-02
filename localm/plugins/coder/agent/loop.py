@@ -730,22 +730,38 @@ def _announced_step(text: str) -> str:
     return last if _RE_ANNOUNCED_STEP.match(last) else ""
 
 
-def _dedupe_calls(calls: list) -> tuple[list, int]:
+def _mark_last_call_stopped(calls: list) -> None:
+    """Mark the last of *calls*, when it is a native call, ``stopped``: the
+    reply was stopped right after it, so its last value may go on."""
+    if calls and getattr(calls[-1], "native", None) is not None:
+        calls[-1].native.stopped = True
+
+
+def _dedupe_calls(calls: list, *, settled: bool = False) -> tuple[list, int]:
     """``(calls, dropped)``: *calls* with one of every set of calls that have the
     same name and arguments, in order, and how many were removed. Kept is the one
     written in the call format, else one that stands outside the reply's
-    reasoning, else the first."""
+    reasoning, else the first. Until the native calls are *settled* (the
+    model chose how to read them), a native call that may be read another way
+    or that exists only under another call's earliest reading is kept as it
+    is and stands for no other call."""
     import json
 
     def rank(call) -> tuple:
         return (getattr(call, "lenient", False) is True,
                 getattr(call, "in_reasoning", False) is True)
 
+    def held(call) -> bool:
+        nc = getattr(call, "native", None)
+        return (not settled and nc is not None
+                and (nc.open_reading or nc.contingent_on is not None))
+
     best: dict = {}
     keys: list = []
     for i, call in enumerate(calls):
         try:
-            key = (call.name, json.dumps(call.args, sort_keys=True, default=str))
+            key = ("held", i) if held(call) else (
+                call.name, json.dumps(call.args, sort_keys=True, default=str))
         except (TypeError, ValueError):
             key = i
         keys.append(key)
@@ -794,6 +810,10 @@ def response_similarity(a: str, b: str) -> float:
 
 
 class _LoopMixin:
+    # True when the reply just read may end inside a call's value: the token
+    # limit cut it, or the runaway guard stopped it.
+    _reply_cut: bool = False
+
     if TYPE_CHECKING:
         # Set by Agent (core.py) through _PlanModeMixin.
         @property
@@ -1077,9 +1097,8 @@ class _LoopMixin:
             self.apply_project_trust(interactive)
             self.start_deferred_mcp()
             self.report_deferred_mcp(interactive)
-        # Live attribute lookup, so a patched agent.parse_tool_calls / confirm /
-        # print_warning / TOOL_REGISTRY is honoured.
-        parse_tool_calls = _agent.parse_tool_calls
+        # Live attribute lookup, so a patched agent.confirm / print_warning /
+        # TOOL_REGISTRY is honoured (agent.parse_tool_calls: _read_reply_calls).
         confirm = _agent.confirm
         print_warning = _agent.print_warning
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
@@ -1223,6 +1242,8 @@ class _LoopMixin:
                 messages = self._build_messages()
                 self._runaway_reason = ""
                 self._call_flood_reason = ""
+                self._invented_stop = False
+                self._reply_finish = ""
                 try:
                     response = self._call_llm(messages, interactive=interactive)
                 except (CoderServerError, ContextCapacityExceededError) as e:
@@ -1250,19 +1271,8 @@ class _LoopMixin:
                 # Pass the known tool names so the name-gated formats (bare JSON
                 # and json / bare fences) are recognised.
                 tool_names = set(TOOL_REGISTRY) - self.disabled_tools
-                parsed_calls = parse_tool_calls(response, tool_names=tool_names,
-                                                **self._parse_options())
-                # What follows a result the model invented is dropped, calls
-                # included. Judged on the whole reply, so a call in it is as
-                # trusted or as lenient as it was written.
-                cut_at = invented_result_at(response, tool_names) if isinstance(
-                    response, str) else -1
-                invented = cut_at >= 0
-                if invented:
-                    response = response[:cut_at]
-                    parsed_calls = [c for c in parsed_calls if c.end <= cut_at]
-                    self._audit.notice("invented_result", "the reply went on with a "
-                                       "tool result it wrote itself; cut off there")
+                response, parsed_calls, invented = self._read_reply_calls(
+                    response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
                 # ---- repeated-scaffold breaker ---------------------------
@@ -1367,6 +1377,8 @@ class _LoopMixin:
                 # A native call that can be read two ways waits for the model's
                 # choice; several native edit_file calls become one change.
                 calls, native_notes = self._settle_native_calls(calls, response)
+                calls, settled_duplicates = _dedupe_calls(calls, settled=True)
+                duplicate_calls += settled_duplicates
 
                 # Execute tools - run non-destructive batches in parallel
                 writes_before = self._write_total()
@@ -1441,7 +1453,7 @@ class _LoopMixin:
                 # re-trigger the notice every turn.
                 prose = "".join(seg for seg in segments if isinstance(seg, str))
                 leftover = strip_orphan_closers(prose)
-                cut_off = unfinished_call(prose, tool_names)
+                cut_off = unfinished_call(prose, tool_names, cut=self._reply_cut)
                 request = getattr(self, "_last_user_request", "") or ""
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
@@ -1770,6 +1782,37 @@ class _LoopMixin:
         if self._messages and self._messages[-1].get("role") == "user":
             self._add_assistant(final_response)
 
+    def _read_reply_calls(self, response: str, tool_names: set) -> tuple[str, list, bool]:
+        """``(response, calls, invented)`` of the reply just made.
+
+        The calls are read with the reply's parse options and ``cut`` when the
+        token limit cut the reply or the runaway guard stopped it
+        (``_reply_cut``, which may end inside a call's value). What follows a
+        result the model invented is dropped, calls included: judged on the
+        whole reply, so a call in it is as trusted or as lenient as it was
+        written, and *invented* says it happened. When the harness stopped the
+        reply after its calls (the call flood guard, or the stream stop at an
+        invented result), the last native call is ``stopped``: what the model
+        would have written next is unknown, so its last value may go on."""
+        self._reply_cut = (getattr(self, "_reply_finish", "") == "length"
+                           or bool(getattr(self, "_runaway_reason", "")))
+        options = self._parse_options()
+        parsed_calls = _agent.parse_tool_calls(response, tool_names=tool_names,
+                                               cut=self._reply_cut, **options)
+        cut_at = invented_result_at(
+            response, tool_names, strict=options["strict"],
+            bare_trigger=options["bare_trigger"]) if isinstance(response, str) else -1
+        invented = cut_at >= 0
+        if invented:
+            response = response[:cut_at]
+            parsed_calls = [c for c in parsed_calls if c.end <= cut_at]
+            self._audit.notice("invented_result", "the reply went on with a "
+                               "tool result it wrote itself; cut off there")
+        if getattr(self, "_call_flood_reason", "") or (
+                invented and getattr(self, "_invented_stop", False)):
+            _mark_last_call_stopped(parsed_calls)
+        return response, parsed_calls, invented
+
     def _raise_reply_limit(self) -> int:
         """Double this run's reply limit, once, when the limit in force was
         filled in by default. Returns the limit in force now, 0 when the run
@@ -1910,7 +1953,8 @@ class _LoopMixin:
         # recover). Re-prompt once with the exact format.
         # A call the reply ends in the middle of has its own count: it needs
         # smaller steps, not another format.
-        cut_off = unfinished_call(response, tool_names) if attempt else ""
+        cut_off = (unfinished_call(response, tool_names, cut=self._reply_cut)
+                   if attempt else "")
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             st.cut_off_count += 1
             self._add_assistant(response)

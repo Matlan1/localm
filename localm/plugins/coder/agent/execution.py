@@ -15,7 +15,7 @@ import shlex
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import localm.plugins.coder.agent as _agent
 from ..display import (
@@ -330,23 +330,29 @@ class _ExecutionMixin:
         @property
         def tool_format(self) -> Any: ...
 
-        def _ask_call_choice(self, call: Any, reply: str) -> tuple[str, list]: ...
+        def _ask_call_choice(self, call: Any, reply: str,
+                             covered: Sequence[str] = ()) -> tuple[str, list]: ...
 
     def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]:
         """``(calls to run, notes for the model)`` for the calls of *reply*.
 
-        A native call that can be read two ways (``NativeCall.alternative``) or
-        whose split was not searched to the end (``unchecked``):
-          - of a tool in ``_CHOICE_FREE_TOOLS``: runs its earliest reading, and
+        A native call that may be read another way (``NativeCall.open_reading``:
+        it can be read two ways, its split was not searched to the end, or the
+        reply was stopped right after it):
+          - when its tool, and the tool of every later call that exists only
+            under its earliest reading (``tool_formats.covered_by``), is in
+            ``_CHOICE_FREE_TOOLS``: runs its earliest reading, and
             ``tool_formats.ambiguity_note`` is a note;
-          - of any other tool: nothing of it runs before the model answers
-            ``tool_formats.choice_message`` (:meth:`_ask_call_choice`): ``A``
-            runs the earliest reading, ``B`` the later one and drops every call
-            inside the later reading's span, a call written again replaces it.
-            Any other answer runs none of it, with a note.
-        Then two or more native edit_file calls become ONE edit_files call at the
-        place of the first (``tool_formats.atomic_edit_groups``), applied all or
-        none and undone as one step, with a note."""
+          - otherwise nothing of it, nor of those later calls, runs before the
+            model answers ``tool_formats.choice_message``
+            (:meth:`_ask_call_choice`): ``A`` runs the earliest reading, ``B``
+            the later one and drops every call inside the later reading's span,
+            a call written again replaces it. Any other answer runs none of it,
+            with a note.
+        The model is asked in every kind of run, an unattended one included.
+        Then each run of two or more native edit_file calls next to each other
+        becomes ONE edit_files call (``tool_formats.atomic_edit_groups``),
+        applied all or none and undone as one step, with a note."""
         from localm.inference import tool_formats as tf
         notes: list[str] = []
         out = list(calls)
@@ -354,76 +360,93 @@ class _ExecutionMixin:
         while i < len(out):
             call = out[i]
             nc = getattr(call, "native", None)
-            if nc is None or not (nc.ambiguous or nc.unchecked):
+            if nc is None or not nc.open_reading:
                 i += 1
                 continue
-            if not tf.needs_choice(nc, _CHOICE_FREE_TOOLS):
+            covered = tf.covered_by(nc, out[i + 1:])
+            if not tf.needs_choice(nc, _CHOICE_FREE_TOOLS, [c.name for c in covered]):
                 notes.append(tf.ambiguity_note(nc))
                 self._audit.notice("ambiguous_call",
                                    f"{call.name} ran its earliest reading with a note")
                 i += 1
                 continue
-            answer, rewritten = self._ask_call_choice(nc, reply)
+            answer, rewritten = self._ask_call_choice(nc, reply,
+                                                      [c.name for c in covered])
+            gone = {id(c) for c in covered}
+            dropped = ""
+            if covered and answer != "A":
+                dropped = (" The call(s) written after it that this call's later reading "
+                           "takes in (" + ", ".join(c.name for c in covered) + ") did "
+                           "NOT run either; write them again if they are still needed.")
             if answer == "A" or (answer == "B" and nc.alternative is not None):
                 chosen = tf.apply_choice([nc], 0, answer)[0]
                 call.args, call.raw, call.end = chosen.args, chosen.raw, chosen.end
                 call.native = chosen
                 if answer == "B":
-                    out = [*out[:i + 1], *(c for c in out[i + 1:] if c.start >= chosen.end)]
+                    out = [*out[:i + 1], *(c for c in out[i + 1:] if id(c) not in gone)]
+                    dropped = ""
                 notes.append(f"[ambiguous call] You answered {answer}: {call.name} ran "
-                             f"with reading {answer}.")
+                             f"with reading {answer}." + dropped)
                 i += 1
             elif rewritten:
                 for c in rewritten:
                     c.start, c.end = call.start, call.end
                 out[i:i + 1] = rewritten
+                out = [*out[:i + len(rewritten)],
+                       *(c for c in out[i + len(rewritten):] if id(c) not in gone)]
                 notes.append(f"[ambiguous call] You wrote the {call.name} call again: "
-                             "that call ran in its place.")
+                             "that call ran in its place." + dropped)
                 i += len(rewritten)
             else:
                 del out[i]
+                out = [*out[:i], *(c for c in out[i:] if id(c) not in gone)]
                 notes.append(f"[ambiguous call] Your {call.name} call did NOT run: the "
                              "answer was not A, B or the call written again. Write the "
-                             "call again if it is still needed.")
+                             "call again if it is still needed." + dropped)
             self._audit.notice("ambiguous_call",
                                f"{call.name}: the model answered {answer or 'no choice'}"
                                + (" with a new call" if rewritten else ""))
         return self._group_native_edits(out, notes)
 
     def _group_native_edits(self, calls: list, notes: list[str]) -> tuple[list, list[str]]:
-        """*calls* with every native edit_file call of a reply that has two or
-        more of them merged into one edit_files call at the place of the first,
-        when edit_files is enabled; else the calls as they are, with a note."""
+        """*calls* with each run of two or more native edit_file calls next to
+        each other merged into one edit_files call at the place of the first,
+        when edit_files is enabled; else the calls as they are, with a note.
+        No call moves past another."""
         from localm.inference.tool_formats import atomic_edit_groups
         groups = atomic_edit_groups(calls, is_native=lambda c: getattr(c, "native", None)
                                     is not None)
         if not groups:
             return calls, notes
-        group = groups[0]
         if ("edit_files" not in _agent.TOOL_REGISTRY or "edit_files" in self.disabled_tools):
-            notes.append(f"[edit group] edit_files is turned off, so your {len(group)} "
-                         "edit_file calls ran one by one, not as one change.")
+            for group in groups:
+                notes.append(f"[edit group] edit_files is turned off, so your {len(group)} "
+                             "edit_file calls ran one by one, not as one change.")
             return calls, notes
         from ..argnorm import normalize_args
         tool_def = _agent.TOOL_REGISTRY.get("edit_file")
-        edits = []
-        for idx in group:
-            c = calls[idx]
-            args = dict(c.args or {})
-            if tool_def is not None:
-                args, _renamed = normalize_args(tool_def, args, getattr(c, "beside", None))
-            edits.append({k: args[k] for k in ("path", "old", "new") if k in args})
-        first, last = calls[group[0]], calls[group[-1]]
-        merged = ToolCall(name="edit_files", args={"edits": edits},
-                          raw="".join(calls[k].raw for k in group),
-                          start=first.start, end=last.end, native=first.native)
-        keep = set(group[1:])
-        out = [merged if k == group[0] else c for k, c in enumerate(calls) if k not in keep]
-        notes.append(f"[edit group] Your {len(group)} edit_file calls were applied "
-                     "together as one edit_files change: all of them or none, and one "
-                     "undo step.")
-        self._audit.notice("edit_group", f"{len(group)} native edit_file calls applied "
-                           "as one edit_files call")
+        merged_at: dict[int, ToolCall] = {}
+        dropped: set[int] = set()
+        for group in groups:
+            edits = []
+            for idx in group:
+                c = calls[idx]
+                args = dict(c.args or {})
+                if tool_def is not None:
+                    args, _renamed = normalize_args(tool_def, args, getattr(c, "beside", None))
+                edits.append({k: args[k] for k in ("path", "old", "new") if k in args})
+            first, last = calls[group[0]], calls[group[-1]]
+            merged_at[group[0]] = ToolCall(
+                name="edit_files", args={"edits": edits},
+                raw="".join(calls[k].raw for k in group),
+                start=first.start, end=last.end, native=first.native)
+            dropped.update(group[1:])
+            notes.append(f"[edit group] Your {len(group)} edit_file calls were applied "
+                         "together as one edit_files change: all of them or none, and one "
+                         "undo step.")
+            self._audit.notice("edit_group", f"{len(group)} native edit_file calls "
+                               "applied as one edit_files call")
+        out = [merged_at.get(k, c) for k, c in enumerate(calls) if k not in dropped]
         return out, notes
 
     # Consecutive tool calls the user refused at an approval prompt, and why the
