@@ -141,13 +141,15 @@ TOOL_CALL_TRIGGER = r"(<tool_call>[\s\S]*)"
 # further <parameter= or the </function> close); llama.cpp keeps every live
 # parse, so a value that contains the closing sequence keeps both readings and
 # is never forced to end there. The root also takes a call written without its
-# <tool_call> wrapper, for the opener trigger of native_opener_trigger.
+# <tool_call> wrapper, for the opener trigger of native_opener_trigger, and the
+# </tool_call> a model can write after such a call.
 TOOL_CALLS_QWEN_XML = r"""
 root       ::= opt-ws (tool-block+ | bare-call+) opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
-bare-call  ::= fn-call opt-ws
-fn-call    ::= "<function=" ident ">\n" param* "</function>"
-param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+bare-call  ::= fn-call ("\n</tool_call>")? opt-ws
+fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
+param      ::= item-ws "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+item-ws    ::= [ \t]{0,8}
 raw-value  ::= .*
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
@@ -165,8 +167,9 @@ think-char ::= [^<] | "<" [^/] | "</" [^t]
 TOOL_CALLS_QWEN_XML_AFTER_THINK = (r"""
 root       ::= opt-think opt-ws tool-block+ opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
-fn-call    ::= "<function=" ident ">\n" param* "</function>"
-param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
+param      ::= item-ws "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+item-ws    ::= [ \t]{0,8}
 raw-value  ::= .*
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?

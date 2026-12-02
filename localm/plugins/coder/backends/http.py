@@ -334,6 +334,14 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
     return last  # unreachable, keeps type checkers happy
 
 
+def _anthropic_finish(stop_reason: Any) -> str:
+    """An Anthropic ``stop_reason`` as an OpenAI ``finish_reason``: "length"
+    for ``max_tokens``, the reason as it is otherwise, "" for none."""
+    if not isinstance(stop_reason, str):
+        return ""
+    return "length" if stop_reason == "max_tokens" else stop_reason
+
+
 class _PerThread:
     """An attribute whose value is kept per thread: a thread that never set it
     reads *default* (a fresh copy when it is a dict), whatever other threads
@@ -444,6 +452,8 @@ class HTTPBackend(BaseLLMBackend):
                 self.identify()
 
     _identify_armed = False
+    # (model, tool_format_signals answer) the server gave for that model.
+    _tool_format_kept: Optional[tuple] = None
 
     @property
     def _is_local_server(self) -> bool:
@@ -504,10 +514,12 @@ class HTTPBackend(BaseLLMBackend):
         _last_usage: dict
         last_reply_compacted: bool
         _last_reasoning: str
+        last_finish_reason: str
     else:
         _last_usage = _PerThread({})
         last_reply_compacted = _PerThread(False)
         _last_reasoning = _PerThread("")
+        last_finish_reason = _PerThread("")
 
     def __init__(
         self,
@@ -779,6 +791,71 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
+    def tool_format_signals(self) -> tuple:
+        """``(tool format, template reasoning, model name)`` of this backend's
+        model, for the coder's tool-call format.
+
+        From a localm server's ``/v1/config`` (``tool_format``,
+        ``chat_template_reasoning``) when the model it reports
+        (``effective_ctx_model``) is this backend's; that answer is kept until
+        the model changes (``set_model``). A backend that names no model of its
+        own ("" or the "localm" placeholder) runs whatever model the server has
+        loaded, which can change on the server, so its answer is read each time
+        and never kept. While the server has not loaded the model yet, a server
+        on this machine's loopback answers from the model's own file in the
+        local registry (``capabilities.model_tool_format``), not kept.
+        ``(None, None, model)`` for any other server or a failed read."""
+        if not self._is_local_server:
+            return None, None, self._model
+        placeholder = self._model in ("", "localm")
+        kept = self._tool_format_kept
+        if kept is not None and kept[0] == self._model and not placeholder:
+            return kept[1]
+        try:
+            resp = self._get(f"{self._base_url}/config")
+            body = resp.json() if resp.ok else {}
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: GET /v1/config failed (%s: %s)",
+                         type(e).__name__, e)
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        reported = body.get("effective_ctx_model")
+        key = body.get("effective_ctx_model_key")
+        fmt = body.get("tool_format")
+        mine = isinstance(reported, str) and (
+            reported == self._model or key == self._model or placeholder)
+        if mine and isinstance(fmt, str):
+            reasoning = body.get("chat_template_reasoning")
+            answer = (fmt, reasoning if isinstance(reasoning, bool) else None,
+                      reported or self._model)
+            if not placeholder:
+                self._tool_format_kept = (self._model, answer)
+            return answer
+        return self._local_registry_format()
+
+    def _local_registry_format(self) -> tuple:
+        """``(tool format, template reasoning, model)`` read from this machine's
+        registry entry of this backend's model, when the server is on the
+        loopback; ``(None, None, model)`` otherwise."""
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if (not is_loopback_host(urlsplit(self._base_url).hostname or "")
+                or self._model in ("", "localm")):
+            return None, None, self._model
+        try:
+            from localm.model_manager.capabilities import (
+                model_reasoning_capability, model_tool_format)
+            return (model_tool_format(self._model),
+                    model_reasoning_capability(self._model), self._model)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the local registry could not be read "
+                         "for %r (%s: %s)", self._model, type(e).__name__, e)
+            return None, None, self._model
+
     def _get(self, url: str, *, credentials: bool = True, timeout: float = 15,
              stream: bool = False):
         """One GET of *url* with this backend's headers (none when *credentials*
@@ -1046,8 +1123,11 @@ class HTTPBackend(BaseLLMBackend):
 
     @staticmethod
     def _tool_calls_to_xml(tool_calls: list) -> str:
-        """Convert an OpenAI tool_calls list to our internal XML format."""
+        """Convert an OpenAI tool_calls list to our internal json call format
+        (``tool_formats.JSON.render_call``)."""
         import json as _json
+
+        from localm.inference.tool_formats import JSON
         parts = []
         for tc in tool_calls:
             fn   = tc.get("function", {})
@@ -1056,9 +1136,7 @@ class HTTPBackend(BaseLLMBackend):
                 args = _json.loads(fn.get("arguments", "{}") or "{}")
             except Exception:
                 args = {}
-            parts.append(
-                f'<tool_call>\n{_json.dumps({"name": name, "args": args})}\n</tool_call>'
-            )
+            parts.append(JSON.render_call(name, args))
         return "\n".join(parts)
 
     # ------------------------------------------------------------------ #
@@ -1198,6 +1276,7 @@ class HTTPBackend(BaseLLMBackend):
 
     def _parse_anthropic_response(self, data: dict) -> str:
         """Extract assistant text (and any tool_use blocks) from a Messages response."""
+        self.last_finish_reason = _anthropic_finish(data.get("stop_reason"))
         usage = data.get("usage") or {}
         if usage:
             in_tok  = usage.get("input_tokens", 0)
@@ -1232,6 +1311,7 @@ class HTTPBackend(BaseLLMBackend):
     def chat(self, messages: list[dict], **kwargs) -> str:
         self._last_usage = {}
         self._last_reasoning = ""
+        self.last_finish_reason = ""
         self.last_reply_compacted = False
         resp = _post_with_retry(
             self._chat_url(),
@@ -1253,6 +1333,8 @@ class HTTPBackend(BaseLLMBackend):
         if data.get("usage"):
             self._last_usage = data["usage"]
         self._note_answer(data.get("model"), data.get("usage"))
+        finish = data["choices"][0].get("finish_reason")
+        self.last_finish_reason = finish if isinstance(finish, str) else ""
         message = data["choices"][0]["message"]
         text    = message.get("content") or ""
         # The server splits a thinking model's reasoning into its own
@@ -1285,6 +1367,7 @@ class HTTPBackend(BaseLLMBackend):
         import json as _json
         self._last_usage = {}
         self._last_reasoning = ""
+        self.last_finish_reason = ""
         self.last_reply_compacted = False
         _reasoning_parts: list[str] = []
         _last_piece = ""
@@ -1333,9 +1416,12 @@ class HTTPBackend(BaseLLMBackend):
                     raise CoderServerError(
                         f"HTTP {refusal.get('status')} error from {self._chat_url()}: "
                         f"{refusal.get('detail') or 'request refused'}")
-                if (chunk.get("choices") or [{}])[0].get("finish_reason") == "error":
+                finish = (chunk.get("choices") or [{}])[0].get("finish_reason")
+                if finish == "error":
                     raise CoderServerError(
                         f"server error: {_last_piece.strip() or 'generation failed'}")
+                if isinstance(finish, str) and finish:
+                    self.last_finish_reason = finish
                 delta = chunk.get("choices", [{}])[0].get("delta", {})
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
@@ -1397,6 +1483,7 @@ class HTTPBackend(BaseLLMBackend):
         """
         import json as _json
         self._last_usage = {}
+        self.last_finish_reason = ""
         in_tok = 0
         # index -> {"name": str, "arguments": str}
         _tc_buf: dict[int, dict] = {}
@@ -1446,6 +1533,9 @@ class HTTPBackend(BaseLLMBackend):
                         _tc_buf.setdefault(idx, {"name": "", "arguments": ""})
                         _tc_buf[idx]["arguments"] += delta.get("partial_json", "")
                 elif etype == "message_delta":
+                    stop = (evt.get("delta") or {}).get("stop_reason")
+                    if stop:
+                        self.last_finish_reason = _anthropic_finish(stop)
                     usage = evt.get("usage") or {}
                     out_tok = usage.get("output_tokens", 0)
                     self._last_usage = {

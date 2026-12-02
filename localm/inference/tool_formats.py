@@ -24,6 +24,7 @@ Pure Python: no engine, no web framework."""
 from __future__ import annotations
 
 import ast
+import bisect
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -43,7 +44,7 @@ __all__ = [
     "SETTING_AUTO", "SETTING_VALUES", "ResolvedFormat", "resolve_tool_format",
     "ToolFormat", "JsonFormat", "QwenXmlFormat", "JSON", "QWEN3_CODER_XML",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
-    "parse_native_calls", "native_attempt", "needs_choice", "choice_message",
+    "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
     "read_choice", "apply_choice", "ambiguity_note", "atomic_edit_groups",
     "rerender_calls",
 ]
@@ -56,6 +57,42 @@ SETTING_VALUES = (SETTING_AUTO, TOOL_FORMAT_JSON)
 SOURCE_OVERRIDE = "override"
 SOURCE_TEMPLATE = "template"
 SOURCE_UNKNOWN = "unknown"
+SOURCE_FAMILY = "family"
+
+# The model families measured with their native format, each by the markers
+# its model names carry (lower case, matched as substrings of
+# ``model_family.family_text``).
+NATIVE_FAMILY_MARKERS: dict[str, tuple[str, ...]] = {
+    "qwen3-coder": ("qwen3-coder", "qwen3_coder", "qwen3coder"),
+    "qwen3.5": ("qwen3.5", "qwen3_5", "qwen35"),
+    "nanbeige": ("nanbeige",),
+}
+# The families whose native format passed the measurement in
+# dev-notes, mapped to how the native prompt asks for several edits in one
+# reply: BATCH_EDIT_FILE (several edit_file calls), BATCH_EDIT_FILES (one
+# edit_files call) or BATCH_BOTH. A native template of any other family runs
+# in json under "auto".
+BATCH_BOTH = "both"
+BATCH_EDIT_FILE = "edit_file"
+BATCH_EDIT_FILES = "edit_files"
+NATIVE_PASSED_FAMILIES: dict[str, str] = {}
+
+
+def native_family(model: str) -> Optional[str]:
+    """The measured family *model* (a model name) belongs to, or None."""
+    from localm.inference.model_family import family_text
+    try:
+        text = family_text(model).lower()
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("tool format: the first name of %r could not be read (%s: %s); "
+                     "its family is read from the name as given", model,
+                     type(e).__name__, e)
+        text = (model or "").lower()
+    for family, markers in NATIVE_FAMILY_MARKERS.items():
+        if any(m in text for m in markers):
+            return family
+    return None
 
 
 @dataclass(frozen=True)
@@ -70,15 +107,23 @@ class ResolvedFormat:
     name: str
     source: str
     note: str = ""
+    batch: str = BATCH_BOTH
 
 
-def resolve_tool_format(setting: Any, detected: Optional[str]) -> ResolvedFormat:
+def resolve_tool_format(setting: Any, detected: Optional[str],
+                        model: Optional[str] = None) -> ResolvedFormat:
     """The format for a session from the ``coder_tool_format`` *setting* and the
     format *detected* from the model's template (``None`` when unknown).
 
     ``"json"`` always wins. ``"auto"`` takes *detected* when it is one of
     ``TOOL_FORMATS``, else json. Any other setting value is read as ``"auto"``
-    and named in ``note``."""
+    and named in ``note``.
+
+    With *model* (the model's name), a detected native format is taken only
+    when the model's family (:func:`native_family`) is one of
+    ``NATIVE_PASSED_FAMILIES``; otherwise the result is json with source
+    ``"family"`` and a ``note`` naming why. ``batch`` is then the family's way
+    to ask for several edits."""
     note = ""
     if setting == TOOL_FORMAT_JSON:
         return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_OVERRIDE)
@@ -86,7 +131,18 @@ def resolve_tool_format(setting: Any, detected: Optional[str]) -> ResolvedFormat
         note = (f"coder_tool_format is {setting!r}, which is not one of "
                 f"{', '.join(SETTING_VALUES)}; it is read as {SETTING_AUTO!r}")
     if detected in TOOL_FORMATS:
-        return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note)
+        if model is None or detected == TOOL_FORMAT_JSON:
+            return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note)
+        family = native_family(model)
+        batch = NATIVE_PASSED_FAMILIES.get(family or "")
+        if batch is None:
+            why = (f"the {family} family has not passed the native-format measurement"
+                   if family else "the model belongs to no family measured in the "
+                   "native format")
+            gate = (f"the template teaches {detected}, but {why}, so json is used")
+            return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_FAMILY,
+                                  "; ".join(n for n in (note, gate) if n))
+        return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note, batch)
     return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_UNKNOWN, note)
 
 
@@ -248,6 +304,7 @@ _JSON_TARGET_PROGRESS_RE = re.compile(
 _RE_ARGUMENTS_KEY = re.compile(
     r'^(root-body(?:-\d+)?-arguments-kv ::= )"\\"arguments\\""', re.MULTILINE)
 _JSON_BODY_START_RE = re.compile(r"<tool_call>\s*\{")
+_JSON_OBJECT_START_RE = re.compile(r"<tool_call>\s*(\{)\s*\"")
 
 
 class JsonFormat(ToolFormat):
@@ -347,11 +404,19 @@ several lines
 Write each value exactly as it is between its tags, with no quotes around it
 and no escaping inside it: code, quotes, backslashes and newlines are written
 as they are. A list or object value is written as JSON.
-To change several places at once, write several edit_file calls one after
-another in one reply: they are applied together, all of them or none. edit_files
-takes its edits as a JSON list and suits short edits.
+{{batch}}
 
 {_RESULT_LINES}"""
+
+_NATIVE_BATCH_TEXT = {
+    "both": ("To change several places at once, write several edit_file calls one after\n"
+             "another in one reply: they are applied together, all of them or none. edit_files\n"
+             "takes its edits as a JSON list and suits short edits."),
+    "edit_file": ("To change several places at once, write several edit_file calls one\n"
+                  "after another in one reply: they are applied together, all of them or none."),
+    "edit_files": ("To change several places at once, use one edit_files call: its edits\n"
+                   "are a JSON list, applied together, all of them or none."),
+}
 
 _NATIVE_TOOL_BLOCK_SMALL = f"""\
 {_HEAD}Call a tool using this EXACT format:
@@ -380,6 +445,8 @@ _TAGGED_OPENER_RE = re.compile(rf"<tool_call>[ \t]*\n\s*<function=({_IDENT})>")
 _BARE_OPENER_RE = re.compile(rf"<function=({_IDENT})>")
 _PARAM_HEAD_RE = re.compile(rf"<parameter=({_IDENT})>")
 _WS = " \t\r\n"
+# Spaces or tabs the grammars allow before a parameter or </function>.
+_MAX_ITEM_INDENT = 8
 
 # Backtracks after a locally valid value end that later leads nowhere, per
 # parse_native_calls call. A rejected end that is not followed by the rest of a
@@ -407,10 +474,13 @@ class QwenXmlFormat(ToolFormat):
     openers = (_TC_OPEN, gbnf.NATIVE_OPENER)
     closers = (_TC_CLOSE, _FN_CLOSE)
 
+    def __init__(self, batch: str = BATCH_BOTH) -> None:
+        self.batch = batch if batch in _NATIVE_BATCH_TEXT else BATCH_BOTH
+
     def prompt_block(self, family: str) -> str:
         if family == "small":
             return _NATIVE_TOOL_BLOCK_SMALL
-        return _NATIVE_TOOL_BLOCK
+        return _NATIVE_TOOL_BLOCK.replace("{batch}", _NATIVE_BATCH_TEXT[self.batch])
 
     def catalogue_example(self, name: str, args: dict) -> str:
         return self.render_call(name, args)
@@ -544,8 +614,8 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
                     if dropped:
                         notes.append(f"{tool.name}.{key}: not enforced: {', '.join(dropped)}")
             rule = f"x-p-{i}-{j}"
-            lines.append(f'{rule} ::= {literal(f"<parameter={key}>" + chr(10))} {value} '
-                         f'{literal(chr(10) + "</parameter>" + chr(10))}')
+            lines.append(f'{rule} ::= item-ws {literal(f"<parameter={key}>" + chr(10))} '
+                         f'{value} {literal(chr(10) + "</parameter>" + chr(10))}')
             rule_of[key] = rule
         req = [rule_of[k] for k in required if k in rule_of]
         opt = [rule_of[k] for k in rule_of if k not in required]
@@ -558,8 +628,8 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
             params = "(" + " | ".join(rule_of.values()) + ")+"
         call = f"x-call-{i}"
         head = literal(f"<function={tool.name}>\n")
-        lines.append(f'{call} ::= {head} {params} "</function>"' if params
-                     else f'{call} ::= {head} "</function>"')
+        lines.append(f'{call} ::= {head} {params} item-ws "</function>"' if params
+                     else f'{call} ::= {head} item-ws "</function>"')
         calls.append(call)
     for note in notes:
         _log_info("tools: %s", note)
@@ -568,6 +638,7 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
         "x-call ::= " + " | ".join(calls),
         *lines,
         "raw-value ::= .*",
+        r"item-ws ::= [ \t]{0,8}",
         r"tc-ws ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?",
     ]
     rendered = comp.render("opt-think tc-ws x-block+")
@@ -590,8 +661,15 @@ QWEN3_CODER_XML = QwenXmlFormat()
 _FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML)}
 
 
-def get_format(name: Optional[str]) -> ToolFormat:
-    """The :class:`ToolFormat` named *name*; the json format for any other name."""
+_NATIVE_BY_BATCH = {b: (QWEN3_CODER_XML if b == BATCH_BOTH else QwenXmlFormat(b))
+                    for b in _NATIVE_BATCH_TEXT}
+
+
+def get_format(name: Optional[str], batch: str = BATCH_BOTH) -> ToolFormat:
+    """The :class:`ToolFormat` named *name*; the json format for any other name.
+    *batch* picks how the native prompt asks for several edits (``BATCH_*``)."""
+    if name == TOOL_FORMAT_QWEN3_CODER_XML:
+        return _NATIVE_BY_BATCH.get(batch, QWEN3_CODER_XML)
     return _FORMATS.get(name or "", JSON)
 
 
@@ -625,16 +703,18 @@ class NativeCall:
 
     ``args`` are typed by the tool's schema (see :func:`parse_native_calls`).
     ``tagged`` is True when the call opened with ``<tool_call>``.
-    ``alternative`` is set when a closing tag of the format stands after this
-    call or a later one, before the next call opening (or the end of the text),
-    and this call can also be read as ending past that tag: its next valid split
-    that does. ``args`` then hold the earliest split. More than one call of a
-    reply can carry one.
+    ``alternative`` is set when this call can also be read as ending past a
+    closing tag of the format that its earliest split leaves behind, or past the
+    opening of the next call: its next valid split that does. ``args`` then
+    hold the earliest split. More than one call of a reply can carry one.
     ``contingent_on`` is the index of an earlier ambiguous call this call stands
     inside of under that call's alternative reading: the call exists only when
     the earlier call is read with its earliest split.
-    ``unchecked`` is True when a closing tag stands behind the call but the
-    retry budget ran out before a later split was searched for: the call may
+    ``unchecked`` is True when a later split was to be searched for but the
+    retry budget ran out first: the call may have been read too short.
+    ``stopped`` is True when the reply was stopped after this call, its last
+    native call (by the token limit or by the harness), so its last value may
+    go on past where the text ends, over every call after it, and the call may
     have been read too short."""
 
     name: str
@@ -647,10 +727,17 @@ class NativeCall:
     alternative: Optional[NativeReading] = None
     contingent_on: Optional[int] = None
     unchecked: bool = False
+    stopped: bool = False
 
     @property
     def ambiguous(self) -> bool:
         return self.alternative is not None
+
+    @property
+    def open_reading(self) -> bool:
+        """Whether the call may be read another way: it is ambiguous,
+        ``unchecked`` or ``stopped``."""
+        return self.alternative is not None or self.unchecked or self.stopped
 
 
 @dataclass
@@ -720,45 +807,109 @@ def _skip_ws(text: str, i: int) -> int:
 
 
 class _Parser:
-    def __init__(self, text: str, names: Optional[set], strict: bool) -> None:
+    def __init__(self, text: str, names: Optional[set], strict: bool,
+                 skip: Sequence[tuple[int, int]] = (),
+                 bare_skip: Sequence[tuple[int, int]] = ()) -> None:
         self.text = text
         self.names = names
         self.strict = strict
+        self.skip = sorted((s, e) for s, e in skip if e > s)
+        self.bare_skip = sorted((s, e) for s, e in bare_skip if e > s)
         self.budget = _Budget(MAX_SPLIT_RETRIES)
         self._valid_from: dict[int, bool] = {}
         self._depth = 0
 
+    def owner_end(self, i: int) -> int:
+        """End of the *skip* span that *i* stands strictly inside of, else -1."""
+        for s, e in self.skip:
+            if s >= i:
+                break
+            if i < e:
+                return e
+        return -1
+
+    def next_owned(self, i: int) -> int:
+        """Start of the first *skip* span that starts at or after *i*, else -1."""
+        return next((s for s, _e in self.skip if s >= i), -1)
+
+    def past_other_call(self, i: int) -> int:
+        """Where to look for the next call opening after an opening at *i* that
+        is not a native one: past the *skip* span *i* stands in; past the JSON
+        object of a ``<tool_call>`` whose body is one, outside the code spans of
+        *bare_skip* (a span then added to *skip*: a native opening inside its
+        strings is text of that call), when the object is still open at the end
+        of the text or closes as valid JSON; else one character on."""
+        end = self.owner_end(i)
+        if end >= 0:
+            return end
+        m = _JSON_OBJECT_START_RE.match(self.text, i)
+        if m is None or any(s <= i < e for s, e in self.bare_skip):
+            return i + 1
+        brace = m.start(1)
+        end = _json_object_end(self.text, brace)
+        if end < 0:
+            end = len(self.text)
+        else:
+            try:
+                json.loads(self.text[brace:end], strict=False)
+            except (ValueError, RecursionError):
+                return i + 1
+        bisect.insort(self.skip, (i, end))
+        return end
+
     def opener_at(self, i: int) -> Optional[tuple[str, bool, int]]:
-        """``(name, tagged, position after the head)`` of a call opening at *i*."""
+        """``(name, tagged, position after the head)`` of a call opening at *i*:
+        a head that a ``<parameter=`` or ``</function>`` follows, past white
+        space, or that the text ends after with the start of one of them. A
+        head that other text follows, such as a head quoted in prose, and an
+        opening inside a *skip* span, or a bare one inside a *bare_skip* span,
+        are none."""
         text = self.text
+        if self.skip and self.owner_end(i) >= 0:
+            return None
         if text.startswith(_TC_OPEN, i):
             m = _TAGGED_OPENER_RE.match(text, i)
             if m is None:
                 return None
             if self.strict and text[i + len(_TC_OPEN):m.start(1) - len("<function=")] != "\n":
                 return None
-            return m.group(1), True, m.end()
-        m = _BARE_OPENER_RE.match(text, i)
-        if m is None or (self.names is not None and m.group(1) not in self.names):
+            tagged = True
+        else:
+            m = _BARE_OPENER_RE.match(text, i)
+            if m is None or (self.names is not None and m.group(1) not in self.names):
+                return None
+            if any(s <= i < e for s, e in self.bare_skip):
+                return None
+            tagged = False
+        j = _skip_ws(text, m.end())
+        if not (text.startswith((_PARAM_OPEN, _FN_CLOSE), j) or (
+                len(text) - j < len(_PARAM_OPEN)
+                and (_PARAM_OPEN.startswith(text[j:]) or _FN_CLOSE.startswith(text[j:])))):
             return None
-        after = _skip_ws(text, m.end())
-        if not (text.startswith(_PARAM_OPEN, after) or text.startswith(_FN_CLOSE, after)
-                or after >= len(text)):
-            return None
-        return m.group(1), False, m.end()
+        return m.group(1), tagged, m.end()
 
     def _item_at(self, pos: int) -> int:
-        """Position of the next parameter or close after *pos*."""
+        """Position of the next parameter or close after *pos*: past at most
+        ``_MAX_ITEM_INDENT`` spaces and tabs under *strict*, as the grammars
+        allow, past any white space otherwise."""
         if self.strict:
+            end = min(len(self.text), pos + _MAX_ITEM_INDENT)
+            while pos < end and self.text[pos] in " \t":
+                pos += 1
             return pos
         return _skip_ws(self.text, pos)
 
     def _finish(self, at: int, tagged: bool) -> Optional[int]:
-        """End of the call whose ``</function>`` stands at *at*."""
+        """End of the call whose ``</function>`` stands at *at*. A call written
+        without its wrapper also takes a ``</tool_call>`` that follows it (on the
+        next line under *strict*, as the lazy grammar allows)."""
         text = self.text
         fe = at + len(_FN_CLOSE)
         if not tagged:
-            return fe
+            if self.strict:
+                return fe + 1 + len(_TC_CLOSE) if text.startswith("\n" + _TC_CLOSE, fe) else fe
+            j = _skip_ws(text, fe)
+            return j + len(_TC_CLOSE) if text.startswith(_TC_CLOSE, j) else fe
         if self.strict:
             return fe + 1 + len(_TC_CLOSE) if text.startswith("\n" + _TC_CLOSE, fe) else None
         j = _skip_ws(text, fe)
@@ -837,13 +988,18 @@ class _Parser:
 
     def valid_from(self, pos: int) -> bool:
         """Strict mode: whether the text from *pos* is white space, or calls
-        with valid splits and white space to the end."""
+        with valid splits and white space to the end. Past ``MAX_STRICT_CHAIN``
+        calls in a chain the answer is False and the budget is ``exhausted``;
+        a False that rests on that limit is not kept for a later question."""
         if pos in self._valid_from:
             return self._valid_from[pos]
         j = _skip_ws(self.text, pos)
         if j >= len(self.text):
             ok = True
-        elif self._depth >= MAX_STRICT_CHAIN or self.opener_at(j) is None:
+        elif self._depth >= MAX_STRICT_CHAIN:
+            self.budget.exhausted = True
+            return False
+        elif self.opener_at(j) is None:
             ok = False
         else:
             self._depth += 1
@@ -851,7 +1007,8 @@ class _Parser:
                 ok = any(self.valid_from(s.end) for s in self.call_splits(j))
             finally:
                 self._depth -= 1
-        self._valid_from[pos] = ok
+        if ok or not self.budget.exhausted:
+            self._valid_from[pos] = ok
         return ok
 
     def readings(self, start: int) -> Iterator[_Split]:
@@ -925,7 +1082,9 @@ _OPENER_SCAN_RE = re.compile(r"<tool_call>|<function=")
 
 def parse_native_calls(text: str, tool_names: Optional[set] = None,
                        schemas: Optional[dict] = None, *, strict: bool = False,
-                       bare_trigger: bool = False, cut: bool = False) -> NativeParse:
+                       bare_trigger: bool = False, cut: bool = False,
+                       skip: Sequence[tuple[int, int]] = (),
+                       bare_skip: Sequence[tuple[int, int]] = ()) -> NativeParse:
     """Every native call in *text*, left to right.
 
     *tool_names* gates a call written without its ``<tool_call>`` wrapper: such a
@@ -949,21 +1108,30 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
     only calls and white space may follow to the end. When no such reading
     exists the first call is ``unfinished``.
 
-    When the earliest splits leave a closing tag behind a call, every call up to
-    it that has a later split ending past the tag carries that split as its
-    ``alternative`` (see :class:`NativeCall`). A strict reading never leaves
-    one. The search backtracks at most ``MAX_SPLIT_RETRIES``
-    times; past that, ``exhausted`` is set.
+    A call whose earliest split leaves a closing tag behind it, or that another
+    call follows, carries its next valid split that ends past that tag or past
+    the next call's opening as its ``alternative`` (see :class:`NativeCall`):
+    its last value may hold the rest. A strict reading never leaves a tag
+    behind, but can still swallow a later call. The search backtracks at most
+    ``MAX_SPLIT_RETRIES`` times; past that, ``exhausted`` is set and a call
+    whose later split was not searched for is ``unchecked``.
 
     *cut* says the reply was stopped by the token limit: a call with no valid
-    split is ``unfinished`` (never ``malformed``), and otherwise a last call
-    that text other than white space follows is reported as unfinished instead
-    of returned, since the reply may have been cut inside its value.
+    split is ``unfinished`` (never ``malformed``); a last call that text other
+    than white space or an unfinished call opening follows is reported as
+    unfinished instead of returned, since the reply may have been cut inside
+    its value; and a last call that is returned is ``stopped``.
+
+    *skip* holds ``(start, end)`` spans of calls written in another format: an
+    opening strictly inside one is not a call opening, and a closing tag inside
+    one is not left behind by a native call. Outside *strict*, a call opening
+    without its ``<tool_call>`` wrapper inside a *bare_skip* span (such as a
+    code block or inline code, where a quoted call stands) is not one either.
 
     Never raises."""
     if not text or gbnf.NATIVE_OPENER not in text:
         return NativeParse()
-    parser = _Parser(text, tool_names, strict)
+    parser = _Parser(text, tool_names, strict, skip, () if strict else bare_skip)
     if not strict:
         return _apply_cut(text, _parse(parser, schemas, 0), cut)
     start = _strict_start(parser, bare_trigger)
@@ -979,11 +1147,45 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
 def _strict_start(parser: _Parser, bare_trigger: bool) -> Optional[int]:
     """Where the lazy grammar took over: the first wrapped call opening, or the
     first call opening of either kind when *bare_trigger*."""
-    for m in _OPENER_SCAN_RE.finditer(parser.text):
+    pos = 0
+    while True:
+        m = _OPENER_SCAN_RE.search(parser.text, pos)
+        if m is None:
+            return None
         head = parser.opener_at(m.start())
         if head is not None and (head[1] or bare_trigger):
             return m.start()
-    return None
+        pos = parser.past_other_call(m.start())
+
+
+_JSON_SCAN_RE = re.compile(r'[{}"\\]')
+
+
+def _json_object_end(text: str, i: int) -> int:
+    """End of the JSON object whose ``{`` stands at *i*: just past its closing
+    ``}``, reading strings and escapes, or -1 when it is still open at the end
+    of *text*."""
+    depth = 0
+    in_str = False
+    skip_to = -1
+    for m in _JSON_SCAN_RE.finditer(text, i):
+        j = m.start()
+        if j < skip_to:
+            continue
+        c = m.group()
+        if c == "\\":
+            skip_to = j + 2
+        elif c == '"':
+            in_str = not in_str
+        elif in_str:
+            continue
+        elif c == "{":
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return -1
 
 
 _CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
@@ -1007,7 +1209,7 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
         start = m.start()
         head = parser.opener_at(start)
         if head is None:
-            pos = start + 1
+            pos = parser.past_other_call(start)
             continue
         found = parser.readings(start)
         first = next(found, None)
@@ -1028,33 +1230,47 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
 
 
 def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[NativeCall]) -> None:
-    """Give every call that can be read as ending past a left-behind closing tag
-    its ``alternative``: for each call followed by such a tag (before the next
-    call that was read, or the end of the text), each call up to and including
-    it whose earliest later split ends past the tag. A call inside an
-    alternative's span is ``contingent_on`` the first call whose alternative
-    covers it."""
+    """Give every call that can be read as ending further on its
+    ``alternative``. First, for each call followed by a closing tag its
+    earliest split leaves behind (before the next call that was read, the next
+    *skip* span or the end of the text), each call up to and including it
+    whose first later split ends past that tag. Then each other call that
+    another call follows, native or in another format (a *skip* span): its
+    last value can run over the next call's opening, and its alternative is its
+    first later split that ends past that opening.
+    A call whose search the retry budget cut short is ``unchecked``. A call
+    inside an alternative's span is ``contingent_on`` the first call whose
+    alternative covers it."""
     text = parser.text
     searches = 0
+
+    def _search(call: NativeCall, past: int) -> None:
+        nonlocal searches
+        searches += 1
+        if searches > _MAX_ALTERNATIVE_SEARCHES or parser.budget.exhausted:
+            parser.budget.exhausted = True
+            call.unchecked = True
+            return
+        later = next((s for s in parser.readings(call.start) if s.end > past), None)
+        if later is not None:
+            call.alternative = _reading(text, later, schemas)
+        elif parser.budget.exhausted:
+            call.unchecked = True
+
     for k, call in enumerate(calls):
-        bound = calls[k + 1].start if k + 1 < len(calls) else len(text)
+        nxt = calls[k + 1].start if k + 1 < len(calls) else len(text)
+        bound = min(p for p in (nxt, parser.next_owned(call.end), len(text)) if p >= 0)
         tag = _closer_between(text, call.end, bound)
         if tag < 0:
             continue
-        for j in range(k + 1):
-            cj = calls[j]
-            if cj.alternative is not None:
-                continue
-            searches += 1
-            if searches > _MAX_ALTERNATIVE_SEARCHES or parser.budget.exhausted:
-                parser.budget.exhausted = True
-                cj.unchecked = True
-                continue
-            later = next((s for s in parser.readings(cj.start) if s.end > tag), None)
-            if later is not None:
-                cj.alternative = _reading(text, later, schemas)
-            elif parser.budget.exhausted:
-                cj.unchecked = True
+        for cj in calls[:k + 1]:
+            if cj.alternative is None and not cj.unchecked:
+                _search(cj, tag)
+    for k, call in enumerate(calls):
+        heads = [p for p in (calls[k + 1].start if k + 1 < len(calls) else -1,
+                             parser.next_owned(call.end)) if p >= 0]
+        if heads and call.alternative is None and not call.unchecked:
+            _search(call, min(heads))
     for i, call in enumerate(calls):
         alt = call.alternative
         if alt is None:
@@ -1073,19 +1289,23 @@ def _apply_cut(text: str, parsed: NativeParse, cut: bool) -> NativeParse:
     if not cut or not parsed.calls:
         return parsed
     last = parsed.calls[-1]
-    if not text[last.end:].strip():
-        return parsed
-    return replace(parsed, calls=parsed.calls[:-1], unfinished=last.name,
-                   unfinished_at=last.start)
+    after = parsed.unfinished_at if parsed.unfinished_at >= 0 else len(text)
+    if text[last.end:after].strip():
+        return replace(parsed, calls=parsed.calls[:-1], unfinished=last.name,
+                       unfinished_at=last.start)
+    last.stopped = True
+    return parsed
 
 
-def native_attempt(text: str, tool_names: Optional[set] = None) -> bool:
+def native_attempt(text: str, tool_names: Optional[set] = None,
+                   bare_skip: Sequence[tuple[int, int]] = ()) -> bool:
     """Whether *text* tries a native call: a ``<tool_call>`` followed by
     ``<function=``, or a ``<function=NAME>`` (NAME one of *tool_names* when
-    given) followed by ``<parameter=`` or ``</function>``."""
+    given, outside the spans of *bare_skip*) followed by ``<parameter=`` or
+    ``</function>``."""
     if not text or gbnf.NATIVE_OPENER not in text:
         return False
-    parser = _Parser(text, tool_names, strict=False)
+    parser = _Parser(text, tool_names, strict=False, bare_skip=bare_skip)
     for m in re.finditer(r"<tool_call>|<function=", text):
         if parser.opener_at(m.start()) is not None:
             return True
@@ -1094,31 +1314,66 @@ def native_attempt(text: str, tool_names: Optional[set] = None) -> bool:
 
 #  Ambiguous calls
 
-def needs_choice(call: NativeCall, read_only_tools: Sequence[str] | frozenset) -> bool:
-    """Whether *call* must not run before the model picks a reading: it is
-    ambiguous or ``unchecked``, and its tool is not one of *read_only_tools*. A
-    read-only tool runs its earliest split with :func:`ambiguity_note` in its
-    result."""
-    return (call.ambiguous or call.unchecked) and call.name not in set(read_only_tools)
+def needs_choice(call: NativeCall, read_only_tools: Sequence[str] | frozenset,
+                 covered: Sequence[str] = ()) -> bool:
+    """Whether *call* must not run before the model picks a reading: it may be
+    read another way (``open_reading``), and its tool, or one of the tools of
+    *covered* (the calls that exist only under its earliest reading, see
+    :func:`covered_by`), is not one of *read_only_tools*. Otherwise its earliest
+    split runs with :func:`ambiguity_note` in its result."""
+    if not call.open_reading:
+        return False
+    free = set(read_only_tools)
+    return call.name not in free or any(name not in free for name in covered)
+
+
+def covered_by(call: NativeCall, later: Sequence[Any]) -> list[Any]:
+    """The items of *later* (calls of the reply after *call*, each with a
+    ``start``) that exist only when *call* is read with its earliest split:
+    those that start inside its alternative reading, and every one of them
+    when the reply was stopped after *call* (``stopped``: its last value may
+    run on over all of them)."""
+    if call.stopped:
+        return list(later)
+    alt = call.alternative
+    if alt is None:
+        return []
+    return [c for c in later if c.start < alt.end]
 
 
 def _tail(value: str, size: int = 400) -> str:
     return value if len(value) <= size else "..." + value[-size:]
 
 
-def choice_message(call: NativeCall) -> str:
+def _values_as_read(call: NativeCall) -> str:
+    return "\n".join(f"{p.key} ({len(p.value):,} characters): {_tail(p.value)}"
+                     for p in call.params)
+
+
+def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
     """The message that shows the model both readings of an ambiguous *call*
     and asks for ``A``, ``B`` or the call written again. The parameter values
-    that differ are shown side by side, each by its length and its end."""
+    that differ are shown side by side, each by its length and its end, and the
+    names of *covered*, the calls B takes in, are listed. A call
+    with one reading that may have been read too short (``unchecked`` or
+    ``stopped``) is shown as read, with ``A`` or the call written again."""
     alt = call.alternative
     if alt is None:
+        if call.stopped:
+            after = ("" if not covered else
+                     "\nThe call(s) written after it (" + ", ".join(covered)
+                     + ") run only if you answer A.")
+            return (f"[ambiguous call] Nothing ran. Your reply was stopped after your "
+                    f"{call.name} call, so its last value may go on past where it was "
+                    "read. As read, its values end:\n" + _values_as_read(call) + after
+                    + "\nAnswer with exactly A to run it as read, or write the call "
+                    "again.")
         if not call.unchecked:
             return ""
         return (f"[ambiguous call] Nothing ran. Your {call.name} call is followed by "
-                "a closing tag such as </parameter>, so a value may have been read too "
-                "short. As read, its values end:\n"
-                + "\n".join(f"{p.key} ({len(p.value):,} characters): {_tail(p.value)}"
-                            for p in call.params)
+                "a closing tag such as </parameter> or by another call, so a value may "
+                "have been read too short. As read, its values end:\n"
+                + _values_as_read(call)
                 + "\nAnswer with exactly A to run it as read, or write the call again.")
     a = {p.key: p.value for p in call.params}
     b = {p.key: p.value for p in alt.params}
@@ -1136,6 +1391,9 @@ def choice_message(call: NativeCall) -> str:
                              f"ends with:\n{_tail(values[key])}")
             else:
                 lines.append(f"{label}: no {key}")
+    if covered:
+        lines.append("B also takes in the call(s) written after it ("
+                     + ", ".join(covered) + "), which then do not run.")
     lines.append("A reads the value up to the first closing sequence, B up to the "
                  "next one. Answer with exactly A or B, or write the call again.")
     return "\n".join(lines)
@@ -1155,21 +1413,23 @@ def apply_choice(calls: list[NativeCall], index: int, choice: str) -> list[Nativ
     """*calls* with the ambiguous call at *index* read as *choice*: ``"A"`` keeps
     its earliest split; ``"B"`` takes its alternative and drops every later
     call that starts inside the alternative's span. The chosen
-    call carries no alternative and is not ``unchecked``. Raises ValueError for
-    another *choice*, a call with no such reading (``"B"`` needs an
-    alternative), or a call that is neither ambiguous nor unchecked."""
+    call carries no alternative and is neither ``unchecked`` nor ``stopped``.
+    Raises ValueError for another *choice*, a call with no such reading
+    (``"B"`` needs an alternative), or a call that may not be read another
+    way."""
     call = calls[index]
-    readable = call.alternative is not None or (call.unchecked and choice == "A")
+    readable = call.alternative is not None or (
+        (call.unchecked or call.stopped) and choice == "A")
     if not readable or choice not in ("A", "B"):
         raise ValueError(f"no reading {choice!r} for call {index}")
     if choice == "A":
-        chosen = replace(call, alternative=None, unchecked=False)
+        chosen = replace(call, alternative=None, unchecked=False, stopped=False)
         return [*calls[:index], chosen, *calls[index + 1:]]
     alt = call.alternative
     if alt is None:
         raise ValueError(f"no reading {choice!r} for call {index}")
     chosen = replace(call, args=alt.args, params=alt.params, end=alt.end,
-                     raw=alt.raw, alternative=None, unchecked=False)
+                     raw=alt.raw, alternative=None, unchecked=False, stopped=False)
     rest = [c for c in calls[index + 1:] if c.start >= alt.end]
     return [*calls[:index], chosen, *rest]
 
@@ -1179,11 +1439,15 @@ def ambiguity_note(call: NativeCall) -> str:
     read up to its first closing sequence, and how long it is."""
     alt = call.alternative
     if alt is None:
+        if call.stopped:
+            return (f"[note] Your reply was stopped after this {call.name} call, "
+                    "so its last value may have been read too short. If so, call "
+                    f"{call.name} again.")
         if not call.unchecked:
             return ""
         return (f"[note] This {call.name} call was followed by a closing tag such as "
-                "</parameter>, so a value may have been read too short. If so, call "
-                f"{call.name} again.")
+                "</parameter> or by another call, so a value may have been read too "
+                f"short. If so, call {call.name} again.")
     b = {p.key: p.value for p in alt.params}
     keys = [p.key for p in call.params if b.get(p.key) != p.value]
     key = keys[0] if keys else (call.params[-1].key if call.params else "")
@@ -1198,13 +1462,22 @@ def ambiguity_note(call: NativeCall) -> str:
 
 def atomic_edit_groups(calls: Sequence[Any], *, tool: str = "edit_file",
                        is_native: Callable[[Any], bool] = lambda c: True) -> list[list[int]]:
-    """Index lists of the calls of one reply to apply as one all-or-none group:
-    every native call of *tool* (by ``.name``) in *calls*, as one group, when
-    there are two or more; else no group. Calls of other tools between them do
-    not split the group."""
-    group = [i for i, c in enumerate(calls)
-             if getattr(c, "name", None) == tool and is_native(c)]
-    return [group] if len(group) >= 2 else []
+    """Index lists of the calls of one reply to apply as one all-or-none group
+    each: every run of two or more native calls of *tool* (by ``.name``) that
+    stand next to each other in *calls*. Any other call between them ends a
+    run, so no call moves past another."""
+    groups: list[list[int]] = []
+    run: list[int] = []
+    for i, c in enumerate(calls):
+        if getattr(c, "name", None) == tool and is_native(c):
+            run.append(i)
+            continue
+        if len(run) >= 2:
+            groups.append(run)
+        run = []
+    if len(run) >= 2:
+        groups.append(run)
+    return groups
 
 
 def rerender_calls(text: str, calls: Sequence[tuple[int, int, str, dict]],

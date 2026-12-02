@@ -32,6 +32,11 @@ class BaseLLMBackend(ABC):
     # server.
     supports_native_tools: bool = True
 
+    # Why the most recent reply ended, as the server or engine said it: "length"
+    # when the token limit cut it, "stop" when the model ended it, "" when the
+    # backend was not told.
+    last_finish_reason: str = ""
+
     @abstractmethod
     def chat(self, messages: list[dict], **kwargs) -> str:
         """Send messages, return the complete response string."""
