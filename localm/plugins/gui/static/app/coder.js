@@ -766,6 +766,13 @@ export function flushAssistantBlock(s) {
     if (row) row.remove();
   }
   if (s.liveText && s.liveText.trim()) s.lastAssistantText = s.liveText;
+  // A turn that reasoned and then went straight to a tool call or another event
+  // never got answer text, so its reasoning block was never closed and would
+  // read "Thinking..." for good. Closing it here is what a finished turn is.
+  if (s.liveBody && s.liveReasoning && !s.liveText) {
+    renderMarkdown(s.liveBody, liveThinkText(s.liveReasoning, s.liveText, true),
+                   { imageScope: "coder:" + s.info.id });
+  }
   s.liveBody = null;
   s.liveText = "";
   s.liveReasoning = "";
@@ -3248,7 +3255,7 @@ export function buildCoderJobRow(job, onDone) {
     }
     return btn;
   };
-  const stop = el("button", "btn-danger", t("coder.jobs.stopBtn"));
+  const stop = el("button", "btn-secondary btn-danger", t("coder.jobs.stopBtn"));
   stop.dataset.action = "stop";
   stop.onclick = () => act("stop", stop);
   const toggle = kept
