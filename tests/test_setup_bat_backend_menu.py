@@ -185,7 +185,7 @@ def test_the_real_spec_menu_parses(tmp_path):
     from localm import setup_spec
 
     _venv_python(tmp_path)
-    rows = setup_spec.backend_menu("vulkan")
+    rows = setup_spec.backend_menu("vulkan", family=setup_spec.detected_amd_family())
     last = rows[-1]
     body = 'set "REC=vulkan"\n' + _between(MENU_START, MENU_END) + "\necho BACKEND=!BACKEND!\n"
     out = _run(tmp_path, body, stdin=last[0] + "\n", env={"PYTHONPATH": str(ROOT)})

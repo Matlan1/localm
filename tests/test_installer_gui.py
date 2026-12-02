@@ -2322,7 +2322,7 @@ def test_cpu_only_selects_the_cpu_runtime_and_gpu_brings_the_recommendation_back
         gui, monkeypatch):
     tk = pytest.importorskip("tkinter")
     from tkinter import filedialog, ttk
-    monkeypatch.setattr(gui, "detect_recommendation", lambda: ("nvidia", "cuda"))
+    monkeypatch.setattr(gui, "detect_recommendation", lambda: ("nvidia", "cuda", ""))
     root = build_tk_root(tk.Tk)
     root.withdraw()
     try:

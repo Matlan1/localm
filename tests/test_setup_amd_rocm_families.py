@@ -17,13 +17,6 @@ def _card(family: str) -> str:
     return f"amd radeon {marker}70 xt"
 
 
-@pytest.fixture(autouse=True)
-def _fresh_family_cache():
-    setup_spec._detected_amd_family.cache_clear()
-    yield
-    setup_spec._detected_amd_family.cache_clear()
-
-
 def _windows(monkeypatch, toolkit: bool = False) -> None:
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
@@ -50,19 +43,26 @@ def test_every_pinned_family_is_recommended_amd_rocm_on_windows(monkeypatch, fam
 
 
 @pytest.mark.parametrize("family", FAMILIES)
-def test_the_amd_rocm_label_names_the_detected_family(monkeypatch, family):
-    _windows(monkeypatch)
-    det = Detection(vendors=["amd"], gpu_names=_card(family))
-    monkeypatch.setattr(hwdetect, "detect", lambda: det)
-    label = setup_spec.backend_label("amd-rocm")
+def test_the_amd_rocm_label_names_the_given_family(family):
+    label = setup_spec.backend_label("amd-rocm", "win32", family)
     assert pins._AMD_ROCM_ASSET_TAG[family] in label
     others = [t for f, t in pins._AMD_ROCM_ASSET_TAG.items() if f != family]
     assert not any(t in label for t in others)
-    rows = {key: text for _n, key, text in setup_spec.backend_menu("amd-rocm")}
+    rows = {key: text for _n, key, text in setup_spec.backend_menu("amd-rocm", "win32", "x64", family)}
     assert pins._AMD_ROCM_ASSET_TAG[family] in rows["amd-rocm"]
 
 
-def test_one_menu_render_detects_the_gpu_at_most_once(monkeypatch):
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_cli_menu_labels_amd_rocm_from_the_detected_card(monkeypatch, capsys, family):
+    _windows(monkeypatch)
+    det = Detection(vendors=["amd"], gpu_names=_card(family))
+    monkeypatch.setattr(hwdetect, "detect", lambda: det)
+    assert setup_spec.main(["backend-menu", "amd-rocm"]) == 0
+    first = capsys.readouterr().out.splitlines()[0]
+    assert f"({pins._AMD_ROCM_ASSET_TAG[family]})" in first
+
+
+def test_a_menu_render_never_detects_and_the_cli_detects_once(monkeypatch, capsys):
     _windows(monkeypatch)
     calls = []
 
@@ -74,7 +74,10 @@ def test_one_menu_render_detects_the_gpu_at_most_once(monkeypatch):
     setup_spec.backend_menu("amd-rocm")
     for key in setup_spec.offered_backends():
         setup_spec.backend_label(key)
-    assert len(calls) <= 1
+    assert calls == []
+    setup_spec.main(["backend-menu", "amd-rocm"])
+    capsys.readouterr()
+    assert len(calls) == 1
 
 
 def test_the_amd_rocm_label_without_a_detected_family_names_every_pinned_family():
