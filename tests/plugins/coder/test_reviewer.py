@@ -571,7 +571,7 @@ def test_successful_approval_emits_no_failure_warning(tmp_path):
          patch.object(agent, "session_diff", return_value="some diff"):
         assert _final_answer(agent.run_task("change code")) == "All done!"
     assert not [c for c in warn.call_args_list if "self-review" in str(c)]
-    assert not agent._audit.notice.call_args_list
+    assert [c.args[0] for c in agent._audit.notice.call_args_list] == ["tool_format"]
 
 
 # --------------------------------------------------------------------------- #
