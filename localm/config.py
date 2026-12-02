@@ -2201,7 +2201,7 @@ def _user_delta(cfg: dict) -> dict:
 # Kept in config.json even at their default value once somebody set them, so the
 # file tells a choice from the default (see config_key_stored). A blank value is no
 # choice and is not stored.
-_KEPT_WHEN_SET = frozenset({"embedding_model"})
+_KEPT_WHEN_SET = frozenset({"embedding_model", "mode"})
 
 
 def keys_kept_when_set() -> frozenset:
