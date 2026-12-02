@@ -54,6 +54,39 @@ EXTRA_ASSETS: dict[tuple[str, str], list[tuple[str, str]]] = {
 }
 
 
+#: The release tag whose archives the tables below were read from. A pin bump
+#: that does not re-read them leaves this behind ``TAG``, and
+#: ``tests/test_sdcpp_vendor_routing.py`` fails.
+KERNELS_VERIFIED_TAG = "master-1043-3be2378"
+
+#: Lowest NVIDIA compute capability the CUDA archive runs on: it carries machine
+#: code and PTX for sm_61, 70, 75, 80, 86, 89, 90, 100 and 120 (Pascal to
+#: Blackwell), and PTX runs on any newer card.
+CUDA_MIN_CAPABILITY = (6, 1)
+
+#: The AMD GPU architectures the ROCm archive of each platform carries kernels
+#: for (the gfx names in its ggml-hip device code).
+ROCM_ARCHS: dict[str, tuple[str, ...]] = {
+    "windows": (
+        "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1033",
+        "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102", "gfx1103",
+        "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"),
+    "linux": (
+        "gfx900", "gfx906", "gfx908", "gfx90a", "gfx90c", "gfx942", "gfx950",
+        "gfx1010", "gfx1011", "gfx1012", "gfx1030", "gfx1031", "gfx1032", "gfx1033",
+        "gfx1034", "gfx1035", "gfx1036", "gfx1100", "gfx1101", "gfx1102", "gfx1103",
+        "gfx1150", "gfx1151", "gfx1152", "gfx1153", "gfx1200", "gfx1201"),
+}
+
+#: (platform, vendor) pairs upstream publishes no vendor build for. localm runs
+#: the GPU on the Vulkan build there and says so.
+UPSTREAM_GAPS: dict[tuple[str, str], str] = {
+    ("linux", "nvidia"): "stable-diffusion.cpp publishes a CUDA build for Windows only",
+    ("windows", "intel"): "stable-diffusion.cpp publishes no SYCL (Intel) build",
+    ("linux", "intel"): "stable-diffusion.cpp publishes no SYCL (Intel) build",
+}
+
+
 def asset_url(name: str) -> str:
     """The download URL of release asset *name* at ``TAG``."""
     return _BASE_URL + name
