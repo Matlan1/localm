@@ -1165,16 +1165,13 @@ class CoderSession:
 
     def _release_jobs(self) -> None:
         """Stop this session's background jobs that the user did not keep
-        (``jobctl.release``). Never raises; a job that could not be stopped,
-        or a release that failed, is logged at WARNING."""
+        (``jobctl.release``). Never raises; each job stopped is logged at INFO,
+        a job that could not be stopped or a release that failed at WARNING."""
         try:
-            from .jobctl import release
+            from .jobctl import log_stopped, release
             owner = getattr(self.agent, "job_owner", None)
-            for job_id, outcome in (release(owner) if owner else ()):
-                if outcome.startswith("kill FAILED"):
-                    from localm.debuglog import logger
-                    logger.warning("coder: session %s closed but its job %s could "
-                                   "not be stopped: %s", self.id, job_id, outcome)
+            if owner:
+                log_stopped(release(owner), f"closed session {self.id}")
         except Exception:
             from localm.debuglog import logger
             logger.warning("coder: stopping the jobs of closed session %s failed",
@@ -1256,8 +1253,9 @@ class SessionManager:
                 owner = getattr(getattr(session, "agent", None), "job_owner", None)
                 if owner:
                     try:
-                        from .jobctl import release
-                        release(owner, include_kept=True)
+                        from .jobctl import log_stopped, release
+                        log_stopped(release(owner, include_kept=True),
+                                    f"session {session_id}, whose key was revoked or expired")
                     except Exception:
                         from localm.debuglog import logger
                         logger.warning("coder: stopping the kept jobs of session %s "

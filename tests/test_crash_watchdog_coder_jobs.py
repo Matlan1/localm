@@ -404,8 +404,15 @@ def test_windows_tree_stop_checks_the_tree_and_names_survivors(tmp_path, monkeyp
 
     leader, child = _start()
     try:
+        def _no_walker(*a, **k):
+            raise AssertionError(f"the tree stop started a program: {a!r}")
+
+        monkeypatch.setattr(wd.subprocess, "run", _no_walker)
+        monkeypatch.setattr(wd.subprocess, "Popen", _no_walker)
         outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        monkeypatch.undo()
         assert "checked gone" in outcome and outcome.startswith("stopped"), outcome
+        assert "taskkill" not in outcome, outcome
         assert _wait(lambda: not _running(child), 10)
     finally:
         if _running(child):
@@ -491,7 +498,13 @@ def test_watchdog_process_table_matches_procs(sleeper):
     ours, theirs = wd._win_table(), procs._win_table()
     for pid in (os.getpid(), child.pid):
         assert ours[pid] == (theirs[pid][0], str(theirs[pid][1]))
-    assert wd._win_order(child.pid, start) == procs._win_order(child.pid, int(start))
+    me = procs.current()
+    own = wd._win_order(me.pid, me.start)
+    assert own is not None, "the watchdog read no creation order for this process"
+    assert own == procs._win_order(me.pid, int(me.start))
+    child_order = wd._win_order(child.pid, start)
+    assert child_order is not None and child_order > own
+    assert child_order == procs._win_order(child.pid, int(start))
     assert wd._win_order(child.pid, str(int(start) + 1)) is None
 
 

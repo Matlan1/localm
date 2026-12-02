@@ -277,6 +277,10 @@ class BackgroundJob:
         # owner, else the principal id of a scoped key. Never returned by
         # status().
         self.principal: Optional[str] = None
+        # The sha256 of the keystore key that started it through the jobs
+        # route, or None (the owner key, open mode, a tool call). Never
+        # returned by status().
+        self.key_hash: Optional[str] = None
         # Listening ports, set by the port sampler (ports.py): dicts with
         # port, host, url and proven.
         self.ports: list[dict] = []

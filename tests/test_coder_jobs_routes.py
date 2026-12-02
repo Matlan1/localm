@@ -326,6 +326,107 @@ def test_a_revoked_key_s_own_jobs_stop_kept_or_not(app, tmp_path):
     assert reg.get(mine["id"]).state == "running", "the owner's job was stopped"
 
 
+def test_an_admin_keystore_key_s_kept_job_stops_on_its_revoke(app, tmp_path):
+    """An ADMIN keystore key sees every job like the owner, but its jobs still
+    carry the key, so its revoke stops them."""
+    from localm import auth
+    made = auth.create_key("admin-laptop", ["admin"], allow_privileged=True)
+    key = {"Authorization": f"Bearer {made['key']}"}
+    with TestClient(app) as client:
+        kept = client.post("/api/coder/jobs", headers=key,
+                           json=_start_body(tmp_path, owner="admin-run")).json()
+        assert client.post(f"/api/coder/jobs/{kept['id']}/disposition", headers=key,
+                           json={"disposition": "keep"}).status_code == 200
+        mine = client.post("/api/coder/jobs", headers=OWNER,
+                           json=_start_body(tmp_path, owner="owner-run")).json()
+        assert auth.revoke_key(made["id"]) is True
+    reg = bg.get_registry()
+    assert _wait_state(reg.get(kept["id"])) == "killed", (
+        "an admin keystore key's job outlived its revoke")
+    assert reg.get(mine["id"]).state == "running"
+
+
+def test_a_revoke_logs_the_jobs_it_stopped_and_the_ones_it_could_not(
+        app, tmp_path, monkeypatch, caplog):
+    from localm import auth
+    made = auth.create_key("cli", ["coder:full"], allow_privileged=True)
+    key = {"Authorization": f"Bearer {made['key']}"}
+    real = jobctl.stop
+    with TestClient(app) as client:
+        ok = client.post("/api/coder/jobs", headers=key,
+                         json=_start_body(tmp_path, owner="cli-run")).json()
+        bad = client.post("/api/coder/jobs", headers=key,
+                          json=_start_body(tmp_path, owner="cli-run")).json()
+        monkeypatch.setattr(jobctl, "stop", lambda job: (
+            "kill FAILED - the process is still running" if job.id == bad["id"]
+            else real(job)))
+        caplog.set_level(logging.INFO, logger="localm")
+        assert auth.revoke_key(made["id"]) is True
+    stopped = [r for r in caplog.records
+               if r.levelno == logging.INFO and ok["id"] in r.getMessage()
+               and "stopped background job" in r.getMessage()]
+    failed = [r for r in caplog.records
+              if r.levelno == logging.WARNING and bad["id"] in r.getMessage()
+              and "could not be stopped" in r.getMessage()]
+    assert stopped, "the job the revoke stopped was not logged"
+    assert failed, "the job the revoke could not stop was not logged at WARNING"
+    real(bg.get_registry().get(bad["id"]))
+
+
+def test_a_revoked_session_key_logs_its_stopped_jobs(app, tmp_path, monkeypatch, caplog):
+    from localm import auth
+    made = auth.create_key("dev", ["coder:full"], allow_privileged=True)
+    key = {"Authorization": f"Bearer {made['key']}"}
+    real = jobctl.stop
+    with TestClient(app) as client:
+        sid = client.post("/api/coder/sessions", headers=key,
+                          json={"cwd": str(tmp_path)}).json()["id"]
+        owner = app.state.coder_sessions.get(sid).agent.job_owner
+        ok = client.post("/api/coder/jobs", headers=OWNER,
+                         json=_start_body(tmp_path, owner=owner)).json()
+        bad = client.post("/api/coder/jobs", headers=OWNER,
+                          json=_start_body(tmp_path, owner=owner)).json()
+        for j in (ok, bad):
+            client.post(f"/api/coder/jobs/{j['id']}/disposition", headers=OWNER,
+                        json={"disposition": "keep"})
+        monkeypatch.setattr(jobctl, "stop", lambda job: (
+            "kill FAILED - the process is still running" if job.id == bad["id"]
+            else real(job)))
+        caplog.set_level(logging.INFO, logger="localm")
+        assert auth.revoke_key(made["id"]) is True
+    text = [(r.levelno, r.getMessage()) for r in caplog.records]
+    assert any(lvl == logging.INFO and ok["id"] in m and "stopped background job" in m
+               for lvl, m in text), text
+    assert any(lvl == logging.WARNING and bad["id"] in m and "could not be stopped" in m
+               for lvl, m in text), text
+    real(bg.get_registry().get(bad["id"]))
+
+
+@pytest.mark.parametrize("how", ["revoked in another process", "expired"])
+def test_the_key_watch_stops_the_jobs_of_a_dead_key(app, tmp_path, monkeypatch, how):
+    """A key revoked by another process (no listener here runs) or expired
+    stops the jobs it started, through the key watch."""
+    from localm import auth
+    monkeypatch.setattr(jobctl, "key_watch", jobctl.KeyWatch(interval=0.2))
+    expires = time.time() + 3 if how == "expired" else None
+    made = auth.create_key("cli", ["coder:full"], allow_privileged=True, expires=expires)
+    key = {"Authorization": f"Bearer {made['key']}"}
+    with TestClient(app) as client:
+        job = client.post("/api/coder/jobs", headers=key,
+                          json=_start_body(tmp_path, owner="cli-run")).json()
+        mine = client.post("/api/coder/jobs", headers=OWNER,
+                           json=_start_body(tmp_path, owner="owner-run")).json()
+    reg = bg.get_registry()
+    time.sleep(0.6)
+    assert reg.get(job["id"]).state == "running", "the job stopped while its key lived"
+    if how == "revoked in another process":
+        monkeypatch.setattr(auth, "_revoke_listeners", [])
+        assert auth.revoke_key(made["id"]) is True
+    assert _wait_state(reg.get(job["id"]), timeout=30) == "killed", (
+        f"a key {how} left its job running")
+    assert reg.get(mine["id"]).state == "running"
+
+
 def test_closing_a_gui_session_reaches_jobctl_stop_and_spares_a_kept_job(
         app, tmp_path, stop_spy):
     with TestClient(app) as client:

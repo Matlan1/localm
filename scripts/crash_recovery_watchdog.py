@@ -38,9 +38,11 @@ run (``stop_recorded_jobs``): the ``coder shell`` entries of localm's process
 record (``localm/procs.py``, folder ``--procs-dir``, files named with the id
 ``--procs-here``) whose parent is the dead
 server (``--pid`` with ``--server-start``). Each is stopped only when the
-process with that pid still has the start recorded for it, with the tree stop
-a normal stop of a job uses (``taskkill /F /T`` on Windows, the job's process
-group on POSIX). Nothing is stopped by name or port. While the marker is gone
+process with that pid still has the start recorded for it. On Windows the job
+and each process below it are ended through a handle whose start was checked,
+the tree read from one process table and the creation order of its processes;
+on POSIX the job's process group is signalled. Nothing is stopped by name or
+port, or by a pid whose process cannot be shown to be the one meant. While the marker is gone
 but the instance's stopping record (``server-crash.<id>.stopping``) is still
 there, the server is in its stop sequence and is watched on, so a server
 killed while stopping also has its jobs stopped. ``stop_leftovers`` does the
@@ -515,11 +517,12 @@ def _win_end(k32, pid: int, start: str) -> bool:
 
 
 def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
-    """Stop the job *pid* and its tree when it still has *start*. The handle
-    that proved the start is held while taskkill walks the tree, so the pid
-    cannot name another process meanwhile. The tree is read before the kill and
-    again after it; a descendant still running with its start is ended through
-    its own checked handle, and one that survives is reported."""
+    """Stop the job *pid* and its tree when it still has *start*. The job is
+    ended through the handle that proved its start, which is held throughout,
+    so its pid cannot name another process meanwhile. Its descendants are read
+    (:func:`_win_descendants`) before the job is ended and again after; each is
+    ended through its own handle whose start was checked (:func:`_win_end`),
+    and one that survives, or a tree that could not be read, is reported."""
     import ctypes
     k32 = _win_k32()
     ctypes.set_last_error(0)
@@ -541,24 +544,10 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
             tree = _win_descendants(pid, start)
         except OSError as e:
             tree, unlisted = {}, str(e)
-        system = os.environ.get("SystemRoot") or os.environ.get("windir")
-        if not system:
-            how = "taskkill not found (no SystemRoot)"
-        else:
-            taskkill = os.path.join(system, "System32", "taskkill.exe")
-            try:
-                done = subprocess.run(
-                    [taskkill, "/F", "/T", "/PID", str(int(pid))],
-                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
-                how = f"taskkill /F /T exited {done.returncode}"
-            except (OSError, subprocess.SubprocessError) as e:
-                how = f"taskkill failed ({type(e).__name__}: {e})"
+        how = "TerminateProcess through its checked handle"
+        k32.TerminateProcess(handle, 1)
         if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
-            k32.TerminateProcess(handle, 1)
-            if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
-                return f"still running after {how} and TerminateProcess"
-            how += ", then TerminateProcess"
+            return f"still running after {how}"
         try:
             tree.update(_win_descendants(pid, start))
         except OSError as e:

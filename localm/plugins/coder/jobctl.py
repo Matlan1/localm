@@ -27,16 +27,22 @@ from . import ports as _ports
 
 ANY = bg._ANY_OWNER
 LEASE_GRACE_S = 10.0
+# How often the keys that running jobs carry are checked (KeyWatch).
+KEY_WATCH_S = 5.0
 _OUTPUT_TAIL_MAX = 64_000
 
 
 def start(argv: list | str, cwd: Path | str, *, owner: Optional[str],
           run_label: Optional[str] = None, env: Optional[dict] = None,
-          principal: Optional[str] = None) -> bg.ShellJob:
+          principal: Optional[str] = None,
+          key_hash: Optional[str] = None) -> bg.ShellJob:
     """Start *argv* (already routed: an argument list, or the Windows shell
     route's command line) in *cwd* as a background shell job of *owner*.
-    Raises :class:`~.background.JobCapacityError` at a cap, ValueError for a
-    *cwd* that is not a folder, and OSError when it cannot start."""
+    *principal* decides who may see it; *key_hash* is the keystore key that
+    started it, whose revoke or expiry stops it (:func:`end_key_jobs`,
+    :class:`KeyWatch`). Raises :class:`~.background.JobCapacityError` at a cap,
+    ValueError for a *cwd* that is not a folder, and OSError when it cannot
+    start."""
     folder = Path(cwd)
     if not folder.is_dir():
         raise ValueError(f"not a folder: {folder}")
@@ -46,10 +52,13 @@ def start(argv: list | str, cwd: Path | str, *, owner: Optional[str],
         job = bg.ShellJob(argv, folder, label=label, env=env, owner=owner,
                           run_label=run_label)
         job.principal = principal
+        job.key_hash = key_hash
         return job
 
     job = bg.get_registry().submit(_make, kind="shell", owner=owner)
     _ports.watch(job)
+    if key_hash:
+        key_watch.ensure()
     return job  # type: ignore[return-value]
 
 
@@ -115,21 +124,122 @@ def release(owner: Optional[str], *, principal=ANY,
                                      include_kept=include_kept)
 
 
-def end_principal(key_hash: Optional[str]) -> list[tuple[str, str]]:
-    """A key was revoked: stop every running job that key started, kept ones
-    too (with None: every job any keystore key started)."""
+def end_key_jobs(key_hash: Optional[str]) -> list[tuple[str, str]]:
+    """A keystore key was revoked or expired: stop every running job that key
+    started through the jobs route, kept ones too (with None: every job any
+    keystore key started). A job records the key it was started with
+    (``job.key_hash``), whatever that key's scopes."""
     reg = bg.get_registry()
     out: list[tuple[str, str]] = []
     for job_id in reg.ids(kind="shell"):
         job = reg.get(job_id)
-        if (job is None or job.state != "running" or job.principal is None
-                or (key_hash is not None and job.principal != key_hash)):
+        held = getattr(job, "key_hash", None)
+        if (job is None or job.state != "running" or held is None
+                or (key_hash is not None and held != key_hash)):
             continue
         try:
             out.append((job.id, stop(job)))
         except Exception as e:        # noqa: BLE001 - returned as the outcome
             out.append((job.id, f"kill FAILED - {type(e).__name__}: {e}"))
     return out
+
+
+def log_stopped(stopped: list[tuple[str, str]], why: str) -> None:
+    """Log each ``(job id, outcome)`` of a stop: at INFO when the job was
+    stopped, at WARNING when its kill failed."""
+    from localm.debuglog import logger
+    for job_id, outcome in stopped:
+        if outcome.startswith("kill FAILED"):
+            logger.warning("coder: background job %s (%s) could not be stopped: %s",
+                           job_id, why, outcome)
+        else:
+            logger.info("coder: stopped background job %s (%s): %s", job_id, why, outcome)
+
+
+class KeyWatch:
+    """While a running job carries a keystore key, check every
+    :data:`KEY_WATCH_S` seconds that its key is still live
+    (``auth.key_hash_live_checked``, the check the coder's session key watch
+    uses) and stop the jobs of a key that was revoked in another process or
+    expired. A keystore that cannot be read stops nothing; the first such check
+    of an outage is logged at WARNING."""
+
+    def __init__(self, interval: Optional[float] = None) -> None:
+        self.interval = KEY_WATCH_S if interval is None else interval
+        self._lock = threading.Lock()
+        self._running = False
+        self._unreadable = False
+
+    def check(self) -> list[tuple[str, str]]:
+        """One check of every key a running job carries. Returns what it
+        stopped."""
+        from localm import auth
+        reg = bg.get_registry()
+        hashes = set()
+        for job_id in reg.ids(kind="shell"):
+            job = reg.get(job_id)
+            held = getattr(job, "key_hash", None)
+            if job is not None and job.state == "running" and held:
+                hashes.add(held)
+        stopped: list[tuple[str, str]] = []
+        for key_hash in sorted(hashes):
+            live = auth.key_hash_live_checked(key_hash)
+            if live is None:
+                if not self._unreadable:
+                    self._unreadable = True
+                    from localm.debuglog import logger
+                    logger.warning("coder: the keystore could not be read, so the "
+                                   "keys of running background jobs are not checked "
+                                   "until it can be read again")
+                return stopped
+            self._unreadable = False
+            if not live:
+                done = end_key_jobs(key_hash)
+                log_stopped(done, "its key was revoked or expired")
+                stopped.extend(done)
+        return stopped
+
+    def _carried(self) -> bool:
+        reg = bg.get_registry()
+        return any(getattr(reg.get(i), "key_hash", None)
+                   and getattr(reg.get(i), "state", "") == "running"
+                   for i in reg.ids(kind="shell"))
+
+    def ensure(self) -> None:
+        """Start the watch thread unless it runs; it ends when no running job
+        carries a key."""
+        with self._lock:
+            if self._running:
+                return
+            self._running = True
+
+        def _run() -> None:
+            import time
+            while True:
+                time.sleep(self.interval)
+                try:
+                    self.check()
+                except Exception:
+                    from localm.debuglog import logger
+                    logger.warning("coder: checking the keys of background jobs "
+                                   "failed", exc_info=True)
+                with self._lock:
+                    if not self._carried():
+                        self._running = False
+                        return
+
+        try:
+            threading.Thread(target=_run, name="coder-job-key-watch", daemon=True).start()
+        except Exception:
+            with self._lock:
+                self._running = False
+            from localm.debuglog import logger
+            logger.warning("coder: could not start the job key watch; a revoked "
+                           "key's jobs stop only on an in-process revoke",
+                           exc_info=True)
+
+
+key_watch = KeyWatch()
 
 
 def ports(job: bg.BackgroundJob) -> list[dict]:

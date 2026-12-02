@@ -2274,6 +2274,7 @@ async def coder_job_start(req: StartJobRequest, request: Request):
     from localm.plugins.coder import jobctl
     from localm.plugins.coder.background import JobCapacityError
     _is_owner, principal = _principal_from_request(request)
+    key_hash = await run_in_threadpool(_revocable_key_hash, request)
     if not req.argv or (isinstance(req.argv, list) and not all(req.argv)):
         raise HTTPException(400, "argv must name a command")
     cwd = Path(req.cwd)
@@ -2282,7 +2283,7 @@ async def coder_job_start(req: StartJobRequest, request: Request):
     try:
         job = await run_in_threadpool(
             jobctl.start, req.argv, cwd, owner=req.owner, run_label=req.run_label,
-            env=req.env, principal=principal)
+            env=req.env, principal=principal, key_hash=key_hash)
     except JobCapacityError as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
@@ -2404,11 +2405,7 @@ def _end_jobs_of_revoked_key(key_hash) -> None:
     """Revoke listener: stop every background job the revoked key started
     through the jobs route, kept ones too."""
     from localm.plugins.coder import jobctl
-    for job_id, outcome in jobctl.end_principal(key_hash):
-        if outcome.startswith("kill FAILED"):
-            from localm.debuglog import logger
-            logger.warning("coder: job %s of a revoked key could not be stopped: %s",
-                           job_id, outcome)
+    jobctl.log_stopped(jobctl.end_key_jobs(key_hash), "its key was revoked")
 
 
 def _push_job_port(job, event: dict) -> None:
