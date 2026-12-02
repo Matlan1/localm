@@ -5,7 +5,6 @@ and explain a call whose arguments still do not fit the tool."""
 from __future__ import annotations
 
 import inspect
-import json
 from typing import Optional
 
 # Canonical parameter name -> names other coding harnesses use for it.
@@ -52,10 +51,12 @@ def normalize_args(tool_def, args: dict,
     return out, renamed
 
 
-def bad_args_message(name: str, tool_def, args: dict) -> Optional[str]:
+def bad_args_message(name: str, tool_def, args: dict,
+                     tool_format=None) -> Optional[str]:
     """The error for a call whose *args* cannot be bound to the tool's function,
     naming what was sent, what is missing and what is unknown, with an example
-    call; ``None`` when the arguments bind.
+    call in *tool_format* (a ``tool_formats.ToolFormat``; json when None);
+    ``None`` when the arguments bind.
 
     Only the model-visible parameters count: a parameter whose name starts with
     an underscore is injected by the agent, never sent by the model."""
@@ -101,10 +102,12 @@ def bad_args_message(name: str, tool_def, args: dict) -> Optional[str]:
     if len(missing) == 1 and len(unknown) == 1:
         lines.append(f"You sent `{unknown[0]}`; the tool wants `{missing[0]}`. "
                      "Send it under that name.")
+    from localm.inference.tool_formats import JSON, TOOL_FORMAT_JSON
     from .prompts import _example_args
-    example = json.dumps({"name": name, "args": _example_args(name, tool_def)},
-                         ensure_ascii=False)
-    lines.append("Every argument goes inside \"args\", and text written outside the "
+    fmt = tool_format or JSON
+    where = ("inside \"args\"" if fmt.name == TOOL_FORMAT_JSON
+             else "in its own <parameter=NAME> tag")
+    lines.append(f"Every argument goes {where}, and text written outside the "
                  "call is not passed to the tool. For example:\n"
-                 f"<tool_call>\n{example}\n</tool_call>")
+                 + fmt.example(name, _example_args(name, tool_def)))
     return "\n".join(lines)

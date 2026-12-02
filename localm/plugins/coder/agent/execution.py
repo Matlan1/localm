@@ -873,7 +873,8 @@ class _ExecutionMixin:
         self._emit("tool_call", tool=call.name, args=call.args)
 
         # Refuse a call whose arguments cannot bind to the tool's function.
-        bad_args = bad_args_message(call.name, tool_def, call.args)
+        bad_args = bad_args_message(call.name, tool_def, call.args,
+                                    self.tool_format)
         if bad_args is not None:
             self._answered_with_example.add(id(call))
             result = self._track_tool_failure(call, ToolResult.error(bad_args))
