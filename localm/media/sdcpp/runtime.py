@@ -17,7 +17,7 @@ import tempfile
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 from . import pins
 
@@ -27,6 +27,8 @@ FAILED_MARKER = "localm-sdcpp-failed.json"
 BACKENDS = ("cpu", "vulkan", "cuda", "rocm", "metal")
 
 _DOWNLOAD_STALL_TIMEOUT = 60
+
+_VENDOR_LABEL = {"nvidia": "NVIDIA", "amd": "AMD", "intel": "Intel"}
 
 Progress = Callable[[str], None]
 Ask = Callable[[str], bool]
@@ -76,6 +78,18 @@ def platform_key() -> Optional[str]:
     if sys.platform == "darwin" and machine in ("arm64", "aarch64"):
         return "macos-arm64"
     return None
+
+
+_BACKEND_VENDOR = {"cuda": "nvidia", "sycl": "intel"}
+
+
+def _gap_sentence(plat: Optional[str], backend: str) -> str:
+    """`` <what upstream does not publish>; the Vulkan build runs on the GPU.`` for
+    a vendor build upstream publishes nowhere for *plat*, else ""."""
+    why = pins.UPSTREAM_GAPS.get((plat or "", _BACKEND_VENDOR.get(backend, "")))
+    if not why or (plat, "vulkan") not in pins.ASSETS:
+        return ""
+    return f" {why}; the Vulkan build (--backend vulkan) runs on that GPU."
 
 
 def available_backends(plat: Optional[str] = None) -> list[str]:
@@ -139,21 +153,86 @@ def _detected():
     return _detection_cache[0]
 
 
-def recommended_backend(det=None) -> str:
-    """The backend ``auto`` installs on this machine: metal on Apple Silicon,
-    cuda for NVIDIA where upstream ships a CUDA build, rocm for AMD when hipBLAS
-    is resolvable, cpu when no GPU was found, vulkan otherwise."""
+class Route(NamedTuple):
+    """The backend ``auto`` installs and, when it is not the GPU vendor's own
+    build, the sentence saying why ("" when it is)."""
+    backend: str
+    note: str
+
+
+def _nvidia_route(plat: str) -> tuple[Optional[str], str]:
+    if (plat, "cuda") not in pins.ASSETS:
+        return None, (pins.UPSTREAM_GAPS.get((plat, "nvidia"))
+                      or "stable-diffusion.cpp publishes no CUDA build for this platform")
+    from localm import hwdetect
+    caps = hwdetect._cuda_compute_capabilities()
+    if caps and max(caps) < pins.CUDA_MIN_CAPABILITY:
+        have = ".".join(str(n) for n in max(caps))
+        need = ".".join(str(n) for n in pins.CUDA_MIN_CAPABILITY)
+        return None, (f"the GPU has compute capability {have} and the CUDA build "
+                      f"needs {need} or newer")
+    return "cuda", ""
+
+
+def _amd_route(plat: str, det) -> tuple[Optional[str], str]:
+    if (plat, "rocm") not in pins.ASSETS:
+        return None, "stable-diffusion.cpp publishes no ROCm build for this platform"
+    from localm import hwdetect
+    archs = list(det.gpu_archs)
+    ordered = ([a for a in archs if a not in hwdetect.AMD_INTEGRATED_ARCHS]
+               + [a for a in archs if a in hwdetect.AMD_INTEGRATED_ARCHS])
+    if ordered and ordered[0] not in pins.ROCM_ARCHS.get(plat, ()):
+        return None, (f"the GPU ({ordered[0]}) is not one the ROCm build has kernels for "
+                      f"({', '.join(pins.ROCM_ARCHS.get(plat, ()))})")
+    if not rocm_library_dirs():
+        return None, ("the ROCm build needs hipBLAS, which was not found (the ROCm libraries "
+                      "in localm's environment, or a system ROCm)")
+    return "rocm", ""
+
+
+def route(det=None) -> Route:
+    """The backend ``auto`` installs on this machine, with the reason when it is
+    not the vendor's own build: metal on Apple Silicon; per GPU vendor in order,
+    cuda for an NVIDIA card of compute capability 6.1 or newer where upstream
+    ships a CUDA build, rocm for an AMD card the ROCm build has kernels for when
+    hipBLAS is resolvable; cpu when no GPU was found; otherwise vulkan with the
+    note naming what upstream does not publish or what this machine lacks."""
     plat = platform_key()
+    if plat is None:
+        return Route("cpu", "")
     if plat == "macos-arm64":
-        return "metal"
+        return Route("metal", "")
     d = det if det is not None else _detected()
     if d.gpu_state == "none":
-        return "cpu"
-    if "nvidia" in d.vendors and (plat, "cuda") in pins.ASSETS:
-        return "cuda"
-    if "amd" in d.vendors and (plat, "rocm") in pins.ASSETS and rocm_library_dirs():
-        return "rocm"
-    return "vulkan" if (plat, "vulkan") in pins.ASSETS else "cpu"
+        return Route("cpu", "")
+    fallback = "vulkan" if (plat, "vulkan") in pins.ASSETS else "cpu"
+    reasons = []
+    for vendor in d.vendors:
+        if vendor == "nvidia":
+            backend, why = _nvidia_route(plat)
+        elif vendor == "amd":
+            backend, why = _amd_route(plat, d)
+        else:
+            backend, why = None, pins.UPSTREAM_GAPS.get((plat, vendor), "")
+        if backend is not None:
+            return Route(backend, "")
+        if why:
+            reasons.append(f"{_VENDOR_LABEL.get(vendor, vendor)}: {why}")
+    if d.gpu_state == "unknown":
+        reasons.append("the GPU list could not be read")
+    note = (f"This machine's GPU runs on the {fallback.capitalize()} build. "
+            + "; ".join(reasons) + ".") if reasons else ""
+    return Route(fallback, note)
+
+
+def recommended_backend(det=None) -> str:
+    """The backend ``auto`` installs on this machine (see :func:`route`)."""
+    return route(det).backend
+
+
+def backend_note(det=None) -> str:
+    """Why ``auto`` does not install the GPU vendor's own build here, or ""."""
+    return route(det).note
 
 
 def other_gpu_runtimes(det=None) -> list[str]:
@@ -423,7 +502,8 @@ def _install(backend: str, *, force: bool, say: Progress,
     if plat is None or (plat, backend) not in pins.ASSETS:
         raise ProvisionError(
             f"stable-diffusion.cpp publishes no '{backend}' build for this platform "
-            f"(available: {', '.join(available_backends(plat)) or 'none'}).")
+            f"(available: {', '.join(available_backends(plat)) or 'none'})."
+            f"{_gap_sentence(plat, backend)}")
     from localm.media.runtime_files import (
         put_runtime, refused_download_message, settle_runtimes, twice)
     if into is None:
@@ -531,6 +611,8 @@ def provision(choice: str = "auto", *, force: bool = False,
              if (plat, b) in pins.ASSETS]
     if not order:
         raise ProvisionError("stable-diffusion.cpp publishes no build for this platform.")
+    if note := backend_note():
+        say(note)
     errors = []
     for b in order:
         if not force and (rt := installed(b)) is not None:

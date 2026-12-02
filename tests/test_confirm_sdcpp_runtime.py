@@ -1168,6 +1168,7 @@ def test_two_backends_add_an_agreement_check_that_never_decides_the_verdict(
         gpu_state = "found"
         vendors = ["amd"]
         gpu_names = "gpu"
+        gpu_archs: list = []
 
     rec = cf.confirm(NEW_TAG, False, tmp_path / "w", backends=["cpu", "vulkan"],
                      opener=api.opener(), detector=lambda: _Gpu(), child_runner=runner,

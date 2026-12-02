@@ -31,6 +31,8 @@ def main(backend: str, force: bool, status: bool, assume_yes: bool = False) -> N
         console.print(f"stable-diffusion.cpp {pins.TAG} (commit {pins.COMMIT[:7]})")
         console.print(f"Platform: {plat or 'unsupported'}; recommended backend: "
                       f"{runtime.recommended_backend() if plat else '-'}")
+        if plat and (note := runtime.backend_note()):
+            console.print(f"[yellow]{escape(note)}[/yellow]")
         for b in runtime.available_backends(plat):
             rt = runtime.installed(b)
             failed = runtime.load_test_failed(b)
