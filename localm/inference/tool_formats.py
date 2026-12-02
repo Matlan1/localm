@@ -223,6 +223,15 @@ class ToolFormat:
         available tools by its exact name, with ..."."""
         raise NotImplementedError
 
+    def call_rule(self) -> str:
+        """The reminder, after the model said a call written as plain JSON was
+        meant to run, of how a call is written so that it runs without that
+        check."""
+        return ("Write every call inside <tool_call> and </tool_call> tags, as "
+                + self.inline_example()
+                + ": a call written as bare JSON is only run after an extra "
+                "check, and its quotes are not enforced.")
+
     def render_call(self, name: str, args: dict) -> str:
         """The call as it is stored in, and sent back as, conversation history."""
         raise NotImplementedError
@@ -783,6 +792,12 @@ class HarmonyFormat(ToolFormat):
 
     def args_phrase(self) -> str:
         return "its arguments as one valid JSON object"
+
+    def call_rule(self) -> str:
+        return ("Send every call as its own message on the commentary channel, as "
+                + self.inline_example()
+                + ": a call written as JSON in your reply text is only run after an "
+                "extra check, and its arguments are not held to the tool's schema.")
 
     def value_rule(self) -> str:
         return ('The arguments must be one valid JSON object: write a multi-line '
