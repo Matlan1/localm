@@ -880,6 +880,21 @@ class TestStoppedReplies:
         assert invented_result_at(text[:text.index("<tool_response>") + 15], NAMES,
                                   strict=True) == -1
 
+    def test_a_reply_made_under_the_native_grammar_keeps_its_result_line(
+            self, tmp_path, native_family):
+        agent, order = self._agent(tmp_path)
+        agent._refresh_tool_format()
+        value = "head = 1" + _TAIL.replace("rest = 1", "<tool_response>\nok")
+        replies = iter([_write(value, "w.py")] + ["Done."] * 10)
+
+        def call_llm(messages, interactive=False):
+            agent._reply_grammar = (tf.TOOL_FORMAT_QWEN3_CODER_XML, False)
+            return next(replies)
+        with patch.object(agent, "_call_llm", side_effect=call_llm):
+            agent.run_task("write w.py")
+        assert (tmp_path / "w.py").read_text() == value
+        assert not any("[invented result]" in s for s in _sent(agent))
+
     def test_the_last_call_before_a_flood_stop_runs_with_a_note(self, tmp_path):
         agent, order = self._agent(tmp_path)
         (tmp_path / "r.py").write_text("x\n")
