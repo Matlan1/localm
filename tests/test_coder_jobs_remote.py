@@ -408,3 +408,21 @@ def test_a_run_with_its_own_server_never_keeps(coder_app, cli_side, tmp_path):
         assert bg.get_registry().get(_job_id(res)).state == "killed"
     finally:
         host.close()
+
+
+def test_a_keep_choice_reaches_the_job_the_server_starts(coder_app, cli_side, tmp_path):
+    from localm.plugins.coder import job_choices
+    host = RemoteJobs(coder_app.root, OWNER_KEY)
+    job_choices.set_project_choice(_project(tmp_path), "keep")
+    try:
+        res = tool_run_shell_background(_project(tmp_path), _sleeper(), _owner="cli-12",
+                                        _jobs=host)
+        assert res.ok, res.output
+        job = bg.get_registry().get(_job_id(res))
+        assert job.disposition == "keep"
+        jobctl.set_disposition(job.id, "with_run")
+        killed = tool_kill_shell_job(_project(tmp_path), job.id, _owner="cli-12",
+                                     _jobs=host)
+        assert killed.ok and job.state == "killed"
+    finally:
+        host.close()
