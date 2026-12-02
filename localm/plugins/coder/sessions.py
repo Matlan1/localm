@@ -1253,7 +1253,7 @@ class SessionManager:
             if session is not None:
                 ended.append(session_id)
                 # Kept jobs of a session whose key is gone stop too.
-                owner = getattr(session.agent, "job_owner", None)
+                owner = getattr(getattr(session, "agent", None), "job_owner", None)
                 if owner:
                     try:
                         from .jobctl import release
