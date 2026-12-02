@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests._thread_sleep import own_thread_only
 
 _PATH = Path(__file__).resolve().parent.parent / "scripts" / "check_pins.py"
 _spec = importlib.util.spec_from_file_location("check_pins", _PATH)
@@ -307,7 +308,7 @@ class _FakeResp:
 
 def _no_sleep(monkeypatch):
     waits = []
-    monkeypatch.setattr(cp.time, "sleep", lambda s: waits.append(s))
+    monkeypatch.setattr(cp.time, "sleep", own_thread_only(lambda s: waits.append(s)))
     return waits
 
 
@@ -1118,7 +1119,7 @@ def test_a_rate_limited_hub_is_retried_after_the_wait_it_asks_for(monkeypatch):
     opener, calls = _opener_failing([429, 429], retry_after="7")
     waits = []
     monkeypatch.setattr(cp.urllib.request, "build_opener", lambda *handlers: opener)
-    monkeypatch.setattr(cp.time, "sleep", waits.append)
+    monkeypatch.setattr(cp.time, "sleep", own_thread_only(waits.append))
     assert cp._hf_linked_sha256("o/r", "f") == "cd" * 32
     assert waits == [7.0, 7.0] and len(calls) == 3
 
@@ -1127,7 +1128,7 @@ def test_a_huge_retry_after_is_capped_and_a_missing_one_uses_the_default_waits(m
     opener, _ = _opener_failing([429], retry_after="9999")
     waits = []
     monkeypatch.setattr(cp.urllib.request, "build_opener", lambda *handlers: opener)
-    monkeypatch.setattr(cp.time, "sleep", waits.append)
+    monkeypatch.setattr(cp.time, "sleep", own_thread_only(waits.append))
     cp._hf_linked_sha256("o/r", "f")
     assert waits == [cp._HF_RETRY_AFTER_CAP]
     opener, _ = _opener_failing([503, 503, 503])
@@ -1149,7 +1150,7 @@ def test_a_hub_that_keeps_rate_limiting_ends_as_a_fetch_error_with_the_status(mo
 def test_a_missing_file_is_not_retried(monkeypatch):
     opener, calls = _opener_failing([404] * 10)
     monkeypatch.setattr(cp.urllib.request, "build_opener", lambda *handlers: opener)
-    monkeypatch.setattr(cp.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept")))
+    monkeypatch.setattr(cp.time, "sleep", own_thread_only(lambda s: (_ for _ in ()).throw(AssertionError("slept"))))
     with pytest.raises(cp.FetchError) as caught:
         cp._hf_linked_sha256("o/r", "f")
     assert caught.value.status == 404 and len(calls) == 1

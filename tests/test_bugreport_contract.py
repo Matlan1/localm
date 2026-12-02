@@ -45,6 +45,7 @@ from types import SimpleNamespace
 import pytest
 
 from localm import bugreport
+from tests._thread_sleep import own_thread_only
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "bugreport_contract"
 
@@ -249,7 +250,7 @@ def world(monkeypatch, tmp_path):
     real_strftime = time.strftime
     monkeypatch.setattr(time, "strftime", lambda fmt, *a: (
         "20261009-120000" if fmt == "%Y%m%d-%H%M%S" else real_strftime(fmt, *a)))
-    monkeypatch.setattr(time, "sleep", lambda s: state.sleeps.append(s))
+    monkeypatch.setattr(time, "sleep", own_thread_only(lambda s: state.sleeps.append(s)))
 
     monkeypatch.setattr(http_ssl, "verified_urlopen", state.transport)
     monkeypatch.setattr(urllib.request, "urlopen",
