@@ -329,9 +329,10 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
         if restart_history:
             argv += ["--restart-history", restart_history]
         me = procs.current()
-        if me is not None:
+        here = _procs_here()
+        if me is not None and here:
             argv += ["--procs-dir", os.path.join(procs.root(), procs.FOLDER),
-                     "--server-start", me.start]
+                     "--procs-here", here, "--server-start", me.start]
         else:
             _log.warning("this localm keeps no process record (%s): the crash "
                          "watchdog cannot stop the coder's background jobs if "
@@ -352,6 +353,26 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
         except Exception:
             pass
+
+
+def _procs_here() -> Optional[str]:
+    """The machine and folder id that names the files of localm's process
+    record, read off this process's own file (``<id>-<pid>-<start>.proc``), or
+    None when it has none."""
+    try:
+        import os
+
+        from localm import procs
+        me = procs.current()
+        if me is None:
+            return None
+        tail = f"-{me.pid}-{me.start}.proc"
+        for name in os.listdir(os.path.join(procs.root(), procs.FOLDER)):
+            if name.endswith(tail) and len(name) > len(tail):
+                return name[:-len(tail)]
+    except Exception:
+        return None
+    return None
 
 
 def _own_procs_start() -> Optional[str]:
@@ -390,7 +411,8 @@ def _stop_leftover_coder_jobs(crash_dir) -> int:
         watchdog = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(watchdog)
         stopped = watchdog.stop_leftovers(
-            Path(crash_dir), Path(os.path.join(procs.root(), procs.FOLDER)))
+            Path(crash_dir), Path(os.path.join(procs.root(), procs.FOLDER)),
+            here=_procs_here())
         if stopped:
             _log.warning("stopped %d coder background job(s) left running by an "
                          "earlier localm server of this home that did not stop "

@@ -33,6 +33,15 @@ REPO = Path(__file__).resolve().parents[1]
 WATCHDOG_SCRIPT = REPO / "scripts" / "crash_recovery_watchdog.py"
 PROCS_DIR = Path(procs.root()) / procs.FOLDER
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_FAKE_HERE = "0123456789abcdef"
+
+
+def _own_here():
+    from localm import portmux
+    return portmux._procs_here()
+
+
+HERE = _own_here()
 
 _JOB = """\
 import pathlib, subprocess, sys, time
@@ -169,7 +178,7 @@ def test_a_hard_killed_server_has_its_job_tree_stopped_before_the_relaunch(
         pid=s.pid, host="127.0.0.1", port=port, scheme="http",
         instance_id="inst-a", crash_dir=crash_dir, relaunch_argv=["unused"],
         restart_history=[], poll_interval=0.05, grace_s=0.3, request_timeout=0.3,
-        log_path=tmp_path / "wd.log", procs_dir=PROCS_DIR, server_start=s.start)),
+        log_path=tmp_path / "wd.log", procs_dir=PROCS_DIR, server_start=s.start, procs_here=HERE)),
         daemon=True)
     watcher.start()
     time.sleep(0.3)
@@ -196,7 +205,7 @@ def test_a_clean_stop_record_keeps_the_watchdog_watching_until_the_server_ends(
         pid=s.pid, host="127.0.0.1", port=_closed_port(), scheme="http",
         instance_id="inst-s", crash_dir=crash_dir, relaunch_argv=["unused"],
         restart_history=[], poll_interval=0.05, grace_s=0.3, request_timeout=0.3,
-        log_path=None, procs_dir=PROCS_DIR, server_start=s.start)), daemon=True)
+        log_path=None, procs_dir=PROCS_DIR, server_start=s.start, procs_here=HERE)), daemon=True)
     watcher.start()
     time.sleep(0.5)
     assert watcher.is_alive(), "the watchdog stopped watching a server still stopping"
@@ -308,7 +317,7 @@ def test_a_pid_reused_by_another_process_is_never_signalled(tmp_path, sleeper):
         wrong = real.rpartition(".")[0] + "." + wrong
     folder = tmp_path / "rec"
     _record(folder, other.pid, wrong, "coder shell", "999999-123")
-    assert wd.stop_recorded_jobs(folder, 999999, "123") == 0
+    assert wd.stop_recorded_jobs(folder, 999999, "123", here=_FAKE_HERE) == 0
     time.sleep(0.3)
     assert other.poll() is None, "a process whose start differs from the record was signalled"
 
@@ -318,7 +327,7 @@ def test_fires_control_the_recorded_process_itself_is_stopped(tmp_path, sleeper)
     job = sleeper()
     folder = tmp_path / "rec"
     _record(folder, job.pid, _real_start(wd, job.pid), "coder shell", "999999-123")
-    assert wd.stop_recorded_jobs(folder, 999999, "123") == 1
+    assert wd.stop_recorded_jobs(folder, 999999, "123", here=_FAKE_HERE) == 1
     assert job.wait(timeout=15) is not None
 
 
@@ -330,9 +339,89 @@ def test_only_coder_jobs_of_that_server_are_stopped(tmp_path, sleeper, purpose, 
     other = sleeper()
     folder = tmp_path / "rec"
     _record(folder, other.pid, _real_start(wd, other.pid), purpose, parent)
-    assert wd.stop_recorded_jobs(folder, 999999, "123") == 0
+    assert wd.stop_recorded_jobs(folder, 999999, "123", here=_FAKE_HERE) == 0
     time.sleep(0.2)
     assert other.poll() is None
+
+
+# --------------------------------------------------------------------------- #
+#  The tree stop checks the whole tree                                         #
+# --------------------------------------------------------------------------- #
+
+_TERM_IGNORING_MEMBER = """\
+import pathlib, signal, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c",
+    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300)"])
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+time.sleep(300)
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_a_group_member_that_ignores_sigterm_is_still_stopped(tmp_path):
+    """The leader dies on SIGTERM; its child traps it (npm under node, a vite
+    child) and would keep its port. The group is signalled again while it has
+    a member, and the result says the group was checked empty."""
+    wd = _load_wd()
+    script = tmp_path / "leader.py"
+    script.write_text(_TERM_IGNORING_MEMBER, encoding="utf-8")
+    marker = tmp_path / "child.pid"
+    leader = subprocess.Popen([sys.executable, str(script), str(marker)],
+                              stdin=subprocess.DEVNULL, start_new_session=True)
+    child = None
+    try:
+        assert _wait(lambda: marker.exists() and marker.read_text().strip(), 20)
+        child = psutil.Process(int(marker.read_text()))
+        time.sleep(0.3)
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        leader.wait(timeout=10)
+        assert _wait(lambda: not _running(child), 10), (
+            f"the member that ignores SIGTERM survived; outcome {outcome!r}")
+        assert outcome.startswith("stopped (process group"), outcome
+    finally:
+        if child is not None and _running(child):
+            child.kill()
+        if leader.poll() is None:
+            leader.kill()
+            leader.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_windows_tree_stop_checks_the_tree_and_names_survivors(tmp_path, monkeypatch):
+    wd = _load_wd()
+    script = tmp_path / "leader.py"
+    script.write_text(_JOB, encoding="utf-8")
+    marker = tmp_path / "child.pid"
+
+    def _start():
+        proc = subprocess.Popen([sys.executable, str(script), str(marker)],
+                                stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        assert _wait(lambda: marker.exists() and marker.read_text().strip(), 20)
+        kid = psutil.Process(int(marker.read_text()))
+        marker.unlink()
+        return proc, kid
+
+    leader, child = _start()
+    try:
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        assert "checked gone" in outcome and outcome.startswith("stopped"), outcome
+        assert _wait(lambda: not _running(child), 10)
+    finally:
+        if _running(child):
+            child.kill()
+        if leader.poll() is None:
+            leader.kill()
+
+    leader, child = _start()
+    try:
+        monkeypatch.setattr(wd, "_win_end", lambda k32, pid, start: False)
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        assert "still run" in outcome and not outcome.startswith("stopped"), outcome
+    finally:
+        if _running(child):
+            child.kill()
+        if leader.poll() is None:
+            leader.kill()
 
 
 # --------------------------------------------------------------------------- #
@@ -359,10 +448,18 @@ def test_watchdog_reads_the_record_procs_writes(tmp_path):
         me = procs.current()
         start = _real_start(wd, job.pid)
         assert _wait(lambda: (job.pid, start) in wd.read_job_records(
-            PROCS_DIR, me.pid, me.start), 10)
+            PROCS_DIR, me.pid, me.start, here=HERE), 10)
+        assert wd.read_job_records(PROCS_DIR, me.pid, me.start,
+                                   here="0" * 16) == [], (
+            "a record named for another machine or folder was read")
+        assert wd.read_job_records(PROCS_DIR, me.pid, me.start) == []
     finally:
         job.kill()
         job.wait(timeout=10)
+
+
+def test_portmux_reads_the_record_id_procs_names_its_files_with():
+    assert HERE == procs._PLACE[1]
 
 
 def test_stopping_path_matches_bugreport(tmp_path):
@@ -385,6 +482,7 @@ def test_the_watchdog_is_given_the_server_record(monkeypatch):
                                            instance_id="abc")
     argv = seen["argv"]
     assert argv[argv.index("--server-start") + 1] == procs.current().start
+    assert argv[argv.index("--procs-here") + 1] == procs._PLACE[1]
     assert Path(argv[argv.index("--procs-dir") + 1]) == PROCS_DIR
 
 

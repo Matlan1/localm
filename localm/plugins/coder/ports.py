@@ -6,6 +6,8 @@ ports are proven to be the job's. Addresses the job printed (``http://host:port`
 ``localhost:5173``, ``port 8000``) that psutil did not report, or every printed
 address when psutil is not installed, count when a loopback connect to them
 succeeds; they are marked not proven, because another program may hold the port.
+Those probes are bounded per sample by count and time, and a port that did not
+answer is not probed again for a while (:func:`observe`).
 
 A port counts after two samples in a row show it, and stops counting after two
 samples in a row miss it. Each change is recorded on ``job.ports`` and sent to
@@ -29,6 +31,11 @@ REPEAT_S = 30.0
 _CONNECT_TIMEOUT_S = 0.3
 _OUTPUT_TAIL_CHARS = 16_000
 _MAX_PORTS = 32
+# Printed ports probed per sample, the time one sample may spend probing, and
+# how long a port that did not answer is not probed again.
+MAX_PROBES = 8
+PROBE_BUDGET_S = 1.0
+CLOSED_TTL_S = 30.0
 
 _URL_RE = re.compile(
     r"\bhttps?://(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\[::\])(?::(\d{1,5}))?",
@@ -140,8 +147,14 @@ def url_for(host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-def observe(job: Any) -> dict:
-    """One sample of *job*: ``{port: (host, proven)}``."""
+def observe(job: Any, closed: Optional[dict] = None) -> dict:
+    """One sample of *job*: ``{port: (host, proven)}``.
+
+    At most :data:`MAX_PROBES` printed ports are probed per sample, within
+    :data:`PROBE_BUDGET_S` seconds. *closed* (``{port: when}``, kept by the
+    caller between samples) holds the printed ports that did not answer; they
+    are not probed again for :data:`CLOSED_TTL_S` seconds, so the next sample
+    probes the next ones."""
     seen: dict = {}
     proven = psutil_listening(job.pid)
     for host, port in sorted(proven) if proven else []:
@@ -149,13 +162,25 @@ def observe(job: Any) -> dict:
             seen[port] = (host, True)
     output: Optional[Callable[[], tuple[str, str, int]]] = getattr(job, "output", None)
     if output is not None:
+        closed = {} if closed is None else closed
         out, err, _dropped = output()
         text = out[-_OUTPUT_TAIL_CHARS:] + "\n" + err[-_OUTPUT_TAIL_CHARS:]
-        for host, port in sorted(ports_in_output(text)):
+        now = time.monotonic()
+        deadline = now + PROBE_BUDGET_S
+        probes = 0
+        for host, port in sorted(ports_in_output(text), key=lambda hp: (hp[1], hp[0])):
             if port in seen or (host and host not in _LOOPBACK):
                 continue
+            if now - closed.get(port, -CLOSED_TTL_S) < CLOSED_TTL_S:
+                continue
+            if probes >= MAX_PROBES or time.monotonic() >= deadline:
+                break
+            probes += 1
             if loopback_answers(port):
+                closed.pop(port, None)
                 seen[port] = (host or "127.0.0.1", False)
+            else:
+                closed[port] = time.monotonic()
     return dict(list(seen.items())[:_MAX_PORTS])
 
 
@@ -168,6 +193,7 @@ class _Track:
         self.streak: dict[int, int] = {}
         self.misses: dict[int, int] = {}
         self.counted: dict[int, dict] = {}
+        self.closed: dict[int, float] = {}
         self.next_index = 0
 
     def due_at(self) -> float:
@@ -177,9 +203,10 @@ class _Track:
         return start + SCHEDULE_S[-1] + REPEAT_S * (self.next_index - len(SCHEDULE_S) + 1)
 
     def sample(self) -> list[dict]:
-        """Take one sample and return the events it produced."""
+        """Take one sample and return the events it produced. The probes run
+        outside the state lock; their result is applied under it."""
+        seen = observe(self.job, self.closed)
         with self.lock:
-            seen = observe(self.job)
             events: list[dict] = []
             for port, (host, proven) in seen.items():
                 self.misses.pop(port, None)

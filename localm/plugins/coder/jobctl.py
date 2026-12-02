@@ -104,11 +104,13 @@ def stop(job: bg.BackgroundJob) -> str:
     return job.kill()
 
 
-def release(owner: Optional[str], *, principal=ANY) -> list[tuple[str, str]]:
-    """The run of *owner* ended: stop its jobs that are not kept."""
+def release(owner: Optional[str], *, principal=ANY,
+            kind: Optional[str] = None) -> list[tuple[str, str]]:
+    """The run of *owner* ended: stop its jobs that are not kept (of *kind*
+    only, when given)."""
     leases.forget(owner)
     return bg.get_registry().release(owner, stop=lambda job: stop(job),
-                                     principal=principal)
+                                     principal=principal, kind=kind)
 
 
 def ports(job: bg.BackgroundJob) -> list[dict]:

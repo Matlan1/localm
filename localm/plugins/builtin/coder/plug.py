@@ -91,6 +91,8 @@ _owner_router = APIRouter()
 _KEEPALIVE_S = 15
 # How often a job lease stream checks that its client is still connected.
 _LEASE_POLL_S = 1.0
+# The longest GET /api/coder/jobs/{id} waits for a fresh port sample.
+_PORT_SAMPLE_TIMEOUT_S = 5.0
 
 
 # ------------------------------------------------------------------ #
@@ -2353,13 +2355,23 @@ async def coder_jobs_release(req: ReleaseJobsRequest, request: Request):
 
 @_jobs_router.get("/api/coder/jobs/{job_id}")
 async def coder_job_get(job_id: str, request: Request, output_chars: int = 0):
-    from fastapi.concurrency import run_in_threadpool
-
+    """One job. Its ports are sampled now, for at most _PORT_SAMPLE_TIMEOUT_S
+    seconds; past that the record carries the last sample's ports and
+    ``ports_stale: true``."""
+    from localm.inference._threadpool_timeout import (
+        ThreadCallTimeout, run_in_threadpool_bounded,
+    )
     from localm.plugins.coder import jobctl
     job = _visible_job(request, job_id)
+    stale = False
     if job.state == "running":
-        await run_in_threadpool(jobctl.ports, job)
-    return jobctl.describe(job, output_chars=max(0, output_chars))
+        try:
+            await run_in_threadpool_bounded(jobctl.ports, job,
+                                            timeout=_PORT_SAMPLE_TIMEOUT_S)
+        except ThreadCallTimeout:
+            stale = True
+    return {**jobctl.describe(job, output_chars=max(0, output_chars)),
+            "ports_stale": stale}
 
 
 @_jobs_router.post("/api/coder/jobs/{job_id}/disposition")

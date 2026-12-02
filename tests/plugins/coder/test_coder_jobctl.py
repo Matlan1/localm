@@ -270,6 +270,45 @@ def test_four_per_run_and_twelve_per_server():
         reg.submit(lambda: _Idle("run-d"), kind="shell", owner="run-d")
 
 
+def test_a_keep_set_while_release_runs_is_honoured():
+    """release lists the run's jobs, then stops them one by one; a job kept in
+    between (here: while the first one is being stopped) is not stopped."""
+    reg = bg.get_registry()
+    first = reg.submit(lambda: _Idle("run-a"), kind="shell", owner="run-a")
+    second = reg.submit(lambda: _Idle("run-a"), kind="shell", owner="run-a")
+    stopped: list[str] = []
+
+    def _stop(job):
+        stopped.append(job.id)
+        if job is first:
+            reg.set_disposition(second.id, "keep")
+        return job.kill()
+
+    reg.release("run-a", stop=_stop)
+    assert stopped == [first.id]
+    assert second.state == "running"
+    second.kill()
+
+
+def test_cancelling_a_run_stops_its_jobs_but_not_a_kept_one(trees):
+    """Agent.cancel (a run timeout, a revoked key, the Stop button) stops the
+    run's background shell jobs through jobctl.release: a kept one runs on."""
+    import threading
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.agent.core import Agent
+    plain, plain_tree = trees.start("run-c")
+    kept, kept_tree = trees.start("run-c")
+    jobctl.set_disposition(kept.id, "keep")
+    agent = SimpleNamespace(_cancel_reason="", _cancel_event=threading.Event(),
+                            _stop_requested=False, parent=None,
+                            backend=SimpleNamespace(), job_owner="run-c")
+    Agent.cancel(agent, "run timed out")  # type: ignore[arg-type]
+    assert _dead(plain_tree)
+    assert all(_running(p) for p in kept_tree), "cancel stopped a job the user kept"
+    assert kept.state == "running"
+
+
 # --------------------------------------------------------------------------- #
 #  Leases                                                                      #
 # --------------------------------------------------------------------------- #

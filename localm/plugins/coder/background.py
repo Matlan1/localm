@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import atexit
 import codecs
+import contextlib
 import os
 import signal
 import subprocess
@@ -1160,25 +1161,35 @@ class JobRegistry:
         return job
 
     def release(self, owner, stop: Optional[Callable[[BackgroundJob], str]] = None,
-                principal=_ANY_OWNER) -> list[tuple[str, str]]:
+                principal=_ANY_OWNER,
+                kind: Optional[str] = None) -> list[tuple[str, str]]:
         """The run of *owner* has ended: stop its running jobs that are not
         kept. Kept jobs keep running until the server stops (shutdown_all).
         *stop* stops one job (default ``job.kill``); *principal*, when given,
-        narrows it to the jobs that caller started. Returns ``(job id,
+        narrows it to the jobs that caller started, and *kind* to one kind of
+        job. Returns ``(job id,
         outcome)`` per job it stopped. A stop that raises is recorded as that
         job's outcome; the rest still stop."""
         with self._lock:
             jobs = [j for j in self._jobs.values()
                     if j.state == "running" and j.owner == owner
                     and j.disposition != "keep"
+                    and (kind is None or j.kind == kind)
                     and (principal is _ANY_OWNER or j.principal == principal)]
         stop = stop or (lambda job: job.kill())
         out: list[tuple[str, str]] = []
         for job in jobs:
-            try:
-                outcome = stop(job)
-            except Exception as e:        # noqa: BLE001 - returned as the outcome
-                outcome = f"kill FAILED - {type(e).__name__}: {e}"
+            # A shell job's disposition is read again and the job stopped under
+            # its lock, which set_disposition takes too, so a keep set after the
+            # listing above is honoured. Only a shell job can be kept.
+            guard = job._lock if job.kind == "shell" else contextlib.nullcontext()
+            with guard:
+                if job.disposition == "keep":
+                    continue
+                try:
+                    outcome = stop(job)
+                except Exception as e:        # noqa: BLE001 - returned as the outcome
+                    outcome = f"kill FAILED - {type(e).__name__}: {e}"
             out.append((job.id, outcome))
         return out
 

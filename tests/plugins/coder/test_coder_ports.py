@@ -105,7 +105,7 @@ def test_a_port_open_for_one_sample_only_says_nothing(tmp_path, events, monkeypa
     try:
         monkeypatch.setattr(ports, "SCHEDULE_S", (3600.0,))
         answers = iter([{5173: ("127.0.0.1", True)}, {}, {}, {}])
-        monkeypatch.setattr(ports, "observe", lambda _job: next(answers))
+        monkeypatch.setattr(ports, "observe", lambda _job, _closed=None: next(answers))
         for _ in range(4):
             ports.sample_now(job)
         assert events == []
@@ -123,7 +123,7 @@ def test_fires_control_two_samples_in_a_row_count_and_two_misses_drop_it(
         seen = {5173: ("127.0.0.1", True)}
         monkeypatch.setattr(ports, "SCHEDULE_S", (3600.0,))
         answers = iter([seen, seen, {}, {}])
-        monkeypatch.setattr(ports, "observe", lambda _job: next(answers))
+        monkeypatch.setattr(ports, "observe", lambda _job, _closed=None: next(answers))
         ports.sample_now(job)
         ports.sample_now(job)
         assert [e["open"] for e in events] == [True]
@@ -140,6 +140,41 @@ def test_the_schedule_finds_the_port_without_being_asked(http_job, events):
     job, port = http_job()
     assert _wait(lambda: any(p["port"] == port for p in job.ports), 15), (
         "the sampler's schedule never counted the port")
+
+
+def test_many_printed_ports_are_probed_within_a_bound(monkeypatch):
+    """A job that prints fifty closed loopback ports costs one sample at most
+    MAX_PROBES real connects inside the time budget; the next sample probes
+    the next ones and leaves the closed ones alone."""
+    from types import SimpleNamespace
+    closed_ports = []
+    for _ in range(50):
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        closed_ports.append(s.getsockname()[1])
+        s.close()
+    text = "\n".join(f"listening at 127.0.0.1:{p}" for p in closed_ports)
+    job = SimpleNamespace(pid=0, output=lambda: (text, "", 0))
+    monkeypatch.setattr(ports, "psutil_listening", lambda pid: set())
+    probed: list[int] = []
+    real = ports.loopback_answers
+
+    def _counting(port, timeout=ports._CONNECT_TIMEOUT_S):
+        probed.append(port)
+        return real(port, timeout)
+
+    monkeypatch.setattr(ports, "loopback_answers", _counting)
+    closed: dict = {}
+    began = time.monotonic()
+    assert ports.observe(job, closed) == {}
+    took = time.monotonic() - began
+    first = list(probed)
+    assert 0 < len(first) <= ports.MAX_PROBES
+    assert took <= ports.PROBE_BUDGET_S + 2 * ports._CONNECT_TIMEOUT_S + 0.5, took
+    probed.clear()
+    ports.observe(job, closed)
+    assert probed and not set(probed) & set(first), (
+        "a port found closed was probed again in the next sample")
 
 
 @pytest.mark.parametrize("text,expected", [
