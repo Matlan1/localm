@@ -69,3 +69,47 @@ test("an unclosed < stays as marked had it", () => {
   const t = render(realPipeline(), "a < b and 3 <4 and List<T");
   assert.match(t.textContent, /a < b and 3 <4 and List<T/);
 });
+
+// Raw HTML whose elements only the parser's context keeps must render exactly
+// as the unmodified marked + DOMPurify pipeline renders it.
+const CONTEXT_HTML = [
+  "<table>\n<tr>\n<td>a</td>\n<td>b</td>\n</tr>\n</table>",
+  "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>a</td></tr></tbody><tfoot><tr><td>f</td></tr></tfoot></table>",
+  "<table><caption>cap</caption><colgroup><col><col></colgroup><tr><td>a</td></tr></table>",
+  "<dl><dt>term</dt><dd>def</dd></dl>",
+  "<ruby>x<rp>(</rp><rt>y</rt><rp>)</rp></ruby>",
+  "<select><optgroup label=\"g\"><option>one</option></optgroup></select>",
+  "<fieldset><legend>L</legend>body</fieldset>",
+  "<video><source src=\"a.mp4\"><track src=\"a.vtt\"></video>",
+  "<map name=m><area href=\"#\"></map>",
+  "<ul><li>a</li></ul>",
+];
+
+for (const src of CONTEXT_HTML) {
+  test(`context HTML renders as the sanitiser alone renders it: ${src.slice(0, 40).replace(/\n/g, " ")}`, () => {
+    const win = realPipeline();
+    const want = win.document.createElement("div");
+    want.innerHTML = win.DOMPurify.sanitize(win.marked.parse(src));
+    const got = render(win, src);
+    assert.equal(got.innerHTML, want.innerHTML);
+    assert.doesNotMatch(got.textContent, /<(tr|td|th|thead|tbody|tfoot|caption|col|colgroup|dt|dd|rt|rp|option|optgroup|legend|source|track|area)\b/);
+  });
+}
+
+test("a table keeps its cells", () => {
+  const t = render(realPipeline(), CONTEXT_HTML[0]);
+  assert.equal(t.querySelectorAll("table tr td").length, 2);
+});
+
+test("a tag with attributes the sanitiser drops is shown as text, with no element", () => {
+  const t = render(realPipeline(), "call <id onclick=x> now");
+  assert.equal(t.querySelectorAll("id").length, 0);
+  assert.match(t.textContent, /call <id onclick=x> now/);
+});
+
+test("a tag inside an attribute value stays as text in the attribute", () => {
+  const t = render(realPipeline(), "<a href=\"#\" title=\"<id>\">go</a>");
+  const a = t.querySelector("a");
+  assert.equal(a.getAttribute("title"), "<id>");
+  assert.equal(a.textContent, "go");
+});

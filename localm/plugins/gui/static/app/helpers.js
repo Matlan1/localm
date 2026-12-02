@@ -1227,15 +1227,37 @@ function _rememberThinkChoice(det, key, open) {
 }
 
 // Whether DOMPurify drops the element *name* but keeps its text, which is what
-// it does to a tag it does not know (`<id>`, `<T>`). Decided by sanitising a
-// probe, so the answer always matches the sanitiser. Names it keeps, and ones
-// it removes together with their content (script, style), are false.
+// it does to a tag it does not know (`<id>`, `<T>`). Decided by sanitising
+// probes, so the answer always matches the sanitiser. The HTML parser drops
+// some elements outside their parent (`tr` outside a table, `option` outside a
+// select), so the name is probed bare and inside each parent below; it counts
+// as dropped only when no probe keeps the element. Elements the sanitiser
+// removes together with their content (script, style) are not dropped-keeping-text.
+const _PROBE_PARENTS = [
+  ["", ""],
+  ["<table>", "</table>"],
+  ["<table><tbody>", "</tbody></table>"],
+  ["<table><tbody><tr>", "</tr></tbody></table>"],
+  ["<table><colgroup>", "</colgroup></table>"],
+  ["<select>", "</select>"],
+  ["<dl>", "</dl>"],
+  ["<ruby>", "</ruby>"],
+  ["<fieldset>", "</fieldset>"],
+  ["<video>", "</video>"],
+  ["<audio>", "</audio>"],
+  ["<map>", "</map>"],
+  ["<object>", "</object>"],
+  ["<ul>", "</ul>"],
+  ["<frameset>", "</frameset>"],
+];
 const _tagDroppedCache = new Map();
 function _tagIsDroppedKeepingText(name) {
   const key = name.toLowerCase();
   let dropped = _tagDroppedCache.get(key);
   if (dropped === undefined) {
-    dropped = String(DOMPurify.sanitize(`<${key}>x</${key}>`)) === "x";
+    const kept = new RegExp(`<${key}[\\s>/]`, "i");
+    dropped = String(DOMPurify.sanitize(`<${key}>x</${key}>`)) === "x"
+      && !_PROBE_PARENTS.some(([open, close]) => kept.test(String(DOMPurify.sanitize(`${open}<${key}>x</${key}>${close}`))));
     _tagDroppedCache.set(key, dropped);
   }
   return dropped;
