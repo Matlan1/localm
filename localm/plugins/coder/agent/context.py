@@ -403,6 +403,64 @@ _RUNAWAY_REPEAT_STEP = 100
 
 _log = logging.getLogger(__name__)
 
+# Complete tool calls one reply may hold before the stream is stopped, and how
+# often one same call (tool and arguments) may stand in it.
+_FLOOD_MAX_CALLS = 16
+_FLOOD_MAX_SAME_CALL = 3
+# Closing tags seen before the first count; the calls are counted again at
+# each closing tag for the first _FLOOD_EVERY_TAG counts, then at every
+# _FLOOD_COUNT_STEP closing tags.
+_FLOOD_FIRST_COUNT = 3
+_FLOOD_EVERY_TAG = 64
+_FLOOD_COUNT_STEP = 8
+_FLOOD_CLOSERS = ("</tool_call>", "</function>", "<tool_call|>", "<|/tool_call>")
+
+
+class _CallFloodGuard:
+    """Spots a reply that goes on writing tool call after tool call instead of
+    ending: ``_FLOOD_MAX_CALLS`` complete calls, or one same call written
+    ``_FLOOD_MAX_SAME_CALL`` times. ``feed`` returns a reason once it sees one,
+    else "". The calls are counted with ``parse_tool_calls`` once
+    ``_FLOOD_FIRST_COUNT`` closing tags stand in the reply, and again at each
+    later closing tag (at every ``_FLOOD_COUNT_STEP`` after
+    ``_FLOOD_EVERY_TAG`` counts)."""
+
+    def __init__(self, tool_names: set) -> None:
+        self._tool_names = tool_names
+        self._seen = ""
+        self._closers = 0
+        self._next_count = _FLOOD_FIRST_COUNT
+        self._counts = 0
+
+    def feed(self, chunk: str) -> str:
+        tail = self._seen[-16:] + chunk
+        before = sum(tail[:len(tail) - len(chunk)].count(c) for c in _FLOOD_CLOSERS)
+        self._seen += chunk
+        self._closers += sum(tail.count(c) for c in _FLOOD_CLOSERS) - before
+        if self._closers < self._next_count:
+            return ""
+        self._counts += 1
+        self._next_count = self._closers + (
+            1 if self._counts < _FLOOD_EVERY_TAG else _FLOOD_COUNT_STEP)
+        from ..parser import parse_tool_calls
+        try:
+            calls = parse_tool_calls(self._seen, tool_names=self._tool_names)
+        except Exception:
+            _log.debug("call flood guard: the count failed", exc_info=True)
+            return ""
+        if len(calls) >= _FLOOD_MAX_CALLS:
+            return f"{len(calls)} tool calls in one reply"
+        counts: dict = {}
+        for c in calls:
+            try:
+                key = (c.name, json.dumps(c.args, sort_keys=True, default=str))
+            except (TypeError, ValueError):
+                key = (c.name, repr(c.args))
+            counts[key] = counts.get(key, 0) + 1
+            if counts[key] >= _FLOOD_MAX_SAME_CALL:
+                return f"the same {c.name} call {counts[key]} times in one reply"
+        return ""
+
 
 class _RunawayGuard:
     """Spots a reply that has fallen into a loop inside an open tool call: a
@@ -2589,6 +2647,9 @@ ws     ::= [ \t\n\r]*
         # not. The loop reads it to tell a looping call from one that ran out
         # of room; it does not depend on the audit log (a no-op in privacy mode).
         self._runaway_reason = ""
+        # Why the stream was stopped after a run of complete calls, "" when it
+        # was not (_CallFloodGuard); the loop tells the model.
+        self._call_flood_reason = ""
         reasoning_parts: list[str] = []
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
@@ -2607,9 +2668,17 @@ ws     ::= [ \t\n\r]*
         def _tapped_stream():
             raw_seen = ""
             guard = _RunawayGuard(tool_names)
+            flood = _CallFloodGuard(tool_names)
             for chunk in raw_stream:
                 raw_seen += chunk
                 yield chunk
+                flooded = flood.feed(chunk)
+                if flooded:
+                    self._call_flood_reason = flooded
+                    _log.info("coder reply stopped after its calls: %s", flooded)
+                    self._audit.notice("call_flood",
+                                       f"the reply was stopped after its calls: {flooded}")
+                    return
                 runaway = guard.feed(chunk)
                 if runaway:
                     self._runaway_reason = runaway

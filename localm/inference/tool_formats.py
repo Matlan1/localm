@@ -443,6 +443,8 @@ _TAGGED_OPENER_RE = re.compile(rf"<tool_call>[ \t]*\n\s*<function=({_IDENT})>")
 _BARE_OPENER_RE = re.compile(rf"<function=({_IDENT})>")
 _PARAM_HEAD_RE = re.compile(rf"<parameter=({_IDENT})>")
 _WS = " \t\r\n"
+# Spaces or tabs the grammars allow before a parameter or </function>.
+_MAX_ITEM_INDENT = 8
 
 # Backtracks after a locally valid value end that later leads nowhere, per
 # parse_native_calls call. A rejected end that is not followed by the rest of a
@@ -610,8 +612,8 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
                     if dropped:
                         notes.append(f"{tool.name}.{key}: not enforced: {', '.join(dropped)}")
             rule = f"x-p-{i}-{j}"
-            lines.append(f'{rule} ::= {literal(f"<parameter={key}>" + chr(10))} {value} '
-                         f'{literal(chr(10) + "</parameter>" + chr(10))}')
+            lines.append(f'{rule} ::= item-ws {literal(f"<parameter={key}>" + chr(10))} '
+                         f'{value} {literal(chr(10) + "</parameter>" + chr(10))}')
             rule_of[key] = rule
         req = [rule_of[k] for k in required if k in rule_of]
         opt = [rule_of[k] for k in rule_of if k not in required]
@@ -624,8 +626,8 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
             params = "(" + " | ".join(rule_of.values()) + ")+"
         call = f"x-call-{i}"
         head = literal(f"<function={tool.name}>\n")
-        lines.append(f'{call} ::= {head} {params} "</function>"' if params
-                     else f'{call} ::= {head} "</function>"')
+        lines.append(f'{call} ::= {head} {params} item-ws "</function>"' if params
+                     else f'{call} ::= {head} item-ws "</function>"')
         calls.append(call)
     for note in notes:
         _log_info("tools: %s", note)
@@ -634,6 +636,7 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
         "x-call ::= " + " | ".join(calls),
         *lines,
         "raw-value ::= .*",
+        r"item-ws ::= [ \t]{0,8}",
         r"tc-ws ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?",
     ]
     rendered = comp.render("opt-think tc-ws x-block+")
@@ -821,8 +824,13 @@ class _Parser:
         return m.group(1), False, m.end()
 
     def _item_at(self, pos: int) -> int:
-        """Position of the next parameter or close after *pos*."""
+        """Position of the next parameter or close after *pos*: past at most
+        ``_MAX_ITEM_INDENT`` spaces and tabs under *strict*, as the grammars
+        allow, past any white space otherwise."""
         if self.strict:
+            end = min(len(self.text), pos + _MAX_ITEM_INDENT)
+            while pos < end and self.text[pos] in " \t":
+                pos += 1
             return pos
         return _skip_ws(self.text, pos)
 

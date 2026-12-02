@@ -359,6 +359,77 @@ class TestLoop:
         assert guard.feed("text" + " " * 700 + "</tool_call>") == ""
 
 
+#  A reply that goes on writing calls
+
+class TestCallFlood:
+    def _feed(self, text: str, step: int = 7) -> str:
+        from localm.plugins.coder.agent.context import _CallFloodGuard
+        guard = _CallFloodGuard(NAMES | {"read_output", "run_shell_background"})
+        for i in range(0, len(text), step):
+            reason = guard.feed(text[i:i + step])
+            if reason:
+                return reason
+        return ""
+
+    def test_the_same_call_three_times_stops_the_reply(self):
+        """The shape of the Qwen2.5-7B loop: one call, then the same read over
+        and over."""
+        start = _json_call("run_shell_background", command="python -m http.server 8777")
+        read = _json_call("read_output", id="job_1", pattern="Job ID: ([a-f0-9]+)")
+        assert self._feed(start + read * 3) == "the same read_output call 3 times in one reply"
+        assert self._feed(start + read * 2) == ""
+
+    def test_sixteen_different_calls_stop_the_reply(self):
+        calls = "".join(Q.render_call("run_shell", {"command": f"grep -c w{i} a.html"}) + "\n"
+                        for i in range(20))
+        assert self._feed(calls) == "16 tool calls in one reply"
+        assert self._feed(calls[:calls.index("w14")]) == ""
+
+    def test_closing_tags_inside_one_value_are_not_calls(self):
+        assert self._feed(_write("</tool_call>\n" * 40)) == ""
+
+    def test_the_loop_runs_the_calls_once_and_tells_the_model(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        read = _json_call("read_file", path="a.py")
+        (tmp_path / "a.py").write_text("x = 1\n")
+        agent.backend.chat_stream.side_effect = lambda *a, **k: iter(
+            [read] * 6 + ["never read"])
+        replies = iter(["Done."] * 10)
+
+        def call_llm(messages, interactive=False):
+            if agent.backend.chat_stream.call_count == 0:
+                return agent._stream_and_record(messages, on_token=lambda p: None,
+                                                on_reasoning=lambda p: None)
+            return next(replies)
+        with patch.object(agent, "_call_llm", side_effect=call_llm):
+            agent.run_task("read a.py")
+        sent = _sent(agent)
+        assert any("[stopped] Your reply was stopped after the same read_file call 3 "
+                   "times" in s for s in sent)
+        agent._audit.notice.assert_any_call(
+            "call_flood", "the reply was stopped after its calls: the same read_file "
+                          "call 3 times in one reply")
+
+
+#  An indented parameter (Qwen3-Coder-30B writes " <parameter=")
+
+class TestIndentedParameters:
+    _CALL = ("<function=write_file>\n<parameter=path>\nindex.html\n</parameter>\n"
+             " <parameter=content>\n<html>\n</html>\n</parameter>\n</function>")
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_a_space_before_a_parameter_still_ends_the_value(self, strict):
+        calls = parse_tool_calls(self._CALL, NAMES, strict=strict, bare_trigger=True)
+        assert [(c.name, c.args) for c in calls] == [
+            ("write_file", {"path": "index.html", "content": "<html>\n</html>"})]
+
+    def test_the_grammars_allow_it(self):
+        assert 'param      ::= item-ws "<parameter="' in gbnf.TOOL_CALLS_QWEN_XML
+        assert "item-ws ::= [ \\t]{0,8}" in Q.forced_grammar(
+            [tf.Tool("write_file", "", {"type": "object", "properties": {
+                "path": {"type": "string"}}, "required": ["path"]})])
+
+
 #  Q5: an ambiguous native call
 
 _TAIL = "\n</parameter>\n</function>\n</tool_call>\nrest = 1\n"

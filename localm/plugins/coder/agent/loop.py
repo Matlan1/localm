@@ -1222,6 +1222,7 @@ class _LoopMixin:
                 self._refresh_tool_format()
                 messages = self._build_messages()
                 self._runaway_reason = ""
+                self._call_flood_reason = ""
                 try:
                     response = self._call_llm(messages, interactive=interactive)
                 except (CoderServerError, ContextCapacityExceededError) as e:
@@ -1374,6 +1375,12 @@ class _LoopMixin:
                 finally:
                     self._loose_answers = {}
                 result_blocks.extend(native_notes)
+                if getattr(self, "_call_flood_reason", ""):
+                    result_blocks.append(
+                        "[stopped] Your reply was stopped after "
+                        f"{self._call_flood_reason}: only the calls up to there were "
+                        "read, and a call repeated with the same arguments ran once. "
+                        "Read the results above before you write the next call.")
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
