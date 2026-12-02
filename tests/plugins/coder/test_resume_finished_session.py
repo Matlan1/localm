@@ -358,7 +358,8 @@ def test_a_privacy_resume_of_a_saved_file_leaves_it_byte_identical(
         resumer.resume_session()
         resumer.run_task("and one more question")
     else:
-        result, _ = _cli(proj, monkeypatch, "one more question", "--resume", "--yes")
+        result, _ = _cli(proj, monkeypatch, "--mode", "privacy", "one more question",
+                         "--resume", "--yes")
         assert result.exit_code == 0, result.output
 
     assert path.is_file(), "a privacy run deleted the session it resumed"

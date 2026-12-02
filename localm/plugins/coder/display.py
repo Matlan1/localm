@@ -801,8 +801,9 @@ HELP_TEXT = """\
 [dim]Tab completes commands and project paths (where readline is available);
 REPL history persists across sessions in log/full modes, never in privacy.[/dim]
 
-[dim]Session modes (set with --mode at startup or mode = "..." in .localcoder/config.toml):
-  privacy  nothing saved automatically (default)
+[dim]Session modes (set with --mode at startup, mode = "..." in .localcoder/config.toml,
+or the coder_mode / mode settings; full when none of them names one):
+  privacy  nothing saved automatically
              - readline history suppressed (~/.python_history)
              - subprocess shell history vars zeroed (HISTFILE, HISTSIZE, …)
              - PSReadLine / bash / zsh history files scrubbed of localcoder
@@ -810,6 +811,8 @@ REPL history persists across sessions in log/full modes, never in privacy.[/dim]
              - /save requires explicit confirmation
   log      JSONL audit trail → <data dir>/sessions/
   full     JSONL audit trail + markdown transcript → .localcoder/sessions/
+             (default)
+  log and full also keep checkpoints for --resume and lessons for this project.
   Note: privacy mode cannot suppress OS process-creation logs (Event Log /
   auditd) or DNS/network logs from fetch_url.
   Online providers (--online/--anthropic) are always explicit opt-in;

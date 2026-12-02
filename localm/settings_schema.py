@@ -719,8 +719,8 @@ CORE_FIELDS: list = [
     # routes/config.py adds AFTER the admin_only strip, never cfg["mode"].
     SettingField("mode", Widget.SELECT, "Session persistence",
                  "What localm saves: privacy = nothing written automatically; log = a "
-                 "JSONL audit trail; full = log plus Markdown transcripts of chat, "
-                 "server and coder sessions (coder ones in the project).",
+                 "JSONL audit trail; full = log plus Markdown transcripts (the "
+                 "coder's in the project). The coder uses full until this is set.",
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
@@ -731,10 +731,10 @@ CORE_FIELDS: list = [
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("coder_mode", Widget.SELECT, "Coder persistence override",
-                 "Overrides Session persistence for the coder unless the project's "
-                 ".localcoder/config.toml sets a mode. An open session keeps its "
-                 "mode. The server's record only gets stricter. (inherit) = no "
-                 "override.",
+                 "Overrides Session persistence for the coder unless "
+                 ".localcoder/config.toml sets one. Open sessions keep theirs; the "
+                 "server's record only gets stricter. (inherit): Session persistence "
+                 "if set, or full.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",

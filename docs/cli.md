@@ -77,7 +77,7 @@ localm gui -H 0.0.0.0            # bind to all interfaces (requires auth key)
 localm gui --qr                  # [PoC] scannable QR of LAN URL for phones (needs a network bind)
 localm gui -p 8650               # explicit port (must be free, else errors)
 localm gui -c 8192 -g 99         # context window, GPU layers
-localm gui --mode log            # privacy (default) | log | full session persistence
+localm gui --mode log            # privacy | log | full for every surface of this server (the coder's own default is full)
 localm gui --keep-diagnostics    # keep diagnostics (hang trace, debug log) even in privacy mode
 localm gui --project D:\path\to\project   # project root that keys this instance
 localm gui --new                 # start a fresh server instead of attaching to the running one
@@ -102,7 +102,7 @@ localm serve mymodel --ctx 8192             # context window
 localm serve mymodel --gpu-layers 99        # GPU layers
 localm serve mymodel -H 0.0.0.0              # bind to all interfaces
 localm serve mymodel --debug                # debug logging
-localm serve mymodel --mode log             # privacy (default) | log | full session persistence
+localm serve mymodel --mode log             # privacy | log | full for every surface (the coder's own default is full)
 localm serve mymodel --new                  # start another server even if one already serves this project
 ```
 
@@ -938,7 +938,7 @@ localm coder doctor --model mymodel                       # check the model serv
 - `--allow-network` lets an unattended run (a TASK, nobody to confirm) use `fetch_url`, `web_search`, the browser tools and `git_push` without asking while `net_mode` is `ask`; without it they are denied, unless the `coder_unattended_network` setting is `allow` (`localm config coder_unattended_network allow`, or Settings > Plugins > Coder). It covers that run only. `net_mode` `off` still refuses them, and an interactive session still asks.
 - A one-shot TASK exits 0 when it finished and 1 when it did not (the turn limit, a circuit breaker, a tool call denied for want of `--yes`, a failed `--until` check); it then prints one line on stderr saying how it ended and how to continue. A run you stopped yourself exits 0. `--resume` with a value that cannot be a session id (a task typed right after the flag) exits 2 before anything starts.
 - `--estimate` plans only and exits (it needs a TASK, and refuses without one before it attaches to a server); `--patch-mode FILE` captures all file writes as a unified diff written to FILE (`-` for stdout); `--native-tools` uses the OpenAI-compatible tools API (automatic for `--online` and `--anthropic`).
-- `--mode privacy|log|full` (default `privacy`); `--output-format text|json|jsonl` for non-interactive runs; `-r/--resume [ID]` resumes the last saved session or the one named by ID. A run that ended normally is kept as a finished session, so `localm coder "also add X" --resume` continues that conversation (the next message goes into it), and an interrupted run resumes where it stopped; `/sessions` marks each as finished or interrupted. A project keeps its five most recent finished sessions (a session open in the GUI is never removed), and interrupted ones stay until resumed or deleted. A run without `--resume` always starts a new conversation. In `privacy` mode nothing is saved, so there is nothing to resume.
+- `--mode privacy|log|full` (default: the project's `.localcoder/config.toml` `mode`, then the `coder_mode` or `mode` setting, else `full`; see [docs/privacy.md](privacy.md)); `--output-format text|json|jsonl` for non-interactive runs; `-r/--resume [ID]` resumes the last saved session or the one named by ID. A run that ended normally is kept as a finished session, so `localm coder "also add X" --resume` continues that conversation (the next message goes into it), and an interrupted run resumes where it stopped; `/sessions` marks each as finished or interrupted. A project keeps its five most recent finished sessions (a session open in the GUI is never removed), and interrupted ones stay until resumed or deleted. A run without `--resume` always starts a new conversation. In `privacy` mode nothing is saved, so there is nothing to resume.
 - `--output-format jsonl` writes each agent event (`tool_call`, `tool_result`, `token`, `turn`, `info`, ...) to stdout as one JSON object per line as it happens, then a closing `{"type": "final", "success", "response", "turns", "total_tokens", "denied"}` line; everything else the CLI prints goes to stderr, and so it does for `--output-format json`, whose stdout is exactly the one result document. `jsonl` needs a TASK.
 - `localm coder doctor` (also `/doctor` in a session) checks the model server is reachable and accepts the key, which tool-call protocol the session uses (native tools API, or XML calls the server holds to a grammar once a call opens), the context window against the repo map, the git state, whether the verify command resolves, the project config, and that each configured MCP server starts. It starts no server of its own; it attaches to the one running for the project or to `--url`/`--port`. Exit 1 when a check fails. `--output-format json|jsonl` for scripts.
 
@@ -949,7 +949,7 @@ model. In the GUI coder, a session started without choosing a model follows
 the model selected in the sidebar the same way, while a session given a
 model is pinned to it.
 
-The agent auto-starts `localm serve` when needed and plans with tool calls: reading and searching the project, writing and patching files, running the shell and the test suite, git, web fetch and search, image generation, Knowledge-collection search, background jobs, and delegating to sub-agents. Plus any MCP server tools, plugin-exported tools, and Agent Skills available in that project. The full list is in [Built-in tools](#built-in-tools) below. It asks before destructive actions, tracks a turn budget so it asks for help instead of guessing forever, and verifies its own code changes before answering. Privacy mode is the default: nothing is persisted unless you opt into `--mode log` or `--mode full`.
+The agent auto-starts `localm serve` when needed and plans with tool calls: reading and searching the project, writing and patching files, running the shell and the test suite, git, web fetch and search, image generation, Knowledge-collection search, background jobs, and delegating to sub-agents. Plus any MCP server tools, plugin-exported tools, and Agent Skills available in that project. The full list is in [Built-in tools](#built-in-tools) below. It asks before destructive actions, tracks a turn budget so it asks for help instead of guessing forever, and verifies its own code changes before answering. It keeps its sessions by default (full mode: a checkpoint for `--resume`, an audit log, a transcript and lessons for the project); `--mode privacy`, the `coder_mode` setting or the project's `.localcoder/config.toml` keeps a session private.
 
 ### Built-in tools
 

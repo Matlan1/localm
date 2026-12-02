@@ -318,6 +318,26 @@ export function buildSettingControl(field) {
         input.appendChild(o);
       }
       input.value = value == null ? "" : String(value);
+      // A field with `chosen` keeps a pick of the default's own option: until
+      // it is chosen, a leading "default (X)" option is shown, so picking X is
+      // a change that is saved.
+      if (keepsChoice && !(field.options || []).includes("")) {
+        if (!field.chosen) {
+          const o = document.createElement("option");
+          o.value = "";
+          o.textContent = t("settings.field.defaultPlaceholder",
+            { value: String(field.shipped_default) });
+          input.insertBefore(o, input.firstChild);
+          input.value = "";
+          input.classList.add("auto-detected");
+        }
+        const shownChoice = input.value;
+        read = () => {
+          const v = input.value;
+          return v === "" || v === shownChoice ? undefined : v;
+        };
+        break;
+      }
       // A dropdown always shows SOME selected option - there is no blank state
       // to hide the default behind the way a number/text box has - so the
       // GREY CUE is visual-only (reusing/extending .auto-detected, see

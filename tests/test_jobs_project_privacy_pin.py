@@ -136,8 +136,10 @@ def test_a_project_dir_that_cannot_be_searched_runs_the_job_in_privacy(
 
 
 @pytest.mark.parametrize("global_cfg, pin, expected", [
-    ({}, "full", SessionMode.PRIVACY),
-    ({}, "log", SessionMode.PRIVACY),
+    ({}, "full", SessionMode.FULL),
+    ({}, "log", SessionMode.LOG),
+    ({"mode": "privacy"}, "full", SessionMode.PRIVACY),
+    ({"mode": "privacy"}, "log", SessionMode.PRIVACY),
     ({"coder_mode": "log"}, "full", SessionMode.LOG),
     ({"mode": "log"}, "full", SessionMode.LOG),
     ({"coder_mode": "full"}, "log", SessionMode.LOG),
@@ -174,6 +176,7 @@ def test_resolve_task_config_unattended_ignores_a_loosening_project_mode(
         home, tmp_path, monkeypatch):
     monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted", lambda cwd: True)
     from localm.plugins.coder.runner import resolve_task_config
+    _write_config(home, mode="privacy")
     proj = _project(tmp_path, 'mode = "full"\n')
 
     assert resolve_task_config(proj).session_mode == SessionMode.FULL

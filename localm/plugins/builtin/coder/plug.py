@@ -39,7 +39,7 @@ The REPL's own session controls have a web form here for the same reason
 the cwd route, /remember + /forget + /memory are the three memory routes, /bg is
 and /bg is the background route. Until now a GUI session could not revoke its
 own auto-approve, and the workaround suggested for the others (start again with
-resume) does not exist in privacy mode, which is the DEFAULT on both surfaces.
+resume) does not exist in privacy mode.
 
 Six options that were CLI-only have a web form here, per the standing
 CLI/GUI parity rule: --estimate (the estimate route), --patch-mode (the

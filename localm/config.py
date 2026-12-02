@@ -2237,15 +2237,25 @@ class _NotedWrites(dict):
 
 def config_key_stored(key: str) -> bool:
     """Whether somebody set *key* in config.json, as opposed to its default applying
-    (see _set_keys). On a running event loop the read follows ``_loop_safe_read``."""
-    return key in _loop_safe_read("config.json keys", _stored_config_keys_now)
+    (see _set_keys); False when config.json cannot be read. The read is
+    config_keys_stored_checked."""
+    return key in config_keys_stored_checked()[0]
 
 
-def _stored_config_keys_now() -> list:
-    """The keys somebody set in config.json, read on the calling thread."""
+def config_keys_stored_checked() -> tuple:
+    """``(keys, read_ok)``: the keys somebody set in config.json (see
+    config_key_stored) and whether it could be read. ``read_ok`` is False only
+    when config.json (or its ``.bak``) is present and could not be read, and
+    *keys* is then empty. On a running event loop the read follows
+    ``_loop_safe_read``."""
+    return _loop_safe_read("config.json (its set keys)", _stored_config_keys_checked_now)
+
+
+def _stored_config_keys_checked_now() -> tuple:
+    """``config_keys_stored_checked()`` read on the calling thread."""
     with _io_lock:
-        stored, _read_ok = _read_json_checked(CONFIG_FILE, {})
-    return sorted(_set_keys(stored))
+        stored, read_ok = _read_json_checked(CONFIG_FILE, {})
+    return frozenset(_set_keys(stored)), read_ok
 
 
 def _set_keys(stored) -> set:
