@@ -201,6 +201,65 @@ def native_opener_trigger(tool_names) -> Optional[str]:
     return pattern
 
 
+#  Tool-call grammars (harmony, gpt-oss)
+
+# A harmony call is its own message: <|channel|>commentary to=functions.NAME
+# <|constrain|>json<|message|>ARGS, or with the recipient in the role section,
+# <|start|>assistant to=functions.NAME<|channel|>commentary json<|message|>ARGS.
+# A message addressed to a recipient on the analysis channel is held the same
+# way, so it names one of the session's functions. The triggers fire only where
+# a message starts: at the start of the reply, or after the <|end|> of the
+# message before it. A header written inside a message (in prose, a code block
+# or reasoning) fires none. The grammar starts at the channel or role marker
+# (capture group 1); the arguments are one JSON object, after which only the end
+# of generation (<|call|>) is allowed.
+# The start of the reply is a pattern anchored at both ends, which llama.cpp
+# matches against the whole text so far: an unanchored "^" also matches after a
+# line break in the Windows runtime's regex, where a header quoted in a code
+# block stands.
+_HARMONY_HEAD_C_RE = r"(<\|channel\|>(?:commentary|analysis)[ \t]{0,4}to=[\s\S]*)"
+_HARMONY_HEAD_R_RE = r"(<\|start\|>assistant[ \t]{0,4}to=[\s\S]*)"
+HARMONY_CALL_TRIGGERS = (
+    r"^[ \t\r\n]*" + _HARMONY_HEAD_C_RE + "$",
+    r"^[ \t\r\n]*" + _HARMONY_HEAD_R_RE + "$",
+    r"<\|end\|>[ \t\r\n]*<\|start\|>assistant" + _HARMONY_HEAD_C_RE,
+    r"<\|end\|>[ \t\r\n]*" + _HARMONY_HEAD_R_RE,
+)
+
+# The header of a harmony call in its two forms, for one tool: HARMONY_HEAD_C or
+# HARMONY_HEAD_R, then the tool's name, then HARMONY_TAIL_C or HARMONY_TAIL_R.
+HARMONY_HEAD_C = r'"<|channel|>" ("commentary" | "analysis") h-sp "to=functions."'
+HARMONY_HEAD_R = r'"<|start|>assistant" h-sp "to=functions."'
+HARMONY_TAIL_C = r'h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
+HARMONY_TAIL_R = r'"<|channel|>commentary" h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
+HARMONY_RULES = r"""h-sp ::= [ \t]{0,4}
+h-analysis ::= "<|channel|>analysis<|message|>" h-body "<|end|><|start|>assistant"
+h-body ::= h-char{0,1900}
+h-char ::= [^<] | "<" [^|] | "<|" [^e]
+"""
+
+# The lazy harmony grammar when the tools' schemas give no usable grammar: a
+# call of any name whose arguments are any JSON object.
+_HARMONY_ANY_CALL = r"""
+h-call-c   ::= """ + HARMONY_HEAD_C + r""" ident """ + HARMONY_TAIL_C + r""" object
+h-call-r   ::= """ + HARMONY_HEAD_R + r""" ident """ + HARMONY_TAIL_R + r""" object
+ident      ::= [A-Za-z0-9_.-]{1,64}
+object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member     ::= string ws ":" ws value
+value      ::= object | array | string | number | "true" | "false" | "null"
+array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
+string     ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
+number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws         ::= ([ \t\n\r])*
+""".strip() + "\n" + HARMONY_RULES
+
+TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
+
+# TOOL_CALLS_HARMONY used alone (no trigger): an optional analysis message, then
+# one call on the commentary channel. The fallback of a forced harmony call.
+TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY_ANY_CALL
+
+
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is

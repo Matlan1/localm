@@ -57,6 +57,11 @@ _HARMONY_CALL_NAME_RE = re.compile(r"to=(functions\.)?([A-Za-z0-9_.-]{1,64})")
 _HARMONY_BUILTIN_RE = re.compile(r"python|(?:browser|container)\.[A-Za-z0-9_.-]*")
 # Markers that end an open harmony call message.
 _HARMONY_BOUNDARY_RE = re.compile(r"<\|(?:call|end|return|start)\|>|<\|?\s{0,4}channel")
+# Markers that end a harmony message; a <|start|> after one starts the next.
+_HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
+# The special markers of a header written inside a message, removed when that
+# header is kept as text.
+_HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
 
 # Native reasoning tags emitted without the harmony/Gemma channel wrapper.
@@ -169,11 +174,21 @@ class _ScrubState:
     model's arguments; an open think block is closed first. The block is closed
     right after the arguments' JSON object or array ends, or at the next harmony
     boundary marker. A think-close marker after a call header closed the think
-    block is rewritten to a line break. Every output character depends only on
-    the text before it."""
+    block is rewritten to a line break. A harmony final-channel switch at the
+    start of the text closes nothing, so it leaves no lone close. Every output
+    character depends only on the text before it.
+
+    A call header is a call only where a harmony message starts: at the start of
+    the text, or at a ``<|start|>`` that follows the end marker of the message
+    before it (``<|end|>``, ``<|call|>``, ``<|return|>``) with only white space
+    between. A header written inside a message (in prose, a code block or the
+    analysis text) is kept as text, its special markers removed, and is no
+    call. A marker that ends a call, standing inside the arguments of an open
+    call (in a string, or before the object closes), is removed and the call is
+    never closed, so it never runs."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
-                 "_call_ended_think")
+                 "_call_ended_think", "_msg_start", "_ended", "_tainted")
 
     def __init__(self) -> None:
         self.think = False
@@ -184,6 +199,9 @@ class _ScrubState:
         self._quote = False
         self._escape = False
         self._call_ended_think = False   # a call header closed the last think block
+        self._msg_start = True   # a harmony message may start here
+        self._ended = False      # a message end marker, then only white space
+        self._tainted = False    # a marker stood inside the open call's arguments
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
@@ -209,7 +227,10 @@ class _ScrubState:
         call's arguments. Returns how many characters that is (call
         :meth:`close` next) or -1 when all of *seg* was noted."""
         end = self._args_end(seg) if self._scan else -1
-        self.see(seg if end < 0 else seg[:end])
+        noted = seg if end < 0 else seg[:end]
+        self.see(noted)
+        if not noted.isspace() and noted:
+            self._msg_start = self._ended = False
         return end
 
     def _args_end(self, seg: str) -> int:
@@ -239,25 +260,39 @@ class _ScrubState:
         return -1
 
     def close(self) -> str:
-        """The close of the open call, noted as written."""
+        """The close of the open call, noted as written; nothing for a call
+        whose arguments held a marker."""
         self.call = self._scan = False
+        if self._tainted:
+            self._tainted = False
+            return ""
         self.see(_CALL_CLOSE)
         return _CALL_CLOSE
 
     def marker(self, m: re.Match[str]) -> str:
-        """The replacement for scrub match *m*, noted as written."""
+        """The replacement for scrub match *m*, noted as written. A marker that
+        ends a call, inside the arguments of an open call, is removed, and that
+        call is never closed (:meth:`close`): its arguments are unfinished."""
         group = str(m.lastgroup)
+        ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
+                     or _HARMONY_BOUNDARY_RE.match(m.group()) is not None)
+        if ends_call and self._scan and (self._quote or self._depth > 0):
+            self._tainted = True
+            return ""
         out = ""
-        if self.call and (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
-                          or _HARMONY_BOUNDARY_RE.match(m.group())):
+        if self.call and ends_call:
             out = self.close()
         name_match = _HARMONY_CALL_NAME_RE.search(m.group()) if group == _G_CALL else None
         name = name_match.group(2) if name_match else ""
         builtin = (name_match is not None and not name_match.group(1)
                    and _HARMONY_BUILTIN_RE.fullmatch(name) is not None)
+        source = m.group()
+        opens = self._msg_start or (self._ended and source.startswith("<|start|>"))
         if builtin:
             replacement = _SCRUB_NO_CALL_RE.sub(
                 lambda inner: _SCRUB_REPLACEMENTS[str(inner.lastgroup)], m.group())
+        elif group == _G_CALL and not opens:
+            replacement = " ".join(_HARMONY_SPECIAL_RE.sub(" ", source).split()) + " "
         elif group == _G_CALL:
             replacement = "\n" + _THINK_CLOSE if self.think else ""
             self._call_ended_think = self.think
@@ -268,9 +303,18 @@ class _ScrubState:
         elif group == _G_THINK_CLOSE and not self.think and self._call_ended_think:
             replacement = "\n"
             self._call_ended_think = False
+        elif (group == _G_THINK_CLOSE and not self.think and "final" in source
+              and not self._tail):
+            replacement = ""
         else:
             replacement = _SCRUB_REPLACEMENTS[group]
         self.see(replacement)
+        if _HARMONY_END_RE.fullmatch(source):
+            self._msg_start, self._ended = False, True
+        elif source.startswith("<|start|>") and group != _G_CALL:
+            self._msg_start, self._ended = self._msg_start or self._ended, False
+        else:
+            self._msg_start = self._ended = False
         return out + replacement
 
 

@@ -86,13 +86,19 @@ TOOL_FORMAT = "tool_format"
 TOOL_FORMAT_JSON = "json"
 # Calls as <tool_call>\n<function=NAME>\n<parameter=KEY>\nraw value\n</parameter>\n...
 TOOL_FORMAT_QWEN3_CODER_XML = "qwen3_coder_xml"
-TOOL_FORMATS = (TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML)
+# Calls as harmony messages (gpt-oss): <|start|>assistant<|channel|>commentary
+# to=functions.NAME <|constrain|>json<|message|>{...}<|call|>.
+TOOL_FORMAT_HARMONY = "harmony"
+TOOL_FORMATS = (TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMAT_HARMONY)
 
 # A template carrying all three teaches the Qwen3-Coder XML calls, unless it also
 # carries the no-newline spelling below. The same rule as llama.cpp's chat
 # template detection, compared case-sensitively as llama.cpp does.
 _QWEN3_CODER_XML_MARKERS = ("<tool_call>", "<function=", "<parameter=")
 _QWEN3_CODER_XML_NO_NEWLINE = "'<tool_call><function=' ~ tool_call.name ~ '>'"
+# A template carrying both renders a tool call as a harmony message addressed to
+# its recipient on the commentary channel.
+_HARMONY_MARKERS = ("<|start|>assistant to=", "<|channel|>commentary")
 
 # Registry-entry keys holding a capability read once at registration.
 _ENTRY_TOOL_USE_KEY = TOOL_USE
@@ -273,11 +279,15 @@ def chat_template_tool_format(template: Optional[str]) -> Optional[str]:
     ``TOOL_FORMAT_QWEN3_CODER_XML``  the template carries ``<tool_call>``,
               ``<function=`` and ``<parameter=``, and not the no-newline spelling
               ``'<tool_call><function=' ~ tool_call.name ~ '>'``.
+    ``TOOL_FORMAT_HARMONY``  the template renders a call as a harmony message
+              (``<|start|>assistant to=`` and ``<|channel|>commentary``).
     ``TOOL_FORMAT_JSON``  any other template that renders structured tool calls
               (``chat_template_tool_signal`` is True).
     ``None``  no template was read, or the template renders no tool calls."""
     if template is None:
         return None
+    if all(m in template for m in _HARMONY_MARKERS):
+        return TOOL_FORMAT_HARMONY
     if (all(m in template for m in _QWEN3_CODER_XML_MARKERS)
             and _QWEN3_CODER_XML_NO_NEWLINE not in template):
         return TOOL_FORMAT_QWEN3_CODER_XML
