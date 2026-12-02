@@ -19,7 +19,7 @@ from ..display import (
     print_tool_result, print_turn_divider, safe_markup,
 )
 from ..parser import (
-    invented_result_at, invented_result_without_call, looks_like_tool_attempt,
+    ends_in_call_opener, invented_result_at, invented_result_without_call, looks_like_tool_attempt,
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
@@ -1471,7 +1471,8 @@ class _LoopMixin:
                 leftover = strip_orphan_closers(prose)
                 cut_off = unfinished_call(prose, tool_names, cut=self._reply_cut)
                 request = getattr(self, "_last_user_request", "") or ""
-                as_command = self._tool_as_command(leftover, request, st, tool_names)
+                as_command = (demands_action(request)
+                              and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
                     st.partial_notice_count += 1
                     result_blocks.append(self._cut_off_note(cut_off, interactive))
@@ -1648,14 +1649,14 @@ class _LoopMixin:
         """Show a reply whose calls are all examples whole: the live display
         hides a call."""
         if self.on_event is not None:
-            self._emit("assistant_text", text=response)
+            self._emit("assistant_text", text=strip_provenance_tags(response))
         elif interactive:
             if getattr(self, "_streamed_to_terminal", False):
                 parts = [response[c.start:c.end].strip() for c in calls]
             else:
                 parts = [response.strip()]
             for part in parts:
-                console.print(safe_markup(part))
+                console.print(safe_markup(strip_provenance_tags(part)))
             print_info(f"({note})")
 
     def _send_example_back(self, interactive: bool) -> None:
@@ -2408,14 +2409,19 @@ class _LoopMixin:
         return any(w in names for w in _RE_TOOL_WORD.findall(request.lower()))
 
     def _tool_as_command(self, text: str, request: str, st, tool_names: set) -> bool:
-        """True when *text* writes a tool as a command in a code block
-        (``names_a_tool_as_command``) while what *request* asks for is still
-        owed: a change nothing has written yet (``_change_still_owed``), or a
-        tool run while no tool has run (``_tool_demanded``). Once that work is
-        done, such a block is a call shown to the user, as an answer that tells
-        them how to check or stop a job does, and not an attempt to call."""
-        return (demands_action(request)
-                and names_a_tool_as_command(text, tool_names)
+        """True, for a reply with no call, when *request* asks for an action and
+        *text* ends where a JSON or tool-call block opens
+        (``ends_in_call_opener``), or writes a tool as a command in a code
+        block (``names_a_tool_as_command``) while what the request asks for is
+        still owed: a change nothing has written yet (``_change_still_owed``),
+        or a tool run while no tool has run (``_tool_demanded``). Once that work
+        is done, such a block is a call shown to the user, as an answer that
+        tells them how to check or stop a job does, and not an attempt to call."""
+        if not demands_action(request):
+            return False
+        if ends_in_call_opener(text):
+            return True
+        return (names_a_tool_as_command(text, tool_names)
                 and (self._change_still_owed(request, st)
                      or self._tool_demanded(request, st)))
 

@@ -190,6 +190,12 @@ def _in_spans(spans: list[tuple[int, int]], i: int) -> bool:
 _RE_DANGLING_FENCE = re.compile(r"```[ \t]*(?:json|tool_call|tool_code)[ \t]*\s*\Z")
 
 
+def ends_in_call_opener(text: str) -> bool:
+    """True when *text* ends right after the line that opens a JSON or
+    tool-call block: what it was about to write is not there to show."""
+    return _RE_DANGLING_FENCE.search(text) is not None
+
+
 def names_a_tool_as_command(text: str, tool_names: set) -> bool:
     """True when *text* holds a fenced block that starts with one of *tool_names*
     as a command or a function call (``run_tests`` alone, ``edit_file(path=...)``,
@@ -198,7 +204,7 @@ def names_a_tool_as_command(text: str, tool_names: set) -> bool:
     Comment lines at the start of a block are skipped. Only names with an
     underscore count: ``grep`` and ``tree`` are commands of their own. Weaker
     than :func:`looks_like_tool_attempt`: such a block can be part of an answer."""
-    if _RE_DANGLING_FENCE.search(text):
+    if ends_in_call_opener(text):
         return True
     names = "|".join(re.escape(n) for n in sorted(tool_names) if "_" in n)
     if not names:

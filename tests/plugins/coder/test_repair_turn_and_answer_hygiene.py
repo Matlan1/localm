@@ -160,6 +160,16 @@ def test_a_tool_written_as_a_command_while_the_change_is_owed_gets_the_repair(tm
     assert (tmp_path / "a.txt").read_text() == "1"
 
 
+def test_a_reply_that_ends_where_a_call_opens_gets_the_repair_after_work(tmp_path):
+    (tmp_path / "a.txt").write_text("1")
+    dangling = "The file is read. Running the next step:\n" + FENCE + "json\n"
+    backend = _Backend([_xml("read_file", path="a.txt"), dangling,
+                        "It says 1.", "unused"])
+    agent = _agent(tmp_path, backend)
+    agent.run_task("Read a.txt with the read_file tool and tell me what it says.")
+    assert sum(REPAIR in t for t in _texts(agent, "user")) == 1
+
+
 # --- 2. a call the JSON grammar ended runs as a call ----------------------
 
 def test_a_grammar_ended_call_runs_with_no_extra_question(tmp_path):
@@ -327,6 +337,19 @@ def test_the_gui_stream_has_no_fence(tmp_path):
     assert "untrusted_content" not in tokens
     assert not any("untrusted_content" in str(e.get("text", "")) for e in events
                    if e.get("type") == "assistant_text")
+
+
+def test_an_answer_shown_as_examples_has_no_fence_in_the_gui(tmp_path):
+    events: list = []
+    shown = ECHOED + "\nLike this:\n" + FENCE + "json\n" + json.dumps(
+        {"name": "write_file", "args": {"path": "a.txt", "content": "1"}}) + "\n" + FENCE
+    backend = _Backend([shown, shown + "\nAgain."], check="[example]")
+    agent = _agent(tmp_path, backend, on_event=events.append)
+    agent.run_task("explain with an example how a tool call looks")
+    fixed = [e["text"] for e in events if e.get("type") == "assistant_text"]
+    assert fixed and "http://localhost:8767" in fixed[-1]
+    assert not any("untrusted_content" in t for t in fixed)
+    assert not (tmp_path / "a.txt").exists()
 
 
 def test_the_terminal_stream_has_no_fence(tmp_path):
