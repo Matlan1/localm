@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._leaked_writer_guard import leaked_writer_guard  # noqa: F401  (autouse)
+
 from localm import model_manager as mm
 from localm.config import load_registry
 from localm.model_manager import add_local
