@@ -444,6 +444,8 @@ class HTTPBackend(BaseLLMBackend):
                 self.identify()
 
     _identify_armed = False
+    # (model, tool_format_signals answer) the server gave for that model.
+    _tool_format_kept: Optional[tuple] = None
 
     @property
     def _is_local_server(self) -> bool:
@@ -779,6 +781,67 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
+    def tool_format_signals(self) -> tuple:
+        """``(tool format, template reasoning, model name)`` of this backend's
+        model, for the coder's tool-call format.
+
+        From a localm server's ``/v1/config`` (``tool_format``,
+        ``chat_template_reasoning``) when the model it reports
+        (``effective_ctx_model``) is this backend's; that answer is kept until
+        the model changes (``set_model``). While the server has not loaded the
+        model yet, a server on this machine's loopback answers from the model's
+        own file in the local registry (``capabilities.model_tool_format``), not
+        kept. ``(None, None, model)`` for any other server or a failed read."""
+        if not self._is_local_server:
+            return None, None, self._model
+        kept = self._tool_format_kept
+        if kept is not None and kept[0] == self._model:
+            return kept[1]
+        try:
+            resp = self._get(f"{self._base_url}/config")
+            body = resp.json() if resp.ok else {}
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: GET /v1/config failed (%s: %s)",
+                         type(e).__name__, e)
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        reported = body.get("effective_ctx_model")
+        key = body.get("effective_ctx_model_key")
+        fmt = body.get("tool_format")
+        mine = isinstance(reported, str) and (
+            reported == self._model or key == self._model
+            or self._model in ("", "localm"))
+        if mine and isinstance(fmt, str):
+            reasoning = body.get("chat_template_reasoning")
+            answer = (fmt, reasoning if isinstance(reasoning, bool) else None,
+                      reported or self._model)
+            self._tool_format_kept = (self._model, answer)
+            return answer
+        return self._local_registry_format()
+
+    def _local_registry_format(self) -> tuple:
+        """``(tool format, template reasoning, model)`` read from this machine's
+        registry entry of this backend's model, when the server is on the
+        loopback; ``(None, None, model)`` otherwise."""
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if (not is_loopback_host(urlsplit(self._base_url).hostname or "")
+                or self._model in ("", "localm")):
+            return None, None, self._model
+        try:
+            from localm.model_manager.capabilities import (
+                model_reasoning_capability, model_tool_format)
+            return (model_tool_format(self._model),
+                    model_reasoning_capability(self._model), self._model)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the local registry could not be read "
+                         "for %r (%s: %s)", self._model, type(e).__name__, e)
+            return None, None, self._model
+
     def _get(self, url: str, *, credentials: bool = True, timeout: float = 15,
              stream: bool = False):
         """One GET of *url* with this backend's headers (none when *credentials*
@@ -1046,8 +1109,11 @@ class HTTPBackend(BaseLLMBackend):
 
     @staticmethod
     def _tool_calls_to_xml(tool_calls: list) -> str:
-        """Convert an OpenAI tool_calls list to our internal XML format."""
+        """Convert an OpenAI tool_calls list to our internal json call format
+        (``tool_formats.JSON.render_call``)."""
         import json as _json
+
+        from localm.inference.tool_formats import JSON
         parts = []
         for tc in tool_calls:
             fn   = tc.get("function", {})
@@ -1056,9 +1122,7 @@ class HTTPBackend(BaseLLMBackend):
                 args = _json.loads(fn.get("arguments", "{}") or "{}")
             except Exception:
                 args = {}
-            parts.append(
-                f'<tool_call>\n{_json.dumps({"name": name, "args": args})}\n</tool_call>'
-            )
+            parts.append(JSON.render_call(name, args))
         return "\n".join(parts)
 
     # ------------------------------------------------------------------ #

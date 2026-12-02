@@ -755,6 +755,30 @@ def _dedupe_calls(calls: list) -> tuple[list, int]:
     return kept, len(calls) - len(kept)
 
 
+def _inline_example(fmt) -> str:
+    """A call skeleton of *fmt* for a sentence: the json one on one line
+    (``<tool_call>{"name": "TOOL_NAME", "args": {...}}</tool_call>``), the
+    native one on its own lines."""
+    from localm.inference.tool_formats import TOOL_FORMAT_JSON
+    text = fmt.placeholder()
+    return text.replace("\n", "") if fmt.name == TOOL_FORMAT_JSON else "\n" + text + "\n"
+
+
+def _likely_fault(fmt) -> str:
+    """What most likely broke an unreadable call written in *fmt*."""
+    from localm.inference.tool_formats import TOOL_FORMAT_JSON
+    if fmt.name == TOOL_FORMAT_JSON:
+        return "the JSON body was likely malformed"
+    return "a tag of the call was likely missing or misspelled"
+
+
+def _args_phrase(fmt) -> str:
+    """How the arguments of a call in *fmt* are written, for a sentence."""
+    from localm.inference.tool_formats import TOOL_FORMAT_JSON
+    if fmt.name == TOOL_FORMAT_JSON:
+        return "valid JSON args"
+    return "each argument value written as is between its tags"
+
 def _with_notices(response: str, *notices: str) -> str:
     """*response* as it is kept in the conversation, with the harness's own
     notices about how the run ended in front of it: the saved transcript cuts a
@@ -815,6 +839,15 @@ class _LoopMixin:
                                 parsed=()) -> dict: ...
 
         def _build_messages(self) -> list[dict]: ...
+
+        @property
+        def tool_format(self) -> Any: ...
+
+        def _refresh_tool_format(self) -> bool: ...
+
+        def _parse_options(self) -> dict: ...
+
+        def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
 
         _max_tokens_explicit: bool | None
         _reply_limit: int | None
@@ -1187,6 +1220,7 @@ class _LoopMixin:
                 self._maybe_compact(interactive=interactive)
 
                 # ---- call LLM -------------------------------------------
+                self._refresh_tool_format()
                 messages = self._build_messages()
                 self._runaway_reason = ""
                 try:
@@ -1216,7 +1250,8 @@ class _LoopMixin:
                 # Pass the known tool names so the name-gated formats (bare JSON
                 # and json / bare fences) are recognised.
                 tool_names = set(TOOL_REGISTRY) - self.disabled_tools
-                parsed_calls = parse_tool_calls(response, tool_names=tool_names)
+                parsed_calls = parse_tool_calls(response, tool_names=tool_names,
+                                                **self._parse_options())
                 # What follows a result the model invented is dropped, calls
                 # included. Judged on the whole reply, so a call in it is as
                 # trusted or as lenient as it was written.
@@ -1329,12 +1364,17 @@ class _LoopMixin:
                 self._emit("assistant_text",
                           text="".join(seg for seg in segments if isinstance(seg, str)))
 
+                # A native call that can be read two ways waits for the model's
+                # choice; several native edit_file calls become one change.
+                calls, native_notes = self._settle_native_calls(calls, response)
+
                 # Execute tools - run non-destructive batches in parallel
                 writes_before = self._write_total()
                 try:
                     result_blocks = self._execute_tools(calls, interactive=interactive)
                 finally:
                     self._loose_answers = {}
+                result_blocks.extend(native_notes)
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
@@ -1345,7 +1385,7 @@ class _LoopMixin:
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
                 from .execution import _FOREIGN, _call_key
-                quoted = all(id(c) in self._loose_refused
+                quoted = bool(calls) and all(id(c) in self._loose_refused
                              and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)
                 st.quotations_in_a_row = st.quotations_in_a_row + 1 if quoted else 0
                 if (st.quotations_in_a_row > 1 and self._used_tools_this_task(st)
@@ -1372,8 +1412,8 @@ class _LoopMixin:
                     result_blocks.append(
                         "[tool-call format] Write every call inside "
                         "<tool_call> and </tool_call> tags, as "
-                        '<tool_call>{"name": "TOOL_NAME", "args": {...}}'
-                        "</tool_call>: a call written as bare JSON is only run "
+                        + _inline_example(self.tool_format)
+                        + ": a call written as bare JSON is only run "
                         "after an extra check, and its quotes are not "
                         "enforced.")
                 if invented:
@@ -1410,14 +1450,14 @@ class _LoopMixin:
                                 "  Part of the reply looked like a tool call but "
                                 "could not be read, so it was not run. The model "
                                 "was told.")
+                        fmt = self.tool_format
                         result_blocks.append(
                             "[tool-call format] Part of this response looked "
                             "like another tool call, but it could not be "
-                            "parsed (the JSON body was likely malformed) - "
+                            f"parsed ({_likely_fault(fmt)}) - "
                             "it was NOT run, unlike the call(s) above. If you "
                             "still need it, re-emit just that one call in "
-                            'the exact <tool_call>\n{"name": "TOOL_NAME", '
-                            '"args": {...}}\n</tool_call> format.'
+                            f"the exact {fmt.placeholder()} format."
                         )
                     elif not st.partial_notice_cap_announced:
                         # The cap bounds repetition, not visibility: one final
@@ -1592,8 +1632,8 @@ class _LoopMixin:
             "[nothing ran] You said the tool call in your reply was an example, so "
             "nothing ran and nothing changed. If any part of the user's request "
             "asks for something to be done, do it now with a call, exactly as\n"
-            '<tool_call>\n{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
-            "</tool_call>\nIf the request only asks to be shown or told something, "
+            + self.tool_format.placeholder(filled=True)
+            + "\nIf the request only asks to be shown or told something, "
             "give your answer again.")
         note = "the model called its tool call an example, so nothing ran - asking once more"
         if interactive:
@@ -1890,12 +1930,9 @@ class _LoopMixin:
                 "[tool-call format] That looked like a tool call, "
                 "but I could not parse it. Re-emit it in EXACTLY "
                 "this format and nothing else:\n"
-                "<tool_call>\n"
-                '{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
-                "</tool_call>\n"
-                "The args must be valid JSON: use a single double-quoted "
-                'string with \\n escapes for multi-line "content" - NOT a '
-                "Python triple-quoted string. Use one of the available "
+                + self.tool_format.placeholder(filled=True) + "\n"
+                + self.tool_format.value_rule()
+                + " Use one of the available "
                 "tools by its exact name. "
                 + ("This turn is constrained: the only output accepted is a "
                    "tool call." if forced else
@@ -2434,11 +2471,10 @@ class _LoopMixin:
                 "so the task is not done. Do not describe the steps, do not hand "
                 "back a script for me to run: emit the call itself, in EXACTLY "
                 "this format:\n"
-                "<tool_call>\n"
-                '{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
-                "</tool_call>\n"
-                "Use one of the available tools by its exact name, with valid "
-                "JSON args. Emit one call now and I will run it and give you the "
+                + self.tool_format.placeholder(filled=True) + "\n"
+                "Use one of the available tools by its exact name, with "
+                + _args_phrase(self.tool_format)
+                + ". Emit one call now and I will run it and give you the "
                 "result."
                 + ("" if (self._change_still_owed(request, st)
                             or self._tool_demanded(request, st)) else

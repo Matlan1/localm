@@ -486,7 +486,8 @@ class TestJsonFormatIsTodaysCoder:
         from pathlib import Path
         loop = (Path(tf.__file__).resolve().parents[1] / "plugins" / "coder" / "agent"
                 / "loop.py").read_text(encoding="utf-8")
-        assert repr(J.placeholder(filled=True).split("\n")[1])[1:-1] in loop
+        assert "self.tool_format.placeholder(filled=True)" in loop
+        assert '{"name": "TOOL_NAME"' not in loop
         assert J.placeholder("edit_file") == (
             '<tool_call>\n{"name": "edit_file", "args": {...}}\n</tool_call>')
 
@@ -495,28 +496,44 @@ class TestJsonFormatIsTodaysCoder:
         assert J.triggers(["read_file"], reasoning=False) == [gbnf.TOOL_CALL_TRIGGER]
 
     def test_forced_grammar_equals_the_coder_s(self):
+        """The coder's forced grammar before the wiring: the server's schema
+        grammar with "arguments" renamed "args" behind an optional reasoning
+        block."""
+        from localm.inference.tool_calling import ToolChoice, tool_grammar
         from localm.plugins.coder.agent import context as ctx
         from localm.plugins.coder.agent.tooldefs import _build_openai_tool_defs
-        stub = types.SimpleNamespace(disabled_tools=frozenset(), _always_denied=lambda: [],
-                                     _force_not=frozenset())
-        theirs = ctx._ContextMixin._forced_call_grammar(stub)
         tools = [Tool(f["name"], "", f["parameters"])
                  for f in (d["function"] for d in _build_openai_tool_defs())]
-        assert J.forced_grammar(tools) == theirs
+        grammar = tool_grammar(tools, ToolChoice(kind="required"))[0]
+        grammar = re.sub(r'^(root-body(?:-\d+)?-arguments-kv ::= )"\\"arguments\\""',
+                         r'\1"\\"args\\""', grammar, flags=re.MULTILINE)
+        root, _, rest = grammar.partition("\n")
+        today = (f"root ::= opt-think tc-ws {root.removeprefix('root ::= ')}\n"
+                 + gbnf.OPT_THINK_RULES + rest)
+        assert J.forced_grammar(tools) == today
+        stub = types.SimpleNamespace(disabled_tools=frozenset(), _always_denied=lambda: [],
+                                     _force_not=frozenset(), tool_format=J)
+        stub._callable_tools = lambda but_not=frozenset(): (
+            ctx._ContextMixin._callable_tools(stub, but_not))
+        assert ctx._ContextMixin._forced_call_grammar(stub) == today
         assert ctx._OPT_THINK_RULES == gbnf.OPT_THINK_RULES
 
     def test_progress_matches_the_coder_regexes(self):
-        from localm.plugins.coder.agent import context as ctx
+        """The coder's progress regexes before the wiring."""
+        name_re = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_]+)"')
+        target_re = re.compile(r'"(?:path|command|pattern|url|task)"\s*:\s*"([^"\\]{1,48})')
         pending = '<tool_call>\n{"name": "write_file", "args": {"path": "src/a.py", "content": "x'
-        assert J.progress_name(pending) == ctx._TOOL_NAME_PROGRESS_RE.search(pending).group(1)
-        assert J.progress_target(pending) == ctx._TOOL_TARGET_PROGRESS_RE.search(pending).group(1)
+        assert J.progress_name(pending) == name_re.search(pending).group(1)
+        assert J.progress_target(pending) == target_re.search(pending).group(1)
         text = pending + '"}}\n</tool_call>' + J.example("run_shell", {"command": "ls"})
-        assert J.targets(text) == ctx._TOOL_TARGET_PROGRESS_RE.findall(text)
+        assert J.targets(text) == target_re.findall(text)
 
     def test_json_shortening_gives_today_s_result_for_today_s_keys(self):
-        from localm.plugins.coder.agent import context as ctx
+        """The coder's compaction regex before the wiring."""
+        long_arg = re.compile(
+            r'("(?:content|new_string|old_string|patch|diff|text)"\s*:\s*")((?:[^"\\]|\\.){401,})"')
         text = J.example("write_file", {"path": "a.py", "content": "c" * 1000})
-        theirs = ctx._LONG_ARG_RE.sub(
+        theirs = long_arg.sub(
             lambda mo: (f'{mo.group(1)}{mo.group(2)[:120]}'
                         f' ...[{len(mo.group(2)):,} characters dropped from '
                         'the context]"'), text)

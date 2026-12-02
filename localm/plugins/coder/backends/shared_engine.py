@@ -105,6 +105,25 @@ class SharedEngineBackend(BaseLLMBackend):
         self._cancel_reason: Optional[str] = None
         self.supports_grammar = bool(getattr(engine, "supports_grammar", False))
 
+    def tool_format_signals(self) -> tuple:
+        """``(tool format, template reasoning, model id)`` read from the chat
+        template of the engine's model file (``capabilities.path_template_signals``);
+        ``(None, None, model id)`` when it cannot be read."""
+        from pathlib import Path
+
+        from localm.model_manager.capabilities import path_template_signals
+        path = getattr(self._engine, "model_path", None)
+        if not isinstance(path, str) or not path:
+            return None, None, self._model_id
+        try:
+            _tool_use, reasoning, fmt = path_template_signals(Path(path))
+        except (OSError, ValueError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the template of %s could not be read "
+                         "(%s: %s)", path, type(e).__name__, e)
+            return None, None, self._model_id
+        return fmt, reasoning, self._model_id
+
     @property
     def engine(self):
         return self._engine

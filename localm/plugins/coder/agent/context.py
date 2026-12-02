@@ -28,10 +28,73 @@ from localm.textguard import compose, slice_guarded
 
 _JSON_WS = " \t\r\n"
 
-_TOOL_NAME_PROGRESS_RE = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_]+)"')
-_TOOL_TARGET_PROGRESS_RE = re.compile(
-    r'"(?:path|command|pattern|url|task)"\s*:\s*"([^"\\]{1,48})'
-)
+
+# The head of a native call written without its wrapper, and its longest length.
+_BARE_FN_HEAD_RE = re.compile(r"<function=([A-Za-z0-9_.-]{1,64})>")
+_MAX_FN_HEAD = len("<function=") + 64 + 1
+_NATIVE_BODY = "<function="
+
+
+def _follows_fn_head(buf: str, at: int) -> Optional[bool]:
+    """Whether a ``<parameter=`` or ``</function>`` follows the ``<function=NAME>``
+    head that ends at *at* in *buf* (after white space), as a call's body does;
+    None while *buf* ends before that is known."""
+    j = at
+    while j < len(buf) and buf[j] in _JSON_WS:
+        j += 1
+    rest = buf[j:j + 12]
+    for item in ("<parameter=", "</function>"):
+        if rest.startswith(item):
+            return True
+        if len(rest) < len(item) and item.startswith(rest):
+            return None
+    return False
+
+
+def _tagged_body_kind(buf: str) -> Optional[str]:
+    """"native" when the <tool_call>-family block at the start of *buf* holds a
+    ``<function=`` call, "json" for any other body, None while *buf* ends before
+    that is known."""
+    close = buf.find(">")
+    if close < 0:
+        return "json" if len(buf) > _MAX_FN_HEAD else None
+    j = close + 1
+    while j < len(buf) and buf[j] in _JSON_WS:
+        j += 1
+    rest = buf[j:j + len(_NATIVE_BODY)]
+    if len(rest) < len(_NATIVE_BODY) and _NATIVE_BODY.startswith(rest):
+        return None
+    return "native" if rest == _NATIVE_BODY else "json"
+
+def _other_format(fmt):
+    """The format a reply may drift into from the session's *fmt*: the native
+    one for a json session, json for a native one."""
+    from localm.inference import tool_formats as tf
+    return tf.QWEN3_CODER_XML if fmt.name == tf.TOOL_FORMAT_JSON else tf.JSON
+
+
+def _call_progress(pending: str, fmt, tool_names) -> Optional[tuple[str, str]]:
+    """``(label, detail)`` for a tool call still being written at the end of
+    *pending*, read in the session's *fmt* first and then the other format;
+    None when *pending* holds no call. A bare ``` fence or a bare
+    ``<function=`` is reported only once it names one of *tool_names*."""
+    other = _other_format(fmt)
+    tagged = "<tool_call" in pending or "<|tool_call" in pending
+    native = "<function=" in pending
+    if not (tagged or native or "```" in pending):
+        return None
+    name = fmt.progress_name(pending) or other.progress_name(pending)
+    if not ((name in tool_names) or (tagged and not name)):
+        return None
+    target = fmt.progress_target(pending) or other.progress_target(pending)
+    lines = pending.count("\\n") + pending.count("\n")
+    details = []
+    if target:
+        details.append(target)
+    if lines >= 2:
+        details.append(f"{lines} lines")
+    return (f"Preparing {name}" if name else "Preparing tool call", " · ".join(details))
+
 
 # First line of the block _compact_history appends after the prose summary.
 _WORKING_STATE_HEADER = "[Working state, recorded by the harness]"
@@ -46,9 +109,25 @@ _TOOL_RESULT_HEAD_RE = re.compile(
 # assistant message once its turn is dropped from the context.
 _MAX_KEPT_ARG_CHARS = 400
 
-_LONG_ARG_RE = re.compile(
-    r'("(?:content|new_string|old_string|patch|diff|text)"\s*:\s*")((?:[^"\\]|\\.){%d,})"'
-    % (_MAX_KEPT_ARG_CHARS + 1))
+
+
+def _call_targets(text: str) -> list[str]:
+    """Every path, command, pattern, url or task value of the calls in *text*,
+    in json and in the native format, in order."""
+    from localm.inference import tool_formats as tf
+    found = []
+    for fmt in (tf.JSON, tf.QWEN3_CODER_XML):
+        found += [(text.find(t), t) for t in fmt.targets(text)]
+    return [t for _at, t in sorted(found, key=lambda x: x[0])]
+
+
+def _shorten_call_args(text: str) -> str:
+    """*text*, an old assistant message, with every call argument value longer
+    than ``_MAX_KEPT_ARG_CHARS`` cut, in json and in the native format."""
+    from localm.inference import tool_formats as tf
+    for fmt in (tf.QWEN3_CODER_XML, tf.JSON):
+        text = fmt.shorten_args(text, _MAX_KEPT_ARG_CHARS)
+    return text
 
 # Requests from the user carried verbatim into every summary: the newest kept,
 # each cut to this many characters.
@@ -226,6 +305,8 @@ _ASIDE_MAX_TOKENS = 512
 _MAX_CALLS_ASKED = 12
 # Calls of one tool remembered as standing in text that is not the user's.
 _MAX_FOREIGN_CALLS = 500
+# Assistant messages whose rendering in the session's format is kept.
+_MAX_RERENDERED = 512
 
 
 def _answer_grammar(answers: tuple) -> str:
@@ -286,12 +367,15 @@ def _without_lines(text: str, typed: str) -> str:
 
 
 def _without_tool_docs(text: str) -> str:
-    """*text* without the documentation localm itself shows of its tools."""
+    """*text* without the documentation localm itself shows of its tools, in
+    either tool-call format."""
     if "## " in text:
+        from localm.inference import tool_formats as tf
         from ..prompts import tool_doc_block
         for name, tool in list(_agent.TOOL_REGISTRY.items()):
             if f"## {name} - " in text:
-                text = text.replace(tool_doc_block(name, tool), "")
+                for fmt in (tf.JSON, tf.QWEN3_CODER_XML):
+                    text = text.replace(tool_doc_block(name, tool, fmt), "")
     return text
 
 
@@ -303,10 +387,6 @@ def _texts_in(value) -> list:
         return [t for part in value for t in _texts_in(part)]
     return [value] if isinstance(value, str) else []
 
-
-# The key the arguments of one call object stand under in tool_grammar's output.
-_RE_ARGUMENTS_KEY = re.compile(
-    r'^(root-body(?:-\d+)?-arguments-kv ::= )"\\"arguments\\""', re.MULTILINE)
 
 # Seconds between two reports of a call that is still being written.
 _CALL_PROGRESS_INTERVAL_S = 10.0
@@ -820,7 +900,7 @@ class _ContextMixin:
             prev = msgs[i - 1] if i > 0 and msgs[i - 1].get("role") == "assistant" else None
             targets = []
             if prev is not None:
-                for t in _TOOL_TARGET_PROGRESS_RE.findall(str(prev.get("content", ""))):
+                for t in _call_targets(str(prev.get("content", ""))):
                     t = " ".join(neutralise(t).split())
                     if t and t not in targets:
                         targets.append(t)
@@ -842,11 +922,7 @@ class _ContextMixin:
                 m = msgs[i]
                 content = m.get("content", "")
                 if m.get("role") == "assistant" and isinstance(content, str):
-                    shortened = _LONG_ARG_RE.sub(
-                        lambda mo: (f'{mo.group(1)}{mo.group(2)[:120]}'
-                                    f' ...[{len(mo.group(2)):,} characters dropped from '
-                                    'the context]"'),
-                        content)
+                    shortened = _shorten_call_args(content)
                     if shortened != content:
                         msgs[i] = {**m, "content": shortened}
         if dropped:
@@ -1616,15 +1692,27 @@ ws     ::= [ \t\n\r]*
         character is ``{``, so an ordinary ```python/```diff fence is released
         immediately.
 
-        A bare, un-fenced top-level JSON object is NOT hidden here: with no
-        fence marker to anchor on, every ``{`` in prose or code would have to be
-        treated as a candidate. loop.py's post-parse "assistant_text" correction
-        is the GUI backstop for that shape; a CLI terminal has no equivalent, so
-        that one shape can still flash raw in the CLI.
+        Hides, only when *tool_names* is given:
+          - a native call written without its wrapper, ``<function=NAME>``
+            with NAME one of them, to its ``</function>``
+          - a bare, un-fenced JSON object that starts a line and whose FIRST
+            key is ``"name"`` with a value that matches one of them (the same
+            _NameKeyGate scan), to the end of the object, when
+            ``_try_parse_body`` reads it as a call of one of them. Any other
+            ``{`` is released as soon as its first key is known not to be
+            ``"name"``.
+
+        A ``<tool_call>`` whose body opens with ``<function=`` (the native
+        format) ends where ``tool_formats.parse_native_calls`` reads the call
+        to end, so a ``</tool_call>`` inside one of its values does not end
+        the hidden part. loop.py's post-parse "assistant_text" correction stays
+        the GUI backstop for any shape this misses.
 
         Yields (token, is_hidden) pairs where is_hidden=True means the token
         belongs to a tool-call block and should not be displayed.
         """
+        from localm.inference.tool_formats import parse_native_calls
+        from ..parser import _object_end_from
         def _find_first(haystack, needles, offset=0):
             best = -1
             best_len = 0
@@ -1636,18 +1724,85 @@ ws     ::= [ \t\n\r]*
 
         _FENCE = "```"
 
+        _FN_OPEN = "<function="
+        _NAME_KEY = '"name"'
+        openers = cls._TC_OPENERS + ((_FN_OPEN,) if tool_names else ())
+
         def _partial_opener_at_end(haystack):
             """Length of a trailing fragment that could grow into a
-            <tool_call>-family opener OR a bare ``` fence marker, whichever is
+            <tool_call>-family opener, a ``<function=`` opener (with
+            *tool_names*) OR a bare ``` fence marker, whichever is
             longer - a chunk boundary landing mid-marker must never be misread
             as ordinary text."""
-            max_keep = max(max(len(n) for n in cls._TC_OPENERS), len(_FENCE)) - 1
+            max_keep = max(max(len(n) for n in openers), len(_FENCE)) - 1
             for k in range(min(max_keep, len(haystack)), 0, -1):
                 tail = haystack[-k:]
-                if (any(needle.startswith(tail) for needle in cls._TC_OPENERS)
+                if (any(needle.startswith(tail) for needle in openers)
                         or _FENCE.startswith(tail)):
                     return k
             return 0
+
+        line_start = True      # the text yielded so far ends at a line start
+
+        def _out(text, hidden):
+            nonlocal line_start
+            if "\n" in text:
+                line_start = text.rsplit("\n", 1)[1].strip(" \t") == ""
+            elif text.strip(" \t"):
+                line_start = False
+            return text, hidden
+
+        def _brace_state(haystack, i):
+            """For the ``{`` at *i*: "call" when its first key is ``"name"``,
+            "more" when the text ends before that is known, else "no"."""
+            j = i + 1
+            limit = min(len(haystack), j + 40)
+            while j < limit and haystack[j] in _JSON_WS:
+                j += 1
+            if j >= len(haystack):
+                return "more"
+            if j >= limit:
+                return "no"
+            head = haystack[j:j + len(_NAME_KEY)]
+            if head == _NAME_KEY:
+                return "call"
+            if _NAME_KEY.startswith(head) and j + len(head) == len(haystack):
+                return "more"
+            return "no"
+
+        def _bare_candidates(haystack):
+            """``(kind, start)`` of the first bare call candidate in *haystack*
+            ("fn" for ``<function=``, "brace" for a ``{`` that starts a line and
+            whose first key may be ``"name"``), or None. Only with
+            *tool_names*."""
+            if not tool_names:
+                return None
+            best = None
+            fn = haystack.find(_FN_OPEN)
+            if fn != -1:
+                best = ("fn", fn)
+            i = haystack.find("{")
+            while i != -1 and (best is None or i < best[1]):
+                before = haystack[:i]
+                at_line_start = (before.rsplit("\n", 1)[1].strip(" \t") == ""
+                                 if "\n" in before
+                                 else line_start and not before.strip(" \t"))
+                if at_line_start and _brace_state(haystack, i) != "no":
+                    return ("brace", i)
+                i = haystack.find("{", i + 1)
+            return best
+
+        def _native_end(haystack, closer):
+            """Where the native call at the start of *haystack* ends: its end,
+            or -1 while no valid reading of it has arrived (a closing tag inside
+            a value being written does not end it). Read only when *closer*
+            stands in *haystack*."""
+            if closer not in haystack:
+                return -1
+            found = parse_native_calls(haystack, tool_names)
+            if found.calls and found.calls[0].start == 0:
+                return found.calls[0].end
+            return -1
 
         def _fence_header(buf, fence_start):
             """(lang, body_start) once buf[fence_start:] holds a COMPLETE
@@ -1676,23 +1831,63 @@ ws     ::= [ \t\n\r]*
         fence_state = None
         body_start = 0         # buf index where the current fence's BODY starts
         gate = None             # active _NameKeyGate while fence_state == "gating"
+        # Inside a call: "tagged" (a <tool_call>-family wrapper whose body is
+        # not yet known), "json" (closed by the first closer), "native" (a
+        # <tool_call> holding a <function= call) or "bare" (a <function= call
+        # without the wrapper).
+        call_mode = None
+        # A bare JSON object being judged: "gating" (first key "name", value
+        # being read), "object" (waiting for the object to close).
+        bare_state = None
+        bare_gate = _NameKeyGate(1)
+        names = frozenset(tool_names or ())
         for piece in pieces:
             buf += piece
             while True:
-                if not in_call and fence_state is None:
+                if not in_call and fence_state is None and bare_state is None:
                     tc_start, _ = _find_first(buf, cls._TC_OPENERS)
                     fence_start = buf.find(_FENCE)
+                    bare = _bare_candidates(buf)
+                    if bare is not None and all(
+                            s == -1 or bare[1] < s for s in (tc_start, fence_start)):
+                        kind, at = bare
+                        if at > 0:
+                            yield _out(buf[:at], False)
+                            buf = buf[at:]
+                        if kind == "brace":
+                            state = _brace_state(buf, 0)
+                            if state == "more":
+                                break
+                            bare_state = "gating"
+                            bare_gate = _NameKeyGate(1)
+                            continue
+                        m = _BARE_FN_HEAD_RE.match(buf)
+                        if m is None:
+                            if len(buf) < _MAX_FN_HEAD and ">" not in buf:
+                                break
+                            yield _out(buf[:len(_FN_OPEN)], False)
+                            buf = buf[len(_FN_OPEN):]
+                            continue
+                        follows = _follows_fn_head(buf, m.end())
+                        if follows is None:
+                            break
+                        if m.group(1) not in names or not follows:
+                            yield _out(buf[:m.end()], False)
+                            buf = buf[m.end():]
+                            continue
+                        in_call, call_mode = True, "bare"
+                        continue
                     if tc_start != -1 and (fence_start == -1 or tc_start <= fence_start):
                         if tc_start > 0:
-                            yield buf[:tc_start], False
+                            yield _out(buf[:tc_start], False)
                         buf = buf[tc_start:]
-                        in_call = True
+                        in_call, call_mode = True, "tagged"
                         continue
                     if fence_start == -1:
                         # Hold back a tail that might be a split opener
                         keep = _partial_opener_at_end(buf)
                         if len(buf) > keep:
-                            yield buf[:len(buf) - keep], False
+                            yield _out(buf[:len(buf) - keep], False)
                             buf = buf[len(buf) - keep:]
                         break
                     lang, bstart = _fence_header(buf, fence_start)
@@ -1701,25 +1896,25 @@ ws     ::= [ \t\n\r]*
                         # the fence marker, hold the marker itself back for more
                         # data.
                         if fence_start > 0:
-                            yield buf[:fence_start], False
+                            yield _out(buf[:fence_start], False)
                             buf = buf[fence_start:]
                         break
                     if bstart == -2:
                         # Not a real fence opener - release the marker and resume
                         # scanning right after it, never retrying it.
                         resume = fence_start + len(_FENCE)
-                        yield buf[:resume], False
+                        yield _out(buf[:resume], False)
                         buf = buf[resume:]
                         continue
                     if fence_start > 0:
-                        yield buf[:fence_start], False
+                        yield _out(buf[:fence_start], False)
                     buf = buf[fence_start:]
                     bstart -= fence_start
                     if lang.lower() in _EXPLICIT_FENCE_LANGS:
                         fence_state, body_start = "explicit", bstart
                     elif not tool_names:
                         # No registry to gate against - never worth waiting.
-                        yield buf[:bstart], False
+                        yield _out(buf[:bstart], False)
                         buf = buf[bstart:]
                     elif bstart >= len(buf):
                         # The header line just completed but the body's FIRST
@@ -1732,8 +1927,54 @@ ws     ::= [ \t\n\r]*
                         # Not gate-able (the body plainly is not JSON) - release
                         # the header line and go back to plain scanning, so an
                         # ordinary code fence is never delayed.
-                        yield buf[:bstart], False
+                        yield _out(buf[:bstart], False)
                         buf = buf[bstart:]
+                    continue
+
+                if bare_state == "gating":
+                    if len(buf) > cls._MAX_PENDING_FENCE_BODY:
+                        yield _out(buf, False)
+                        buf, bare_state = "", None
+                        continue
+                    verdict = _advance_name_key_gate(bare_gate, buf, names)
+                    if verdict is None:
+                        break
+                    if verdict == "release":
+                        yield _out(buf[:1], False)
+                        buf, bare_state = buf[1:], None
+                        continue
+                    bare_state = "object"
+                    continue
+
+                if bare_state == "object":
+                    end = _object_end_from(buf, 0, buf.rfind("}"))
+                    if end < 0:
+                        if len(buf) > cls._MAX_PENDING_FENCE_BODY:
+                            yield _out(buf, False)
+                            buf, bare_state = "", None
+                            continue
+                        break
+                    parsed = _try_parse_body(buf[:end], None)
+                    hide = parsed is not None and parsed[0] in names
+                    yield _out(buf[:end], hide)
+                    buf, bare_state = buf[end:], None
+                    continue
+
+                if in_call and call_mode == "tagged":
+                    kind = _tagged_body_kind(buf)
+                    if kind is None:
+                        break
+                    call_mode = kind
+                    continue
+
+                if in_call and call_mode in ("native", "bare"):
+                    closer = "</tool_call>" if call_mode == "native" else "</function>"
+                    end = _native_end(buf, closer)
+                    if end == -1:
+                        break
+                    yield _out(buf[:end], True)
+                    buf = buf[end:]
+                    in_call, call_mode = False, None
                     continue
 
                 if in_call:
@@ -1743,9 +1984,9 @@ ws     ::= [ \t\n\r]*
                     if end == -1:
                         break
                     end += end_len
-                    yield buf[:end], True
+                    yield _out(buf[:end], True)
                     buf = buf[end:]
-                    in_call = False
+                    in_call, call_mode = False, None
                     continue
 
                 if fence_state == "gating":
@@ -1753,7 +1994,7 @@ ws     ::= [ \t\n\r]*
                         # A structure that keeps returning "need more data"
                         # without ever resolving is released rather than
                         # buffered without limit.
-                        yield buf, False
+                        yield _out(buf, False)
                         buf = ""
                         fence_state = None
                         continue
@@ -1761,7 +2002,7 @@ ws     ::= [ \t\n\r]*
                     if verdict is None:
                         break
                     if verdict == "release":
-                        yield buf, False
+                        yield _out(buf, False)
                         buf = ""
                         fence_state = None
                         continue
@@ -1781,7 +2022,7 @@ ws     ::= [ \t\n\r]*
                     if len(buf) - body_start > cls._MAX_PENDING_FENCE_BODY:
                         # Never resolved - give up and show what was buffered
                         # rather than withholding it forever.
-                        yield buf, False
+                        yield _out(buf, False)
                         buf = ""
                         fence_state = None
                     break
@@ -1791,23 +2032,92 @@ ws     ::= [ \t\n\r]*
                 else:
                     parsed = _try_parse_body(buf[body_start:close], None)
                     hide = parsed is not None and parsed[0] in tool_names
-                yield buf[:end], hide
+                yield _out(buf[:end], hide)
                 buf = buf[end:]
                 fence_state = None
         if buf:
-            # Unclosed at stream end: a <tool_call>-family marker or an explicit
-            # fence keeps whatever hidden state it was in, while an unclosed
-            # name-gated fence is released.
-            yield buf, in_call or (fence_state == "explicit")
+            # Unclosed at stream end: a <tool_call>-family marker, a bare native
+            # call or an explicit fence keeps whatever hidden state it was in,
+            # while an unclosed name-gated fence or bare object is released.
+            yield _out(buf, in_call or (fence_state == "explicit"))
+
+    @property
+    def tool_format(self):
+        """The ``tool_formats.ToolFormat`` this session's calls are written in:
+        the json format until :meth:`_refresh_tool_format` resolves another."""
+        fmt = self.__dict__.get("_tool_format")
+        if fmt is None:
+            from localm.inference.tool_formats import JSON
+            return JSON
+        return fmt
+
+    def _tool_format_signals(self) -> tuple:
+        """``(detected format, template reasoning, model name)`` the backend
+        reports for its current model (``backend.tool_format_signals``);
+        ``(None, None, model id)`` for a backend that reports none."""
+        model = str(getattr(self.backend, "model_id", "") or "")
+        get = getattr(self.backend, "tool_format_signals", None)
+        if not callable(get):
+            return None, None, model
+        try:
+            got = get()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the backend could not report the "
+                         "model's format (%s: %s); json is used", type(e).__name__, e)
+            return None, None, model
+        if not (isinstance(got, tuple) and len(got) == 3):
+            return None, None, model
+        detected, reasoning, name = got
+        return (detected if isinstance(detected, str) else None,
+                reasoning if isinstance(reasoning, bool) else None,
+                name if isinstance(name, str) and name else model)
+
+    def _refresh_tool_format(self) -> bool:
+        """Resolve the session's tool format for the backend's current model from
+        the ``coder_tool_format`` setting, the model's template and the family
+        gate (``tool_formats.resolve_tool_format``). When it differs from the one
+        in use, switch to it, rebuild the system prompt, write the format and
+        its source to the debug log and the audit, and return True."""
+        from localm.debuglog import logger
+        from localm.inference import tool_formats as tf
+        try:
+            from localm.config import load_config
+            setting = load_config().get("coder_tool_format", tf.SETTING_AUTO)
+        except Exception as e:
+            logger.debug("coder tool format: the config could not be read (%s: %s); "
+                         "auto is used", type(e).__name__, e)
+            setting = tf.SETTING_AUTO
+        detected, reasoning, model = self._tool_format_signals()
+        resolved = tf.resolve_tool_format(setting, detected, model=model)
+        self._template_reasoning = reasoning
+        fmt = tf.get_format(resolved.name, resolved.batch)
+        key = (resolved.name, resolved.batch)
+        if self.__dict__.get("_tool_format_key") == key:
+            return False
+        first = "_tool_format_key" not in self.__dict__
+        self._tool_format_key = key
+        self._tool_format = fmt
+        self._tool_format_resolved = resolved
+        what = (f"tool-call format {resolved.name} for {model or 'the model'} "
+                f"(source: {resolved.source}"
+                + (f"; {resolved.note}" if resolved.note else "") + ")")
+        logger.info("coder: %s", what)
+        self._audit.notice("tool_format", what)
+        if not (first and resolved.name == tf.TOOL_FORMAT_JSON):
+            self._rebuild_system_prompt()
+        return True
 
     def _tool_call_grammar(self, *, forced: bool = False) -> Optional[tuple]:
         """(grammar, trigger_patterns) for tool-call enforcement, or None.
 
-        Returns ``(gbnf.TOOL_CALLS_ONLY, [gbnf.TOOL_CALL_TRIGGER])`` when the
+        Returns the session format's lazy grammar and triggers
+        (``tool_format.lazy_grammar()``, ``tool_format.triggers(...)``; for the
+        json format ``(gbnf.TOOL_CALLS_ONLY, [gbnf.TOOL_CALL_TRIGGER])``) when the
         ``coder_tool_grammar`` config flag is on AND the backend can enforce
         grammar. LAZY semantics: thinking and prose flow unconstrained; the
-        grammar engages only when the model itself starts a <tool_call>, from
-        which point the call must be structurally valid JSON. External API
+        grammar engages only when the model itself starts a call, from
+        which point the call must be structurally valid. External API
         backends report supports_grammar=False and are unaffected.
 
         With *forced*, returns ``(grammar, None)`` with no trigger instead, so
@@ -1832,44 +2142,51 @@ ws     ::= [ \t\n\r]*
                 return None
             if forced:
                 return self._forced_call_grammar(), None
-            from localm.inference.gbnf import TOOL_CALL_TRIGGER, TOOL_CALLS_ONLY
-            return TOOL_CALLS_ONLY, [TOOL_CALL_TRIGGER]
+            fmt = self.tool_format
+            names = sorted(set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+            return fmt.lazy_grammar(), fmt.triggers(
+                names, reasoning=getattr(self, "_template_reasoning", None))
         except Exception:
             return None
 
-    def _forced_call_grammar(self) -> str:
-        """The grammar of a turn that must be a tool call: an optional reasoning
-        block, then calls that name one of this session's tools, without those in
-        ``_force_not``, and carry its arguments. ``gbnf.TOOL_CALLS_AFTER_THINK``, which takes any name and any
-        arguments, when the tools' own schemas give no usable grammar."""
-        from localm.inference.backends.base import InvalidGrammarError
-        from localm.inference.gbnf import (
-            TOOL_CALLS_AFTER_THINK, check_grammar_structure)
-        from localm.inference.tool_calling import (
-            Tool, ToolChoice, ToolsError, tool_grammar)
+    def _callable_tools(self, but_not=frozenset()) -> list:
+        """The session's tools as ``tool_calling.Tool`` objects with their
+        parameter schemas: every built tool definition, without the disabled and
+        always-denied tools and those in *but_not*."""
+        from localm.inference.tool_calling import Tool
         from .tooldefs import _build_openai_tool_defs
-        skip = (self.disabled_tools | frozenset(self._always_denied())
-                | getattr(self, "_force_not", frozenset()))
-        tools = [Tool(name=f["name"], description="", parameters=f["parameters"])
-                 for f in (d["function"] for d in _build_openai_tool_defs())
-                 if f["name"] not in skip]
-        if not tools:
-            return TOOL_CALLS_AFTER_THINK
-        try:
-            grammar, _lazy, _triggers = tool_grammar(tools, ToolChoice(kind="required"))
-            grammar = _RE_ARGUMENTS_KEY.sub(r'\1"\\"args\\""', grammar)
-            root, _, rest = grammar.partition("\n")
-            if not root.startswith("root ::= "):
-                return TOOL_CALLS_AFTER_THINK
-            grammar = (f"root ::= opt-think tc-ws {root.removeprefix('root ::= ')}\n"
-                       + _OPT_THINK_RULES + rest)
-            check_grammar_structure(grammar)
-        except (ToolsError, InvalidGrammarError) as e:
-            from localm.debuglog import logger
-            logger.info("coder: the tools' schemas gave no usable grammar (%s); a "
-                        "forced call is not held to them", e)
-            return TOOL_CALLS_AFTER_THINK
-        return grammar
+        skip = (self.disabled_tools | frozenset(self._always_denied()) | frozenset(but_not))
+        return [Tool(name=f["name"], description="", parameters=f["parameters"])
+                for f in (d["function"] for d in _build_openai_tool_defs())
+                if f["name"] not in skip]
+
+    def _forced_call_grammar(self) -> str:
+        """The grammar of a turn that must be a tool call, in the session's
+        format (``tool_format.forced_grammar``): an optional reasoning block,
+        then calls that name one of this session's tools, without those in
+        ``_force_not``, and carry its arguments. A static grammar that takes any
+        name and any arguments when the tools' own schemas give no usable
+        grammar."""
+        return self.tool_format.forced_grammar(
+            self._callable_tools(getattr(self, "_force_not", frozenset())))
+
+    def _call_schemas(self) -> dict:
+        """``{tool name: parameters schema}`` of every built tool definition,
+        which types the values of a native call."""
+        from .tooldefs import _build_openai_tool_defs
+        return {f["name"]: f["parameters"]
+                for f in (d["function"] for d in _build_openai_tool_defs())}
+
+    def _parse_options(self) -> dict:
+        """Keyword arguments of ``parse_tool_calls`` for the reply just made: the
+        tools' schemas, and the strict native reading when that reply was made
+        under a native grammar (``_reply_grammar``), with the bare opener when
+        its trigger was armed."""
+        from localm.inference.tool_formats import TOOL_FORMAT_QWEN3_CODER_XML
+        grammar = getattr(self, "_reply_grammar", None)
+        native = bool(grammar) and grammar[0] == TOOL_FORMAT_QWEN3_CODER_XML
+        return {"schemas": self._call_schemas(), "strict": native,
+                "bare_trigger": native and bool(grammar and grammar[1])}
 
     def _ask_if_calls_meant(self, calls: list, response: str = "",
                             parsed=()) -> dict:
@@ -1988,6 +2305,59 @@ ws     ::= [ \t\n\r]*
         if self.stop_pending or answer not in answers:
             return ""
         return answer
+
+    def _ask_call_choice(self, call, reply: str) -> tuple[str, list]:
+        """The model's answer to ``tool_formats.choice_message`` for the native
+        *call* (a ``NativeCall``) of its *reply*: ``("A" or "B", [])``, or
+        ``("", calls)`` with the calls of a reply that writes the call again,
+        or ``("", [])`` for any other reply, a failed request or a stop. Held to
+        the session format's choice grammar where the backend can force one, and
+        not kept in the conversation."""
+        from localm.inference import tool_formats as tf
+        from ..parser import parse_tool_calls
+        if self.stop_pending:
+            return "", []
+        question = tf.choice_message(call)
+        messages = self._build_messages()
+        if messages[-1].get("role") != "assistant":
+            messages.append({"role": "assistant", "content": reply})
+        messages.append({"role": "user", "content": question})
+        kw = dict(self.gen_kwargs)
+        if self.can_force_tool_calls():
+            kw["grammar"] = self.tool_format.choice_grammar(
+                self._callable_tools(), with_b=call.alternative is not None)
+        kw["temperature"] = 0.0
+        self._emit("status", code=None, text=(
+            f"asking the model which reading of its {call.name} call it meant"))
+        try:
+            said = self.backend.chat(messages, **kw)
+            self._accumulate_usage()
+        except Exception as e:
+            from ..backends.http import CoderServerError
+            if not (isinstance(e, CoderServerError)
+                    and self._disable_grammar_on_unsupported(e)):
+                from localm.debuglog import logger
+                logger.warning("coder: the choice for an ambiguous %s call failed: %r",
+                               call.name, e)
+            self._audit.notice("ambiguous_call",
+                               f"asking about {call.name} failed: {e}")
+            return "", []
+        said = said if isinstance(said, str) else ""
+        if self.stop_pending:
+            return "", []
+        answer = tf.read_choice(said)
+        if answer == "B" and call.alternative is None:
+            answer = None
+        if answer:
+            return answer, []
+        names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        calls = [c for c in parse_tool_calls(said, tool_names=names,
+                                             schemas=self._call_schemas())
+                 if not c.lenient and not c.in_reasoning]
+        for c in calls:
+            if c.native is not None and (c.native.ambiguous or c.native.unchecked):
+                return "", []
+        return "", calls
 
     def _never_meant(self, call) -> str:
         """Why *call*, written as plain JSON, never counts as meant whatever the
@@ -2170,17 +2540,22 @@ ws     ::= [ \t\n\r]*
         (see :meth:`_tool_call_grammar`).
 
         ``_force_tool_grammar`` selects the FORCED variant for a single turn.
-        Reading it here is side-effect free: the flag is set and cleared by the
-        escalation ladder in loop.py, which owns the one-shot semantics."""
+        The flag is set and cleared by the escalation ladder in loop.py, which
+        owns the one-shot semantics. Records in ``_reply_grammar`` the format of
+        the grammar the request carries and whether a second trigger (the native
+        opener) was armed, or None for a request without a grammar
+        (see :meth:`_parse_options`)."""
         kw = dict(self.gen_kwargs)
         pair = self._tool_call_grammar(
             forced=bool(getattr(self, "_force_tool_grammar", False)))
+        self._reply_grammar = None
         if pair and "grammar" not in kw:
             grammar, triggers = pair
             kw["grammar"] = grammar
             if triggers:
                 kw["grammar_triggers"] = triggers
                 kw["grammar_lazy"] = True
+            self._reply_grammar = (self.tool_format.name, len(triggers or ()) > 1)
         limit = getattr(self, "_reply_limit", None)
         if isinstance(limit, int) and isinstance(kw.get("max_tokens"), int):
             kw["max_tokens"] = max(kw["max_tokens"], limit)
@@ -2244,28 +2619,14 @@ ws     ::= [ \t\n\r]*
                         f"the reply was stopped inside a tool call: {runaway}")
                     return
                 if self.stop_pending or (
-                        "<tool_result" in chunk or "<tool_result" in raw_seen[-60:]
+                        "<tool_res" in chunk or "<tool_res" in raw_seen[-60:]
                         ) and invented_result_at(raw_seen, tool_names) >= 0:
                     return
                 if on_tool_progress is not None and len(raw_seen) - len(full) >= 12:
-                    pending = raw_seen[len(full):]
-                    tagged = "<tool_call" in pending or "<|tool_call" in pending
-                    if tagged or "```" in pending:
-                        m_name = _TOOL_NAME_PROGRESS_RE.search(pending)
-                        t_name = m_name.group(1) if m_name else ""
-                        # A bare ``` fence is reported only once it names a
-                        # tool; an ordinary code block is just held text.
-                        if (t_name in tool_names) or (tagged and not t_name):
-                            m_tgt = _TOOL_TARGET_PROGRESS_RE.search(pending)
-                            tgt = m_tgt.group(1) if m_tgt else ""
-                            lines = pending.count("\\n") + pending.count("\n")
-                            lbl = f"Preparing {t_name}" if t_name else "Preparing tool call"
-                            details = []
-                            if tgt:
-                                details.append(tgt)
-                            if lines >= 2:
-                                details.append(f"{lines} lines")
-                            on_tool_progress(lbl, " · ".join(details))
+                    progress = _call_progress(raw_seen[len(full):], self.tool_format,
+                                              tool_names)
+                    if progress is not None:
+                        on_tool_progress(*progress)
 
         try:
             # _llm_kwargs, not raw gen_kwargs: every dispatch branch gets the lazy
@@ -2485,10 +2846,40 @@ ws     ::= [ \t\n\r]*
         compaction (see ``_compact_to``), so every turn of a session shares the
         same prompt prefix.
         """
+        fmt = self.tool_format
         return [
             {"role": "system", "content": self._system_prompt},
-            *self._messages,
+            *(self._in_session_format(m, fmt) for m in self._messages),
         ]
+
+    def _in_session_format(self, message: dict, fmt) -> dict:
+        """*message* as it is sent: an assistant message whose calls are written
+        in another format than *fmt* gets those calls written in *fmt*
+        (``tool_formats.rerender_calls``); every other message, and a call
+        already in *fmt*, stays as it is. In a json session only native calls
+        are rewritten. A call inside reasoning, and a loosely written call, stay
+        as written. Answers are kept per format and text."""
+        content = message.get("content")
+        if message.get("role") != "assistant" or not isinstance(content, str) or not content:
+            return message
+        from localm.inference import tool_formats as tf
+        if fmt.name == tf.TOOL_FORMAT_JSON and tf.gbnf.NATIVE_OPENER not in content:
+            return message
+        cache = self.__dict__.setdefault("_rerendered", {})
+        key = (fmt.name, content)
+        new = cache.get(key)
+        if new is None:
+            from ..parser import parse_tool_calls
+            names = set(_agent.TOOL_REGISTRY)
+            spans = [(c.start, c.end, c.name, c.args)
+                     for c in parse_tool_calls(content, tool_names=names)
+                     if c.raw and c.end > c.start and not c.lenient and not c.in_reasoning
+                     and (fmt.name != tf.TOOL_FORMAT_JSON or c.native is not None)]
+            new = tf.rerender_calls(content, spans, fmt) if spans else content
+            if len(cache) >= _MAX_RERENDERED:
+                cache.clear()
+            cache[key] = new
+        return message if new == content else {**message, "content": new}
 
     def _add_user(self, content: str) -> None:
         self._messages.append({"role": "user", "content": content})

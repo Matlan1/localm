@@ -56,6 +56,42 @@ SETTING_VALUES = (SETTING_AUTO, TOOL_FORMAT_JSON)
 SOURCE_OVERRIDE = "override"
 SOURCE_TEMPLATE = "template"
 SOURCE_UNKNOWN = "unknown"
+SOURCE_FAMILY = "family"
+
+# The model families measured with their native format, each by the markers
+# its model names carry (lower case, matched as substrings of
+# ``model_family.family_text``).
+NATIVE_FAMILY_MARKERS: dict[str, tuple[str, ...]] = {
+    "qwen3-coder": ("qwen3-coder", "qwen3_coder", "qwen3coder"),
+    "qwen3.5": ("qwen3.5", "qwen3_5", "qwen35"),
+    "nanbeige": ("nanbeige",),
+}
+# The families whose native format passed the measurement in
+# dev-notes, mapped to how the native prompt asks for several edits in one
+# reply: BATCH_EDIT_FILE (several edit_file calls), BATCH_EDIT_FILES (one
+# edit_files call) or BATCH_BOTH. A native template of any other family runs
+# in json under "auto".
+BATCH_BOTH = "both"
+BATCH_EDIT_FILE = "edit_file"
+BATCH_EDIT_FILES = "edit_files"
+NATIVE_PASSED_FAMILIES: dict[str, str] = {}
+
+
+def native_family(model: str) -> Optional[str]:
+    """The measured family *model* (a model name) belongs to, or None."""
+    from localm.inference.model_family import family_text
+    try:
+        text = family_text(model).lower()
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("tool format: the first name of %r could not be read (%s: %s); "
+                     "its family is read from the name as given", model,
+                     type(e).__name__, e)
+        text = (model or "").lower()
+    for family, markers in NATIVE_FAMILY_MARKERS.items():
+        if any(m in text for m in markers):
+            return family
+    return None
 
 
 @dataclass(frozen=True)
@@ -70,15 +106,23 @@ class ResolvedFormat:
     name: str
     source: str
     note: str = ""
+    batch: str = BATCH_BOTH
 
 
-def resolve_tool_format(setting: Any, detected: Optional[str]) -> ResolvedFormat:
+def resolve_tool_format(setting: Any, detected: Optional[str],
+                        model: Optional[str] = None) -> ResolvedFormat:
     """The format for a session from the ``coder_tool_format`` *setting* and the
     format *detected* from the model's template (``None`` when unknown).
 
     ``"json"`` always wins. ``"auto"`` takes *detected* when it is one of
     ``TOOL_FORMATS``, else json. Any other setting value is read as ``"auto"``
-    and named in ``note``."""
+    and named in ``note``.
+
+    With *model* (the model's name), a detected native format is taken only
+    when the model's family (:func:`native_family`) is one of
+    ``NATIVE_PASSED_FAMILIES``; otherwise the result is json with source
+    ``"family"`` and a ``note`` naming why. ``batch`` is then the family's way
+    to ask for several edits."""
     note = ""
     if setting == TOOL_FORMAT_JSON:
         return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_OVERRIDE)
@@ -86,7 +130,18 @@ def resolve_tool_format(setting: Any, detected: Optional[str]) -> ResolvedFormat
         note = (f"coder_tool_format is {setting!r}, which is not one of "
                 f"{', '.join(SETTING_VALUES)}; it is read as {SETTING_AUTO!r}")
     if detected in TOOL_FORMATS:
-        return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note)
+        if model is None or detected == TOOL_FORMAT_JSON:
+            return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note)
+        family = native_family(model)
+        batch = NATIVE_PASSED_FAMILIES.get(family or "")
+        if batch is None:
+            why = (f"the {family} family has not passed the native-format measurement"
+                   if family else "the model belongs to no family measured in the "
+                   "native format")
+            gate = (f"the template teaches {detected}, but {why}, so json is used")
+            return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_FAMILY,
+                                  "; ".join(n for n in (note, gate) if n))
+        return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note, batch)
     return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_UNKNOWN, note)
 
 
@@ -347,11 +402,19 @@ several lines
 Write each value exactly as it is between its tags, with no quotes around it
 and no escaping inside it: code, quotes, backslashes and newlines are written
 as they are. A list or object value is written as JSON.
-To change several places at once, write several edit_file calls one after
-another in one reply: they are applied together, all of them or none. edit_files
-takes its edits as a JSON list and suits short edits.
+{{batch}}
 
 {_RESULT_LINES}"""
+
+_NATIVE_BATCH_TEXT = {
+    "both": ("To change several places at once, write several edit_file calls one after\n"
+             "another in one reply: they are applied together, all of them or none. edit_files\n"
+             "takes its edits as a JSON list and suits short edits."),
+    "edit_file": ("To change several places at once, write several edit_file calls one\n"
+                  "after another in one reply: they are applied together, all of them or none."),
+    "edit_files": ("To change several places at once, use one edit_files call: its edits\n"
+                   "are a JSON list, applied together, all of them or none."),
+}
 
 _NATIVE_TOOL_BLOCK_SMALL = f"""\
 {_HEAD}Call a tool using this EXACT format:
@@ -407,10 +470,13 @@ class QwenXmlFormat(ToolFormat):
     openers = (_TC_OPEN, gbnf.NATIVE_OPENER)
     closers = (_TC_CLOSE, _FN_CLOSE)
 
+    def __init__(self, batch: str = BATCH_BOTH) -> None:
+        self.batch = batch if batch in _NATIVE_BATCH_TEXT else BATCH_BOTH
+
     def prompt_block(self, family: str) -> str:
         if family == "small":
             return _NATIVE_TOOL_BLOCK_SMALL
-        return _NATIVE_TOOL_BLOCK
+        return _NATIVE_TOOL_BLOCK.replace("{batch}", _NATIVE_BATCH_TEXT[self.batch])
 
     def catalogue_example(self, name: str, args: dict) -> str:
         return self.render_call(name, args)
@@ -590,8 +656,15 @@ QWEN3_CODER_XML = QwenXmlFormat()
 _FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML)}
 
 
-def get_format(name: Optional[str]) -> ToolFormat:
-    """The :class:`ToolFormat` named *name*; the json format for any other name."""
+_NATIVE_BY_BATCH = {b: (QWEN3_CODER_XML if b == BATCH_BOTH else QwenXmlFormat(b))
+                    for b in _NATIVE_BATCH_TEXT}
+
+
+def get_format(name: Optional[str], batch: str = BATCH_BOTH) -> ToolFormat:
+    """The :class:`ToolFormat` named *name*; the json format for any other name.
+    *batch* picks how the native prompt asks for several edits (``BATCH_*``)."""
+    if name == TOOL_FORMAT_QWEN3_CODER_XML:
+        return _NATIVE_BY_BATCH.get(batch, QWEN3_CODER_XML)
     return _FORMATS.get(name or "", JSON)
 
 
