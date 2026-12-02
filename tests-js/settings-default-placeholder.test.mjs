@@ -316,3 +316,46 @@ test("an untouched field sends nothing, chosen or not", async () => {
     assert.deepEqual(patches, []);
   }
 });
+
+// ---------------------------------------------------------------- //
+//  A SELECT whose setting is a choice even at the default value     //
+// ---------------------------------------------------------------- //
+
+function modeSchema(value, chosen) {
+  return { fields: [{ key: "mode", widget: "select", label: "Session persistence",
+    help: "", group: "Privacy", owner: "core", options: ["privacy", "log", "full"],
+    default: value, shipped_default: "privacy", chosen }] };
+}
+
+async function saveMode(schema, value) {
+  const patches = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(schema, patches) });
+  await render(win);
+  const sel = win.document.querySelector('select[data-key="mode"]');
+  const shown = sel.value;
+  const labels = [...sel.options].map((o) => o.textContent);
+  if (value !== undefined) {
+    sel.value = value;
+    sel.dispatchEvent(new win.Event("change"));
+  }
+  runScript(win, 'saveSettingsSection([...document.querySelectorAll(".settings-section")]' +
+    '.find((s) => s.querySelector(\'[data-key="mode"]\')).dataset.sec);');
+  await new Promise((r) => setTimeout(r, 0));
+  return { shown, labels, patches };
+}
+
+test("an unchosen default SELECT offers the default as its own option and saves picking it", async () => {
+  const { shown, labels, patches } = await saveMode(modeSchema("privacy", false), "privacy");
+  assert.equal(shown, "", "nothing chosen is shown as the default option");
+  assert.match(labels[0], /default \(privacy\)/);
+  assert.deepEqual(patches, [{ mode: "privacy" }]);
+});
+
+test("a chosen SELECT shows its choice and an untouched one sends nothing", async () => {
+  for (const [value, chosen] of [["privacy", true], ["privacy", false], ["log", true]]) {
+    const { shown, labels, patches } = await saveMode(modeSchema(value, chosen));
+    assert.equal(shown, chosen ? value : "");
+    assert.equal(labels.length, chosen ? 3 : 4);
+    assert.deepEqual(patches, []);
+  }
+});

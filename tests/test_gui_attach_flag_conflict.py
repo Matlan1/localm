@@ -71,6 +71,73 @@ def test_gui_explicit_mode_is_refused(running):
     assert "attaching" not in flat
 
 
+def _running_modes(monkeypatch, mode):
+    monkeypatch.setattr(
+        "localm.plugins.gui.cli._running_session_modes",
+        lambda existing: {"effective_mode": mode, "effective_chat_mode": mode,
+                          "effective_coder_mode": mode})
+
+
+@pytest.mark.parametrize("stored, says", [
+    ({"mode": "privacy"}, "session persistence setting privacy"),
+    ({"coder_mode": "privacy"}, "coder persistence setting privacy"),
+])
+def test_a_chosen_mode_the_running_server_does_not_apply_is_refused(
+        running, monkeypatch, stored, says):
+    from localm.config import update_config
+    update_config(lambda c: c.update(stored))
+    _running_modes(monkeypatch, "log")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    flat = _flat(result.output)
+    assert result.exit_code == 1, result.output
+    assert says in flat and "log mode" in flat
+    assert "attaching" not in flat
+
+
+def test_an_inherited_localm_mode_the_running_server_does_not_apply_is_refused(
+        running, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    _running_modes(monkeypatch, "log")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    flat = _flat(result.output)
+    assert result.exit_code == 1, result.output
+    assert "localm_mode=privacy" in flat and "log mode" in flat
+    assert "attaching" not in flat
+
+
+def test_an_inherited_localm_mode_the_running_server_applies_still_attaches(
+        running, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "log")
+    _running_modes(monkeypatch, "log")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    assert result.exit_code == 0, result.output
+    assert "attaching" in _flat(result.output)
+
+
+def test_an_unreadable_config_is_privacy_for_the_attach(running, monkeypatch):
+    from localm.config import CONFIG_FILE
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text("{ not json", encoding="utf-8")
+    _running_modes(monkeypatch, "full")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    flat = _flat(result.output)
+    assert result.exit_code == 1, result.output
+    assert "unreadable config.json (privacy)" in flat and "full mode" in flat
+    assert "attaching" not in flat
+
+
+@pytest.mark.parametrize("stored", [{}, {"coder_mode": "log", "mode": "log"}])
+def test_an_unchosen_or_applied_mode_still_attaches(running, monkeypatch, stored):
+    if stored:
+        from localm.config import update_config
+        update_config(lambda c: c.update(stored))
+    _running_modes(monkeypatch, "log")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    flat = _flat(result.output)
+    assert result.exit_code == 0, result.output
+    assert "attaching" in flat
+
+
 def test_gui_same_port_still_attaches(running):
     # Re-passing the port the server is already on is harmless: attach, do not refuse.
     result = CliRunner().invoke(guicli.main, ["--port", "8793", "--no-browser"])

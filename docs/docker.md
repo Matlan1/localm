@@ -155,8 +155,9 @@ The server runs as user `localm` (uid 10001). A named volume is owned by that us
 automatically. For a bind mount, make the directory writable by uid 10001
 (`chown 10001 <dir>`) or run with `--user`.
 
-Session persistence defaults to privacy mode (nothing is saved). Change it with
-`--mode` or in the settings, as on any other install.
+Session persistence defaults to privacy mode (nothing is saved) for chat and the
+server, and to full mode for the coder, as on any other install. Change it with
+`--mode` or in the settings.
 
 ## Updating
 

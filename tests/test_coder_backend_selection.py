@@ -342,9 +342,12 @@ def test_route_refuses_a_cloud_session_in_privacy_and_creates_nothing(
         tmp_path, monkeypatch):
     """The whole point of the gate, at the layer it has to hold: a refused
     session must NOT exist afterwards, and must not have been quietly downgraded
-    to the local model. Privacy is the DEFAULT, so this request sets no mode."""
+    to the local model. The coder's privacy mode comes from the setting, so this
+    request sets no mode."""
     app, proj, owner = _coder_app(tmp_path, monkeypatch)
     _no_netpolicy(monkeypatch)
+    from localm.config import update_config
+    update_config(lambda c: c.__setitem__("coder_mode", "privacy"))
     with TestClient(app) as client:
         r = client.post("/api/coder/sessions", headers=owner,
                         json={"cwd": str(proj), "backend": "openai",
