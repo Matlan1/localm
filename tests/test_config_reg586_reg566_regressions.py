@@ -27,6 +27,7 @@ import pytest
 
 import localm.config as cfg
 import localm.storekit as storekit
+from tests._thread_sleep import own_thread_only
 
 
 @pytest.fixture()
@@ -154,7 +155,7 @@ def test_released_lock_is_forgotten_so_a_later_leak_is_not_read_as_ours(home, ca
 def no_sleep(monkeypatch):
     """Record every backoff instead of actually stalling the test ~1s."""
     slept = []
-    monkeypatch.setattr(cfg.time, "sleep", lambda s: slept.append(s))
+    monkeypatch.setattr(cfg.time, "sleep", own_thread_only(lambda s: slept.append(s)))
     return slept
 
 

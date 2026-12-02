@@ -21,6 +21,13 @@ from localm import scopes as S
 from localm.inference import ollama_protocol as P
 from localm.inference.http_server import create_app
 from tests._gbnf_matcher import Grammar
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
+
 
 MODEL = "test-model"
 TINY_PNG = base64.b64encode(

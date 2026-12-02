@@ -24,6 +24,7 @@ import localm
 from localm import install_manifest, procs
 from localm.update_mechanism import disk, job, mover, restoring, shared
 from tests import _update_mechanism as um
+from tests._thread_sleep import own_thread_only
 from tests._fake_clone import CREATE_NO_WINDOW, make_windows_clone, venv_launcher
 
 REPO = Path(__file__).resolve().parents[1]
@@ -1063,7 +1064,7 @@ def test_at_a_terminal_a_lock_this_account_may_not_open_ends_the_wait(inst, monk
     monkeypatch.setattr(localm, "_NAME_S", 0.0)
     monkeypatch.setattr(localm, "_tty", lambda stream: True)
     monkeypatch.setattr(localm, "_put_back", lambda *a: ran_.append("restore") or 1)
-    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", own_thread_only(sleep))
     monkeypatch.setattr(localm.os, "open", open_)
     with pytest.raises(SystemExit) as end:
         localm._gate()
@@ -1097,7 +1098,7 @@ def test_what_cannot_be_written_is_said_once(inst, monkeypatch):
         made.append("slept")
         if made.count("slept") > 3:
             raise KeyboardInterrupt
-    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", own_thread_only(sleep))
     with job.Lock(inst.root), pytest.raises(SystemExit):
         localm._gate(procs.Entry(os.getpid(), "1", "gui"))
     assert len(made) == 5 and made[1:] == ["slept"] * 4

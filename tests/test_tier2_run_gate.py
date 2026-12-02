@@ -14,6 +14,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+from tests._thread_sleep import own_thread_only
 
 _PATH = Path(__file__).resolve().parent.parent / "scripts" / "tier2_gpu_split" / "run_gate.py"
 if not _PATH.is_file():
@@ -77,7 +78,7 @@ def test_wait_for_ssh_bounds_every_attempt_by_its_own_remaining_deadline(monkeyp
         return _Result()
 
     monkeypatch.setattr(run_gate.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(run_gate.time, "sleep", clock.sleep)
+    monkeypatch.setattr(run_gate.time, "sleep", own_thread_only(clock.sleep))
     monkeypatch.setattr(run_gate, "ssh_run", fake_ssh_run)
 
     with pytest.raises(run_gate.GateError):
@@ -104,7 +105,7 @@ def test_lambda_wait_for_active_bounds_every_poll_by_its_own_remaining_deadline(
         return {"data": []}  # instance never appears -> keeps polling until timeout
 
     monkeypatch.setattr(run_gate.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(run_gate.time, "sleep", clock.sleep)
+    monkeypatch.setattr(run_gate.time, "sleep", own_thread_only(clock.sleep))
     monkeypatch.setattr(run_gate, "_lambda_request", fake_lambda_request)
 
     with pytest.raises(run_gate.GateError):

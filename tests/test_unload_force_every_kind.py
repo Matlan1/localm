@@ -24,6 +24,12 @@ from localm.inference import http_server as hs
 from localm.inference import reranker as rr
 from localm.inference import residency
 from localm.inference import speech
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 class FakeEngine:

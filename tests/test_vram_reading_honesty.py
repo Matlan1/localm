@@ -26,6 +26,14 @@ from fastapi.testclient import TestClient
 from localm.discover import GPU_PROBE_BUSY, GPU_PROBE_OK, GPU_PROBE_TIMEOUT
 from localm.inference.http_server import create_app
 from localm.vram import _live_free_vram_bytes, wait_for_vram_release
+import pytest
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
+
 
 GB = 1024 ** 3
 

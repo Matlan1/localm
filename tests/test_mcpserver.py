@@ -14,6 +14,12 @@ from localm.plugins.mcpserver.server import (
     MCPStdioServer,
     build_tools,
 )
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

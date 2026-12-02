@@ -27,6 +27,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localm.media import comfy_client as cc
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
+
 
 _STANDIN = textwrap.dedent('''
     import http.server

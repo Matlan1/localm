@@ -9,6 +9,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from localm.inference.backends.gguf import GgufBackend
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 def _backend(tmp_path, size_bytes=80_000_000, n_gpu_layers=99, n_ctx=4096):
