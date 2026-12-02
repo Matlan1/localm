@@ -102,12 +102,10 @@ def bad_args_message(name: str, tool_def, args: dict,
     if len(missing) == 1 and len(unknown) == 1:
         lines.append(f"You sent `{unknown[0]}`; the tool wants `{missing[0]}`. "
                      "Send it under that name.")
-    from localm.inference.tool_formats import JSON, TOOL_FORMAT_JSON
+    from localm.inference.tool_formats import JSON
     from .prompts import _example_args
     fmt = tool_format or JSON
-    where = ("inside \"args\"" if fmt.name == TOOL_FORMAT_JSON
-             else "in its own <parameter=NAME> tag")
-    lines.append(f"Every argument goes {where}, and text written outside the "
+    lines.append(f"Every argument goes {fmt.args_place()}, and text written outside the "
                  "call is not passed to the tool. For example:\n"
                  + fmt.example(name, _example_args(name, tool_def)))
     return "\n".join(lines)

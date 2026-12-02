@@ -62,7 +62,12 @@ def allowed(sampler, token):
 
 out = []
 for case in json.loads(sys.stdin.read()):
-    sampler = api.llama_sampler_init_grammar(vocab, case["grammar"].encode(), b"root")
+    if case.get("triggers"):
+        sampler = api.llama_sampler_init_grammar_lazy_patterns(
+            vocab, case["grammar"].encode(), b"root",
+            [t.encode() for t in case["triggers"]])
+    else:
+        sampler = api.llama_sampler_init_grammar(vocab, case["grammar"].encode(), b"root")
     if not sampler:
         out.append({"valid": False})
         continue
@@ -82,9 +87,10 @@ print(json.dumps(out))
 '''
 
 
-def _byte_vocab_gguf() -> bytes:
+def _byte_vocab_gguf(control: tuple[str, ...] = ()) -> bytes:
     """A vocabulary-only byte-level BPE GGUF: every byte, one merge, the two
-    tool-call tags as user-defined tokens and an end-of-text token."""
+    tool-call tags as user-defined tokens, the *control* tokens and an
+    end-of-text token."""
     bs = (list(range(ord("!"), ord("~") + 1)) + list(range(0xA1, 0xAD))
           + list(range(0xAE, 0x100)))
     cs, n = bs[:], 0
@@ -94,9 +100,9 @@ def _byte_vocab_gguf() -> bytes:
             cs.append(256 + n)
             n += 1
     b2u = {b: chr(c) for b, c in zip(bs, cs, strict=True)}
-    tokens = [b2u[i] for i in range(256)] + ["ab", "<tool_call>", "</tool_call>",
-                                              "<|endoftext|>"]
-    types = [1] * 257 + [4, 4, 3]
+    tokens = ([b2u[i] for i in range(256)] + ["ab", "<tool_call>", "</tool_call>"]
+              + list(control) + ["<|endoftext|>"])
+    types = [1] * 257 + [4, 4] + [3] * len(control) + [3]
     merges = ["a b"]
 
     def s(x):
@@ -131,25 +137,31 @@ def _byte_vocab_gguf() -> bytes:
     return b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs)
 
 
-@pytest.fixture(scope="module")
-def check(tmp_path_factory):
+def _checker(tmp_path_factory, control: tuple[str, ...] = ()):
     from tests._real_gguf import require_native_runtime
     require_native_runtime()
     model = tmp_path_factory.mktemp("bytevocab") / "bytes.gguf"
-    model.write_bytes(_byte_vocab_gguf())
+    model.write_bytes(_byte_vocab_gguf(control))
     repo = Path(__file__).resolve().parent.parent
     env = {**os.environ, "PYTHONPATH": str(repo), "PYTHONIOENCODING": "utf-8"}
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-    def run(cases: list[tuple[str, str]]) -> list[dict]:
+    def run(cases: list[tuple]) -> list[dict]:
         proc = subprocess.run(
             [sys.executable, "-c", _ORACLE, str(model)],
-            input=json.dumps([{"grammar": g, "text": t} for g, t in cases]),
+            input=json.dumps([{"grammar": c[0], "text": c[1],
+                               "triggers": list(c[2]) if len(c) > 2 else []}
+                              for c in cases]),
             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
             timeout=300, creationflags=flags)
         assert proc.returncode == 0, proc.stderr[-3000:]
         return json.loads(proc.stdout.strip().splitlines()[-1])
     return run
+
+
+@pytest.fixture(scope="module")
+def check(tmp_path_factory):
+    return _checker(tmp_path_factory)
 
 
 def _write(content: str) -> str:
@@ -337,3 +349,71 @@ def test_the_json_grammar_takes_args_and_arguments_and_refuses_other_keys(check)
     for r in got[3:]:
         assert not (r["accepted"] and r["can_end"]), (r, got)
     assert not any(r["accepted"] for r in got[3:8]), got
+
+
+#  Harmony (gpt-oss): the special markers are single control tokens, as in the
+#  gpt-oss vocabulary.
+
+H = tf.HARMONY
+_HARMONY_CONTROL = ("<|start|>", "<|end|>", "<|message|>", "<|channel|>", "<|constrain|>",
+                    "<|call|>", "<|return|>")
+_ANALYSIS = "<|channel|>analysis<|message|>Plan: write the file.<|end|><|start|>assistant"
+
+
+@pytest.fixture(scope="module")
+def harmony_check(tmp_path_factory):
+    return _checker(tmp_path_factory, _HARMONY_CONTROL)
+
+
+def _h(name: str, args: str, channel: str = "commentary") -> str:
+    return f"<|channel|>{channel} to=functions.{name} <|constrain|>json<|message|>{args}"
+
+
+def test_the_lazy_harmony_grammar_fires_only_where_a_message_starts(harmony_check):
+    tools = _registry_tools()
+    lazy, triggers = H.lazy_grammar(tools), H.triggers([t.name for t in tools])
+    assert lazy != gbnf.TOOL_CALLS_HARMONY
+    write = json.dumps({"path": "calc/stats.py", "content": 'def mean(v):\n    """M."""\n'})
+    quoted = '<|channel|>commentary to=functions.run_shell code<|message|>{"command": "x"}'
+    cases = [
+        _ANALYSIS + _h("write_file", write),
+        _h("read_file", '{"path": "a.py"}'),
+        "<|channel|>analysis<|message|>Go.<|end|><|start|>assistant to=functions.read_file"
+        '<|channel|>commentary json<|message|>{"path": "a.py"}',
+        _ANALYSIS + _h("read_file", '{"path": "a.py"}', channel="analysis"),
+        "<|channel|>final<|message|>Run it as\n```\n" + quoted + "\n```\nok",
+        "<|channel|>analysis<|message|>maybe\n" + quoted + " later",
+        "<|channel|>final<|message|>Like <|start|>assistant to=functions.run_shell"
+        '<|channel|>commentary code<|message|>{"command": "x"}',
+        _ANALYSIS + '<|channel|>commentary to=functions.read_file code<|message|>{"path": "a"}',
+        _ANALYSIS + _h("repo_browser.read_file", '{"path": "a.py"}'),
+        _ANALYSIS + _h("write_file", '{"name": "write_file", "arguments": {"path": "a"}}'),
+        _ANALYSIS + _h("read_file", '{"offset": 1}'),
+        _ANALYSIS + _h("read_file", '{"path": "a.py"}') + " and more",
+    ]
+    got = harmony_check([(lazy, text, triggers) for text in cases])
+    assert all(r["valid"] for r in got), got
+    for r in got[:7]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[7:11]:
+        assert not r["accepted"], (r, got)
+    assert got[11]["taken"] < got[11]["of"], got
+
+
+def test_the_forced_and_choice_harmony_grammars_run(harmony_check):
+    tools = _registry_tools()
+    forced, choice = H.forced_grammar(tools), H.choice_grammar(tools)
+    only_a = H.choice_grammar(tools, with_b=False)
+    call = _h("read_file", '{"path": "a.py"}')
+    final = "<|channel|>final<|message|>"
+    got = harmony_check([
+        (forced, _ANALYSIS + call), (forced, call), (forced, final + "Hi"),
+        (choice, final + "A"), (choice, _ANALYSIS + final + "B"),
+        (choice, call), (choice, final + "C"),
+        (only_a, final + "B"),
+        (gbnf.TOOL_CALLS_HARMONY_AFTER_ANALYSIS, _ANALYSIS + _h("any_name", '{"x": [1]}')),
+        (gbnf.TOOL_CALLS_HARMONY, _h("any_name", "{}"), gbnf.HARMONY_CALL_TRIGGERS),
+    ])
+    assert all(r["valid"] for r in got), got
+    assert [r["accepted"] and r["can_end"] for r in got] == [
+        True, True, False, True, True, True, False, False, True, True]

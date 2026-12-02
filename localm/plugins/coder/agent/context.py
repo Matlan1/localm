@@ -2209,7 +2209,9 @@ ws     ::= [ \t\n\r]*
         """(grammar, trigger_patterns) for tool-call enforcement, or None.
 
         Returns the session format's lazy grammar and triggers
-        (``tool_format.lazy_grammar()``, ``tool_format.triggers(...)``; for the
+        (``tool_format.lazy_grammar(...)``, with the session's callable tools
+        when the format holds calls to their schemas, and
+        ``tool_format.triggers(...)``; for the
         json format ``(gbnf.TOOL_CALLS_ONLY, [gbnf.TOOL_CALL_TRIGGER])``) when the
         ``coder_tool_grammar`` config flag is on AND the backend can enforce
         grammar. LAZY semantics: thinking and prose flow unconstrained; the
@@ -2241,7 +2243,8 @@ ws     ::= [ \t\n\r]*
                 return self._forced_call_grammar(), None
             fmt = self.tool_format
             names = sorted(set(_agent.TOOL_REGISTRY) - self.disabled_tools)
-            return fmt.lazy_grammar(), fmt.triggers(
+            tools = self._callable_tools() if fmt.lazy_reads_tools else ()
+            return fmt.lazy_grammar(tools), fmt.triggers(
                 names, reasoning=getattr(self, "_template_reasoning", None))
         except Exception:
             return None
@@ -2463,7 +2466,8 @@ ws     ::= [ \t\n\r]*
         if answer:
             return answer, []
         names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
-        forced = "grammar" in kw and self.tool_format.name != tf.TOOL_FORMAT_JSON
+        forced = ("grammar" in kw
+                  and self.tool_format.name == tf.TOOL_FORMAT_QWEN3_CODER_XML)
         calls = [c for c in parse_tool_calls(said, tool_names=names,
                                              schemas=self._call_schemas(), strict=forced)
                  if not c.lenient and not c.in_reasoning]
