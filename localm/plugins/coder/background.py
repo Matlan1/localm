@@ -923,6 +923,15 @@ class AgentJob(BackgroundJob):
 #  Registry                                                                    #
 # --------------------------------------------------------------------------- #
 
+def _cap_setting_note(kind: str, *, per_run: bool) -> str:
+    """The sentence naming the setting that sets a shell job cap."""
+    if kind != "shell":
+        return ""
+    name = ("coder_background_jobs_per_run" if per_run
+            else "coder_background_jobs_per_server")
+    return f" The user can change the limit with the {name} setting."
+
+
 class JobRegistry:
     """Tracks background jobs, caps how many run at once per kind, reaps at exit.
 
@@ -937,6 +946,9 @@ class JobRegistry:
                  owner_caps: Optional[dict] = None) -> None:
         self.kind_caps = dict(_KIND_CAPS if kind_caps is None else kind_caps)
         self.owner_caps = dict(_OWNER_CAPS if owner_caps is None else owner_caps)
+        # With neither table given, the shell caps are read from the settings
+        # at each submit (job_choices.caps).
+        self.shell_caps_from_settings = kind_caps is None and owner_caps is None
         self.default_cap = default_cap
         # Per kind: the table's total bound is this times the number of kinds
         # that have finished work.
@@ -967,10 +979,16 @@ class JobRegistry:
         return sum(self.dropped_undrained_by_kind.values())
 
     def cap_for(self, kind: str) -> int:
+        if kind == "shell" and self.shell_caps_from_settings:
+            from .job_choices import caps
+            return caps()[1]
         return self.kind_caps.get(kind, self.default_cap)
 
     def owner_cap_for(self, kind: str) -> Optional[int]:
         """The ceiling on one owner's running jobs of *kind*, or None."""
+        if kind == "shell" and self.shell_caps_from_settings:
+            from .job_choices import caps
+            return caps()[0]
         return self.owner_caps.get(kind)
 
     def running(self, kind: Optional[str] = None) -> list:
@@ -1002,7 +1020,7 @@ class JobRegistry:
                 raise JobCapacityError(
                     f"Background {kind} job limit reached ({len(live)}/{cap}). "
                     f"Running: {detail}. Kill one with kill_shell_job before "
-                    "starting another.")
+                    f"starting another.{_cap_setting_note(kind, per_run=False)}")
             owner_cap = self.owner_cap_for(kind)
             if owner is not _ANY_OWNER and owner_cap is not None:
                 own = [j for j in live if j.owner == owner]
@@ -1011,7 +1029,8 @@ class JobRegistry:
                     raise JobCapacityError(
                         f"Background {kind} job limit of this run reached "
                         f"({len(own)}/{owner_cap}). Running: {detail}. Kill one "
-                        "with kill_shell_job before starting another.")
+                        "with kill_shell_job before starting another."
+                        f"{_cap_setting_note(kind, per_run=True)}")
             job = factory()
             if job.kind == kind:
                 self._jobs[job.id] = job

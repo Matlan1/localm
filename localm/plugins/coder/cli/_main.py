@@ -78,6 +78,7 @@ from ..display import (
     print_success,
     print_warning,
 )
+from . import job_prompt
 from .goal import _run_goal_loop
 from .estimate import _run_estimate
 from .repl import _repl
@@ -447,6 +448,8 @@ def main(
         # The close-time reflection runs synchronously, so a one-shot process
         # does not exit with it still in flight on a daemon thread.
         agent.reflect_in_background = False
+    agent.job_host = _job_host(backend, provider)
+    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
 
     agent.verify_off = bool(no_verify)
 
@@ -591,6 +594,7 @@ def main(
                 out.write_text(patch_content, encoding="utf-8", newline="")
                 print_info(f"Patch written to {out}")
 
+        job_prompt.finish_run(agent, ask=asks_about_jobs)
         md_path = finish_agent(agent)
         if md_path:
             print_info(f"Session transcript saved → {md_path}")
@@ -1550,6 +1554,22 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                     sys.exit(2 if ci else 1)
 
     return backend
+
+
+def _job_host(backend, provider):
+    """Where this run's background shell jobs live: the localm server on this
+    machine that *backend* talks to (``jobs_remote.RemoteJobs``), else this
+    process, where they stop when the run ends."""
+    from ..jobctl import LocalJobs
+    from ..jobs_remote import for_backend
+    remote = for_backend(backend)
+    if remote is not None:
+        return remote
+    if provider in ("openai", "anthropic"):
+        why = "This run talks to an online model, not a localm server"
+    else:
+        why = "This run is not attached to a localm server on this machine"
+    return LocalJobs(keeps=False, why=why)
 
 
 def _backend_url(backend) -> str:

@@ -35,31 +35,86 @@ _OUTPUT_TAIL_MAX = 64_000
 def start(argv: list | str, cwd: Path | str, *, owner: Optional[str],
           run_label: Optional[str] = None, env: Optional[dict] = None,
           principal: Optional[str] = None,
-          key_hash: Optional[str] = None) -> bg.ShellJob:
+          key_hash: Optional[str] = None,
+          label: Optional[str] = None,
+          disposition: str = "with_run") -> bg.ShellJob:
+    """The job of :func:`launch`."""
+    return launch(argv, cwd, owner=owner, run_label=run_label, env=env,
+                  principal=principal, key_hash=key_hash, label=label,
+                  disposition=disposition)[0]
+
+
+def launch(argv: list | str, cwd: Path | str, *, owner: Optional[str],
+           run_label: Optional[str] = None, env: Optional[dict] = None,
+           principal: Optional[str] = None,
+           key_hash: Optional[str] = None,
+           label: Optional[str] = None,
+           disposition: str = "with_run") -> tuple[bg.ShellJob, dict]:
     """Start *argv* (already routed: an argument list, or the Windows shell
     route's command line) in *cwd* as a background shell job of *owner*.
-    *principal* decides who may see it; *key_hash* is the keystore key that
-    started it, whose revoke or expiry stops it (:func:`end_key_jobs`,
-    :class:`KeyWatch`). Raises :class:`~.background.JobCapacityError` at a cap,
-    ValueError for a *cwd* that is not a folder, and OSError when it cannot
-    start."""
+    Returns ``(job, how)``.
+
+    *label* is the command as written (default: *argv* joined). *principal*
+    decides who may see it; *key_hash* is the keystore key that started it,
+    whose revoke or expiry stops it (:func:`end_key_jobs`, :class:`KeyWatch`).
+    *disposition* is what the job does when its run ends (``with_run`` or
+    ``keep``).
+
+    When *owner* already has a running job of the same command in the same
+    folder, that job is returned, nothing starts and ``how["duplicate"]`` is
+    True. A job of the same command in the same folder that *owner* had kept
+    and that has ended passes its keep on to the new one
+    (``how["inherited_keep"]``).
+
+    Raises :class:`~.background.JobCapacityError` at a cap, ValueError for a
+    *cwd* that is not a folder or a *disposition* that is not one, and OSError
+    when it cannot start."""
+    if disposition not in bg.DISPOSITIONS:
+        raise ValueError(f"disposition must be one of {', '.join(bg.DISPOSITIONS)}")
     folder = Path(cwd)
     if not folder.is_dir():
         raise ValueError(f"not a folder: {folder}")
-    label = argv if isinstance(argv, str) else " ".join(str(a) for a in argv)
+    if label is None:
+        label = argv if isinstance(argv, str) else " ".join(str(a) for a in argv)
+    reg = bg.get_registry()
+    running, kept_before = _same_command(reg, owner, principal, str(folder), label)
+    if running is not None:
+        return running, {"duplicate": True, "inherited_keep": False}  # type: ignore[return-value]
+    inherited = kept_before and disposition != "keep"
+    if kept_before:
+        disposition = "keep"
 
     def _make() -> bg.ShellJob:
         job = bg.ShellJob(argv, folder, label=label, env=env, owner=owner,
                           run_label=run_label)
         job.principal = principal
         job.key_hash = key_hash
+        job.disposition = disposition
         return job
 
-    job = bg.get_registry().submit(_make, kind="shell", owner=owner)
+    job = reg.submit(_make, kind="shell", owner=owner)
     _ports.watch(job)
     if key_hash:
         key_watch.ensure()
-    return job  # type: ignore[return-value]
+    return job, {"duplicate": False, "inherited_keep": inherited}  # type: ignore[return-value]
+
+
+def _same_command(reg, owner, principal, cwd: str, label: str):
+    """``(running job, kept before)`` for the jobs of *label* in *cwd* that
+    *owner* started as *principal*: the one still running, or None; and
+    whether one that ended was kept."""
+    running = None
+    kept = False
+    for job_id in reg.ids(kind="shell"):
+        job = reg.get(job_id)
+        if (job is None or job.owner != owner or job.principal != principal
+                or getattr(job, "cwd", None) != cwd or job.label != label):
+            continue
+        if job.state == "running":
+            running = job
+        elif job.disposition == "keep":
+            kept = True
+    return running, kept
 
 
 def get(job_id: str) -> Optional[bg.BackgroundJob]:
@@ -252,6 +307,73 @@ key_watch = KeyWatch()
 def ports(job: bg.BackgroundJob) -> list[dict]:
     """Sample the ports *job* listens on now; returns the counted ones."""
     return _ports.sample_now(job)
+
+
+class LocalJobs:
+    """The jobs of a run kept in this process (:func:`launch` and the rest of
+    this module). A GUI session's jobs live here in the server; a CLI run that
+    is not attached to a localm server keeps its jobs here, in its own process,
+    where they stop when the run ends. :class:`.jobs_remote.RemoteJobs` has the
+    same methods for a CLI run whose jobs the server keeps."""
+
+    remote = False
+    where = "this process"
+
+    def __init__(self, *, keeps: bool = True, why: Optional[str] = None) -> None:
+        # Whether a job here can outlive its run: True in a localm server, False
+        # in a CLI run, which ends its jobs when it exits. *why* says why a CLI
+        # run keeps its jobs itself.
+        self.keeps = keeps
+        self.why = why
+        self.noted = False
+
+    def start(self, argv, cwd, *, label: str, env: Optional[dict],
+              owner: Optional[str], disposition: str = "with_run"):
+        """``(job, how)``; see :func:`launch`."""
+        return launch(argv, cwd, owner=owner, env=env, label=label,
+                      disposition=disposition)
+
+    def get(self, job_id: str, *, sample_ports: bool = False):
+        """The job *job_id* of any kind, or None. With *sample_ports* a
+        running shell job's ports are sampled first."""
+        job = get(job_id)
+        if job is not None and sample_ports and job.kind == "shell" \
+                and job.state == "running":
+            try:
+                ports(job)
+            except Exception:
+                from localm.debuglog import logger
+                logger.warning("coder: sampling the ports of %s failed", job_id,
+                               exc_info=True)
+        return job
+
+    def ids(self) -> list:
+        return bg.get_registry().ids()
+
+    def list(self, owner) -> list[dict]:
+        """The shell jobs of *owner*, oldest first (:func:`describe`)."""
+        return list_jobs(owner=owner)
+
+    def set_disposition(self, job_id: str, disposition: str) -> None:
+        set_disposition(job_id, disposition)
+
+    def stop(self, job) -> str:
+        return job.kill()
+
+    def release(self, owner) -> list[tuple[str, str]]:
+        return release(owner, kind="shell")
+
+    def close(self) -> None:
+        """Nothing is held open for jobs kept in this process."""
+
+
+local_jobs = LocalJobs()
+
+
+def host_of(agent):
+    """The job host of *agent* (``agent.job_host``), or :data:`local_jobs`."""
+    host = getattr(agent, "job_host", None)
+    return host if host is not None else local_jobs
 
 
 class Leases:

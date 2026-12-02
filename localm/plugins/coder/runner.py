@@ -350,6 +350,23 @@ def stop_unfinished_background(agent, reason: str = "the run that started it end
     return stopped
 
 
+def end_background_jobs(agent) -> list[str]:
+    """End the background shell jobs of an unattended run (nobody can be
+    asked): each stops with the run unless the choice for its folder is keep
+    (``jobs_run.finish``). Each outcome is logged and returned. Never raises."""
+    from localm.debuglog import logger
+    try:
+        from .jobs_run import finish
+        lines = finish(agent)
+    except Exception:                                       # noqa: BLE001
+        logger.warning("coder: the background jobs of an unattended run could "
+                       "not be ended", exc_info=True)
+        return []
+    for line in lines:
+        logger.info("coder: background job %s", line)
+    return lines
+
+
 def warn_sensitive_changes(agent) -> None:
     """Surface test / CI-config edits so a green check over rewritten tests is
     reviewed, not trusted. Best-effort: never let this advisory break the
@@ -423,6 +440,7 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
         except BaseException as e:     # noqa: BLE001
             box["error"] = e
         finally:
+            end_background_jobs(agent)
             try:
                 finish_agent(agent)
             except Exception as e:     # noqa: BLE001

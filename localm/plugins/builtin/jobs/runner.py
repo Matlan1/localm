@@ -1152,6 +1152,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
                 part for part in (out, describe_denied(denied)) if part))
         return out
     finally:
+        from localm.plugins.coder.runner import end_background_jobs
+        end_background_jobs(agent)
         close = getattr(agent, "close", None)
         if callable(close):
             try:

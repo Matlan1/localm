@@ -2249,6 +2249,8 @@ class StartJobRequest(BaseModel):
     env: dict[str, str] | None = None
     owner: str = Field(..., min_length=1, max_length=128)
     run_label: str | None = Field(None, max_length=200)
+    label: str | None = Field(None, max_length=8000)
+    disposition: Literal["with_run", "keep"] = "with_run"
 
 
 class JobDispositionRequest(BaseModel):
@@ -2297,7 +2299,9 @@ def _visible_job(request: Request, job_id: str):
 
 @_jobs_router.post("/api/coder/jobs")
 async def coder_job_start(req: StartJobRequest, request: Request):
-    """Start a background shell job owned by the run *owner*."""
+    """Start a background shell job owned by the run *owner*. When that run
+    already runs the same command in the same folder, the running job is
+    returned with ``duplicate: true`` and nothing starts."""
     from fastapi.concurrency import run_in_threadpool
 
     from localm.plugins.coder import jobctl
@@ -2309,16 +2313,17 @@ async def coder_job_start(req: StartJobRequest, request: Request):
     if not cwd.is_absolute() or _is_unc_or_device_path(req.cwd):
         raise HTTPException(400, "cwd must be an absolute local folder")
     try:
-        job = await run_in_threadpool(
-            jobctl.start, req.argv, cwd, owner=req.owner, run_label=req.run_label,
-            env=req.env, principal=principal, key_hash=key_hash)
+        job, how = await run_in_threadpool(
+            jobctl.launch, req.argv, cwd, owner=req.owner, run_label=req.run_label,
+            env=req.env, principal=principal, key_hash=key_hash, label=req.label,
+            disposition=req.disposition)
     except JobCapacityError as e:
         raise HTTPException(409, str(e)) from e
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except OSError as e:
         raise HTTPException(400, f"Could not start the job: {e}") from e
-    return jobctl.describe(job)
+    return {**jobctl.describe(job), **how}
 
 
 @_jobs_router.get("/api/coder/jobs")

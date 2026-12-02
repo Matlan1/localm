@@ -986,8 +986,8 @@ terminal offers; its plan-mode tools work through the plan card (see [gui.md](gu
 | `read_env` | Read `.env` and environment, with secret-looking values masked | no | no |
 | `run_tests` | Run the detected suite (pytest, unittest, cargo, go, npm/yarn) | yes | no |
 | `run_shell` | Execute a shell command | yes | no |
-| `run_shell_background` | Start a shell command in the background, returning a job id | yes | no |
-| `check_shell_job` | Check a background shell job's state and output | no | no |
+| `run_shell_background` | Start a shell command in the background, returning a job id (see "Background jobs" below) | yes | no |
+| `check_shell_job` | Check a background shell job's state, the addresses it listens on, whether you kept it, and its output | no | no |
 | `kill_shell_job` | Stop a background job and its process tree; for a background sub-agent's job, the sub-agent runs no further tool call and ends after its current reply | yes | no |
 | `git_commit` | Stage and commit (without `files`, every change, new untracked files included; localm's own session files in `.localcoder` are never committed) | yes | no |
 | `git_create_branch` | Create a branch, optionally checking it out | yes | no |
@@ -1053,6 +1053,24 @@ Six things the table cannot express, and each of them matters:
 - **The `--scope` glob confines file tools only.** `run_shell` and `run_tests`
   start a process, which a path check cannot bound, so a command can still reach
   outside the scope. Disable those tools for a hard boundary.
+
+**Background jobs.** A job `run_shell_background` starts (a dev server, a watcher)
+stops when the run ends, unless you keep it. When a terminal session is attached to
+a localm server on this machine, the server runs its jobs, so a kept job runs on
+after `localm coder` exits, until the server stops; without a server (`--online`,
+`--anthropic`, another `--url`, an older localm) the jobs run in the coder process
+and always stop with it. When a job starts listening on a port, the coder asks
+after the turn (or when the run ends): keep it until localm stops, stop it when the
+run ends (the default), or stop it now, for that job, the rest of the session, or
+always in this project. The `coder_background_servers` setting (`ask`, `keep` or
+`stop`) answers instead of asking; a session's or project's own answer wins over it.
+A run nobody watches (a one-shot TASK without a terminal, `--ci`, `--output-format
+json`, MCP `run_coder_task`, a scheduled job) is never asked: with `ask` its jobs
+stop with the run. The agent is told the address and your answer, and starting the
+same command in the same folder again returns the running job. At most
+`coder_background_jobs_per_run` (4) jobs run per run or session and
+`coder_background_jobs_per_server` (12) per server. Every job stops when the localm
+server stops, and after a crash the server's crash watchdog stops them.
 
 **Verification by exit code.** The agent's own "I am done" is not evidence, so localm
 judges a change by running a command and reading its exit code - the harness runs it,

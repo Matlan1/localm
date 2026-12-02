@@ -304,10 +304,13 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
 
         from localm import bugreport, debuglog, procs
         from localm.bindhost import self_connect_host
-        from localm.updater import repo_root
+        from localm.updater import in_container_image, repo_root
 
         script = repo_root() / "scripts" / "crash_recovery_watchdog.py"
         if not script.is_file():
+            _no_coder_job_teardown("this install has no crash watchdog "
+                                   "(scripts/crash_recovery_watchdog.py)",
+                                   in_container=in_container_image())
             return
         crash_dir = bugreport._crash_dir(home=None)
         relaunch_argv = [sys.executable, "-m", "localm",
@@ -337,8 +340,7 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             missing = (f"this localm keeps no process record ({procs.problem()})"
                        if me is None else
                        "this server's own file in the process record was not found")
-            _log.warning("%s: the crash watchdog cannot stop the coder's background "
-                         "jobs if this server crashes", missing)
+            _no_coder_job_teardown(missing, in_container=in_container_image())
         if debuglog.debug_enabled() and bugreport._diagnostics_allowed():
             argv += ["--log-file", str(debuglog.logs_dir() / "crash-watchdog.log")]
         kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -355,6 +357,25 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
         except Exception:
             pass
+
+
+def _no_coder_job_teardown(why: str, *, in_container: bool) -> None:
+    """Say at server start that a crash of this server does not stop the
+    coder's background jobs, and *why*. In the container image
+    (*in_container*) the server is the container's main process, so a crash
+    ends the container and every job in it: that is logged, not shown."""
+    if in_container:
+        _log.info("%s; in this container a crash of the server ends the container "
+                  "and the coder's background jobs with it", why)
+        return
+    msg = (f"If this server crashes, the background jobs the coder started keep "
+           f"running, because {why}. A normal stop (localm stop, Ctrl+C) stops "
+           "them.")
+    _safe_notice(msg)
+    try:
+        _log.warning("%s", msg)
+    except Exception:
+        pass
 
 
 def _procs_here() -> Optional[str]:

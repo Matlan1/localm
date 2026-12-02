@@ -263,11 +263,12 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "you then want to talk to, a long build, or a watcher; poll it with "
             "check_shell_job and stop it with kill_shell_job. Use run_shell "
             "instead when you just need the command's result. A background job "
-            "never outlives localm: it is stopped when localm exits, and a "
-            "one-shot run exits right after your final answer. So never tell "
-            "the user a job is still running or will stay running after you "
-            "finish; say it stops with the run, and give them the command to "
-            "start it themselves."
+            "stops when this run ends unless the user chooses to keep it. If "
+            "it opens a port, localm asks the user or follows their setting, "
+            "and tells you the address and the answer. Kept jobs still stop "
+            "when the localm server stops. Never say a job keeps running "
+            "unless a tool result says the user kept it. Starting the same "
+            "command in the same folder again returns the running job."
         ),
         params={
             "command": {"type": "string", "description": "Shell command", "required": True},
@@ -280,8 +281,9 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         fn=tool_check_shell_job,
         description=(
             "Check a background job started by run_shell_background: whether it "
-            "is still running, its exit code once finished, and the output "
-            "captured so far."
+            "is still running, the addresses it listens on, whether the user "
+            "kept it, its exit code once finished, and the output captured so "
+            "far."
         ),
         params={
             "job_id": {"type": "string", "description": "Job id from run_shell_background", "required": True},

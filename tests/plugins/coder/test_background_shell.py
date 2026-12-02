@@ -1696,15 +1696,17 @@ def test_a_turn_boundary_drain_takes_only_the_jobs_this_agent_spawned(
 def test_background_tool_texts_tell_the_job_lifetime(tmp_path, _py):
     from localm.plugins.coder.tools.registry import TOOL_REGISTRY
 
-    for name in ("run_shell_background", "spawn_agent_background"):
-        assert "localm exits" in TOOL_REGISTRY[name].description, name
-    assert "never tell" in TOOL_REGISTRY["run_shell_background"].description
+    assert "localm exits" in TOOL_REGISTRY["spawn_agent_background"].description
+    shell = TOOL_REGISTRY["run_shell_background"].description
+    assert "stops when this run ends unless the user chooses to keep it" in shell
+    assert "Never say a job keeps running" in shell
 
     res = tool_run_shell_background(tmp_path, _py("import time; time.sleep(120)"))
     job_id = res.output.split("<job>")[1].split("</job>")[0]
     try:
         assert res.ok
-        assert "stopped when localm exits" in res.output
-        assert "do not tell the user it keeps running" in res.output
+        assert "stops when this run ends unless the user chooses to keep it" in res.output
+        assert "Never say a job keeps running unless a tool result says the user kept it" \
+            in res.output
     finally:
         tool_kill_shell_job(tmp_path, job_id)

@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The coder CLI's client of a localm server's background jobs
+(``/api/coder/jobs``, served by ``plugins/builtin/coder/plug.py`` on
+:mod:`.jobctl`).
+
+A CLI run attached to a localm server on this machine starts its background
+shell jobs through :class:`RemoteJobs`, so the server holds them: they share one
+list, one cap and one stop path with the GUI's jobs, and a job the user keeps
+runs on after the CLI exits, until the server stops. While the run has jobs
+there, it holds a lease (``GET /api/coder/jobs/lease``); the server releases
+the run's jobs that are not kept when the run ends (``POST
+/api/coder/jobs/release``) or :data:`~.jobctl.LEASE_GRACE_S` seconds after the
+lease dropped and was not opened again.
+
+:func:`for_backend` gives the host of a backend: a :class:`RemoteJobs` for a
+localm server on a loopback address, else None (the run keeps its jobs itself,
+:data:`~.jobctl.local_jobs`).
+"""
+
+from __future__ import annotations
+
+import threading
+from typing import Optional
+from urllib.parse import urlsplit
+
+_TIMEOUT_S = 15.0
+_STOP_TIMEOUT_S = 130.0
+_OUTPUT_CHARS = 32_000
+_LEASE_READ_TIMEOUT_S = 45.0
+_LEASE_RETRY_S = 2.0
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+class JobsUnavailable(Exception):
+    """The server did not take a jobs request: it is not answering, it has no
+    jobs routes (an older localm), or it refused the caller. *reason* says
+    which, in words for the user and the model."""
+
+    def __init__(self, reason: str, *, route_missing: bool = False,
+                 refused: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.route_missing = route_missing
+        self.refused = refused
+
+
+class RemoteJob:
+    """A snapshot of one job the server holds, read from its record."""
+
+    kind = "shell"
+
+    def __init__(self, record: dict, host: RemoteJobs) -> None:
+        self._rec = dict(record)
+        self._host = host
+        self.id = str(record.get("id", ""))
+        self.label = str(record.get("label") or "")
+        self.state = str(record.get("state") or "running")
+        self.pid = record.get("pid")
+        self.owner = record.get("owner")
+        self.disposition = str(record.get("disposition") or "with_run")
+        self.ports = [dict(p) for p in record.get("ports") or [] if isinstance(p, dict)]
+
+    def status(self) -> dict:
+        rec = self._rec
+        return {
+            "id": self.id, "kind": "shell", "label": self.label, "state": self.state,
+            "pid": self.pid, "started_at": rec.get("started_at") or 0.0,
+            "finished_at": rec.get("finished_at"),
+            "elapsed": float(rec.get("elapsed") or 0.0),
+            "result": rec.get("result"), "error": rec.get("error"),
+            "warnings": list(rec.get("warnings") or []),
+            "disposition": self.disposition, "run_label": rec.get("run_label"),
+            "ports": [dict(p) for p in self.ports],
+        }
+
+    def output(self) -> tuple[str, str, int]:
+        rec = self._rec
+        return (str(rec.get("stdout") or ""), str(rec.get("stderr") or ""),
+                int(rec.get("dropped_chars") or 0))
+
+    def kill(self) -> str:
+        return self._host.stop(self)
+
+
+class _Lease:
+    """One open lease stream for *owner*, reopened while it is wanted."""
+
+    def __init__(self, host: RemoteJobs, owner: str) -> None:
+        self._host = host
+        self._owner = owner
+        self._closed = threading.Event()
+        self._resp = None
+        self._lock = threading.Lock()
+        self.thread = threading.Thread(target=self._run, name="coder-job-lease",
+                                       daemon=True)
+        self.thread.start()
+
+    def _run(self) -> None:
+        import requests
+        warned = False
+        while not self._closed.is_set():
+            try:
+                resp = requests.get(
+                    self._host.url("/api/coder/jobs/lease"),
+                    params={"owner": self._owner}, headers=self._host.headers(),
+                    stream=True, verify=self._host.verify, allow_redirects=False,
+                    timeout=(5.0, _LEASE_READ_TIMEOUT_S))
+                with self._lock:
+                    self._resp = resp
+                if resp.status_code != 200:
+                    raise OSError(f"HTTP {resp.status_code}")
+                warned = False
+                for _line in resp.iter_lines():
+                    if self._closed.is_set():
+                        break
+            except Exception as e:                          # noqa: BLE001
+                if not self._closed.is_set() and not warned:
+                    warned = True
+                    from localm.debuglog import logger
+                    logger.warning("coder: the lease on the background jobs of "
+                                   "this run dropped (%s); reconnecting. After %gs "
+                                   "without it the server stops the jobs that are "
+                                   "not kept.", e, _lease_grace())
+            finally:
+                with self._lock:
+                    resp, self._resp = self._resp, None
+                if resp is not None:
+                    try:
+                        resp.close()
+                    except Exception:                       # noqa: BLE001
+                        pass
+            self._closed.wait(_LEASE_RETRY_S)
+
+    def close(self) -> None:
+        self._closed.set()
+        with self._lock:
+            resp = self._resp
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:                               # noqa: BLE001
+                pass
+
+
+def _lease_grace() -> float:
+    from .jobctl import LEASE_GRACE_S
+    return LEASE_GRACE_S
+
+
+class RemoteJobs:
+    """The jobs of a CLI run held by the localm server at *root* (its address
+    without ``/v1``), reached with *token*. Same methods as
+    :class:`~.jobctl.LocalJobs`. Every method raises :class:`JobsUnavailable`
+    when the server does not answer or refuses."""
+
+    remote = True
+
+    def __init__(self, root: str, token: Optional[str], *, verify=True) -> None:
+        self.root = root.rstrip("/")
+        self.token = token
+        self.verify = verify
+        self.where = f"the localm server at {self.root}"
+        # Why starts go to this process instead, once the server has said it
+        # cannot take them (no jobs routes, or a refusal); None while it can.
+        self.unusable: Optional[str] = None
+        self._leases: dict[str, _Lease] = {}
+        self._lock = threading.Lock()
+
+    def url(self, path: str) -> str:
+        return self.root + path
+
+    def headers(self) -> dict:
+        headers = {"X-Client-Id": "coder"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
+    def _call(self, method: str, path: str, *, timeout: float = _TIMEOUT_S, **kw):
+        import requests
+        try:
+            resp = requests.request(method, self.url(path), headers=self.headers(),
+                                    verify=self.verify, timeout=timeout,
+                                    allow_redirects=False, **kw)
+        except requests.RequestException as e:
+            raise JobsUnavailable(
+                f"{self.where} is not answering ({type(e).__name__})") from e
+        return resp
+
+    @staticmethod
+    def _detail(resp) -> str:
+        try:
+            data = resp.json()
+        except ValueError:
+            return (resp.text or "").strip()[:300]
+        if isinstance(data, dict) and data.get("detail") is not None:
+            return str(data["detail"])[:300]
+        return str(data)[:300]
+
+    def _refusal(self, resp) -> JobsUnavailable:
+        code = resp.status_code
+        if code in (401, 403):
+            return JobsUnavailable(
+                f"{self.where} refused this run's key for background jobs "
+                f"(HTTP {code}: {self._detail(resp)})", refused=True)
+        return JobsUnavailable(f"{self.where} answered HTTP {code}: "
+                               f"{self._detail(resp)}")
+
+    def start(self, argv, cwd, *, label: str, env: Optional[dict],
+              owner: Optional[str], disposition: str = "with_run"):
+        """``(job, how)`` like :func:`~.jobctl.launch`. Raises
+        :class:`~.background.JobCapacityError` at a cap, OSError when the server
+        could not start the command, and :class:`JobsUnavailable`."""
+        from .background import JobCapacityError
+        body = {"argv": argv, "cwd": str(cwd), "env": env, "owner": owner,
+                "label": label, "disposition": disposition}
+        resp = self._call("POST", "/api/coder/jobs", json=body)
+        if resp.status_code == 404:
+            raise JobsUnavailable(
+                f"{self.where} has no background jobs routes (an older localm)",
+                route_missing=True)
+        if resp.status_code == 409:
+            raise JobCapacityError(self._detail(resp))
+        if resp.status_code == 400:
+            raise OSError(self._detail(resp))
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+        rec = resp.json()
+        if owner:
+            self.hold(owner)
+        how = {"duplicate": bool(rec.get("duplicate")),
+               "inherited_keep": bool(rec.get("inherited_keep"))}
+        return RemoteJob(rec, self), how
+
+    def get(self, job_id: str, *, sample_ports: bool = False) -> Optional[RemoteJob]:
+        """The job *job_id*, its ports sampled now by the server, or None when
+        the server has no such job."""
+        resp = self._call("GET", f"/api/coder/jobs/{job_id}",
+                          params={"output_chars": _OUTPUT_CHARS})
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+        return RemoteJob(resp.json(), self)
+
+    def list(self, owner) -> list[dict]:
+        params = {"owner": owner} if owner else {}
+        resp = self._call("GET", "/api/coder/jobs", params=params)
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+        jobs = resp.json().get("jobs")
+        return [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
+
+    def ids(self, owner=None) -> list:
+        return [j.get("id") for j in self.list(owner)]
+
+    def set_disposition(self, job_id: str, disposition: str) -> None:
+        resp = self._call("POST", f"/api/coder/jobs/{job_id}/disposition",
+                          json={"disposition": disposition})
+        if resp.status_code == 404:
+            raise KeyError(job_id)
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+
+    def stop(self, job) -> str:
+        resp = self._call("POST", f"/api/coder/jobs/{job.id}/stop",
+                          timeout=_STOP_TIMEOUT_S)
+        if resp.status_code == 404:
+            return "already gone: the server no longer has this job"
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+        return str(resp.json().get("outcome") or "")
+
+    def release(self, owner) -> list[tuple[str, str]]:
+        """End the run *owner* on the server: its jobs that are not kept stop.
+        The lease of *owner* is closed after the release."""
+        try:
+            resp = self._call("POST", "/api/coder/jobs/release", json={"owner": owner},
+                              timeout=_STOP_TIMEOUT_S)
+            if resp.status_code != 200:
+                raise self._refusal(resp)
+            stopped = resp.json().get("stopped") or []
+            return [(str(s.get("id")), str(s.get("outcome"))) for s in stopped
+                    if isinstance(s, dict)]
+        finally:
+            self.drop(owner)
+
+    def holds(self, owner) -> bool:
+        """Whether the run *owner* has started a job here and not ended."""
+        with self._lock:
+            return owner in self._leases
+
+    def hold(self, owner: str) -> None:
+        """Open the lease of *owner* unless it is open."""
+        with self._lock:
+            if owner not in self._leases:
+                self._leases[owner] = _Lease(self, owner)
+
+    def drop(self, owner) -> None:
+        with self._lock:
+            lease = self._leases.pop(owner, None)
+        if lease is not None:
+            lease.close()
+
+    def close(self) -> None:
+        """Close every lease. The server then stops the jobs that are not kept
+        after its grace."""
+        with self._lock:
+            leases, self._leases = list(self._leases.values()), {}
+        for lease in leases:
+            lease.close()
+
+
+def for_backend(backend) -> Optional[RemoteJobs]:
+    """A :class:`RemoteJobs` for *backend* when it talks to a localm server
+    on a loopback address (``HTTPBackend`` built with ``localm_server=True``),
+    else None."""
+    if not getattr(backend, "_local_server", False) or getattr(backend, "anthropic", False):
+        return None
+    base = str(getattr(backend, "_base_url", "") or "")
+    try:
+        host = (urlsplit(base).hostname or "").lower()
+    except ValueError:
+        return None
+    if host not in _LOOPBACK_HOSTS and not host.startswith("127."):
+        return None
+    root = base[:-3] if base.endswith("/v1") else base
+    return RemoteJobs(root, getattr(backend, "_api_key", None) or None,
+                      verify=getattr(backend, "_verify", True))

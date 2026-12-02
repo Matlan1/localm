@@ -353,6 +353,11 @@ def _repl(agent: Agent) -> None:
             console.print("[dim]Bye.[/dim]")
             break
 
+        # A background job that opened a port during that turn is asked about
+        # now, while the user is at the prompt.
+        from .job_prompt import ask_pending
+        ask_pending(agent)
+
 
 def _project_path(agent: Agent, arg: str) -> Path:
     """*arg* as a path; a relative one is taken from the project directory."""
@@ -579,8 +584,30 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         # /api/jobs), which are a disjoint list from this session's background
         # work.
         from ..background import get_registry
+        from ..jobs_run import lifetime_text, run_jobs
         registry = get_registry()
         rows = registry.list_status()
+        host = getattr(agent, "job_host", None)
+        if host is not None and getattr(host, "remote", False) \
+                and host.holds(agent.job_owner):
+            served, problem = run_jobs(agent)
+            served = [r for r in served if r["_host"] is host]
+            if problem:
+                print_warning(f"The jobs on the localm server could not be read: "
+                              f"{problem}")
+            if served:
+                console.print(f"[bold]On {safe_markup(host.where)}[/bold]")
+            for r in served:
+                urls = ", ".join(str(p.get("url")) for p in r.get("ports") or [])
+                state = (lifetime_text(r) if r.get("state") == "running"
+                         else str(r.get("state")))
+                console.print(
+                    f"  [cyan]{safe_markup(str(r.get('id')))}[/cyan]  shell  "
+                    f"{safe_markup(str(r.get('label') or ''))}"
+                    f"{'  ' + safe_markup(urls) if urls else ''}  "
+                    f"[dim]{safe_markup(state)}[/dim]")
+            if served and not rows:
+                return False
         if not rows:
             print_info("No background work this session. Start some with "
                        "run_shell_background or spawn_agent_background.")
