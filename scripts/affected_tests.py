@@ -177,6 +177,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/update_mechanism/*.py", "*.bat", "*.sh", "launcher.pyw", "installer/gui.py"),
         "builds its install from the update mechanism and reads every launch script"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
+    "tests/test_info_unusable_temp_and_home_cfg.py": (
+        _LOCALM_PY, "runs `python -m localm info` from the checkout in a subprocess"),
     "tests/test_update_old_code_is_gone.py": (
         _LOCALM_PY, "scans every localm module for the names of the old update swap"),
     "tests/test_procs_repair.py": (("localm/*",),

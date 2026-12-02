@@ -326,3 +326,153 @@ def test_starting_the_server_removes_what_a_killed_one_left(temp, process):
     engine.display_name = "test-model"
     with TestClient(create_app(engine)):
         assert not d.exists()
+
+
+@pytest.fixture
+def temp_env(tmp_path, monkeypatch):
+    """The process-wide temp state, restored after the test; the data folder is
+    ``tmp_path/home``."""
+    import tempfile
+    for var in ("TMP", "TEMP", "TMPDIR"):
+        monkeypatch.setenv(var, str(tmp_path / "ok"))
+    (tmp_path / "ok").mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    monkeypatch.setattr(comgr_temp, "_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(comgr_temp, "_fallback_note", None)
+    monkeypatch.setattr(comgr_temp, "_note_logged", False)
+    return tmp_path
+
+
+def _set_temp(monkeypatch, value):
+    for var in ("TMP", "TEMP", "TMPDIR"):
+        monkeypatch.setenv(var, str(value))
+
+
+def test_a_usable_temp_folder_is_left_alone(temp_env, capsys):
+    before = os.environ["TMP"]
+    assert comgr_temp.ensure_usable_temp_folder() is None
+    assert os.environ["TMP"] == before
+    assert capsys.readouterr().err == ""
+    assert not (temp_env / "home").exists()
+
+
+@pytest.mark.parametrize("kind", ["missing", "a_file"])
+def test_a_temp_folder_that_cannot_be_used_falls_back_to_the_data_folder(
+        temp_env, monkeypatch, capsys, kind):
+    bad = temp_env / "gone"
+    if kind == "a_file":
+        bad.write_text("x")
+    _set_temp(monkeypatch, bad)
+    note = comgr_temp.ensure_usable_temp_folder()
+    fallback = (temp_env / "home" / "tmp").resolve()
+    assert note and "cannot be written to" in note and repr(str(fallback)) in note
+    assert note in capsys.readouterr().err
+    for var in ("TMP", "TEMP", "TMPDIR"):
+        assert Path(os.environ[var]).resolve() == fallback
+    assert comgr_temp._unwritable_reason(os.environ["TMP"]) is None
+
+
+def test_a_fallback_that_cannot_be_made_says_so_and_changes_nothing(
+        temp_env, monkeypatch, capsys):
+    (temp_env / "home").write_text("a file where the data folder should be")
+    bad = temp_env / "gone"
+    _set_temp(monkeypatch, bad)
+    assert comgr_temp.ensure_usable_temp_folder() is None
+    assert os.environ["TMP"] == str(bad)
+    assert "fallback under the data folder cannot be used" in capsys.readouterr().err
+
+
+def test_the_fallback_is_logged_where_a_runtime_is_loaded(temp_env, monkeypatch, caplog):
+    _set_temp(monkeypatch, temp_env / "gone")
+    comgr_temp.ensure_usable_temp_folder()
+    with caplog.at_level("WARNING", logger="localm"):
+        comgr_temp._log_fallback_note()
+        comgr_temp._log_fallback_note()
+    assert [r.levelname for r in caplog.records] == ["WARNING"]
+    assert "cannot be written to" in caplog.records[0].getMessage()
+
+
+@pytest.mark.parametrize("kind", ["missing", "a_file"])
+def test_importing_localm_with_a_bad_temp_folder_gives_every_child_a_good_one(tmp_path, kind):
+    """The real start-up path: ``localm.config`` is imported in a fresh process whose
+    TMP, TEMP and TMPDIR name a folder that cannot be used; the process and what it
+    starts see a writable folder under the data folder."""
+    bad = tmp_path / "gone"
+    if kind == "a_file":
+        bad.write_text("x")
+    home = tmp_path / "home"
+    env = {**os.environ, "LOCALM_HOME": str(home), "PYTHONPATH": str(_REPO),
+           "TMP": str(bad), "TEMP": str(bad), "TMPDIR": str(bad)}
+    code = ("import os, subprocess, sys, tempfile; import localm.config; "
+            "child = subprocess.run([sys.executable, '-c', "
+            "'import os; print(os.environ[\"TMP\"])'], capture_output=True, text=True); "
+            "print(os.environ['TMP']); print(child.stdout.strip()); "
+            "print(tempfile.gettempdir())")
+    r = subprocess.run([sys.executable, "-P", "-c", code], env=env, cwd=tmp_path,
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    fallback = (home / "tmp").resolve()
+    lines = r.stdout.split("\n")
+    assert [Path(p).resolve() for p in lines[:3]] == [fallback] * 3
+    assert "cannot be written to" in r.stderr
+    assert fallback.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a folder ACL that denies writing to its owner")
+def test_a_folder_that_denies_writing_is_found_unusable_without_a_stall(tmp_path):
+    """``tempfile.mkstemp`` retries such a folder thousands of times; the probe
+    does a few exclusive creates and answers at once."""
+    folder = tmp_path / "denied"
+    folder.mkdir()
+    user = os.environ["USERNAME"]
+    subprocess.run(["icacls", str(folder), "/deny", f"{user}:(OI)(CI)(W,AD,WD)"],
+                   check=True, capture_output=True)
+    try:
+        code = ("import sys; from localm import comgr_temp; "
+                "print(comgr_temp._unwritable_reason(sys.argv[1]))")
+        r = subprocess.run([sys.executable, "-P", "-c", code, str(folder)],
+                           env={**os.environ, "PYTHONPATH": str(_REPO)},
+                           capture_output=True, text=True, timeout=60)
+    finally:
+        subprocess.run(["icacls", str(folder), "/remove:d", user],
+                       check=True, capture_output=True)
+    assert r.returncode == 0, r.stderr
+    assert "Permission denied" in r.stdout
+
+
+def test_the_probe_leaves_no_file_in_a_usable_folder(tmp_path):
+    assert comgr_temp._unwritable_reason(str(tmp_path)) is None
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="delete-on-close is a Windows open flag")
+def test_a_probe_file_goes_even_when_the_process_ends_before_it_closes_it(tmp_path):
+    code = ("import os, sys; from localm import comgr_temp; "
+            "os.open(os.path.join(sys.argv[1], '.localm-probe-killed'), comgr_temp._PROBE_FLAGS); "
+            "os._exit(3)")
+    r = subprocess.run([sys.executable, "-P", "-c", code, str(tmp_path)],
+                       env={**os.environ, "PYTHONPATH": str(_REPO)},
+                       capture_output=True, text=True, timeout=120)
+    assert r.returncode == 3, r.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_probe_file_that_stays_is_reported_on_stderr_and_in_the_log(
+        temp_env, monkeypatch, capsys, caplog):
+    seen = set()
+    real = os.path.lexists
+
+    def lexists(path):
+        if os.path.basename(str(path)).startswith(".localm-probe-"):
+            first = path not in seen
+            seen.add(path)
+            return not first
+        return real(path)
+
+    monkeypatch.setattr(comgr_temp.os.path, "lexists", lexists)
+    monkeypatch.setattr(comgr_temp, "_pending_notes", [])
+    assert comgr_temp._unwritable_reason(str(temp_env / "ok")) is None
+    assert "is still there" in capsys.readouterr().err
+    with caplog.at_level("WARNING", logger="localm"):
+        comgr_temp._log_fallback_note()
+    assert any("is still there" in r.getMessage() for r in caplog.records)
