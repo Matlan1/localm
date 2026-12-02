@@ -253,7 +253,7 @@ def list_cmd(as_json, port):
             table.add_column(column, overflow="fold")
         for rec in rows:
             urls = ", ".join(str(p.get("url")) for p in rec.get("ports") or []
-                             if isinstance(p, dict))
+                             if isinstance(p, dict)) if rec.get("state") == "running" else ""
             run = str(rec.get("run_label") or rec.get("owner") or "")[:32]
             state = _state(rec)
             if rec.get("error") and rec.get("state") in ("unreadable", "failed"):

@@ -353,7 +353,7 @@
   "coder.jobs.keptNote": "Conservado: sigue en marcha hasta que localm se detenga.",
   "coder.jobs.listening": "está escuchando. Se detiene al terminar esta sesión, salvo que lo conserves.",
   "coder.jobs.needFull": "Los trabajos en segundo plano necesitan la clave del propietario o una clave con coder:full. Esta clave no puede listarlos, conservarlos ni detenerlos.",
-  "coder.jobs.noneKept": "No hay ningún trabajo conservado en marcha.",
+  "coder.jobs.noneKept": "No hay ningún otro trabajo conservado en marcha.",
   "coder.jobs.readFailed": "No se pudieron leer los trabajos del coder de este servidor: ",
   "coder.jobs.running": "en marcha",
   "coder.jobs.stopBtn": "Detener",

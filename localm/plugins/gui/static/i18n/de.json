@@ -345,7 +345,7 @@
   "coder.jobs.keptNote": "Behalten: läuft, bis localm beendet wird.",
   "coder.jobs.listening": "lauscht. Er endet mit dieser Sitzung, wenn du ihn nicht behältst.",
   "coder.jobs.needFull": "Hintergrund-Jobs brauchen den Besitzerschlüssel oder einen Schlüssel mit coder:full. Dieser Schlüssel kann sie weder auflisten noch behalten oder beenden.",
-  "coder.jobs.noneKept": "Kein behaltener Job läuft.",
+  "coder.jobs.noneKept": "Kein anderer behaltener Job läuft.",
   "coder.jobs.readFailed": "Die Coder-Jobs dieses Servers konnten nicht gelesen werden: ",
   "coder.jobs.running": "läuft",
   "coder.jobs.stopBtn": "Beenden",

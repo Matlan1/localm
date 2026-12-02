@@ -496,7 +496,7 @@ export const I18N_EN = {
   "coder.jobs.keptNote": "Kept: it runs until localm stops.",
   "coder.jobs.listening": "is listening. It stops when this session ends unless you keep it.",
   "coder.jobs.needFull": "Background jobs need the owner key or a key with coder:full. This key cannot list, keep or stop them.",
-  "coder.jobs.noneKept": "No kept job is running.",
+  "coder.jobs.noneKept": "No other kept job is running.",
   "coder.jobs.readFailed": "Could not read the coder jobs of this server: ",
   "coder.jobs.running": "running",
   "coder.jobs.stopBtn": "Stop",

@@ -353,7 +353,7 @@
   "coder.jobs.keptNote": "Conservée : elle tourne jusqu'à l'arrêt de localm.",
   "coder.jobs.listening": "écoute. Elle s'arrête à la fin de cette session, sauf si vous la conservez.",
   "coder.jobs.needFull": "Les tâches d'arrière-plan nécessitent la clé du propriétaire ou une clé avec coder:full. Cette clé ne peut ni les lister, ni les conserver, ni les arrêter.",
-  "coder.jobs.noneKept": "Aucune tâche conservée ne tourne.",
+  "coder.jobs.noneKept": "Aucune autre tâche conservée ne tourne.",
   "coder.jobs.readFailed": "Impossible de lire les tâches du coder de ce serveur : ",
   "coder.jobs.running": "en cours",
   "coder.jobs.stopBtn": "Arrêter",

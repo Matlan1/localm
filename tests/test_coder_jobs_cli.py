@@ -182,7 +182,7 @@ def test_the_list_shows_kept_jobs_first_with_address_run_and_state(one_server, t
         out = result.output
         assert kept.id in out and plain.id in out
         assert out.index(kept.id) < out.index(plain.id), "a kept job is not listed first"
-        assert f"http://127.0.0.1:{port}" in out
+        assert str(kept.ports[0]["url"]) in out
         assert "kept" in out and "running" in out
         assert "coder CLI run" in out
         assert "localm coder jobs stop <id>" in out
