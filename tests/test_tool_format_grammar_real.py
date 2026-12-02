@@ -202,6 +202,19 @@ def test_a_value_that_holds_the_closing_sequence_is_never_forced_shut(check):
         assert r["accepted"] and not r["can_end"], got
 
 
+def test_a_parameter_indented_with_a_space_ends_the_value_before_it(check):
+    """Qwen3-Coder-30B writes `</parameter>\\n <parameter=content>`: the call can
+    end after that parameter, so the space is read as an indent, not as value."""
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    call = ("<function=write_file>\n<parameter=path>\nindex.html\n</parameter>\n"
+            " <parameter=content>\n<html>\n</html>\n</parameter>\n </function>")
+    forced = Q.forced_grammar(_registry_tools())
+    got = check([(lazy, call), (lazy, "<tool_call>\n" + call + "\n</tool_call>"),
+                 (forced, "<tool_call>\n" + call + "\n</tool_call>")])
+    for r in got:
+        assert r["valid"] and r["accepted"] and r["can_end"], got
+
+
 def test_the_json_grammar_shuts_a_string_at_a_bare_quote(check):
     text = '<tool_call>{"name": "write_file", "args": {"content": "habits = [{"id": 1}]"}}'
     got = check([(gbnf.TOOL_CALLS_ONLY, text)])[0]
