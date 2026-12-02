@@ -10,11 +10,18 @@ from localm.hwdetect import Detection
 from localm.setup_llama import pins
 
 FAMILIES = sorted(pins._AMD_ROCM_ASSET_TAG)
-NAMED = [f for f in FAMILIES if hwdetect.AMD_ROCM_FAMILIES[f].markers]
+
+
+def _names(family: str) -> tuple:
+    fam = hwdetect.AMD_ROCM_FAMILIES[family]
+    return fam.markers + fam.igpu_markers
+
+
+NAMED = [f for f in FAMILIES if _names(f)]
 
 
 def _card(family: str) -> str:
-    return f"amd radeon {hwdetect.AMD_ROCM_FAMILIES[family].markers[0]}70 xt"
+    return f"amd radeon {_names(family)[0]}70 xt"
 
 
 def _detection(family: str) -> Detection:

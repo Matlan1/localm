@@ -319,17 +319,19 @@ def _rocm_toolkit_present() -> bool:
 
 class AmdFamily(NamedTuple):
     """One AMD GPU family localm provisions per family: lowercased adapter-name
-    markers that identify it when no chip name can be read, the product line
-    shown in menus, the lemonade-sdk ``amd-rocm`` asset tag, the chip names it
-    covers (as the HIP runtime and the Linux kernel report them), and the
-    folder of AMD's PyTorch wheel index for it on Windows and on Linux (None
-    where AMD publishes no PyTorch for it)."""
+    markers of its discrete cards that identify it when no chip name can be
+    read, the product line shown in menus, the lemonade-sdk ``amd-rocm`` asset
+    tag, the chip names it covers (as the HIP runtime and the Linux kernel
+    report them), the folder of AMD's PyTorch wheel index for it on Windows and
+    on Linux (None where AMD publishes no PyTorch for it), and the adapter-name
+    markers of its integrated GPUs."""
     markers: tuple
     series: str
     tag: str
     archs: tuple
     win_torch: Optional[str]
     linux_torch: Optional[str]
+    igpu_markers: tuple = ()
 
 
 #: The AMD GPU families localm provisions per family, most recent first. The one
@@ -340,22 +342,25 @@ class AmdFamily(NamedTuple):
 AMD_ROCM_FAMILIES: dict[str, AmdFamily] = {
     "gfx120x": AmdFamily(("rx 9", "ai pro r9"), "RX 9000", "gfx120X",
                          ("gfx1200", "gfx1201"), "gfx120X-all", "gfx120X-all"),
-    "gfx1151": AmdFamily(("8060s", "8050s", "8040s"), "Radeon 8060S", "gfx1151",
-                         ("gfx1151",), "gfx1151", "gfx1151"),
-    "gfx1150": AmdFamily(("890m", "880m"), "Radeon 890M", "gfx1150",
-                         ("gfx1150",), "gfx1150", "gfx1150"),
-    "gfx1152": AmdFamily(("860m", "840m"), "Radeon 860M", "gfx1152",
-                         ("gfx1152",), "gfx1152", "gfx1152"),
+    "gfx1151": AmdFamily((), "Radeon 8060S", "gfx1151", ("gfx1151",), "gfx1151", "gfx1151",
+                         ("8060s", "8050s", "8040s")),
+    "gfx1150": AmdFamily((), "Radeon 890M", "gfx1150", ("gfx1150",), "gfx1150", "gfx1150",
+                         ("890m", "880m")),
+    "gfx1152": AmdFamily((), "Radeon 860M", "gfx1152", ("gfx1152",), "gfx1152", "gfx1152",
+                         ("860m", "840m")),
     "gfx1153": AmdFamily((), "gfx1153", "gfx1153", ("gfx1153",), None, None),
-    "gfx110x": AmdFamily(("rx 7", "radeon pro w7", "780m", "760m", "740m"), "RX 7000",
-                         "gfx110X", ("gfx1100", "gfx1101", "gfx1102", "gfx1103"),
-                         "gfx110X-all", "gfx110X-all"),
+    "gfx110x": AmdFamily(("rx 7", "radeon pro w7"), "RX 7000", "gfx110X",
+                         ("gfx1100", "gfx1101", "gfx1102", "gfx1103"), "gfx110X-all",
+                         "gfx110X-all", ("780m", "760m", "740m")),
     "gfx103x": AmdFamily(("rx 6", "radeon pro w6"), "RX 6000", "gfx103X",
                          ("gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035",
-                          "gfx1036"), "gfx103X-all", "gfx103X-all"),
+                          "gfx1036"), "gfx103X-all", "gfx103X-all", ("680m", "660m", "610m")),
     "gfx90a": AmdFamily((), "Instinct MI200", "gfx90a", ("gfx90a",), None, "gfx90a"),
     "gfx908": AmdFamily((), "Instinct MI100", "gfx908", ("gfx908",), None, "gfx908"),
 }
+
+#: The AMD chips that are integrated GPUs: a discrete GPU beside one is preferred.
+AMD_INTEGRATED_ARCHS = ("gfx1035", "gfx1036", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153")
 
 _KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"  # hygiene-ok: the Linux kernel's GPU topology
 _HIP_PROBE = Path(__file__).resolve().parent / "setup_llama" / "_hip_probe.py"
@@ -402,7 +407,7 @@ def _windows_amd_archs() -> list:
                            capture_output=True, text=True, timeout=_HIP_PROBE_LIMIT_S,
                            stdin=subprocess.DEVNULL,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError) as e:
+    except Exception as e:
         _log.info("AMD chip probe did not run: %s", e)
         return []
     if r.returncode != 0:
@@ -417,6 +422,7 @@ def _windows_amd_archs() -> list:
 
 
 _ARCHS_CACHE: dict = {}
+_WARNED: set = set()
 
 
 def amd_gpu_archs() -> list:
@@ -446,13 +452,15 @@ def family_of_arch(arch: str) -> str:
 
 def amd_gfx_family(names: str) -> str:
     """The AMD GPU family adapter name(s) *names* show: the first
-    ``AMD_ROCM_FAMILIES`` entry (most recent first) one of whose markers occurs
-    in them, or "" when none does (RX 5000 and older, a name without a model,
-    a family recognised only by its chip name)."""
+    ``AMD_ROCM_FAMILIES`` entry (most recent first) one of whose discrete-card
+    markers occurs in them, else the first one of whose integrated-GPU markers
+    does, or "" when none does (RX 5000 and older, a name without a model, a
+    family recognised only by its chip name)."""
     n = (names or "").lower()
-    for family, fam in AMD_ROCM_FAMILIES.items():
-        if any(marker in n for marker in fam.markers):
-            return family
+    for kind in ("markers", "igpu_markers"):
+        for family, fam in AMD_ROCM_FAMILIES.items():
+            if any(marker in n for marker in getattr(fam, kind)):
+                return family
     return ""
 
 
@@ -464,13 +472,16 @@ def amd_family(det: Detection | None = None) -> str:
     d = det or detect()
     if "amd" not in d.vendors:
         return ""
-    archs = d.gpu_archs
-    for arch in archs:
+    archs = list(d.gpu_archs)
+    ordered = ([a for a in archs if a not in AMD_INTEGRATED_ARCHS]
+               + [a for a in archs if a in AMD_INTEGRATED_ARCHS])
+    for arch in ordered:
         family = family_of_arch(arch)
         if family:
             return family
     by_name = amd_gfx_family(d.gpu_names)
-    if archs:
+    if archs and tuple(archs) not in _WARNED:
+        _WARNED.add(tuple(archs))
         _log.warning("AMD GPU %s is not in a family localm provisions per family; "
                      "by its name: %s", ", ".join(archs), by_name or "none")
     return by_name

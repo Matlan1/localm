@@ -153,6 +153,23 @@ def test_the_chip_wins_over_the_name_and_the_name_is_the_fallback():
     assert hwdetect.amd_family(Detection(vendors=["nvidia"], gpu_archs=["gfx1201"])) == ""
 
 
+@pytest.mark.parametrize("names, archs, family", [
+    ("amd radeon(tm) 780m graphics\namd radeon rx 6900 xt", ["gfx1103", "gfx1030"], "gfx103x"),
+    ("amd radeon(tm) graphics\namd radeon rx 9070 xt", ["gfx1036", "gfx1201"], "gfx120x"),
+    ("amd radeon(tm) 8060s graphics", ["gfx1151"], "gfx1151"),
+])
+def test_a_discrete_gpu_wins_over_an_integrated_one(names, archs, family):
+    assert hwdetect.amd_family(Detection(vendors=["amd"], gpu_names=names, gpu_archs=archs)) == family
+    assert hwdetect.amd_family(Detection(vendors=["amd"], gpu_names=names)) == family
+
+
+@pytest.mark.parametrize("name, family", [("amd radeon 680m", "gfx103x"), ("amd radeon 660m", "gfx103x"),
+                                          ("amd radeon(tm) 780m graphics", "gfx110x"),
+                                          ("amd radeon 860m", "gfx1152")])
+def test_integrated_gpus_are_named_when_alone(name, family):
+    assert hwdetect.amd_gfx_family(name) == family
+
+
 class _FakeHip:
     def __init__(self, archs):
         self.archs = archs
