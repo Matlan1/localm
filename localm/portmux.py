@@ -295,8 +295,9 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
     without reaching ``disarm_crash_guard``. Never raises: a watchdog that
     fails to spawn must not block or fail server startup. Set
     ``LOCALM_CRASH_WATCHDOG=off`` to disable it."""
-    if not instance_id or _crash_watchdog_disabled():
+    if not instance_id:
         return
+    in_container = False
     try:
         import json
         import os
@@ -306,11 +307,17 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
         from localm.bindhost import self_connect_host
         from localm.updater import in_container_image, repo_root
 
+        in_container = in_container_image()
+        if _crash_watchdog_disabled():
+            _log.info("the crash watchdog is turned off (LOCALM_CRASH_WATCHDOG), so "
+                      "a crash of this server leaves the coder's background jobs "
+                      "running")
+            return
         script = repo_root() / "scripts" / "crash_recovery_watchdog.py"
         if not script.is_file():
             _no_coder_job_teardown("this install has no crash watchdog "
                                    "(scripts/crash_recovery_watchdog.py)",
-                                   in_container=in_container_image())
+                                   in_container=in_container)
             return
         crash_dir = bugreport._crash_dir(home=None)
         relaunch_argv = [sys.executable, "-m", "localm",
@@ -340,7 +347,7 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             missing = (f"this localm keeps no process record ({procs.problem()})"
                        if me is None else
                        "this server's own file in the process record was not found")
-            _no_coder_job_teardown(missing, in_container=in_container_image())
+            _no_coder_job_teardown(missing, in_container=in_container)
         if debuglog.debug_enabled() and bugreport._diagnostics_allowed():
             argv += ["--log-file", str(debuglog.logs_dir() / "crash-watchdog.log")]
         kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -355,6 +362,8 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
     except Exception as e:
         try:
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
+            _no_coder_job_teardown(f"the crash watchdog could not start ({e})",
+                                   in_container=in_container)
         except Exception:
             pass
 

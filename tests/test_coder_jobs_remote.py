@@ -160,7 +160,7 @@ def test_the_environment_of_the_cli_reaches_the_server_job(coder_app, tmp_path,
     monkeypatch.setenv("D5B_CLI_ONLY", "from-the-cli")
     host = RemoteJobs(coder_app.root, OWNER_KEY)
     try:
-        code = "import os,time; print(os.environ.get('D5B_CLI_ONLY')); time.sleep(30)"
+        code = "import os,time; print(os.environ.get('D5B_CLI_ONLY'), flush=True); time.sleep(30)"
         res = tool_run_shell_background(_project(tmp_path),
                                         f'"{sys.executable}" -c "{code}"',
                                         _owner="cli-env", _jobs=host)
@@ -302,3 +302,93 @@ def test_cancelling_a_cli_run_ends_its_server_jobs(coder_app, cli_side, tmp_path
     Agent.cancel(agent, "stopped by the user")
     assert bg.get_registry().get(_job_id(res)).state == "killed"
     host.close()
+
+
+def _stub_server(answer):
+    """A server whose start route answers with *answer(request)*."""
+    from fastapi import Request
+    app = FastAPI()
+
+    @app.post("/api/coder/jobs")
+    async def _start(request: Request):
+        return await answer(request)
+
+    @app.get("/api/coder/jobs/lease")
+    async def _lease(owner: str):
+        import asyncio
+
+        from fastapi.responses import StreamingResponse
+
+        async def _stream():
+            yield "data: {}\n\n"
+            while True:
+                await asyncio.sleep(0.2)
+                yield ": keepalive\n\n"
+        return StreamingResponse(_stream(), media_type="text/event-stream")
+    return _Served(app)
+
+
+def test_a_start_whose_answer_is_lost_starts_nothing_here_and_keeps_the_lease(
+        tmp_path, monkeypatch):
+    import asyncio
+
+    from localm.plugins.coder import jobs_remote
+
+    async def _slow(request):
+        await asyncio.sleep(3)
+        return {}
+
+    served = _stub_server(_slow)
+    monkeypatch.setattr(jobs_remote, "_TIMEOUT_S", 0.5)
+    host = RemoteJobs(served.root, None)
+    try:
+        res = tool_run_shell_background(_project(tmp_path), _sleeper(), _owner="cli-9",
+                                        _jobs=host)
+        assert not res.ok and "Could not tell whether" in res.output
+        assert bg.get_registry().ids() == []
+        assert host.holds("cli-9") and host.unusable is None
+    finally:
+        host.close()
+        served.stop()
+
+
+def test_a_folder_the_server_refuses_falls_back_to_this_process(tmp_path):
+    from fastapi.responses import JSONResponse
+
+    async def _refuse(request):
+        return JSONResponse({"detail": "cwd must be an absolute local folder"}, 400)
+
+    served = _stub_server(_refuse)
+    host = RemoteJobs(served.root, None)
+    try:
+        res = tool_run_shell_background(_project(tmp_path), _sleeper(), _owner="cli-10",
+                                        _jobs=host)
+        assert res.ok, res.output
+        assert "cannot run a job in this folder" in res.output
+        assert "cannot be kept" in res.output
+        assert host.unusable is None and not host.holds("cli-10")
+        assert bg.get_registry().get(_job_id(res)).state == "running"
+    finally:
+        host.close()
+        served.stop()
+
+
+def test_a_run_with_its_own_server_never_keeps(coder_app, cli_side, tmp_path):
+    from localm.plugins.coder import job_choices
+    from localm.plugins.coder.cli._main import _job_host
+    backend = SimpleNamespace(_local_server=True, anthropic=False,
+                              _base_url=coder_app.root + "/v1", _api_key=OWNER_KEY,
+                              _verify=True)
+    host = _job_host(backend, None, own_server=True)
+    job_choices.set_project_choice(_project(tmp_path), "keep")
+    try:
+        res = tool_run_shell_background(_project(tmp_path), _sleeper(), _owner="cli-11",
+                                        _jobs=host)
+        assert res.ok and "--new" in res.output and "cannot be kept" in res.output
+        assert bg.get_registry().get(_job_id(res)).disposition == "with_run"
+        agent = SimpleNamespace(cwd=_project(tmp_path), job_owner="cli-11",
+                                job_host=host, job_choice=None)
+        jobs_run.finish(agent)
+        assert bg.get_registry().get(_job_id(res)).state == "killed"
+    finally:
+        host.close()

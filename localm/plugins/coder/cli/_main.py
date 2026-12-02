@@ -448,8 +448,9 @@ def main(
         # The close-time reflection runs synchronously, so a one-shot process
         # does not exit with it still in flight on a daemon thread.
         agent.reflect_in_background = False
-    agent.job_host = _job_host(backend, provider)
+    agent.job_host = _job_host(backend, provider, own_server=force_new)
     asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
+    agent.job_questions = asks_about_jobs
 
     agent.verify_off = bool(no_verify)
 
@@ -1556,14 +1557,19 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
     return backend
 
 
-def _job_host(backend, provider):
+def _job_host(backend, provider, *, own_server: bool = False):
     """Where this run's background shell jobs live: the localm server on this
     machine that *backend* talks to (``jobs_remote.RemoteJobs``), else this
-    process, where they stop when the run ends."""
+    process, where they stop when the run ends. With *own_server* (``--new``)
+    the run stops that server when it ends, so no job can be kept."""
     from ..jobctl import LocalJobs
     from ..jobs_remote import for_backend
     remote = for_backend(backend)
     if remote is not None:
+        if own_server:
+            remote.keeps = False
+            remote.why = ("This run started its own localm server (--new), which "
+                          "stops when the run ends")
         return remote
     if provider in ("openai", "anthropic"):
         why = "This run talks to an online model, not a localm server"

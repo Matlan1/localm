@@ -100,19 +100,20 @@ def launch(argv: list | str, cwd: Path | str, *, owner: Optional[str],
 
 
 def _same_command(reg, owner, principal, cwd: str, label: str):
-    """``(running job, kept before)`` for the jobs of *label* in *cwd* that
-    *owner* started as *principal*: the one still running, or None; and
-    whether one that ended was kept."""
+    """``(running job, kept before)`` for the jobs of *label* in *cwd* started
+    as *principal*: the one still running that *owner* started, or else a kept
+    one any run started; and whether one of *owner*'s that ended was kept."""
     running = None
     kept = False
     for job_id in reg.ids(kind="shell"):
         job = reg.get(job_id)
-        if (job is None or job.owner != owner or job.principal != principal
+        if (job is None or job.principal != principal
                 or getattr(job, "cwd", None) != cwd or job.label != label):
             continue
         if job.state == "running":
-            running = job
-        elif job.disposition == "keep":
+            if job.owner == owner or (job.disposition == "keep" and running is None):
+                running = job
+        elif job.owner == owner and job.disposition == "keep":
             kept = True
     return running, kept
 
@@ -174,6 +175,8 @@ def release(owner: Optional[str], *, principal=ANY,
     """The run of *owner* ended: stop its jobs that are not kept (of *kind*
     only, when given; kept ones too with *include_kept*)."""
     leases.forget(owner)
+    with _shared_lock:
+        _shared.pop(owner, None)
     return bg.get_registry().release(owner, stop=lambda job: stop(job),
                                      principal=principal, kind=kind,
                                      include_kept=include_kept)
@@ -309,6 +312,33 @@ def ports(job: bg.BackgroundJob) -> list[dict]:
     return _ports.sample_now(job)
 
 
+_shared: dict = {}
+_shared_lock = threading.Lock()
+
+
+def share(owner: Optional[str], job_id: str) -> None:
+    """Let the run *owner* check and stop the kept job *job_id* of another run,
+    which a start of the same command returned to it."""
+    with _shared_lock:
+        _shared.setdefault(owner, set()).add(job_id)
+
+
+def shared_with(owner: Optional[str], job_id: str) -> bool:
+    """Whether :func:`share` gave the run *owner* the job *job_id*."""
+    with _shared_lock:
+        return job_id in _shared.get(owner, ())
+
+
+def server_running() -> bool:
+    """Whether this process serves a localm server now (portmux.run_server),
+    so a job kept here runs until that server stops. A CLI run, ``localm mcp``
+    on stdio and every other process answer False: their jobs stop when they
+    exit."""
+    import sys
+    portmux = sys.modules.get("localm.portmux")
+    return bool(getattr(portmux, "_active_runs", 0))
+
+
 class LocalJobs:
     """The jobs of a run kept in this process (:func:`launch` and the rest of
     this module). A GUI session's jobs live here in the server; a CLI run that
@@ -319,13 +349,18 @@ class LocalJobs:
     remote = False
     where = "this process"
 
-    def __init__(self, *, keeps: bool = True, why: Optional[str] = None) -> None:
-        # Whether a job here can outlive its run: True in a localm server, False
-        # in a CLI run, which ends its jobs when it exits. *why* says why a CLI
-        # run keeps its jobs itself.
-        self.keeps = keeps
+    def __init__(self, *, keeps: Optional[bool] = None,
+                 why: Optional[str] = None) -> None:
+        # *keeps*: whether a job here can outlive its run; None decides by
+        # whether this process serves a localm server (server_running). *why*
+        # says why a run keeps its jobs here when they cannot outlive it.
+        self._keeps = keeps
         self.why = why
         self.noted = False
+
+    @property
+    def keeps(self) -> bool:
+        return server_running() if self._keeps is None else self._keeps
 
     def start(self, argv, cwd, *, label: str, env: Optional[dict],
               owner: Optional[str], disposition: str = "with_run"):

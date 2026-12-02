@@ -37,11 +37,14 @@ class JobsUnavailable(Exception):
     which, in words for the user and the model."""
 
     def __init__(self, reason: str, *, route_missing: bool = False,
-                 refused: bool = False) -> None:
+                 refused: bool = False, uncertain: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
         self.route_missing = route_missing
         self.refused = refused
+        # The request reached the server but no answer came back in time, so
+        # what it did is not known.
+        self.uncertain = uncertain
 
 
 class RemoteJob:
@@ -107,6 +110,13 @@ class _Lease:
                     timeout=(5.0, _LEASE_READ_TIMEOUT_S))
                 with self._lock:
                     self._resp = resp
+                if resp.status_code in (401, 403, 404):
+                    from localm.debuglog import logger
+                    logger.warning("coder: the server refused the lease on the "
+                                   "background jobs of this run (HTTP %d); it stops "
+                                   "the jobs that are not kept %gs after this run's "
+                                   "last lease", resp.status_code, _lease_grace())
+                    return
                 if resp.status_code != 200:
                     raise OSError(f"HTTP {resp.status_code}")
                 warned = False
@@ -155,11 +165,18 @@ class RemoteJobs:
 
     remote = True
 
-    def __init__(self, root: str, token: Optional[str], *, verify=True) -> None:
+    def __init__(self, root: str, token: Optional[str], *, verify=True,
+                 keeps: bool = True, why: Optional[str] = None) -> None:
         self.root = root.rstrip("/")
         self.token = token
         self.verify = verify
         self.where = f"the localm server at {self.root}"
+        # Whether a job on this server can outlive the run: False for a server
+        # the run started itself and stops when it ends (localm coder --new);
+        # *why* says so.
+        self.keeps = keeps
+        self.why = why
+        self.noted = False
         # Why starts go to this process instead, once the server has said it
         # cannot take them (no jobs routes, or a refusal); None while it can.
         self.unusable: Optional[str] = None
@@ -181,10 +198,25 @@ class RemoteJobs:
             resp = requests.request(method, self.url(path), headers=self.headers(),
                                     verify=self.verify, timeout=timeout,
                                     allow_redirects=False, **kw)
+        except requests.ReadTimeout as e:
+            raise JobsUnavailable(
+                f"{self.where} did not answer within {timeout:g}s",
+                uncertain=True) from e
         except requests.RequestException as e:
             raise JobsUnavailable(
                 f"{self.where} is not answering ({type(e).__name__})") from e
         return resp
+
+    def _json(self, resp) -> dict:
+        try:
+            data = resp.json()
+        except ValueError as e:
+            raise JobsUnavailable(f"{self.where} answered something that is not "
+                                  "a job record", uncertain=True) from e
+        if not isinstance(data, dict):
+            raise JobsUnavailable(f"{self.where} answered something that is not "
+                                  "a job record", uncertain=True)
+        return data
 
     @staticmethod
     def _detail(resp) -> str:
@@ -213,20 +245,37 @@ class RemoteJobs:
         from .background import JobCapacityError
         body = {"argv": argv, "cwd": str(cwd), "env": env, "owner": owner,
                 "label": label, "disposition": disposition}
-        resp = self._call("POST", "/api/coder/jobs", json=body)
-        if resp.status_code == 404:
-            raise JobsUnavailable(
-                f"{self.where} has no background jobs routes (an older localm)",
-                route_missing=True)
-        if resp.status_code == 409:
-            raise JobCapacityError(self._detail(resp))
-        if resp.status_code == 400:
-            raise OSError(self._detail(resp))
-        if resp.status_code != 200:
-            raise self._refusal(resp)
-        rec = resp.json()
+        # The lease opens before the request, so a job the server started is
+        # covered even when its answer is lost. A start that surely started
+        # nothing closes a lease it opened.
+        opened = bool(owner) and not self.holds(owner)
         if owner:
             self.hold(owner)
+        try:
+            resp = self._call("POST", "/api/coder/jobs", json=body)
+            if resp.status_code == 404:
+                raise JobsUnavailable(
+                    f"{self.where} has no background jobs routes (an older localm)",
+                    route_missing=True)
+            if resp.status_code == 409:
+                raise JobCapacityError(self._detail(resp))
+            if resp.status_code == 400:
+                detail = self._detail(resp)
+                if detail.startswith("cwd must be"):
+                    raise JobsUnavailable(
+                        f"{self.where} cannot run a job in this folder ({detail})")
+                raise OSError(detail)
+            if resp.status_code != 200:
+                raise self._refusal(resp)
+            rec = self._json(resp)
+        except JobsUnavailable as e:
+            if opened and not e.uncertain:
+                self.drop(owner)
+            raise
+        except Exception:
+            if opened:
+                self.drop(owner)
+            raise
         how = {"duplicate": bool(rec.get("duplicate")),
                "inherited_keep": bool(rec.get("inherited_keep"))}
         return RemoteJob(rec, self), how
@@ -240,14 +289,14 @@ class RemoteJobs:
             return None
         if resp.status_code != 200:
             raise self._refusal(resp)
-        return RemoteJob(resp.json(), self)
+        return RemoteJob(self._json(resp), self)
 
     def list(self, owner) -> list[dict]:
         params = {"owner": owner} if owner else {}
         resp = self._call("GET", "/api/coder/jobs", params=params)
         if resp.status_code != 200:
             raise self._refusal(resp)
-        jobs = resp.json().get("jobs")
+        jobs = self._json(resp).get("jobs")
         return [j for j in jobs if isinstance(j, dict)] if isinstance(jobs, list) else []
 
     def ids(self, owner=None) -> list:
@@ -268,7 +317,7 @@ class RemoteJobs:
             return "already gone: the server no longer has this job"
         if resp.status_code != 200:
             raise self._refusal(resp)
-        return str(resp.json().get("outcome") or "")
+        return str(self._json(resp).get("outcome") or "")
 
     def release(self, owner) -> list[tuple[str, str]]:
         """End the run *owner* on the server: its jobs that are not kept stop.
@@ -278,7 +327,7 @@ class RemoteJobs:
                               timeout=_STOP_TIMEOUT_S)
             if resp.status_code != 200:
                 raise self._refusal(resp)
-            stopped = resp.json().get("stopped") or []
+            stopped = self._json(resp).get("stopped") or []
             return [(str(s.get("id")), str(s.get("outcome"))) for s in stopped
                     if isinstance(s, dict)]
         finally:

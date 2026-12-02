@@ -33,6 +33,13 @@ def _clean_registry():
     bg.reset_registry()
 
 
+@pytest.fixture(autouse=True)
+def _in_a_server(monkeypatch):
+    """These tests are the server's side: a job kept here outlives its run."""
+    from localm import portmux
+    monkeypatch.setattr(portmux, "_active_runs", 1)
+
+
 def _settings(**values) -> None:
     from localm import config
     path = Path(config.CONFIG_FILE)
@@ -193,7 +200,8 @@ def test_the_tools_find_only_the_jobs_of_their_own_run(tmp_path):
     theirs = tool_run_shell_background(tmp_path, _sleeper(61), _owner="run-b")
     peek = tool_check_shell_job(tmp_path, _job_id(theirs), _owner="run-a")
     assert not peek.ok and "No background job" in peek.output
-    assert _job_id(theirs) not in peek.output and _job_id(mine) in peek.output
+    known = peek.output.split("Known job ids:")[1]
+    assert _job_id(theirs) not in known and _job_id(mine) in known
     kill = tool_kill_shell_job(tmp_path, _job_id(theirs), _owner="run-a")
     assert not kill.ok
     assert bg.get_registry().get(_job_id(theirs)).state == "running"
@@ -297,20 +305,88 @@ def test_stop_now_stops_the_job(tmp_path):
     assert bg.get_registry().get(_job_id(res)).state == "killed"
 
 
-def test_a_timed_run_ends_its_jobs_unattended(tmp_path, monkeypatch):
+def test_a_timed_run_ends_its_jobs_unattended_and_says_so(tmp_path, monkeypatch):
     from localm.plugins.coder import runner
     agent = SimpleNamespace(cwd=tmp_path, job_owner="run-t", job_host=None,
                             job_choice=None, reflect_in_background=None)
     started = {}
+    port = _free_port()
 
     def _single(a, task):
-        started["res"] = tool_run_shell_background(tmp_path, _sleeper(), _owner="run-t")
+        assert a.job_questions is False
+        started["res"] = tool_run_shell_background(tmp_path, _server(port), _owner="run-t")
+        _wait_ports(_job_id(started["res"]))
+        started["record"] = jobs_run.record_entries(a)
         return runner.TaskResult(success=True, response="ok", turns=1, total_tokens=0)
 
     monkeypatch.setattr(runner, "run_single_task", _single)
     monkeypatch.setattr(runner, "finish_agent", lambda a: None)
-    runner.run_task_with_timeout(agent, "t", 30)
+    result = runner.run_task_with_timeout(agent, "t", 60)
     assert bg.get_registry().get(_job_id(started["res"])).state == "killed"
+    assert "nobody can be asked" in started["record"][0]
+    assert "[background job]" in result.response
+    assert "nobody could be asked whether to keep it" in result.response
+
+
+def test_outside_a_server_a_job_is_never_kept(tmp_path, monkeypatch):
+    from localm import portmux
+    monkeypatch.setattr(portmux, "_active_runs", 0)
+    _settings(coder_background_servers="keep")
+    res = tool_run_shell_background(tmp_path, _sleeper(), _owner="run-a")
+    assert bg.get_registry().get(_job_id(res)).disposition == "with_run"
+    assert "cannot be kept" in res.output
+    assert "stops when this run ends; it cannot be kept" in \
+        jobs_run.record_entries(_agent(tmp_path))[0]
+
+
+def test_a_job_answered_stop_with_run_is_not_kept_by_a_later_session_keep(tmp_path):
+    first_port, second_port = _free_port(), _free_port()
+    agent = _agent(tmp_path)
+    first = tool_run_shell_background(tmp_path, _server(first_port), _owner="run-a")
+    _wait_ports(_job_id(first))
+    jobs_run.ask_now(agent, lambda rec: ("with_run", "job"))
+    second = tool_run_shell_background(tmp_path, _server(second_port), _owner="run-a")
+    _wait_ports(_job_id(second))
+    jobs_run.ask_now(agent, lambda rec: ("keep", "session"))
+    jobs_run.finish(agent)
+    assert bg.get_registry().get(_job_id(first)).state == "killed"
+    assert bg.get_registry().get(_job_id(second)).state == "running"
+
+
+def test_another_run_starting_a_kept_command_gets_the_kept_job(tmp_path):
+    first = tool_run_shell_background(tmp_path, _sleeper(), _owner="run-a")
+    jobctl.set_disposition(_job_id(first), "keep")
+    again = tool_run_shell_background(tmp_path, _sleeper(), _owner="run-b")
+    assert _job_id(again) == _job_id(first)
+    assert "The user kept it running" in again.output
+    assert len(bg.get_registry().running("shell")) == 1
+    assert tool_check_shell_job(tmp_path, _job_id(first), _owner="run-b").ok
+    jobs_run.finish(_agent(tmp_path, owner="run-b"))
+    assert bg.get_registry().get(_job_id(first)).state == "running"
+
+
+def test_a_job_that_cannot_outlive_the_run_says_why_at_the_end(tmp_path, monkeypatch):
+    from localm import portmux
+    monkeypatch.setattr(portmux, "_active_runs", 0)
+    host = jobctl.LocalJobs(keeps=False, why="This run talks to an online model")
+    res = tool_run_shell_background(tmp_path, _server(_free_port()), _owner="run-a",
+                                    _jobs=host)
+    _wait_ports(_job_id(res))
+    agent = _agent(tmp_path, host=host)
+    assert jobs_run.questions(agent) == []
+    lines = jobs_run.finish(agent)
+    assert any("online model, so it could not be kept" in ln for ln in lines), lines
+    assert not any("nobody could be asked" in ln for ln in lines)
+
+
+def test_the_server_wide_cap_names_only_this_runs_jobs_as_killable(tmp_path):
+    _settings(coder_background_jobs_per_server=2)
+    mine = tool_run_shell_background(tmp_path, _sleeper(), _owner="run-a")
+    theirs = tool_run_shell_background(tmp_path, _sleeper(61), _owner="run-b")
+    refused = tool_run_shell_background(tmp_path, _sleeper(62), _owner="run-a")
+    assert not refused.ok
+    assert _job_id(mine) in refused.output and _job_id(theirs) not in refused.output
+    assert "1 belong to other runs" in refused.output
 
 
 def test_the_cli_asks_only_at_a_terminal():

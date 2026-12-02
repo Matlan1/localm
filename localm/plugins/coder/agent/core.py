@@ -331,6 +331,9 @@ class Agent(
         # user gives one for this session. Both inherited from the parent.
         self.job_host: Any = getattr(parent, "job_host", None)
         self.job_choice: Optional[str] = getattr(parent, "job_choice", None)
+        # Whether someone can be asked about this run's background jobs: False
+        # for an unattended run, None when the caller did not say.
+        self.job_questions: Optional[bool] = getattr(parent, "job_questions", None)
         # The raw, pre-episodic-preamble text of this session's first task/
         # message - captured once in loop.py's run_task/chat, restored by
         # resume_checkpoint() so it survives a pause/resume. save_checkpoint()
@@ -1386,7 +1389,8 @@ class Agent(
             why = f"its run was cancelled: {self._cancel_reason}"
             log_stopped(local_jobs.release(self.job_owner), why)
             host = host_of(self)
-            if host is not local_jobs:
+            holds = getattr(host, "holds", None)
+            if host is not local_jobs and (not callable(holds) or holds(self.job_owner)):
                 log_stopped(host.release(self.job_owner), why)
         except Exception:                                 # noqa: BLE001
             from localm.debuglog import logger

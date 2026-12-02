@@ -71,11 +71,18 @@ def _label(rec: dict, width: int = 60) -> str:
     return str(rec.get("label") or "")[:width]
 
 
-def lifetime_text(rec: dict) -> str:
-    """What becomes of the running job *rec*, in words for the model."""
+def lifetime_text(rec: dict, agent=None) -> str:
+    """What becomes of the running job *rec* of *agent*'s run, in words for the
+    model: kept; stops with the run (the job cannot outlive the run, or the
+    run is unattended, ``agent.job_questions`` False, and keep is not chosen);
+    or stops unless the user keeps it."""
     from .tools.shell import KEPT_STOP_HINT
     if rec.get("disposition") == "keep":
         return f"kept running by the user's choice; {KEPT_STOP_HINT}"
+    if agent is not None and "_host" in rec and not _host_keeps(agent, rec["_host"]):
+        return "stops when this run ends; it cannot be kept"
+    if agent is not None and getattr(agent, "job_questions", None) is False:
+        return "stops when this run ends (nobody can be asked to keep it)"
     return "stops when this run ends unless the user keeps it"
 
 
@@ -109,7 +116,7 @@ def port_notes(agent) -> list[str]:
         if not urls or before == key:
             continue
         notes.append(f"{rec.get('id')} ({_label(rec)}) is listening on "
-                     f"{', '.join(urls)}; it {lifetime_text(rec)}. Use this "
+                     f"{', '.join(urls)}; it {lifetime_text(rec, agent)}. Use this "
                      "address and do not start a second copy of it.")
     return notes
 
@@ -128,7 +135,7 @@ def record_entries(agent) -> list[str]:
         if rec.get("state") != "running":
             continue
         where = ", ".join(_urls(rec))
-        parts = [_label(rec)] + ([where] if where else []) + [lifetime_text(rec)]
+        parts = [_label(rec), *([where] if where else []), lifetime_text(rec, agent)]
         out.append(f"{rec.get('id')} ({', '.join(parts)})")
     return out
 
@@ -161,7 +168,7 @@ def _host_keeps(agent, host) -> bool:
     run keeps in its own process cannot."""
     from .jobctl import host_of
     if getattr(host, "remote", False):
-        return True
+        return bool(getattr(host, "keeps", True))
     return host is not None and host_of(agent) is host and getattr(host, "keeps", True)
 
 
@@ -244,20 +251,25 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
     except Exception as e:                                  # noqa: BLE001
         jobs, problem = [], str(e)
     unasked: set = set()
+    bound: dict = {}
+    asked = agent.__dict__.get("_jobs_asked", ())
     for rec in jobs:
         if rec.get("state") != "running" or rec.get("disposition") == "keep":
             continue
+        if not _host_keeps(agent, rec.get("_host")):
+            bound[rec.get("id")] = getattr(rec.get("_host"), "why", None)
+            continue
+        if rec.get("id") in asked:
+            continue
         choice, _level = choice_for(rec.get("cwd") or agent.cwd,
                                     getattr(agent, "job_choice", None))
-        if choice == "keep" and rec.get("_host") is not None \
-                and _host_keeps(agent, rec["_host"]):
+        if choice == "keep":
             try:
                 rec["_host"].set_disposition(rec["id"], "keep")
                 rec["disposition"] = "keep"
             except Exception as e:                          # noqa: BLE001
                 lines.append(f"{rec['id']} could not be kept: {e}")
-        elif choice == "ask" and _urls(rec) \
-                and rec.get("id") not in agent.__dict__.get("_jobs_asked", ()):
+        elif choice == "ask" and _urls(rec):
             unasked.add(rec.get("id"))
     owner = getattr(agent, "job_owner", None)
     outcomes: dict = {}
@@ -279,8 +291,12 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
             lines.append(f"{what} kept running by your choice; {KEPT_STOP_HINT}")
         elif rec.get("id") in outcomes:
             outcome = outcomes[rec["id"]]
-            why = (" (nobody could be asked whether to keep it)"
-                   if rec.get("id") in unasked else "")
+            why = ""
+            if rec.get("id") in unasked:
+                why = " (nobody could be asked whether to keep it)"
+            elif rec.get("id") in bound:
+                why = (f" ({bound[rec['id']]}, so it could not be kept)"
+                       if bound[rec["id"]] else " (it could not outlive this run)")
             if outcome.startswith("kill FAILED"):
                 lines.append(f"{what} could not be stopped: {outcome}")
             else:

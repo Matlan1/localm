@@ -1016,11 +1016,20 @@ class JobRegistry:
             live = [j for j in self._jobs.values()
                     if j.state == "running" and j.kind == kind]
             if len(live) >= cap:
-                detail = ", ".join(f"{j.id} ({j.label[:40]})" for j in live)
+                own = [j for j in live if owner is _ANY_OWNER or j.owner == owner]
+                detail = ", ".join(f"{j.id} ({j.label[:40]})" for j in own)
+                others = len(live) - len(own)
+                if own:
+                    hint = (f"Running in this run: {detail}. Kill one with "
+                            "kill_shell_job before starting another.")
+                else:
+                    hint = "None of them belongs to this run."
+                if others:
+                    hint += (f" {others} belong to other runs or sessions; the user "
+                             "can stop them.")
                 raise JobCapacityError(
                     f"Background {kind} job limit reached ({len(live)}/{cap}). "
-                    f"Running: {detail}. Kill one with kill_shell_job before "
-                    f"starting another.{_cap_setting_note(kind, per_run=False)}")
+                    f"{hint}{_cap_setting_note(kind, per_run=False)}")
             owner_cap = self.owner_cap_for(kind)
             if owner is not _ANY_OWNER and owner_cap is not None:
                 own = [j for j in live if j.owner == owner]

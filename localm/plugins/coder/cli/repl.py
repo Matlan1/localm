@@ -599,7 +599,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 console.print(f"[bold]On {safe_markup(host.where)}[/bold]")
             for r in served:
                 urls = ", ".join(str(p.get("url")) for p in r.get("ports") or [])
-                state = (lifetime_text(r) if r.get("state") == "running"
+                state = (lifetime_text(r, agent) if r.get("state") == "running"
                          else str(r.get("state")))
                 console.print(
                     f"  [cyan]{safe_markup(str(r.get('id')))}[/cyan]  shell  "

@@ -499,15 +499,20 @@ def _job_not_found(registry, job_id: str, owner=None, host=None) -> ToolResult:
 def _find_job(job_id: str, owner, host, *,
               sample_ports: bool = False) -> tuple[Any, ToolResult | None]:
     """``(job, error)``: the job *job_id* of this run (*owner*; any job when
-    None) from this process's registry or, for a run whose jobs the localm
-    server holds, from the server. *error* is the ToolResult to return when
+    None), or a kept job of another run that a start of the same command
+    returned to this run (:func:`..jobctl.shared_with`), from this process's
+    registry or, for a run whose jobs the localm server holds, from the
+    server. *error* is the ToolResult to return when
     there is no such job or the server does not answer."""
     from ..background import get_registry
     from ..jobctl import local_jobs
     registry = get_registry()
 
+    from ..jobctl import shared_with
+
     def _mine(job) -> bool:
-        return job is not None and (owner is None or getattr(job, "owner", None) == owner)
+        return job is not None and (owner is None or getattr(job, "owner", None) == owner
+                                    or shared_with(owner, job_id))
 
     job = local_jobs.get(job_id, sample_ports=sample_ports)
     if _mine(job):
@@ -657,12 +662,23 @@ def tool_run_shell_background(
         return on.start(argv, cwd, label=command, env=forwarded, owner=_owner,
                         disposition=disposition)
 
+    if not getattr(host, "keeps", True):
+        wanted = "with_run"
+        if not host.noted:
+            host.noted = True
+            notes.append(f"{host.why or 'No localm server holds the jobs of this run'}"
+                         ", so this job stops when this run ends; it cannot be kept.")
     try:
         if getattr(host, "remote", False) and host.unusable is None:
             from ..jobs_remote import JobsUnavailable
             try:
                 job, how = _start(host, wanted)
             except JobsUnavailable as e:
+                if e.uncertain:
+                    return ToolResult.error(
+                        f"Could not tell whether '{command}' started: {e.reason}. "
+                        "Do not start it again now; if the server started it, it "
+                        "stops when this run ends.")
                 if e.route_missing or e.refused:
                     host.unusable = e.reason
                 job, how = _start(local_jobs, "with_run")
@@ -670,12 +686,6 @@ def tool_run_shell_background(
         elif getattr(host, "remote", False):
             job, how = _start(local_jobs, "with_run")
             notes.append(f"{host.unusable}, {run_bound}.")
-        elif not getattr(host, "keeps", True):
-            job, how = _start(host, "with_run")
-            if not host.noted:
-                host.noted = True
-                notes.append(f"{host.why or 'No localm server holds the jobs of this run'}"
-                             f", {run_bound}.")
         else:
             job, how = _start(host, wanted)
     except JobCapacityError as e:
@@ -690,8 +700,13 @@ def tool_run_shell_background(
         from localm.debuglog import logger
         logger.warning("coder: background job %s: %s", job.id, notes[0])
     if how.get("duplicate"):
+        kept = ""
+        if job.disposition == "keep":
+            from ..jobctl import share
+            share(_owner, job.id)
+            kept = f" The user kept it running: {KEPT_STOP_HINT}."
         notes.insert(0, f"This command already runs in this folder as {job.id}; "
-                        "nothing new was started. Do not start a second copy.")
+                        f"nothing new was started. Do not start a second copy.{kept}")
     elif how.get("inherited_keep"):
         notes.insert(0, "The user kept an earlier copy of this command, so this "
                         f"one is kept too: {KEPT_STOP_HINT}.")
