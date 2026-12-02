@@ -1,8 +1,10 @@
 # Privacy modes and diagnostics
 
 localm is offline-first and privacy-first: by default it saves nothing about your
-conversations. This page lists every mode and switch that controls what localm
-writes to disk, and exactly what each one does.
+chat conversations. The coder is the exception: like other coding agents it keeps
+its sessions by default (full mode, below), and privacy mode stays one setting
+away. This page lists every mode and switch that controls what localm writes to
+disk, and exactly what each one does.
 
 There are two independent dials for what gets WRITTEN, plus one network
 behaviour covered separately below:
@@ -31,18 +33,45 @@ the app under Settings > Privacy & data. The `--mode` flag works by setting the
 `LOCALM_MODE` environment variable for the process (and its children), so the two
 are one precedence level, not two. Precedence: `LOCALM_MODE` env (direct, or via
 `--mode`) > a project's `.localcoder/config.toml` `mode` (coder surface only) >
-per-surface config (`chat_mode` / `coder_mode`) > global config (`mode`) >
-**privacy** (the default). See `localm/audit.py`.
+per-surface config (`chat_mode` / `coder_mode`) > global config (`mode`) > the
+surface's default. See `localm/audit.py`.
+
+The defaults, when none of those names a mode:
+
+| Surface | Default |
+| --- | --- |
+| Chat (the app's chat page, `localm run`), the server and its API, media generation, the MCP server's own tools | **privacy** |
+| The coder (`localm coder` and its REPL, the app's Coder page, the MCP `run_coder_task` tool, scheduled coder jobs) | **full** |
+
+For the coder the global `mode` counts only once somebody has set it (in Settings,
+the desktop launcher, `localm config mode <value>` or `PATCH /v1/config`); setting
+it to `privacy` there makes the coder private too. Until then the coder records in
+full mode while everything else stays private. To keep only the coder private, set
+`coder_mode = privacy` (Settings > Privacy & data > Coder persistence override),
+`mode = "privacy"` in a project's `.localcoder/config.toml`, or pass
+`--mode privacy`. The desktop launcher's Coder box shows `full` until a mode is
+set, and the launcher saves only the boxes you pick.
 
 | Mode | What it saves automatically |
 | --- | --- |
-| **privacy** (default) | **Nothing automatic about your conversations** (see "What privacy mode does not cover" below). No session audit log, no transcript, no chat history on disk. Memory is not grown (no new facts written); existing memories are recalled only if you turn on "Allow memory recall in privacy mode". No automatic diagnostic traces either (see below). This is the "no traces" mode. |
+| **privacy** (default for chat and the server) | **Nothing automatic about your conversations** (see "What privacy mode does not cover" below). No session audit log, no transcript, no chat history on disk. Memory is not grown (no new facts written); existing memories are recalled only if you turn on "Allow memory recall in privacy mode". No automatic diagnostic traces either (see below). This is the "no traces" mode. |
 | **log** | A JSONL audit trail of chat traffic under `<data dir>/sessions/` (one record per exchange). No markdown transcript. |
-| **full** | Everything `log` does, PLUS a human-readable markdown transcript of each session. |
+| **full** (default for the coder) | Everything `log` does, PLUS a human-readable markdown transcript of each session. |
 
 Notes:
 - The mode is resolved per surface, so you can, for example, keep the coder in
   `log` while chat stays `privacy` (`coder_mode = log`).
+- What the coder keeps outside privacy mode: its audit log under
+  `<data dir>/sessions/`, a checkpoint per session so `--resume` and the Coder
+  page's "Continue last session" can continue it, lessons from past sessions on the
+  project (episodic memory, under the data dir), a cached project map, the REPL's
+  input history in the project's `.localcoder/repl_history`, and in full mode a
+  markdown transcript in the project's `.localcoder/sessions/`. Outside
+  privacy mode the coder may also reach an off-machine model that privacy mode
+  refuses: one from `LOCALCODER_URL`, one picked for a Coder page session, or a
+  configured cloud reviewer (a provider flag or `--url` typed on the command line
+  is allowed in every mode, with a warning in privacy mode). The shell-history
+  suppression listed below applies only in privacy mode.
 - The chat page in the app and `localm run` save conversations by the chat mode,
   and a coder session saves its own log and transcript by the coder mode.
 - The server's own audit log and transcript (`*_server.jsonl` / `*_server.md`)

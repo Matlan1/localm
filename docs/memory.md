@@ -293,12 +293,12 @@ store.
 ## Privacy: what runs in each mode
 
 Memory treats privacy mode more strictly than the rest of the app. The default
-mode is `privacy`, and in it memory is fully inert: no facts are written, and
+mode for chat is `privacy`, and in it memory is fully inert: no facts are written, and
 none are recalled, so nothing from a past session reaches the model.
 
 | Mode | Recall | Growth |
 |---|---|---|
-| **privacy** (default) | Off, unless you opt into read-only recall | Off (no writes) |
+| **privacy** (default for chat) | Off, unless you opt into read-only recall | Off (no writes) |
 | **log** / **full** | On (while `memory_enabled` and the **Memory** checkbox are on) | On (while `memory_auto_consolidate` is on; the automatic pass also needs `memory_enabled` - manual **Synthesize now** and a scheduled memory job are unaffected by it) |
 
 You can opt into recalling your existing memories during privacy-mode chats
@@ -310,7 +310,7 @@ The mode is taken per chat: a privacy-mode session that talks to a server
 running in `log` or `full` mode (`localm run MODEL --mode privacy`) is treated
 as privacy mode, whatever the server's own mode.
 
-Because the default is privacy, memory does nothing out of the box until you
+Because the chat default is privacy, memory does nothing out of the box until you
 switch to `log` or `full`. This is deliberate (offline-first, no traces by
 default), not a bug.
 

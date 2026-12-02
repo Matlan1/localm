@@ -669,7 +669,7 @@ export const I18N_EN = {
   "coder.history.openFailed": "Could not open log: ",
   "coder.history.ownerOnly":
     "Past coder sessions are private to the server owner. Sign in with the owner API key on this device to view them.",
-  "coder.history.privacyDefaultNote": "The default session mode is privacy, so a new session is recorded only when it is started in log or full mode. Anything below is from log/full-mode sessions.",
+  "coder.history.privacyDefaultNote": "The coder's session mode is privacy, so a new session is recorded only when it is started in log or full mode. Anything below is from log/full-mode sessions.",
   "coder.history.sessionModalTitle": "Session - {name}",
   "coder.history.sizeKb": "{name} ({kb} KB)",
   "coder.hooks.ownerOnly": "Project hooks and MCP servers are private to the server owner. Sign in with the owner API key on this device to view them.",
@@ -2167,11 +2167,11 @@ export const I18N_EN = {
 
   // Settings > schema fields: Privacy
   "settings.field.mode.label": "Session persistence",
-  "settings.field.mode.help": "What localm saves: privacy = nothing written automatically; log = a JSONL audit trail; full = log plus Markdown transcripts of chat, server and coder sessions (coder ones in the project).",
+  "settings.field.mode.help": "What localm saves: privacy = nothing written automatically; log = a JSONL audit trail; full = log plus Markdown transcripts of chat, server and coder sessions (coder ones in the project). The coder follows it once it has been set; until then the coder records in full (Coder persistence override changes that).",
   "settings.field.chatMode.label": "Chat persistence override",
   "settings.field.chatMode.help": "Overrides Session persistence for chat, either way: full or log keeps chats on disk even under privacy. The server's own record of chat only gets more private. (inherit) follows Session persistence.",
   "settings.field.coderMode.label": "Coder persistence override",
-  "settings.field.coderMode.help": "Overrides Session persistence for the coder unless the project's .localcoder/config.toml sets a mode. An open session keeps its mode. The server's record only gets stricter. (inherit) = no override.",
+  "settings.field.coderMode.help": "Overrides Session persistence for the coder unless the project's .localcoder/config.toml sets a mode. An open session keeps its mode. The server's record only gets stricter. (inherit) = no override: Session persistence once it has been set, else full.",
 
   // Settings > schema fields: Memory
   "settings.field.memoryEnabled.label": "Memory recall",

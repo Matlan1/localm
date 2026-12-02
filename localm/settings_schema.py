@@ -720,7 +720,9 @@ CORE_FIELDS: list = [
     SettingField("mode", Widget.SELECT, "Session persistence",
                  "What localm saves: privacy = nothing written automatically; log = a "
                  "JSONL audit trail; full = log plus Markdown transcripts of chat, "
-                 "server and coder sessions (coder ones in the project).",
+                 "server and coder sessions (coder ones in the project). The coder "
+                 "follows it once it has been set; until then the coder records in "
+                 "full (Coder persistence override changes that).",
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
@@ -734,7 +736,7 @@ CORE_FIELDS: list = [
                  "Overrides Session persistence for the coder unless the project's "
                  ".localcoder/config.toml sets a mode. An open session keeps its "
                  "mode. The server's record only gets stricter. (inherit) = no "
-                 "override.",
+                 "override: Session persistence once it has been set, else full.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",

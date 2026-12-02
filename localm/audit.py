@@ -5,7 +5,7 @@ Session audit log and session-mode control for localm.
 Session modes (apply to EVERY surface: terminal chat, API server, web GUI,
 and the coder agent)
 --------------------------------------------------------------------------
-privacy (default for chat, the server and the web GUI)
+privacy (default for every surface except the coder)
     Nothing is written to disk automatically - no audit trail, no
     transcripts, no checkpoints, no generation sidecars.  Anything that
     would leave a trace must be explicitly toggled (e.g. /save, /export,

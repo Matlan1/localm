@@ -187,7 +187,9 @@ def _complete_model(ctx, param, incomplete):
 @click.option("--mode",             default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
               help=(
-                  "Session persistence mode [default: privacy]. "
+                  "Session persistence mode [default: the project's "
+                  ".localcoder/config.toml, the coder_mode or mode setting, "
+                  "else full]. "
                   "privacy = nothing saved automatically; "
                   "log = JSONL audit trail to <data dir>/sessions/; "
                   "full = log + markdown transcript in .localcoder/sessions/."
