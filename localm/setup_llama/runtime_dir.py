@@ -58,6 +58,9 @@ _BACKEND_MARKER = ".localm-backend"
 # re-provision of the installed fallback does not erase the user's choice.
 _CHOICE_MARKER = ".localm-backend-choice"
 
+# Prefix of the marker token that records the card family a build was chosen for.
+_FAMILY_KEY = "for="
+
 # Backend names a choice record may carry: every explicit --backend value.
 _CHOOSABLE_BACKENDS = frozenset({"vulkan", "cuda", "sycl", "hip", "cpu", "metal",
                                  "amd-rocm"})
@@ -67,21 +70,29 @@ _CHOICE_REASON_MAX = 600
 
 
 def _record_provisioned_backend(target: Path, backend: str,
-                                build: Optional[str] = None) -> None:
+                                build: Optional[str] = None,
+                                family: Optional[str] = None) -> None:
     """Record *backend* as the one now provisioned in *target*, optionally with
     the *build* tag it came from. Best-effort: the marker only optimises the
     guard, so a write failure is non-fatal (the guard then conservatively
     re-provisions an explicit pick rather than skipping it). Written AFTER
     provisioning because _clear_target wipes the dir's files.
 
-    Format is ``<backend>`` or ``<backend> <build>``, whitespace-separated. The
-    second token is OPTIONAL by design and is omitted whenever the tag is not
-    known for free - see the call sites. A marker with no build reads back
-    identically for the guard's purposes (see _provisioned_backend), so adding
-    the tag needs no migration and no version detection."""
+    Format is ``<backend>``, ``<backend> <build>`` and either one followed by
+    ``for=<family>``, whitespace-separated. The build is OPTIONAL by design and
+    is omitted whenever the tag is not known for free - see the call sites. A
+    marker with no build reads back identically for the guard's purposes (see
+    _provisioned_backend), so adding the tag needs no migration and no version
+    detection. ``for=<family>`` names the card family the build was chosen for
+    (the AMD family, or the CUDA line); *family* None keeps the family already
+    recorded for the same backend, "" records none."""
     line = (backend or "").strip()
     if build:
         line = f"{line} {str(build).strip()}"
+    if family is None and (_sl._provisioned_backend(target) or None) == (backend or "").strip():
+        family = _sl._provisioned_family(target)
+    if family:
+        line = f"{line} {_FAMILY_KEY}{family.strip()}"
     try:
         (target / _BACKEND_MARKER).write_text(line + "\n", encoding="utf-8")
     except OSError:
@@ -132,7 +143,17 @@ def _provisioned_build(target: Path) -> Optional[str]:
     reader must treat None as "not recorded" and say something honest rather
     than guess a version."""
     parts = _read_marker(target)
-    return parts[1] if parts and len(parts) > 1 else None
+    tokens = [t for t in parts[1:] if not t.startswith(_FAMILY_KEY)] if parts else []
+    return tokens[0] if tokens else None
+
+
+def _provisioned_family(target: Path) -> Optional[str]:
+    """The card family recorded with the marker (``for=<family>``), or None
+    when the marker predates it or the backend does not depend on the card."""
+    for token in (_read_marker(target) or [])[1:]:
+        if token.startswith(_FAMILY_KEY) and len(token) > len(_FAMILY_KEY):
+            return token[len(_FAMILY_KEY):]
+    return None
 
 
 def installed_backend() -> Optional[str]:
