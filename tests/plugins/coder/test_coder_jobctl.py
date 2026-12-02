@@ -382,9 +382,9 @@ def test_a_kill_whose_tree_could_not_be_checked_says_so_and_is_logged_as_a_warni
     not a plain "killed", and log_stopped logs it at WARNING."""
     import logging
     job, _tree = trees.start("run-a")
-    monkeypatch.setitem(sys.modules, "psutil", None)
-    outcome = jobctl.stop(job)
-    monkeypatch.delitem(sys.modules, "psutil")
+    with monkeypatch.context() as m:
+        m.setitem(sys.modules, "psutil", None)
+        outcome = jobctl.stop(job)
     assert outcome.startswith("killed; its descendants could not be checked"), outcome
     caplog.set_level(logging.DEBUG, logger="localm")
     jobctl.log_stopped([(job.id, outcome), ("job_done", "already killed")], "a test")

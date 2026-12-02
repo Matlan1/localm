@@ -319,9 +319,11 @@ def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
     live keystore key, so nothing is started or opened under a key whose revoke
     could not reach it."""
     from localm import auth
-    from localm.inference.http_server import caller_is_operator, principal_id
-    is_owner = caller_is_operator(request)
-    presented = principal_id(request)
+    from localm.inference.http_server import principal_id
+    is_owner, principal = _principal_from_request(request)
+    if not auth.any_key_configured():
+        return is_owner, principal, None
+    presented = principal if not is_owner else principal_id(request)
     if presented is None:
         if not is_owner:
             raise HTTPException(401, "The key of this request could not be resolved.")
@@ -331,7 +333,7 @@ def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
         raise HTTPException(503, "The keystore could not be read; try again.")
     if not is_owner and not live:
         raise HTTPException(401, "The key of this request is not live.")
-    return is_owner, (None if is_owner else presented), (presented if live else None)
+    return is_owner, principal, (presented if live else None)
 
 
 def _get_session(request: Request, session_id: str):
