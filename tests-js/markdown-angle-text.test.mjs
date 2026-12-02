@@ -90,7 +90,7 @@ for (const src of CONTEXT_HTML) {
     const win = realPipeline();
     const want = win.document.createElement("div");
     want.innerHTML = win.DOMPurify.sanitize(win.marked.parse(src));
-    const got = render(win, src);
+    const got = render(win, src).querySelector(".md-main");
     assert.equal(got.innerHTML, want.innerHTML);
     assert.doesNotMatch(got.textContent, /<(tr|td|th|thead|tbody|tfoot|caption|col|colgroup|dt|dd|rt|rp|option|optgroup|legend|source|track|area)\b/);
   });
