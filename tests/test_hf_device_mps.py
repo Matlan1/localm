@@ -171,7 +171,13 @@ def test_an_explicit_xpu_index_loads_on_the_cpu_first():
 
 
 def test_on_demand_experts_read_the_pinned_gpu(monkeypatch):
-    from localm.inference.backends import _hf_on_demand_experts
+    import sys
+    import types
+
+    from localm.inference import backends
+    _hf_on_demand_experts = types.ModuleType("localm.inference.backends._hf_on_demand_experts")
+    monkeypatch.setitem(sys.modules, _hf_on_demand_experts.__name__, _hf_on_demand_experts)
+    monkeypatch.setattr(backends, "_hf_on_demand_experts", _hf_on_demand_experts, raising=False)
     asked = []
 
     class _Cuda:
@@ -182,13 +188,17 @@ def test_on_demand_experts_read_the_pinned_gpu(monkeypatch):
 
     torch = _FakeTorch(cuda=True)
     torch.cuda = _Cuda()
-    monkeypatch.setattr(_hf_on_demand_experts, "worth_using", lambda path, free: True)
+    monkeypatch.setattr(_hf_on_demand_experts, "worth_using", lambda path, free: True, raising=False)
     assert _on_demand_experts_device(torch, "unused", "cuda", {"device_map": {"": 1}}) == 1
     assert asked == [1]
 
 
-@pytest.mark.parametrize("available,line", [(True, "GPU: Apple GPU (mps)"), (False, "torch.cuda.is_available() = False")])
-def test_doctor_reports_the_apple_gpu(monkeypatch, available, line):
+@pytest.mark.parametrize("available,apple,line", [
+    (True, True, "GPU: Apple GPU (mps)"),
+    (False, True, "torch cannot use the Apple GPU: PyTorch reports the Apple GPU (MPS) as not available"),
+    (False, False, "torch.cuda.is_available() = False"),
+])
+def test_doctor_reports_the_apple_gpu(monkeypatch, available, apple, line):
     import importlib
     import io
     import sys
@@ -199,8 +209,10 @@ def test_doctor_reports_the_apple_gpu(monkeypatch, available, line):
     from localm.inference.backends.llamacpp import _loader
     doctor_mod = importlib.import_module("localm.cli.doctor")
     monkeypatch.setattr(_loader, "native_lib_loaded", lambda: False)
+    monkeypatch.setattr(hwdetect, "on_apple_silicon", lambda: apple)
     torch = MagicMock()
     torch.cuda.is_available.return_value = False
+    torch.backends.mps.is_built.return_value = True
     torch.backends.mps.is_available.return_value = available
     monkeypatch.setitem(sys.modules, "torch", torch)
     out = io.StringIO()
