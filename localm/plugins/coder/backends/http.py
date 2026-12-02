@@ -75,6 +75,14 @@ class CoderServerError(RuntimeError):
         self.status = status
 
 
+class CoderServerLostError(CoderServerError, requests.exceptions.ConnectionError):
+    """A connection that broke while the server was answering. It is both a
+    CoderServerError (the coder prints it and exits) and a
+    ``requests.ConnectionError``, so every caller that treats a dropped
+    connection as "the server cannot be used" (a peer fallback, a cancelled
+    run) still recognises it."""
+
+
 def _response_detail(resp) -> str:
     """Best-effort server-provided detail text from *resp*, or "" if none is
     extractable. Tries the FastAPI error shape (``{"detail": "..."}``) first,
@@ -246,8 +254,8 @@ def _is_connect_failure(exc: BaseException) -> bool:
 
 
 def _lost_server_error(exc: BaseException, url: str, *,
-                       mid_reply: bool) -> Optional[CoderServerError]:
-    """The CoderServerError for a connection that broke while *url* was
+                       mid_reply: bool) -> Optional[CoderServerLostError]:
+    """The CoderServerLostError for a connection that broke while *url* was
     answering, or None when *exc* is not such a break (a connection that was
     never made keeps its own error unless the reply had already started)."""
     if not isinstance(exc, _LOST_SERVER_ERRORS):
@@ -257,7 +265,7 @@ def _lost_server_error(exc: BaseException, url: str, *,
     port = _url_port(url)
     where = f"{url} (port {port})" if port is not None else url
     what = "was stopped" if _stop_was_recorded(url) else "stopped answering"
-    return CoderServerError(
+    return CoderServerLostError(
         f"The model server at {where} {what} while the coder was waiting for "
         "its reply. Start the server again, then run `localm coder --resume` "
         "to continue this session.")

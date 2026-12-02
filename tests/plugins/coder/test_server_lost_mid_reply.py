@@ -94,6 +94,9 @@ def test_stream_cut_mid_reply_is_a_coder_server_error(cutting_server):
     assert "was stopped" not in msg
     assert "localm coder --resume" in msg
     assert isinstance(ei.value.__cause__, requests.exceptions.RequestException)
+    # Callers that treat a dropped connection as "this server cannot be used"
+    # (the peer fallback, a cancelled run) keep recognising it.
+    assert isinstance(ei.value, requests.exceptions.ConnectionError)
 
 
 def test_plain_reply_cut_mid_body_is_a_coder_server_error(cutting_server):
