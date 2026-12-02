@@ -1578,8 +1578,8 @@ requires-dist = [
     { name = "compressed-tensors", marker = "extra == 'gpu'", specifier = ">=0.15.0" },
     { name = "compressed-tensors", marker = "extra == 'hf'", specifier = ">=0.15.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.1.0" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.1.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu')", specifier = ">=0.6.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'hf') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'hf')", specifier = ">=0.6.0" },
     { name = "easydict", marker = "extra == 'gpu'", specifier = ">=1.13" },
@@ -1600,8 +1600,8 @@ requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.168.5" },
     { name = "icecream", marker = "extra == 'gpu'", specifier = ">=2.2.0" },
     { name = "icecream", marker = "extra == 'hf'", specifier = ">=2.2.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.11.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.11.0" },
     { name = "lightning", marker = "extra == 'gpu'", specifier = ">=2.6.6" },
     { name = "lightning", marker = "extra == 'hf'", specifier = ">=2.6.6" },
     { name = "lmdb", marker = "extra == 'gpu'", specifier = ">=3.0.0" },
@@ -1612,8 +1612,8 @@ requires-dist = [
     { name = "mir-eval", marker = "extra == 'hf'", specifier = ">=0.8.2" },
     { name = "mkdocs", marker = "extra == 'docs'", specifier = ">=1.6.1,<2" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9.7.7,<10" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=1.6.1" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=1.6.1" },
     { name = "nltk", marker = "extra == 'gpu'", specifier = ">=3.10.4" },
     { name = "nltk", marker = "extra == 'hf'", specifier = ">=3.10.4" },
     { name = "num2words", marker = "extra == 'gpu'", specifier = ">=0.5.14" },
@@ -1623,8 +1623,8 @@ requires-dist = [
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = ">=1.31.0" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'hf'", specifier = ">=1.31.0" },
     { name = "open-clip-torch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'gpu'", specifier = ">=3.3.0" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.0.0.93" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.0.0.93" },
     { name = "peft", marker = "extra == 'gpu'", specifier = ">=0.21.2" },
     { name = "peft", marker = "extra == 'hf'", specifier = ">=0.21.2" },
     { name = "pillow", specifier = ">=12.3.0" },
@@ -1644,7 +1644,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "pywebview", marker = "(sys_platform == 'darwin' or sys_platform == 'win32') and extra == 'desktop'", specifier = ">=6.2.1" },
+    { name = "pywebview", marker = "(sys_platform == 'darwin' and extra == 'desktop') or (sys_platform == 'win32' and extra == 'desktop')", specifier = ">=6.2.1" },
     { name = "pywebview", extras = ["qt"], marker = "sys_platform == 'linux' and extra == 'desktop'", specifier = ">=6.2.1" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=311" },
     { name = "qrcode", specifier = ">=8.2" },
@@ -1664,8 +1664,8 @@ requires-dist = [
     { name = "sentencepiece", marker = "extra == 'hf'", specifier = ">=0.2.2" },
     { name = "soundfile", marker = "extra == 'audio'", specifier = ">=0.14.0" },
     { name = "starlette", specifier = ">=1.6.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.14.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.14.0" },
     { name = "timm", marker = "sys_platform == 'win32' and extra == 'gpu'", specifier = ">=1.0.30" },
     { name = "tokenizers", marker = "extra == 'gpu'", specifier = "==0.23.3" },
     { name = "tokenizers", marker = "extra == 'hf'", specifier = "==0.23.3" },
@@ -1675,13 +1675,13 @@ requires-dist = [
     { name = "torchaudio", marker = "python_full_version != '3.12.*' and sys_platform == 'win32' and extra == 'gpu'", specifier = "==2.11.0+rocm7.13.0" },
     { name = "torchvision", marker = "python_full_version == '3.12.*' and sys_platform == 'win32' and extra == 'gpu'", url = "https://repo.amd.com/rocm/whl/gfx103X-all/torchvision-0.26.0%2Brocm7.13.0-cp312-cp312-win_amd64.whl" },
     { name = "torchvision", marker = "python_full_version != '3.12.*' and sys_platform == 'win32' and extra == 'gpu'", specifier = "==0.26.0+rocm7.13.0" },
-    { name = "transformers", extras = ["kernels"], marker = "extra == 'gpu'", specifier = ">=5.22.2,<5.24.0" },
-    { name = "transformers", extras = ["kernels"], marker = "extra == 'hf'", specifier = ">=5.22.2,<5.24.0" },
+    { name = "transformers", extras = ["kernels"], marker = "extra == 'gpu'", specifier = ">=5.22.2,<5.25.0" },
+    { name = "transformers", extras = ["kernels"], marker = "extra == 'hf'", specifier = ">=5.22.2,<5.25.0" },
     { name = "triton-windows", marker = "sys_platform == 'win32' and extra == 'grammar'", specifier = ">=3.7" },
     { name = "uv", specifier = ">=0.13.6" },
     { name = "uvicorn", specifier = ">=0.52.4" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=2.31.11" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=2.31.11" },
     { name = "xgrammar", marker = "extra == 'grammar'", specifier = ">=0.2.2" },
     { name = "zeroconf", specifier = ">=0.150.0" },
     { name = "zizmor", marker = "extra == 'dev'", specifier = ">=1.30.0" },
@@ -3479,7 +3479,7 @@ wheels = [
 
 [[package]]
 name = "transformers"
-version = "5.23.0"
+version = "5.24.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "huggingface-hub" },
@@ -3492,9 +3492,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "typer" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7e/d3/1ff04cfc1ddbc6853af16973b17cd437426b4303599bc3e84af11fe55057/transformers-5.23.0.tar.gz", hash = "sha256:19d647a4d5d903a7c644ca5cde2d86efc3dde7d8c687ae7988806ff2205efa71", size = 10614788, upload-time = "2026-11-13T14:10:39.947Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/cb/35/b341c8fddb57f9b404438d048ff0d41d6523b3c6440f8eeed0bb3f4e1725/transformers-5.24.1.tar.gz", hash = "sha256:71fae247d9ad61f553fb84de2089f427f5ff2c080686f9deb51e660487e8c270", size = 10758394, upload-time = "2026-11-24T16:11:46.481Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/bf/62/8c06b0b932cc9a5dac7ce48bf23737107143e75f9b20fd99e97dde1463c3/transformers-5.23.0-py3-none-any.whl", hash = "sha256:018e82fd07490ad5bb58414f65e31576033dc7f36bed10c574843f69b90991bf", size = 13336114, upload-time = "2026-11-13T14:10:36.154Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/45/8aa25aeec09086bfd5fa094b91917ff52025c55907363fc94022eac4a0df/transformers-5.24.1-py3-none-any.whl", hash = "sha256:505b39d3e45a3715f3acb81b858eb245ce1a462373b7f99e26f0dcd41ed4cd0f", size = 13556588, upload-time = "2026-11-24T16:11:43.459Z" },
 ]
 
 [package.optional-dependencies]
