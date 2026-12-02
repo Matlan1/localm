@@ -679,6 +679,7 @@ class TestRequiredMcpArguments:
         from localm.plugins.coder.argnorm import bad_args_message
         msg = bad_args_message("mcp_q_run", TOOL_REGISTRY["mcp_q_run"],
                                {"query": "select 1"})
+        assert msg is not None
         assert "You sent `query`; the tool wants `sql`" in msg
 
     def test_the_argument_is_never_renamed_for_the_model(self, registered):
@@ -690,6 +691,7 @@ class TestRequiredMcpArguments:
         from localm.plugins.coder.argnorm import bad_args_message
         msg = bad_args_message("mcp_q_pair", TOOL_REGISTRY["mcp_q_pair"],
                                {"x": "1"})
+        assert msg is not None
         assert "Missing: a, b" in msg and "the tool wants" not in msg
 
     def test_a_correct_call_binds_and_runs(self, registered):
@@ -723,6 +725,7 @@ class TestRequiredMcpArguments:
         try:
             td = TOOL_REGISTRY["plugin_x_run"]
             msg = bad_args_message("plugin_x_run", td, {})
+            assert msg is not None
             assert "Missing: sql." in msg and "Missing: sql, _hidden" not in msg
             assert bad_args_message("plugin_x_run", td, {"sql": "s"}) is None
         finally:
