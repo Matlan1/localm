@@ -54,6 +54,16 @@ def _running(proc: psutil.Process) -> bool:
         return False
 
 
+def _end(proc: psutil.Process) -> None:
+    """Kill *proc* if it still runs; one that ends between the check and the
+    kill counts as ended."""
+    if _running(proc):
+        try:
+            proc.kill()
+        except psutil.NoSuchProcess:
+            pass
+
+
 class _Trees:
     """Jobs whose process trees are torn down after the test, by recorded pid."""
 
@@ -76,8 +86,7 @@ class _Trees:
 
     def cleanup(self) -> None:
         for proc in self.procs:
-            if _running(proc):
-                proc.kill()
+            _end(proc)
 
 
 @pytest.fixture
@@ -229,8 +238,7 @@ def test_the_update_ends_a_kept_job(tmp_path):
         assert _dead([job]), "a kept job outlived the update's end_others"
     finally:
         for p in tree:
-            if _running(p):
-                p.kill()
+            _end(p)
         if launcher.poll() is None:
             launcher.kill()
         launcher.wait(timeout=10)
