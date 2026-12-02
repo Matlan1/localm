@@ -309,16 +309,29 @@ def _principal_from_request(request: Request) -> tuple[bool, str | None]:
     return False, principal_id(request)
 
 
-def _revocable_key_hash(request: Request) -> str | None:
-    """The sha256 of the keystore key this request presented (as a bearer or
-    through its session cookie), or None for the owner key, open mode and no
-    key."""
+def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
+    """``(is_owner, principal, key_hash)`` of the caller, resolved once:
+    *principal* as :func:`_principal_from_request` gives it, *key_hash* the
+    sha256 of the keystore key the request presented (bearer or session
+    cookie), None for the owner key, open mode and no key. The keystore is read
+    once for *key_hash*. Fails closed: raises HTTPException 503 when the
+    keystore cannot be read, and 401 when a non-owner caller's key is not a
+    live keystore key, so nothing is started or opened under a key whose revoke
+    could not reach it."""
     from localm import auth
-    from localm.inference.http_server import principal_id
-    key_hash = principal_id(request)
-    if key_hash and auth.scopes_for_key_hash(key_hash) is not None:
-        return key_hash
-    return None
+    from localm.inference.http_server import caller_is_operator, principal_id
+    is_owner = caller_is_operator(request)
+    presented = principal_id(request)
+    if presented is None:
+        if not is_owner:
+            raise HTTPException(401, "The key of this request could not be resolved.")
+        return True, None, None
+    live = auth.key_hash_live_checked(presented)
+    if live is None:
+        raise HTTPException(503, "The keystore could not be read; try again.")
+    if not is_owner and not live:
+        raise HTTPException(401, "The key of this request is not live.")
+    return is_owner, (None if is_owner else presented), (presented if live else None)
 
 
 def _get_session(request: Request, session_id: str):
@@ -715,9 +728,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # anything; you review and run. (run_shell is cwd-independent, and write_file +
     # run_tests/git-hooks is RCE, so disabling the executing tools - not just
     # confining the cwd - is the real containment.)
-    is_owner, principal = _principal_from_request(request)
     from fastapi.concurrency import run_in_threadpool
-    creating_key = await run_in_threadpool(_revocable_key_hash, request)
+    is_owner, principal, creating_key = await run_in_threadpool(_caller_identity, request)
     # A key carrying the privileged coder:full scope (owner-only to mint) gets the
     # UNRESTRICTED coder, same as the owner; a plain coder-scoped key stays
     # restricted (read + confined edit, no shell).
@@ -2273,8 +2285,7 @@ async def coder_job_start(req: StartJobRequest, request: Request):
 
     from localm.plugins.coder import jobctl
     from localm.plugins.coder.background import JobCapacityError
-    _is_owner, principal = _principal_from_request(request)
-    key_hash = await run_in_threadpool(_revocable_key_hash, request)
+    _is_owner, principal, key_hash = await run_in_threadpool(_caller_identity, request)
     if not req.argv or (isinstance(req.argv, list) and not all(req.argv)):
         raise HTTPException(400, "argv must name a command")
     cwd = Path(req.cwd)
@@ -2401,6 +2412,26 @@ async def coder_job_stop(job_id: str, request: Request):
     return {**jobctl.describe(job), "outcome": outcome}
 
 
+def _stamp_session_key(job) -> None:
+    """Submit listener: a job the agent of a live GUI session started carries
+    the keystore key that session was opened with (``session.key_hash``), so
+    the key's revoke or expiry stops it also after the session closed."""
+    owner = getattr(job, "owner", None)
+    if not owner or getattr(job, "key_hash", None):
+        return
+    from localm.plugins.coder import jobctl
+    from localm.plugins.coder import sessions as _sessions_mod
+    with _sessions_mod._live_managers_lock:
+        managers = list(_sessions_mod._live_managers)
+    for manager in managers:
+        for session in manager.snapshot():
+            if (getattr(session.agent, "job_owner", None) == owner
+                    and getattr(session, "key_hash", None)):
+                job.key_hash = session.key_hash
+                jobctl.key_watch.ensure()
+                return
+
+
 def _end_jobs_of_revoked_key(key_hash) -> None:
     """Revoke listener: stop every background job the revoked key started
     through the jobs route, kept ones too."""
@@ -2440,6 +2471,7 @@ def register(host) -> None:
     model_ids.add_rename_listener(_follow_model_rename)
     from localm.plugins.coder import background as _bg
     from localm.plugins.coder import ports as _ports
+    _bg.add_submit_listener(_stamp_session_key)
     _bg.add_submit_listener(_ports.watch)
     from localm import auth as _auth
     _auth.add_revoke_listener(_end_jobs_of_revoked_key)
@@ -2453,6 +2485,7 @@ def unregister() -> None:
     from localm.plugins.coder import background as _bg
     from localm.plugins.coder import ports as _ports
     _bg.remove_submit_listener(_ports.watch)
+    _bg.remove_submit_listener(_stamp_session_key)
     from localm import auth as _auth
     _auth.remove_revoke_listener(_end_jobs_of_revoked_key)
     _ports.remove_listener(_push_job_port)

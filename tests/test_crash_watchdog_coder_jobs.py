@@ -422,7 +422,7 @@ def test_windows_tree_stop_checks_the_tree_and_names_survivors(tmp_path, monkeyp
 
     leader, child = _start()
     try:
-        monkeypatch.setattr(wd, "_win_end", lambda k32, pid, start: False)
+        monkeypatch.setattr(wd, "_win_end", lambda k32, pid, start, held=None: False)
         outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
         assert "still run" in outcome and not outcome.startswith("stopped"), outcome
     finally:
@@ -468,6 +468,64 @@ def test_a_reused_pid_in_the_process_table_is_never_killed(tmp_path, monkeypatch
             if p.poll() is None:
                 p.kill()
                 p.wait(timeout=10)
+
+
+_SPAWNER_LEADER = """\
+import pathlib, subprocess, sys, time
+spawner = (
+    "import pathlib, subprocess, sys, time\\n"
+    "out = pathlib.Path(sys.argv[1])\\n"
+    "while True:\\n"
+    "    c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],"
+    " creationflags=0x08000000)\\n"
+    "    with open(out, 'a') as fh:\\n"
+    "        fh.write(str(c.pid) + '\\\\n')\\n"
+    "    time.sleep(0.05)\\n")
+subprocess.Popen([sys.executable, "-c", spawner, sys.argv[1]], creationflags=0x08000000)
+time.sleep(300)
+"""
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_a_descendant_that_keeps_spawning_during_the_stop_is_ended_with_its_children(
+        tmp_path):
+    """A descendant starts a new child every 50 ms. Parents are ended before
+    children and the tree is read until nothing new appears, so no child it
+    started is left running."""
+    wd = _load_wd()
+    script = tmp_path / "leader.py"
+    script.write_text(_SPAWNER_LEADER, encoding="utf-8")
+    spawned = tmp_path / "spawned.txt"
+    leader = subprocess.Popen([sys.executable, str(script), str(spawned)],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    try:
+        assert _wait(lambda: spawned.exists() and len(spawned.read_text().split()) >= 4, 30)
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        stopped_at = time.time()
+        time.sleep(0.5)
+        pids = [int(p) for p in spawned.read_text().split()]
+        left = []
+        for p in pids:
+            try:
+                proc = psutil.Process(p)
+                if proc.create_time() <= stopped_at and _running(proc):
+                    left.append(p)
+            except psutil.Error:
+                continue
+        assert not left, f"children started during the stop survived: {left}; {outcome!r}"
+        assert outcome.startswith("stopped"), outcome
+    finally:
+        for p in (spawned.read_text().split() if spawned.exists() else ()):
+            try:
+                proc = psutil.Process(int(p))
+                if proc.create_time() <= time.time():
+                    for kid in proc.children(recursive=True):
+                        kid.kill()
+                    proc.kill()
+            except psutil.Error:
+                pass
+        if leader.poll() is None:
+            leader.kill()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")

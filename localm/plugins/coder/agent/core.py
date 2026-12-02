@@ -1375,11 +1375,13 @@ class Agent(
                 from localm.debuglog import logger
                 logger.debug("cancel: backend abort raised: %s", e)
         try:
-            from ..jobctl import release
-            release(self.job_owner, kind="shell")
-        except Exception as e:                            # noqa: BLE001
+            from ..jobctl import log_stopped, release
+            log_stopped(release(self.job_owner, kind="shell"),
+                        f"its run was cancelled: {self._cancel_reason}")
+        except Exception:                                 # noqa: BLE001
             from localm.debuglog import logger
-            logger.debug("cancel: background shell jobs not killed: %s", e)
+            logger.warning("cancel: the run's background shell jobs could not be "
+                           "stopped", exc_info=True)
 
     def queue_message(self, text: str) -> None:
         """

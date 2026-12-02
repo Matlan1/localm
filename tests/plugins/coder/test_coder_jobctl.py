@@ -370,3 +370,65 @@ def test_a_lapsed_lease_reaches_jobctl_stop(trees, stop_spy):
     assert _wait(lambda: job.state != "running", 30), "the kill never finished"
     assert job.state == "killed", (job.state, job.warnings)
     assert _dead(tree)
+
+
+# --------------------------------------------------------------------------- #
+#  What a stop says, and that it is logged                                     #
+# --------------------------------------------------------------------------- #
+
+def test_a_kill_whose_tree_could_not_be_checked_says_so_and_is_logged_as_a_warning(
+        trees, monkeypatch, caplog):
+    """Without psutil the tree of a killed job cannot be checked: the outcome is
+    not a plain "killed", and log_stopped logs it at WARNING."""
+    import logging
+    job, _tree = trees.start("run-a")
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    outcome = jobctl.stop(job)
+    monkeypatch.delitem(sys.modules, "psutil")
+    assert outcome.startswith("killed; its descendants could not be checked"), outcome
+    caplog.set_level(logging.DEBUG, logger="localm")
+    jobctl.log_stopped([(job.id, outcome), ("job_done", "already killed")], "a test")
+    levels = {r.getMessage().split()[3]: r.levelno for r in caplog.records
+              if r.getMessage().startswith("coder: background job")}
+    assert levels.get(job.id) == logging.WARNING, levels
+    assert levels.get("job_done") == logging.DEBUG, levels
+
+
+def test_a_kill_with_surviving_descendants_reports_them():
+    class _Survivor(_Idle):
+        def _verify_tree_gone(self):
+            return "1 descendant(s) still running: pid(s) 4242"
+
+    reg = bg.get_registry()
+    job = reg.submit(lambda: _Survivor("run-a"), kind="shell", owner="run-a")
+    assert job.kill() == "killed; 1 descendant(s) still running: pid(s) 4242"
+
+
+def test_a_lapsed_lease_logs_what_it_stopped(trees, caplog):
+    import logging
+    caplog.set_level(logging.INFO, logger="localm")
+    job, _tree = trees.start("run-l")
+    leases = jobctl.Leases(grace=0.1)
+    leases.opened("run-l")
+    leases.closed("run-l")
+    assert _wait(lambda: job.state != "running", 30)
+    assert _wait(lambda: any(job.id in r.getMessage() and "lease of run run-l lapsed"
+                             in r.getMessage() for r in caplog.records), 10), (
+        "the lapsed lease's stop was not logged")
+
+
+def test_a_cancel_logs_what_it_stopped(trees, caplog):
+    import logging
+    import threading
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.agent.core import Agent
+    caplog.set_level(logging.INFO, logger="localm")
+    job, _tree = trees.start("run-x")
+    agent = SimpleNamespace(_cancel_reason="", _cancel_event=threading.Event(),
+                            _stop_requested=False, parent=None,
+                            backend=SimpleNamespace(), job_owner="run-x")
+    Agent.cancel(agent, "run timed out")  # type: ignore[arg-type]
+    assert any(r.levelno == logging.INFO and job.id in r.getMessage()
+               and "run timed out" in r.getMessage() for r in caplog.records), (
+        "the cancel's stop was not logged")

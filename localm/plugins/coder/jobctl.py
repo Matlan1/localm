@@ -145,13 +145,20 @@ def end_key_jobs(key_hash: Optional[str]) -> list[tuple[str, str]]:
 
 
 def log_stopped(stopped: list[tuple[str, str]], why: str) -> None:
-    """Log each ``(job id, outcome)`` of a stop: at INFO when the job was
-    stopped, at WARNING when its kill failed."""
+    """Log each ``(job id, outcome)`` of a stop: at INFO when the job and its
+    tree were stopped, at WARNING when its kill failed or its tree was not
+    proven gone ("killed; ..."), at DEBUG when it had ended already."""
     from localm.debuglog import logger
     for job_id, outcome in stopped:
         if outcome.startswith("kill FAILED"):
             logger.warning("coder: background job %s (%s) could not be stopped: %s",
                            job_id, why, outcome)
+        elif outcome.startswith("killed; "):
+            logger.warning("coder: background job %s (%s) was stopped, but %s",
+                           job_id, why, outcome[len("killed; "):])
+        elif outcome.startswith("already"):
+            logger.debug("coder: background job %s (%s) had ended already: %s",
+                         job_id, why, outcome)
         else:
             logger.info("coder: stopped background job %s (%s): %s", job_id, why, outcome)
 
@@ -286,7 +293,8 @@ class Leases:
                 return
             self._timers.pop(owner, None)
         try:
-            release(owner, principal=principal)
+            log_stopped(release(owner, principal=principal),
+                        f"the lease of run {owner} lapsed")
         except Exception:
             from localm.debuglog import logger
             logger.warning("coder: releasing the jobs of a lapsed lease failed",

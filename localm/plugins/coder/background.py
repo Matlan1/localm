@@ -314,14 +314,16 @@ class BackgroundJob:
         Default: a kind with no process tree has nothing to record.
         """
 
-    def _verify_tree_gone(self) -> None:
+    def _verify_tree_gone(self) -> Optional[str]:
         """Confirm the snapshot's descendants really died. Under ``self._lock``.
 
         Called once the direct child has exited. Appends a warning rather than
         raising: the direct child IS dead by then, so the honest report is
         "killed, but N descendants survived", not a blanket kill failure.
-        Default: nothing to verify.
+        Returns that note for the kill's outcome, or None when the tree is
+        gone. Default: nothing to verify.
         """
+        return None
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -357,7 +359,10 @@ class BackgroundJob:
         self.state = state
 
     def kill(self) -> str:
-        """Stop the job and its process tree. Returns a human-readable outcome."""
+        """Stop the job and its process tree. Returns a human-readable outcome:
+        "killed", "killed; <what the tree check found>" when descendants
+        survived or could not be checked, "kill FAILED - ..." when the job
+        itself still runs, or "already <state>"."""
         with self._lock:
             if self.state != "running":
                 return f"already {self.state}"
@@ -383,9 +388,9 @@ class BackgroundJob:
                 return "kill FAILED - the process is still running"
             # _wait_for_exit observes only the DIRECT child, so confirm the tree
             # died before reporting a kill.
-            self._verify_tree_gone()
+            note = self._verify_tree_gone()
             self._finish("killed", self._result_for(value))
-            return "killed"
+            return f"killed; {note}" if note else "killed"
 
     def _wait_for_exit(self, timeout: float):
         deadline = time.time() + timeout
@@ -696,7 +701,7 @@ class ShellJob(BackgroundJob):
                 continue
         return alive
 
-    def _verify_tree_gone(self) -> None:
+    def _verify_tree_gone(self) -> Optional[str]:
         survivors = self._surviving_descendants()
         if survivors is None:
             reason = self._tree_unverified_reason or "the tree could not be read"
@@ -704,9 +709,9 @@ class ShellJob(BackgroundJob):
                 f"could not verify the process tree died ({reason}): the kill "
                 "was delivered tree-wide, but a descendant that ignored it "
                 "would go unnoticed here")
-            return
+            return f"its descendants could not be checked ({reason})"
         if not survivors:
-            return
+            return None
         # Every entry is pinned by (pid, create_time) to a process seen as our
         # own descendant, so this cannot signal a recycled pid.
         for proc in survivors:
@@ -722,13 +727,15 @@ class ShellJob(BackgroundJob):
             time.sleep(_POLL_INTERVAL)
             remaining = self._surviving_descendants()
             if not remaining:
-                return
+                return None
         if remaining:
             pids = ", ".join(str(p.pid) for p in remaining[:10])
             self.warnings.append(
                 f"{len(remaining)} descendant process(es) survived the kill "
                 f"(pid(s) {pids}) - the direct child is gone but its tree is "
                 "not")
+            return f"{len(remaining)} descendant(s) still running: pid(s) {pids}"
+        return None
 
     # -- reporting ---------------------------------------------------------- #
 
@@ -1227,6 +1234,8 @@ class JobRegistry:
                     failures.append(f"{job.id} ({job.label[:60]}): {outcome}")
                 else:
                     killed += 1
+                    if outcome.startswith("killed; "):
+                        failures.append(f"{job.id} ({job.label[:60]}): {outcome}")
             except Exception as e:        # noqa: BLE001 - reported, not swallowed
                 # Recorded rather than raised out of the atexit hook.
                 failures.append(f"{_describe(job)}: {type(e).__name__}: {e}")
