@@ -546,9 +546,9 @@ def _win_end(k32, pid: int, start: str, held: Optional[list] = None) -> bool:
             k32.CloseHandle(handle)
 
 
-# How many times the tree of a stopped job is read again for processes started
-# meanwhile.
-_TREE_ROUNDS = 10
+# How many times in all the tree of a stopped job is read, the read before the
+# job is ended included.
+_TREE_READS = 10
 
 
 def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
@@ -560,10 +560,12 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
     (:func:`_win_end`). A handle to every process found is held until the end,
     and every read walks from all processes found so far, so the tree can be
     read again through processes that have ended (by this stop or on their
-    own). The tree is read again until a read
-    finds nothing new (at most :data:`_TREE_ROUNDS` times). A descendant that
-    survives, a tree still growing after the last read, or a tree that could
-    not be read is reported, never "stopped"."""
+    own). The tree is read before the job is ended and again after, also when
+    the first read failed, then again until a read finds nothing new, at most
+    :data:`_TREE_READS` reads in all; what each read finds is ended. A
+    descendant that survives, a tree whose last allowed read still found new
+    processes, or a tree whose last read failed is reported, never
+    "stopped"."""
     import ctypes
     k32 = _win_k32()
     ctypes.set_last_error(0)
@@ -594,24 +596,26 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
             k32.TerminateProcess(handle, 1)
             if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
                 return f"still running after {how}"
-            for round_no in range(_TREE_ROUNDS + 1):
+            reads = 1
+            while True:
                 new = {p: s for p, s in batch.items() if p not in tree}
-                if not new and round_no > 0:
-                    break
                 tree.update(new)
                 for p, s in sorted(new.items(),
                                    key=lambda ps: _win_order(ps[0], ps[1]) or 0):
                     if not _win_end(k32, p, s, held):
                         left.append(p)
-                if unlisted:
+                if reads >= _TREE_READS:
+                    growing = bool(new)
                     break
                 try:
                     batch = _win_descendants(pid, start, known=tree, held=held)
                 except OSError as e:
                     unlisted = str(e)
                     break
-            else:
-                growing = True
+                reads += 1
+                unlisted = ""
+                if not any(p not in tree for p in batch):
+                    break
         finally:
             for h in held:
                 k32.CloseHandle(h)
@@ -622,8 +626,8 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
             return (f"the job ended ({how}) but its descendants could not be listed "
                     f"({unlisted}), so they were not checked")
         if growing:
-            return (f"the job ended ({how}) but its tree was still growing after "
-                    f"{_TREE_ROUNDS} reads ({len(tree)} descendant(s) ended)")
+            return (f"the job ended ({how}) but its tree was still growing at the "
+                    f"last of {reads} reads ({len(tree)} descendant(s) ended)")
         return f"stopped ({how}; {len(tree)} descendant(s) checked gone)"
     finally:
         k32.CloseHandle(handle)

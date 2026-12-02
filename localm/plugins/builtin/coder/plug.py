@@ -309,6 +309,19 @@ def _principal_from_request(request: Request) -> tuple[bool, str | None]:
     return False, principal_id(request)
 
 
+def _presents_owner_key(request: Request) -> bool:
+    """Whether the request presents the owner key itself, decided without
+    the keystore: a bearer equal to ``auth.get_api_key()`` (constant-time), or
+    a session cookie the owner key minted (``caller_minted_by_owner_key``).
+    An ADMIN keystore key is not the owner key."""
+    from localm import auth
+    from localm.inference.http_server import _request_token, caller_minted_by_owner_key
+    token, source = _request_token(request)
+    if source == "cookie":
+        return caller_minted_by_owner_key(request)
+    return bool(token) and auth.ct_equal(token.strip(), auth.get_api_key())
+
+
 def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
     """``(is_owner, principal, key_hash)`` of the caller, resolved once:
     *principal* as :func:`_principal_from_request` gives it, *key_hash* the
@@ -323,6 +336,8 @@ def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
     is_owner, principal = _principal_from_request(request)
     if not auth.any_key_configured():
         return is_owner, principal, None
+    if is_owner and _presents_owner_key(request):
+        return True, None, None
     presented = principal if not is_owner else principal_id(request)
     if presented is None:
         if not is_owner:

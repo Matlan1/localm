@@ -458,6 +458,35 @@ def test_a_start_or_session_open_is_refused_when_the_key_cannot_be_resolved(
     assert bg.get_registry().ids() == []
 
 
+def test_the_owner_key_needs_no_keystore_read_but_an_admin_keystore_key_does(
+        app, tmp_path, monkeypatch):
+    """With the keystore unreadable, the owner key (not a keystore entry, not
+    revocable) still opens a session and starts a job; an ADMIN keystore key,
+    which can be revoked, is refused."""
+    from localm import auth
+    made = auth.create_key("admin-laptop", ["admin"], allow_privileged=True)
+    admin = {"Authorization": f"Bearer {made['key']}"}
+    reads: list = []
+
+    def _unreadable(h):
+        reads.append(h)
+        return None
+
+    with TestClient(app) as client:
+        monkeypatch.setattr(auth, "key_hash_live_checked", _unreadable)
+        s = client.post("/api/coder/sessions", headers=OWNER, json={"cwd": str(tmp_path)})
+        r = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(tmp_path))
+        assert reads == [], "the owner key's request read the keystore"
+        s_admin = client.post("/api/coder/sessions", headers=admin,
+                              json={"cwd": str(tmp_path)})
+        r_admin = client.post("/api/coder/jobs", headers=admin, json=_start_body(tmp_path))
+    assert s.status_code == 200, s.text
+    assert r.status_code == 200, r.text
+    assert s_admin.status_code == 503, s_admin.text
+    assert r_admin.status_code == 503, r_admin.text
+    assert bg.get_registry().ids() == [r.json()["id"]]
+
+
 @pytest.mark.parametrize("how", ["revoked in another process", "expired"])
 def test_the_key_watch_stops_the_jobs_of_a_dead_key(app, tmp_path, monkeypatch, how):
     """A key revoked by another process (no listener here runs) or expired

@@ -570,6 +570,81 @@ def test_descendants_that_appear_after_a_read_are_found_by_the_next_one(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_a_failed_read_before_the_stop_is_followed_by_a_read_after_it(
+        tmp_path, monkeypatch):
+    """The read before the job is ended fails; the read after it succeeds and
+    its descendants are ended, and the result does not say they went
+    unchecked."""
+    wd = _load_wd()
+    script = tmp_path / "leader.py"
+    script.write_text(_JOB, encoding="utf-8")
+    marker = tmp_path / "child.pid"
+    leader = subprocess.Popen([sys.executable, str(script), str(marker)],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    tree: list = []
+    try:
+        assert _wait(lambda: marker.exists() and marker.read_text().strip(), 20)
+        tree = [psutil.Process(leader.pid), *psutil.Process(leader.pid).children(recursive=True)]
+        child = psutil.Process(int(marker.read_text()))
+        real = wd._win_descendants
+        calls = {"n": 0}
+
+        def _first_fails(pid, start, **kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError("the running processes cannot be listed (test)")
+            return real(pid, start, **kw)
+
+        monkeypatch.setattr(wd, "_win_descendants", _first_fails)
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        assert calls["n"] >= 2, "no read after the job was ended"
+        assert _wait(lambda: not _running(child), 10), (
+            f"a descendant kept running after a failed first read; {outcome!r}")
+        assert outcome.startswith("stopped"), outcome
+    finally:
+        for p in tree:
+            if _running(p):
+                p.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_a_tree_still_growing_at_the_last_read_says_how_many_reads(monkeypatch):
+    """Every read finds a new (already gone) process: the stop makes exactly
+    _TREE_READS reads, ends what the last one found, and says the tree was
+    still growing at the last of that many reads."""
+    wd = _load_wd()
+    monkeypatch.setattr(wd, "_TREE_READS", 3)
+    leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    try:
+        start = _real_start(wd, leader.pid)
+        calls = {"n": 0}
+        ended: list = []
+
+        def _always_new(pid, s, **kw):
+            calls["n"] += 1
+            return {4_000_000 + calls["n"] * 4: "1"}
+
+        real_end = wd._win_end
+
+        def _end(k32, p, s, held=None):
+            ended.append(p)
+            return real_end(k32, p, s, held)
+
+        monkeypatch.setattr(wd, "_win_descendants", _always_new)
+        monkeypatch.setattr(wd, "_win_end", _end)
+        outcome = wd.stop_job_tree(leader.pid, start)
+        assert calls["n"] == 3, calls
+        assert ended == [4_000_004, 4_000_008, 4_000_012], (
+            f"what a read found was not ended: {ended}")
+        assert "still growing at the last of 3 reads" in outcome, outcome
+        assert not outcome.startswith("stopped"), outcome
+    finally:
+        if leader.poll() is None:
+            leader.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
 def test_a_tree_that_cannot_be_listed_is_reported_unchecked(monkeypatch):
     wd = _load_wd()
     leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
