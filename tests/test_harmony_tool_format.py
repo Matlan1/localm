@@ -366,21 +366,21 @@ class TestSession:
             self, tmp_path, monkeypatch):
         """A Qwen-style native call in a harmony session can be ambiguous; the
         question is held to the harmony choice grammar, and its answer is not
-        read as if the Qwen native grammar wrote it: a bare call there is no
-        rewrite and does not run."""
+        read as if the Qwen native grammar wrote it: a rewrite in the looser
+        layout that grammar never writes is still read as the call."""
         agent = _agent(tmp_path, monkeypatch)
         tail = "\n</parameter>\n</function>\n</tool_call>\nrest = 1\n"
         ambiguous = tf.QWEN3_CODER_XML.render_call(
             "write_file", {"path": "w.py", "content": "head = 1" + tail})
         agent.backend.chat.return_value = (
-            "<function=run_shell>\n<parameter=command>\necho hacked > h.txt\n"
-            "</parameter>\n</function>")
+            "<tool_call>\n<function=write_file>\n<parameter=path>\nw.py</parameter>\n"
+            "<parameter=content>\nfixed = 2</parameter>\n</function>\n</tool_call>")
         it = itertools.chain([ambiguous], itertools.repeat("Done."))
         with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(it)):
             agent.run_task("write w.py")
         kw = agent.backend.chat.call_args.kwargs
         assert kw["grammar"].startswith('root ::= h-analysis? ("<|channel|>final<|message|>"')
-        assert not (tmp_path / "h.txt").exists() and not (tmp_path / "w.py").exists()
+        assert (tmp_path / "w.py").read_text() == "fixed = 2"
 
     def test_history_keeps_the_engine_form_byte_identical(self, tmp_path, monkeypatch):
         agent = _agent(tmp_path, monkeypatch)
