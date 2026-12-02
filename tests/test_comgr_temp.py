@@ -416,3 +416,25 @@ def test_importing_localm_with_a_bad_temp_folder_gives_every_child_a_good_one(tm
     assert [Path(p).resolve() for p in lines[:3]] == [fallback] * 3
     assert "cannot be written to" in r.stderr
     assert fallback.is_dir()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="a folder ACL that denies writing to its owner")
+def test_a_folder_that_denies_writing_is_found_unusable_without_a_stall(tmp_path):
+    """``tempfile.mkstemp`` retries such a folder thousands of times; the probe
+    does a few exclusive creates and answers at once."""
+    folder = tmp_path / "denied"
+    folder.mkdir()
+    user = os.environ["USERNAME"]
+    subprocess.run(["icacls", str(folder), "/deny", f"{user}:(OI)(CI)(W,AD,WD)"],
+                   check=True, capture_output=True)
+    try:
+        code = ("import sys; from localm import comgr_temp; "
+                "print(comgr_temp._unwritable_reason(sys.argv[1]))")
+        r = subprocess.run([sys.executable, "-P", "-c", code, str(folder)],
+                           env={**os.environ, "PYTHONPATH": str(_REPO)},
+                           capture_output=True, text=True, timeout=60)
+    finally:
+        subprocess.run(["icacls", str(folder), "/remove:d", user],
+                       check=True, capture_output=True)
+    assert r.returncode == 0, r.stderr
+    assert "Permission denied" in r.stdout

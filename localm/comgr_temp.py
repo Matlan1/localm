@@ -69,17 +69,26 @@ def set_home(home: Callable[[], Path]) -> None:
 
 
 def _unwritable_reason(folder: str) -> Optional[str]:
-    """None when a file can be created in *folder*, else why not."""
-    try:
-        fd, name = tempfile.mkstemp(prefix=".localm-probe-", dir=folder)
-    except OSError as e:
-        return str(e)
-    os.close(fd)
-    try:
-        os.unlink(name)
-    except OSError as e:
-        logger.debug("comgr temp: probe file %s stays (%s)", name, e)
-    return None
+    """None when a file can be created in *folder*, else why not. A few
+    exclusive creates of a random name: ``tempfile.mkstemp`` retries a refused
+    create thousands of times on Windows when the folder denies writing to its
+    owner, which would stall every start-up."""
+    why = "no unused file name"
+    for _ in range(3):
+        name = os.path.join(folder, f".localm-probe-{secrets.token_hex(6)}")
+        try:
+            fd = os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            continue
+        except OSError as e:
+            return str(e)
+        os.close(fd)
+        try:
+            os.unlink(name)
+        except OSError as e:
+            logger.debug("comgr temp: probe file %s stays (%s)", name, e)
+        return None
+    return why
 
 
 def ensure_usable_temp_folder() -> Optional[str]:
