@@ -17,6 +17,13 @@ def _card(family: str) -> str:
     return f"amd radeon {marker}70 xt"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_family_cache():
+    setup_spec._detected_amd_family.cache_clear()
+    yield
+    setup_spec._detected_amd_family.cache_clear()
+
+
 def _windows(monkeypatch, toolkit: bool = False) -> None:
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
@@ -53,6 +60,21 @@ def test_the_amd_rocm_label_names_the_detected_family(monkeypatch, family):
     assert not any(t in label for t in others)
     rows = {key: text for _n, key, text in setup_spec.backend_menu("amd-rocm")}
     assert pins._AMD_ROCM_ASSET_TAG[family] in rows["amd-rocm"]
+
+
+def test_one_menu_render_detects_the_gpu_at_most_once(monkeypatch):
+    _windows(monkeypatch)
+    calls = []
+
+    def fake_detect():
+        calls.append(1)
+        return Detection(vendors=["amd"], gpu_names=_card("gfx120x"))
+
+    monkeypatch.setattr(hwdetect, "detect", fake_detect)
+    setup_spec.backend_menu("amd-rocm")
+    for key in setup_spec.offered_backends():
+        setup_spec.backend_label(key)
+    assert len(calls) <= 1
 
 
 def test_the_amd_rocm_label_without_a_detected_family_names_every_pinned_family():

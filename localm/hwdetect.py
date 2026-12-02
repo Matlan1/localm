@@ -314,9 +314,9 @@ def _rocm_toolkit_present() -> bool:
 #: The AMD GPU families the self-contained ``amd-rocm`` build covers: the
 #: ``amd_gfx_family()`` name -> (adapter-name marker, RX series number, lemonade-sdk
 #: asset tag). Most recent family first, so "rx 9" and "rx 7" win over "rx 6".
-#: ``setup_llama.pins._AMD_ROCM_ASSET_TAG`` is derived from it, the install
-#: recommendation and the ``amd-rocm`` menu label read it, and
-#: tests/test_setup_amd_rocm_families.py fails when a family is missing from any.
+#: ``setup_llama.pins._AMD_ROCM_ASSET_TAG`` is derived from it, and the install
+#: recommendation and the ``amd-rocm`` menu label read it.
+#: See test_the_pins_and_the_detection_table_name_the_same_families.
 AMD_ROCM_FAMILIES: dict[str, tuple[str, str, str]] = {
     "gfx120x": ("rx 9", "9000", "gfx120X"),
     "gfx110x": ("rx 7", "7000", "gfx110X"),

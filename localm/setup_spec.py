@@ -36,6 +36,7 @@ CLI (one answer per line on stdout, exit 0; exit 2 on a usage error):
 
 from __future__ import annotations
 
+import functools
 import os
 import sys
 from collections.abc import Callable
@@ -200,13 +201,20 @@ def install_args(extras_csv: str, root=".") -> list | None:
     return sync_args(e.strip() for e in extras_csv.split(",") if e.strip())
 
 
+@functools.cache
+def _detected_amd_family() -> str:
+    """The AMD family of this machine's GPU, or "" when none is recognised.
+    Detects once per process; tests call ``cache_clear()`` after patching
+    ``hwdetect.detect``."""
+    hw = _hw()
+    return hw.amd_gfx_family(hw.detect().gpu_names)
+
+
 def _amd_rocm_label(plat: str | None) -> str:
     """The amd-rocm label: the detected card's family on this machine (*plat*
     None), every family in ``hwdetect.AMD_ROCM_FAMILIES`` for a named platform
     or when no family is detected."""
-    hw = _hw()
-    family = hw.amd_gfx_family(hw.detect().gpu_names) if plat is None else ""
-    return hw.amd_rocm_label(family)
+    return _hw().amd_rocm_label(_detected_amd_family() if plat is None else "")
 
 
 # Backend menu order, with each label; a dict maps a platform to its own label
