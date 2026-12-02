@@ -2098,6 +2098,8 @@
   "settings.field.coderReviewerModel.label": "Reviewer-Modellname",
   "settings.field.coderToolGrammar.help": "Sobald das Modell einen <tool_call> beginnt, wird gültiges Tool-Call-JSON erzwungen (nur lokale grammatikfähige Backends). Antwortet das Modell weiter ohne Aufruf, erlaubt ein weiterer Versuch nur Denken und einen Aufruf.",
   "settings.field.coderToolGrammar.label": "Coder-Tool-Aufrufe grammatikbeschränken",
+  "settings.field.coderToolFormat.help": "auto: Tool-Aufrufe im Format schreiben, das die Chat-Vorlage des Modells lehrt, sofern localm es unterstützt (Qwen3-Coder-XML, ohne Escaping), sonst JSON. json: immer JSON.",
+  "settings.field.coderToolFormat.label": "Coder-Tool-Aufrufformat",
   "settings.field.coderUnattendedNetwork.help": "Bei Netzwerkzugriff ask: Dürfen unbeobachtete Coder-Läufe (Aufgabe, MCP run_coder_task, geplanter Job) Web-, Browser- und git_push-Tools ohne Nachfrage nutzen? Bei off weiterhin abgelehnt.",
   "settings.field.coderUnattendedNetwork.label": "Netzwerk-Tools in unbeaufsichtigten Coder-Läufen",
   "settings.field.coderUntrustedProvenance.help": "Markiert Coder-Tool-Ergebnisse aus dem Web, der Websuche und externen MCP-Servern als nicht vertrauenswürdig und weist das Modell an, ihnen nicht zu folgen. Das kennzeichnet, es blockiert nicht. Anlassen. Gilt für neue Sitzungen.",

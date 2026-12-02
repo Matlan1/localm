@@ -27,6 +27,9 @@ context_length   PERSISTED likewise, from the model's own header.
 reasoning        LIVE per call from the model's own chat template (a GGUF header
                  or a HuggingFace directory's template files), kept per GGUF file
                  in memory; never from the model's name.
+tool_format      LIVE per call from the same template read as reasoning: the
+                 tool-call dialect the template teaches (``TOOL_FORMATS``), not a
+                 boolean.
 
 tool_use and context_length are cached precisely because they are baked into the
 model file's own immutable bytes: the same file at the same path answers the
@@ -75,6 +78,21 @@ REASONING = "reasoning"
 BOOLEAN_CAPABILITIES = (VISION, AUDIO, TOOL_USE, REASONING)
 
 CONTEXT_LENGTH = "context_length"
+
+# The tool-call dialect a chat template teaches, reported beside the booleans.
+TOOL_FORMAT = "tool_format"
+
+# Calls as a JSON object inside <tool_call> tags (Hermes style, localm's own).
+TOOL_FORMAT_JSON = "json"
+# Calls as <tool_call>\n<function=NAME>\n<parameter=KEY>\nraw value\n</parameter>\n...
+TOOL_FORMAT_QWEN3_CODER_XML = "qwen3_coder_xml"
+TOOL_FORMATS = (TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML)
+
+# A template carrying all three teaches the Qwen3-Coder XML calls, unless it also
+# carries the no-newline spelling below. The same rule as llama.cpp's chat
+# template detection, compared case-sensitively as llama.cpp does.
+_QWEN3_CODER_XML_MARKERS = ("<tool_call>", "<function=", "<parameter=")
+_QWEN3_CODER_XML_NO_NEWLINE = "'<tool_call><function=' ~ tool_call.name ~ '>'"
 
 # Registry-entry keys holding a capability read once at registration.
 _ENTRY_TOOL_USE_KEY = TOOL_USE
@@ -249,25 +267,50 @@ def chat_template_reasoning_signal(template: Optional[str]) -> Optional[bool]:
     return any(m in low for m in _REASONING_TEMPLATE_MARKERS)
 
 
-_gguf_signals: dict[tuple[str, int, int], tuple[Optional[bool], Optional[bool]]] = {}
+def chat_template_tool_format(template: Optional[str]) -> Optional[str]:
+    """The tool-call dialect a chat template teaches.
+
+    ``TOOL_FORMAT_QWEN3_CODER_XML``  the template carries ``<tool_call>``,
+              ``<function=`` and ``<parameter=``, and not the no-newline spelling
+              ``'<tool_call><function=' ~ tool_call.name ~ '>'``.
+    ``TOOL_FORMAT_JSON``  any other template that renders structured tool calls
+              (``chat_template_tool_signal`` is True).
+    ``None``  no template was read, or the template renders no tool calls."""
+    if template is None:
+        return None
+    if (all(m in template for m in _QWEN3_CODER_XML_MARKERS)
+            and _QWEN3_CODER_XML_NO_NEWLINE not in template):
+        return TOOL_FORMAT_QWEN3_CODER_XML
+    if chat_template_tool_signal(template):
+        return TOOL_FORMAT_JSON
+    return None
 
 
-def _gguf_template_signals(path: Path) -> tuple[Optional[bool], Optional[bool]]:
-    """``(tool_use, reasoning)`` of the chat template inside a GGUF file. The
-    header read is bounded (``gguf._GGUF_CAPABILITY_PROBE_BYTES``) and the answer
-    is kept per file, size and modification time, so a model file is read once.
-    The answer of a header that could not be walked in full is not kept."""
+_Signals = tuple[Optional[bool], Optional[bool], Optional[str]]
+_NO_SIGNALS: _Signals = (None, None, None)
+
+_gguf_signals: dict[tuple[str, int, int], _Signals] = {}
+
+
+def _gguf_template_signals(path: Path) -> _Signals:
+    """``(tool_use, reasoning, tool_format)`` of the chat template inside a GGUF
+    file. The header read is bounded (``gguf._GGUF_CAPABILITY_PROBE_BYTES``) and
+    the answer is kept per file, size and modification time, so a model file is
+    read once. The answer of a header that could not be walked in full is not
+    kept."""
     try:
         st = path.stat()
     except OSError:
-        return None, None
+        return _NO_SIGNALS
     key = (str(path), st.st_mtime_ns, st.st_size)
     kept = _gguf_signals.get(key)
     if kept is not None:
         return kept
     meta = _gguf_capability_probe(path)
+    template = meta.get("chat_template")
     signals = (gguf_tool_use_signal(path, meta=meta),
-               chat_template_reasoning_signal(meta.get("chat_template")))
+               chat_template_reasoning_signal(template),
+               chat_template_tool_format(template))
     if meta.get("complete"):
         if len(_gguf_signals) > 512:
             _gguf_signals.clear()
@@ -275,26 +318,38 @@ def _gguf_template_signals(path: Path) -> tuple[Optional[bool], Optional[bool]]:
     return signals
 
 
-def _template_signals(name: str, reg: Optional[dict],
-                      what: str) -> tuple[Optional[bool], Optional[bool]]:
-    """``(tool_use, reasoning)`` read from the chat template in the model's own
-    file or HuggingFace directory; ``(None, None)`` when there is none to read."""
+def path_template_signals(path: Path) -> _Signals:
+    """``(tool_use, reasoning, tool_format)`` read from the chat template of the
+    model at *path*: a GGUF file's header, or a HuggingFace directory's template
+    files. ``(None, None, None)`` when *path* is neither or declares no template.
+
+    Does disk I/O (a bounded header read, kept per GGUF file), so a caller on an
+    event loop runs it in an executor. Raises OSError or ValueError from the
+    filesystem checks of *path*."""
+    if path.is_dir():
+        template = _hf_dir_chat_template(path)
+        return (chat_template_tool_signal(template),
+                chat_template_reasoning_signal(template),
+                chat_template_tool_format(template))
+    if path.suffix.lower() == ".gguf" and path.is_file():
+        return _gguf_template_signals(path)
+    return _NO_SIGNALS
+
+
+def _template_signals(name: str, reg: Optional[dict], what: str) -> _Signals:
+    """``(tool_use, reasoning, tool_format)`` read from the chat template in the
+    model's own file or HuggingFace directory; ``(None, None, None)`` when there
+    is none to read."""
     entry = _entry_for(name, reg)
     epath = None if entry is None else _registry._entry_path(entry)
     if epath is None:
-        return None, None
+        return _NO_SIGNALS
     try:
-        p = Path(epath)
-        if p.is_dir():
-            template = _hf_dir_chat_template(p)
-            return (chat_template_tool_signal(template),
-                    chat_template_reasoning_signal(template))
-        if p.suffix.lower() == ".gguf" and p.is_file():
-            return _gguf_template_signals(p)
+        return path_template_signals(Path(epath))
     except (OSError, ValueError) as e:
         logger.debug("%s capability probe failed for %r (%s): %s",
                      what, name, type(e).__name__, e)
-    return None, None
+    return _NO_SIGNALS
 
 
 def model_reasoning_capability(name: str, *,
@@ -314,6 +369,14 @@ def model_reasoning_capability(name: str, *,
     heuristic in ``inference.model_family`` stays what it is, a prompt-tuning
     hint for the coder and the chat ``<think>`` nudge, and is not a capability."""
     return _template_signals(name, reg, REASONING)[1]
+
+
+def model_tool_format(name: str, *, reg: Optional[dict] = None) -> Optional[str]:
+    """The tool-call dialect ONE registered model's chat template teaches: one of
+    ``TOOL_FORMATS``, or ``None`` when no template could be read or the template
+    renders no tool calls (see ``chat_template_tool_format``). Read from the same
+    template as ``model_reasoning_capability``, never from the model's name."""
+    return _template_signals(name, reg, TOOL_FORMAT)[2]
 
 
 def model_capability(name: str, capability: str, *, reg: Optional[dict] = None,
@@ -344,7 +407,7 @@ def model_capabilities(name: str, *, reg: Optional[dict] = None,
                        dir_cache: Optional[dict] = None) -> dict:
     """Every capability of one registered model, as
     ``{"vision": ..., "audio_input": ..., "tool_use": ..., "reasoning": ...,
-    "context_length": ...}``.
+    "context_length": ..., "tool_format": ...}``.
 
     Each value keeps its own tri-state; a key is always present, so a caller
     reads ``None`` explicitly rather than inferring it from a missing key.
@@ -355,7 +418,7 @@ def model_capabilities(name: str, *, reg: Optional[dict] = None,
     if out[TOOL_USE] is None:
         out[TOOL_USE] = _template_signals(name, reg, TOOL_USE)[0]
     out[CONTEXT_LENGTH] = model_context_length(name, reg=reg)
-    return out
+    return {**out, TOOL_FORMAT: model_tool_format(name, reg=reg)}
 
 
 def models_with_capability(capability: str, *, reg: Optional[dict] = None,

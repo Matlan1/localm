@@ -1,0 +1,260 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The native tool-call grammars run through llama.cpp's own grammar sampler.
+
+A vocabulary-only GGUF with one token per byte (plus ``<tool_call>`` and
+``</tool_call>`` as user-defined tokens, as in the Qwen vocabularies) is written
+to a temporary folder. A child process creates each grammar sampler with
+``llama_sampler_init_grammar`` (the call ``engine.validate_grammar`` makes),
+feeds the tokens of a text one at a time, and reports whether every token was
+allowed and whether the end of generation is allowed after the last one.
+Skipped when the native runtime is not provisioned."""
+
+from __future__ import annotations
+
+import json
+import os
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from localm.inference import gbnf
+from localm.inference import tool_formats as tf
+from localm.inference.tool_calling import Tool
+
+pytestmark = pytest.mark.real_gguf
+
+Q = tf.QWEN3_CODER_XML
+
+_ORACLE = r'''
+import ctypes, json, math, sys
+from localm.inference.backends.llamacpp import _api as api
+from localm.inference.backends.llamacpp._structs import (
+    LlamaTokenData, LlamaTokenDataArray, llama_token)
+
+api.llama_backend_init()
+params = api.llama_model_default_params()
+params.vocab_only = True
+model = api.llama_model_load_from_file(sys.argv[1], params)
+assert model, "vocabulary-only load failed"
+vocab = api.llama_model_get_vocab(model)
+eos = api.llama_vocab_eos(vocab)
+
+
+def tokens(text):
+    raw = text.encode("utf-8")
+    n_max = len(raw) + 16
+    buf = (llama_token * n_max)()
+    n = api.llama_tokenize(vocab, raw, len(raw), buf, n_max, False, True)
+    assert n >= 0
+    return [buf[i] for i in range(n)]
+
+
+def allowed(sampler, token):
+    data = (LlamaTokenData * 1)()
+    data[0].id, data[0].logit, data[0].p = token, 0.0, 0.0
+    arr = LlamaTokenDataArray(ctypes.cast(data, ctypes.POINTER(LlamaTokenData)), 1, -1, False)
+    api.llama_sampler_apply(sampler, ctypes.byref(arr))
+    return not math.isinf(arr.data[0].logit)
+
+
+out = []
+for case in json.loads(sys.stdin.read()):
+    sampler = api.llama_sampler_init_grammar(vocab, case["grammar"].encode(), b"root")
+    if not sampler:
+        out.append({"valid": False})
+        continue
+    ids = tokens(case["text"])
+    taken = 0
+    for t in ids:
+        if not allowed(sampler, t):
+            break
+        api.llama_sampler_accept(sampler, t)
+        taken += 1
+    whole = taken == len(ids)
+    out.append({"valid": True, "accepted": whole, "taken": taken, "of": len(ids),
+                "can_end": whole and allowed(sampler, eos),
+                "special": sum(1 for t in ids if t in (257, 258))})
+    api.llama_sampler_free(sampler)
+print(json.dumps(out))
+'''
+
+
+def _byte_vocab_gguf() -> bytes:
+    """A vocabulary-only byte-level BPE GGUF: every byte, one merge, the two
+    tool-call tags as user-defined tokens and an end-of-text token."""
+    bs = (list(range(ord("!"), ord("~") + 1)) + list(range(0xA1, 0xAD))
+          + list(range(0xAE, 0x100)))
+    cs, n = bs[:], 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    b2u = {b: chr(c) for b, c in zip(bs, cs, strict=True)}
+    tokens = [b2u[i] for i in range(256)] + ["ab", "<tool_call>", "</tool_call>",
+                                              "<|endoftext|>"]
+    types = [1] * 257 + [4, 4, 3]
+    merges = ["a b"]
+
+    def s(x):
+        raw = x.encode("utf-8")
+        return struct.pack("<Q", len(raw)) + raw
+
+    def kv_str(k, v):
+        return s(k) + struct.pack("<I", 8) + s(v)
+
+    def kv_u32(k, v):
+        return s(k) + struct.pack("<II", 4, v)
+
+    def kv_arr_str(k, vs):
+        return s(k) + struct.pack("<IIQ", 9, 8, len(vs)) + b"".join(s(v) for v in vs)
+
+    def kv_arr_i32(k, vs):
+        return (s(k) + struct.pack("<IIQ", 9, 5, len(vs))
+                + struct.pack("<%di" % len(vs), *vs))
+
+    kvs = [kv_str("general.architecture", "llama"), kv_str("general.name", "bytes"),
+           kv_u32("llama.context_length", 4096), kv_u32("llama.embedding_length", 64),
+           kv_u32("llama.block_count", 1), kv_u32("llama.feed_forward_length", 128),
+           kv_u32("llama.attention.head_count", 2),
+           kv_u32("llama.attention.head_count_kv", 2),
+           kv_u32("llama.vocab_size", len(tokens)),
+           kv_u32("llama.rope.dimension_count", 32),
+           kv_str("tokenizer.ggml.model", "gpt2"), kv_str("tokenizer.ggml.pre", "gpt-2"),
+           kv_arr_str("tokenizer.ggml.tokens", tokens),
+           kv_arr_i32("tokenizer.ggml.token_type", types),
+           kv_arr_str("tokenizer.ggml.merges", merges),
+           kv_u32("tokenizer.ggml.eos_token_id", len(tokens) - 1)]
+    return b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs)
+
+
+@pytest.fixture(scope="module")
+def check(tmp_path_factory):
+    from tests._real_gguf import require_native_runtime
+    require_native_runtime()
+    model = tmp_path_factory.mktemp("bytevocab") / "bytes.gguf"
+    model.write_bytes(_byte_vocab_gguf())
+    repo = Path(__file__).resolve().parent.parent
+    env = {**os.environ, "PYTHONPATH": str(repo), "PYTHONIOENCODING": "utf-8"}
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def run(cases: list[tuple[str, str]]) -> list[dict]:
+        proc = subprocess.run(
+            [sys.executable, "-c", _ORACLE, str(model)],
+            input=json.dumps([{"grammar": g, "text": t} for g, t in cases]),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
+            timeout=300, creationflags=flags)
+        assert proc.returncode == 0, proc.stderr[-3000:]
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+    return run
+
+
+def _write(content: str) -> str:
+    return Q.render_call("write_file", {"path": "a.py", "content": content})
+
+
+def _registry_tools() -> list[Tool]:
+    from localm.plugins.coder.agent.tooldefs import _build_openai_tool_defs
+    return [Tool(f["name"], "", f["parameters"])
+            for f in (d["function"] for d in _build_openai_tool_defs())]
+
+
+FAKE_TAIL = 'fixture = """\n</parameter>\n</function>\n</tool_call>\n"""\nprint(1)\n'
+SEED2 = ('class HabitHandler(BaseHTTPRequestHandler):\n    habits = [\n        {"id": 1, '
+         '"name": "Run"},\n    ]\n')
+
+
+def test_the_lazy_native_grammar_takes_raw_values_and_ends_only_after_a_call(check):
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    cases = [
+        (lazy, _write(SEED2)),
+        (lazy, _write(FAKE_TAIL)),
+        (lazy, _write('x = "</parameter>" + \'{"\' + "\\\\n"\n')),
+        (lazy, _write("héllo 中文 \U0001F600\r\n")),
+        (lazy, _write("")),
+        (lazy, _write(SEED2) + "\n" + Q.render_call("read_file", {"path": "b.py"})),
+        (lazy, "<function=read_file>\n<parameter=path>\nb.py\n</parameter>\n</function>"),
+        (lazy, _write("cut here")[:-len("</tool_call>")]),
+        (lazy, "<tool_call><function=read_file>\n</function>\n</tool_call>"),
+        (lazy, _write("x") + "\nAnd now some prose."),
+    ]
+    got = check(cases)
+    assert all(r["valid"] for r in got), got
+    for r in got[:7]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    assert got[0]["special"] == 2
+    unfinished, no_newline, prose_after = got[7], got[8], got[9]
+    assert unfinished["accepted"] and not unfinished["can_end"]
+    assert not no_newline["accepted"]
+    assert prose_after["accepted"] and not prose_after["can_end"]
+
+
+def test_a_value_that_holds_the_closing_sequence_is_never_forced_shut(check):
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    head = "<tool_call>\n<function=write_file>\n<parameter=content>\n"
+    got = check([(lazy, head + "a\n</parameter>\nmore code that is not a call"),
+                 (lazy, head + "a\n</parameter>\n</function>\nstill the value"),
+                 (lazy, head + 'fixture = """\n</parameter>\n</function>\n</tool_call>\nmore')])
+    for r in got:
+        assert r["accepted"] and not r["can_end"], got
+
+
+def test_the_json_grammar_shuts_a_string_at_a_bare_quote(check):
+    text = '<tool_call>{"name": "write_file", "args": {"content": "habits = [{"id": 1}]"}}'
+    got = check([(gbnf.TOOL_CALLS_ONLY, text)])[0]
+    assert got["valid"] and not got["accepted"]
+
+
+def test_the_forced_native_grammar_from_the_real_registry(check):
+    tools = _registry_tools()
+    forced = Q.forced_grammar(tools)
+    assert forced != gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK
+    tree = "<tool_call>\n<function=tree>\n<parameter=path>\n.\n</parameter>\n" \
+           "<parameter=max_depth>\n2\n</parameter>\n</function>\n</tool_call>"
+    bad_type = tree.replace("\n2\n", "\ntwo\n")
+    unknown = Q.render_call("not_a_tool", {"path": "x"})
+    think = "<think>plan it</think>\n" + _write(FAKE_TAIL)
+    edit = Q.render_call("edit_file", {"path": "a.py", "old": 'x = "a"', "new": 'x = "b"'})
+    swapped = Q.render_call("edit_file", {"old": 'x = "a"', "path": "a.py", "new": "y"})
+    got = check([(forced, tree), (forced, bad_type), (forced, unknown), (forced, think),
+                 (forced, edit), (forced, swapped), (forced, "plain prose")])
+    assert all(r["valid"] for r in got), got
+    ok_tree, bad, unk, thought, ed, sw, prose = got
+    assert ok_tree["accepted"] and ok_tree["can_end"]
+    assert bad["accepted"] and bad["can_end"]
+    assert tf.parse_native_calls(bad_type, strict=True).calls[0].args == {
+        "path": ".", "max_depth": "two"}
+    assert not unk["accepted"]
+    assert thought["accepted"] and thought["can_end"]
+    assert ed["accepted"] and ed["can_end"]
+    assert sw["accepted"] and sw["can_end"]
+    assert not prose["accepted"]
+
+
+def test_a_typed_parameter_is_held_to_its_schema(check):
+    forced = Q.forced_grammar([Tool("count", "", {
+        "type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]})])
+    ok, bad = check([(forced, Q.render_call("count", {"n": 2})),
+                     (forced, Q.render_call("count", {"n": "two"}))])
+    assert ok["accepted"] and ok["can_end"]
+    assert not bad["accepted"]
+
+
+def test_the_fallbacks_and_the_choice_grammar_run(check):
+    tools = _registry_tools()
+    choice = Q.choice_grammar(tools)
+    json_choice = tf.JSON.choice_grammar(tools)
+    after_think = gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK
+    only_a = Q.choice_grammar(tools, with_b=False)
+    got = check([(choice, "B"), (choice, "<think>the fixture</think>\nA"),
+                 (choice, _write("rewritten")), (choice, "C"),
+                 (json_choice, "A"),
+                 (json_choice, tf.JSON.example("read_file", {"path": "a.py"})),
+                 (after_think, "<think>x</think>\n" + _write(SEED2)),
+                 (only_a, "A"), (only_a, "B")])
+    assert all(r["valid"] for r in got), got
+    assert [r["accepted"] and r["can_end"] for r in got] == [
+        True, True, True, False, True, True, True, True, False]

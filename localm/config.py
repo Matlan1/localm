@@ -1134,6 +1134,10 @@ DEFAULT_CONFIG: dict = {
     # soft-degrade). NOTE: a config.json that already stores False keeps it
     # (saved wins) - flip it in Settings.
     "coder_tool_grammar": True,
+    # The tool-call format the coder uses: "auto" follows the loaded model's chat
+    # template where localm supports its format (json otherwise), "json" keeps
+    # localm's own JSON calls for every model.
+    "coder_tool_format": "auto",
     # Same constraint as coder_tool_grammar, for chat's own tool caller (the
     # web_search/fetch_url loop, scheduled jobs and the interactive GUI alike):
     # once the model starts a <tool_call>, force it to be valid tool-call JSON.
