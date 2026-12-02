@@ -29,6 +29,8 @@ from .diffutil import (
     compute_tool_diff,
     read_old_content,
 )
+from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
+from .agent.persistence import drop_created_and_deleted
 from .parser import strip_tool_calls
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -116,6 +118,32 @@ class _PendingConfirm:
     exact: bool = False
     answered: threading.Event = field(default_factory=threading.Event)
     approved: bool = False
+    verdict: Optional[str] = None
+    feedback: str = ""
+
+
+def format_saved_time(stamp) -> str:
+    """*stamp* (an ISO time string) as local ``YYYY-MM-DD HH:MM``; "earlier"
+    when absent and the text as given when it does not parse."""
+    if not stamp:
+        return "earlier"
+    from datetime import datetime
+    try:
+        parsed = datetime.fromisoformat(str(stamp))
+        if parsed.tzinfo is not None:
+            parsed = parsed.astimezone()
+        return parsed.strftime("%Y-%m-%d %H:%M")
+    except ValueError:
+        return str(stamp)
+
+
+def count_turns(turns) -> str:
+    """``1 turn`` or ``N turns``."""
+    try:
+        n = int(turns)
+    except (TypeError, ValueError):
+        n = 0
+    return f"{n} turn" if n == 1 else f"{n} turns"
 
 
 def _tool_only_recap(calls: list, malformed: int) -> str:
@@ -495,11 +523,15 @@ class CoderSession:
             "tool": pending.tool,
             "approved": pending.approved if answered else False,
             "timed_out": not answered,
+            "verdict": pending.verdict if answered else None,
         })
         if not answered:
             from .confirm import mark_unanswered
             mark_unanswered()
             return False
+        if pending.verdict is not None:
+            from .confirm import mark_plan_verdict
+            mark_plan_verdict(pending.verdict, pending.feedback)
         return pending.approved
 
     def _diff_preview(self, call) -> Optional[str]:
@@ -573,7 +605,7 @@ class CoderSession:
                     "turns": self.agent.turns,
                     "total_tokens": self.agent.total_tokens,
                     # The files this task wrote, not every file of the session.
-                    "changed_files": [f["path"] for f in self.agent.changed_files()
+                    "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
                                       if f["writes"] != before.get(f["path"])],
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
@@ -591,9 +623,10 @@ class CoderSession:
             finally:
                 with self._lock:
                     self.busy = False
-                # Save the conversation so it can be resumed later. The agent
-                # clears the checkpoint on a clean finish, so the current state
-                # is re-persisted here after every task. No-op in privacy mode.
+                # Save the conversation so it can be resumed later. A run that
+                # ended normally was already kept as the finished checkpoint by
+                # the agent; this re-saves the current state after every task
+                # (a run that raised stays interrupted). No-op in privacy mode.
                 self.persist_checkpoint(own_result)
                 # A message queued in the task's final moments would otherwise
                 # sit until the user sends again - run it as a follow-up task.
@@ -979,19 +1012,21 @@ class CoderSession:
         An id that no longer resolves returns False rather than falling back to
         the newest conversation."""
         try:
-            data = self.agent.load_checkpoint(checkpoint_id)
+            data = self.agent.resume_session(checkpoint_id)
         except Exception:
             data = None
         if not data:
             return False
-        self.agent.resume_checkpoint(data)
-        when = data.get("interrupted_at") or "earlier"
-        which = ("your last session here" if checkpoint_id is None
-                 else f"“{data.get('title') or 'a past session'}”")
+        finished = checkpoint_state(data) == STATE_FINISHED
+        when = format_saved_time(data.get("interrupted_at"))
+        kind = "finished" if finished else "interrupted"
+        which = (f"your last {kind} session here" if checkpoint_id is None
+                 else f"the {kind} session “{data.get('title') or 'a past session'}”")
+        tail = ("Your next message continues this conversation." if finished
+                else "Continue where you left off.")
         self._push({"type": "info",
                     "text": f"Resumed {which} (saved {when}, "
-                            f"{data.get('turns', 0)} turns). Continue where you "
-                            "left off."})
+                            f"{count_turns(data.get('turns', 0))}). {tail}"})
         # Live-attribute access, not a top-level import, so a patched
         # agent.TOOL_REGISTRY is honoured, matching every read site inside the
         # agent package. Imported locally because sessions.py reaches into the
@@ -1085,13 +1120,20 @@ class CoderSession:
         return self.agent.current_patch()
 
     def answer_confirm(self, confirm_id: str, approved: bool,
-                       always_allow: bool = False) -> bool:
+                       always_allow: bool = False,
+                       verdict: Optional[str] = None,
+                       feedback: str = "") -> bool:
         """Resolve a pending confirmation. False if id doesn't match.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
         the rest of the session - later calls skip the confirmation flow. It
         is ignored for a confirmation asked under
-        ``display.requiring_exact_approval``."""
+        ``display.requiring_exact_approval``.
+
+        ``verdict`` ("approve", "autorun" or "revise") and ``feedback`` apply
+        to a plan approval (``exit_plan_mode``) only: "autorun" approves it and
+        switches on auto-run for the task, "revise" rejects it with the user's
+        note. A verdict that contradicts ``approved`` is ignored."""
         with self._lock:
             pending = self._pending.get(confirm_id)
         if pending is None:
@@ -1101,6 +1143,14 @@ class CoderSession:
                 and pending.tool != "exit_plan_mode"):
             self.allowed_tools.add(pending.tool)
         pending.approved = approved
+        pending.verdict = None
+        pending.feedback = ""
+        if pending.tool == "exit_plan_mode":
+            if approved and verdict == "autorun":
+                pending.verdict = "autorun"
+            elif not approved:
+                pending.verdict = "revise"
+                pending.feedback = (feedback or "").strip()
         pending.answered.set()
         return True
 
@@ -1133,6 +1183,16 @@ class CoderSession:
             close_for_owner(getattr(self.agent, "job_owner", ""))
         except Exception:
             pass
+
+
+def _live_checkpoint_ids() -> set:
+    """The checkpoint id of every session live in this process."""
+    with _live_managers_lock:
+        managers = list(_live_managers)
+    return {s.checkpoint_id for m in managers for s in m.snapshot()}
+
+
+register_live_checkpoint_ids(_live_checkpoint_ids)
 
 
 class SessionManager:

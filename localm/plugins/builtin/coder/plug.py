@@ -39,7 +39,7 @@ The REPL's own session controls have a web form here for the same reason
 the cwd route, /remember + /forget + /memory are the three memory routes, /bg is
 and /bg is the background route. Until now a GUI session could not revoke its
 own auto-approve, and the workaround suggested for the others (start again with
-resume) does not exist in privacy mode, which is the DEFAULT on both surfaces.
+resume) does not exist in privacy mode.
 
 Six options that were CLI-only have a web form here, per the standing
 CLI/GUI parity rule: --estimate (the estimate route), --patch-mode (the
@@ -63,7 +63,7 @@ import json
 import os
 import queue
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, Response
@@ -100,6 +100,9 @@ class CreateSessionRequest(BaseModel):
     # Load the model beside the other models instead of unloading them (the
     # answer to a confirm_required with reason "unload_choice").
     keep_others: bool = False
+    # Load although the weights the CPU reads do not fit the free RAM (the
+    # answer to a confirm_required with reason "ram_short").
+    ram_ok: bool = False
     scope: str | None = None          # glob restricting file-access tools
     dry_run: bool = False             # destructive tools report but don't run
     # The CLI's --interactive-confirm: auto-approve file writes but STILL prompt
@@ -197,6 +200,8 @@ class SetModelRequest(BaseModel):
     force: bool = False
     # Load the model beside the other models instead of unloading them.
     keep_others: bool = False
+    # Load although the weights the CPU reads do not fit the free RAM.
+    ram_ok: bool = False
     # True: the session is always answered by this model. False: it is the
     # preferred model (the GUI's follow-the-loaded-model repoint), and a
     # request it cannot serve is answered by an installed model that can.
@@ -244,6 +249,10 @@ class ConfirmRequest(BaseModel):
     confirm_id: str
     approved: bool
     always_allow: bool = False        # approve + whitelist the tool this session
+    # A plan approval only: "autorun" approves and switches on auto-run for the
+    # task; "revise" (approved false) carries the note in feedback.
+    verdict: Literal["approve", "autorun", "revise"] | None = None
+    feedback: str = Field("", max_length=4000)
 
 
 # ------------------------------------------------------------------ #
@@ -434,7 +443,7 @@ def _tool_capability_note(model_name: str, pinned: bool = True) -> str:
 
 def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
                      model_name: str, restricted: bool, session_mode: str,
-                     model_pinned: bool = True):
+                     model_pinned: bool = True, instance_token=None):
     """Build this session's LLM backend and describe it honestly.
 
     Returns ``(backend, descriptor, notes)``. The descriptor is what
@@ -457,12 +466,12 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
     notes: list[str] = []
 
     if mode == "local":
-        from localm.auth import get_api_key
+        from localm.auth import resolve_bearer_token
         from localm.plugins.coder.backends.http import HTTPBackend
         backend = HTTPBackend(
             self_url,
             model=model_name,
-            api_key=get_api_key() or "localm",
+            api_key=resolve_bearer_token(instance_token) or "localm",
             localm_server=True,   # self-connection: grammar sampling available
             native_tools=req.native_tools,
             model_pinned=model_pinned,
@@ -594,7 +603,8 @@ def _resolve_backend(req: CreateSessionRequest, *, self_url: str,
 
 
 async def _ensure_model_loaded(request: Request, model: str, *,
-                               force: bool = False, keep_others: bool = False) -> None:
+                               force: bool = False, keep_others: bool = False,
+                               ram_ok: bool = False) -> None:
     """Load *model* as the shared engine through ``app.state.switch_model``.
 
     Returns without loading anything, and without raising, when *model* has an
@@ -602,8 +612,8 @@ async def _ensure_model_loaded(request: Request, model: str, *,
 
     Otherwise returns only when the switch reports ``loaded`` or
     ``already_active``, or reports no status at all (a minimal switch
-    callable). ``force`` and ``keep_others`` are passed to the switch only
-    when True.
+    callable). ``force``, ``keep_others`` and ``ram_ok`` are passed to the switch
+    only when True.
 
     Raises HTTPException, only for a model without a peer route:
       503  no switch_model is wired, or the load was superseded, cancelled or
@@ -611,7 +621,8 @@ async def _ensure_model_loaded(request: Request, model: str, *,
       409  the load needs confirmation; ``detail`` is the switch's
            ``confirm_required`` result (``status``, ``model``, ``detail`` and
            any figures it carries) and a retry with ``force`` proceeds, or with
-           ``keep_others`` for a ``reason`` "unload_choice";
+           ``keep_others`` for a ``reason`` "unload_choice", or with ``ram_ok``
+           for a ``reason`` "ram_short";
       500  the switch raised; an HTTPException it raised passes through
            unchanged.
     """
@@ -625,11 +636,14 @@ async def _ensure_model_loaded(request: Request, model: str, *,
     from localm.plugins.coder.backends.http import HTTPBackend
     request_context_window(model, HTTPBackend.AGENT_CONTEXT_RESERVE)
     try:
+        options: dict = {}
         if keep_others:
-            res = await switch_model(model, keep_others=True)
-        else:
-            res = await (switch_model(model, force=True) if force
-                         else switch_model(model))
+            options["keep_others"] = True
+        elif force:
+            options["force"] = True
+        if ram_ok:
+            options["ram_ok"] = True
+        res = await switch_model(model, **options)
     except HTTPException:
         raise
     except Exception as e:
@@ -763,7 +777,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
                         if req.model not in load_registry():
                             raise HTTPException(404, f"Model not registered: {req.model}")
                         await _ensure_model_loaded(request, req.model, force=req.force,
-                                          keep_others=req.keep_others)
+                                          keep_others=req.keep_others,
+                                          ram_ok=req.ram_ok)
                     _set_session_model(existing, req.model, pinned=True)
                 return {**existing.info(), "resumed": False,
                         "notes": ["Already open - joined the session already "
@@ -788,7 +803,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
         if req.model not in load_registry():
             raise HTTPException(404, f"Model not registered: {req.model}")
         await _ensure_model_loaded(request, req.model, force=req.force,
-                                          keep_others=req.keep_others)
+                                          keep_others=req.keep_others,
+                                          ram_ok=req.ram_ok)
 
     from localm.audit import (effective_mode, mode_at_least_as_private, parse_mode,
                               project_mode)
@@ -831,7 +847,9 @@ async def create_session(req: CreateSessionRequest, request: Request):
                                  model_name=req.model or active_model(),
                                  restricted=restricted,
                                  session_mode=session_mode,
-                                 model_pinned=bool(req.model)))
+                                 model_pinned=bool(req.model),
+                                 instance_token=getattr(
+                                     request.app.state, "instance_token", None)))
     # The request is wired to the backend for real; whether the backend sends it
     # is a separate question and the caller is told the answer rather than left
     # to assume. A localm self-connection runs on localm's own grammar-constrained
@@ -1117,7 +1135,8 @@ async def session_patch_download(session_id: str, request: Request):
 async def session_confirm(session_id: str, req: ConfirmRequest, request: Request):
     session = request.state.coder_session
     if not session.answer_confirm(req.confirm_id, req.approved,
-                                  always_allow=req.always_allow):
+                                  always_allow=req.always_allow,
+                                  verdict=req.verdict, feedback=req.feedback):
         raise HTTPException(409, "No matching pending confirmation")
     return {"status": "answered", "approved": req.approved,
             "always_allow": req.approved and req.always_allow}
@@ -1220,7 +1239,8 @@ async def session_set_model(session_id: str, req: SetModelRequest, request: Requ
             if req.model not in load_registry():
                 raise HTTPException(404, f"Model not registered: {req.model}")
             await _ensure_model_loaded(request, req.model, force=req.force,
-                                          keep_others=req.keep_others)
+                                          keep_others=req.keep_others,
+                                          ram_ok=req.ram_ok)
     elif restricted:
         raise HTTPException(
             403, "Switching models needs the owner key; a scoped key uses the "
@@ -1997,12 +2017,13 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
     root = _episode_root(req.cwd)
     self_url = getattr(request.app.state, "self_url", None)
     active_model = getattr(request.app.state, "active_model", None)
+    instance_token = getattr(request.app.state, "instance_token", None)
     if not self_url or active_model is None:
         raise HTTPException(503, "Consolidation needs the localm GUI server "
                                  "(run `localm gui`).")
 
     def _consolidate():
-        from localm.auth import get_api_key
+        from localm.auth import resolve_bearer_token
         from localm.plugins.coder.backends.http import HTTPBackend
         from localm.plugins.coder.episodes import EpisodeStore, consolidate
         from localm.textnorm import strip_think
@@ -2015,7 +2036,7 @@ async def coder_episodes_consolidate(request: Request, req: EpisodeTargetRequest
         backend = HTTPBackend(
             self_url,
             model=active_model(),
-            api_key=get_api_key() or "localm",
+            api_key=resolve_bearer_token(instance_token) or "localm",
             localm_server=True,
         )
         backend.session_mode = effective_mode("coder", cwd=req.cwd).value
@@ -2110,7 +2131,7 @@ async def coder_hooks(request: Request, cwd: str = ""):
                  "trusted_calls": bool(spec.get("trusted", False)),
                  "line": line}
                 for (name, spec), line in zip(hooks.mcp_servers.items(),
-                                              hooks.describe_mcp(), strict=True)
+                                              hooks.describe_mcp(trust_note=False), strict=True)
             ],
         }
 

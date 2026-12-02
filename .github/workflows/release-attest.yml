@@ -3,7 +3,7 @@ name: Release attestations and SBOM
 # On a published release: build the sdist and wheel from the tag, generate a
 # CycloneDX SBOM from uv.lock, attest the release zip, sdist, wheel and SBOM with
 # actions/attest-build-provenance, and attach the sdist, wheel and SBOM to the
-# release. Verification is documented in SECURITY.md.
+# release. Verification is documented in docs/security.md.
 #
 # This workflow is independent of publish-pypi.yml. PyPI files carry their own
 # PEP 740 attestations from that workflow; the files attested here are the ones
@@ -63,7 +63,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
         with:
           version: "0.12.23"
 

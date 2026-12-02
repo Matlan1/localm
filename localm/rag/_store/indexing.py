@@ -9,7 +9,7 @@ import os
 import stat as _stat
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from localm.debuglog import logger as _log
 from localm.pathsafe import resolve_keeping_mapped_drive
@@ -20,7 +20,8 @@ from ..extract import (BLACKLISTED_SUFFIXES, UNINDEXABLE_SUFFIXES,
                        ExtractError, classify_format, extract_text,
                        is_secret_index_name)
 from .confine import is_credential_path
-from .types import ClassifyFn, DescribeImageFn, EmbedFn, ProgressFn
+from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
+                    EmbedTextRefused, ProgressFn, count_noun)
 from .vectors import _first_dim, _vectors_finite
 
 
@@ -32,6 +33,14 @@ _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__",
 
 # Cap the folder-walk recursion depth, bounding a pathological directory cycle.
 _MAX_WALK_DEPTH = 50
+
+
+def _is_file_or_dir(p) -> bool:
+    """False when *p* is neither a file nor a folder now (gone, or unreadable)."""
+    try:
+        return Path(p).is_file() or Path(p).is_dir()
+    except OSError:
+        return False
 
 
 def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH):
@@ -96,6 +105,9 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH):
 class _CollectionIndexing:
     """Mixin of ``Collection``: indexing files, folders and uploads, chunking and
     embedding each document."""
+
+    if TYPE_CHECKING:
+        name: str
 
     @staticmethod
     def _expand(paths: list,
@@ -176,10 +188,13 @@ class _CollectionIndexing:
                           on_progress: Optional[ProgressFn] = None,
                           policy: Optional[dict] = None,
                           force: bool = False,
+                          allow_vector_loss: bool = False,
                           model_name: Optional[str] = None) -> dict:
         """The add_paths read-modify-write body. MUST run under
         _collection_lock(self.name) after a fresh _load() (see add_paths)."""
         say = on_progress or (lambda _t: None)
+        guarded = (self._sources_with_vectors()
+                   if force and not allow_vector_loss else frozenset())
         # confine_index_path returns the RESOLVED path it validated, and that is
         # what the walk below starts from, rather than the caller's original
         # string. With no policy it enforces only the hard floor.
@@ -188,14 +203,16 @@ class _CollectionIndexing:
         # before the expand, so an add that finds no indexable file still records
         # the folder.
         roots_changed = self._record_roots(paths)
+        not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
         files = self._expand(paths, policy)
         if not files:
             if roots_changed:
                 self._save_meta()   # metadata only: this add indexed nothing
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
-                    "chunks": len(self._chunks)}
+                    "not_found": not_found, "chunks": len(self._chunks)}
 
         added = updated = skipped = 0
+        meta_dirty = False
         failed: list = []
         embed_broken = embed_fn is None
 
@@ -217,18 +234,21 @@ class _CollectionIndexing:
                 failed.append({"path": key, "error": str(e)})
                 continue
             known = self._meta["docs"].get(key)
-            # Content hash as well as (mtime, size), so a same-size edit whose
-            # mtime is unchanged is still re-indexed. Legacy entries lacking
-            # "hash" compare unequal and self-heal on the next add.
+            # Size and content hash decide, not mtime: a same-size edit with an
+            # unchanged mtime is re-indexed, and a touched file with the same
+            # content is skipped. Legacy entries lacking "hash" compare unequal
+            # and self-heal on the next add.
             try:
                 digest = hashlib.sha256(f.read_bytes()).hexdigest()
             except OSError as e:
                 failed.append({"path": key, "error": str(e)})
                 continue
             if not force and known \
-                    and known.get("mtime") == stat.st_mtime \
                     and known.get("size") == stat.st_size \
                     and known.get("hash") == digest:
+                if known.pop("missing", None) is not None:
+                    known.pop("missing_since", None)
+                    meta_dirty = True
                 skipped += 1
                 continue
             say(f"[{index}/{len(files)}] reading {f.name}...")
@@ -249,7 +269,8 @@ class _CollectionIndexing:
 
             vectors, embed_broken = self._embed_doc(
                 new_chunks, f"[{index}/{len(files)}]", f.name, embed_fn=embed_fn,
-                embed_broken=embed_broken, model_name=model_name, say=say)
+                embed_broken=embed_broken, model_name=model_name, say=say,
+                keep_vectors=key in guarded)
 
             # Replace any previous chunks (and vectors) for this document
             if known:
@@ -262,11 +283,11 @@ class _CollectionIndexing:
                 "hash": digest,
                 "chunks": len(new_chunks),
             }
-            say(f"indexed {f.name} ({len(new_chunks)} chunks)")
+            say(f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
         if added or updated:
             self._save(on_progress)
-        elif roots_changed or self.corrupt:
+        elif roots_changed or meta_dirty or self.corrupt:
             # Nothing was indexed (every file skipped as unchanged, or every one
             # failed), so chunks and vectors are exactly as _load() read them.
             # Persist metadata only, and only when there is something to persist:
@@ -275,7 +296,8 @@ class _CollectionIndexing:
             # return above.
             self._save_meta()
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "chunks": len(self._chunks)}
+                "failed": failed, "not_found": not_found,
+                "chunks": len(self._chunks)}
 
     def _add_uploads_locked(self, uploads: list, *,
                             embed_fn: Optional[EmbedFn] = None,
@@ -283,6 +305,7 @@ class _CollectionIndexing:
                             describe_image_fn: Optional[DescribeImageFn] = None,
                             on_progress: Optional[ProgressFn] = None,
                             force: bool = False,
+                            allow_vector_loss: bool = False,
                             model_name: Optional[str] = None) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
 
@@ -296,6 +319,8 @@ class _CollectionIndexing:
         failed: list = []
         embed_broken = embed_fn is None
         n_total = len(uploads)
+        guarded = (self._sources_with_vectors()
+                   if force and not allow_vector_loss else frozenset())
 
         def _finished(n: int, text: str) -> None:
             """Report one item DONE, whatever its outcome.
@@ -333,7 +358,8 @@ class _CollectionIndexing:
 
             vectors, embed_broken = self._embed_doc(
                 new_chunks, f"[{n_done}/{n_total}]", filename, embed_fn=embed_fn,
-                embed_broken=embed_broken, model_name=model_name, say=say)
+                embed_broken=embed_broken, model_name=model_name, say=say,
+                keep_vectors=key in guarded)
 
             if known:
                 updated += 1
@@ -344,7 +370,8 @@ class _CollectionIndexing:
                 "size": len(data), "hash": digest,
                 "chunks": len(new_chunks), "uploaded": True,
             }
-            _finished(n_done, f"indexed {filename} ({len(new_chunks)} chunks)")
+            _finished(n_done, f"indexed {filename} "
+                              f"({count_noun(len(new_chunks), 'chunk')})")
 
         self._save(on_progress)
         return {"added": added, "updated": updated, "skipped": skipped,
@@ -352,29 +379,57 @@ class _CollectionIndexing:
 
     def _embed_doc(self, new_chunks: list, position: str, label: str, *,
                    embed_fn: Optional[EmbedFn], embed_broken: bool,
-                   model_name: Optional[str], say: ProgressFn) -> tuple[list, bool]:
+                   model_name: Optional[str], say: ProgressFn,
+                   keep_vectors: bool = False) -> tuple[list, bool]:
         """Vectors for one document's *new_chunks*, all None when embedding is
         unavailable, fails, or yields non-finite values, and whether embedding is
-        now broken for the rest of the batch. *position* (``[i/n]``) and *label*
+        now broken for the rest of the batch. A refusal of this document's text
+        (``EmbedTextRefused``) breaks nothing for the next. *position* (``[i/n]``) and *label*
         (the document's name) go into the progress messages.
 
         Raises ``ValueError``, after saving the documents this call already
         finished, when the vectors' dimensionality differs from the
-        collection's."""
+        collection's.
+
+        *keep_vectors* is set for a forced re-index of a document that has
+        vectors: when they cannot be recomputed, ``EmbeddingLossRefused`` is
+        raised instead of indexing it lexical-only, and the caller saves
+        nothing."""
         vectors: list = [None] * len(new_chunks)
+        if keep_vectors and new_chunks and (embed_fn is None or embed_broken):
+            raise self._loss_refusal(label, "no embedding model was available")
         if not embed_broken and new_chunks:
             say(f"{position} embedding {label} "
-                f"({len(new_chunks)} chunks)...")
+                f"({count_noun(len(new_chunks), 'chunk')})...")
             try:
                 vecs = embed_fn([c["text"] for c in new_chunks])
             except Exception as e:
-                embed_broken = True
-                say(f"embeddings unavailable ({e}) - indexing lexical-only")
+                if keep_vectors:
+                    raise self._loss_refusal(label, f"embedding failed: {e}") from e
+                if isinstance(e, EmbedTextRefused):
+                    say(f"the embedding model refused {label} ({e}) - indexing it "
+                        "lexical-only")
+                else:
+                    embed_broken = True
+                    say(f"embeddings unavailable ({e}) - indexing lexical-only")
             else:
-                if len(vecs) == len(new_chunks):
+                if len(vecs) != len(new_chunks):
+                    if keep_vectors:
+                        raise self._loss_refusal(
+                            label, f"the embedder returned {len(vecs)} vectors "
+                                   f"for {count_noun(len(new_chunks), 'chunk')}")
+                    say(f"embeddings unavailable (the embedder returned "
+                        f"{count_noun(len(vecs), 'vector')} for "
+                        f"{count_noun(len(new_chunks), 'chunk')}) - indexing "
+                        f"{label} lexical-only")
+                else:
                     if not _vectors_finite(vecs):
                         # A NaN/inf component: no vectors are stored for this
                         # doc (lexical-only) and the degrade is reported.
+                        if keep_vectors:
+                            raise self._loss_refusal(
+                                label, "the embedder returned non-finite "
+                                       "(NaN/inf) values")
                         say(f"embeddings had non-finite (NaN/inf) values for "
                             f"{label} - indexing it lexical-only")
                     else:
@@ -405,6 +460,21 @@ class _CollectionIndexing:
                             # spanning more than one.
                             self._meta["embedding_model_mixed"] = True
         return vectors, embed_broken
+
+    def _sources_with_vectors(self) -> frozenset:
+        """The sources that have at least one stored vector."""
+        if not self._vectors:
+            return frozenset()
+        return frozenset(c.get("source")
+                         for c, v in zip(self._chunks, self._vectors, strict=False)
+                         if v)
+
+    def _loss_refusal(self, label: str, why: str) -> EmbeddingLossRefused:
+        """The refusal for a forced re-index that could not keep *label*'s
+        vectors."""
+        return EmbeddingLossRefused(
+            f"{label}: {why}. Re-indexing it would remove the embeddings "
+            f"'{self.name}' has for it, so nothing was changed.")
 
     def _put_doc_chunks(self, key: str, replace: bool, new_chunks: list,
                         vectors: list) -> None:

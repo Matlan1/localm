@@ -11,6 +11,9 @@ PATH so a broken ``localm`` package cannot stop the rollback. Run it via
 ``rollback.bat`` / ``rollback.sh`` in the install root, or
 ``python scripts/rollback_update.py``.
 
+An update that was interrupted, in an install that keeps a record of it
+(``.localm-update/job.json``), is undone instead (:func:`undo_unfinished`).
+
 It restores the code, the venv and the native runtime. ComfyUI and the uv inside
 localm take localm's own modules to restore, so it leaves them, says so and records
 it; the next start of localm brings them to the pins of the version it restored.
@@ -104,6 +107,22 @@ def _held_version(updates_dir: Path):
     try:
         return (updates_dir / "backup" / "VERSION").read_text(encoding="utf-8").strip()
     except (OSError, ValueError):
+        return None
+
+
+def _refusal(install_root: Path, updates_dir: Path):
+    """Why the update backup in *updates_dir* is not put back
+    (``refusal`` of ``localm/updater_old_clients.py``, loaded by file path), None when
+    it may be, or the helper cannot be loaded (then the backup is restored as
+    before)."""
+    helper = _load_helper(install_root, "updater_old_clients")
+    if helper is None or not hasattr(helper, "refusal"):
+        return None
+    try:
+        return helper.refusal(install_root, updates_dir)
+    except Exception as e:
+        print(f"  Could not read whether the update was checked ({e}); restoring it.",
+              file=sys.stderr)
         return None
 
 
@@ -251,6 +270,16 @@ def _read_names(updates_dir: Path, backup_dir: Path) -> list:
     return [p.name for p in backup_dir.iterdir()]
 
 
+def undo_unfinished(install_root: Path) -> Optional[int]:
+    """Undo an update of *install_root* that was interrupted, with the program every start
+    of localm uses for it, and return the exit status. None when there is none."""
+    if not os.path.lexists(install_root / ".localm-update" / "job.json"):
+        return None
+    import subprocess
+    return subprocess.run([sys.executable, "-I", "-S",
+                           str(install_root / "localm" / "__init__.py")]).returncode
+
+
 def main(argv=None, *, install_root: Path = INSTALL_ROOT, code_root=None,
          why: Optional[str] = None) -> int:
     """Run the rollback. *code_root*, when given, is the localm tree of the build
@@ -273,6 +302,12 @@ def main(argv=None, *, install_root: Path = INSTALL_ROOT, code_root=None,
               "and re-run.", file=sys.stderr)
         return 1
 
+    refused = _refusal(install_root, updates_dir)
+    if refused:
+        print(f"Not rolled back: the backup in {backup_dir} is not put back: {refused}.\n"
+              f"To go back to localm {_held_version(updates_dir) or 'the previous version'}, "
+              "install it with localm update --to <version>.", file=sys.stderr)
+        return 1
     print(f"Roll back localm at {install_root}")
     print(f"  restoring the previous version from {backup_dir}")
     au = _load_apply_update(install_root, code_root)
@@ -333,4 +368,5 @@ def main(argv=None, *, install_root: Path = INSTALL_ROOT, code_root=None,
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    unfinished = undo_unfinished(INSTALL_ROOT)
+    raise SystemExit(main() if unfinished is None else unfinished)

@@ -5,7 +5,7 @@ Session audit log and session-mode control for localm.
 Session modes (apply to EVERY surface: terminal chat, API server, web GUI,
 and the coder agent)
 --------------------------------------------------------------------------
-privacy (default)
+privacy (default for every surface except the coder)
     Nothing is written to disk automatically - no audit trail, no
     transcripts, no checkpoints, no generation sidecars.  Anything that
     would leave a trace must be explicitly toggled (e.g. /save, /export,
@@ -17,7 +17,7 @@ log
     for every session.  One event per line:
     ``{"t": unix_ms, "turn": int, "type": str, "session": str, "data": any}``
 
-full
+full (default for the coder)
     Everything in ``log`` mode, plus a human-readable Markdown transcript:
     - coder:  ``.localcoder/sessions/<ts>.md`` in the project (agent.close())
     - chat:   ``<data dir>/sessions/<ts>_<pid>_<session_id>_chat.md``
@@ -26,7 +26,7 @@ full
 Mode resolution (``effective_mode(surface)``)
 ---------------------------------------------
     coder:   --mode flag > .localcoder/config.toml > config "coder_mode"
-             > config "mode" > privacy
+             > config "mode" when stored in config.json > full
     chat:    --mode flag > config "chat_mode" > config "mode" > privacy
     server:  --mode flag > config "mode" > privacy
 
@@ -282,10 +282,13 @@ def effective_mode(surface: str, cwd=None) -> SessionMode:
 
     Precedence: LOCALM_MODE env (set by --mode flags) > (coder only, when *cwd* is
     given) a project-local ``.localcoder/config.toml`` ``mode`` > per-surface
-    config key ("chat_mode" / "coder_mode") > global config "mode" > privacy.
-    Invalid values fall through to the next level rather than crashing. With
-    *cwd*, a project config that exists but cannot be read or parsed, or a
-    project directory that cannot be searched for one, resolves to privacy.
+    config key ("chat_mode" / "coder_mode") > global config "mode" >
+    :func:`default_mode`. For the coder the global "mode" counts only when it is
+    stored in config.json, so the coder runs in full mode until somebody sets
+    one. Invalid values fall through to the next level rather than crashing.
+    With *cwd*, a project config that exists but cannot be read or parsed, or a
+    project directory that cannot be searched for one, resolves to privacy, and
+    so does a config.json that cannot be read.
     """
     env = os.environ.get(MODE_ENV_VAR, "").strip().lower()
     if env in _VALID_MODES:
@@ -318,11 +321,72 @@ def effective_mode(surface: str, cwd=None) -> SessionMode:
         if isinstance(per, str) and per.strip().lower() in _VALID_MODES:
             return SessionMode(per.strip().lower())
 
+    if surface in _OWN_DEFAULT_MODE:
+        try:
+            from localm.config import config_keys_stored_checked
+            stored, keys_ok = config_keys_stored_checked()
+        except Exception as e:
+            logger.warning("could not tell whether a session mode was chosen "
+                           "(%s); the %s uses privacy mode", e, surface)
+            return SessionMode.PRIVACY
+        if not keys_ok:
+            return SessionMode.PRIVACY
+        if "mode" not in stored:
+            return _OWN_DEFAULT_MODE[surface]
+
     glob = cfg.get("mode")
     if isinstance(glob, str) and glob.strip().lower() in _VALID_MODES:
         return SessionMode(glob.strip().lower())
 
     return SessionMode.PRIVACY
+
+
+# The mode a surface runs in when no setting names one for it, for the surfaces
+# whose default differs from the global ``mode`` default. The global ``mode``
+# applies to such a surface only once somebody set it
+# (``config_keys_stored_checked``).
+_OWN_DEFAULT_MODE = {"coder": SessionMode.FULL}
+
+
+CHOSEN_BY_ENV = "env"
+CHOSEN_BY_CONFIG = "config"
+CHOSEN_UNREADABLE = "unreadable"
+
+
+def chosen_modes() -> dict:
+    """The session mode somebody chose that this process applies to each of
+    "server", "chat" and "coder", as ``{surface: (SessionMode, source)}``:
+
+    - ``LOCALM_MODE`` naming a mode: that mode for every surface, source
+      ``CHOSEN_BY_ENV``.
+    - Otherwise each surface whose own key ("chat_mode", "coder_mode") or the
+      global "mode" is stored in config.json, resolved by :func:`effective_mode`,
+      source ``CHOSEN_BY_CONFIG``.
+    - config.json, or its stored keys, cannot be read: privacy for every
+      surface, source ``CHOSEN_UNREADABLE``.
+
+    A surface nobody chose a mode for is left out. Never raises."""
+    surfaces = ("server", "chat", "coder")
+    env = os.environ.get(MODE_ENV_VAR, "").strip().lower()
+    if env in _VALID_MODES:
+        return {s: (SessionMode(env), CHOSEN_BY_ENV) for s in surfaces}
+    unreadable = {s: (SessionMode.PRIVACY, CHOSEN_UNREADABLE) for s in surfaces}
+    try:
+        from localm.config import config_keys_stored_checked
+        stored, ok = config_keys_stored_checked()
+        if not ok:
+            return unreadable
+        own = {"server": "mode", "chat": "chat_mode", "coder": "coder_mode"}
+        return {s: (effective_mode(s), CHOSEN_BY_CONFIG) for s in surfaces
+                if own[s] in stored or "mode" in stored}
+    except Exception:   # noqa: BLE001 - an unanswerable choice must fail closed
+        return unreadable
+
+
+def default_mode(surface: str) -> SessionMode:
+    """The mode *surface* runs in when neither ``--mode``, a project, its own
+    setting nor a chosen global ``mode`` names one."""
+    return _OWN_DEFAULT_MODE.get(surface, SessionMode.PRIVACY)
 
 
 def automatic_write_allowed(surface: str, cwd=None) -> bool:
@@ -339,6 +403,23 @@ def automatic_write_allowed(surface: str, cwd=None) -> bool:
     try:
         return effective_mode(surface, cwd=cwd) != SessionMode.PRIVACY
     except Exception:   # noqa: BLE001 - an unresolvable mode must fail closed
+        return False
+
+
+PRIVACY_KEEP_KINDS = ("media",)
+
+
+def privacy_keeps(kind: str) -> bool:
+    """True when the ``privacy_keep`` setting lists *kind* (one of
+    :data:`PRIVACY_KEEP_KINDS`): privacy mode keeps that kind of data. False when
+    it does not, and when the setting cannot be read. Never raises."""
+    try:
+        from localm.config import load_config_checked
+        cfg, read_ok = load_config_checked()
+        kept = cfg.get("privacy_keep")
+        return (read_ok and isinstance(kept, list)
+                and kind in PRIVACY_KEEP_KINDS and kind in kept)
+    except Exception:   # noqa: BLE001 - an unreadable setting must fail closed
         return False
 
 
@@ -763,6 +844,18 @@ def caller_cap(client_id: Optional[str] = None,
         except ValueError:
             caps.append(SessionMode.PRIVACY)
     return most_private(*caps) if caps else None
+
+
+def caller_is_recorded(client_id: Optional[str] = None,
+                       caller_mode: Optional[str] = None) -> bool:
+    """True when the caller's own limit (:func:`caller_cap`) is a mode that writes
+    to disk. False when it is privacy, when the caller has none, and when it
+    cannot be resolved. Never raises."""
+    try:
+        cap = caller_cap(client_id, caller_mode)
+    except Exception:   # noqa: BLE001 - an unresolvable mode must fail closed
+        return False
+    return cap is not None and cap != SessionMode.PRIVACY
 
 
 class CallerRecorder:

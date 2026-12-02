@@ -37,6 +37,7 @@ import pytest
 from click.testing import CliRunner
 
 import localm.setup_llama as sl
+from localm import runtime_files
 from localm.setup_llama import pins
 from localm import config, cpu_backend_select, hwdetect, sysprog
 from localm.bugreport import LocalmError
@@ -227,10 +228,25 @@ class World:
             (self.lib / ".localm-backend").write_text(marker + "\n", encoding="utf-8")
 
     def files(self) -> list:
+        """The files in the runtime folder, the integrity check's list of the runtime
+        files aside. That list, when present, names exactly the runtime files there
+        (every file but localm's ``.localm-*`` records and the placeholders) with their
+        size and sha256."""
         if not self.lib.exists():
             return []
-        return sorted(p.relative_to(self.lib).as_posix()
-                      for p in self.lib.rglob("*") if p.is_file())
+        found = sorted(p.relative_to(self.lib).as_posix()
+                       for p in self.lib.rglob("*") if p.is_file())
+        listing = self.lib / runtime_files.NAME
+        if listing.is_file():
+            listed = json.loads(listing.read_text(encoding="utf-8"))["files"]
+            runtime = [f for f in found if not f.split("/")[0].startswith(".localm-")
+                       and f not in (".gitignore", ".gitkeep")]
+            assert sorted(listed) == runtime, "the runtime list names other files"
+            for rel, entry in listed.items():
+                data = (self.lib / rel).read_bytes()
+                assert (entry["size"], entry["sha256"]) == (
+                    len(data), hashlib.sha256(data).hexdigest()), rel
+        return [f for f in found if f != runtime_files.NAME]
 
     def marker(self) -> str | None:
         p = self.lib / ".localm-backend"
@@ -463,6 +479,9 @@ def test_cli_surface_is_unchanged():
         ("rollback", ("--rollback",), "BoolParamType", None, True),
         ("cuda_line", ("--cuda-line",), "Choice", ("cuda-12", "cuda-13"), False),
         ("keep_choice", ("--keep-choice",), "BoolParamType", None, True),
+        ("only", ("--only",), "BoolParamType", None, True),
+        ("into", ("--into",), "Path", None, False),
+        ("prove", ("--prove",), "Path", None, False),
         ("assume_yes", ("--yes", "-y"), "BoolParamType", None, True),
     ]
     result = CliRunner().invoke(sl.main, ["--help"], terminal_width=100)
@@ -588,6 +607,7 @@ def test_linux_cpu_provision_copies_shared_objects_only(world):
               "OK - cpu runtime loads on this machine.", f"Native runtime ready -> {world.lib}")
     assert world.files() == [".localm-backend", "LICENSE.llama-cpp", "libggml-base.so.0",
                              "libggml-cpu.so", "libllama.so"]
+    assert (world.lib / runtime_files.NAME).is_file(), "no list of the runtime files"
     assert world.marker() == f"cpu {PIN}\n"
     assert world.requests == [f"{API}/{UPSTREAM}/releases/tags/{PIN}", url]
 
@@ -677,6 +697,7 @@ def test_windows_amd_rocm_provision_keeps_blas_kernel_layout(world, pin, note):
                              "ggml-cpu.dll", "ggml-hip.dll", "libomp.dll", "llama.dll",
                              "rocblas.dll", "rocblas/library/Kernels.so-000-gfx1030.hsaco",
                              "rocblas/library/TensileLibrary_gfx1030.dat", "rocm_kpack.dll"]
+    assert (world.lib / runtime_files.NAME).is_file(), "no list of the runtime files"
     assert (world.lib / ".kpack" / "blas_lib_gfx1030.kpack").read_bytes() == b"blas-pack"
     assert (world.lib / "ggml-cpu.dll").read_bytes() == b"cpu-haswell"
     assert (world.lib / "libomp.dll").read_bytes() == b"openmp"
@@ -776,14 +797,13 @@ def test_amd_rocm_cpu_overlay_that_does_not_load_is_rolled_back(world):
     assert world.probe_calls == 3
 
 
-def test_amd_rocm_cpu_overlay_whose_marker_cannot_be_written_is_rolled_back(world):
+def test_amd_rocm_cpu_overlay_whose_marker_cannot_be_written_is_rolled_back(world, monkeypatch):
+    from localm.setup_llama import rocm_cpu
     _amd_rocm_release(world)
     _rocm_cpu_overlay(world)
-    world.lib.mkdir(parents=True, exist_ok=True)
-    (world.lib / ".localm-cpu-overlay").mkdir()
+    monkeypatch.setattr(rocm_cpu, "CPU_OVERLAY_MARKER", "no-such-folder/marker")
     r = world.invoke("--backend", "amd-rocm")
     _assert_kept_the_amd_rocm_cpu_backend(world, r, "")
-    assert (world.lib / ".localm-cpu-overlay").is_dir()
     assert world.probe_calls == 3
 
 
@@ -801,9 +821,11 @@ def test_amd_rocm_build_that_does_not_load_gets_no_cpu_overlay(world):
 def test_amd_rocm_cpu_overlay_download_failure_keeps_the_build(world):
     _amd_rocm_release(world)
     r = world.invoke("--backend", "amd-rocm")
-    _assert_kept_the_amd_rocm_cpu_backend(world, r, "ArtifactError: the connection was "
-                                                    "interrupted after 0 of an unknown number "
-                                                    "of bytes (HTTP Error 404: Not Found)")
+    _assert_kept_the_amd_rocm_cpu_backend(world, r, "ArtifactError: the server has no file at "
+                                                    "https://github.com/ggml-org/llama.cpp/"
+                                                    "releases/download/b12617/llama-b12617-bin-"
+                                                    "win-cpu-x64.zip (HTTP 404: Not Found): "
+                                                    "b12617 is a release localm pins")
     assert world.probe_calls == 2
 
 
@@ -1710,10 +1732,11 @@ def test_url_download_with_matching_sha256_does_not_warn(world):
 
 
 @pytest.mark.parametrize("serve, message", [
-    (None, "Refusing to install: the connection was interrupted after 0 of an unknown number of "
-           "bytes (HTTP Error 404: Not Found) - this looks like a dropped or flaky connection, "
-           "not a blocked download. Retry, or provision from a local build with 'localm "
-           "setup-llama --from <build-dir>' / '--url <archive-url>'. Provide a local build with "
+    (None, "Refusing to install: the server has no file at "
+           "https://mirror.example.invalid/llama-custom.zip (HTTP 404: Not Found): the file does "
+           "not exist there (it may have been moved or removed), so retrying will not help. To "
+           "install without this download, provision from a local build with 'localm "
+           "setup-llama --from <build-dir>' or '--url <archive-url>'. Provide a local build with "
            "--from instead, or a different --url (and --sha256 if you pin one)."),
     ("no-library",
      "The archive did not contain llama.dll. Try a different --url or use --from."),
@@ -1726,6 +1749,38 @@ def test_url_failures_exit_non_zero(world, serve, message):
     assert r.exit_code == 1
     assert message in r.text
     assert world.marker() is None
+
+
+def test_a_tag_that_does_not_exist_is_named_as_such(world):
+    world.seed_target("llama.dll", marker=f"vulkan {PIN}")
+    url = (f"https://github.com/{UPSTREAM}/releases/download/b99999/"
+           "llama-b99999-bin-win-vulkan-x64.zip")
+    r = world.invoke("--backend", "vulkan", "--tag", "b99999")
+    assert r.exit_code == 1
+    assert (f"Provisioning vulkan failed: the server has no file at {url} (HTTP 404: Not "
+            "Found): the release tag or the archive named in it does not exist. Retrying will "
+            "not help: check the tag you asked for against the project's published releases, "
+            "or run 'localm setup-llama --tag default' for localm's confirmed build.") in r.text
+    assert "flaky" not in r.text
+    assert world.marker() == f"vulkan {PIN}\n"
+
+
+@pytest.mark.parametrize("status, fragment", [
+    (404, f"(HTTP 404: Not Found): {PIN} is a release localm pins, and this archive of it "
+          "is missing, so retrying will not help. Please report it with 'localm "
+          "bug-report'."),
+    (403, "(HTTP 403: Forbidden): access is denied"),
+    (503, "(HTTP 503: Service Unavailable): this is on the server's side, not your "
+          "connection. Retry in a while."),
+])
+def test_other_http_statuses_are_worded_by_meaning(world, status, fragment):
+    url, _ = _upstream_win_vulkan(world)
+    reason = {404: "Not Found", 403: "Forbidden", 503: "Service Unavailable"}[status]
+    world.serve(url, urllib.error.HTTPError(url, status, reason, hdrs=None, fp=None))
+    r = world.invoke("--backend", "vulkan")
+    assert r.exit_code == 1
+    assert fragment in r.text
+    assert "flaky" not in r.text
 
 
 @pytest.mark.parametrize("owner, message", [

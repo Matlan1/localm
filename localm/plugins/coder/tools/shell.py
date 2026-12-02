@@ -8,7 +8,7 @@ import re
 import sys
 from pathlib import Path
 
-from ..pyenv import find_project_python
+from ..pyenv import find_any_python, find_project_python
 from .base import (
     ToolResult,
     _partial_on_timeout,
@@ -175,9 +175,118 @@ def _shell_text(command: str) -> str:
 
 
 def _shell_form(command: str) -> list[str] | str:
-    """:func:`base.platform_shell` of :func:`_shell_text` of *command*. Raises
-    :class:`CommandNotRunnable` when cmd cannot run it as written."""
-    return platform_shell(_shell_text(command))
+    """:func:`base.platform_shell` of :func:`_shell_text` of *command*.
+
+    A multi-line ``python -c "..."`` that cmd cannot run as written is started
+    as an argument list instead (:func:`_python_dash_c_argv`). Raises
+    :class:`CommandNotRunnable` when neither route can run it."""
+    try:
+        return platform_shell(_shell_text(command))
+    except CommandNotRunnable:
+        argv = _python_dash_c_argv(command)
+        if argv is None:
+            raise
+        return argv
+
+
+# Characters that make an unquoted word shell syntax (cmd operators, variable
+# expansion, globs); a command holding one outside quotes is not a plain
+# ``python -c`` call.
+_DASH_C_SYNTAX = frozenset('&|<>^()%!;*?{}$`')
+
+_RE_MERGE_STDERR = re.compile(r"\s+2>&1$")
+
+_RE_PYTHON_NAME = re.compile(r"python(?:3(?:\.\d+)?)?(?:\.exe)?|py(?:\.exe)?",
+                             re.IGNORECASE)
+
+
+def _dash_c_words(command: str) -> list[tuple[str, bool]] | None:
+    """*command* split into ``(word, quoted)`` pairs the way the Windows C
+    runtime reads a command line: a ``"`` span keeps its spaces and line breaks,
+    N backslashes before a ``"`` become N // 2 backslashes and an odd N makes
+    the quote literal, and a ``'`` span is literal text up to the next ``'``.
+    None when a quote is left open."""
+    words: list[tuple[str, bool]] = []
+    buf: list[str] = []
+    quoted = False
+    started = False
+    in_double = in_single = False
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            else:
+                buf.append(ch)
+        elif ch == "\\":
+            run = 1
+            while i + run < n and command[i + run] == "\\":
+                run += 1
+            if i + run < n and command[i + run] == '"':
+                buf.append("\\" * (run // 2))
+                if run % 2:
+                    buf.append('"')
+                    i += 1
+                i += run
+                started = True
+                continue
+            buf.append("\\" * run)
+            started = True
+            i += run
+            continue
+        elif ch == '"':
+            in_double = not in_double
+            quoted = started = True
+        elif ch == "'" and not in_double and not started:
+            in_single = quoted = started = True
+        elif ch.isspace() and not in_double:
+            if started:
+                words.append(("".join(buf), quoted))
+            buf, quoted, started = [], False, False
+        else:
+            if not in_double and ch in _DASH_C_SYNTAX:
+                return None
+            buf.append(ch)
+            started = True
+        i += 1
+    if in_double or in_single:
+        return None
+    if started:
+        words.append(("".join(buf), quoted))
+    return words
+
+
+def _python_dash_c_argv(command: str) -> list[str] | None:
+    """The argument list that runs a multi-line ``python -c "..."`` as written,
+    or None when *command* is not exactly that shape.
+
+    cmd.exe ends a command at a line break, so a ``python -c`` whose code spans
+    lines cannot be handed to it. Python itself takes the code as one argument,
+    so the command is split here (:func:`_dash_c_words`) and started directly:
+    ``[python, flags..., "-c", code, args...]``. The shape is a Python
+    interpreter name, optional ``-flag`` words, ``-c``, the code word, then
+    plain words; a trailing ``2>&1`` is dropped, because the result already
+    carries both streams. Any other shell syntax outside quotes (pipes,
+    redirects, ``&``) returns None, so the command is refused as before, and
+    so does an interpreter that resolves to a ``.cmd`` or ``.bat`` shim, which
+    Windows starts through cmd.exe and cmd.exe would parse the code.
+    Windows only; ``sh`` runs these commands itself."""
+    if sys.platform != "win32":
+        return None
+    words = _dash_c_words(_RE_MERGE_STDERR.sub("", command.strip()))
+    if not words or not _RE_PYTHON_NAME.fullmatch(Path(words[0][0]).name):
+        return None
+    flags = 1
+    while flags < len(words) and words[flags][0].startswith("-") \
+            and words[flags][0] != "-c":
+        flags += 1
+    if flags + 1 >= len(words) or words[flags][0] != "-c":
+        return None
+    resolved = resolve_runner(words[0][0])
+    if resolved is None or resolved.lower().endswith((".cmd", ".bat")):
+        return None
+    return [resolved, *(w for w, _ in words[1:])]
 
 
 def _cmd_join_lines(command: str) -> str:
@@ -423,6 +532,13 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
     return "\n".join(lines), summary, trunc, st
 
 
+BACKGROUND_LIFETIME_NOTE = (
+    "This job is stopped when localm exits, and a one-shot run exits right "
+    "after your final answer, so do not tell the user it keeps running; say "
+    "it stops with this run and give them the command to start it themselves."
+)
+
+
 def tool_run_shell_background(
     cwd: Path,
     command: str,
@@ -469,7 +585,7 @@ def tool_run_shell_background(
             f"<pid>{job.pid}</pid>\n"
             f"<note>Started in the background. Poll it with "
             f"check_shell_job(job_id=\"{job.id}\") and stop it with "
-            f"kill_shell_job(job_id=\"{job.id}\").</note>"
+            f"kill_shell_job(job_id=\"{job.id}\"). {BACKGROUND_LIFETIME_NOTE}</note>"
         ),
         summary=f"{job.id} started $ {command[:50]}",
     )
@@ -691,15 +807,147 @@ def _detect_test_runner(cwd: Path) -> list[str]:
     if (cwd / "package.json").exists():
         lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
         return _js_test_command(cwd, lock)
-    return _pytest_command(find_project_python(cwd).python or sys.executable)
+    kind = _python_runner_kind(cwd)
+    pytest_python = find_project_python(cwd).python
+    if kind == "unittest" or (kind == "either" and pytest_python is None):
+        unittest_python = find_any_python(cwd).python
+        if unittest_python is not None:
+            return _unittest_command(unittest_python)
+    return _pytest_command(pytest_python or sys.executable)
 
 
 def _pytest_command(python: str) -> list[str]:
     return [python, "-m", "pytest", "--tb=short", "-q", "--no-header"]
 
 
+def _unittest_command(python: str) -> list[str]:
+    return [python, "-m", "unittest"]
+
+
+# Where a Python project keeps its test files, and what pytest and unittest
+# each pick up there: pytest collects ``test_*.py`` and ``*_test.py``;
+# unittest discovery collects ``test*.py``, which also matches ``tests.py``.
+_TEST_DIRS = ("", "tests", "test")
+
+_PYTEST_CONFIGS = (("pytest.ini", None), ("pyproject.toml", "[tool.pytest"),
+                   ("tox.ini", "[pytest]"), ("setup.cfg", "[tool:pytest]"))
+
+_RE_IMPORTS_PYTEST = re.compile(r"^\s*(?:import|from)\s+pytest\b", re.MULTILINE)
+
+
+def _python_test_files(cwd: Path) -> list[Path]:
+    """The Python test files of *cwd*: ``test*.py`` and ``*_test.py`` directly in
+    the project folder or its ``tests`` / ``test`` folder."""
+    found: list[Path] = []
+    for sub in _TEST_DIRS:
+        directory = cwd / sub if sub else cwd
+        try:
+            entries = sorted(directory.iterdir()) if directory.is_dir() else []
+        except OSError:
+            continue
+        found.extend(e for e in entries if e.suffix == ".py" and e.is_file()
+                     and (e.name.startswith("test") or e.name.endswith("_test.py")))
+    return found
+
+
+def _uses_pytest(cwd: Path, files: list[Path]) -> bool:
+    """True when the project asks for pytest: a pytest config section, a
+    ``conftest.py``, or a test file that imports pytest."""
+    for name, marker in _PYTEST_CONFIGS:
+        path = cwd / name
+        try:
+            if path.is_file() and (marker is None or marker in path.read_text(
+                    encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    if any((cwd / sub / "conftest.py").is_file() for sub in _TEST_DIRS):
+        return True
+    for file in files:
+        try:
+            if _RE_IMPORTS_PYTEST.search(file.read_text(encoding="utf-8", errors="replace")):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _python_runner_kind(cwd: Path) -> str | None:
+    """Which runner a Python project's tests are written for: ``pytest`` (it
+    asks for it), ``either`` (``test_*.py`` files, which pytest and unittest
+    both collect), ``unittest`` (only files pytest does not collect, such as
+    ``tests.py``), or None when the project has no test files."""
+    files = _python_test_files(cwd)
+    if _uses_pytest(cwd, files):
+        return "pytest"
+    if any(f.name.startswith("test_") or f.name.endswith("_test.py") for f in files):
+        return "either"
+    return "unittest" if files else None
+
+
+def _is_python_unittest(cmd: list[str]) -> bool:
+    return len(cmd) >= 3 and cmd[1:3] == ["-m", "unittest"]
+
+
+def _unittest_target(cwd: Path, path: str) -> list[str]:
+    """The ``python -m unittest`` arguments that select *path*: discovery for the
+    project or a folder, a dotted module name for a file. *path* is resolved
+    against the project folder first; a path outside it raises ``ValueError``."""
+    if not path or path == ".":
+        return ["discover"]
+    root = cwd.resolve()
+    target = (root / path).resolve()
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        raise ValueError(
+            f"The test path '{path}' is outside the project folder.") from None
+    if rel == Path("."):
+        return ["discover"]
+    if target.is_file() and target.suffix == ".py":
+        return [".".join(rel.with_suffix("").parts)]
+    return ["discover", "-s", rel.as_posix()]
+
+
+def _nothing_collected_note(cwd: Path, cmd: list[str], files: list[Path],
+                            output: str) -> str:
+    """The ``<note>`` for a Python run that ran no test although *files* exist,
+    worded for what happened: a filter that deselected everything, pytest
+    skipping files it does not collect, or unittest finding no TestCase while
+    pytest is not installed."""
+    names = ", ".join(f.name for f in files[:5])
+    label = _runner_label(cmd)
+    if "deselected" in output:
+        text = (f"{label} found test files ({names}) but the -k / -m filter "
+                "deselected every test, so none ran.")
+    elif _is_python_unittest(cmd):
+        text = (f"The project has test files ({names}) but unittest found no "
+                "TestCase in them. unittest does not run plain test functions.")
+        if _python_runner_kind(cwd) in ("pytest", "either"):
+            reason = find_project_python(cwd).reason
+            if reason:
+                text += f" They look written for pytest, which is not available: {reason}"
+    else:
+        text = (f"The project has test files ({names}) but {label} collected none "
+                "of them. pytest only collects test_*.py and *_test.py; a unittest "
+                "suite is run with runner=unittest, or pass the file as path.")
+    return f"\n<note>{text}</note>"
+
+
 def _is_python_pytest(cmd: list[str]) -> bool:
     return len(cmd) >= 3 and cmd[1:3] == ["-m", "pytest"]
+
+
+def _collected_nothing(cmd: list[str], returncode: int | None, output: str) -> bool:
+    """True when the Python runner *cmd* ran no test: pytest exits 5; unittest
+    exits 5 from Python 3.12 and 0 before it, and says ``NO TESTS RAN`` or
+    ``Ran 0 tests`` either way."""
+    if _is_python_pytest(cmd):
+        return returncode == 5
+    if _is_python_unittest(cmd):
+        return returncode == 5 or (
+            returncode == 0 and ("NO TESTS RAN" in output or "Ran 0 tests" in output))
+    return False
 
 
 def _runner_label(cmd: list[str]) -> str:
@@ -727,7 +975,7 @@ def tool_run_tests(
     ----------
     runner:
         ``auto`` (default) detects from project files; or specify
-        ``pytest``, ``cargo``, ``go``, ``npm``, ``yarn`` explicitly.
+        ``pytest``, ``unittest``, ``cargo``, ``go``, ``npm``, ``yarn`` explicitly.
     path:
         Subdirectory or file to limit the test run (default: whole project).
     extra_args:
@@ -740,6 +988,11 @@ def tool_run_tests(
             python = find_project_python(cwd)
             if python.python is None:
                 return ToolResult.error(python.reason)
+    elif runner == "unittest":
+        python = find_any_python(cwd)
+        if python.python is None:
+            return ToolResult.error(python.reason)
+        cmd = _unittest_command(python.python)
     elif runner == "pytest":
         python = find_project_python(cwd)
         if python.python is None:
@@ -756,11 +1009,16 @@ def tool_run_tests(
         cmd = _js_test_command(cwd, runner)
     else:
         return ToolResult.error(
-            f"Unknown runner '{runner}'. Use: auto, pytest, cargo, go, npm, yarn"
+            f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, yarn"
         )
 
     caller_args: list[str] = []
-    if path and path != ".":
+    if _is_python_unittest(cmd):
+        try:
+            caller_args += _unittest_target(cwd, path)
+        except ValueError as e:
+            return ToolResult.error(str(e))
+    elif path and path != ".":
         caller_args.append(path)
     if extra_args:
         caller_args += extra_args.split()
@@ -793,19 +1051,24 @@ def tool_run_tests(
     output, trunc = _truncate(combined)
 
     ok = result.returncode == 0
-    if ok:
-        status = "passed"
-    elif result.returncode == 5 and "pytest" in " ".join(cmd):
-        # pytest exit 5 = no tests collected: reported distinctly, not as a
-        # failure
-        ok = True
+    note = ""
+    if _collected_nothing(cmd, result.returncode, combined):
+        # Nothing was collected. A project without test files has nothing to
+        # run; one WITH test files the runner did not pick up has a test
+        # command that did not work, and that is a failure the model must see.
+        files = _python_test_files(cwd)
+        ok = not files
         status = "no tests found"
+        if files:
+            note = _nothing_collected_note(cwd, cmd, files, combined)
+    elif ok:
+        status = "passed"
     else:
         status = f"failed (exit {result.returncode})"
     return ToolResult(
         ok=ok,
         output=f"<runner>{_runner_label(cmd)}</runner>\n"
-               f"<status>{status}</status>\n"
+               f"<status>{status}</status>{note}\n"
                f"<output>\n{output}\n</output>",
         summary=f"tests {status}",
         truncated=trunc,

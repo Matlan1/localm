@@ -77,7 +77,7 @@ localm gui -H 0.0.0.0            # bind to all interfaces (requires auth key)
 localm gui --qr                  # [PoC] scannable QR of LAN URL for phones (needs a network bind)
 localm gui -p 8650               # explicit port (must be free, else errors)
 localm gui -c 8192 -g 99         # context window, GPU layers
-localm gui --mode log            # privacy (default) | log | full session persistence
+localm gui --mode log            # privacy | log | full for every surface of this server (the coder's own default is full)
 localm gui --keep-diagnostics    # keep diagnostics (hang trace, debug log) even in privacy mode
 localm gui --project D:\path\to\project   # project root that keys this instance
 localm gui --new                 # start a fresh server instead of attaching to the running one
@@ -102,7 +102,7 @@ localm serve mymodel --ctx 8192             # context window
 localm serve mymodel --gpu-layers 99        # GPU layers
 localm serve mymodel -H 0.0.0.0              # bind to all interfaces
 localm serve mymodel --debug                # debug logging
-localm serve mymodel --mode log             # privacy (default) | log | full session persistence
+localm serve mymodel --mode log             # privacy | log | full for every surface (the coder's own default is full)
 localm serve mymodel --new                  # start another server even if one already serves this project
 ```
 
@@ -169,7 +169,8 @@ localm pull https://example.com/m.gguf --sha256 <hash>
 # Alias for the downloaded model
 localm pull owner/repo --name myalias
 
-# Force a fresh download even if an identical model is already registered
+# Force a fresh download even if an identical model is already registered or the
+# file is already there
 localm pull owner/repo:model-Q4_K_M.gguf --redownload
 
 # Download an mmproj vision projector alongside the main model
@@ -179,7 +180,7 @@ localm pull owner/repo:model-Q4_K_M.gguf --mmproj mmproj-model-f16.gguf
 localm pull owner/repo:model-Q4_K_M.gguf --type llm
 ```
 
-A pull at a revision downloads every file at the commit the revision pointed at when the pull started, records the revision and that commit on the registry entry (`localm list` shows `hf:owner/repo@revision`), and names a full-repo folder `<repo>-<revision>` unless you pass `--name`, so two revisions of one repo are two models. Its vision projector is not looked up automatically (the default branch's may not match); name one with `--mmproj owner/repo:file.gguf`. A single file keeps its repo file name, so two revisions of the same file cannot both sit in the models folder: a pull refuses to replace a file that another pull registered (another repo, or another revision of this one), so remove that one first. A folder that holds an unfinished download of one revision is likewise never completed with another; pull with a different `--name`, or delete the folder. Duplicate downloads are detected by path and SHA256. When you add something already registered, localm offers alias / copy / move / register / skip; a pull of something you already have offers alias / download anyway / skip before it downloads (a URL download that turns out to match a registered file offers to alias it and delete the new copy), instead of silently duplicating gigabytes. Two downloads to the same destination (from the CLI, the GUI, or both) are serialised rather than allowed to interleave their bytes into one file; starting a download that is already running is refused up front, and one interrupted by a crash resumes instead of restarting.
+A pull at a revision downloads every file at the commit the revision pointed at when the pull started, records the revision and that commit on the registry entry (`localm list` shows `hf:owner/repo@revision`), and names a full-repo folder `<repo>-<revision>` unless you pass `--name`, so two revisions of one repo are two models. Its vision projector is not looked up automatically (the default branch's may not match); name one with `--mmproj owner/repo:file.gguf`. A single file keeps its repo file name, so two revisions of the same file cannot both sit in the models folder: a pull refuses to replace a file that another pull registered (another repo, or another revision of this one), so remove that one first. A file that is already in the models folder counts as the one you pull only when that can be shown: its SHA256 is the one Hugging Face publishes or the one you pass with `--sha256`, or localm's registry records that it was downloaded from there. Any other file is left as it is and the pull stops with the steps to go on. `--redownload` fetches files that are already there again and replaces them once the new ones are complete and verified. It refuses a file that a model from another source uses, as its own file, as a part of a split GGUF or as its projector, and a full repository whose file list cannot be read; a file of that name that no model uses is replaced. A download that stops or fails leaves the old files as they were; the files of a split GGUF or of a repository are put in place together at the very end, and when localm is killed in that moment, the next `localm list`, start or pull puts the old ones back. When it cannot, because another program uses one of them or a file was put at its name meanwhile, every file is kept, the log names them, and no pull replaces or deletes anything there until it worked. Files a repository ships under `.cache` or under names that start with `.localm-` are not downloaded. A file that appears under the name, or changes, while the download runs is never replaced; a projector then gets the next numbered name. A download gets its own name only after it was verified, so one that is stopped before that is never listed as a model. A folder that holds an unfinished download of one revision is likewise never completed with another; pull with a different `--name`, or delete the folder. Duplicate downloads are detected by path and SHA256. When you add something already registered, localm offers alias / copy / move / register / skip; a pull of something you already have offers alias / download anyway / skip before it downloads (a URL download that turns out to match a registered file offers to alias it and delete the new copy), instead of silently duplicating gigabytes. Two downloads to the same destination (from the CLI, the GUI, or both) are serialised rather than allowed to interleave their bytes into one file; starting a download that is already running is refused up front, and one interrupted by a crash resumes instead of restarting.
 
 ### Interrupted downloads
 
@@ -281,7 +282,7 @@ localm add D:\models\mymodel.gguf --store copy   # duplicate into <data dir>/mod
 localm add D:\models\mymodel.gguf --store move   # relocate into <data dir>/models
 ```
 
-`--store` moves/copies a split GGUF's every part and a sibling mmproj vision-projector file together with the model, so multi-part loading and vision capability survive the move. It refuses (no changes made) if a different file already occupies that name in `<data dir>/models`, if there isn't enough free disk space, or if a copy's SHA256 doesn't match the original afterward.
+`--store` moves/copies a split GGUF's every part and a sibling mmproj vision-projector file together with the model, so multi-part loading and vision capability survive the move. It refuses (no changes made) if a different file already occupies that name in `<data dir>/models`, if there isn't enough free disk space, or if a copy's SHA256 doesn't match the original afterward. A copy of a model folder leaves out `.cache` and names that start with `.localm-`. A byte-identical model that is already registered is asked about first: when the answer is to skip or alias it, or it is registered under the same name, the file stays where it is. A name that another import or download is using is refused until that is done. A file that is already registered where it is keeps its name and entry, which then point into `<data dir>/models`. If the registration fails or is interrupted, every file is put back where it was.
 
 To pair a model with a projector (mmproj) GGUF that is already on disk, such as the speech stages file of a text-to-speech model or a vision projector in a folder that holds several, name it when adding the model or attach it to a model that is already registered:
 
@@ -427,6 +428,8 @@ localm video "a fox runs through snow" --duration 5
 
 Options (all optional): `localm image` takes `--negative`, `--guidance`, `--cfg`, `--seed`, `--image PATH` (image-to-image) with `--denoise`, `--lora`, `--size WIDTHxHEIGHT` and `-o/--out` (default `./image_<timestamp>.png`). `localm music` takes `--lyrics FILE`, `-d/--duration` seconds (1 to 3600, default 120), `-o/--out` (default `./music_<timestamp>.wav` natively, `.flac` with ComfyUI), `--seed`, `--steps` and `--cfg`. `localm video` takes `--negative`, `-d/--duration` seconds (1 to 20, default 5), `--fps` (default 24), `--width`, `--height`, `--image PATH` (image-to-video), `-o/--out` (default `./video_<timestamp>.mp4`), `--seed`, `--steps` (default 30) and `--cfg`. See `localm <command> --help` for each default.
 
+In privacy mode (the default) nothing is kept unless you save it: with `-o` the file is written there; without it you are asked whether to save the result (and for another path when it cannot be saved there), and with nobody at the terminal the command stops before generating and asks for `-o`. `localm config privacy_keep media` keeps generated media in privacy mode too. In `localm run`, `/generate-image`, `/generate-music` and `/generate-video` hold their result until the chat ends and `/save-media [file]` copies the newest one into the current folder. See [docs/privacy.md](privacy.md).
+
 `localm image`, `localm video` and `localm music` need no ComfyUI: with nothing set up
 they use the built-in native backends (stable-diffusion.cpp for images and video, ACE-Step
 1.5 on KoboldCpp for music), which install their runtimes on first use
@@ -516,7 +519,9 @@ actually uploaded.
 ## Knowledge (RAG)
 
 ```bash
-localm rag add NAME PATH... [--embed] [--force]   # index files/folders into a collection
+localm rag add NAME PATH... [--embed] [--force] [-y]   # index files/folders into a collection
+                                 # (--force without --embed asks before dropping a collection's embeddings;
+                                 # with no embedder reachable it stops, exit 1, and drops nothing)
 localm rag list                  # collections with doc/chunk counts
 localm rag docs NAME             # list a collection's documents: path, chunks, status
 localm rag query NAME "text" [--embed] [-k N] [--relevant-only] [--context "previous message"] [--rerank|--no-rerank]   # show the top matching excerpts (-k: how many, default 4)
@@ -622,7 +627,7 @@ localm config autoprune_missing_models true
 localm config language de                        # interface language: en (default), de, es or fr
 ```
 
-`localm config KEY VALUE` always sets a value; `localm info` prints the current ones. Config lives at `<data dir>/config.json` and only known keys are settable (both the CLI and the GUI validate against the schema). Only the settings you actually changed are stored in the file. Set `require_auth true` (or `LOCALM_REQUIRE_AUTH=1`) to fail closed: requests are then refused whenever no key is configured, for example after the last key is removed (`localm config require_auth true` is itself refused while no key exists, since that would lock you out; the environment variable is not); `localm gui` and `localm serve` refuse to bind past loopback unless an API key of at least 8 characters is set (exit 2; `--insecure` overrides it, and a bind address set in Settings falls back to loopback with a warning instead), and a running one whose last key is removed refuses requests until a key is set; `cors_origins` widens CORS (locked to localhost by default); `allowed_hosts` (or `LOCALM_ALLOWED_HOSTS`, comma-separated) adds host names the server answers to, for a reverse proxy or your own DNS name (by default only its own names and addresses; `"*"` turns the DNS-rebinding check off). See the [API keys](#api-keys) section and [SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md) for the auth and scope model, and [docs/tls.md](tls.md) for LAN serving.
+`localm config KEY VALUE` always sets a value; `localm info` prints the current ones, except that a token, key or password shows only as `(set)` or `(not set)`. Config lives at `<data dir>/config.json` and only known keys are settable (both the CLI and the GUI validate against the schema). Only the settings you actually changed are stored in the file. Set `require_auth true` (or `LOCALM_REQUIRE_AUTH=1`) to fail closed: requests are then refused whenever no key is configured, for example after the last key is removed (`localm config require_auth true` is itself refused while no key exists, since that would lock you out; the environment variable is not); `localm gui` and `localm serve` refuse to bind past loopback unless an API key of at least 8 characters is set (exit 2; `--insecure` overrides it, and a bind address set in Settings falls back to loopback with a warning instead), and a running one whose last key is removed refuses requests until a key is set; `cors_origins` widens CORS (locked to localhost by default); `allowed_hosts` (or `LOCALM_ALLOWED_HOSTS`, comma-separated) adds host names the server answers to, for a reverse proxy or your own DNS name (by default only its own names and addresses; `"*"` turns the DNS-rebinding check off). See the [API keys](#api-keys) section and [security.md](security.md) for the auth and scope model, and [docs/tls.md](tls.md) for LAN serving.
 
 ### Dynamic context window
 
@@ -649,6 +654,8 @@ Long chats compact automatically before they collide with the ceiling. See [docs
 ### Unloading other models to make room
 
 `unload_for_room` decides what a model switch does when the new model needs video memory other models hold: `always` (the default) unloads this instance's idle models, `ask` asks first and names them (only a model switch you make is asked; any other load, such as an API request that names another model, behaves as `never`), `never` keeps them loaded and gives the new model the video memory that is left. A switch that does not fit under `never` offers to load beside them, slower, or to unload them for this load only. A model of another localm instance is unloaded only after you confirm a switch.
+
+A model switch also asks before it loads a model whose weights the CPU reads while generating (layers on the CPU, or a Mixture-of-Experts model's experts kept in system RAM) do not fit the free system RAM with 2 GiB to spare, the same threshold `use_mmap` auto uses. The question gives the free and needed RAM and names another localm instance that already has the same model loaded, which you can use instead of loading a second copy. Confirming loads it anyway, and generation then reads those weights from disk. A load that is not a model switch you make, such as an API request that names another model, is not asked and keeps the warning it prints when the load runs.
 
 ### Multi-GPU: picking the main device
 
@@ -824,7 +831,7 @@ still goes ahead and the missed policy is logged rather than silently dropped.
 localm's HTTP surface is protected by a bearer key. Manage the owner key and mint named, scope-limited keys from the CLI:
 
 ```bash
-localm key show [--reveal]      # show the active owner key (masked, or full with --reveal) or "open mode"
+localm key show [--reveal]      # show the active owner key (masked, or full with --reveal), or that no key is set: "open mode", or locked by require_auth
 localm key generate             # generate a random owner key, persist it, print it once
 localm key set KEY              # persist a specific owner key you provide (8+ characters: letters, digits, - and _)
 localm key clear [-y]           # remove every key, return to open mode (-y skips the confirmation, except for the last key, which needs a terminal and always asks)
@@ -845,7 +852,9 @@ Removing the last key (`key clear`, or `key rm` of the only key with no owner ke
 - `--rag-root DIR` (repeatable) - confines the key's whole RAG reach (indexing and every other collection route) to exactly these folders instead of the global folder policy. Omit for no per-key restriction. See [docs/rag.md](rag.md#per-key-folder-scoping).
 - `--expires-in SECONDS` - the key stops working this many seconds after creation. Omitted means it never expires.
 
-Privileged scopes (`config:write`, `plugins:admin`, `keys:admin`, `admin`, `coder:full`) are refused by `key create` unless you pass `--allow-privileged`; an owner-authenticated `POST /v1/keys` API call can mint them too. See [SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md) for the auth and scope model, and [docs/tls.md](tls.md) for serving over a LAN.
+A scope is one of localm's own or the scope of an installed plugin; any other is refused and nothing is minted, so install a third-party plugin before making a key for it.
+
+Privileged scopes (`config:write`, `plugins:admin`, `keys:admin`, `admin`, `coder:full`) are refused by `key create` unless you pass `--allow-privileged`; an owner-authenticated `POST /v1/keys` API call can mint them too. See [security.md](security.md) for the auth and scope model, and [docs/tls.md](tls.md) for serving over a LAN.
 
 ---
 
@@ -923,12 +932,13 @@ localm coder doctor --model mymodel                       # check the model serv
 `localm coder` and `localcoder` refuse to run (exit 1) until the coder plugin is installed and enabled: `localm plugin install coder`. The rest of the options:
 
 - `-m/--model` (or `LOCALCODER_MODEL`), `-u/--url` (or `LOCALCODER_URL`), `-k/--api-key` (default `localm`, or `LOCALM_API_KEY`; a `require_auth` server needs the real key), `-p/--port` for the auto-started server (first free in 8642-8741), `-c/--cwd`.
-- `--no-server` starts no server; `--new` starts a dedicated one instead of attaching to the one already running for the project. Attached to that server while it holds another model, `coder` switches it to `--model` and says so; if the server cannot load it, `coder` says why and its requests still name the model, so the server tries again on the first one.
-- `--max-turns` (default 40) and `--max-tokens` (default 2048) may also come from `.localcoder/config.toml`; `--temperature`, `--verbose`.
-- `-y/--yes` auto-approves destructive tool calls (a call the model wrote outside the `<tool_call>` format is denied in an unattended run, and the model is asked again with the format enforced), `--interactive-confirm` (with `--yes` or `auto_approve`) still asks before every tool that runs code (`run_shell`, `run_shell_background`, `run_tests`, an untrusted MCP server's tools), `--dry-run` runs without executing destructive or code-running tools.
+- `--no-server` starts no server; `--new` starts a dedicated one instead of attaching to the one already running for the project. When no server runs for the project but another localm of the same home runs for a different folder and already has the requested model loaded, `coder` offers to use that copy instead of loading a second one: it names the folder and port, and Yes is the default. Answering No loads its own copy; `--new` never asks. In a run with no terminal (a one-shot TASK with piped output, `--ci`, `--output-format json|jsonl`) it uses that copy without asking. The attach reads the other instance's model list, never switches or unloads its model, asks it for no larger context window than a request needs, and sends that instance's credential only after the answer; the files and tools stay in this run's own project folder. Attached to that server while it holds another model, `coder` switches it to `--model` and says so; if the server cannot load it, `coder` says why and its requests still name the model, so the server tries again on the first one.
+- `--max-turns` (default 40) and `--max-tokens` (default 2048) may also come from `.localcoder/config.toml`; `--temperature`. The coder asks a localm server for no repeat penalty (`repeat_penalty` 1.0) because code repeats tokens by nature; set `repeat_penalty = <positive number>` in `.localcoder/config.toml` to use another value (a value that is not a positive number is ignored with a warning). The global repeat penalty setting does not apply to the coder. A run that has used all its turns asks the model for one closing account of what is done and what is not, and ends as not finished. A tool call cut off at the default `--max-tokens` raises that limit once, to double, for the rest of the run; a limit you set is kept. `--verbose` prints the tools' output, in a one-shot run on stderr (the first 40 lines of each).
+- `-y/--yes` auto-approves destructive tool calls (when the model writes calls outside the `<tool_call>` format it is asked about each one whether it meant it to run: a call it meant counts as written in the format, a call it calls an example does not run, and without a clear answer the call is asked about, or denied in an unattended run; a call that stands only in the model's reasoning, or that localm also finds, in a notation it reads, in text the user did not write, such as a file or a tool result, is asked about or denied, and a refused one is not asked about again in that task; a call the model rewrites from another notation, and a call it writes in the `<tool_call>` format or as a reply that is nothing but the call, are not matched against such text), `--interactive-confirm` (with `--yes` or `auto_approve`) still asks before every tool that runs code (`run_shell`, `run_shell_background`, `run_tests`, an untrusted MCP server's tools), `--dry-run` runs without executing destructive or code-running tools.
 - `--allow-network` lets an unattended run (a TASK, nobody to confirm) use `fetch_url`, `web_search`, the browser tools and `git_push` without asking while `net_mode` is `ask`; without it they are denied, unless the `coder_unattended_network` setting is `allow` (`localm config coder_unattended_network allow`, or Settings > Plugins > Coder). It covers that run only. `net_mode` `off` still refuses them, and an interactive session still asks.
-- `--estimate` plans only and exits; `--patch-mode FILE` captures all file writes as a unified diff written to FILE (`-` for stdout); `--native-tools` uses the OpenAI-compatible tools API (automatic for `--online` and `--anthropic`).
-- `--mode privacy|log|full` (default `privacy`); `--output-format text|json|jsonl` for non-interactive runs; `-r/--resume [ID]` resumes the last saved session or a checkpoint.
+- A one-shot TASK exits 0 when it finished and 1 when it did not (the turn limit, a circuit breaker, a tool call denied for want of `--yes`, a failed `--until` check); it then prints one line on stderr saying how it ended and how to continue. A run you stopped yourself exits 0. `--resume` with a value that cannot be a session id (a task typed right after the flag) exits 2 before anything starts.
+- `--estimate` plans only and exits (it needs a TASK, and refuses without one before it attaches to a server); `--patch-mode FILE` captures all file writes as a unified diff written to FILE (`-` for stdout); `--native-tools` uses the OpenAI-compatible tools API (automatic for `--online` and `--anthropic`).
+- `--mode privacy|log|full` (default: the project's `.localcoder/config.toml` `mode`, then the `coder_mode` or `mode` setting, else `full`; see [docs/privacy.md](privacy.md)); `--output-format text|json|jsonl` for non-interactive runs; `-r/--resume [ID]` resumes the last saved session or the one named by ID. A run that ended normally is kept as a finished session, so `localm coder "also add X" --resume` continues that conversation (the next message goes into it), and an interrupted run resumes where it stopped; `/sessions` marks each as finished or interrupted. A project keeps its five most recent finished sessions (a session open in the GUI is never removed), and interrupted ones stay until resumed or deleted. A run without `--resume` always starts a new conversation. In `privacy` mode nothing is saved, so there is nothing to resume.
 - `--output-format jsonl` writes each agent event (`tool_call`, `tool_result`, `token`, `turn`, `info`, ...) to stdout as one JSON object per line as it happens, then a closing `{"type": "final", "success", "response", "turns", "total_tokens", "denied"}` line; everything else the CLI prints goes to stderr, and so it does for `--output-format json`, whose stdout is exactly the one result document. `jsonl` needs a TASK.
 - `localm coder doctor` (also `/doctor` in a session) checks the model server is reachable and accepts the key, which tool-call protocol the session uses (native tools API, or XML calls the server holds to a grammar once a call opens), the context window against the repo map, the git state, whether the verify command resolves, the project config, and that each configured MCP server starts. It starts no server of its own; it attaches to the one running for the project or to `--url`/`--port`. Exit 1 when a check fails. `--output-format json|jsonl` for scripts.
 
@@ -939,14 +949,14 @@ model. In the GUI coder, a session started without choosing a model follows
 the model selected in the sidebar the same way, while a session given a
 model is pinned to it.
 
-The agent auto-starts `localm serve` when needed and plans with tool calls: reading and searching the project, writing and patching files, running the shell and the test suite, git, web fetch and search, image generation, Knowledge-collection search, background jobs, and delegating to sub-agents. Plus any MCP server tools, plugin-exported tools, and Agent Skills available in that project. The full list is in [Built-in tools](#built-in-tools) below. It asks before destructive actions, tracks a turn budget so it asks for help instead of guessing forever, and verifies its own code changes before answering. Privacy mode is the default: nothing is persisted unless you opt into `--mode log` or `--mode full`.
+The agent auto-starts `localm serve` when needed and plans with tool calls: reading and searching the project, writing and patching files, running the shell and the test suite, git, web fetch and search, image generation, Knowledge-collection search, background jobs, and delegating to sub-agents. Plus any MCP server tools, plugin-exported tools, and Agent Skills available in that project. The full list is in [Built-in tools](#built-in-tools) below. It asks before destructive actions, tracks a turn budget so it asks for help instead of guessing forever, and verifies its own code changes before answering. It keeps its sessions by default (full mode: a checkpoint for `--resume`, an audit log, a transcript and lessons for the project); `--mode privacy`, the `coder_mode` setting or the project's `.localcoder/config.toml` keeps a session private.
 
 ### Built-in tools
 
 The agent ships 49 built-in tools. "Confirms" means the agent stops and asks
 before running it by default; "Restricted" means a shared, non-owner session may
-use it at all. The GUI coder has the same set except `ask_user` and the plan-mode
-tools, which only the terminal offers (see [gui.md](gui.md)).
+use it at all. The GUI coder has the same set except `ask_user`, which only the
+terminal offers; its plan-mode tools work through the plan card (see [gui.md](gui.md)).
 
 | Tool | What it does | Confirms | Restricted |
 |---|---|---|---|
@@ -974,14 +984,14 @@ tools, which only the terminal offers (see [gui.md](gui.md)).
 | `patch_file` | Apply a unified diff, more reliable than `edit_file` for multi-hunk | yes | yes |
 | `search_replace` | Regex search and replace across many files | yes | yes |
 | `read_env` | Read `.env` and environment, with secret-looking values masked | no | no |
-| `run_tests` | Run the detected suite (pytest, cargo, go, npm/yarn) | yes | no |
+| `run_tests` | Run the detected suite (pytest, unittest, cargo, go, npm/yarn) | yes | no |
 | `run_shell` | Execute a shell command | yes | no |
 | `run_shell_background` | Start a shell command in the background, returning a job id | yes | no |
 | `check_shell_job` | Check a background shell job's state and output | no | no |
 | `kill_shell_job` | Stop a background job and its process tree; for a background sub-agent's job, the sub-agent runs no further tool call and ends after its current reply | yes | no |
 | `git_commit` | Stage and commit (without `files`, every change, new untracked files included; localm's own session files in `.localcoder` are never committed) | yes | no |
 | `git_create_branch` | Create a branch, optionally checking it out | yes | no |
-| `git_push` | Push the current branch | yes | no |
+| `git_push` | Push the current branch; a branch with no upstream is pushed with `--set-upstream` and the result says so | yes | no |
 | `spawn_agent` | Spawn a sub-agent for a sub-task and return its result | yes | no |
 | `spawn_agent_background` | Start a sub-agent in the background, returning a job id | yes | no |
 | `check_agent_job` | Check a background sub-agent's state and result | no | no |
@@ -1076,16 +1086,17 @@ the model emits. Background jobs started before plan mode keep running. When the
 has a plan it presents it with `exit_plan_mode`, and you answer `y` (approve; plan mode
 ends and edits ask as they did before), `a` (approve and auto-run: for the rest of that
 task gated tools run without asking, except what the shell safety gate or an
-always-confirm setting holds back, a call the model wrote in a loose format and a call
+always-confirm setting holds back, a loosely written call the model did not confirm and a call
 that reaches localm's own data folder, and the project's verification check runs before the
 task finishes, detected when none is set; if the fix attempts run out the task is
 reported as not verified), or `n` or any text (the agent stays in plan mode and gets
 your feedback). A plan written as an ordinary reply never reaches that prompt, so the
 agent is told twice to present it with `exit_plan_mode`, and the task then ends as not
 finished. `/plan off` leaves plan mode without a plan. The agent can also ask you
-a question with `ask_user`, offering numbered options or taking a typed answer. Plan
-mode and `ask_user` are terminal features: the GUI coder and one-shot tasks do not offer
-them.
+a question with `ask_user`, offering numbered options or taking a typed answer. `ask_user`
+is a terminal feature: the GUI coder and one-shot tasks do not offer it. Plan mode is in the
+terminal and on the GUI Coder page, where the plan arrives on a card (see [gui.md](gui.md));
+one-shot tasks do not offer it.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs
@@ -1160,10 +1171,10 @@ with `compaction_flush = false` in `.localcoder/config.toml`.
 
 ```bash
 localm coder --episodes                    # list stored lessons and exit
-localm coder --episodes-archive            # list dropped (merged/evicted/forgotten) lessons and exit
+localm coder --episodes-archive            # list dropped (merged/evicted/forgotten) lessons and exit (3 when the archive could not be read)
 localm coder --forget-episode ID           # drop one lesson (archived, recoverable) and exit (1 when no such id)
 localm coder --forget-episodes             # erase ALL episodic memory for this project and exit
-localm coder --restore-episode ID          # bring an archived lesson back into recall and exit (1 when no such id)
+localm coder --restore-episode ID          # bring an archived lesson back into recall and exit (1 when no such id, 3 when the archive could not be read)
 localm coder --consolidate-episodes        # ask the model to merge related lessons (opt-in, manual only)
 ```
 
@@ -1175,7 +1186,7 @@ composer), `--patch-mode` (a setup toggle plus a **patch** download), `--native-
 setup toggle, which reports back when the server cannot honour it) and
 `--output-format json` (the **export** dialog's result-JSON option).
 
-Give the agent standing guidance (conventions, style, constraints) with a `.localcoder/system.md` file in the repo - it is injected into the system prompt under "## User Instructions" for every session in that project. The `--system TEXT` flag overrides the file for a single run. This is separate from `LOCALCODER.md`, the project-memory file, which holds facts **you** add with `/remember` and drop with `/forget`; the agent does not write it itself (its own close-time reflection is stored in the localm data dir, not in your repo).
+Give the agent standing guidance (conventions, style, constraints) with a `.localcoder/system.md` file in the repo - it is injected into the system prompt under "## User Instructions" for every session in that project once the project is trusted (`--trust-hooks`; an untrusted project's file is not used, and the session says so). The `--system TEXT` flag overrides the file for a single run. This is separate from `LOCALCODER.md`, the project-memory file, which holds facts **you** add with `/remember` and drop with `/forget`; the agent does not write it itself (its own close-time reflection is stored in the localm data dir, not in your repo).
 
 A `memory_file = "docs/notes.md"` key in `.localcoder/config.toml` makes that one file the project memory instead of `LOCALCODER.md` and `.localcoder/memory.md`. The path is relative to the project folder (the one holding `.localcoder`) and must stay inside it: an absolute path, a `..`, or a link that leads outside is refused with a warning and the default files are used. Like `auto_approve`, `verify` and `model`, it takes effect only once the project is trusted. A restricted (scoped-key) session cannot change the file.
 
@@ -1305,7 +1316,7 @@ localm stop --all                        # stop every running localm instance
 
 `--cuda-line cuda-12|cuda-13` (Linux, with `--backend cuda`) fetches the CUDA build and runtime libraries of that line on a machine with no NVIDIA GPU, which is how the `cuda` and `cuda13` Docker images are built (see [docs/docker.md](docker.md)). The driver check and the load test are skipped, the runtime is recorded as not load-tested, and `localm doctor` tests it on the machine it runs on. A failed fetch exits with an error; it never falls back to another backend.
 
-`localm run` (when no server is serving the directory) and `localm coder` start a background server that keeps running after the command exits (on Windows it starts with no console window); `localm gui` and `localm serve` run in the foreground until Ctrl+C. `localm stop` ends any of them - it asks the server to shut down cleanly (model unloaded, same as the GUI's Settings page), and force-ends the process if it does not confirm within `--timeout` seconds (default 10).
+`localm run` (when no server is serving the directory) and `localm coder` start a background server that keeps running after the command exits (on Windows it starts with no console window); `localm gui` and `localm serve` run in the foreground until Ctrl+C. `localm stop` ends any of them - it asks the server to shut down cleanly (model unloaded, same as the GUI's Settings page), and force-ends the process if it does not confirm within `--timeout` seconds (default 10, and up to 12 more while the server ends a private image, music or video generation, which it says in its reply).
 
 `localm status` lists what that server is working on right now - a model pull, a RAG re-embed, a media generation - with each operation's id. `localm cancel <id>` stops one of them (a unique id prefix is enough); a pull's download is ended, and an in-process job stops at its next checkpoint. Scheduled jobs are a separate thing under their own ids - use `localm job` for those. A chat reply in progress is not listed either. A server started with `localm serve` reports its activity the same as one started with `localm gui`. When several servers serve the directory (`--new`), `status` names them all and commands attach to the one started first; `localm stop` without an id then lists them and stops none.
 
@@ -1328,18 +1339,29 @@ localm update --list            # list every release you can install
 localm update --to 0.3.0        # install that release, older or newer than yours
 localm update --to 0.3.0 -y --allow-unverified   # non-interactive, even if its signature does not verify
 localm update --repair          # bring the dependencies, native runtime and components to the installed version
+localm update --remove-old-backup     # remove an older localm's update backup that is not provably this install's
+localm integrity                # list the files that differ from the installed release
+localm integrity --keep [PATH...]     # keep your changed files: they are no longer reported
+localm integrity --repair [PATH...]   # write the differing files again from the signed release (and the native runtime)
 localm bug-report -m "..."      # generate an editable bug report and offer to send it to the maintainer
 localm bug-report -m "what I did" -e "what I expected" -w "what happened" --send   # non-interactive, send immediately
-localm issues [NUMBER]          # list the bug reports this install filed, or show one by number
+localm feedback -m "..."        # write feedback and offer to send it to the maintainer (--suggestion for a suggestion)
+localm issues [NUMBER]          # list the reports this install filed, or show one by number
 ```
 
 `bug-report` asks three questions (what you were doing, what you expected, what actually happened; Enter skips one) when run in a terminal without `-m`/`-e`/`-w`, and needs at least `-m` or `-w`. It attaches the tail of the running localm server's own debug log when one exists (the most recently started server of this data folder that has one; with no such server, this command's own log), with `--no-log` to leave it out, never chat content, and never the log of a run that has ended. With `--send`, a report that could not be sent exits 1, including one refused because Network access is off. `--send-anyway` sends at once as `--send` does, also while Network access is off: one connection to the bug-report server for this report only, with the setting left off. At the menu, a send refused because Network access is off asks whether to send that report anyway (no is the default). Two reports saved in the same second get separate files. `issues` is read-only and needs the bug-report proxy to be configured; `issues NUMBER` shows any issue of the tracker and says when this install did not file it.
 
+`feedback` saves your text (`-m`, or asked for in a terminal) with the localm version and nothing else, and offers to send it the way `bug-report` does, with the same `--send` and `--send-anyway`. With `--suggestion` it is sent as a suggestion.
+
 Updates are signed: localm verifies an Ed25519 signature from its release key
 before applying anything, and refuses a build that is not newer. The keys are
 pinned in its own source and can be replaced by a signed update.
-See [SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md) for the update trust model. The GUI Models page
-has an "Update now" button for the same flow.
+See [security.md](security.md) for the update trust model. The GUI Models page
+has an "Update now" button for the same flow. While an update started there runs, a small
+window shows its progress and, when another program holds a file of localm or a process
+does not end, asks you to close it with Try again and Cancel; a question nobody answers
+within 30 minutes counts as Cancel. It closes itself at the end. Where no window can be
+shown (no desktop), the update goes on without it.
 
 `--to VERSION` installs the release you name, including an older one. It says when
 that is a downgrade and asks first; before a downgrade it copies your settings, model
@@ -1350,7 +1372,13 @@ back into the data directory.
 The build must be the version you named. When its signature does not verify (for
 example a release from before 0.3.0, signed with a retired key), localm says why and
 installs it only if you confirm; with `-y`, add `--allow-unverified`. A version you go
-back to this way can still update to newer releases. Settings > System > Updates > Choose a
+back to this way can still update to newer releases. A release that ships no update
+program of its own (0.3.4b4 and earlier) is installed by the update program of the
+version you have: its files and Python packages during the update. From 0.3.2 on, that
+release brings its native runtime and components to what it pins when it starts; 0.3.1
+and earlier leave them as they are, and the update says so: run `localm setup-llama
+--force` after it for the llama.cpp runtime, and that release's setup for the rest.
+Settings > System > Updates > Choose a
 version does the same in the GUI.
 
 An update and `--rollback` move every part of the install together: the code, the
@@ -1360,11 +1388,53 @@ you had. `localm doctor` and Settings > System > Updates list any part that diff
 installed version (for example after an older version's own rollback), and
 `localm update --repair` or Settings > System > Updates > Repair brings each one to it.
 
+`localm integrity` compares localm's files with the list of the installed release (the list every signed release carries). It reads a file in full only when its size or time changed since the last check (`--full` reads every file), names each file that differs or is missing, and exits 1 while one does. `--keep` records those files (or the PATHS you name) as yours: they are listed apart and no longer reported, until a release changes them. `--repair` downloads the signed build of the installed version, checks its signature, and writes exactly those files from it, with the execute permission the build gives them. The native runtime is compared with the list written when it was installed, by size and time (in full with `--full`). When files of it differ, `--repair` without PATHS (and Settings > System > Updates > Integrity > Repair) installs it again with setup-llama, the installed backend and build, as an update does, and compares it in full again; the runtime that was there stays in place when that fails. It says why and what to run instead when it cannot: network access is off, the runtime is a build you installed yourself (`--from`/`--url`) or does not record its backend, an update is in progress, or a program (a localm with a model loaded, for one) uses it. A server checks at every start, in the background shortly after it is up, unless Settings > System > Updates > Check integrity at startup is off; then nothing is read at startup. Show a notice when files differ decides whether a difference is announced. A bug report says how many files differ, never which.
+
+When a start cannot load localm's list of running processes (`localm/procs.py`), it does not stop. Every start, by any launcher, command, MCP client or script, writes back the damaged file the error names and `localm/procs.py` from the signed build of the installed version, as `--repair` does, and when the error is a Python package that is not installed it runs the repair of Settings > System > Updates > Installed parts; then it records the process and says in one line on the console (stderr) what it repaired. Each network wait of that repair lasts at most 15 seconds. When it cannot repair it (a git clone, no update server set, network access off, a download or signature failure, an update in progress), the start goes on without the list, a warning on the console and in the debug log names the error, the reason and what repairs it (`localm integrity --repair <file>`, or `localm update --repair` and Installed parts > Repair for a missing package), and a command that needs the list stops with that error until it is repaired. Both repair commands run without it.
+
 `rollback.bat` / `rollback.sh` and the automatic rollback after a failed health check
 have to work when localm itself cannot start, so they put back the code, the packages
 and the native runtime only. They say when an update also replaced ComfyUI or the uv
 inside localm; those return to that version's pins the next time localm starts with an
 internet connection.
+
+When an older localm (0.3.2 to 0.3.4b4) installed this version with its own updater, the
+first start afterwards checks the update: every file is the one the release states, the
+packages are this version's, and this version starts and answers. While the older
+version's update watchdog runs, that watchdog checks the last part, and the update is
+complete once it has ended. When the checks pass, the backup the older updater kept is
+deleted once that watchdog has ended, if it is provably this install's backup from that
+update, and `rollback.bat` / `rollback.sh` no longer put it back. localm 0.3.2 keeps no
+such proof, so its backup stays: Settings > System > Updates shows it with its size and a
+Remove button, and `localm update --remove-old-backup` removes it, once no update or
+watchdog of this install runs (it asks first; `-y` skips the question). When the checks fail,
+the previous version is put back from that backup, and localm says why on the console
+(stderr) and, for a day, in the previous version's Settings > System > Updates (localm
+0.3.3 to 0.3.4b4 list it under the last runtime and component updates); then the previous
+version starts by itself with the same command and arguments, in the same console, once it
+answers its version (when it does not, localm says so and how to repair it). While the
+older version's update watchdog judges a server, that watchdog puts the previous version
+back: one of localm 0.3.4b3 or b4 then starts it itself, and after one of an earlier
+version localm waits for it to end and starts the same command again. Another command
+that starts in that time (not `localm gui` or `localm serve`) says to run it again once
+the watchdog has put the previous version back, since its console is back at the prompt
+by then. A put-back that
+could not run is tried again at the next start. A backup that is not provably this
+install's is left alone, `rollback.bat` / `rollback.sh` do not put it back either, and
+localm says how to repair the install instead, on the console and in Settings > System >
+Updates. `localm mcp` does not run the checks; the next other start does.
+
+When an update was interrupted in a way that left files of two versions, the next start of
+localm, by any launcher, command, MCP client or script, first puts the previous version
+back (or ends an update that was done) and says so; a start while an update runs waits for
+it. When a program holds a file it names that program: at a terminal it asks whether to try
+again, otherwise localm does not start. `rollback.bat` / `rollback.sh` and setup do the same
+without starting localm. When the update cannot be undone (one of its old files is lost,
+its record is damaged), localm does not start on a mix: run setup in that folder. When the
+files there are not those of one release, setup says so too; then unzip a localm release
+over the folder and run setup (chats, settings and models stay). Setup makes a new Python
+environment, and localm starts again once that is done. `setup --uninstall` always works. A
+release unzipped over an update that was interrupted is not undone: it is the install.
 
 `localm bug-report` needs a working localm. When localm will not start at all (a
 failed install, a broken venv, setup itself failing), use the standalone reporter

@@ -46,6 +46,8 @@ The one-click install puts `localm` in `~/localm`, not on your PATH: run `~/loca
 
 Full install options (graphical installer, `pip install`, manual) are in [Install](#install) below.
 
+**Stuck, or did something confuse you?** Tell us in [Discussions](https://github.com/Matlan1/localm/discussions); one line is enough. No GitHub account? See [Getting help](#getting-help).
+
 ## Contents
 
 - [Features](#features)
@@ -422,7 +424,7 @@ See [docs/architecture.md](docs/architecture.md) for the full module map and des
 - **No Python wheel** tied to a specific Python/CUDA version
 - Any prebuilt `llama.dll` works: Ollama's DLL, a custom build, any binary
 
-See [docs/llamacpp-binding.md](docs/llamacpp-binding.md) for the binding internals: struct layouts, ABI checks, and the full sampler chain.
+See [docs/llamacpp-binding.md](https://github.com/Matlan1/localm/blob/master/docs/llamacpp-binding.md) for the binding internals: struct layouts, ABI checks, and the full sampler chain.
 
 ## Documentation
 
@@ -433,14 +435,14 @@ See [docs/llamacpp-binding.md](docs/llamacpp-binding.md) for the binding interna
 | [docs/plugin-interop.md](docs/plugin-interop.md) | Foreign-ecosystem interop: importing plugins from other tools over the MCP spine |
 | [docs/skills.md](docs/skills.md) | The Agent Skills (`SKILL.md`) importer for the coder agent |
 | [docs/gui.md](docs/gui.md) | The web GUI: chat, coder sessions, studios, Jobs, approvals, security notes |
-| [docs/gui-design.md](docs/gui-design.md) | The GUI design standard for contributors |
+| [docs/gui-design.md](https://github.com/Matlan1/localm/blob/master/docs/gui-design.md) | The GUI design standard for contributors |
 | [docs/jobs.md](docs/jobs.md) | Scheduled jobs: the scheduler, `localm job` CLI, `/api/jobs`, the Jobs tab |
 | [docs/mcp.md](docs/mcp.md) | MCP in both directions: serving models, consuming tool servers |
 | [docs/server-api.md](docs/server-api.md) | HTTP API: OpenAI endpoints, management routes, auth, CORS |
 | [docs/api-reference.md](docs/api-reference.md) | Generated API reference: every route, parameter and schema in the server's OpenAPI schema |
 | [docs/ollama-api.md](docs/ollama-api.md) | The Ollama-compatible API on the same server and port |
 | [docs/architecture.md](docs/architecture.md) | Design notes |
-| [docs/llamacpp-binding.md](docs/llamacpp-binding.md) | The ctypes binding internals |
+| [docs/llamacpp-binding.md](https://github.com/Matlan1/localm/blob/master/docs/llamacpp-binding.md) | The ctypes binding internals |
 | [docs/gpu-setup.md](docs/gpu-setup.md) | GPU/DLL setup |
 | [docs/linux-setup.md](docs/linux-setup.md) | Running localm on Linux: venv, runtime, GPU notes |
 | [docs/flux-setup.md](docs/flux-setup.md) | ComfyUI FLUX image pipeline (shared by music/video) |
@@ -453,6 +455,8 @@ See [docs/llamacpp-binding.md](docs/llamacpp-binding.md) for the binding interna
 | [docs/memory.md](docs/memory.md) | Durable memory: recall across chats, consolidation, privacy, `/api/memory` |
 | [docs/network.md](docs/network.md) | Internet access for coder and chat: modes, domain rules, SSRF guard |
 | [docs/tls.md](docs/tls.md) | API keys, TLS, and reverse proxies for LAN serving |
+| [docs/security.md](docs/security.md) | The security model: authentication, scopes, trust boundaries, updates, verifying a release |
+| [docs/development.md](https://github.com/Matlan1/localm/blob/master/docs/development.md) | Setting up a development checkout and running the checks |
 | [docs/docker.md](docs/docker.md) | Running the API server in Docker: images, first-run key, volume, certificate, GPU |
 | [docs/privacy.md](docs/privacy.md) | Privacy modes and diagnostics: what localm saves, what it never does, the two independent dials that control it, and how the update check respects network policy |
 | [docs/naming.md](docs/naming.md) | Reaching localm by name on your LAN: the localm.local mDNS address |
@@ -468,7 +472,9 @@ Every `full-ci` matrix run measures coverage (`pytest --cov=localm`) and publish
 ## Getting help
 
 - **Bugs and crashes:** open an [Issue](https://github.com/Matlan1/localm/issues), or run `localm bug-report -m "..."` first to attach a safe hardware/backend snapshot.
-- **Setup questions, GPU help (AMD/NVIDIA/Intel), "does this work with my card":** [Discussions](https://github.com/Matlan1/localm/discussions).
+- **Setup failed:** use the [Setup failed form](https://github.com/Matlan1/localm/issues/new?template=setup_failed.yml); only one box is required.
+- **No GitHub account:** double-click `report-issue.bat` (Windows) or run `bash report-issue.sh` (Linux/macOS) in the localm folder, even when setup failed. From a pip install, run `localm bug-report -m "..."`. Either way you see the whole report before it is sent, and it becomes a public GitHub issue.
+- **Feedback, setup questions, GPU help (AMD/NVIDIA/Intel), "does this work with my card":** [Discussions](https://github.com/Matlan1/localm/discussions). Without a GitHub account: **feedback** in the app's sidebar, or `localm feedback -m "..."`.
 - **Security vulnerabilities:** see [SECURITY.md](SECURITY.md); do not open a public issue.
 
 ## License

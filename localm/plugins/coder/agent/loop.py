@@ -18,14 +18,20 @@ from ..display import (
     print_success, print_task_footer, print_tool_call, print_tool_error,
     print_tool_result, print_turn_divider, safe_markup,
 )
-from ..parser import looks_like_tool_attempt, split_response, strip_orphan_closers
+from ..parser import (
+    invented_result_at, invented_result_without_call, looks_like_tool_attempt,
+    names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
+)
 from ..tools import ToolResult
+from ..backends.http import CoderServerError, CoderServerLostError
+from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
+from .persistence import drop_created_and_deleted
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
     _REPEAT_HISTORY_MAX, _REPEAT_RESPONSE_ABORT, _REPEAT_SIMILARITY,
-    _BROWSER_TOOLS, _SKILL_STATE_TOOLS,
+    _BROWSER_TOOLS, _SKILL_STATE_TOOLS, confirm_forced,
 )
 from .planmode import INTERACTION_TOOLS
 from localm.textguard import compose, compose_join
@@ -54,6 +60,145 @@ def _echoes_harness_prompt(text: str) -> bool:
     """True when *text* opens with one of the harness's own re-prompt tags: the
     model has repeated what it was told, which is not an answer."""
     return _RE_HARNESS_TAG.match(text) is not None
+
+
+_RE_NO_RUN_ORDER = re.compile(
+    r"\b(?:do\s+not|don'?t|never|without|no\s+need\s+to)\s+"
+    r"(?:(?:ever|actually|also|even|try\s+to|attempt\s+to)\s+)?"
+    r"(?:run|running|execute|executing|test|testing)\b", re.IGNORECASE)
+
+
+def forbids_running_code(request: str) -> bool:
+    """True when the user's request says not to run or test anything."""
+    return _RE_NO_RUN_ORDER.search(request or "") is not None
+
+
+_RE_NO_FAILURE = re.compile(
+    r"\b(?:no|zero|without|0|not\s+any|never)\s+(?:\w+\s+)?"
+    r"(?:fail\w*|errors?|regressions?)\b|\bfail(?:s|ed|ing)?\s+to\s+reproduce\b",
+    re.IGNORECASE)
+_RE_FAILURE_WORD = re.compile(
+    r"\b(?:fail(?:s|ed|ing|ure|ures)?|not\s+pass(?:ing|es)?|(?:does|do|did)n'?t\s+pass"
+    r"|still\s+(?:broken|red|wrong|open)|broken|unsolved|unresolved|errors?"
+    r"|issues?|problems?|unable|cannot|can't|could\s+not|couldn't|no\s+tests\s+(?:were\s+)?(?:ran|run|found|collected)"
+    r"|not\s+able|doesn'?t\s+work|did\s+not\s+work"
+    r"|not\s+(?:yet\s+)?(?:fixed|resolved|working|complete|finished|done))\b",
+    re.IGNORECASE)
+
+
+def acknowledges_failure(text: str) -> bool:
+    """True when *text* says something failed or is unresolved, after leaving
+    out phrases that deny a failure ("no failures", "0 errors")."""
+    return _RE_FAILURE_WORD.search(_RE_NO_FAILURE.sub(" ", text or "")) is not None
+
+
+_RE_CLAIM_VERB = re.compile(
+    r"\b(?:I(?:'ve|\s+have)?|we(?:'ve|\s+have)?)\s+(?:(?:\w+ly|also|then|just)\s+)*"
+    r"(?:created|wrote|written|added|edited|modified|updated|fixed|changed|"
+    r"implemented|saved|renamed|deleted|removed|rewrote|refactored)\b"
+    r"|\b(?:has|have|was|were)\s+(?:been\s+)?(?:\w+ly\s+)?"
+    r"(?:created|written|added|edited|modified|updated|fixed|changed|"
+    r"implemented|saved|renamed|deleted|removed|rewritten|refactored)\b",
+    re.IGNORECASE)
+_RE_BARE_VERB = re.compile(
+    r"^\s*(?:(?:\w+ly|also|then|just)\s+)*(?:created|wrote|added|edited|modified|"
+    r"updated|fixed|changed|implemented|saved|renamed|deleted|removed|rewrote|"
+    r"refactored)\b", re.IGNORECASE)
+_RE_CLAIM_CLAUSE = re.compile(r"[,;]|\band\b|\bthen\b", re.IGNORECASE)
+_RE_CLAIM_OBJECT = re.compile(
+    r"\b(?:files?|scripts?|modules?|code|functions?|class(?:es)?|methods?|"
+    r"tests?|config(?:uration)?|implementation|bugs?|routes?|endpoints?|"
+    r"handlers?|commands?|migrations?)\b", re.IGNORECASE)
+_RE_LIST_MARK = re.compile(r"^\s*(?:[-*+\u2022]|\d+[.)]|#{1,6})\s+")
+_RE_CLAIM_EXCLUDE = re.compile(
+    r"\b(?:will|would|can|could|should|shall|may|might|if|once|when|unless|"
+    r"need\s+to|going\s+to|let\s+me|let's|please|not|never|no|yet|"
+    r"already\s+(?:exists?|existed))\b|n't|\?\s*$", re.IGNORECASE)
+_RE_NAMED_FILE = re.compile(
+    r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w.-]+\.(?:py|js|ts|tsx|jsx|json|md|"
+    r"txt|toml|ya?ml|html|css|c|cpp|h|java|go|rs|sh|rb|php|cs|sql|cfg|ini))\b")
+_RE_FENCE = re.compile(r"```.*?```", re.DOTALL)
+_RE_DQUOTE = re.compile(r"\"[^\"\n]*\"")
+
+
+def _claim_sentences(text: str) -> list[str]:
+    """The clauses of *text* that say, in the first person or the passive
+    past tense, that something was created or changed. Code blocks, quoted
+    lines and quoted text, plans, conditions, negations and questions are
+    left out. A clause that starts with a past-tense verb after a clause that
+    made such a claim is part of the claim. A list item or heading that starts
+    with a past-tense verb and names a file is a claim too; markdown emphasis
+    marks are ignored."""
+    plain = _RE_DQUOTE.sub(" ", _RE_FENCE.sub(" ", text or ""))
+    found = []
+    for line in plain.splitlines():
+        if line.lstrip().startswith(">"):
+            continue
+        line = line.replace("**", "").replace("__", "")
+        marked = _RE_LIST_MARK.match(line)
+        if marked:
+            item = line[marked.end():]
+            if (_RE_BARE_VERB.match(item) and _RE_NAMED_FILE.search(item)
+                    and not _RE_CLAIM_EXCLUDE.search(item)):
+                found.append(item)
+                continue
+        for sentence in re.split(r"(?<=[.!?])\s+", line):
+            if (not _RE_CLAIM_VERB.search(sentence)
+                    or _RE_CLAIM_EXCLUDE.search(sentence)):
+                continue
+            active = False
+            for clause in _RE_CLAIM_CLAUSE.split(sentence):
+                if _RE_CLAIM_VERB.search(clause) or (
+                        active and _RE_BARE_VERB.match(clause)):
+                    active = True
+                    if (_RE_CLAIM_OBJECT.search(clause)
+                            or _RE_NAMED_FILE.search(clause)):
+                        found.append(clause)
+                else:
+                    active = False
+    return found
+
+
+def _named_files(sentence: str) -> list[str]:
+    return [m.replace("\\", "/") for m in _RE_NAMED_FILE.findall(sentence)]
+
+
+def _was_changed(name: str, changed: set) -> bool:
+    base = name.rsplit("/", 1)[-1]
+    return any(c == name or c.endswith("/" + name) or c.rsplit("/", 1)[-1] == base
+               for c in changed)
+
+
+def unmade_change_claim(text: str, changed: set) -> str:
+    """Why *text* claims a change the run did not make, or ``""``. *changed*
+    holds the paths this run changed. A sentence that names a changed file is
+    never flagged; one that names only untouched files is; one that names no
+    file is flagged only when the run changed nothing."""
+    unchanged = []
+    for sentence in _claim_sentences(text):
+        names = _named_files(sentence)
+        if names:
+            if not any(_was_changed(n, changed) for n in names):
+                unchanged += [n for n in names if n not in unchanged]
+        elif not changed:
+            return ("this answer says files were changed, but no file was "
+                    "changed in this run")
+    if unchanged:
+        return (f"this answer says {', '.join(unchanged)} "
+                f"{'was' if len(unchanged) == 1 else 'were'} changed, but "
+                "no tool changed " + ("it" if len(unchanged) == 1 else "them")
+                + " in this run")
+    return ""
+
+
+def describe_test_run(run: dict) -> str:
+    """One short phrase for a recorded test run."""
+    detail = f" ({run['detail']})" if run.get("detail") else ""
+    if run["state"] == "failed":
+        return "FAILED" + detail
+    return run["state"] + detail
+
+
 _QUESTION_OPENERS = frozenset({
     "why", "what", "whats", "what's", "how", "when", "where", "who", "which",
     "is", "are", "was", "were", "does", "do", "did", "has", "have", "had",
@@ -507,6 +652,10 @@ _PROSE_TARGET_NOUNS = frozenset({
     "changelog", "notes", "wiki", "doc", "document"})
 
 
+# Folders a test run or this tool leaves behind, not a change a command made.
+_CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".localcoder",
+                         ".mypy_cache", ".ruff_cache", "node_modules"})
+_MAX_RECORD_PATHS = 10
 # A shell command that runs a project's tests.
 _RE_TEST_COMMAND = re.compile(
     r"^\s*(?:(?:python[\d.]*|py)\s+-m\s+)?(?:pytest|unittest|tox|nox|jest|vitest|mocha)\b"
@@ -582,22 +731,36 @@ def _announced_step(text: str) -> str:
 
 
 def _dedupe_calls(calls: list) -> tuple[list, int]:
-    """``(calls, dropped)``: *calls* with every call whose name and arguments
-    equal an earlier call's removed, in order, and how many were removed."""
+    """``(calls, dropped)``: *calls* with one of every set of calls that have the
+    same name and arguments, in order, and how many were removed. Kept is the one
+    written in the call format, else one that stands outside the reply's
+    reasoning, else the first."""
     import json
-    seen: set = set()
-    kept = []
-    for call in calls:
+
+    def rank(call) -> tuple:
+        return (getattr(call, "lenient", False) is True,
+                getattr(call, "in_reasoning", False) is True)
+
+    best: dict = {}
+    keys: list = []
+    for i, call in enumerate(calls):
         try:
             key = (call.name, json.dumps(call.args, sort_keys=True, default=str))
         except (TypeError, ValueError):
-            kept.append(call)
-            continue
-        if key in seen:
-            continue
-        seen.add(key)
-        kept.append(call)
+            key = i
+        keys.append(key)
+        if key not in best or rank(call) < rank(calls[best[key]]):
+            best[key] = i
+    kept = [call for i, call in enumerate(calls) if best[keys[i]] == i]
     return kept, len(calls) - len(kept)
+
+
+def _with_notices(response: str, *notices: str) -> str:
+    """*response* as it is kept in the conversation, with the harness's own
+    notices about how the run ended in front of it: the saved transcript cuts a
+    long message at its end."""
+    said = [n.strip() for n in notices if n.strip()]
+    return "\n\n".join([*said, response]) if said else response
 
 
 def response_similarity(a: str, b: str) -> float:
@@ -618,10 +781,63 @@ class _LoopMixin:
 
         # Set by Agent (core.py).
         parent: Any
+        gen_kwargs: dict
+        on_event: Any
+        name: str
+        turn_budget: int
+        _messages: list
+        job_owner: Any
+
+        def changed_files(self) -> list[dict]: ...
+        def created_and_deleted_files(self) -> list[str]: ...
+
+        def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
+        def _is_context_overflow(self, error: Exception) -> bool: ...
+        def _prompt_tokens_estimate(self) -> int: ...
+        def _known_ctx_window(self) -> int | None: ...
+
+        _loose_answers: dict
+        _loose_unasked: dict
+        _loose_refused: set
+        _refused_quotations: list
+        _answered_with_example: set
+        _typed_now: str
+        _force_not: frozenset
+
+        def _ask_if_request_open(self, refused: str = "") -> bool | None: ...
+
+        def _note_foreign_text(self, text) -> None: ...
+        _consecutive_errors: dict[str, int]
+
+        def _loose_calls_to_check(self, calls: list) -> list: ...
+
+        def _ask_if_calls_meant(self, calls: list, response: str = "",
+                                parsed=()) -> dict: ...
+
+        def _build_messages(self) -> list[dict]: ...
+
+        _max_tokens_explicit: bool | None
+        _reply_limit: int | None
+        _writing_commands: int
+        _files_read: set
+        _shell_baseline_captured: bool
+        confirm_handler: Any
+        always_confirm: Any
+
+        _git_baseline: frozenset | None
+
+        def _git_status_map(self) -> dict[str, str] | None: ...
+
         @property
         def stop_pending(self) -> bool: ...
 
         def start_deferred_mcp(self) -> list: ...
+
+        def finish_checkpoint(self) -> None: ...
+
+        def save_checkpoint(self) -> bool: ...
+
+        def _checkpoint_writable(self) -> bool: ...
 
         # Set by Agent (core.py) through _ExecutionMixin.
         def _hooks_may_ask(self, calls) -> bool: ...
@@ -647,6 +863,8 @@ class _LoopMixin:
         patch_mode: bool
         dry_run: bool
         _user_declines: int
+        _reject_run: int
+        _stop_reason: str
         _lenient_denials: int
         _denied_lock: Any
         cwd: Path
@@ -688,8 +906,34 @@ class _LoopMixin:
             self._note_typed_request(task)
             self._record_typed_request(task)
         message = self._with_episodes(task)
-        self._add_user_with_plan_note(compose(message, attachments) if attachments else message)
+        if attachments:
+            message = compose(message, attachments)
+        if getattr(self, "parent", None) is None:
+            self._typed_now = task
+        note = "" if interactive else self._unconfirmable_note()
+        self._add_user_with_plan_note(compose(message, note) if note else message)
         return self._loop(interactive=interactive)
+
+    def _always_denied(self) -> list[str]:
+        """The tools this run can only deny: they need a confirmation even under
+        auto_approve and nobody can give one."""
+        if (self.confirm_handler is not None or getattr(self, "_interactive", False)
+                or not self.always_confirm):
+            return []
+        disabled = self.disabled_tools
+        return sorted(
+            name for name, td in _agent.TOOL_REGISTRY.items()
+            if name not in disabled and confirm_forced(self.always_confirm, name, td))
+
+    def _unconfirmable_note(self) -> str:
+        """Tells the model which tools this run can only deny, or ""."""
+        names = self._always_denied()
+        if not names:
+            return ""
+        return ("\n\n[this run] Nobody can confirm a call in this run, so these "
+                f"tools are always denied: {', '.join(names)}. Do not call them. Do "
+                "the rest of the task, and say in your final answer what is missing "
+                "because of it.")
 
     def continue_task(self, message: str, *, interactive: bool = False) -> str:
         """
@@ -724,6 +968,7 @@ class _LoopMixin:
         # Recall relevant past lessons on the first turn of a session (the turn
         # that sets the session's task); later turns keep the same context.
         self._last_user_request = user_input   # raw, see run_task
+        typed = user_input
         self._untrusted_in_context = False
         if record_request:
             self._note_typed_request(user_input)
@@ -733,6 +978,7 @@ class _LoopMixin:
             user_input = self._with_episodes(user_input)
         if not self._review_task:
             self._review_task = user_input
+        self._typed_now = typed
         self._add_user_with_plan_note(compose(user_input, attachments) if attachments else user_input)
         return self._loop(interactive=True)
 
@@ -806,15 +1052,25 @@ class _LoopMixin:
         print_warning = _agent.print_warning
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
+        self.__dict__["_run_finished"] = False   # per-run: set by finish_checkpoint
         self._stop_requested = False       # a stale stop must not kill a new task
+        self._stop_reason = ""
+        self._reject_run = 0
         self._user_stopped = False         # per-run: an earlier run's stop does not
                                            # mute this run's failure lesson
         self._last_run_ok = True           # per-run: an earlier run's failure does not
                                            # label this run failed. _had_any_failure is
                                            # the session-wide flag, set in the finally.
+        self._last_test_run = None         # per-run: no test run seen yet
         self._last_verify_state = None     # per-run: this run is unverified until
                                            # its own gate says otherwise
+        self._plan_refusals = {}           # per-run: plan-mode refusals per tool
+        self._abort_plan_refused = None
+        self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
+        self._reply_limit = None           # per-run: see _raise_reply_limit
+        self._disarm_forced_call()
+        self._files_read = set()           # per-run
         start_turns = self._turns          # turns used by *this* task only
         self._task_start_turns = start_turns
         budget_escalated = False           # uncertainty escalation fires at most once per task
@@ -829,12 +1085,18 @@ class _LoopMixin:
                              verify_checked_at=self._write_total(),
                              partial_notice_count=0, partial_notice_cap_announced=False,
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
-                             nocall_response="", code_nudged=False, announce_nudged=False,
+                             nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
+                             announce_nudged=False,
                              possible_write=False, announced_step="",
                              writes_at_start=self._write_total(),
                              files_at_start={f["path"]: f["writes"]
-                                             for f in self.changed_files()},
+                                             for f in self._written_files(keep_gone=True)},
                              start_turns=start_turns,
+                             budget_reminded=0, invented_count=0,
+                             question_answered=False, example_replies=0,
+                             example_open=None, quoted_replies=0,
+                             quotations_in_a_row=0, refused_calls="",
+                             cut_off_count=0,
                              unfounded_checked=False,
                              plan_submitted=False, plan_nudges=0,
                              declines_at_start=self._user_declines)
@@ -853,6 +1115,7 @@ class _LoopMixin:
                 for queued in self._drain_queued():
                     self._note_typed_request(queued)
                     self._record_typed_request(queued)
+                    self._typed_now = queued
                     self._add_user(
                         "[user steering note - read this before continuing, it "
                         f"overrides earlier instructions where they conflict]\n{queued}"
@@ -917,17 +1180,28 @@ class _LoopMixin:
                             "of continuing to experiment. If you are genuinely close to "
                             "done, finish with the minimal remaining steps."
                         )
+                elif budget_escalated and not interactive:
+                    self._remind_of_budget(task_turns, st)
 
                 # ---- context-budget check --------------------------------
                 self._maybe_compact(interactive=interactive)
 
                 # ---- call LLM -------------------------------------------
                 messages = self._build_messages()
-                response = self._call_llm(messages, interactive=interactive)
+                self._runaway_reason = ""
+                try:
+                    response = self._call_llm(messages, interactive=interactive)
+                except (CoderServerError, ContextCapacityExceededError) as e:
+                    if (isinstance(e, CoderServerLostError)
+                            or not self._is_context_overflow(e)):
+                        raise
+                    final_response = self._context_overflow_end(e, interactive)
+                    self._last_run_ok = False
+                    break
                 # One-shot: the forcing grammar applies only to the turn the
                 # ladder armed it for. Cleared here, next to the single call that
                 # consumes it, so no later path inherits a constrained sampler.
-                self._force_tool_grammar = False
+                self._disarm_forced_call()
 
                 if self.stop_pending:
                     # Stopped mid-generation: keep the partial text, run nothing
@@ -943,6 +1217,17 @@ class _LoopMixin:
                 # and json / bare fences) are recognised.
                 tool_names = set(TOOL_REGISTRY) - self.disabled_tools
                 parsed_calls = parse_tool_calls(response, tool_names=tool_names)
+                # What follows a result the model invented is dropped, calls
+                # included. Judged on the whole reply, so a call in it is as
+                # trusted or as lenient as it was written.
+                cut_at = invented_result_at(response, tool_names) if isinstance(
+                    response, str) else -1
+                invented = cut_at >= 0
+                if invented:
+                    response = response[:cut_at]
+                    parsed_calls = [c for c in parsed_calls if c.end <= cut_at]
+                    self._audit.notice("invented_result", "the reply went on with a "
+                                       "tool result it wrote itself; cut off there")
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
                 # ---- repeated-scaffold breaker ---------------------------
@@ -977,7 +1262,7 @@ class _LoopMixin:
                         "conversation is intact.]")
                     print_warning(final_response)
                     self._emit("info", text=final_response)
-                    self._add_assistant(response)
+                    self._add_assistant(_with_notices(response, final_response))
                     self._last_run_ok = False
                     break
 
@@ -990,11 +1275,42 @@ class _LoopMixin:
                     continue
 
                 # ---- there are tool calls --------------------------------
-                # Recorded before execution: the escalation ladder asks whether
-                # the model can produce a CALL at all, not whether it succeeded.
-                st.tool_calls_made += len(calls)
-                st.possible_write = st.possible_write or any(
-                    _may_write_files(c, self.cwd) for c in calls)
+                # A loosely written call is run, or offered for approval, only
+                # once the model was asked whether it meant this call.
+                self._add_assistant(response)
+                self._loose_unasked.clear()
+                self._loose_refused.clear()
+                self._answered_with_example.clear()
+                loose = self._loose_calls_to_check(calls)
+                self._loose_answers = self._ask_if_calls_meant(
+                    loose, response, parsed_calls) if loose else {}
+                shown = (bool(loose) and all(
+                    self._loose_answers.get(id(c)) is False for c in loose)
+                    and all(c.lenient for c in calls))
+                if shown:
+                    st.example_replies += 1
+                turns_left = self._task_turns_left()
+                if (shown and st.example_replies == 1 and turns_left
+                        and len(loose) == len(calls)):
+                    self._loose_answers = {}
+                    self._show_examples(response, parsed_calls, interactive)
+                    self._send_example_back(interactive)
+                    continue
+                if shown and (st.example_replies > 1 or not turns_left):
+                    # Shown again after the model was told that nothing ran, or
+                    # on the last turn: the reply is the answer, judged and
+                    # recorded like any other final reply.
+                    self._loose_answers = {}
+                    self._show_examples(response, parsed_calls, interactive)
+                    st.refused_calls = ""
+                    st.example_open = self._ask_if_request_open()
+                    self._messages.pop()
+                    should_break, fr = self._handle_no_tool_calls(
+                        response, interactive, st, examples=True)
+                    if should_break:
+                        final_response = fr
+                        break
+                    continue
 
                 # Show the non-tool-call text parts when not already streamed
                 segments = split_response(response, parsed_calls)
@@ -1013,17 +1329,59 @@ class _LoopMixin:
                 self._emit("assistant_text",
                           text="".join(seg for seg in segments if isinstance(seg, str)))
 
-                self._add_assistant(response)
-
                 # Execute tools - run non-destructive batches in parallel
-                lenient_before = self._lenient_denials
-                result_blocks = self._execute_tools(calls, interactive=interactive)
+                writes_before = self._write_total()
+                try:
+                    result_blocks = self._execute_tools(calls, interactive=interactive)
+                finally:
+                    self._loose_answers = {}
+                # A call refused for its format or as an example is no evidence
+                # that the model used a tool, and changed nothing.
+                used = [c for c in calls if id(c) not in self._loose_refused]
+                st.tool_calls_made += len(used)
+                st.possible_write = st.possible_write or any(
+                    _may_write_files(c, self.cwd) for c in used)
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
-                if self._lenient_denials > lenient_before:
-                    owed_note = self._force_after_lenient_denial()
-                    if owed_note:
-                        result_blocks.append(owed_note)
+                request = getattr(self, "_last_user_request", "") or ""
+                from .execution import _FOREIGN, _call_key
+                quoted = all(id(c) in self._loose_refused
+                             and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)
+                st.quotations_in_a_row = st.quotations_in_a_row + 1 if quoted else 0
+                if (st.quotations_in_a_row > 1 and self._used_tools_this_task(st)
+                        and not self._change_still_owed(request, st)
+                        and self._messages[-1].get("role") == "assistant"):
+                    # A reply that goes on quoting, refused calls and nothing
+                    # else, is the answer and is judged like any final reply.
+                    st.refused_calls = "; ".join(
+                        f"{c.name} {_call_key(c)[:200]}" for c in calls)
+                    st.example_open = self._ask_if_request_open(st.refused_calls)
+                    self._audit.notice("quoting_answer", "the reply again only quotes "
+                                       "calls that were refused; it is taken as the answer")
+                    self._show_examples(response, parsed_calls, interactive,
+                                        "a quotation: nothing was run")
+                    self._messages.pop()
+                    should_break, fr = self._handle_no_tool_calls(
+                        response, interactive, st, examples=True)
+                    if should_break:
+                        final_response = fr
+                        break
+                    continue
+                if getattr(self, "_format_reminder_due", False):
+                    self._format_reminder_due = False
+                    result_blocks.append(
+                        "[tool-call format] Write every call inside "
+                        "<tool_call> and </tool_call> tags, as "
+                        '<tool_call>{"name": "TOOL_NAME", "args": {...}}'
+                        "</tool_call>: a call written as bare JSON is only run "
+                        "after an extra check, and its quotes are not "
+                        "enforced.")
+                if invented:
+                    result_blocks.append(
+                        "[invented result] Your reply went on with a <tool_result> "
+                        "you wrote yourself. It was cut off there and dropped: only "
+                        "the results above are real. Make a call, stop, and read its "
+                        "real result before the next step.")
 
                 # parse_tool_calls silently drops a tool-call-shaped block whose
                 # body could not be recovered, and the only downstream check
@@ -1035,9 +1393,16 @@ class _LoopMixin:
                 # Capped at _MAX_TOOL_REPAIRS: the notice's own example text is
                 # itself tool-call-shaped, so a model echoing it back would
                 # re-trigger the notice every turn.
-                leftover = strip_orphan_closers(
-                    "".join(seg for seg in segments if isinstance(seg, str)))
-                if looks_like_tool_attempt(leftover, tool_names):
+                prose = "".join(seg for seg in segments if isinstance(seg, str))
+                leftover = strip_orphan_closers(prose)
+                cut_off = unfinished_call(prose, tool_names)
+                request = getattr(self, "_last_user_request", "") or ""
+                as_command = (demands_action(request)
+                              and names_a_tool_as_command(leftover, tool_names))
+                if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
+                    st.partial_notice_count += 1
+                    result_blocks.append(self._cut_off_note(cut_off, interactive))
+                elif as_command or looks_like_tool_attempt(leftover, tool_names):
                     if st.partial_notice_count < _MAX_TOOL_REPAIRS:
                         st.partial_notice_count += 1
                         if interactive:
@@ -1080,6 +1445,38 @@ class _LoopMixin:
                             "already reached, not reported to the model "
                             "this turn")
 
+                tests_fail = (self._consecutive_errors.get("run_tests", 0) > 0
+                              and self._write_total() == writes_before
+                              and demands_action(request) and asks_for_change(request))
+                if (st.code_reminded < 3 and _has_file_code_block(leftover)
+                        and (tests_fail or self._change_still_owed(request, st))):
+                    st.code_reminded += 1
+                    note = (
+                        "[nothing written] The code block in your reply changed no "
+                        "file: only a tool call does. If it belongs in the project, "
+                        "write it now with write_file or edit_file.")
+                    if st.code_reminded > 1 and self._arm_forced_call(
+                            c.name for c in calls):
+                        note += (
+                            " Your next reply is constrained: it must be a tool call, "
+                            "and not " + ", ".join(sorted(self._force_not)) + " again.")
+                    result_blocks.append(note)
+
+                if (any(id(c) in self._loose_refused and self._loose_unasked.get(id(c))
+                        for c in calls) and self._change_still_owed(request, st)):
+                    # A quotation that was refused is not the change.
+                    st.quoted_replies += 1
+                    note = (
+                        "[nothing written] The user's request asks for a change, and "
+                        "nothing has been written yet. Do not show that call again: "
+                        "make the change with write_file or edit_file now.")
+                    if st.quoted_replies > 1 and self._arm_forced_call(
+                            c.name for c in calls):
+                        note += (
+                            " Your next reply is constrained: it must be a tool call, "
+                            "and not " + ", ".join(sorted(self._force_not)) + " again.")
+                    result_blocks.append(note)
+
                 if duplicate_calls:
                     result_blocks.append(
                         f"[duplicate calls] {duplicate_calls} call(s) in this "
@@ -1100,8 +1497,12 @@ class _LoopMixin:
             else:
                 msg = f"[max_turns={self.max_turns} reached]"
                 print_warning(msg)
-                final_response = msg
                 self._last_run_ok = False
+                summary = self._closing_summary(interactive, st)
+                final_response = (f"{summary}\n\n{msg}{self._grounding_footer()}"
+                                  if summary else msg)
+                if summary and not interactive and self.on_event is None:
+                    print_assistant_response(final_response, name=self.name)
 
         except KeyboardInterrupt:
             if interactive and self._messages:
@@ -1128,13 +1529,21 @@ class _LoopMixin:
                     )
             raise
 
+        except Exception:
+            self._save_checkpoint_after_error()
+            raise
+
         else:
-            # Clean finish - discard any stale checkpoint
-            self.clear_checkpoint()
+            if not self._last_run_ok:
+                final_response = self._close_unanswered_end(final_response, interactive)
+            if not self._last_run_ok and not self._user_stopped:
+                self._record_unanswered_end(final_response)
+            self.finish_checkpoint()
 
         finally:
             # Auto-run from an approved plan lasts for this run only.
             self._end_plan_autorun()
+            self._disarm_forced_call()
             # Fold this run's outcome into the session-level flag before the next
             # run re-arms the per-run one, so every failure path (max_turns,
             # either circuit breaker) is captured in one place. A user stop is
@@ -1146,6 +1555,231 @@ class _LoopMixin:
 
         return final_response
 
+    def _arm_forced_call(self, but_not=()) -> bool:
+        """Hold the next turn of this task to a tool call, to none of *but_not*.
+        Returns False, and changes nothing, when no turn is left or the backend
+        cannot enforce it."""
+        if not self._task_turns_left() or not self.can_force_tool_calls():
+            return False
+        self._force_tool_grammar = True
+        self._force_not = frozenset(but_not)
+        return True
+
+    def _disarm_forced_call(self) -> None:
+        self._force_tool_grammar = False
+        self._force_not = frozenset()
+
+    def _show_examples(self, response: str, calls: list, interactive: bool,
+                       note: str = "an example, as the model said: nothing was run",
+                       ) -> None:
+        """Show a reply whose calls are all examples whole: the live display
+        hides a call."""
+        if self.on_event is not None:
+            self._emit("assistant_text", text=response)
+        elif interactive:
+            if getattr(self, "_streamed_to_terminal", False):
+                parts = [response[c.start:c.end].strip() for c in calls]
+            else:
+                parts = [response.strip()]
+            for part in parts:
+                console.print(safe_markup(part))
+            print_info(f"({note})")
+
+    def _send_example_back(self, interactive: bool) -> None:
+        """Tell the model, once per task, that the calls it called examples did
+        not run, and leave it to make them or to answer."""
+        self._add_user(
+            "[nothing ran] You said the tool call in your reply was an example, so "
+            "nothing ran and nothing changed. If any part of the user's request "
+            "asks for something to be done, do it now with a call, exactly as\n"
+            '<tool_call>\n{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
+            "</tool_call>\nIf the request only asks to be shown or told something, "
+            "give your answer again.")
+        note = "the model called its tool call an example, so nothing ran - asking once more"
+        if interactive:
+            print_info(f"({note})")
+        self._emit("info", text=note)
+
+    def _remind_of_budget(self, task_turns: int, st) -> None:
+        """Past the turn budget, tell the model how many turns are left: once
+        when half of the turns after the budget are used, and once when three
+        are left."""
+        left = self.max_turns - task_turns
+        over = max(1, (self.max_turns - self.turn_budget) // 2)
+        due = (2 if left <= 3 else 1 if left <= over else 0)
+        if due <= st.budget_reminded or left < 0:
+            return
+        st.budget_reminded = due
+        self._emit("info", text=f"{left} turn(s) left of {self.max_turns}")
+        self._add_user(
+            f"[turn budget] {left} more turn(s) after this one, then this run "
+            "ends. Stop collecting. Write what you have so far with your tools "
+            "now, then give your final answer: what is done, what is not done, "
+            "and what you did not check.")
+
+    def _save_checkpoint_after_error(self) -> None:
+        """Keep the conversation as an interrupted checkpoint when a run ends on
+        an exception, so ``--resume`` continues it. Writes under the same gate as
+        ``finish_checkpoint`` (not in privacy mode, not a restricted session, not
+        a sub-agent, only with messages); a failed save is logged and never
+        replaces the error being raised."""
+        try:
+            if (self._checkpoint_writable()
+                    and not getattr(self, "restricted", False)
+                    and getattr(self, "parent", None) is None
+                    and self._messages):
+                self.save_checkpoint()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("checkpoint after a failed run not saved: %r", e)
+
+    def _closing_summary(self, interactive: bool, st) -> str:
+        """The model's own account of a run that used up its turns, or "".
+
+        One more reply after the last turn, asked for in plain text; any tool
+        call in it is dropped and nothing in it runs. Not asked for when the
+        run made no tool call or was stopped."""
+        if not st.tool_calls_made or self.stop_pending:
+            return ""
+        self._disarm_forced_call()
+        self._add_user(
+            f"[run ending] All {self.max_turns} turns of this run are used. No "
+            "tool call will run any more. In plain text and in a few sentences: "
+            "what you did, what is not done, and what you did not check.")
+        try:
+            reply = self._call_llm(self._build_messages(), interactive=interactive)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("closing summary of a run that used its turns failed: %r", e)
+            reply = ""
+        if not isinstance(reply, str):
+            reply = ""
+        tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names)
+        text = text.strip()
+        if not text or looks_like_tool_attempt(text, tool_names):
+            if str(self._messages[-1].get("content", "")).startswith("[run ending]"):
+                self._messages.pop()
+            return ""
+        return text
+
+    def _close_unanswered_end(self, final_response: str, interactive: bool) -> str:
+        """Give a run that ended without an answer the session record and the
+        sensitive-files notice an answer carries, each only when the text does
+        not hold it already. The console shows the notice at once and notes it
+        as shown, so the close step does not print it again. Never raises; a
+        failure leaves *final_response* as it was."""
+        try:
+            text = final_response
+            if "[session record:" not in text:
+                text += self._grounding_footer()
+            message = self._sensitive_changes_message()
+            if message and message not in text:
+                self._emit("info", text=message)
+                text += "\n\n" + message
+                if interactive and self.on_event is None:
+                    _agent.print_warning(message.strip())
+                    self._note_sensitive_printed(message)
+            return text
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("record of an unanswered end not added: %r", e)
+            return final_response
+
+    def _context_overflow_end(self, error: Exception, interactive: bool) -> str:
+        """The text that ends a run whose prompt no longer fits the window and
+        could not be made to fit: the window, the tokens the prompt needs and
+        what can be done. The numbers come from the server's message, else from
+        what this session knows."""
+        text = str(error)
+        needed = window = None
+        m = re.search(r"\((\d[\d,]*) tokens?\)", text)
+        if m:
+            needed = int(m.group(1).replace(",", ""))
+        m = re.search(r"(?<![\d,(])(\d[\d,]*)[- ]tokens?\b", text)
+        if m:
+            window = int(m.group(1).replace(",", ""))
+        if needed is None:
+            needed = self._prompt_tokens_estimate() or None
+        if window is None:
+            window = self._known_ctx_window()
+        facts = (f"the model's context window is {window:,} tokens" if window
+                 else "the model's context window is too small")
+        if needed:
+            facts += f" and the conversation needs about {needed:,}"
+        msg = (f"[not finished: {facts}, and compacting the conversation did not "
+               "make it fit. Raise the context window (the n_ctx_max setting), "
+               "use a model with a larger window, free memory so the window "
+               "can grow, or continue with a shorter task. The conversation is "
+               "intact.]")
+        _agent.print_warning(msg)
+        self._emit("info", text=msg)
+        return msg
+
+    def _record_unanswered_end(self, final_response: str) -> None:
+        """Put the end of a failed run into the conversation when the model's
+        last reply is not there as its end: a circuit breaker or the turn limit
+        after tool results, or a closing summary. The saved transcript and a
+        resumed session then end with how the run ended."""
+        if self._messages and self._messages[-1].get("role") == "user":
+            self._add_assistant(final_response)
+
+    def _raise_reply_limit(self) -> int:
+        """Double this run's reply limit, once, when the limit in force was
+        filled in by default. Returns the limit in force now, 0 when the run
+        has none of its own."""
+        current = self.gen_kwargs.get("max_tokens")
+        if not isinstance(current, int) or isinstance(current, bool):
+            return 0
+        if self._reply_limit is None and self._max_tokens_explicit is False:
+            self._reply_limit = current * 2
+        return max(current, self._reply_limit or 0)
+
+    def _cut_off_note(self, name: str, interactive: bool) -> str:
+        """Tell the model, and the person, that the reply ended in the middle of
+        a call to *name*. A reply stopped because the call kept repeating
+        (the guard's recorded reason) gets its own note and keeps the limit:
+        more room would only let the same loop run longer. The reason is the
+        one the stream guard recorded for the reply just read."""
+        ran_away = getattr(self, "_runaway_reason", "")
+        if ran_away:
+            self._audit.notice("call_runaway",
+                               f"a {name} call kept repeating and was stopped: {ran_away}")
+            self._emit("info", text=(
+                f"a {name} call kept repeating, so it was stopped and not run"))
+            if interactive:
+                _agent.print_warning(
+                    f"  A {name} call kept repeating, so it was stopped and "
+                    "not run. The model was told.")
+            return ("[tool-call format] Your " + name + " call kept repeating "
+                    f"itself ({ran_away}), so it was stopped and was NOT run. "
+                    "The reply limit is unchanged. Do not send that call "
+                    "again: write a shorter call that ends, with only the text "
+                    "that is really needed. For a long file, write the first "
+                    "part with write_file, then add each next part with "
+                    "edit_file.")
+        before = self._reply_limit or self.gen_kwargs.get("max_tokens")
+        now = self._raise_reply_limit()
+        limit = (f" One reply can be at most {before} tokens long."
+                 if isinstance(before, int) else "")
+        raised = ""
+        if now and isinstance(before, int) and now > before:
+            raised = f" The limit is {now} tokens from here on."
+        self._audit.notice("call_cut_off",
+                           f"the reply ended in the middle of a {name} call")
+        self._emit("info", text=(
+            f"the reply ended in the middle of a {name} call, so it was not run"))
+        if interactive:
+            _agent.print_warning(
+                f"  The reply ended in the middle of a {name} call, so it was "
+                "not run. The model was told.")
+        return ("[tool-call format] Your reply ended in the middle of the "
+                f"{name} call, before it was complete, so that call was NOT run."
+                f"{limit}{raised} Do not send the same long call again: do it in "
+                "smaller steps, each one a complete call. For a long file, write "
+                "the first part with write_file, then add each next part with "
+                "edit_file.")
+
     def _task_turns_left(self) -> bool:
         """True while the running task has used fewer than ``max_turns`` turns.
 
@@ -1153,7 +1787,8 @@ class _LoopMixin:
         started, so turns earlier tasks in the session used do not count."""
         return self._turns - self._task_start_turns < self.max_turns
 
-    def _handle_no_tool_calls(self, response, interactive, st) -> tuple[bool, str]:
+    def _handle_no_tool_calls(self, response, interactive, st,
+                              examples: bool = False) -> tuple[bool, str]:
         """Handle a turn that produced no tool calls (split out of _loop).
 
         Runs, in order: the harness-run exit-code oracle (when a verify command is
@@ -1162,7 +1797,8 @@ class _LoopMixin:
         one-shot pre-done reviewer pass, and finally accepting the response as the
         final answer. ``st`` carries the per-task one-shot flags (verify_nudged,
         repair_count, review_done, verify_retries/verify_settled) so they persist
-        across turns.
+        across turns. With *examples* every call in the response is an example, so
+        none of it is read as a broken attempt at a call.
 
         Returns ``(should_break, final_response)``: ``(False, "")`` to continue the
         loop, ``(True, text)`` to end it with that final response."""
@@ -1174,19 +1810,28 @@ class _LoopMixin:
         # self-graded nudge and the reviewer, so a failing check goes straight
         # back as a fix request. Skipped for a response that only looks like a
         # broken tool call - the repair turn below handles that.
-        if not looks_like_tool_attempt(response, tool_names):
+        attempt = not examples and looks_like_tool_attempt(response, tool_names)
+        if not attempt:
             gated = self._run_verify_gate(response, interactive, st)
             if gated is not None:
                 return gated
+
+        request = getattr(self, "_last_user_request", "") or ""
+        invented = (-1 if examples or not demands_action(request)
+                    else invented_result_without_call(response))
+        if invented >= 0 and st.invented_count < 2 and self._task_turns_left():
+            return self._invented_result_nudge(response[:invented], interactive, st)
 
         # Self-verification: nudge the agent to check its work while code changes
         # sit unverified. Fires at most once per task.
         if (
             self.self_verify
+            and not attempt
             and not st.verify_nudged
             and self._unverified_writes
             and not self.plan_mode
             and self._task_turns_left()
+            and not forbids_running_code(request)
         ):
             st.verify_nudged = True
             files = ", ".join(sorted(self._unverified_writes))
@@ -1197,6 +1842,8 @@ class _LoopMixin:
                 from ..verify import command_text
                 how = (f"run `{command_text(self.verify_cmd)}` (via run_shell, "
                        "or run_tests if it is the project's test command)")
+            elif "run_tests" in self._always_denied():
+                how = "re-read the changed files to check for mistakes"
             else:
                 how = ("run run_tests if this project has a test suite, "
                        "otherwise re-read the changed files to check for mistakes")
@@ -1215,13 +1862,30 @@ class _LoopMixin:
         # Repair turn: the response looks like a tool call that failed to parse
         # (a marker/fence, or a name+args object the lenient parser could not
         # recover). Re-prompt once with the exact format.
+        # A call the reply ends in the middle of has its own count: it needs
+        # smaller steps, not another format.
+        cut_off = unfinished_call(response, tool_names) if attempt else ""
+        if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
+            st.cut_off_count += 1
+            self._add_assistant(response)
+            self._add_user(self._cut_off_note(cut_off, interactive))
+            return (False, "")
         if (
-            st.repair_count < _MAX_TOOL_REPAIRS
+            not cut_off
+            and st.repair_count < _MAX_TOOL_REPAIRS
             and self._task_turns_left()
-            and looks_like_tool_attempt(response, tool_names)
+            and (attempt
+                 or (not examples and invented < 0
+                     and demands_action(request)
+                     and names_a_tool_as_command(response, tool_names)))
         ):
             st.repair_count += 1
             self._add_assistant(response)
+            forced = False
+            if (self._change_still_owed(request, st)
+                    or self._tool_demanded(request, st)
+                    or (attempt and demands_action(request))):
+                forced = self._arm_forced_call()
             self._add_user(
                 "[tool-call format] That looked like a tool call, "
                 "but I could not parse it. Re-emit it in EXACTLY "
@@ -1232,8 +1896,11 @@ class _LoopMixin:
                 "The args must be valid JSON: use a single double-quoted "
                 'string with \\n escapes for multi-line "content" - NOT a '
                 "Python triple-quoted string. Use one of the available "
-                "tools by its exact name. If you did NOT mean to call a "
-                "tool, ignore this and give your final answer as plain text."
+                "tools by its exact name. "
+                + ("This turn is constrained: the only output accepted is a "
+                   "tool call." if forced else
+                   "If you did NOT mean to call a tool, ignore this and give "
+                   "your final answer as plain text.")
             )
             if interactive:
                 print_info(
@@ -1242,18 +1909,33 @@ class _LoopMixin:
             return (False, "")
 
         # Still looks like an unparseable tool call after the repair attempts:
-        # surface the raw attempt instead of finalising a hidden <tool_call>
-        # block, which the streaming display hides.
-        if looks_like_tool_attempt(response, tool_names):
+        # the run ends with a statement of that and of the files it left
+        # changed. The attempt stays in the conversation, not in the answer.
+        if attempt:
+            tries = st.repair_count + st.cut_off_count + 1
+            task_files = self._files_changed_this_task(st)
+            if task_files:
+                names = ", ".join(sorted(f["path"] for f in task_files))
+                left = f" Files changed in this task: {names}."
+            else:
+                left = " No file was changed in this task."
             self._emit("info", text=(
-                "the model tried to call a tool but emitted invalid output "
-                f"{st.repair_count + 1} times - surfacing its raw attempt "
-                "(nothing was run or written)"))
+                f"the model's tool call could not be used after {tries} "
+                "attempts - nothing was run for it"))
+            self._audit.notice(
+                "tool_call_unusable",
+                f"the run ended on a tool call that could not be used after "
+                f"{tries} attempts")
             notice = (
-                "[I tried to call a tool but could not produce valid "
-                "tool-call JSON after several attempts, so nothing was run "
-                "or written. My raw attempt was:]\n\n" + response
-            )
+                f"[Stopped: my {cut_off} call kept repeating itself and was "
+                "stopped, so it was not run."
+                if cut_off and getattr(self, "_runaway_reason", "") else
+                f"[Stopped: my {cut_off} call kept ending before the call was "
+                "complete, so it was not run."
+                if cut_off else
+                "[Stopped: my last tool call could not be parsed after "
+                f"{tries} attempts, so it was not run."
+            ) + left + " The task is not finished.]"
             if not interactive and self.on_event is None:
                 print_assistant_response(notice, name=self.name)
             self._add_assistant(response)
@@ -1261,9 +1943,7 @@ class _LoopMixin:
             return (True, notice)
 
         # Zero-attempt escalation: the model produced nothing tool-shaped on a
-        # request that needs a tool. Every branch above is reached only via
-        # looks_like_tool_attempt().
-        request = getattr(self, "_last_user_request", "") or ""
+        # request that needs a tool.
         if self._plan_owed(request, response, st):
             return self._plan_not_submitted(response, interactive, st)
         offered = st.nocall_escalation >= 1 or st.code_nudged
@@ -1291,17 +1971,27 @@ class _LoopMixin:
         elif declined is not None:
             st.nocall_declined = True
             response = response[declined.end():]
-        if declined is None:
+        if declined is None and invented < 0 and not examples:
             escalated = self._escalate_no_tool_attempt(response, interactive, st)
             if escalated is not None:
                 return escalated
 
         unfinished = ""
-        if not st.nocall_declined:
+        if invented >= 0:
+            unfinished = ("\n\n[not finished: this reply shows a tool result the "
+                          "model wrote itself. No tool produced it, so do not rely "
+                          "on it.]")
+        elif not st.nocall_declined:
             gated = self._unfinished_work_gate(response, request, interactive, st)
             if isinstance(gated, tuple):
                 return gated
             unfinished = gated or ""
+            if examples and not unfinished and st.example_open is not False:
+                what = ("were refused" if st.refused_calls else
+                        "were called examples by the model")
+                unfinished = (f"\n\n[not finished: the tool calls in this answer {what}, "
+                              "so they were not run, and the model did not say that "
+                              "the request needs nothing done]")
 
         # Code shown for a workspace file that defines names the file does not
         # contain is invented file content, whatever the reply says it read.
@@ -1387,11 +2077,23 @@ class _LoopMixin:
             self._emit("info", text=(
                 f"unverified code: {where} - the code in this answer is not "
                 "the content of the file it names"))
+        not_run = (f"\n\n[refused, not run: {st.refused_calls}]"
+                   if examples and st.refused_calls else "")
         footer = self._grounding_footer()
         sensitive = self._sensitive_changes_notice()
         if unfinished:
             self._last_run_ok = False
-        final_text = (response + enforcement + unfinished + unverified
+        elif (run := self._last_test_run) and self._claims_success_over_failed_tests(response):
+            unfinished = ("\n\n[not finished: the last test run failed "
+                          f"({run['detail'] or 'exit code not read'}) and this answer does "
+                          "not say so]")
+            self._last_run_ok = False
+            self._audit.notice("claim_over_failed_tests", unfinished.strip())
+        elif claim := self._unmade_change_claim(response, st):
+            unfinished = f"\n\n[not finished: {claim}]"
+            self._last_run_ok = False
+            self._audit.notice("claim_without_change", unfinished.strip())
+        final_text = (response + enforcement + unfinished + not_run + unverified
                       + (footer or "") + sensitive)
         if interactive and self.on_event is None:
             print_warning = _agent.print_warning
@@ -1399,29 +2101,61 @@ class _LoopMixin:
                 print_warning(enforcement.strip())
             if unfinished.strip():
                 print_warning(unfinished.strip())
+            if not_run:
+                print_warning(not_run.strip())
             if unverified.strip():
                 print_warning(unverified.strip())
             task_files = self._files_changed_this_task(st)
             task_sensitive = self._sensitive_changes_notice(task_files) if task_files else ""
             if task_sensitive.strip():
                 print_warning(task_sensitive.strip())
+                self._note_sensitive_printed(task_sensitive)
             if st.tool_calls_made > 0:
                 print_task_footer(
                     turns_used=max(1, self._turns - getattr(st, "start_turns", self._turns - 1)),
                     files_changed=[c["path"] for c in task_files],
                     verify_status=self._last_verify_state,
                     ctx_ratio=self._fill_ratio(),
+                    last_test_run=(describe_test_run(self._last_test_run)
+                                   if self._last_test_run else None),
                 )
         elif not interactive and self.on_event is None:
             print_assistant_response(final_text, name=self.name)
-        self._add_assistant(response)
+            if sensitive.strip():
+                self._note_sensitive_printed(sensitive)
+        self._add_assistant(_with_notices(response, enforcement, unfinished, unverified))
         return (True, final_text)
+
+    def _invented_result_nudge(self, kept, interactive, st) -> tuple[bool, str]:
+        """Answer a reply that shows the result of a command nothing ran. Only
+        *kept*, the part before that result, stays in the conversation. The
+        second time the next turn is held to a tool call where the backend can."""
+        st.invented_count += 1
+        forced = st.invented_count > 1 and self._arm_forced_call()
+        self._audit.notice("invented_result", "the reply showed a result of a "
+                           "command that no tool ran; cut off there")
+        self._add_assistant(kept.strip() or "(a made-up tool result, dropped)")
+        self._add_user(
+            "[invented result] Nothing ran: the <tool_result> in your reply was "
+            "written by you, so it is not real and was dropped. A code block runs "
+            "nothing. Run what you showed with a tool call now, stop, and read its "
+            "real result."
+            + (" This turn is constrained: the only output accepted is a tool call."
+               if forced else ""))
+        note = "the reply showed a tool result nothing produced - asking for a real call"
+        if interactive:
+            print_info(f"({note})")
+        self._emit("info", text=note)
+        return (False, "")
 
     def _unfinished_work_gate(self, response, request, interactive, st):
         """Hold back a final answer that leaves the requested work undone.
 
-        Three cases:
+        Four cases:
 
+        * in a run nobody answers, a short question while a change is still owed:
+          the agent is told once to find out for itself, and a second question
+          stands as the answer;
         * the reply to the self-verification request is empty (or only the
           ``[no tool needed]`` marker) while changed code files are still
           unverified: the run ends as not finished, naming those files;
@@ -1439,8 +2173,44 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
+        if (self._change_still_owed(request, st) and _asks_a_question(response)
+                and turns_left and not interactive and self.confirm_handler is None
+                and not st.question_answered):
+            st.question_answered = True
+            self._audit.notice("question_unattended",
+                               "the reply asked the user something in a run "
+                               "nobody answers")
+            self._add_assistant(response)
+            self._add_user(
+                "[unattended run] Nobody can answer in this run. Find out what you "
+                "can with your tools (list_dir, grep, read_file, run_tests), decide "
+                "the rest yourself, and do the task. If it cannot be done without an "
+                "answer, say in your final answer exactly what is missing.")
+            self._emit("info", text=(
+                "the model asked a question in a run nobody answers - asking it to "
+                "find out for itself"))
+            return (False, "")
         if self._change_still_owed(request, st) and not _asks_a_question(response):
-            if st.code_nudged or st.nocall_escalation or not turns_left:
+            escalated = st.nocall_escalation and not self._used_tools_this_task(st)
+            if (st.code_nudged and not st.code_forced and turns_left
+                    and "```" in response and self._arm_forced_call()):
+                # It shows the change again instead of making it.
+                st.code_forced = True
+                self._audit.notice("change_forced",
+                                   "the change was shown again instead of made - "
+                                   "the next turn is constrained to a tool call")
+                self._add_assistant(response)
+                self._add_user(
+                    "[nothing written] Still nothing on disk changed. This turn is "
+                    "constrained: the only output accepted is a tool call. Make the "
+                    "change you showed.")
+                if interactive:
+                    print_info("(nothing written: forcing a tool call via constrained sampling)")
+                self._emit("info", text=(
+                    "the change was shown again instead of made - forcing a tool "
+                    "call via constrained sampling"))
+                return (False, "")
+            if st.code_nudged or escalated or not turns_left:
                 return ("\n\n[not finished: nothing was written to any file in this "
                         "task, so the change the request asked for was not made]")
             st.code_nudged = True
@@ -1559,8 +2329,8 @@ class _LoopMixin:
                 "now with the whole plan as markdown in its plan argument "
                 "(read-only tools first if you still need to look). If you need "
                 "an answer from the user first, ask one short question instead.")
-            if st.plan_nudges == 2 and self.can_force_tool_calls():
-                self._force_tool_grammar = True
+            if st.plan_nudges == 2:
+                self._arm_forced_call()
             if interactive:
                 print_info("(plan mode: asking the agent to submit the plan)")
             self._emit("info", text=(
@@ -1569,34 +2339,11 @@ class _LoopMixin:
             return (False, "")
         self._last_run_ok = False
         self._emit("info", text="plan mode: the plan was never submitted")
-        self._add_assistant(response)
-        return (True, response + (
-            "\n\n[not finished: plan mode needs the plan submitted with "
-            "exit_plan_mode, and it never was, so you were not asked to approve "
-            "it]") + self._grounding_footer())
-
-    def _force_after_lenient_denial(self) -> str:
-        """A call denied only for its loose format is re-emitted next turn with
-        the tool-call grammar bound from the first token, so the retry arrives
-        in the <tool_call> format the unattended run accepts. Returns the note
-        that names the denied calls for the model, "" when forcing is not
-        available."""
-        if not self.can_force_tool_calls():
-            return ""
-        self._force_tool_grammar = True
-        with self._denied_lock:
-            owed = [f"- {name} {key[:300]}" for name, key, reason
-                    in self._denied_unconfirmed if reason == "lenient"]
-        self._audit.notice(
-            "lenient_call_forced",
-            "a call was denied for its loose format - the next turn is "
-            "constrained to the tool-call format")
-        self._emit("info", text=(
-            "a tool call was denied for its loose format - asking again with "
-            "the tool-call format enforced"))
-        return ("[tool-call format] These calls did NOT run because of their "
-                "format. Emit exactly these calls again now, nothing else:\n"
-                + "\n".join(owed))
+        notice = ("\n\n[not finished: plan mode needs the plan submitted with "
+                  "exit_plan_mode, and it never was, so you were not asked to approve "
+                  "it]")
+        self._add_assistant(_with_notices(response, notice))
+        return (True, response + notice + self._grounding_footer())
 
     def _used_tools_this_task(self, st) -> bool:
         """Has the model demonstrated, THIS TASK, that it can drive a tool?
@@ -1713,7 +2460,7 @@ class _LoopMixin:
                 "re-prompt did not produce a tool call and grammar forcing is "
                 "unavailable on this backend/config")
             return None                      # caller's own branch reports it
-        self._force_tool_grammar = True
+        self._arm_forced_call()
         self._audit.notice(
             "no_tool_call",
             "re-prompt did not produce a tool call - re-running the turn with "
@@ -1731,6 +2478,25 @@ class _LoopMixin:
             "constrained sampling"))
         return (False, "")
 
+    def _claims_success_over_failed_tests(self, response: str) -> bool:
+        """True when the run's last test run failed, no later check passed, and
+        *response* does not say anything failed."""
+        run = self._last_test_run
+        if (not run or run["state"] != "failed" or not (response or "").strip()
+                or self._last_verify_state == "passed"):
+            return False
+        return not acknowledges_failure(response)
+
+    def _unmade_change_claim(self, response: str, st) -> str:
+        """What is wrong with *response* when it says files were changed that
+        this run did not change, or ``""`` when nothing is. Not checked when
+        a command ran that may have written files, or in plan mode."""
+        if self.plan_mode or self._writing_commands:
+            return ""
+        changed = {f["path"] for f in self._files_changed_this_task(st, keep_gone=True)}
+        changed.update(self._changed_by_commands(changed))
+        return unmade_change_claim(response, changed)
+
     def _grounding_footer(self) -> str:
         """A factual line grounding the final answer in the session's own
         record, appended UNCONDITIONALLY - never gated on what the response
@@ -1741,21 +2507,94 @@ class _LoopMixin:
         from the response text, so it cannot be gamed by phrasing: it reports
         only what the harness recorded.
         """
-        changed = self.changed_files()
+        changed = self._written_files()
         if changed:
             names = ", ".join(sorted(f["path"] for f in changed))
             parts = [f"{len(changed)} file(s) changed: {names}"]
         else:
+            parts = []
+        by_commands = self._changed_by_commands({f["path"] for f in changed})
+        if by_commands:
+            shown = ", ".join(by_commands[:_MAX_RECORD_PATHS])
+            more = len(by_commands) - _MAX_RECORD_PATHS
+            parts.append(f"{len(by_commands)} file(s) changed by commands: {shown}"
+                         + (f" and {more} more" if more > 0 else ""))
+        elif self._shell_baseline_captured and self._writing_commands:
+            parts.append(f"{self._writing_commands} command(s) ran whose file "
+                         "changes are not recorded")
+        if not parts:
             parts = ["no files changed"]
+        captured = sorted(f["path"] for f in self._written_files(captured=True))
+        if captured:
+            parts.append(f"{len(captured)} file(s) captured as a diff, not written: "
+                         f"{', '.join(captured)}")
+        if self._files_read:
+            parts.append(f"{len(self._files_read)} file(s) read")
+        created = sorted(f["path"] for f in changed if f["created"])
+        if created:
+            parts.append(f"{len(created)} file(s) created: {', '.join(created)}")
+        gone = self.created_and_deleted_files()
+        if gone:
+            parts.append(f"created and deleted again: {', '.join(gone)}")
+        if self._last_test_run:
+            parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
         if self.verify_cmd is not None and self._last_verify_state:
             parts.append(f"verify: {self._last_verify_state}")
+        jobs = self._running_job_labels()
+        if jobs:
+            parts.append(f"{len(jobs)} background job(s) still running, stopped when "
+                         f"localm exits: {', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
 
-    def _files_changed_this_task(self, st) -> list[dict]:
+    def _changed_by_commands(self, known: set) -> list[str]:
+        """Paths a shell command of this session changed, from the git work
+        tree before its first command and now: without the *known* paths the
+        write tools recorded and without caches a test run leaves. Empty when no
+        command ran or the folder is no git work tree."""
+        if not self._shell_baseline_captured or self._git_baseline is None:
+            return []
+        current = self._git_status_map()
+        found = []
+        for path in sorted(set(current or ()) - self._git_baseline):
+            if any(part in _CACHE_DIRS for part in path.split("/")):
+                continue
+            if path in known or (path.endswith("/")
+                                 and any(k.startswith(path) for k in known)):
+                continue
+            found.append(path)
+        return found
+
+    def _running_job_labels(self) -> list[str]:
+        """``id (label)`` of each background job of this agent that is still
+        running. Empty when the registry cannot be read."""
+        try:
+            from ..background import get_registry
+            return [f"{st['id']} ({str(st.get('label') or '')[:60]})"
+                    for st in get_registry().list_status(owner=self.job_owner)
+                    if st.get("state") == "running"]
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("running background jobs not listed: %r", e)   # The record then omits the jobs line; nothing else depends on it.
+            return []
+
+    def _written_files(self, captured: bool = False,
+                       keep_gone: bool = False) -> list[dict]:
+        """changed_files() entries this session wrote, or with *captured* the
+        ones patch mode only captured a diff for. Files created and deleted
+        again are left out unless *keep_gone*."""
+        found = [f for f in self.changed_files() if bool(f.get("captured")) == captured]
+        return found if keep_gone else drop_created_and_deleted(found)
+
+    def _files_changed_this_task(self, st, keep_gone: bool = False) -> list[dict]:
         """changed_files() entries written since this task started."""
         before = getattr(st, "files_at_start", None) or {}
-        return [f for f in self.changed_files()
+        return [f for f in self._written_files(keep_gone=keep_gone)
                 if f.get("writes", 0) > before.get(f.get("path"), 0)]
+
+    def _note_sensitive_printed(self, message: str) -> None:
+        """Remember a sensitive-files notice the console showed, so the close
+        step does not print the same text again."""
+        self.__dict__.setdefault("_sensitive_shown", set()).add(message.strip())
 
     def _sensitive_changes_notice(self, files: list[dict] | None = None) -> str:
         """A footer noting files a passing check cannot vouch for on its own
@@ -1770,18 +2609,23 @@ class _LoopMixin:
         ``_grounding_footer`` does, reaches every surface by construction
         instead of by remembering to wire up each one separately.
         """
-        try:
-            from ..review_guard import classify_sensitive_changes, render_warning
-            message = render_warning(classify_sensitive_changes(
-                self.changed_files() if files is None else files))
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.debug("sensitive-changes notice skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
-            return ""
+        message = self._sensitive_changes_message(files)
         if not message:
             return ""
         self._emit("info", text=message)
         return "\n\n" + message
+
+    def _sensitive_changes_message(self, files: list[dict] | None = None) -> str:
+        """The sensitive-files warning text for *files* (this session's written
+        files by default), or ``""`` when none or when it cannot be built."""
+        try:
+            from ..review_guard import classify_sensitive_changes, render_warning
+            return render_warning(classify_sensitive_changes(
+                self._written_files() if files is None else files))
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("sensitive-changes notice skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
+            return ""
 
     def _run_pre_done_review(self, diff: str) -> str:
         """Run the pre-done review over *diff* and return the feedback to feed
@@ -1803,7 +2647,7 @@ class _LoopMixin:
         try:
             from ..review_guard import classify_sensitive_changes, render_reviewer_note
             sensitive_note = render_reviewer_note(
-                classify_sensitive_changes(self.changed_files()))
+                classify_sensitive_changes(self._written_files()))
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("sensitive-changes reviewer note skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
@@ -1932,7 +2776,7 @@ class _LoopMixin:
             f"{self.verify_max_retries} fix attempt(s) - reporting failure, "
             "not a false success"))
         _agent.print_warning(notice.strip())
-        self._add_assistant(response)
+        self._add_assistant(_with_notices(response, notice))
         # The grounding footer is unconditional. _last_verify_state is already
         # "failed" here, so the same call includes it.
         return (True, response + notice + self._grounding_footer()
@@ -1942,6 +2786,17 @@ class _LoopMixin:
         """After a tool batch, return a circuit-breaker message (and mark the run
         not-ok + emit it) if a breaker tripped, else None. Split out of _loop."""
         print_warning = _agent.print_warning  # live: honour a patched agent.print_warning
+        # Plan mode refused one tool PLAN_REFUSAL_LIMIT times (planmode.py).
+        if self._abort_plan_refused:
+            tool = self._abort_plan_refused
+            self._abort_plan_refused = None
+            from .planmode import plan_refusal_stop_message
+            final_response = plan_refusal_stop_message(tool, self._plan_refusals.get(tool, 0))
+            print_warning(final_response)
+            self._emit("info", text=final_response)
+            self._last_run_ok = False
+            return final_response
+
         # Circuit breaker: a tool that keeps failing identically wastes
         # the whole turn budget - stop and hand control back instead.
         if self._abort_streak_tool:
@@ -1962,12 +2817,23 @@ class _LoopMixin:
         # No-progress breaker: many tool calls failed in a row across ANY tools.
         if self._abort_no_progress:
             self._abort_no_progress = False
+            rejected = self._reject_run
+            all_rejected = rejected > 0 and rejected >= self._global_error_streak
             self._global_error_streak = 0
-            final_response = (
-                "[circuit breaker: many tool calls failed in a row with no "
-                "progress - stopping so you can take a look instead of burning "
-                "more turns. The conversation is intact; adjust and continue.]"
-            )
+            self._reject_run = 0
+            if all_rejected:
+                final_response = (
+                    f"[circuit breaker: you rejected the last {rejected} "
+                    "actions - stopping so you can say what you want instead "
+                    "of the agent trying more. The conversation is intact; "
+                    "tell it what to do and continue.]"
+                )
+            else:
+                final_response = (
+                    "[circuit breaker: many tool calls failed in a row with no "
+                    "progress - stopping so you can take a look instead of burning "
+                    "more turns. The conversation is intact; adjust and continue.]"
+                )
             print_warning(final_response)
             self._emit("info", text=final_response)
             self._last_run_ok = False
@@ -1990,6 +2856,8 @@ class _LoopMixin:
         """
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
         from ..provenance import build_result_block, is_untrusted_tool, taints_session
+        if id(call) not in self._answered_with_example:
+            self._note_foreign_text(result.output)
         if taints_session(call.name, TOOL_REGISTRY.get(call.name), result):
             agent = self
             while agent is not None:
@@ -2004,6 +2872,9 @@ class _LoopMixin:
         """The final response of a run that stopped before finishing."""
         if self.cancelled:
             return f"[stopped: {self.cancel_reason}]"
+        reason, self._stop_reason = self._stop_reason, ""
+        if reason:
+            return f"[stopped: {reason}]"
         return "[stopped by user]"
 
     def _execute_tools(self, calls: list, interactive: bool) -> list[str]:

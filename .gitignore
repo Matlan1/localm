@@ -62,8 +62,14 @@ localm-home.cfg
 .localm-uninstall-pending
 .localm-setup-journal
 .localm-setup-tmp/
+.localm-update/
+.localm-old/
+runtime/localm_llama_runtime/lib.*/
 .localm-setup-starting-*
 .localm-gui-bootstrap
+
+# Which processes of this clone are running
+.localm-run/
 .localm-setup-gui.log
 
 # Personal ComfyUI workflows (which models/encoders we use stays private -

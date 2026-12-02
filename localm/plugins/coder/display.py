@@ -34,6 +34,13 @@ _last_confirm_always: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "coder_last_confirm_always", default=False)
 _last_reject_reason: contextvars.ContextVar[str] = contextvars.ContextVar(
     "coder_last_reject_reason", default="")
+# Set when a confirmation prompt ended without an answer: PROMPT_NO_ANSWER for
+# end of input or Ctrl+C, PROMPT_EXIT for a typed /exit.
+_prompt_ended: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "coder_prompt_ended", default="")
+PROMPT_NO_ANSWER = "no answer"
+PROMPT_EXIT = "you typed /exit"
+_EXIT_COMMANDS = frozenset({"/exit", "/quit", "/q", "/bye"})
 _offer_session_allow: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "coder_offer_session_allow", default=False)
 _exact_approval: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -53,6 +60,14 @@ def consume_reject_reason() -> str:
     confirmation prompt asked in the calling thread."""
     val = _last_reject_reason.get()
     _last_reject_reason.set("")
+    return val
+
+
+def consume_prompt_ended() -> str:
+    """Return and clear why the last confirmation prompt asked in the calling
+    thread ended without an answer ("" when it was answered)."""
+    val = _prompt_ended.get()
+    _prompt_ended.set("")
     return val
 
 
@@ -464,6 +479,7 @@ def print_task_footer(
     files_changed: list[str] | None = None,
     verify_status: str | None = None,
     ctx_ratio: float | None = None,
+    last_test_run: str | None = None,
 ) -> None:
     """Print a one-line turn summary footer at the end of an interactive task."""
     parts: list[str] = [f"{turns_used} turn{'s' if turns_used != 1 else ''}"]
@@ -476,6 +492,9 @@ def print_task_footer(
     if verify_status:
         v_col = "green" if verify_status == "passed" else "yellow"
         parts.append(f"[{v_col}]verify: {safe_markup(verify_status)}[/{v_col}]")
+    if last_test_run:
+        t_col = "red" if last_test_run.startswith("FAILED") else "green"
+        parts.append(f"[{t_col}]last test run: {safe_markup(last_test_run)}[/{t_col}]")
     if ctx_ratio is not None and ctx_ratio > 0:
         pct = min(ctx_ratio, 1.0) * 100
         color = "red" if ctx_ratio >= 0.85 else ("yellow" if ctx_ratio >= 0.65 else "dim")
@@ -607,6 +626,8 @@ def _parse_confirm_answer(raw: str) -> tuple[str, str]:
     for prefix in ("n:", "no:", "n ", "no "):
         if lower.startswith(prefix):
             return "no", s[len(prefix):].strip()
+    if s.startswith("/"):
+        return "command", s
     # Any other text is a rejection that tells the agent what to do instead.
     return "no", s
 
@@ -654,6 +675,22 @@ def _answer_hint(full: bool = False) -> str:
     return "[" + "/".join(parts) + "] "
 
 
+def _command_at_prompt(line: str, answers: str = "") -> bool:
+    """A /command typed at an approval prompt. Returns True for an exit
+    command, which ends the prompt without an answer; any other command is
+    refused and the prompt asks again. *answers* says what the prompt takes
+    (default: y or n, with a when it is offered)."""
+    word = line.split(None, 1)[0].lower()
+    if word in _EXIT_COMMANDS:
+        _prompt_ended.set(PROMPT_EXIT)
+        return True
+    if not answers:
+        answers = ("y or n, or a to allow it for this session"
+                   if _offer_session_allow.get() else "y or n")
+    print_warning(f"  {word} was not run: answer {answers}, or /exit to stop this run.")
+    return False
+
+
 def _record_answer(action: str, reason: str) -> bool:
     if action == "always":
         _last_confirm_always.set(_offer_session_allow.get())
@@ -669,6 +706,7 @@ def confirm_diff(path_label: str) -> bool:
     is offered only when the stored preview is this file's and was cut short."""
     _last_confirm_always.set(False)
     _last_reject_reason.set("")
+    _prompt_ended.set("")
     try:
         while True:
             preview = _last_diff_preview
@@ -678,6 +716,10 @@ def confirm_diff(path_label: str) -> bool:
             prompt.append(f"? {_answer_hint(full=has_full)}", style="yellow")
             raw = console.input(prompt)
             action, reason = _parse_confirm_answer(raw)
+            if action == "command":
+                if _command_at_prompt(reason):
+                    return False
+                continue
             if action == "full":
                 if has_full and preview is not None:
                     old_t, new_t, lbl, _ = preview
@@ -685,6 +727,7 @@ def confirm_diff(path_label: str) -> bool:
                 continue
             return _record_answer(action, reason)
     except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
         return False
 
 
@@ -695,12 +738,19 @@ def confirm_diff(path_label: str) -> bool:
 def confirm(prompt: str) -> bool:
     _last_confirm_always.set(False)
     _last_reject_reason.set("")
+    _prompt_ended.set("")
     try:
         line = _sanitized_text(f"{prompt} {_answer_hint()}", style="yellow")
-        raw = console.input(line)
-        action, reason = _parse_confirm_answer(raw)
-        return _record_answer(action, reason)
+        while True:
+            raw = console.input(line)
+            action, reason = _parse_confirm_answer(raw)
+            if action == "command":
+                if _command_at_prompt(reason):
+                    return False
+                continue
+            return _record_answer(action, reason)
     except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
         return False
 
 
@@ -751,8 +801,9 @@ HELP_TEXT = """\
 [dim]Tab completes commands and project paths (where readline is available);
 REPL history persists across sessions in log/full modes, never in privacy.[/dim]
 
-[dim]Session modes (set with --mode at startup or mode = "..." in .localcoder/config.toml):
-  privacy  nothing saved automatically (default)
+[dim]Session modes (set with --mode at startup, mode = "..." in .localcoder/config.toml,
+or the coder_mode / mode settings; full when none of them names one):
+  privacy  nothing saved automatically
              - readline history suppressed (~/.python_history)
              - subprocess shell history vars zeroed (HISTFILE, HISTSIZE, …)
              - PSReadLine / bash / zsh history files scrubbed of localcoder
@@ -760,6 +811,8 @@ REPL history persists across sessions in log/full modes, never in privacy.[/dim]
              - /save requires explicit confirmation
   log      JSONL audit trail → <data dir>/sessions/
   full     JSONL audit trail + markdown transcript → .localcoder/sessions/
+             (default)
+  log and full also keep checkpoints for --resume and lessons for this project.
   Note: privacy mode cannot suppress OS process-creation logs (Event Log /
   auditd) or DNS/network logs from fetch_url.
   Online providers (--online/--anthropic) are always explicit opt-in;

@@ -274,13 +274,13 @@ class TestLifecycle:
         c = Collection("kb", base=base).create()
         res = c.add_paths([folder], on_progress=said.append)
         assert res == {"added": 2, "updated": 0, "skipped": 0, "failed": [],
-                       "chunks": 2}
+                       "not_found": [], "chunks": 2}
         rel = sorted(Path(d["path"]).relative_to(folder.resolve()).as_posix()
                      for d in c.docs())
         assert rel == ["a.txt", "sub/b.md"]
         assert c.roots() == [str(folder.resolve())]
-        assert said == ["[1/2] reading a.txt...", "indexed a.txt (1 chunks)",
-                        "[2/2] reading b.md...", "indexed b.md (1 chunks)"]
+        assert said == ["[1/2] reading a.txt...", "indexed a.txt (1 chunk)",
+                        "[2/2] reading b.md...", "indexed b.md (1 chunk)"]
         entry = c.docs()[0]
         assert sorted(entry) == ["chunks", "hash", "mtime", "path", "size"]
         chunk = c.query("banana", k=1)[0]
@@ -316,7 +316,7 @@ class TestLifecycle:
         empty.mkdir()
         c = Collection("kb", base=base).create()
         assert c.add_paths([empty]) == {"added": 0, "updated": 0, "skipped": 0,
-                                        "failed": [], "chunks": 0}
+                                        "failed": [], "not_found": [], "chunks": 0}
         assert Collection("kb", base=base).roots() == [str(empty.resolve())]
 
     def test_query_hybrid_and_lexical(self, base, folder):
@@ -368,7 +368,7 @@ class TestResync:
         (folder / "sub" / "b.md").unlink()
         res = c.resync(on_progress=said.append)
         assert sorted(res) == sorted([
-            "added", "updated", "skipped", "failed", "chunks", "roots",
+            "added", "updated", "skipped", "failed", "not_found", "chunks", "roots",
             "unavailable_roots", "blocked_roots", "missing", "still_missing",
             "restored", "pruned", "missing_total", "vector_degrade_reason"])
         b_key = str((folder / "sub" / "b.md").resolve())
@@ -445,7 +445,7 @@ class TestUploads:
         assert {(k["phase"], k["total"], k["unit"]) for k in structured} == {
             ("indexing uploads", 4, "files")}
         assert calls[0] == ("[1/4] reading a.txt...", {})
-        assert calls[1] == ("indexed a.txt (1 chunks)",
+        assert calls[1] == ("indexed a.txt (1 chunk)",
                             {"phase": "indexing uploads", "done": 1, "total": 4,
                              "unit": "files"})
         again = c.add_uploads(_uploads({"a.txt": "apple notes"}), on_progress=progress)
@@ -1300,8 +1300,8 @@ FUNCTION_SIGNATURES = {
 }
 COLLECTION_METHODS = {
     '__init__': ('function', "(self, name: 'str', base: 'Optional[Path]' = None, *, cache: 'bool' = True, load: 'bool' = True) -> 'None'"),
-    '_add_paths_locked': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
-    '_add_uploads_locked': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    '_add_paths_locked': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    '_add_uploads_locked': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
     '_atomic_write': ('function', "(self, filename: 'str', content: 'str | Iterable[str]') -> 'None'"),
     '_dim_mismatch_message': ('function', "(self, new_dim: 'int') -> 'str'"),
     '_discard_rejected_vectors': ('function', "(self, why: 'str') -> 'None'"),
@@ -1309,7 +1309,7 @@ COLLECTION_METHODS = {
     '_docs_from_meta': ('staticmethod', "(meta: 'dict') -> 'list[dict]'"),
     '_docs_within_roots': ('classmethod', "(doc_keys, key_roots: 'list') -> 'bool'"),
     '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None) -> 'list[Path]'"),
-    '_file_fingerprint': ('function', "(self) -> 'dict'"),
+    '_file_fingerprint': ('function', "(self, save: 'Optional[StagedSave]' = None) -> 'dict'"),
     '_fingerprint_matches': ('staticmethod', "(coll_dir: 'Path', recorded) -> 'bool'"),
     '_free_rejected_name': ('function', '(self)'),
     '_has_docs_under': ('function', "(self, root: 'Path') -> 'bool'"),
@@ -1327,21 +1327,21 @@ COLLECTION_METHODS = {
     '_record_roots': ('function', "(self, paths: 'list') -> 'bool'"),
     '_rejected_vector_files': ('function', "(self) -> 'list'"),
     '_relevant': ('function', "(self, text: 'str', order: 'list[int]', index: 'BM25', cosines: 'Optional[list[float]]', conversational: 'bool') -> 'list[int]'"),
-    '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, model_name=None) -> 'dict'"),
+    '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None) -> 'dict'"),
     '_resyncable_files': ('function', "(self, skipped_roots: 'list', policy: 'Optional[dict]', say: 'ProgressFn') -> 'list'"),
     '_roots_from_meta': ('staticmethod', "(meta: 'dict') -> 'list'"),
     '_save': ('function', "(self, on_progress: 'Optional[ProgressFn]' = None) -> 'None'"),
     '_save_meta': ('function', "(self) -> 'None'"),
     '_serve_snapshot': ('function', "(self, snap: '_Snapshot') -> 'None'"),
-    '_stats_cache_block': ('function', "(self) -> 'dict'"),
+    '_stats_cache_block': ('function', "(self, save: 'Optional[StagedSave]' = None) -> 'dict'"),
     '_stats_from_meta': ('classmethod', "(checked_name: 'str', coll_dir: 'Path', meta: 'dict') -> 'Optional[dict]'"),
     '_unmounted_reason': ('function', "(self, root: 'Path') -> 'Optional[str]'"),
     '_vector_index_complete': ('function', "(self) -> 'bool'"),
     '_vector_scores': ('function', "(self, text: 'str', embed_fn: 'Optional[EmbedFn]') -> 'Optional[list[float]]'"),
     '_write_files': ('function', "(self, on_progress: 'Optional[ProgressFn]' = None) -> 'None'"),
     '_write_lock': ('function', "(self, op: 'str', on_progress: 'Optional[ProgressFn]' = None)"),
-    'add_paths': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
-    'add_uploads': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    'add_paths': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    'add_uploads': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
     'confined_to': ('classmethod', "(name: 'str', key_roots: 'list', base: 'Optional[Path]' = None) -> 'Optional[bool]'"),
     'create': ('function', "(self) -> 'Collection'"),
     'docs': ('function', "(self) -> 'list[dict]'"),
@@ -1356,7 +1356,7 @@ COLLECTION_METHODS = {
     'query': ('function', "(self, text: 'str', k: 'int' = 4, embed_fn: 'Optional[EmbedFn]' = None, *, relevant_only: 'bool' = False, rerank_fn: 'Optional[RerankFn]' = None, rerank_candidates: 'int' = 20, rerank_min_score: 'Optional[float]' = None, rerank_lean_score: 'Optional[float]' = None, context: 'Optional[str]' = None) -> 'list[dict]'"),
     'reembed': ('function', "(self, *, embed_fn: 'EmbedFn', model_name: 'Optional[str]' = None, on_progress: 'Optional[ProgressFn]' = None, batch: 'int' = 32) -> 'dict'"),
     'remove_doc': ('function', "(self, source: 'str') -> 'bool'"),
-    'resync': ('function', "(self, *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, prune_missing: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    'resync': ('function', "(self, *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, prune_missing: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
     'roots': ('function', "(self) -> 'list'"),
     'stats': ('function', "(self) -> 'dict'"),
     'vector_dim': ('function', "(self) -> 'Optional[int]'"),

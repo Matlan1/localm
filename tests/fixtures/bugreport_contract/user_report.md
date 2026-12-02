@@ -37,6 +37,7 @@ second line
 - Native runtime pinned to: b1234
 - Native libraries: ggml-cuda.dll, libmtmd.so.1, llama.dll
 - Operation: gui-bug-report
+- Files differing from the release: 4 (2 changed, 1 missing, 1 native runtime); 1 kept as the user's
 
 ## Configuration (safe subset)
 - binary_dir: C:\Users\<redacted>\localm\bin
@@ -100,4 +101,4 @@ Error: Bearer <redacted>
 ```
 
 ---
-Sent to the localm maintainer ({{MAINTAINER_EMAIL}}). You can edit anything above before sending.
+For the localm maintainer ({{MAINTAINER_EMAIL}}). You can edit anything above before sending.

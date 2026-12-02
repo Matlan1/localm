@@ -17,6 +17,7 @@ import click
 import pytest
 
 import localm.instances as instances
+from tests._thread_sleep import own_thread_only
 import localm.plugins.coder.cli as ccli
 from localm.config import home_dir
 from localm.plugins.coder.cli import _main
@@ -61,7 +62,7 @@ def world(monkeypatch, tmp_path):
             step(ns.spawned[-1][1])
 
     monkeypatch.setattr("subprocess.Popen", popen)
-    monkeypatch.setattr("time.sleep", sleep)
+    monkeypatch.setattr("time.sleep", own_thread_only(sleep))
     monkeypatch.setattr(_main, "HTTPBackend",
                         lambda base_url, *a, **kw: ns.built.append(base_url) or object())
     with stack:

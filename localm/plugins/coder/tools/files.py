@@ -4,6 +4,7 @@ edits, and content/glob search-and-replace. All paths are confined to cwd."""
 
 from __future__ import annotations
 
+import ast
 import difflib
 import glob as _glob
 import io
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .base import (
-    _MAX_OUTPUT, RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _truncate,
+    RESTRICTED_UNWRITABLE_MESSAGE, ToolResult, _confine, _read_budget, _truncate,
     has_other_hard_link, inside_unwritable_dir, unwritable_component,
     unwritable_file_name, unwritable_redirects,
 )
@@ -27,6 +28,7 @@ from .base import (
 # classify files the same way.
 from .. import data_guard as _data_guard
 from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
+from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
 
 def _render_notebook(nb: dict) -> str:
@@ -148,6 +150,52 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
     return None
 
 
+_TEST_FILE_RE = re.compile(r"(^test_.+\.py$)|(^.+_test\.py$)|(^tests?\.py$)", re.IGNORECASE)
+
+
+def _python_test_count(path: Path, content: str) -> Optional[int]:
+    """The number of test functions (``def test*``, methods included) in the
+    Python test file *path* holding *content*; None when *path* is not a
+    Python test file by name or *content* does not parse."""
+    if not _TEST_FILE_RE.match(path.name):
+        return None
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    return sum(isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+               and n.name.startswith("test") for n in ast.walk(tree))
+
+
+def _tests_removed(path: Path, before: str, after: str) -> Optional[tuple[int, int]]:
+    """``(removed, had)`` when *after* holds fewer than half the test functions
+    *before* did in the Python test file *path*, else None. None as well when
+    either text does not parse."""
+    had = _python_test_count(path, before)
+    now = _python_test_count(path, after)
+    if not had or now is None or now * 2 >= had:
+        return None
+    return had - now, had
+
+
+def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
+    """*result* with a note and a summary mark for each ``(path, before, after)``
+    in *changes* that left a Python test file with under half its test functions."""
+    notes = []
+    for path, before, after in changes:
+        gone = _tests_removed(path, before, after)
+        if gone:
+            notes.append((path, *gone))
+    if not notes:
+        return result
+    marks = [f"removed {n} of {had} tests" for _, n, had in notes]
+    lines = [f"[test count] {p.name}: removed {n} of {had} test functions. "
+             "Check the removal is intended and the tests still cover the code."
+             for p, n, had in notes]
+    return ToolResult.success(result.output + "\n\n" + "\n".join(lines),
+                              summary=result.summary + " ⚠ " + "; ".join(marks))
+
+
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
                       restricted: bool) -> ToolResult:
     """*result* with the ruff block for the Python files in *paths* appended.
@@ -164,11 +212,12 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
                               summary=result.summary + flag)
 
 
-def _truncation_note(text: str, first_line: int, total_lines: int) -> str:
+def _truncation_note(text: str, first_line: int, total_lines: int,
+                     max_chars: int) -> str:
     """The notice after *text*, read from line *first_line* on, was cut to its
     head and tail by _truncate: the lines that did not arrive in full, so the
     next read can go straight to them."""
-    half = _MAX_OUTPUT // 2
+    half = max_chars // 2
     tail = len(text) - half
     first = first_line + text.count("\n", 0, half)
     last = first_line - 1 + text.count("\n", 0, tail) + (text[tail - 1] != "\n")
@@ -200,6 +249,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         raw = overlaid
 
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    budget = _read_budget()
 
     # Render Jupyter notebooks as readable text rather than raw JSON; offset and
     # limit are ignored.
@@ -208,11 +258,11 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
             nb   = json.loads(raw)
             text = _render_notebook(nb)
             n    = len(nb.get("cells", []))
-            output, trunc = _truncate(text)
+            output, trunc = _truncate(text, budget)
             return ToolResult(
                 ok=True,
                 output=f"<path>{rel}</path>\n<cells>{n}</cells>\n<content>\n{output}\n</content>",
-                summary=f"{rel} - {n} cells{' (truncated)' if trunc else ''}",
+                summary=f"{rel} - {n} cells",
                 truncated=trunc,
             )
         except Exception:
@@ -231,24 +281,24 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         sliced = all_lines[start - 1:start - 1 + count]
         end = start + len(sliced) - 1
         text = "".join(sliced)
-        output, trunc = _truncate(text)
+        output, trunc = _truncate(text, budget)
         if trunc:
-            output += _truncation_note(text, start, total_lines)
+            output += _truncation_note(text, start, total_lines, budget)
         range_label = f"{start}-{end} of {total_lines}"
         return ToolResult(
             ok=True,
             output=f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>",
-            summary=f"{rel} - lines {range_label}{' (truncated)' if trunc else ''}",
+            summary=f"{rel} - lines {range_label}",
             truncated=trunc,
         )
 
-    output, trunc = _truncate(raw)
+    output, trunc = _truncate(raw, budget)
     if trunc:
-        output += _truncation_note(raw, 1, total_lines)
+        output += _truncation_note(raw, 1, total_lines, budget)
     return ToolResult(
         ok=True,
         output=f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>",
-        summary=f"{rel} - {total_lines} lines{' (truncated)' if trunc else ''}",
+        summary=f"{rel} - {total_lines} lines",
         truncated=trunc,
     )
 
@@ -260,28 +310,38 @@ def tool_write_file(cwd: Path, path: str, content: str,
     except PermissionError as e:
         return ToolResult.error(str(e))
     existed = p.exists()
+    before = ""
+    if existed:
+        try:
+            before = p.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            before = ""
+    rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    broken = _refusal_reason(p, before if existed else None, content, whole=True)
+    if broken:
+        return ToolResult.error(_write_refusal(rel, existed, broken))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
     except Exception as e:
         return ToolResult.error(str(e))
-    rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     verb = "updated" if existed else "created"
     lines = _line_count(content)
     result = ToolResult.success(
         f"{verb} {rel} ({lines} lines)",
         summary=f"{verb} {rel} ({lines} lines)",
     )
-    # Soft syntax check - surface obvious errors immediately
     warn = _verify_syntax(p, content)
     if warn:
         result = ToolResult.success(
-            result.output + f"\n\n[syntax check] {warn}",
+            f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
+            + result.output,
             summary=result.summary + " ⚠ syntax error",
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
-    return result
+    changes = [(p, before, content)]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 # Bounds for the whitespace-tolerant edit fallback below.
@@ -493,14 +553,92 @@ def _numbered_region(text: str, first_line: int, last_line: int) -> str:
     return "\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(lo, hi + 1))
 
 
+def _cut_off(p: Path, text: str) -> Optional[str]:
+    """What is still open where *text*, the contents of *p*, ends (an unclosed
+    bracket, brace or string, an open block comment), else None. None as well
+    for a file type whose brackets cannot be read."""
+    return unclosed_end(p, text)
+
+
+_END_OF_INPUT_MARKERS = ("was never closed", "unterminated", "unexpected eof",
+                         "end of document", "end of file")
+
+
+def _syntax_cut_off(p: Path, text: str) -> Optional[str]:
+    """The parse error of the ``.py`` or ``.toml`` file *p* holding *text* when
+    it is an end-of-input error (an open bracket or string, an unexpected end,
+    a block header with no body), else None. Any other syntax error is None."""
+    warn = _verify_syntax(p, text)
+    if not warn:
+        return None
+    low = warn.lower()
+    if any(m in low for m in _END_OF_INPUT_MARKERS):
+        return warn
+    if "expected an indented block" in low and text.rstrip().endswith(":"):
+        return warn
+    return None
+
+
+def _refusal_reason(p: Path, before: Optional[str], after: str,
+                    syntax: bool = True, whole: bool = False) -> Optional[str]:
+    """Why a change of *p* from *before* (None for a new file) to *after* is
+    refused, else None. A ``.py`` or ``.toml`` file that parsed before and does
+    not now (when *syntax* is set; with *whole*, a whole-file write, only an
+    end-of-input error counts), or a file whose text ends cut off where it did
+    not before. A file that was already broken or cut off is not judged."""
+    if before is not None and not before.strip():
+        before = None
+    if syntax and p.suffix.lower() in (".py", ".toml"):
+        if whole:
+            warn = _syntax_cut_off(p, after)
+            if warn and (before is None or _syntax_cut_off(p, before) is None):
+                return warn
+        else:
+            warn = _verify_syntax(p, after)
+            if warn and (before is None or _verify_syntax(p, before) is None):
+                return warn
+    cut = _cut_off(p, after)
+    if cut and (before is None or _cut_off(p, before) is None):
+        return f"cut-off ending ({cut})"
+    return None
+
+
 def _broken_by_edit(p: Path, before: str, after: str) -> Optional[str]:
-    """The syntax error *after* has when *before* had none, else None. Only
-    ``.py`` and ``.toml`` files are judged; any other file returns None."""
-    if p.suffix.lower() not in (".py", ".toml"):
-        return None
-    if _verify_syntax(p, before) is not None:
-        return None
-    return _verify_syntax(p, after)
+    """The reason an edit of *p* from *before* to *after* is refused: a syntax
+    error in a ``.py`` or ``.toml`` file that parsed before, or an ending cut
+    off in a file that was not cut off before. None otherwise."""
+    return _refusal_reason(p, before, after)
+
+
+def _with_cut_notes(result: ToolResult, changes: list) -> ToolResult:
+    """*result* with a note for each ``(path, before, after)`` in *changes*
+    whose text ended cut off both before and after the change (such a change is
+    allowed, not refused)."""
+    notes = []
+    for path, before, after in changes:
+        if before is None or not before.strip():
+            continue
+        cut = _cut_off(path, after)
+        if cut and _cut_off(path, before):
+            notes.append(f"[cut off] {path.name} already ended cut off before this "
+                         f"change ({cut}), so the change was not refused.")
+    if not notes:
+        return result
+    return ToolResult.success(result.output + "\n\n" + "\n".join(notes),
+                              summary=result.summary + " ⚠ file was already cut off",
+                              changes=result.changes)
+
+
+def _write_refusal(rel, existed: bool, reason: str) -> str:
+    """The error for a write_file call refused because the new content would
+    end cut off or break the file's syntax."""
+    state = "is unchanged" if existed else "was not created"
+    return (
+        f"write_file NOT applied - {rel} {state}: the content would have a "
+        f"{reason}. The content stopped early: inside the JSON `content` string "
+        'a double quote must be written as \\" and a backslash as \\\\, because '
+        "an unescaped quote ends the string there. Send the whole file again, "
+        "complete, with every bracket, brace and string closed.")
 
 
 def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
@@ -510,7 +648,8 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     span = new.count("\n")
     return (
         f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
-        "Check the indentation of `new` against the lines around it, and make a "
+        "Check the indentation of `new` against the lines around it, that every "
+        "bracket, brace and string it opens is closed, and make a "
         "change that spans several lines (a new block and its body) in one edit. "
         "The edited region would have read:\n"
         + _numbered_region(after, line - 2, line + span + 2)
@@ -535,7 +674,7 @@ def _plan_edit(p: Path, text: str, old: str, new: str):
     if broken:
         shifted = _reindented(text, start, new)
         shifted_text = text[:start] + shifted + text[end:] if shifted is not None else None
-        if shifted_text is not None and _verify_syntax(p, shifted_text) is None:
+        if shifted_text is not None and _broken_by_edit(p, text, shifted_text) is None:
             new_text, reindented, broken = shifted_text, True, None
     return new_text, start, count, tolerant, reindented, broken
 
@@ -544,12 +683,20 @@ def planned_edit_text(path: Path, text: str, old: str, new: str) -> Optional[str
     """The text edit_file leaves *text* (the file at *path*, ``\\n`` line ends)
     as, or None when edit_file refuses the call (empty *old*, no single match,
     or a syntax break). Reads and writes nothing."""
-    if not old:
+    if not old or old == new:
         return None
     plan = _plan_edit(path, text, old, new)
     if plan is None or plan[5]:
         return None
     return plan[0]
+
+
+_IDENTICAL_MESSAGE = "old and new are identical: nothing changed"
+
+_EMPTY_OLD_MESSAGE = (
+    "`old` is empty - pass the exact text to replace (read the file first and "
+    "copy the snippet). To replace the whole file, use write_file."
+)
 
 
 def tool_edit_file(cwd: Path, path: str, old: str, new: str,
@@ -569,11 +716,9 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
 
     # Reject an empty old: the empty string is contained in every string.
     if not old:
-        return ToolResult.error(
-            "`old` is empty - pass the exact text to replace (read the file "
-            "first and copy the snippet). To replace the whole file, use "
-            "write_file."
-        )
+        return ToolResult.error(_EMPTY_OLD_MESSAGE)
+    if old == new:
+        return ToolResult.error(_IDENTICAL_MESSAGE)
 
     plan = _plan_edit(p, text, old, new)
     if plan is None:
@@ -602,7 +747,43 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
-    return result
+    changes = [(p, text, new_text)]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
+
+
+def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
+    """Why an ``edit_file`` or ``edit_files`` call is certain to be refused, in the
+    words the tool itself would answer with, or None when the call can run.
+
+    Writes nothing. It is the check a caller makes BEFORE asking anyone
+    to approve the call, so a call that cannot succeed is answered rather than put
+    to a person as a decision."""
+    if tool_name == "edit_files":
+        plan = plan_edit_files(cwd, args.get("edits"))
+        return plan if isinstance(plan, str) else None
+    if tool_name != "edit_file":
+        return None
+    path, old, new = args.get("path"), args.get("old"), args.get("new")
+    if not isinstance(path, str) or not isinstance(old, str) or not isinstance(new, str):
+        return None
+    try:
+        p = _confine(cwd, path)
+    except PermissionError as e:
+        return str(e)
+    if not p.exists():
+        return f"File not found: {p}"
+    try:
+        text = _EOL_RE.sub("\n", _read_raw(p))
+    except Exception as e:
+        return str(e)
+    if not old:
+        return _EMPTY_OLD_MESSAGE
+    if old == new:
+        return _IDENTICAL_MESSAGE
+    plan = _plan_edit(p, text, old, new)
+    if plan is None:
+        return _edit_miss_message(path, old, text)
+    return None
 
 
 def _edit_miss_message(path: str, old: str, text: str) -> str:
@@ -701,6 +882,8 @@ def plan_edit_files(cwd: Path, edits: object,
             return (f"{label} ({path}): `old` is empty - pass the exact text to "
                     "replace (read the file first and copy the snippet). To "
                     "replace the whole file, use write_file.")
+        if old == new:
+            return f"{label} ({path}): {_IDENTICAL_MESSAGE}"
         try:
             p = _confine(cwd, str(path))
         except PermissionError as e:
@@ -739,7 +922,8 @@ def plan_edit_files(cwd: Path, edits: object,
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             return (f"Edits NOT applied - no file was changed: {rel} would have a "
                     f"{broken}. Check the indentation of each `new` against the lines "
-                    "around it.")
+                    "around it, and that every bracket, brace and string it opens is "
+                    "closed.")
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
 
 
@@ -809,8 +993,11 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     if warnings:
         output += "\n\n[syntax check] " + "\n[syntax check] ".join(warnings)
         summary += " ⚠ syntax error"
-    return _with_diagnostics(ToolResult.success(output, summary=summary),
-                             cwd, syntax_ok, _restricted)
+    result = _with_diagnostics(ToolResult.success(output, summary=summary),
+                               cwd, syntax_ok, _restricted)
+    changes = [(p, snapshots[p].decode("utf-8", "replace"), current[p])
+               for p in targets]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def tool_patch_file(cwd: Path, path: str, diff: str,
@@ -861,7 +1048,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         return ToolResult.error(
             f"Patch NOT applied - {rel} is unchanged: the result would have a "
-            f"{broken}. Check the indentation of the added lines.")
+            f"{broken}. Check the indentation of the added lines, and that every "
+            "bracket, brace and string they open is closed.")
 
     try:
         _write_keeping_eol(p, raw, patched)
@@ -886,7 +1074,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         )
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
-    return result
+    changes = [(p, original, patched)]
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
@@ -940,6 +1129,7 @@ def tool_tree(
 
     lines: list[str] = []
     total = 0
+    limit_hit = False
     cwd_resolved = cwd.resolve()
     escaped: list[str] = []
 
@@ -963,7 +1153,7 @@ def tool_tree(
         return f"{n}B"
 
     def _walk(dirpath: Path, prefix: str, depth: int) -> None:
-        nonlocal total
+        nonlocal total, limit_hit
         if depth > max_depth or total >= max_files:
             return
         try:
@@ -980,10 +1170,7 @@ def tool_tree(
         entries = kept
         for i, entry in enumerate(entries):
             if total >= max_files:
-                lines.append(
-                    f"{prefix}    ... (file limit {max_files} reached - entries "
-                    "omitted; raise max_files or point tree at a subdirectory)"
-                )
+                limit_hit = True
                 return
             connector = "└── " if i == len(entries) - 1 else "├── "
             if entry.is_dir():
@@ -1001,6 +1188,11 @@ def tool_tree(
     rel = root.relative_to(cwd) if root.is_relative_to(cwd) else root
     lines.append(f"{rel}/")
     _walk(root, "", 1)
+    if limit_hit:
+        lines.append(
+            f"    ... (file limit {max_files} reached - entries "
+            "omitted; raise max_files or point tree at a subdirectory)"
+        )
     if escaped:
         shown = ", ".join(sorted(set(escaped))[:5])
         lines.append(
@@ -1072,6 +1264,10 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
         base = _confine(cwd, path)
     except PermissionError as e:
         return ToolResult.error(str(e))
+    if not base.exists():
+        return ToolResult.error(f"Path not found: {base}")
+    if not base.is_dir():
+        return ToolResult.error(f"Not a directory: {base}")
     full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
     try:
         matches = set(_glob.glob(full_pattern, recursive=True))
@@ -1263,6 +1459,9 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     context = max(0, int(context))
 
     file_glob = glob or "**/*"
+    if not base.exists() and not (
+            _overlay is not None and list(_overlay.new_files(base, file_glob))):
+        return ToolResult.error(f"Path not found: {base}")
     candidates = sorted(base.glob(file_glob)) if base.is_dir() else [base]
 
     try:
@@ -1549,6 +1748,12 @@ def tool_search_replace(
                 or (fp.exists() and has_other_hard_link(fp.resolve()))):
             locked.append(str(rel))
             continue
+        cut = _refusal_reason(fp, text, new_text, syntax=False)
+        if cut:
+            return ToolResult.error(
+                f"search_replace NOT applied - no file was changed: {rel} would "
+                f"have a {cut}. Make `replacement` close every bracket, brace and "
+                "string it opens.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the

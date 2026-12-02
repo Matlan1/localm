@@ -5,7 +5,8 @@ surface's own content may be sent to a model that is not on this machine).
 
 ``remote_allowed(surface)`` is the single decision point callers use before
 building a non-local backend. It is gated on the effective session mode and is
-OFF in privacy mode, which is the default.
+OFF in privacy mode, which is the default for chat and the server (the coder
+defaults to full, see ``audit.default_mode``).
 
 A refusal is a refusal: a caller must never silently substitute the local model
 for the one the user picked, and never report success.
@@ -26,7 +27,7 @@ class OffMachineModelRefused(PermissionError):
 
 def remote_allowed(surface: str) -> bool:
     """True when *surface* ("chat" | "coder" | "server") may talk to a model
-    that is not on this machine. False in privacy mode (the default).
+    that is not on this machine. False in privacy mode.
 
     Resolved fresh each call so a mid-run config/env change is honoured.
     """

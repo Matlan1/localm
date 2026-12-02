@@ -12,7 +12,7 @@ import difflib
 import json
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
@@ -23,7 +23,9 @@ from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
     _project_map_path_for, _read_checkpoint, list_checkpoints,
-    migrate_legacy_checkpoint,
+    migrate_legacy_checkpoint, pick_resume_entry, prune_finished_checkpoints,
+    STATE_FINISHED,
+    STATE_INTERRUPTED, checkpoint_state,
 )
 
 
@@ -59,10 +61,25 @@ def _restore_pinned_requests(raw) -> list[str]:
     return [r for r in items if r][-_MAX_PINNED_REQUESTS:]
 
 
+def is_created_and_deleted(entry: dict) -> bool:
+    """True for a :meth:`_PersistenceMixin.changed_files` entry of a file this
+    session created and that is gone again. An entry without an ``exists``
+    key counts as existing."""
+    return bool(entry.get("created")) and entry.get("exists") is False
+
+
+def drop_created_and_deleted(entries: list[dict]) -> list[dict]:
+    """*entries* without the files this session created and deleted again:
+    nothing is left of them to review."""
+    return [f for f in entries if not is_created_and_deleted(f)]
+
+
 class _PersistenceMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
+        mode: Any
+        _audit: Any
 
         @property
         def disabled_tools(self) -> frozenset: ...
@@ -77,10 +94,36 @@ class _PersistenceMixin:
         Each entry: ``{path, writes, created, exists, last_tool}`` where
         *created* means the file did not exist before this session touched it
         and *exists* is its current on-disk state (False = since deleted).
+
+        The files patch mode captured a diff for are listed after them, each
+        with ``captured: True``: nothing was written to those, so ``created``
+        is False. Logic that depends on what is on disk (the verify gate, the
+        session record) leaves them out.
         """
         # Snapshot first - the GUI reads this from another thread while the
         # agent loop may be inserting entries.
-        return self._changed_files_of(dict(self._changed_files))
+        written = dict(self._changed_files)
+        out = self._changed_files_of(written)
+        for key, entry in sorted(dict(getattr(self, "_captured_files", {})).items()):
+            if key in written:
+                continue
+            out.append({
+                "path": key, "writes": entry["writes"], "created": False,
+                "exists": (self.cwd / key).is_file(),
+                "last_tool": entry["last_tool"], "captured": True,
+            })
+        return out
+
+    def net_changed_files(self) -> list[dict]:
+        """:meth:`changed_files` without the files this session created and
+        deleted again. A file that existed before the run and is now deleted
+        stays: that is a change to review."""
+        return drop_created_and_deleted(self.changed_files())
+
+    def created_and_deleted_files(self) -> list[str]:
+        """Paths this session created and that are gone again."""
+        return sorted(f["path"] for f in self.changed_files()
+                      if is_created_and_deleted(f))
 
     def _changed_files_of(self, snapshot: dict) -> list[dict]:
         """:meth:`changed_files` entries for *snapshot*, a copy of
@@ -531,6 +574,10 @@ class _PersistenceMixin:
     def _legacy_home_checkpoint_path(self) -> Path:
         return _legacy_home_checkpoint_path_for(self.cwd)
 
+    def _checkpoint_writable(self) -> bool:
+        """Whether this session may write a checkpoint: not in privacy mode."""
+        return self.mode != SessionMode.PRIVACY
+
     def save_checkpoint(self) -> bool:
         """Persist current conversation state so it can be resumed later.
 
@@ -544,10 +591,15 @@ class _PersistenceMixin:
         logged at WARNING); a caller that needs to surface that condition
         checks the return value, and every other caller can keep ignoring
         it exactly as before."""
-        if self.mode == SessionMode.PRIVACY:
+        if not self._checkpoint_writable():
             return True
         data = {
             "version": 1,
+            # "finished" once the last run ended normally, "interrupted" while a
+            # run is cut short or has not ended (finish_checkpoint sets it).
+            "state": STATE_FINISHED if self.__dict__.get("_run_finished") else STATE_INTERRUPTED,
+            # When this file was written, whichever state it holds (the key
+            # name predates finished checkpoints).
             "interrupted_at": datetime.datetime.now().isoformat(timespec="seconds"),
             "turns": self._turns,
             "total_tokens": self._total_tokens,
@@ -590,6 +642,7 @@ class _PersistenceMixin:
                 }
                 for key, entry in self._changed_files.items()
             },
+            "pending_undo_notes": list(self.__dict__.get("_pending_undo_notes", [])),
             "durable_notes": list(getattr(self, "_durable_notes", [])),
             "pinned_requests": list(getattr(self, "_pinned_requests", [])),
             "pinned_requests_dropped": int(getattr(self, "_pinned_requests_dropped", 0) or 0),
@@ -602,6 +655,35 @@ class _PersistenceMixin:
             logger.warning("save_checkpoint: failed to persist %s", p, exc_info=True)
             return False
         return True
+
+    def finish_checkpoint(self) -> None:
+        """A run ended normally: keep the conversation as a FINISHED
+        checkpoint, so ``--resume`` and the GUI's "Continue last session"
+        continue it, and prune the project's oldest finished ones beyond the
+        newest few (never one that is live).
+
+        Privacy mode, a restricted (scoped-key) session and a sub-agent write
+        nothing and delete nothing: a file this agent resumed from disk stays as
+        it was. A save that fails removes this agent's file, so the interrupted
+        state left from earlier in this run is never resumed as if it were
+        current."""
+        self.__dict__["_run_finished"] = True
+        keeps = (self._checkpoint_writable()
+                 and not getattr(self, "restricted", False)
+                 and getattr(self, "parent", None) is None
+                 and bool(self._messages))
+        if not keeps:
+            return
+        try:
+            saved = self.save_checkpoint()
+        except Exception:
+            logger.warning("finish_checkpoint: saving the finished session "
+                           "raised", exc_info=True)
+            saved = False
+        if saved:
+            prune_finished_checkpoints(self.cwd, self._checkpoint_id)
+            return
+        self.clear_checkpoint()
 
     def clear_checkpoint(self) -> None:
         """Remove THIS agent's own saved checkpoint - its own per-session id under
@@ -655,12 +737,11 @@ class _PersistenceMixin:
             if data is not None:
                 self._checkpoint_id = checkpoint_id
             return data
-        entries = list_checkpoints(self.cwd)
-        if entries:
-            newest_id = entries[0]["id"]
-            data = _read_checkpoint(_checkpoint_path_for(self.cwd, newest_id))
+        picked = pick_resume_entry(list_checkpoints(self.cwd))
+        if picked is not None:
+            data = _read_checkpoint(_checkpoint_path_for(self.cwd, picked["id"]))
             if data is not None:
-                self._checkpoint_id = newest_id
+                self._checkpoint_id = picked["id"]
                 return data
         for legacy_path in (self._legacy_home_checkpoint_path,
                             self._legacy_checkpoint_path):
@@ -671,16 +752,35 @@ class _PersistenceMixin:
                 return data
         return None
 
+    def resume_session(self, checkpoint_id: Optional[str] = None) -> dict | None:
+        """Load a saved session (the newest, or *checkpoint_id*) and restore it
+        into this agent. The one entry point the CLI ``--resume``, the REPL
+        ``/resume`` and the GUI's "Continue last session" all use. Returns the
+        checkpoint data, or None when there is nothing to resume."""
+        data = self.load_checkpoint(checkpoint_id)
+        if data is not None:
+            self.resume_checkpoint(data)
+        return data
+
     def resume_checkpoint(self, data: dict) -> None:
         """Restore agent state from a checkpoint dict.
 
-        This is the single restore path for every caller (the REPL /resume, the
-        CLI resume flag, and the GUI session), so restoring the task list here
-        is what makes it survive a pause/resume everywhere. The file is plain
-        user-writable JSON, so the todos go back through normalize_todos rather
-        than being trusted as-is."""
+        This is the restore step of :meth:`resume_session` (the REPL /resume,
+        the CLI resume flag and the GUI session all go through it), so
+        restoring the task list here is what makes it survive a pause/resume
+        everywhere. The file is plain user-writable JSON, so the todos go back
+        through normalize_todos rather than being trusted as-is.
+
+        A finished session stays finished until its next run starts; the audit
+        log records that the conversation continues a finished run."""
         from ..tools.tasks import normalize_todos
         from .checkpoint import _first_user_text
+        self.__dict__["_run_finished"] = checkpoint_state(data) == STATE_FINISHED
+        self.__dict__["_continues_finished"] = self.__dict__["_run_finished"]
+        if self.__dict__["_run_finished"]:
+            self._audit.notice(
+                "resumed_finished_run",
+                "continues a finished run: " + str(data.get("title") or "(untitled session)"))
         self._messages     = data["messages"]
         self._turns        = data.get("turns", len(self._messages))
         self._total_tokens = data.get("total_tokens", 0)
@@ -697,6 +797,10 @@ class _PersistenceMixin:
         self._restore_activated_tools(data.get("activated_tools"))
         self._restore_delegated(data.get("delegated"))
         self._restore_changed_files(data.get("changed_files"))
+        raw_notes = data.get("pending_undo_notes")
+        self.__dict__["_pending_undo_notes"] = (
+            [n for n in raw_notes if isinstance(n, str)]
+            if isinstance(raw_notes, list) else [])
         self._durable_notes = _restore_durable_notes(data.get("durable_notes"))
         self._pinned_requests = _restore_pinned_requests(data.get("pinned_requests"))
         dropped = data.get("pinned_requests_dropped")
@@ -788,7 +892,7 @@ class _PersistenceMixin:
                 return f"deleted {path} (file was new)", True
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(old)
-            lines = old.count(b"\n") + 1
+            lines = len(old.decode("utf-8", errors="replace").splitlines())
             return f"restored {path} ({lines} lines)", True
         except Exception as e:
             return f"FAILED to restore {path}: {e}", False
@@ -823,11 +927,41 @@ class _PersistenceMixin:
             (parts if ok else failures).append(desc)
 
         if len(group) == 1 and not failures:
-            return f"Undid {tool}: {parts[0]}"
-        summary = f"Undid {tool}: {len(parts)} of {len(group)} file(s) - " + "; ".join(parts)
-        if failures:
-            # A partial undo must never read as a complete one.
-            summary += ("\nWARNING: the undo did NOT fully succeed: "
-                        + "; ".join(failures)
-                        + " - these files still hold the change.")
+            summary = f"Undid {tool}: {parts[0]}"
+        else:
+            summary = (f"Undid {tool}: {len(parts)} of {len(group)} file(s) - "
+                       + "; ".join(parts))
+            if failures:
+                # A partial undo must never read as a complete one.
+                summary += ("\nWARNING: the undo did NOT fully succeed: "
+                            + "; ".join(failures)
+                            + " - these files still hold the change.")
+        self._tell_agent_of_undo(tool, parts, failures)
         return summary
+
+    def _tell_agent_of_undo(self, tool: str, parts: list[str],
+                            failures: list[str]) -> None:
+        """Add a note to the conversation saying the user undid *tool*, so the
+        model does not go on from the undone state."""
+        lines = [f"[undo] The user undid your {tool} call: " + "; ".join(parts + failures)
+                 + "."]
+        if failures:
+            lines.append("The files named FAILED still hold your change.")
+        lines.append("What you changed there is no longer in place unless it says "
+                     "FAILED. Read the file again before you rely on its content or "
+                     "report it as done.")
+        pending = self.__dict__.setdefault("_pending_undo_notes", [])
+        pending.append(" ".join(lines))
+        self.save_checkpoint()
+
+    def _with_pending_undo_notes(self, content):
+        """*content* with the notes of undos made since the last user message in
+        front of it, which are then cleared. The notes ride inside the next
+        user message so the conversation never holds two user messages in a row."""
+        pending = self.__dict__.get("_pending_undo_notes")
+        if not pending:
+            return content
+        from localm.textguard import compose
+        notes = "\n".join(pending)
+        pending.clear()
+        return compose(notes, "\n\n", content)

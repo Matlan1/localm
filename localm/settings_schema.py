@@ -719,8 +719,8 @@ CORE_FIELDS: list = [
     # routes/config.py adds AFTER the admin_only strip, never cfg["mode"].
     SettingField("mode", Widget.SELECT, "Session persistence",
                  "What localm saves: privacy = nothing written automatically; log = a "
-                 "JSONL audit trail; full = log plus Markdown transcripts of chat, "
-                 "server and coder sessions (coder ones in the project).",
+                 "JSONL audit trail; full = log plus Markdown transcripts (the "
+                 "coder's in the project). The coder uses full until this is set.",
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
@@ -731,12 +731,17 @@ CORE_FIELDS: list = [
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("coder_mode", Widget.SELECT, "Coder persistence override",
-                 "Overrides Session persistence for the coder unless the project's "
-                 ".localcoder/config.toml sets a mode. An open session keeps its "
-                 "mode. The server's record only gets stricter. (inherit) = no "
-                 "override.",
+                 "Overrides Session persistence for the coder unless "
+                 ".localcoder/config.toml sets one. Open sessions keep theirs; the "
+                 "server's record only gets stricter. (inherit): Session persistence "
+                 "if set, or full.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
+    SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",
+                 "What privacy mode keeps. With media chosen, generated images, music "
+                 "and video stay in their History. Without it (default) they can be "
+                 "seen and saved while localm runs, then they are removed.",
+                 group="Privacy", options=["media"], tier=Tier.OWNER),
     SettingField("memory_enabled", Widget.TOGGLE, "Memory recall",
                  "Recall the durable facts localm has learned about you and add them to "
                  "the system prompt each chat turn. Off = keep the facts, but stop "
@@ -782,9 +787,9 @@ CORE_FIELDS: list = [
     # A small on-device model, loaded separately from the chat model. The known
     # keys are bge-small-en-v1.5 and nomic-embed-text-v1.5.
     SettingField("embedding_model", Widget.TEXT, "Embedding model",
-                 "A known key, registered name or GGUF path. Fetched on first use only "
-                 "when network access is allow; else use Download on the Knowledge or "
-                 "memory page. Until then search is by keyword.",
+                 "A known key, registered name or GGUF path. A missing key is fetched on "
+                 "first use under network allow (not set: only if no embedding model is "
+                 "registered), else with Download on Knowledge or memory.",
                  # Owner-only because branch 1 of resolve_embedding_model_path()
                  # returns a CALLER-CHOSEN filesystem path with no confined_*
                  # check, and that path is then handed to llama.cpp's native GGUF
@@ -930,6 +935,18 @@ CORE_FIELDS: list = [
                  "to Off also turns off update checks. Turn this on to let the "
                  "update channel through regardless.",
                  group="Updates", tier=Tier.OWNER),
+    SettingField("integrity_check_at_start", Widget.TOGGLE,
+                 "Check integrity at startup",
+                 "Compares localm's files with the list of the installed release each "
+                 "time localm starts. Off: nothing is read at startup; the check still "
+                 "runs when you ask for it.",
+                 group="Updates", tier=Tier.CONFIG_WRITE),
+    SettingField("integrity_notice", Widget.TOGGLE,
+                 "Show a notice when files differ",
+                 "When the check at startup finds files that differ from the release, "
+                 "localm shows a notice. Off: the check still runs and its result is "
+                 "still listed under Updates.",
+                 group="Updates", tier=Tier.CONFIG_WRITE),
     SettingField("plugins", Widget.HIDDEN, "Per-plugin config",
                  "Per-plugin settings (e.g. media output dirs). Managed by the "
                  "Plugins/Settings pages and plugin backends, not edited here.",
@@ -974,6 +991,13 @@ CORE_FIELDS: list = [
                  "grammar-capable backends only). If the model keeps answering with no "
                  "call, one retry allows only thinking and a call.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
+    SettingField("coder_tool_format", Widget.SELECT,
+                 "Coder tool-call format",
+                 "auto: write tool calls in the format the model's chat template "
+                 "teaches where localm supports it (Qwen3-Coder XML, no escaping), "
+                 "else JSON. json: always JSON.",
+                 group="Coder", owner="coder", options=["auto", "json"],
+                 tier=Tier.CONFIG_WRITE),
     # Recall is free; the write half is skipped in privacy mode and for shared
     # keys. Episodes are stored under the localm data dir, never inside the
     # project, and are managed with `localcoder --episodes` /
@@ -1598,7 +1622,13 @@ def _validate_one(key: str, val, field: SettingField, default):
         raise ValueError(f"{key}: {val!r} is not one of {field.options}")
 
     if widget == Widget.LIST:
-        return _to_str_list(key, val)
+        items = _to_str_list(key, val)
+        if field.options:
+            unknown = [i for i in items if i not in field.options]
+            if unknown:
+                raise ValueError(f"{key}: {unknown[0]!r} is not one of {field.options}")
+            items = [o for o in field.options if o in items]
+        return items
 
     if widget == Widget.PATHLIST:
         # A list of folder paths. Run each through the RAG indexer's hard floor
@@ -1930,8 +1960,11 @@ def schema_json(values: Optional[dict] = None, *, is_owner: bool = True) -> list
 
     A model-source credential field (``CREDENTIAL_KEYS``) also carries
     ``status_unknown``: True when its store file exists but could not be read,
-    in which case ``is_set`` and ``env_set`` are both False."""
-    from localm.config import DEFAULT_CONFIG
+    in which case ``is_set`` and ``env_set`` are both False.
+
+    A field of ``keys_kept_when_set`` also carries ``chosen``: whether somebody set
+    it, at whatever value; a null or blank value sent for it unsets it."""
+    from localm.config import DEFAULT_CONFIG, config_key_stored, keys_kept_when_set
     base = DEFAULT_CONFIG if values is None else values
     # The GUI's Media section skips group="Media" fields in the flat form and
     # shows per-plugin-mapped globals ONLY inside the per-plugin boxes, so it
@@ -1978,6 +2011,8 @@ def schema_json(values: Optional[dict] = None, *, is_owner: bool = True) -> list
             # or override alike - as solid, indistinguishable text.
             if f.key in DEFAULT_CONFIG:
                 d["shipped_default"] = DEFAULT_CONFIG[f.key]
+            if f.key in keys_kept_when_set():
+                d["chosen"] = values is not None and config_key_stored(f.key)
         if f.key == "binary_dir":
             try:
                 from localm.config import find_binary_dir

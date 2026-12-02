@@ -1,8 +1,10 @@
 # Privacy modes and diagnostics
 
 localm is offline-first and privacy-first: by default it saves nothing about your
-conversations. This page lists every mode and switch that controls what localm
-writes to disk, and exactly what each one does.
+chat conversations. The coder is the exception: like other coding agents it keeps
+its sessions by default (full mode, below), and privacy mode stays one setting
+away. This page lists every mode and switch that controls what localm writes to
+disk, and exactly what each one does.
 
 There are two independent dials for what gets WRITTEN, plus one network
 behaviour covered separately below:
@@ -31,18 +33,45 @@ the app under Settings > Privacy & data. The `--mode` flag works by setting the
 `LOCALM_MODE` environment variable for the process (and its children), so the two
 are one precedence level, not two. Precedence: `LOCALM_MODE` env (direct, or via
 `--mode`) > a project's `.localcoder/config.toml` `mode` (coder surface only) >
-per-surface config (`chat_mode` / `coder_mode`) > global config (`mode`) >
-**privacy** (the default). See `localm/audit.py`.
+per-surface config (`chat_mode` / `coder_mode`) > global config (`mode`) > the
+surface's default. See `localm/audit.py`.
+
+The defaults, when none of those names a mode:
+
+| Surface | Default |
+| --- | --- |
+| Chat (the app's chat page, `localm run`), the server and its API, media generation, the MCP server's own tools | **privacy** |
+| The coder (`localm coder` and its REPL, the app's Coder page, the MCP `run_coder_task` tool, scheduled coder jobs) | **full** |
+
+For the coder the global `mode` counts only once somebody has set it (in Settings,
+the desktop launcher, `localm config mode <value>` or `PATCH /v1/config`); setting
+it to `privacy` there makes the coder private too. Until then the coder records in
+full mode while everything else stays private. To keep only the coder private, set
+`coder_mode = privacy` (Settings > Privacy & data > Coder persistence override),
+`mode = "privacy"` in a project's `.localcoder/config.toml`, or pass
+`--mode privacy`. The desktop launcher's Coder box shows `full` until a mode is
+set, and the launcher saves only the boxes you pick.
 
 | Mode | What it saves automatically |
 | --- | --- |
-| **privacy** (default) | **Nothing automatic about your conversations** (see "What privacy mode does not cover" below). No session audit log, no transcript, no chat history on disk. Memory is not grown (no new facts written); existing memories are recalled only if you turn on "Allow memory recall in privacy mode". No automatic diagnostic traces either (see below). This is the "no traces" mode. |
+| **privacy** (default for chat and the server) | **Nothing automatic about your conversations** (see "What privacy mode does not cover" below). No session audit log, no transcript, no chat history on disk. Memory is not grown (no new facts written); existing memories are recalled only if you turn on "Allow memory recall in privacy mode". No automatic diagnostic traces either (see below). This is the "no traces" mode. |
 | **log** | A JSONL audit trail of chat traffic under `<data dir>/sessions/` (one record per exchange). No markdown transcript. |
-| **full** | Everything `log` does, PLUS a human-readable markdown transcript of each session. |
+| **full** (default for the coder) | Everything `log` does, PLUS a human-readable markdown transcript of each session. |
 
 Notes:
 - The mode is resolved per surface, so you can, for example, keep the coder in
   `log` while chat stays `privacy` (`coder_mode = log`).
+- What the coder keeps outside privacy mode: its audit log under
+  `<data dir>/sessions/`, a checkpoint per session so `--resume` and the Coder
+  page's "Continue last session" can continue it, lessons from past sessions on the
+  project (episodic memory, under the data dir), a cached project map, the REPL's
+  input history in the project's `.localcoder/repl_history`, and in full mode a
+  markdown transcript in the project's `.localcoder/sessions/`. Outside
+  privacy mode the coder may also reach an off-machine model that privacy mode
+  refuses: one from `LOCALCODER_URL`, one picked for a Coder page session, or a
+  configured cloud reviewer (a provider flag or `--url` typed on the command line
+  is allowed in every mode, with a warning in privacy mode). The shell-history
+  suppression listed below applies only in privacy mode.
 - The chat page in the app and `localm run` save conversations by the chat mode,
   and a coder session saves its own log and transcript by the coder mode.
 - The server's own audit log and transcript (`*_server.jsonl` / `*_server.md`)
@@ -56,9 +85,10 @@ Notes:
   in open mode); a scoped key's requests are recorded under the global mode,
   and the chat page opened with one follows the global mode too.
 - Images, music and video made from the chat page (`/imagine`, `/generate-music`,
-  `/generate-video`) follow the same rule: under `chat_mode = privacy` they get
-  no prompt sidecar and ComfyUI's own copy is removed, even when the global mode
-  keeps them. The automatic diagnostics the server decides on for such a request
+  `/generate-video`) follow the same rule: under `chat_mode = privacy` they are
+  not kept (see "Generated images, music and video" below), even when the global
+  mode keeps them. Under `chat_mode = log` or `full` with `mode = privacy` they
+  stay in the gallery with the saved chat, with no prompt sidecar. The automatic diagnostics the server decides on for such a request
   and its job are off unless you turned on `keep_diagnostics`: the finished job
   is not kept in the activity record, and a chat model the request or job loads,
   including the one reloaded after the job, gets no crash trace. A model or
@@ -68,10 +98,110 @@ Notes:
 - "Nothing written automatically" is the promise privacy mode makes; anything you
   do explicitly (saving a conversation, filing a bug report, `--debug`) is a
   deliberate action, not an automatic trace.
+- Changing the mode does not move anything across it. Switching the chat to
+  `privacy` does not delete conversations or session records saved earlier (the
+  app's chat sidebar says how many saved chats are still on disk). Switching from
+  `privacy` to `log` or `full` while the app is open does not save the
+  conversations held under privacy mode: they stay in that browser tab only, and
+  a message sent from one of them is still handled in privacy mode (with a scoped
+  key, whose requests follow the global mode, it is recorded under that mode).
+- The chat page reads the mode from the server before it writes anything to the
+  browser's storage, so a mode changed from a terminal applies to the next thing
+  the page would save. While the server cannot be reached, or does not answer
+  within 4 seconds, the last mode it reported stands.
+- In `log` and `full` mode the browser's storage holds a copy of recent
+  conversations and what you have typed, attached or queued but not sent. Each
+  entry belongs to one install and one key: another install at the same address
+  or another key does not see, save or remove it. Signing out, or signing in with
+  another key, removes what was kept for the old one; the other open tabs drop
+  what they hold and write none of it again. When the server no longer accepts
+  the key, an open tab also drops what it holds and writes nothing more; what was
+  kept before waits for the next sign-in. Privacy mode keeps none of it there and
+  empties what an earlier mode left; if the browser refuses that or does not
+  answer, the app says so and tries again until it succeeds.
+- When you delete a conversation in `log` or `full` mode, its id (a short code
+  made from the time it was started, no title or text) is added to
+  `chats/deleted-ids.txt`, so that another browser that still holds the
+  conversation does not save it again. If the file then cannot be removed, the
+  entry is taken back and the app says that the chat was not deleted. A
+  conversation whose file is missing
+  without such an entry is saved again from a browser that holds it. The newest
+  5000 to 10000 ids are kept.
 - In privacy mode, the interactive `localm run` chat and the coder REPL also
   suppress Python's own `readline` history, so what you type is not left
   behind in `~/.python_history` either. This is separate from and in addition
   to not writing a session transcript.
+
+### Generated images, music and video
+
+In privacy mode a generated image, track or clip is not kept unless you choose to:
+
+- **Keep in privacy mode** (`privacy_keep`, in Settings > Privacy & data beside the
+  session modes, or `localm config privacy_keep media`; `localm config privacy_keep ""`
+  turns it off again) is empty by default. With `media` in it, generated media stays in
+  its History in privacy mode as well, without the prompt sidecar. Only the owner can
+  change it. More kinds of data may join it later.
+- **Off (the default).** The result is generated into a folder of the running localm
+  process, `<data dir>/run/private-media/`, readable by your account only. While that
+  process runs it can be seen, played, downloaded, renamed, moved to a folder, used as
+  an input and upscaled; the Images, Music and Video pages list such results under the
+  page's result, not in History, and **Remove all now** deletes them at once. No
+  sidecar, owner index or other record of them is written, and the browser is told not
+  to store them. With several keys, a result can be seen, saved and used as an input only
+  by the key that made it and the owner; one made before any key existed is the owner's
+  once there is one. The folder is deleted when localm stops or
+  restarts; a generation still running then whose result is not to be kept is cancelled
+  first. Any other generation is not: a job in a ComfyUI you run goes on there, and the
+  built-in backends end with localm. After a crash, a killed
+  process or a closed console window it is deleted at the next start (`localm gui`,
+  `serve`, `run`, `mcp`, or `image`, `music` and `video` in privacy mode), and so is what a generation that does not end within 12
+  seconds of a stop writes after it. A file another program holds open at
+  that moment is reported in the log and tried again at the next start. Files are
+  deleted, not overwritten: recovery tools may find them on the disk.
+- On the pages, in the chat page and for `POST /v1/images/generations`, whether a result
+  is kept is decided when it is written: after a switch to privacy mode the result being
+  made and the rest of that request are not kept, nor are the job's files in ComfyUI.
+  Once a request is not kept it stays so. The result is then moved out of its History
+  folder and its sidecar deleted; when another program has the file open, it stays there
+  for its owner, the job's output names it, and it is deleted when localm stops or at its
+  next start. The commands (`localm image`, `music`, `video`
+  and `run`), the MCP tool and the coder decide when the generation starts.
+- **Saving always works**: the download and move actions, `-o` of `localm image`,
+  `localm music` and `localm video`, `output_path` of the MCP `generate_image` tool,
+  `/save-media` in `localm run`, and the coder's `generate_image` tool, which writes the
+  project file it was asked for. A result moved into a History folder belongs to the key
+  that made it, and its entry in the owner index is written then. Without `-o` the three
+  commands ask whether to save the result, and for another path while it cannot be saved;
+  with nobody at the terminal to ask they refuse before generating.
+  `POST /v1/images/generations` returns the image in the response and keeps none.
+- Media kept earlier, or made in `log` or `full` mode, is never touched.
+
+When ComfyUI makes the media, localm removes the job's files from ComfyUI's own output
+and temp folders and its history entry, also when the job fails or is cancelled, when
+localm stops or restarts, when the session turned private during it, and when ComfyUI's
+answer to the job did not arrive (a job sent in privacy mode is then looked for in its
+queue and history; for one sent before the switch the job's output says so). It
+deletes only files ComfyUI lists for that job whose content is what ComfyUI serves, in
+the output folder it can resolve (localm's own ComfyUI's folder, the ComfyUI output dir
+setting, or the `output` folder inside the ComfyUI folder) and the `temp` folder beside
+it. An output file that stays makes the job fail with "Output withheld" and the reason,
+and localm then keeps no file of it; a preview that stays in the temp folder is named in
+the job's output and is removed by ComfyUI when it next starts. A cancelled job has ten
+seconds to stop, and localm is at the end of a stop after 12: what ComfyUI writes after
+that stays there, and the job's output names the job. After a crash or a kill nothing is
+left to remove what ComfyUI holds: a job queued in a ComfyUI that keeps running stays
+there, with its files, the image it was given and its history entry, until you clear it.
+An image it was given stays while another running generation uses the same one.
+While a private job, or one that turned private, is in ComfyUI,
+`<data dir>/run/private-media/` notes its ComfyUI address and job id and nothing else.
+After a crash, or a stop that ComfyUI did not follow, the next start of the server says on
+its console that the job was cut off, and the app tells the owner once; until it has, the
+note stays and each start of the server tells it again. `localm image`, `music`, `video`,
+`run` and `mcp` do not tell it. What a ComfyUI you run
+yourself or on another machine writes elsewhere (its own log, files a custom node saves
+without listing them) is outside localm's control. With `media` in `privacy_keep` the
+output file and history entry of a finished job are still removed from ComfyUI; its other
+files stay, and so does what a failed or cancelled job left there.
 
 ### What privacy mode does not cover
 
@@ -93,6 +223,8 @@ yourself - and are written in every session mode, privacy included:
   defaults) is written to `prompts.json`.
 - **GUI uploads.** A file you upload for a model or tool to read is written
   to `<home>/uploads/`.
+- **Files the coder writes.** What the coder is asked to create or change in a
+  project, a generated image included, stays in the project.
 - **Download records.** A model download in progress is recorded in
   `<data dir>/pending-pulls/` so an interrupted one can be resumed. A record
   holds the model spec and options, its source URLs, sizes and digests, the
@@ -123,6 +255,29 @@ alone to leave nothing behind, know that a job you scheduled, a document you
 indexed, a persona you saved, a file you uploaded, a model download that
 stopped before it finished, or a ComfyUI localm started still lands on disk.
 
+localm also keeps its own operational files in every mode. They hold no prompt,
+reply or generated content, but they can show that localm ran, when, and with
+which models:
+
+- **Model facts.** `<data dir>/model_meta.json` holds the file name, size, change
+  time and layer count of every model file loaded (the newest 256), so a later load
+  needs no new measurement. `registry.json` lists the models you added.
+- **Running operations.** While a background operation runs (a generation, a model
+  download), `<data dir>/activity/<pid>-<run>.json` holds its kind, label, start time,
+  process id and the id of the key that started it. In privacy mode its row is removed
+  when it ends, unless "Keep diagnostics" is on; a server that dies leaves it, and the
+  next start reports the operation as interrupted.
+- **Coordination files.** `<data dir>/run/` holds the running instance's entry, locks
+  that keep two localm processes from loading models at once (`run/gpu-lease/`), the
+  address and id of a private ComfyUI job in progress and the name of a History file that
+  could not be deleted yet (`run/private-media/`), and the
+  crash marker of the running server, removed at a normal stop.
+- **Caches.** `<data dir>/cache/` holds what the GPU driver compiles for a model
+  (`cache/comgr` on AMD ROCm) and package and download caches. On AMD ROCm the driver
+  also makes empty `comgr-<pid>-...` folders in the temp folder; localm removes those of
+  its own processes when they end, or at its next start (`<data dir>/run/comgr-temp/`
+  lists the running ones by process id and start time).
+
 ### Another localm instance answering for this one
 
 A chat can be answered by another localm instance on this machine that
@@ -138,6 +293,48 @@ mode, when it reports one), a routed job fails saying so, and the MCP server
 loads the model itself. Reached with any other key, that instance records at
 its own mode as checked before each request, so a change it makes to its own
 mode while a request is running is not covered.
+
+`localm coder` run for another project folder can also use the model another
+instance of the same home has loaded (see `docs/cli.md`). That is a client
+request to that instance, like the coder's attach to the instance of its own
+folder: the request names the session mode of the coder run, and the instance
+records at its own mode, no less private than that. Its project folder is shown
+only to the local operator.
+
+### The list of running processes
+
+In every session mode each running localm process, and each long-lived program it
+starts (ComfyUI, a coder shell, an MCP server), has one small file in `.localm-run/`
+in the install folder: its process id, when it started, what kind of process it is,
+the process that started it and the process ids of programs it opened for you (a web
+browser), never a command line, an environment or any content; the file also holds one
+number made from the ids of this machine and this folder, which is the same for no
+other folder; the file stays when the process ends and is deleted by a localm process
+that starts later, or that asks which processes run (one written by another machine or
+container, copied here with the folder, or, on a Linux system without a machine id,
+left from before a restart, stays). When `localm/procs.py` cannot be loaded at a start,
+the start repairs it in every session mode: it downloads the signed build of the installed
+version into `updates/integrity-repair/` in the data folder and deletes it after writing
+the damaged files back, or, for a missing Python package, runs the repair of the installed
+parts, which keeps a copy of the venv in `updates/` while it reinstalls the packages and
+deletes it after. A process that waits while an update of localm is
+not finished has an empty file in `.localm-update/` named after its process id and start
+time until it goes on; one that was ended while it waited leaves that file until the
+update is put back. After an older localm (0.3.2 to 0.3.4b4) installed this version with
+its own updater, the starts that check that update write, in every session mode:
+`.localm-update/checked.json` in the install folder (this version; the version text,
+size, times and file id of the `VERSION` file in that updater's backup; whether the
+checks passed, whether that backup was this install's, removed or is being put back;
+when the checks first ran; and the reason each failed check gives: the paths of release
+files that are missing or differ, the package requirements the venv lacks, the last
+lines this version printed when it did not start, and error messages, which can name
+folders on this computer; never a file's content); `.localm-update/checking.lock` while
+a start runs them (its process id and start time, a random token and a hashed id of this
+computer, as every localm lock file holds); and in the data folder
+`updates/update-result.json` (the two versions, the outcome, that reason and the install
+folder). After the previous version was put back, that reason is also written into
+`updates/runtime-update.json` and `updates/components-update.json`, where the previous
+version shows it.
 
 ---
 
@@ -271,6 +468,12 @@ the standalone reporter cannot read the setting (no `config.json` in the data
 directory yet, or one it cannot parse) it asks before sending, with no as the
 default, and sends nothing without a terminal; `--send-anyway` answers that
 question with yes.
+
+**Feedback and suggestions carry no diagnostics.** Settings > System > Feedback and
+Suggestion, and `localm feedback`, save and send only the text you write, the localm
+version and which of the two it is: no log, model, configuration, environment or
+browser details. The text goes through the same redaction, the same review or prompt
+and the same Network access rule, and becomes a public GitHub issue when sent.
 
 **What is redacted from a report:**
 - Your home directory, replaced by `~`, and your account name wherever it is

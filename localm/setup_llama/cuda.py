@@ -283,8 +283,8 @@ _CUDA_RUNTIME_PIN = {
         "d7d51055f161b317c7105ddaae90e71eda059026074ffef93cf7cde2886bfe72"),
     "nvidia-cuda-runtime": ("13.5.37",
         "df2b79a8852f10d1fef8c848489c49eebb5754051bf870202a862831412b179d"),
-    "nvidia-cublas": ("13.10.0.20",
-        "dcc6d63884c53d07e267ce7e6feac17b2538cebaafec5db865736c3e28e4dc84"),
+    "nvidia-cublas": ("13.10.1.6",
+        "0f26cf49a81377fd96f519e28fd56c5f638a2581f303d531f60e633fb222e1ea"),
 }
 
 
@@ -661,7 +661,10 @@ def check_staged_cuda_runtime(target: Path, allow_no_gpu: bool = False) -> tuple
             f"the host driver {info.driver_version or 'version unknown'} supports CUDA "
             f"{info.cuda_capability}, and the {line} runtime needs {need[0]}.{need[1]} "
             "or newer. Update the host NVIDIA driver."]
-    ok, detail = _sl._native_gpu_loads_ok()
+    try:
+        ok, detail = _sl._native_gpu_loads_ok()
+    except _sl.LoadTestNotRun as e:
+        return False, [str(e)]
     if not ok:
         return False, [f"the {line} runtime did not load for {gpu}: {detail}"]
     return True, [f"CUDA runtime ({line}) loaded for {gpu}"]

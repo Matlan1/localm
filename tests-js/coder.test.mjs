@@ -209,3 +209,19 @@ test("rejected-2-shell CONTROL: an APPROVED call keeps both cards (output still 
   assert.equal(feedEl.querySelectorAll(".confirm-card").length, 1);
   assert.match(feedEl.querySelector(".confirm-card").textContent, /Approved run_shell/);
 });
+
+test("approval-timeout: a timed-out approval keeps its tool card, unlike a rejection", () => {
+  const { window } = loadApp({ fetchImpl: okFetch() });
+  const feedEl = window.document.createElement("div");
+  const s = { info: { id: "z" }, feedEl, liveBody: null, liveText: "",
+             pendingCards: [], confirmCards: new Map() };
+  window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: { command: "ls" } });
+  window.handleCoderEvent(s, { type: "confirm_request", confirm_id: "c3", tool: "run_shell", args: {} });
+  window.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "c3", approved: false, timed_out: true });
+  window.handleCoderEvent(s, { type: "tool_result", tool: "run_shell", ok: false,
+                              summary: "approval timed out", output: "run_shell was not run: nobody answered" });
+
+  const cards = feedEl.querySelectorAll(".tool-card");
+  assert.equal(cards.length, 1, "only the rejected literal drops the tool card");
+  assert.match(cards[0].textContent, /approval timed out/);
+});

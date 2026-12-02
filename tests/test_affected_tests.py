@@ -11,11 +11,19 @@ still registers, and the files that affect everything. A dependency change in
 pyproject.toml and uv.lock is pinned against a small lock of its own: a locked
 bump, a transitive bump, a requirement change, a reordered table, the changes
 that still affect every test, a dev-only tool, and an installed distribution
-imported under another name. The command line's output shape and its
+imported under another name. A runtime dependency no module imports by name
+selects the tests of the modules that spell it in a string literal or sit in
+a plugin whose manifest requires an extra declaring it, through a removed or
+a transitive package too, and the tests reading the dependency set when no
+module uses it; a dependency most tests reach stays wide and is named. The
+command line's output shape and its
 wide-selection exit status are pinned too. The last section binds the selector
 to the real tree: a change to the route whose dropped field motivated it
 selects the test that reads that route, the real dependency files parse, and a
-locked uvicorn bump selects the tests that reach it and stays targeted.
+locked uvicorn bump selects the tests that reach it and stays targeted. A
+change to localm/config.py that only adds DEFAULT_CONFIG keys selects the tests
+that read the table and the ones naming a new key, and any other change to it,
+a key addition beside a changed default included, selects every importer.
 """
 
 import importlib.util
@@ -621,10 +629,22 @@ def test_an_unparsable_lock_affects_every_test(dep_repo):
     assert _everything(mod, _select(mod, ["uv.lock"]), "uv.lock")
 
 
-def test_a_runtime_dependency_nothing_imports_or_names_affects_every_test(dep_repo):
+def test_a_runtime_dependency_nothing_uses_selects_the_tests_reading_the_dependency_set(dep_repo):
     mod, root = dep_repo
     _bump(root, "runtimeonly", "1.0.0", "1.0.1")
-    assert _everything(mod, _select(mod, ["uv.lock"]), "uv.lock")
+    assert _select(mod, ["uv.lock"]) == {"tests/test_reads_pyproject.py": [
+        "names pyproject.toml, which declares or locks runtimeonly: no module a test reaches "
+        "uses runtimeonly: changed dependency runtimeonly"]}
+
+
+def test_a_runtime_dependency_nothing_uses_affects_every_test_when_no_test_reads_the_set(dep_repo):
+    mod, root = dep_repo
+    (root / "tests" / "test_reads_pyproject.py").unlink()
+    _git(root, "commit", "-qam", "no test reads pyproject.toml")
+    _bump(root, "runtimeonly", "1.0.0", "1.0.1")
+    selected = _select(mod, ["uv.lock"])
+    assert set(selected) == set(mod.Graph().test_files)
+    assert all(r == ["every test file: uv.lock changed"] for r in selected.values())
 
 
 def test_a_dev_only_dependency_nothing_imports_or_names_selects_no_test(dep_repo):
@@ -666,19 +686,20 @@ def test_a_runtime_dependency_only_the_root_conftest_imports_reaches_every_test(
                      "changed dependency runtimeonly"] for r in selected.values())
 
 
-def test_a_runtime_dependency_only_a_script_imports_affects_every_test(dep_repo):
+def test_a_runtime_dependency_only_a_script_imports_selects_the_tests_naming_the_script(dep_repo):
     mod, root = dep_repo
     (root / "scripts" / "tool.py").write_text("import runtimeonly\nprint('tool')\n",
                                                encoding="utf-8")
     _git(root, "commit", "-qam", "tool imports runtimeonly")
     _bump(root, "runtimeonly", "1.0.0", "1.0.1")
-    assert _everything(mod, _select(mod, ["uv.lock"]), "uv.lock")
+    assert _select(mod, ["uv.lock"]) == {"tests/test_tool.py": [
+        "names scripts.tool, which imports runtimeonly: changed dependency runtimeonly"]}
 
 
 def test_an_installed_distributions_import_name_finds_its_importers(dep_repo, monkeypatch):
     mod, root = dep_repo
     _bump(root, "fancy-dist", "1.0.0", "2.0.0")
-    assert _everything(mod, _select(mod, ["uv.lock"]), "uv.lock")
+    assert set(_select(mod, ["uv.lock"])) == {"tests/test_reads_pyproject.py"}
     monkeypatch.setattr(mod, "_installed", lambda: {"fancymod": ["Fancy-Dist"], "other": ["x"]})
     assert _select(mod, ["uv.lock"]) == {"tests/test_fancy.py": [
         "imports localm.fancy, which imports fancy-dist: changed dependency fancy-dist"]}
@@ -693,6 +714,159 @@ def test_cli_a_locked_bump_is_a_targeted_selection(dep_repo):
         "tests/test_server.py  # imports localm.server, which imports webkit-srv: "
         "changed dependency webkit-srv"]
     assert "1 of 16 test files affected by 1 changed file(s)" in out.stderr
+
+
+_LAZY_LOCK = """
+[[package]]
+name = "audiolib"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "librosa"
+version = "0.11.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "audiolib" },
+]
+
+[[package]]
+name = "soundy"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "whisperish"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+"""
+
+_LAZY_FILES = {
+    "localm/music.py": 'SHIPPED = ("librosa>=0.11", "numpyish")\n',
+    "localm/audio.py": ('import importlib\n\n_MODULE = "soundy"\n\n\n'
+                        "def load():\n    return importlib.import_module(_MODULE)\n"),
+    "localm/plugins/builtin/voicey/plugin.toml": (
+        '[plugin]\nname = "voicey"\nrequires_extras = ["voice"]\n'),
+    "localm/plugins/builtin/voicey/plug.py": "def register():\n    return 'voicey'\n",
+    "localm/coder.py": "def run():\n    return 'coder'\n",
+    "tests/test_music.py": "import localm.music\n\n\ndef test_music():\n    assert localm.music\n",
+    "tests/test_audio.py": "import localm.audio\n\n\ndef test_audio():\n    assert localm.audio\n",
+    "tests/test_voicey.py": ("import localm.plugins.builtin.voicey.plug\n\n\n"
+                             "def test_voicey():\n    assert localm.plugins.builtin.voicey.plug\n"),
+    "tests/test_coder.py": "import localm.coder\n\n\ndef test_coder():\n    assert localm.coder\n",
+}
+
+
+@pytest.fixture
+def lazy_repo(dep_repo):
+    """dep_repo plus runtime dependencies no module imports by name: librosa
+    (and audiolib under it), spelled in a requirement literal of
+    localm/music.py; soundy, imported through a module-level string; and
+    whisperish, declared by the voice extra a plugin manifest requires. A
+    coder module and its test use none of them. Committed."""
+    mod, root = dep_repo
+    _edit(root, "pyproject.toml", 'pdf = ["pdfkit2>=2"]',
+          'pdf = ["pdfkit2>=2"]\nhf = ["librosa>=0.11", "soundy>=1"]\nvoice = ["whisperish>=1"]')
+    with (root / "uv.lock").open("a", encoding="utf-8") as fh:
+        fh.write(_LAZY_LOCK)
+    for rel, src in _LAZY_FILES.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(src, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "lazily used dependencies")
+    return mod, root
+
+
+def test_a_lock_change_moving_only_a_package_spelled_in_a_string_selects_its_users_tests(lazy_repo):
+    mod, root = lazy_repo
+    _bump(root, "librosa", "0.11.0", "1.0.1")
+    assert _select(mod, ["uv.lock"]) == {"tests/test_music.py": [
+        "imports localm.music, which names librosa in a string literal: changed dependency librosa"]}
+    assert "tests/test_coder.py" not in _select(mod, ["uv.lock"], depth=1)
+
+
+def test_a_removed_package_selects_the_tests_of_the_package_that_dropped_it(lazy_repo):
+    mod, root = lazy_repo
+    _edit(root, "uv.lock", '[[package]]\nname = "audiolib"\nversion = "3.1.0"\n'
+          'source = { registry = "https://pypi.org/simple" }\n\n', "")
+    _edit(root, "uv.lock", 'dependencies = [\n    { name = "audiolib" },\n]\n', "")
+    _bump(root, "librosa", "0.11.0", "1.0.1")
+    py = (root / "pyproject.toml").read_text(encoding="utf-8")
+    changed, _, _ = mod.dependency_change(py, py, _git(root, "show", "HEAD:uv.lock"),
+                                          (root / "uv.lock").read_text(encoding="utf-8"))
+    assert changed == {"audiolib", "librosa"}
+    assert _select(mod, ["uv.lock"]) == {"tests/test_music.py": [
+        "imports localm.music, which names librosa in a string literal: changed dependency librosa"]}
+
+
+def test_a_transitive_bump_selects_the_tests_of_the_lazily_used_package_above_it(lazy_repo):
+    mod, root = lazy_repo
+    _bump(root, "audiolib", "3.1.0", "3.2.0")
+    assert _select(mod, ["uv.lock"]) == {"tests/test_music.py": [
+        "imports localm.music, which names librosa in a string literal: "
+        "dependency librosa (it depends on a changed package)"]}
+
+
+def test_a_package_imported_through_a_string_selects_the_tests_of_its_importer(lazy_repo):
+    mod, root = lazy_repo
+    _bump(root, "soundy", "1.0.0", "1.1.0")
+    assert _select(mod, ["uv.lock"]) == {"tests/test_audio.py": [
+        "imports localm.audio, which names soundy in a string literal: changed dependency soundy"]}
+
+
+def test_a_package_of_an_extra_a_plugin_manifest_requires_selects_the_plugins_tests(lazy_repo):
+    mod, root = lazy_repo
+    _bump(root, "whisperish", "1.0.0", "1.1.0")
+    assert _select(mod, ["uv.lock"]) == {"tests/test_voicey.py": [
+        "imports localm.plugins.builtin.voicey.plug, which is in a plugin that requires the voice "
+        "extra, which declares whisperish: changed dependency whisperish"]}
+
+
+def test_a_dependency_most_tests_reach_stays_wide_and_is_named(lazy_repo):
+    mod, root = lazy_repo
+    _edit(root, "pyproject.toml", '"Fancy-Dist>=1"]', '"Fancy-Dist>=1", "heavynum>=1"]')
+    with (root / "uv.lock").open("a", encoding="utf-8") as fh:
+        fh.write('\n[[package]]\nname = "heavynum"\nversion = "1.0.0"\n'
+                 'source = { registry = "https://pypi.org/simple" }\n')
+    (root / "localm" / "core.py").write_text("import heavynum\n", encoding="utf-8")
+    for i in range(8):
+        (root / "tests" / f"test_heavy_{i}.py").write_text(
+            "import localm.core\n\n\ndef test_heavy():\n    assert localm.core\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "a dependency most tests reach")
+    _bump(root, "heavynum", "1.0.0", "2.0.0")
+    selected = _select(mod, ["uv.lock"])
+    assert set(selected) == {f"tests/test_heavy_{i}.py" for i in range(8)}
+    out = _run_cli(root, "--files", "uv.lock")
+    assert out.returncode == 3, out.stderr
+    assert "8 of 28 test files affected" in out.stderr
+    assert "dependency heavynum selects 8 of 28 test files" in out.stderr
+
+
+def test_an_unparsable_lock_stays_wide_and_names_no_dependency(lazy_repo):
+    mod, root = lazy_repo
+    (root / "uv.lock").write_text("[[package\n", encoding="utf-8")
+    selected = _select(mod, ["uv.lock"])
+    assert set(selected) == set(mod.Graph().test_files)
+    assert all(r == ["every test file: uv.lock changed"] for r in selected.values())
+    out = _run_cli(root, "--files", "uv.lock")
+    assert out.returncode == 3, out.stderr
+    assert "20 of 20 test files affected" in out.stderr
+    assert "dependency " not in out.stderr
+
+
+@pytest.mark.parametrize("source, expected", [
+    ('X = "librosa"', {"librosa"}),
+    ('X = ("mir_eval; sys_platform != \'win32\'", "open-clip-torch>=3")', {"mir-eval", "open-clip-torch"}),
+    ('X = "uv[tools]==0.9"', {"uv"}),
+    ('X = "uv pip install"', set()),
+    ('X = "Error: librosa"', set()),
+    ('X = "localm.config"', {"localm-config"}),
+    ("X = (", set()),
+])
+def test_named_distributions_reads_whole_names_and_requirements_only(source, expected):
+    assert _load().named_distributions(source) == expected
 
 
 # --------------------------------------------------------------------------- #
@@ -1114,3 +1288,213 @@ def test_real_tree_a_version_bump_is_a_targeted_selection(monkeypatch):
     assert "tests/test_updater.py" in selected
     assert "tests/test_changelog_endpoint.py" in selected
     assert 0 < len(selected) <= 0.25 * len(graph.test_files)
+
+
+# --------------------------------------------------------------------------- #
+#  localm/config.py: a change that only adds DEFAULT_CONFIG keys              #
+# --------------------------------------------------------------------------- #
+
+_CONFIG = (
+    '"""Config."""\n'
+    "import os\n\n"
+    "DEFAULT_CONFIG: dict = {\n"
+    "    # The first key.\n"
+    '    "alpha": 1,\n'
+    '    "beta": [\n'
+    "        1,\n"
+    "        2,\n"
+    "    ],\n"
+    '    "gamma": "x",\n'
+    "}\n\n\n"
+    "def load():\n"
+    "    return dict(DEFAULT_CONFIG)\n")
+_CONFIG_FILES = {
+    "localm/config.py": _CONFIG,
+    "localm/user.py": "from localm import config\n",
+    "tests/test_config_table.py": "def test_table():\n    assert True\n",
+    "tests/test_settings_form.py": "def test_form():\n    assert True\n",
+    "tests/test_uses_validator.py": (
+        "def test_validator(monkeypatch):\n"
+        "    monkeypatch.setattr('localm.x.validate_update', None)\n"),
+    "tests/test_names_schema.py": "def test_schema():\n    assert 'localm.settings_schema'\n",
+    "tests/test_reads_defaults.py": (
+        "from localm.config import DEFAULT_CONFIG\n\n\n"
+        "def test_defaults():\n    assert DEFAULT_CONFIG\n"),
+    "tests/test_names_new_key.py": "def test_key():\n    assert {'brand_new_key': 1}\n",
+    "tests/test_names_longer_key.py": "def test_key():\n    assert {'brand_new_key_extra': 1}\n",
+    "tests/test_imports_config.py": "import localm.config\n\n\ndef test_c():\n    assert localm.config\n",
+    "tests/test_user.py": "import localm.user\n\n\ndef test_u():\n    assert localm.user\n",
+}
+_CONFIG_READERS = {
+    "tests/test_config_table.py", "tests/test_settings_form.py", "tests/test_uses_validator.py",
+    "tests/test_names_schema.py", "tests/test_reads_defaults.py",
+}
+_ADD_KEY = ('    "alpha": 1,\n', '    "alpha": 1,\n    # A new key.\n    "brand_new_key": True,\n')
+
+
+@pytest.fixture
+def config_repo(repo):
+    """The base checkout plus a localm/config.py with a DEFAULT_CONFIG table, a
+    module importing it, and tests that read the table, name a key, or only
+    import the module."""
+    mod, root = repo
+    for rel, src in _CONFIG_FILES.items():
+        (root / rel).write_text(src, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "config")
+    return mod, root
+
+
+def _module_wide(selected):
+    return ("imports localm.config" in selected.get("tests/test_imports_config.py", [])
+            and not any("adds DEFAULT_CONFIG keys only" in why
+                        for whys in selected.values() for why in whys))
+
+
+def test_a_config_key_addition_selects_the_table_readers_and_the_tests_naming_the_key(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    for depth in (0, 1):
+        selected = _select(mod, ["localm/config.py"], depth=depth)
+        assert set(selected) == _CONFIG_READERS | {"tests/test_names_new_key.py"}, depth
+    assert selected["tests/test_names_new_key.py"] == [
+        "names the new key brand_new_key: localm/config.py adds DEFAULT_CONFIG keys only"]
+    assert selected["tests/test_reads_defaults.py"] == [
+        "names DEFAULT_CONFIG: localm/config.py adds DEFAULT_CONFIG keys only"]
+    assert selected["tests/test_config_table.py"] == [
+        "a config or settings test: localm/config.py adds DEFAULT_CONFIG keys only"]
+
+
+def test_a_changed_config_default_selects_every_importer(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", '"alpha": 1,', '"alpha": 2,')
+    selected = _select(mod, ["localm/config.py"], depth=1)
+    assert _module_wide(selected)
+    assert "tests/test_user.py" in selected
+
+
+def test_a_removed_config_key_selects_every_importer(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", '    "gamma": "x",\n', "")
+    assert _module_wide(_select(mod, ["localm/config.py"]))
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    assert _module_wide(_select(mod, ["localm/config.py"]))
+
+
+def test_a_code_change_in_the_config_module_selects_every_importer(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", "return dict(DEFAULT_CONFIG)", "return DEFAULT_CONFIG")
+    assert _module_wide(_select(mod, ["localm/config.py"]))
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    assert _module_wide(_select(mod, ["localm/config.py"]))
+
+
+def test_a_config_key_added_beside_a_changed_default_selects_every_importer(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    _edit(root, "localm/config.py", '"gamma": "x",', '"gamma": "y",')
+    assert _module_wide(_select(mod, ["localm/config.py"]))
+
+
+def test_a_config_key_addition_beside_another_change_keeps_that_changes_selection(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    _edit(root, "localm/b.py", "return 1", "return 2")
+    selected = _select(mod, ["localm/config.py", "localm/b.py"])
+    assert set(selected) == _CONFIG_READERS | {"tests/test_names_new_key.py", "tests/test_b.py",
+                                               "tests/test_patch.py"}
+
+
+def test_the_config_readers_never_make_max_share_leave_out_another_changes_importer(config_repo):
+    mod, root = config_repo
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    _edit(root, "localm/b.py", "return 1", "return 2")
+    graph = mod.Graph()
+    assert len(graph.test_files) == 19
+    held = {}
+    selected = mod.select(["localm/config.py", "localm/b.py"], graph, depth=1, max_share=0.45, held=held)
+    assert selected["tests/test_a.py"] == ["imports localm.a (1 hop(s) from a change)"]
+    assert held == {}
+    assert _CONFIG_READERS <= set(selected)
+
+
+def test_a_config_key_addition_already_committed_is_seen_from_its_base(config_repo):
+    mod, root = config_repo
+    base = _git(root, "rev-parse", "HEAD").strip()
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    _git(root, "commit", "-qam", "key")
+    selected = _select(mod, ["localm/config.py"], base_ref=base)
+    assert "tests/test_names_new_key.py" in selected
+    assert "tests/test_imports_config.py" not in selected
+    assert _module_wide(_select(mod, ["localm/config.py"]))
+
+
+_ADDED_INSIDE = _CONFIG.replace('    "gamma": "x",\n', '    "gamma": "x",\n    # New.\n    "delta": 0,\n')
+
+
+@pytest.mark.parametrize(("old", "new", "expected"), [
+    (_CONFIG, _ADDED_INSIDE, {"delta"}),
+    (_CONFIG, _CONFIG.replace("    # The first key.\n", '    "zeta": None,\n    # The first key.\n'),
+     {"zeta"}),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": 0,\n    "eps": {\n        "a": 1,\n    },\n}\n'),
+     {"delta", "eps"}),
+    (_CONFIG, _CONFIG, None),
+    (_CONFIG, _CONFIG.replace("    # The first key.\n", "    # The first key.\n    # More.\n"), None),
+    (_CONFIG, _CONFIG.replace("# The first key.", "# The first setting."), None),
+    (_CONFIG, _CONFIG.replace('"""Config."""', '"""Config module."""'), None),
+    (_CONFIG, _CONFIG.replace("import os\n", "import os\n# A comment.\n"), None),
+    (_CONFIG, _ADDED_INSIDE.replace("import os\n", "import os\nimport re\n"), None),
+    (_CONFIG, _ADDED_INSIDE.replace("# The first key.", "# The first setting."), None),
+    (_CONFIG, _ADDED_INSIDE.replace("import os\n", "import os\n# A comment.\n"), None),
+    (_CONFIG, _ADDED_INSIDE.replace("def load():", "def load():  # Reads the table."), None),
+    (_CONFIG, _CONFIG.replace("        2,\n", "        2,\n        3,\n"), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "alpha": 5,\n}\n'), None),
+    (_CONFIG, _CONFIG.replace('    "gamma": "x",\n', '    "delta": 0,\n    "gamma": "x",\n'), {"delta"}),
+    (_CONFIG, _CONFIG.replace('    "alpha": 1,\n', "").replace('    "gamma": "x",\n',
+                                                                '    "gamma": "x",\n    "alpha": 1,\n'),
+     None),
+    (_CONFIG, _CONFIG.replace("}\n", '    **OTHER,\n    "delta": 0,\n}\n'), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": 0,\n}\nDEFAULT_CONFIG = {}\n'), None),
+    (_CONFIG, _CONFIG.replace('    "gamma": "x",\n', '    "gamma": "x",\n    "delta": 0,\n}\nX = 1\nY = {\n'),
+     None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": (\n'), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": {"a": [1, -2.5, None, (True, "x")]},\n}\n'),
+     {"delta"}),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": (OTHER := ()),\n}\n'), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": os.getcwd(),\n}\n'), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": OTHER,\n}\n'), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": [OTHER],\n}\n'), None),
+    (_CONFIG, _CONFIG.replace("}\n", '    "delta": lambda: 0,\n}\n'), None),
+    ("", _ADDED_INSIDE, None),
+    (_CONFIG.replace("DEFAULT_CONFIG: dict = {", "DEFAULT_CONFIG = dict({").replace("}\n\n\n", "})\n\n\n"),
+     _ADDED_INSIDE.replace("DEFAULT_CONFIG: dict = {", "DEFAULT_CONFIG = dict({").replace("}\n\n\n", "})\n\n\n"),
+     None),
+])
+def test_config_key_additions_reports_only_a_pure_key_addition(old, new, expected):
+    assert _load().config_key_additions(old, new) == expected
+
+
+def test_config_key_additions_reads_crlf_and_lf_texts_alike():
+    crlf = _ADDED_INSIDE.replace("\n", "\r\n")
+    assert _load().config_key_additions(_CONFIG, crlf) == {"delta"}
+
+
+def test_real_tree_a_config_key_addition_is_a_targeted_selection(monkeypatch):
+    mod = _load()
+    real_read, real_read_at = mod._read, mod._read_at
+    anchor = '    "plugins_enabled": [],\n'
+    source = real_read("localm/config.py")
+    assert source.count(anchor) == 1
+    added = source.replace(anchor, anchor + "    # A new key.\n    \"selector_probe_key\": False,\n")
+    monkeypatch.setattr(mod, "_read", lambda rel: added if rel == "localm/config.py" else real_read(rel))
+    monkeypatch.setattr(mod, "_read_at", lambda ref, rel: real_read_at("HEAD", rel))
+    graph = mod.Graph()
+    selected = mod.select(["localm/config.py"], graph, depth=1, base_ref="HEAD", max_share=0.25)
+    assert "tests/test_settings_schema.py" in selected
+    assert "tests/test_config_validation.py" in selected
+    assert "tests/test_config_schema_endpoint.py" in selected
+    assert "tests/test_check_hygiene.py" in selected
+    assert 0 < len(selected) <= 0.25 * len(graph.test_files)
+    changed = source.replace('"plugins_enabled": [],', '"plugins_enabled": ["chat"],')
+    monkeypatch.setattr(mod, "_read", lambda rel: changed if rel == "localm/config.py" else real_read(rel))
+    assert len(mod.select(["localm/config.py"], graph)) > 0.25 * len(graph.test_files)

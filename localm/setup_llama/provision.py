@@ -10,7 +10,9 @@ from pathlib import Path
 from typing import Optional
 
 import click
+from rich.markup import escape
 
+from localm.debuglog import logger
 from localm.setup_llama._common import console
 from localm.setup_llama.pins import _PINNED_TAG
 from localm.setup_llama.download import _human_mb, ArtifactError
@@ -287,6 +289,15 @@ def _sycl_backend_note() -> str:
     return "Intel oneAPI build (needs the oneAPI runtime present)"
 
 
+def _hip_backend_note() -> str:
+    """Describe the hip build's runtime dependency for the current OS: on
+    Windows setup adds AMD's ROCm libraries (hip_libraries.py); the Linux
+    build needs a system ROCm/HIP runtime."""
+    if sys.platform == "win32":
+        return "AMD ROCm build + ROCm libraries from AMD's packages"
+    return "AMD ROCm build (needs the ROCm/HIP runtime present)"
+
+
 # Backends that only make sense on their GPU: a build that loads but registers
 # no GPU device runs on the CPU, which counts as not loading.
 _GPU_REQUIRED_BACKENDS = frozenset({"cuda", "hip", "sycl", "amd-rocm"})
@@ -307,11 +318,25 @@ def _chosen_backend_loads(chosen: str) -> tuple:
     return False, f"it loaded but {gpu_detail.removeprefix('the runtime loaded but ')}"
 
 
+# Exit status of ``setup-llama --only`` for a build that was placed and does not work
+# on this machine.
+BUILD_UNUSABLE_EXIT = 79
+
+
+def _refuse_other_backend(chosen: str, why: str, code: int) -> None:
+    """Exit for ``--only``: say that *chosen* is not used here and *why*, and
+    log it."""
+    logger.info("setup-llama: the %s build is not used (--only): %s", chosen, why)
+    console.print(f"[red]The {chosen} build is not used:[/red] {escape(why)}")
+    sys.exit(code)
+
+
 def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
                              with_cudart: bool, assume_yes: bool = False,
                              cuda_line: str = _CUDA_LINE,
                              failure: Optional[list] = None,
-                             explicit: bool = True) -> tuple[str, Optional[str]]:
+                             explicit: bool = True,
+                             only: bool = False) -> tuple[str, Optional[str]]:
     """Provision *chosen* and prove it loads. If it does not load, NEVER swap the
     user's pick silently (the never-override rule): inform WHY, then OFFER the
     universal Vulkan build when interactive (or fall back with a LOUD warning when
@@ -328,6 +353,10 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
 
     *cuda_line* is the CUDA asset line to fetch when *chosen* is 'cuda' (see
     NvidiaInfo.cuda_line); irrelevant otherwise.
+
+    *only*: no other build and no other backend is tried; the command exits with
+    BUILD_UNUSABLE_EXIT when *chosen* was placed and does not work here, and with 1
+    when it could not be placed.
 
     *failure*, when given, receives the reason *chosen* could not be used
     whenever another backend is returned. *explicit* False means auto picked
@@ -367,13 +396,14 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
         "amd-rocm": "self-contained AMD ROCm build (RX 6000 / 7000 / 9000)",
         "cuda": "NVIDIA CUDA build + self-contained runtime",
         "sycl": _sycl_backend_note(),
-        "hip": "AMD ROCm build (needs the ROCm/HIP runtime present)",
+        "hip": _hip_backend_note(),
         "cpu": "CPU-only build (no GPU)",
         "metal": "Apple Silicon (Metal) build",
     }
     console.print(f"[dim]Backend:[/dim] [bold]{chosen}[/bold]  ({notes.get(chosen, chosen)})")
 
     provisioned = True
+    provision_error = ""
     try:
         _try(chosen, with_cudart)
     except click.exceptions.Abort:
@@ -388,13 +418,13 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
         _exit_runtime_in_use(e)
     except click.ClickException as e:
         console.print(f"[red]{e.message}[/red]")
-        provisioned = False
+        provisioned, provision_error = False, e.message
     except (ArtifactError, OSError) as e:
         console.print(f"[red]Provisioning {chosen} failed:[/red] {e}")
-        provisioned = False
+        provisioned, provision_error = False, str(e)
     except Exception as e:
         console.print(f"[red]Provisioning {chosen} failed:[/red] {e}")
-        provisioned = False
+        provisioned, provision_error = False, str(e)
 
     loaded, detail = (_chosen_backend_loads(chosen) if provisioned
                       else (False, "not provisioned"))
@@ -413,6 +443,11 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
                       "Microsoft Visual C++ Redistributable is installed. No other "
                       "backend was tried: none loads without it.[/yellow]")
         return chosen, used_tag[0]
+
+    if only:
+        why = ((detail or "it did not load") if provisioned
+               else (provision_error or "it could not be provisioned"))
+        _refuse_other_backend(chosen, why, BUILD_UNUSABLE_EXIT if provisioned else 1)
 
     # ---- The installer must never hand the user a runtime our OWN gate rejects.
     #
@@ -448,8 +483,16 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
     # An explicit --sha256 pin means "exactly this artifact" - never silently
     # swap to a different (unpinned) build, even to recover. Report and stop.
     if sha256:
-        why = "failed validation" if not provisioned else "was provisioned but did not load"
-        console.print(f"[red]The pinned artifact {why}.[/red] Not falling back "
+        if provisioned:
+            reason = _name_missing_shared_lib(detail or "") or detail or "no reason was reported"
+            why = f"was provisioned but did not load: {reason}"
+        else:
+            why = "failed validation"
+        logger.info("setup-llama: the pinned %s artifact %s; not falling back "
+                    "(an explicit --sha256 was set); %s", chosen, why,
+                    f"load check: {detail or 'none'}" if provisioned
+                    else f"provisioning: {provision_error or 'no reason was reported'}")
+        console.print(f"[red]The pinned artifact {escape(why)}.[/red] Not falling back "
                       "(an explicit --sha256 was set).")
         sys.exit(1)
 

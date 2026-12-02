@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._leaked_writer_guard import leaked_writer_guard  # noqa: F401  (autouse)
+
 _REPO = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO / "scripts" / "model_census.py"
 _spec = importlib.util.spec_from_file_location("model_census", _SCRIPT)
@@ -169,19 +171,39 @@ def test_corrupt_gguf_is_undetermined(tmp_path, data):
     assert implied.kind == "undetermined" and "unreadable" in implied.evidence
 
 
+def _models_root(tmp_path):
+    """The folder a census test enumerates. It is a subfolder because the
+    conftest puts each test's home at ``tmp_path/.localm``: a home write during
+    the test would otherwise show up in the listing."""
+    root = tmp_path / "models"
+    root.mkdir()
+    return root
+
+
+def test_a_home_write_during_enumeration_stays_out_of_the_listing(tmp_path):
+    root = _models_root(tmp_path)
+    write_gguf(root / "a.gguf", llm_kv())
+    (tmp_path / ".localm").mkdir()
+    (tmp_path / ".localm" / "x").write_text("home write")
+    entries, skipped = mc.enumerate_models(root)
+    assert [e.path.name for e in entries] == ["a.gguf"]
+    assert skipped == []
+
+
 def test_enumerate_skips_hidden_and_partial_and_groups_splits(tmp_path):
-    (tmp_path / ".cache").mkdir()
-    write_gguf(tmp_path / "a.gguf", llm_kv())
-    (tmp_path / "b.gguf.part").write_bytes(b"x")
-    (tmp_path / "notes.txt").write_text("x")
-    write_gguf(tmp_path / "big-00002-of-00002.gguf", {"split.no": 1})
-    write_gguf(tmp_path / "big-00001-of-00002.gguf", llm_kv())
-    write_folder(tmp_path / "hf", {"architectures": ["QWenLMHeadModel"]})
-    nested = tmp_path / "loras"
+    root = _models_root(tmp_path)
+    (root / ".cache").mkdir()
+    write_gguf(root / "a.gguf", llm_kv())
+    (root / "b.gguf.part").write_bytes(b"x")
+    (root / "notes.txt").write_text("x")
+    write_gguf(root / "big-00002-of-00002.gguf", {"split.no": 1})
+    write_gguf(root / "big-00001-of-00002.gguf", llm_kv())
+    write_folder(root / "hf", {"architectures": ["QWenLMHeadModel"]})
+    nested = root / "loras"
     nested.mkdir()
     write_safetensors(nested / "x.safetensors", ["a.lora_down.weight"])
-    entries, skipped = mc.enumerate_models(tmp_path)
-    assert sorted(p.relative_to(tmp_path).as_posix() for p in (e.path for e in entries)) == [
+    entries, skipped = mc.enumerate_models(root)
+    assert sorted(p.relative_to(root).as_posix() for p in (e.path for e in entries)) == [
         "a.gguf", "big-00001-of-00002.gguf", "hf", "loras/x.safetensors"]
     big = next(e for e in entries if e.path.name.startswith("big"))
     assert len(big.parts) == 2
@@ -218,10 +240,11 @@ def test_judge(implied, entry, api, verdict):
 
 
 def test_metadata_only_exit_codes(tmp_path, capsys):
-    write_gguf(tmp_path / "a.gguf", llm_kv())
-    assert mc.main(["--models-dir", str(tmp_path), "--metadata-only"]) == 0
-    write_safetensors(tmp_path / "odd.safetensors", ["something.weight"])
-    assert mc.main(["--models-dir", str(tmp_path), "--metadata-only"]) == 1
+    root = _models_root(tmp_path)
+    write_gguf(root / "a.gguf", llm_kv())
+    assert mc.main(["--models-dir", str(root), "--metadata-only"]) == 0
+    write_safetensors(root / "odd.safetensors", ["something.weight"])
+    assert mc.main(["--models-dir", str(root), "--metadata-only"]) == 1
     assert "1 undetermined" in capsys.readouterr().out
 
 
@@ -272,13 +295,14 @@ def test_truncated_gguf_is_undetermined(tmp_path):
 
 
 def test_other_files_are_listed_as_skipped(tmp_path):
-    write_gguf(tmp_path / "ok.gguf", llm_kv())
-    (tmp_path / "tiny.llamafile").write_bytes(b"MZ")
-    (tmp_path / "carrier.exe").write_bytes(b"MZ")
-    entries, skipped = mc.enumerate_models(tmp_path)
+    root = _models_root(tmp_path)
+    write_gguf(root / "ok.gguf", llm_kv())
+    (root / "tiny.llamafile").write_bytes(b"MZ")
+    (root / "carrier.exe").write_bytes(b"MZ")
+    entries, skipped = mc.enumerate_models(root)
     assert sorted(e.path.name for e in entries) == ["ok.gguf", "tiny.llamafile"]
     assert [(p.name, why) for p, why in skipped] == [("carrier.exe", "not a model file suffix (.exe)")]
-    assert mc.implied_kind(tmp_path / "tiny.llamafile").kind == "undetermined"
+    assert mc.implied_kind(root / "tiny.llamafile").kind == "undetermined"
 
 
 def _stub_census(monkeypatch, models, leftover=None, fail=False):
@@ -377,3 +401,4 @@ def test_ace_step_15_parts_have_their_music_kind(arch, kind):
     implied = mc._gguf_kind(meta)
     assert implied.kind == kind
     assert implied.allowed == mc.KIND_TYPES[kind]
+

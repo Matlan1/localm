@@ -96,23 +96,209 @@ def test_a_launch_keeps_the_mode_in_config(mod, monkeypatch, tmp_path):
         cmd, _ = _launch_capture(mod, monkeypatch, app)
     finally:
         app.destroy()
-    assert cmd[cmd.index("--mode") + 1] == "full"
+    assert "--mode" not in cmd
     from localm.config import load_config
     assert load_config().get("mode") == "full"
 
 
-def test_a_failed_config_write_passes_the_mode_and_says_so(mod, monkeypatch, tmp_path):
+def _stored_keys() -> dict:
+    import json
+
+    from localm.config import CONFIG_FILE
+    if not CONFIG_FILE.exists():
+        return {}
+    return json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("launch", ["gui", "coder"])
+def test_a_fresh_config_shows_the_coder_default_and_a_launch_chooses_nothing(
+        mod, monkeypatch, tmp_path, launch):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
     app = _app(mod, monkeypatch, tmp_path)
     try:
-        app.privacy_global.set("log")
-        app.privacy_chat.set("full")
+        shown = (app.privacy_global.get(), app.privacy_chat.get(),
+                 app.privacy_coder.get())
+        cmd, kw = _launch_capture(mod, monkeypatch, app, mode=launch)
+    finally:
+        app.destroy()
+    assert shown == ("privacy", mod.USE_GLOBAL, "full")
+    assert "--mode" not in cmd
+    assert "LOCALM_MODE" not in kw["env"]
+    stored = _stored_keys()
+    assert not {"mode", "chat_mode", "coder_mode"} & set(stored), stored
+    from localm.audit import SessionMode, effective_mode
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    assert effective_mode("coder") == SessionMode.FULL
+    assert effective_mode("chat") == SessionMode.PRIVACY
+
+
+def test_only_the_picked_privacy_boxes_are_written(mod, monkeypatch, tmp_path):
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_chat.set("log")
+        app._pick_privacy("chat_mode")
+        _launch_capture(mod, monkeypatch, app, mode="gui")
+    finally:
+        app.destroy()
+    stored = _stored_keys()
+    assert stored.get("chat_mode") == "log"
+    assert "mode" not in stored and "coder_mode" not in stored, stored
+
+
+def test_a_picked_global_privacy_is_kept_and_the_coder_follows_it(
+        mod, monkeypatch, tmp_path):
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_global.set("privacy")
+        app._pick_privacy("mode")
+        coder_box = app.privacy_coder.get()
+        cmd, _ = _launch_capture(mod, monkeypatch, app, mode="coder")
+    finally:
+        app.destroy()
+    assert coder_box == mod.USE_GLOBAL
+    assert "--mode" not in cmd
+    assert _stored_keys().get("mode") == "privacy"
+    from localm.audit import SessionMode, effective_mode
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    assert effective_mode("coder") == SessionMode.PRIVACY
+
+
+def test_a_use_global_coder_pick_keeps_the_global_mode_shown(mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_coder.set(mod.USE_GLOBAL)
+        app._pick_privacy("coder_mode")
+        shown = app.privacy_global.get()
+        _launch_capture(mod, monkeypatch, app, mode="gui")
+    finally:
+        app.destroy()
+    assert _stored_keys().get("mode") == shown == "privacy"
+    from localm.audit import SessionMode, effective_mode
+    assert effective_mode("coder") == SessionMode.PRIVACY
+
+
+def test_a_coder_launch_resolves_like_localm_coder_so_a_project_pin_wins(
+        mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (proj / ".localcoder" / "config.toml").write_text('mode = "privacy"\n',
+                                                      encoding="utf-8")
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_coder.set("full")
+        app._pick_privacy("coder_mode")
+        app.coder_dir.set(str(proj))
+        cmd, _ = _launch_capture(mod, monkeypatch, app, mode="coder")
+    finally:
+        app.destroy()
+    assert "--mode" not in cmd
+    assert _stored_keys().get("coder_mode") == "full"
+    from localm.audit import SessionMode
+    from localm.plugins.coder.runner import resolve_task_config
+    assert resolve_task_config(proj).session_mode == SessionMode.PRIVACY
+
+
+def _failed_save_launch(mod, monkeypatch, tmp_path, launch, picks, cwd=None):
+    """Launch *launch* after picking *picks* ({config key: value}) with a save
+    that fails; returns (the --mode passed or None, the status line)."""
+    app = _app(mod, monkeypatch, tmp_path)
+    boxes = {"mode": app.privacy_global, "chat_mode": app.privacy_chat,
+             "coder_mode": app.privacy_coder}
+    try:
+        for key, value in picks.items():
+            boxes[key].set(value)
+            app._pick_privacy(key)
+        if cwd is not None:
+            app.coder_dir.set(str(cwd))
         monkeypatch.setattr(app, "_save_privacy_config", lambda: "disk full")
-        cmd, _ = _launch_capture(mod, monkeypatch, app, mode="chat")
+        cmd, _ = _launch_capture(mod, monkeypatch, app, mode=launch)
         status = app._status_full
     finally:
         app.destroy()
-    assert cmd[cmd.index("--mode") + 1] == "full"
+    return (cmd[cmd.index("--mode") + 1] if "--mode" in cmd else None), status
+
+
+@pytest.mark.parametrize("launch, picks, expected", [
+    ("chat", {"chat_mode": "privacy"}, "privacy"),
+    ("coder", {"coder_mode": "privacy"}, "privacy"),
+    ("coder", {"mode": "privacy"}, "privacy"),
+    ("chat", {"chat_mode": "log"}, None),
+    ("coder", {"coder_mode": "full"}, None),
+    ("coder", {"chat_mode": "privacy"}, None),
+])
+def test_a_failed_save_only_ever_tightens_a_terminal_launch(
+        mod, monkeypatch, tmp_path, launch, picks, expected):
+    got, status = _failed_save_launch(mod, monkeypatch, tmp_path, launch, picks)
+    assert got == expected
     assert "disk full" in status
+    assert ("runs in privacy mode" if expected else "are not applied") in status
+
+
+def test_a_failed_save_of_a_full_pick_keeps_a_pinned_project_private(
+        mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (proj / ".localcoder" / "config.toml").write_text('mode = "privacy"\n',
+                                                      encoding="utf-8")
+    got, _ = _failed_save_launch(mod, monkeypatch, tmp_path, "coder",
+                                 {"coder_mode": "full"}, cwd=proj)
+    assert got is None
+    from localm.audit import SessionMode
+    from localm.plugins.coder.runner import resolve_task_config
+    assert resolve_task_config(proj).session_mode == SessionMode.PRIVACY
+
+
+def test_a_coder_full_pick_reaches_the_gui_coder_under_a_privacy_global(
+        mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    _set_config(mode="privacy")
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_coder.set("full")
+        app._pick_privacy("coder_mode")
+        cmd, kw = _launch_capture(mod, monkeypatch, app, mode="gui")
+    finally:
+        app.destroy()
+    assert "--mode" not in cmd
+    from localm.audit import MODE_ENV_VAR, SessionMode, effective_mode
+    monkeypatch.delenv(MODE_ENV_VAR, raising=False)
+    if MODE_ENV_VAR in kw["env"]:
+        monkeypatch.setenv(MODE_ENV_VAR, kw["env"][MODE_ENV_VAR])
+    assert effective_mode("coder", cwd=tmp_path) == SessionMode.FULL
+    assert effective_mode("chat") == SessionMode.PRIVACY
+
+
+@pytest.mark.parametrize("picks, expected", [
+    ({"mode": "privacy"}, "privacy"),
+    ({"chat_mode": "privacy"}, "privacy"),
+    ({"coder_mode": "privacy", "mode": "full"}, "privacy"),
+    ({"mode": "log"}, None),
+    ({"coder_mode": "full"}, None),
+    ({}, None),
+])
+def test_a_failed_save_only_ever_tightens_a_gui_launch(
+        mod, monkeypatch, tmp_path, picks, expected):
+    got, status = _failed_save_launch(mod, monkeypatch, tmp_path, "gui", picks)
+    assert got == expected
+    assert ("runs in privacy mode" if expected else "are not applied") in status
+
+
+def test_a_failed_config_write_of_a_looser_pick_says_it_is_not_applied(
+        mod, monkeypatch, tmp_path):
+    got, status = _failed_save_launch(mod, monkeypatch, tmp_path, "chat",
+                                      {"mode": "log", "chat_mode": "full"})
+    assert got is None
+    assert "disk full" in status and "are not applied" in status
+
+
+def test_an_unreadable_config_reads_as_no_privacy_config(mod, tmp_path):
+    from localm.config import CONFIG_FILE
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text("{ not json", encoding="utf-8")
+    assert mod.read_privacy_config() is None
 
 
 def test_terminal_modes_ask_for_a_terminal(mod, monkeypatch, tmp_path):
@@ -187,7 +373,12 @@ def test_posix_spawn_without_a_terminal_refuses_before_starting(mod, monkeypatch
 
 
 def test_posix_spawn_with_a_terminal_starts_the_wrapped_command(mod, monkeypatch):
+    from localm import procs
+
+    def recorded(*a, **k):
+        raise AssertionError("the user's terminal program was recorded")
     started = []
+    monkeypatch.setattr(procs, "start", recorded)
     monkeypatch.setattr(mod.subprocess, "Popen", lambda cmd, **k: started.append((cmd, k)))
     monkeypatch.setattr(mod.sys, "platform", "linux")
     monkeypatch.setattr(mod, "terminal_command", lambda cmd, env: ["term", "-e", *cmd])

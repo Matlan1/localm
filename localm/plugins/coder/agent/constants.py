@@ -337,8 +337,8 @@ _COMPACT_KEEP_OUTPUT_RATIO = 0.25
 _DEFAULT_CTX_TOKENS  = 4096   # fallback when n_ctx is unknown
 
 # Re-prompt count when a response looks like a tool call but cannot be parsed.
-# After this the raw attempt is SURFACED, never finalised as a hidden
-# <tool_call> block.
+# After this the run ends with a statement that the call could not be used,
+# never with the raw attempt or a hidden <tool_call> block as the answer.
 _MAX_TOOL_REPAIRS = 2
 
 # Abort after this many tool calls fail in a row across ANY tools. The per-tool

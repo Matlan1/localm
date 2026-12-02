@@ -9,7 +9,7 @@ import { $, applyChatBackground, authHeaders, clearImageProxyCache, confirmDange
 import { chat, refreshCtxLimit } from "../app/chat.js";
 import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
-import { loginWithKey, modelCache } from "../app/models-sidebar.js";
+import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
 import { showView } from "../app/tabs.js";
 import { nativeModelSelect } from "../app/native-models.js";
 import { applyServerTtsConfig, browserVoiceOverride, caps, capsReady, clearBrowserVoiceOverride, refreshBackendInfo, refreshPerfEstimate, reloadActiveModelAfterSave, syncIndexSpaceHint, syncPerfCtxHelp, ttsProvider } from "../app/settings-perf.js";
@@ -278,8 +278,11 @@ export function buildSettingControl(field) {
   // shipped_default (renderMediaSubsection builds a plain object literal
   // without it), so this is always false for them - their own
   // `.media-inherited` mechanism is untouched by this.
+  // A field with `chosen` tells a choice from the default by itself: chosen at
+  // the default value it renders solid, and a cleared box unsets it.
+  const keepsChoice = typeof field.chosen === "boolean";
   const isShippedDefault = field.shipped_default !== undefined
-    && value === field.shipped_default;
+    && value === field.shipped_default && field.chosen !== true;
 
   const wrap = el("div");
   wrap.dataset.fieldKey = field.key;   // so cross-field wiring can find a control
@@ -315,6 +318,26 @@ export function buildSettingControl(field) {
         input.appendChild(o);
       }
       input.value = value == null ? "" : String(value);
+      // A field with `chosen` keeps a pick of the default's own option: until
+      // it is chosen, a leading "default (X)" option is shown, so picking X is
+      // a change that is saved.
+      if (keepsChoice && !(field.options || []).includes("")) {
+        if (!field.chosen) {
+          const o = document.createElement("option");
+          o.value = "";
+          o.textContent = t("settings.field.defaultPlaceholder",
+            { value: String(field.shipped_default) });
+          input.insertBefore(o, input.firstChild);
+          input.value = "";
+          input.classList.add("auto-detected");
+        }
+        const shownChoice = input.value;
+        read = () => {
+          const v = input.value;
+          return v === "" || v === shownChoice ? undefined : v;
+        };
+        break;
+      }
       // A dropdown always shows SOME selected option - there is no blank state
       // to hide the default behind the way a number/text box has - so the
       // GREY CUE is visual-only (reusing/extending .auto-detected, see
@@ -467,6 +490,31 @@ export function buildSettingControl(field) {
       break;
     }
     case "list": {
+      if ((field.options || []).length) {
+        const box = el("div", "option-list");
+        const boxes = field.options.map((opt) => {
+          const row = el("label", "inline-check");
+          const check = document.createElement("input");
+          check.type = "checkbox";
+          check.value = opt;
+          check.dataset.key = field.key;
+          check.checked = Array.isArray(value) && value.includes(opt);
+          check.addEventListener("change", () => markSettingDirty(check));
+          row.append(check, " " + fieldCatalogText(field, `option.${opt}`, opt));
+          box.appendChild(row);
+          return check;
+        });
+        read = () => boxes.filter((c) => c.checked).map((c) => c.value);
+        const write = (v) => {
+          for (const c of boxes) c.checked = Array.isArray(v) && v.includes(c.value);
+          markSettingDirty(boxes[0]);
+        };
+        wrap.appendChild(box);
+        if (field.help) wrap.appendChild(el("div", "sub", fieldCatalogText(field, "help", field.help)));
+        const optionsCtrl = { field, node: wrap, read, write, shown: read() };
+        for (const c of boxes) _controlByNode.set(c, optionsCtrl);
+        return optionsCtrl;
+      }
       input = document.createElement("input");
       input.type = "text";
       input.value = Array.isArray(value) ? value.join(", ") : (value ?? "");
@@ -584,17 +632,19 @@ export function buildSettingControl(field) {
         // branch below instead, whose null-on-blank explicit-clear semantics
         // are completely untouched by this branch's existence.
         input.placeholder = t("settings.field.defaultPlaceholder", { value: stored });
+        // With `chosen` the default's own text is a choice.
         read = () => {
           const v = input.value.trim();
+          if (keepsChoice) return v || null;
           if (v === "" || v === stored) return undefined;
           return v;
         };
       } else {
         input.value = stored;
         // A cleared box returns the field to its shipped default (null when
-        // that default is blank).
+        // that default is blank, or when null unsets the field).
         const cleared = typeof field.shipped_default === "string" && field.shipped_default
-          ? field.shipped_default : null;
+          && !keepsChoice ? field.shipped_default : null;
         read = () => (input.value.trim() === "" ? cleared : input.value.trim());
       }
       break;
@@ -797,6 +847,28 @@ export async function refreshCompanion() {
   list.style.display = view.urls.length ? "block" : "none";
   hintEl.textContent = view.hint;
   hintEl.style.display = view.hint ? "block" : "none";
+  showBindFallbackNote(info.bind_fallback || "");
+}
+
+/** Show *text* in the note element *noteId* under the drawn field *fieldKey*
+ *  (created on first use); remove the note when *text* is empty or the field is
+ *  not drawn. */
+export function setFieldNote(fieldKey, noteId, text) {
+  const field = document.querySelector(`[data-field-key="${fieldKey}"]`);
+  const old = document.getElementById(noteId);
+  if (!text || !field) { if (old) old.remove(); return; }
+  const note = old || el("div", "sub key-warn field-override-note");
+  note.id = noteId;
+  note.textContent = text;
+  if (!old) field.appendChild(note);
+}
+
+/** Under the Bind address field: a note with *reason* (the server's
+ *  bind_fallback text) when a configured network bind was not applied at
+ *  startup; no note when *reason* is empty. */
+export function showBindFallbackNote(reason) {
+  setFieldNote("bind_host", "bind-fallback-note",
+    reason ? t("settings.field.bindHost.fallbackNote", { reason }) : "");
 }
 
 // Scopes offered in the GUI key minter (label per scope). Privileged scopes
@@ -821,8 +893,13 @@ export const KEY_SCOPES = [
   ["web", "settings.keyScopes.web"],
   ["browser", "settings.keyScopes.browser"],
   ["mcp", "settings.keyScopes.mcp"],
+  ["jobs", "settings.keyScopes.jobs"],
+  ["memory", "settings.keyScopes.memory"],
+  ["tts", "settings.keyScopes.tts"],
+  ["exllama", "settings.keyScopes.exllama"],
   ["config:read", "settings.keyScopes.configRead"],
   ["config:write", "settings.keyScopes.configWrite"],
+  ["plugins:read", "settings.keyScopes.pluginsRead"],
   ["plugins:admin", "settings.keyScopes.pluginsAdmin"],
   ["keys:admin", "settings.keyScopes.keysAdmin"],
   ["admin", "settings.keyScopes.admin"],
@@ -872,23 +949,55 @@ export function buildKeyPresets(presets, isOwner) {
 export function applyKeyPreset(want) {
   const set = new Set(want), box = $("key-scopes");
   if (!box) return;
+  const skipped = [];
   for (const cb of box.querySelectorAll(".key-scope-cb")) {
+    if (cb.disabled && set.has(cb.value)) skipped.push(cb.value);
     cb.checked = !cb.disabled && set.has(cb.value);   // never check a disabled (owner-only) scope
   }
+  showPresetSkipped(skipped);
+}
+
+/** Under the preset buttons: a line naming the owner-only scopes of the pressed
+ *  preset that were left unticked, or no line when *skipped* is empty. */
+export function showPresetSkipped(skipped) {
+  let note = $("key-preset-note");
+  if (!skipped.length) { if (note) note.remove(); return; }
+  if (!note) {
+    note = el("div", "sub key-warn");
+    note.id = "key-preset-note";
+    const presets = $("key-presets");
+    if (!presets) return;
+    presets.insertAdjacentElement("afterend", note);
+  }
+  note.textContent = t("settings.keys.presetSkippedNote", { scopes: skipped.join(", ") });
 }
 
 // Disable + dim the owner-only (privileged) scopes for a non-owner key minter, so a
 // keys:admin device cannot even try to mint a coder:full / admin / keys:admin /
 // plugins:admin / config:write key (the API would 403 anyway; this avoids the
 // confusing failed-submit round-trip).
-export function applyOwnerGate(isOwner) {
+export function applyOwnerGate(isOwner, openMode) {
   for (const cb of document.querySelectorAll("#key-scopes .key-scope-cb")) {
     const ownerOnly = PRIVILEGED_KEY_SCOPES.has(cb.value);
     cb.disabled = ownerOnly && !isOwner;
     if (cb.disabled) cb.checked = false;
     const lab = cb.closest(".key-scope");
-    if (lab) lab.classList.toggle("key-scope-disabled", cb.disabled);
+    if (lab) {
+      lab.classList.toggle("key-scope-disabled", cb.disabled);
+      if (cb.disabled) lab.title = t("settings.keys.ownerOnlyTitle");
+      else lab.removeAttribute("title");
+    }
   }
+  const box = $("key-scopes");
+  if (!box) return;
+  let note = $("key-owner-note");
+  if (isOwner) { if (note) note.remove(); return; }
+  if (!note) {
+    note = el("div", "sub key-owner-note");
+    note.id = "key-owner-note";
+    ($("key-scope-note") || box).insertAdjacentElement("afterend", note);
+  }
+  note.textContent = t(openMode ? "settings.keys.ownerOnlyOpenNote" : "settings.keys.ownerOnlyNote");
 }
 
 // Owner-only: persist an edited preset list (PATCH /v1/config needs config:write).
@@ -951,9 +1060,9 @@ export function keyExpiryLabel(expires) {
   if (!expires) return t("settings.keyExpiry.never");
   const ms = expires * 1000 - Date.now();
   if (ms <= 0) return t("settings.keyExpiry.expired");
-  const days = Math.floor(ms / 86400000);
-  if (days >= 1) return t("settings.keyExpiry.days", { days });
-  return t("settings.keyExpiry.hours", { hours: Math.max(1, Math.floor(ms / 3600000)) });
+  const hours = Math.round(ms / 3600000);
+  if (hours >= 24) return t("settings.keyExpiry.days", { days: Math.floor(hours / 24) });
+  return t("settings.keyExpiry.hours", { hours: Math.max(1, hours) });
 }
 
 export function keyLastUsedLabel(ts) {
@@ -1009,7 +1118,8 @@ export async function refreshKeysPanel() {
     isOwner = !!data.is_owner;
     presets = data.presets || [];
   } catch { setHidden(true); return; }
-  applyOwnerGate(isOwner);           // hide owner-only scopes from a keys:admin device
+  // Open mode as GET /api/session last reported it (refreshCsrf).
+  applyOwnerGate(isOwner, window.__LOCALM_AUTH_REQUIRED__ === false);
   buildKeyPresets(presets, isOwner);
 
   list.replaceChildren();
@@ -1027,10 +1137,20 @@ export async function refreshKeysPanel() {
     rm.onclick = () => {
       confirmDanger(t("settings.keys.revokeConfirmTitle", { name: k.name || k.id }),
         t("settings.keys.revokeConfirmBody"), t("settings.keys.revokeButton"), async () => {
-          const d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`,
-                                { method: "DELETE", headers: authHeaders() });
-          if (d.ok) { toast(t("settings.keys.revokedToast")); refreshKeysPanel(); }
-          else { toast(t("settings.keys.revokeFailedToast")); }
+          let d;
+          try {
+            d = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`,
+                            { method: "DELETE", headers: authHeaders() });
+          } catch { toast(t("settings.keys.revokeFailedToast"), true); return; }
+          if (d.ok) {
+            toast(t("settings.keys.revokedToast"));
+            const shown = $("key-secret");
+            if (shown && shown.dataset.keyId === k.id) clearKeySecretBox(shown);
+            refreshKeysPanel();
+            return;
+          }
+          const e = await d.json().catch(() => ({}));
+          toast((typeof e.detail === "string" && e.detail) || t("settings.keys.revokeFailedToast"), true);
         });
     };
     row.appendChild(rm);
@@ -1039,7 +1159,7 @@ export async function refreshKeysPanel() {
 
   $("key-create").onclick = async () => {
     const name = ($("key-name").value || "").trim();
-    if (!name) { toast(t("settings.keys.enterNameToast")); return; }
+    if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }
     const scopes = [...scopesBox.querySelectorAll(".key-scope-cb")]
       .filter((c) => c.checked).map((c) => c.value);
     // A zero-scope key is valid: it can still chat (chat is baseline). Confirm so
@@ -1060,10 +1180,11 @@ export async function refreshKeysPanel() {
         headers: { ...authHeaders(), "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-    } catch { toast(t("settings.keys.createFailedToast")); return; }
+    } catch { toast(t("settings.keys.createFailedToast"), true); return; }
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
-      toast(e.detail || t("settings.keys.createFailedToast")); return;
+      toast((typeof e.detail === "string" && e.detail) || t("settings.keys.createFailedToast"), true);
+      return;
     }
     const made = await r.json();
     // The first key on an open-mode server turns authentication on: the shell
@@ -1072,8 +1193,13 @@ export async function refreshKeysPanel() {
     if (!window.__LOCALM_CSRF__ && SHELL_TOKEN) await refreshCsrf();
     const box = $("key-secret");
     box.replaceChildren();
-    box.appendChild(el("div", "sub",
-      t("settings.keys.newKeyIntro", { name: made.name, scopes: (made.scopes || []).join(", ") })));
+    box.dataset.keyId = made.id || "";
+    const madeScopes = made.scopes || [];
+    box.appendChild(el("div", "sub", madeScopes.length
+      ? t("settings.keys.newKeyIntro", { name: made.name, scopes: madeScopes.join(", ") })
+      : t("settings.keys.newKeyIntroChatOnly", { name: made.name })));
+    for (const w of made.warnings || []) box.appendChild(el("div", "key-warn", w));
+    if (made.owner_key_created === true) box.appendChild(el("div", "sub", t("settings.keys.ownerKeySeeded")));
     const secret = document.createElement("input");
     secret.type = "text"; secret.readOnly = true; secret.value = made.key;
     secret.className = "key-secret-value";
@@ -1091,8 +1217,19 @@ export async function refreshKeysPanel() {
     box.style.display = "";
     $("key-name").value = "";
     scopesBox.querySelectorAll(".key-scope-cb").forEach((c) => { c.checked = false; });
+    showPresetSkipped([]);
     refreshKeysPanel();
+    // The reply carries owner_key_created when it also signed this browser in as owner.
+    if ("owner_key_created" in made) refreshOwnerKeyPanel();
   };
+}
+
+/** Empty the "copy it now" box *box* of a key that no longer exists (secret and
+ *  pairing QR included) and hide it. */
+export function clearKeySecretBox(box) {
+  box.replaceChildren();
+  delete box.dataset.keyId;
+  box.style.display = "none";
 }
 
 // Settings -> Owner key: roll or set the ONE key that grants full access. The GUI
@@ -1255,8 +1392,10 @@ const guiKeySave = $("gui-key-save");
 if (guiKeySave) guiKeySave.onclick = async () => {
   const key = $("gui-api-key").value.trim();
   if (key) {
-    const ok = await loginWithKey(key);   // POST /api/session -> server sets the HttpOnly cookie
-    if (!ok) { toast(t("settings.signIn.keyRejected"), true); return; }
+    await refreshCsrf();
+    if (window.__LOCALM_AUTH_REQUIRED__ === false) { toast(t("settings.signIn.noKeyOnServer"), true); return; }
+    const res = await loginWithKeyResult(key);   // POST /api/session -> server sets the HttpOnly cookie
+    if (!res.ok) { toast(keyGateErrorText(res), true); return; }
     try { sessionStorage.setItem("localm.loginOk", "1"); } catch { /* private mode */ }
     toast(t("settings.signIn.keySaved"));
     setTimeout(() => reloadApp(), 600);
@@ -2062,11 +2201,23 @@ export async function refreshSettingsPage() {
   if (updateToggleBlock) updateToggleBlock.hidden = true;
   for (const sec of ordered) {
     if (sec.id === "core-Updates" && updateToggleBlock) {
+      // The integrity check's two settings render into the Integrity sub-block,
+      // which shows whether or not an update channel is configured.
+      const integrityGrid = $("integrity-settings");
+      const isIntegrity = (c) => integrityGrid && c.field && c.field.key.startsWith("integrity_");
       const grid = $("settings-sec-core-Updates");
-      grid.replaceChildren(...sec.ctrls.map((c) => c.node));
+      const rest = sec.ctrls.filter((c) => !isIntegrity(c));
+      grid.replaceChildren(...rest.map((c) => c.node));
       const save = $("update-toggles-save");
       if (save) save.onclick = () => savingState(save, () => saveSettingsSection(sec.id));
-      updateToggleBlock.hidden = false;
+      updateToggleBlock.hidden = !rest.length;
+      if (integrityGrid) {
+        const own = sec.ctrls.filter(isIntegrity);
+        integrityGrid.replaceChildren(...own.map((c) => c.node));
+        const isave = $("integrity-settings-save");
+        if (isave) isave.onclick = () => savingState(isave, () => saveSettingsSection(sec.id, integrityGrid));
+        $("integrity-settings-block").hidden = !own.length;
+      }
       continue;
     }
     // Every group has a real heading now (coreSectionHeading is total, and an

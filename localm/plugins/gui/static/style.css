@@ -719,6 +719,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--a
   margin: 4px 0;
 }
 .msg-row.tool-event .msg-meta { margin-top: 4px; }
+/* A conversation held in this tab only */
+.conv-item.conv-tab-only .title { font-style: italic; opacity: 0.8; }
 /* NEW-1: inline marker where the active model changed between turns */
 .model-switch {
   text-align: center;
@@ -961,6 +963,10 @@ pre:hover .canvas-btn { opacity: 1; }
   cursor: pointer; font-size: 12px; padding: 0;
 }
 .composer-row .composer-action:hover { color: var(--accent); }
+.composer-row .composer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+#coder-plan.active {
+  background: var(--accent); color: #fff; border-color: var(--accent);
+}
 
 /* params drawer */
 
@@ -1223,6 +1229,16 @@ pre:hover .canvas-btn { opacity: 1; }
   border-radius: 7px; padding: 8px 18px; cursor: pointer; font-size: 13.5px;
 }
 .confirm-card.answered .buttons { display: none; }
+.confirm-card .plan-body {
+  max-height: 50vh; overflow: auto; padding: 8px 12px; margin-top: 6px;
+  background: var(--code-bg); border: 1px solid var(--border); border-radius: 8px;
+}
+.confirm-card .plan-actions { flex-wrap: wrap; align-items: stretch; }
+.confirm-card .plan-feedback {
+  flex: 1 1 100%; min-height: 54px; resize: vertical; font: inherit;
+  padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border);
+  background: var(--bg); color: var(--text);
+}
 .confirm-card.answered .inner { border-color: var(--border); opacity: 0.65; }
 .confirm-card .always-allow {
   display: flex; align-items: center; gap: 6px;
@@ -1306,6 +1322,7 @@ pre:hover .canvas-btn { opacity: 1; }
   border-radius: 9px;
   padding: 10px 18px;
   font-size: 13.5px;
+  white-space: pre-line;
   display: none;
   z-index: 50;
   box-shadow: 0 6px 24px rgba(0,0,0,0.4);
@@ -1989,6 +2006,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   color: var(--yellow); border-color: var(--yellow);
   background: color-mix(in srgb, var(--yellow) 15%, transparent);
 }
+#coder-state.waiting-approval { cursor: pointer; }
+#coder-state.waiting-approval:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
 /* interrupted: the server stopped while the operation was in flight, so its
    outcome is UNKNOWN (localm/jobmanager.py _JOB_STATUSES). Yellow
    "needs attention", the same treatment st-skipped/st-unknown get - not the red
@@ -2135,6 +2154,9 @@ div:has(> .data-table) { overflow-x: auto; }
    original class - other stylesheets, a user script, an old cached shell -
    keeps rendering. The three Studio pages all emit .media-grid. */
 
+.media-held { margin-top: 14px; }
+.media-held .sub { margin-bottom: 8px; }
+.media-held .actions { margin-top: 8px; }
 .media-grid, .img-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
@@ -2359,7 +2381,7 @@ div:has(> .data-table) { overflow-x: auto; }
   border-radius: 8px; font-size: 11px; padding: 2px 8px; cursor: pointer;
 }
 .msg-meta button.mem-chip:hover { color: var(--accent); border-color: var(--accent); }
-.msg-meta .mem-saved { color: var(--accent); font-size: 12px; align-self: center; }
+.msg-meta .mem-saved { color: var(--accent); font-size: 12px; align-self: center; white-space: pre-line; }
 
 /* model-autoswitch "ask": offers the better model (chat.js buildRoutedChip). */
 .msg-meta button.routed-suggest {
@@ -2973,6 +2995,7 @@ div:has(> .data-table) { overflow-x: auto; }
   cursor: pointer;
 }
 .inline-check input { width: auto; }
+.option-list .inline-check { margin-left: 0; }
 
 /* privacy-mode hint in the conversations sidebar */
 .privacy-hint {

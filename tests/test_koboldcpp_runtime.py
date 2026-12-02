@@ -71,8 +71,8 @@ def test_install_verifies_unpacks_and_marks(fake_release):
     assert meta == {"tag": pins.TAG, "version": pins.VERSION, "build": "nocuda",
                     "asset": "fake-nocuda.exe", "sha256": SHA}
     assert runtime.installed("nocuda") is not None
-    leftovers = [p.name for p in runtime.runtimes_root().iterdir()]
-    assert leftovers == [rt.path.name]
+    leftovers = sorted(p.name for p in runtime.runtimes_root().iterdir())
+    assert leftovers == [".localm-update", rt.path.name]
 
 
 def test_an_installed_runtime_is_not_downloaded_again(fake_release):
@@ -113,6 +113,15 @@ def test_a_marker_for_another_tag_is_not_installed(fake_release):
     meta["tag"] = "v0.0.1"
     (rt.path / runtime.MARKER).write_text(json.dumps(meta), encoding="utf-8")
     assert runtime.installed("nocuda") is None
+
+
+def test_a_failed_install_is_not_also_a_console_warning(monkeypatch, caplog):
+    monkeypatch.setattr(runtime, "platform_key", lambda: "windows")
+    caplog.set_level("INFO", logger="localm")
+    with pytest.raises(runtime.ProvisionError, match="no 'metal' build"):
+        runtime.install("metal")
+    failed = [r for r in caplog.records if "installing the metal build failed" in r.message]
+    assert failed and all(r.levelname == "INFO" for r in failed)
 
 
 def test_net_mode_off_refuses_before_any_connection(monkeypatch):

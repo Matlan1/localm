@@ -45,6 +45,7 @@ from types import SimpleNamespace
 import pytest
 
 from localm import bugreport
+from tests._thread_sleep import own_thread_only
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "bugreport_contract"
 
@@ -186,9 +187,11 @@ def world(monkeypatch, tmp_path):
 
     monkeypatch.setattr(platform, "platform", lambda *a, **k: "TestOS-1.0-contract")
     monkeypatch.setattr(platform, "machine", lambda: "testarch")
+    monkeypatch.setitem(bugreport._diagnostic_sources, "files_differing", lambda: {
+        "checked": True, "differ": 2, "missing": 1, "kept": 1, "runtime_differ": 1})
     monkeypatch.setattr(version_mod, "read_version", lambda *a, **k: "0.0.0+contract")
 
-    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: SimpleNamespace(
+    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: hwdetect.Detection(
         vendors=["nvidia"], source="contract-probe", recommended="vulkan"))
     monkeypatch.setattr(hwdetect, "recommended_install_backend",
                         lambda det=None: "cuda")
@@ -247,7 +250,7 @@ def world(monkeypatch, tmp_path):
     real_strftime = time.strftime
     monkeypatch.setattr(time, "strftime", lambda fmt, *a: (
         "20261009-120000" if fmt == "%Y%m%d-%H%M%S" else real_strftime(fmt, *a)))
-    monkeypatch.setattr(time, "sleep", lambda s: state.sleeps.append(s))
+    monkeypatch.setattr(time, "sleep", own_thread_only(lambda s: state.sleeps.append(s)))
 
     monkeypatch.setattr(http_ssl, "verified_urlopen", state.transport)
     monkeypatch.setattr(urllib.request, "urlopen",

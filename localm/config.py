@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, mgmt_events
+from localm import _home_cfg, comgr_temp, mgmt_events
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -638,6 +638,7 @@ CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
 contain_gpu_caches()
 contain_temp_dir()
+comgr_temp.set_home(home_dir)
 
 
 # Only the keys the user actually changed are persisted to config.json; a key
@@ -1020,6 +1021,7 @@ DEFAULT_CONFIG: dict = {
     "memory_recall_in_privacy": False,
     "memory_recall_in_privacy_chat": True,      # applies only when the master is on
     "memory_recall_in_privacy_coder": True,     # applies only when the master is on
+    "privacy_keep": [],    # what privacy mode keeps (audit.PRIVACY_KEEP_KINDS)
     # Keep diagnostics for bug reports even in privacy mode. Off by default:
     # privacy mode writes NO automatic trace (the hang watchdog trace, the
     # crash-restart breadcrumbs, and the debug log are all suppressed). On =
@@ -1132,6 +1134,10 @@ DEFAULT_CONFIG: dict = {
     # soft-degrade). NOTE: a config.json that already stores False keeps it
     # (saved wins) - flip it in Settings.
     "coder_tool_grammar": True,
+    # The tool-call format the coder uses: "auto" follows the loaded model's chat
+    # template where localm supports its format (json otherwise), "json" keeps
+    # localm's own JSON calls for every model.
+    "coder_tool_format": "auto",
     # Same constraint as coder_tool_grammar, for chat's own tool caller (the
     # web_search/fetch_url loop, scheduled jobs and the interactive GUI alike):
     # once the model starts a <tool_call>, force it to be valid tool-call JSON.
@@ -1280,6 +1286,11 @@ DEFAULT_CONFIG: dict = {
     # False: the update check obeys it like everything else unless an admin
     # opts this one channel out.
     "update_ignore_net_policy": False,
+    # The integrity check (settings_schema.py's integrity_check_at_start and
+    # integrity_notice): whether a start compares localm's files with the list of
+    # the installed release, and whether a difference it finds shows a notice.
+    "integrity_check_at_start": True,
+    "integrity_notice": True,
     # Names of enabled engine plugins (WordPress-style). Managed by the plugin
     # engine (plugin enable/disable, GUI Plugins page) via update_config, NOT the
     # settings form. Declared here for a documented home + default (else the
@@ -2018,6 +2029,13 @@ def _warn_unknown_stored_keys(stored: dict) -> None:
             "ignored and the key is kept in the file.", CONFIG_FILE.name, key)
 
 
+def update_is_going() -> bool:
+    """Whether this process is a child of an update that has not ended (the environment
+    variable ``LOCALM_UPDATE_ID`` names it): it converts nothing in the data folder,
+    which the old version may use again."""
+    return bool(os.environ.get("LOCALM_UPDATE_ID"))
+
+
 def _persist_migrated_config() -> None:
     """Rewrite config.json in the migrated form under the store lock. A failure
     is logged and leaves the file as it was; the in-memory config is already
@@ -2084,7 +2102,7 @@ def _load_config_checked_now() -> tuple:
     needs_migration = read_ok and _config_needs_migration(stored)
     _merge_stored_config(cfg, stored)
     model_ids.config_to_current(cfg, refs, model_index())
-    if needs_migration:
+    if needs_migration and not update_is_going():
         _persist_migrated_config()
     # gui_proxy_remote_images is off/ask/on but config.json may hold a boolean.
     # There is no migration step: this normalises on every read, so a stored
@@ -2168,7 +2186,8 @@ def _user_delta(cfg: dict) -> dict:
     Two documented consequences of delta persistence:
       - A value set EQUAL to the current default is indistinguishable from
         "follow the default" and is dropped, so it tracks future default
-        changes (the usual user-settings-file semantics).
+        changes (the usual user-settings-file semantics). The keys in
+        _KEPT_WHEN_SET are the exception.
       - In a config.json written under the older full-dump scheme, a stored key
         equal to the CURRENT default is dropped on the next save, while a
         stored value that DIFFERS (for example a frozen old default such as
@@ -2179,11 +2198,90 @@ def _user_delta(cfg: dict) -> dict:
             if k not in DEFAULT_CONFIG or v != DEFAULT_CONFIG[k]}
 
 
-def _config_for_disk(cfg: dict) -> dict:
-    """The dict config.json stores for *cfg*: its user-set delta (_user_delta)
-    plus the ``model_refs`` of the model names in that delta."""
+# Kept in config.json even at their default value once somebody set them, so the
+# file tells a choice from the default (see config_key_stored). A blank value is no
+# choice and is not stored.
+_KEPT_WHEN_SET = frozenset({"embedding_model", "mode"})
+
+
+def keys_kept_when_set() -> frozenset:
+    """The config keys whose setting counts as a choice even at the default value;
+    a blank one is unset."""
+    return _KEPT_WHEN_SET
+
+
+def _unset_blank_choices(cfg: dict) -> set:
+    """Put each blank _KEPT_WHEN_SET key of *cfg* back to its default and return
+    those keys."""
+    blank = {k for k in _KEPT_WHEN_SET if k in cfg and not str(cfg[k] or "").strip()}
+    cfg.update({k: DEFAULT_CONFIG[k] for k in blank})
+    return blank
+
+
+class _NotedWrites(dict):
+    """The config an update_config mutator edits; ``written`` names the keys it set."""
+
+    def __init__(self, cfg: dict):
+        super().__init__(cfg)
+        self.written: set = set()
+
+    def __setitem__(self, key, value):
+        self.written.add(key)
+        super().__setitem__(key, value)
+
+    def update(self, *args, **kwargs):
+        new = dict(*args, **kwargs)
+        self.written.update(new)
+        super().update(new)
+
+
+def config_key_stored(key: str) -> bool:
+    """Whether somebody set *key* in config.json, as opposed to its default applying
+    (see _set_keys); False when config.json cannot be read. The read is
+    config_keys_stored_checked."""
+    return key in config_keys_stored_checked()[0]
+
+
+def config_keys_stored_checked() -> tuple:
+    """``(keys, read_ok)``: the keys somebody set in config.json (see
+    config_key_stored) and whether it could be read. ``read_ok`` is False only
+    when config.json (or its ``.bak``) is present and could not be read, and
+    *keys* is then empty. On a running event loop the read follows
+    ``_loop_safe_read``."""
+    return _loop_safe_read("config.json (its set keys)", _stored_config_keys_checked_now)
+
+
+def _stored_config_keys_checked_now() -> tuple:
+    """``config_keys_stored_checked()`` read on the calling thread."""
+    with _io_lock:
+        stored, read_ok = _read_json_checked(CONFIG_FILE, {})
+    return frozenset(_set_keys(stored)), read_ok
+
+
+def _set_keys(stored) -> set:
+    """The keys of *stored* (config.json as read) that somebody set. In a file of the
+    older full-dump scheme (no version stamp, other keys at their default too) a key
+    at its default says nothing and is left out."""
+    if not isinstance(stored, dict):
+        return set()
+    stored = {k: v for k, v in stored.items()
+              if k not in _KEPT_WHEN_SET or str(v or "").strip()}
+    at_default = {k for k, v in stored.items()
+                  if k in DEFAULT_CONFIG and v == DEFAULT_CONFIG[k]}
+    if CONFIG_VERSION_KEY not in stored and at_default - _KEPT_WHEN_SET:
+        return set(stored) - at_default
+    return set(stored)
+
+
+def _config_for_disk(cfg: dict, written=()) -> dict:
+    """The dict config.json stores for *cfg*: its user-set delta (_user_delta), the
+    ``_KEPT_WHEN_SET`` keys in *written*, and the ``model_refs`` of the model names
+    in both."""
     from localm import model_ids
+    cfg = dict(cfg)
+    written = set(written) - _unset_blank_choices(cfg)
     delta = _user_delta(cfg)
+    delta.update({k: cfg[k] for k in _KEPT_WHEN_SET.intersection(written) if k in cfg})
     model_ids.attach_refs(delta, model_ids.config_names(delta), model_index())
     return delta
 
@@ -2198,8 +2296,8 @@ def save_config(cfg: dict) -> None:
     exact rules and the migration of old full-dump files."""
     ensure_dirs()
     with _io_lock:
-        delta = _config_for_disk(cfg)
         previous = _read_json(CONFIG_FILE, {})
+        delta = _config_for_disk(cfg, _set_keys(previous))
         _atomic_write_json(CONFIG_FILE, delta)
     _refill_after_write()
     _record_config_saved(previous if isinstance(previous, dict) else {}, delta)
@@ -2270,15 +2368,20 @@ def update_config(mutator: Callable[[dict], None]) -> dict:
                 f"would replace its settings with an older copy or with "
                 f"defaults; refused. Fix or remove {CONFIG_FILE.name} (the "
                 f"{CONFIG_FILE.name}.bak next to it may hold a good copy).")
+        set_before = _set_keys(stored)
         refs = stored.pop(model_ids.REFS_KEY, None) if isinstance(stored, dict) else None
         _merge_stored_config(cfg, stored)
         model_ids.config_to_current(cfg, refs, model_index())
         before = copy.deepcopy(cfg)
-        mutator(cfg)
+        noted = _NotedWrites(cfg)
+        mutator(noted)
+        cfg = dict(noted)
+        written = noted.written | set_before
         # The mutator and the return value see the full merged dict; only the
         # user-set delta hits the disk (see _user_delta / save_config).
         lock.assert_held()
-        _atomic_write_json(CONFIG_FILE, _config_for_disk(cfg))
+        _atomic_write_json(CONFIG_FILE, _config_for_disk(cfg, written))
+        _unset_blank_choices(cfg)
     _refill_after_write()
     _record_config_saved(before, cfg)
     return cfg

@@ -9,7 +9,7 @@ import traceback
 from typing import Optional
 
 from localm.bugreport._common import MAINTAINER_EMAIL
-from localm.bugreport.diagnostics import _ring_activity, collect_diagnostics
+from localm.bugreport.diagnostics import _localm_version, _ring_activity, collect_diagnostics
 import localm.bugreport as _br
 
 
@@ -91,14 +91,32 @@ def _environment_lines(diag: dict) -> list:
         "native_libs": "Native libraries", "operation": "Operation",
         "backend": "Backend (effective)", "requested_backend": "Backend (requested)",
         "with_cudart": "Fetched CUDA runtime bundle",
+        "files_differing": "Files differing from the release",
     }
     for key, name in label.items():
         if key in diag:
             val = diag[key]
             if isinstance(val, list):
                 val = ", ".join(str(x) for x in val) if val else "(none)"
+            elif key == "files_differing":
+                val = _files_differing_text(val)
             env_lines.append(f"- {name}: {val}")
     return env_lines
+
+
+def _files_differing_text(counts) -> str:
+    """The report line of the integrity check's counts (``integrity.report_counts``)."""
+    if not isinstance(counts, dict):
+        return str(counts)
+    if counts.get("error"):
+        return f"not checked ({counts['error']})"
+    if not counts.get("checked"):
+        return "not checked (this install has no list of its release's files)"
+    n = (counts.get("differ", 0) + counts.get("missing", 0)
+         + counts.get("runtime_differ", 0))
+    return (f"{n} ({counts.get('differ', 0)} changed, {counts.get('missing', 0)} missing, "
+            f"{counts.get('runtime_differ', 0)} native runtime); "
+            f"{counts.get('kept', 0)} kept as the user's")
 
 
 def _context_diagnostic_sections(context: Optional[dict]) -> list:
@@ -248,12 +266,35 @@ def build_report(summary: str, reason: str = "",
     return "\n".join(parts)
 
 
+#: What a person can send besides a bug report. Each is the word in the saved
+#: file's name and the ``type`` sent to the bug-report server.
+FEEDBACK_KINDS = ("feedback", "suggestion")
+
+
+def feedback_text(text: str) -> str:
+    """*text* without byte order marks and surrounding whitespace; "" when nothing
+    is left."""
+    return (text or "").replace("\ufeff", "").strip()
+
+
+def build_feedback(text: str) -> str:
+    """Render feedback or a suggestion as editable markdown: the person's own text
+    (scrubbed like a bug report's) under its first line as the heading, the localm
+    version and the edit note. No diagnostics, log, settings or browser context."""
+    text = _br._scrub_secrets(feedback_text(text))
+    title = text.splitlines()[0].strip()[:120].strip() if text else "feedback"
+    return "\n".join([
+        f"# {title}", "", text, "", f"localm {_localm_version()}", "",
+        "---", _report_footer(), "",
+    ])
+
+
 def _report_footer() -> str:
     """The in-app disclaimer build_report() appends: true for a human reading
     the saved file or a downloaded copy (they genuinely can still edit it),
     false the instant the SAME text is what actually got sent - see
     _strip_report_footer(), the single place that fact is acted on."""
-    return (f"Sent to the localm maintainer ({MAINTAINER_EMAIL}). "
+    return (f"For the localm maintainer ({MAINTAINER_EMAIL}). "
             "You can edit anything above before sending.")
 
 
@@ -270,13 +311,15 @@ def _strip_report_footer(text: str) -> str:
 
     Exact-suffix match built from the SAME _report_footer() text
     build_report() appends, so the append site and the strip site cannot
-    silently drift apart. Tolerates a missing trailing newline (a
+    silently drift apart; a report saved by a version whose note began "Sent to
+    the" is stripped too. Tolerates a missing trailing newline (a
     manually re-saved file); a body that never had the footer, or had it
     edited away, is returned unchanged - never raises."""
     footer = _report_footer()
-    for suffix in (f"\n\n---\n{footer}\n", f"\n\n---\n{footer}"):
-        if text.endswith(suffix):
-            return text[: -len(suffix)]
+    for known in (footer, footer.replace("For the", "Sent to the", 1)):
+        for suffix in (f"\n\n---\n{known}\n", f"\n\n---\n{known}"):
+            if text.endswith(suffix):
+                return text[: -len(suffix)]
     return text
 
 

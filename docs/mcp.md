@@ -38,7 +38,7 @@ always present; several are conditional (marked below).
 | `embed` | Embedding vectors from the local model (only when the default model's backend can embed or an embedding model is registered, for example after `localm setup-embeddings`) | |
 | `rerank` | Rank documents by relevance to a query with a registered reranker model | |
 | `run_coder_task` | Delegate a whole coding task to the local coder agent (only when the coder plugin is active and not `--no-coder`) | |
-| `generate_image` | Local image generation through the image plugin's backend: the built-in stable-diffusion.cpp runtime, or ComfyUI (omit with `--no-images`). `output_path` must be a new `.png`, `.jpg`, `.jpeg` or `.webp` file: a relative path goes under the data directory's `mcp-images` folder, an absolute one must be inside `mcp-images` or `gui_images`; without it the image gets a new name in `mcp-images` | |
+| `generate_image` | Local image generation through the image plugin's backend: the built-in stable-diffusion.cpp runtime, or ComfyUI (omit with `--no-images`). `output_path` must be a new `.png`, `.jpg`, `.jpeg` or `.webp` file: a relative path goes under the data directory's `mcp-images` folder, an absolute one must be inside `mcp-images` or `gui_images`; without it the image gets a new name in `mcp-images`, or in privacy mode (unless `privacy_keep` lists `media`) a file, named in the reply, that is removed when the MCP server stops | |
 | `memory_recall` | Read the owner's durable chat memory (only when the memory plugin is active and not `--no-memory`) | read-only |
 | `memory_append` | Offer one fact for that memory (memory plugin active, and only with `--memory-write`) | |
 
@@ -165,8 +165,8 @@ The tool appears in the tool call panel with the model's response.
 
 ## Quick start: Claude Code (Agent Plugin)
 
-This repo carries `.claude-plugin/plugin.json` and
-`.claude-plugin/marketplace.json`, a root `.mcp.json`, and a `localm` skill
+This repo carries `.claude-plugin/plugin.json`,
+`.claude-plugin/marketplace.json`, and a `localm` skill
 (`skills/localm/`), so Claude Code can load the MCP server as a
 plugin instead of a manual config paste. Either option below needs
 localm's own `mcp` plugin installed and enabled first:
@@ -198,7 +198,7 @@ claude --plugin-dir /path/to/this/repo
 only (operational guidance on picking a model/quant, when to delegate a
 whole task versus a single chat call, and what image generation needs).
 
-The plugin's `.mcp.json` starts the server with the global `localm mcp`
+The plugin's `plugin.json` starts the server with the global `localm mcp`
 command, because one file has to work for every install and platform. When no
 global `localm` command is on your PATH (a Portable install, for example), the
 plugin's MCP server does not start; the skill still loads. Register the server

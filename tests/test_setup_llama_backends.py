@@ -234,8 +234,21 @@ def test_download_passes_verifying_context(monkeypatch, tmp_path):
 # --------------------------- URL resolution ------------------------------- #
 
 @pytest.mark.skipif(sys.platform != "win32", reason="checks the Windows AMD bundle URL")
-def test_resolve_amd_rocm_is_self_contained_url():
-    assert sl._resolve_backend_url("amd-rocm") == sl.DEFAULT_URL
+@pytest.mark.parametrize("fam", ["gfx103x", "gfx120x"])
+def test_resolve_amd_rocm_is_self_contained_url(monkeypatch, fam):
+    """The resolved bundle follows the detected GPU family, never the GPU of the
+    machine running the test: detection and the release lookup are pinned, so
+    the answer is the module's own pin for that family."""
+    _fake_amd_detection(monkeypatch, fam)
+    monkeypatch.setattr(sl, "_release_assets", lambda tag, repo=None: [])
+    url = sl._resolve_backend_url("amd-rocm")
+    if fam == "gfx103x":
+        assert url == sl.DEFAULT_URL
+    else:
+        asset = f"llama-{sl._ROCM_TAG}-windows-rocm-gfx120X-x64.zip"
+        assert asset in sl._PINNED_FALLBACK_SHA256
+        assert url != sl.DEFAULT_URL
+        assert url.endswith(f"/{sl._ROCM_TAG}/{asset}")
 
 
 def test_resolve_unsupported_backend_raises():

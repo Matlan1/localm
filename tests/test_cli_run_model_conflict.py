@@ -194,3 +194,13 @@ def test_run_no_server_does_not_consult_the_server(patched, monkeypatch):
     assert switches == []
     assert "qwen2.5-0.5b" not in flat, "must not mention the server's model"
     assert "the localm server here" not in flat
+
+
+import pytest as _pytest_for_listener  # noqa: E402
+
+@_pytest_for_listener.fixture(autouse=True)
+def _the_stubbed_instance_listener_is_ours(monkeypatch):
+    """The instance these tests fake has no listening socket; the attach
+    drops an instance whose listener this OS user does not run."""
+    monkeypatch.setattr("localm.peer_routing.peer_listener_is_ours",
+                        lambda host, port: True)

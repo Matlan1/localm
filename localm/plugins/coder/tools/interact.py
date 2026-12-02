@@ -49,14 +49,44 @@ def _top_level_only(session: Any, tool: str) -> Optional[ToolResult]:
     return None
 
 
-def _read_answer(prompt: Any) -> Optional[str]:
-    """One line from the terminal, or None on end of input. A Ctrl-C
-    propagates and interrupts the turn."""
+def _read_answer(prompt: Any, session: Any = None, answers: str = "") -> Optional[str]:
+    """One line from the terminal, or None when the prompt ended without an
+    answer: end of input, Ctrl-C, or an exit command, any of which stops
+    *session*'s run (nobody is there to ask). Any other /command is refused and
+    the prompt asks again."""
     from .. import display as _display
-    try:
-        return _display.console.input(prompt)
-    except EOFError:
-        return None
+    while True:
+        try:
+            raw = _display.console.input(prompt)
+        except (EOFError, KeyboardInterrupt):
+            _stop_run(session, _display.PROMPT_NO_ANSWER)
+            return None
+        if not raw.strip().startswith("/"):
+            return raw
+        if _display._command_at_prompt(raw.strip(), answers):
+            _stop_run(session, _display.consume_prompt_ended())
+            return None
+
+
+def _ended_result(tool: str, session: Any, tail: str = "") -> ToolResult:
+    """The error for *tool* whose prompt ended without an answer: the model
+    reads why the run is stopping, the audit summary names who stopped it."""
+    from ..agent.execution import prompt_end_audit_summary, prompt_end_phrase
+    ended = getattr(session, "_stop_reason", "") or ""
+    result = ToolResult.error(
+        f"{tool} got no answer: {prompt_end_phrase(ended)}, so the run is "
+        f"stopping.{tail}")
+    result.summary = f"ERROR: {tool} {prompt_end_audit_summary(ended)}"
+    return result
+
+
+def _stop_run(session: Any, reason: str) -> None:
+    """Stop *session*'s run because a prompt ended without an answer."""
+    from .. import display as _display
+    stop = getattr(session, "_stop_for_prompt_end", None)
+    if callable(stop):
+        stop(reason)
+        _display.print_warning(f"[stopped: {reason}]")
 
 
 def tool_ask_user(cwd: Path, question=None, options=None,
@@ -106,11 +136,10 @@ def tool_ask_user(cwd: Path, question=None, options=None,
         console.print(f"  [bold]{i}[/bold]. {_display.safe_markup(opt)}")
     hint = "number or your own answer" if opts else "your answer"
     raw = _read_answer(_display._sanitized_text(f"  Answer ({hint}): ",
-                                                style="cyan"))
+                                                style="cyan"), _session,
+                       "your answer" if not opts else "a number or your own answer")
     if raw is None:
-        return ToolResult.error(
-            "ask_user got no answer: the terminal input ended. Decide "
-            "yourself and state the assumption.")
+        return _ended_result("ask_user", _session)
     answer = raw.strip()[:MAX_ANSWER]
     if not answer:
         return ToolResult.success(
@@ -147,9 +176,10 @@ def tool_enter_plan_mode(cwd: Path, reason=None,
         summary="plan mode on")
 
 
-def _approve_on_terminal(plan: str) -> tuple[str, str]:
+def _approve_on_terminal(plan: str, session: Any = None) -> tuple[str, str]:
     """Show *plan* and ask for a verdict. Returns (verdict, feedback) with
-    verdict "approve", "autorun" or "revise"."""
+    verdict "approve", "autorun", "revise", or "none" when the prompt ended
+    without an answer and the run is stopping."""
     from .. import display as _display
     console = _display.console
     console.print()
@@ -161,9 +191,10 @@ def _approve_on_terminal(plan: str) -> tuple[str, str]:
         "[bold]a[/bold] approve and auto-run until verified   "
         "[bold]n[/bold] or type what to change: revise")
     raw = _read_answer(_display._sanitized_text("  Plan? [y/a/n or feedback]: ",
-                                                style="yellow"))
+                                                style="yellow"), session,
+                       "y, a, n or your feedback")
     if raw is None:
-        return "revise", ""
+        return "none", ""
     answer = raw.strip()
     low = answer.lower()
     if low in _APPROVE:
@@ -200,21 +231,32 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
 
     channel = _channel(_session, _interactive)
     if channel == "terminal":
-        verdict, feedback = _approve_on_terminal(plan)
+        verdict, feedback = _approve_on_terminal(plan, _session)
+        if verdict == "none":
+            return _ended_result("exit_plan_mode", _session,
+                                 " Plan mode stays on.")
     elif channel == "handler":
         from ..confirm import invoke_confirm
         from ..parser import ToolCall
         call = ToolCall(name="exit_plan_mode", args={"plan": plan},
                         raw="", start=0, end=0)
         approved = invoke_confirm(_session.confirm_handler, call, agent=None)
-        from ..confirm import consume_unanswered
+        from ..confirm import consume_plan_verdict, consume_unanswered
+        detail = consume_plan_verdict()
         if not approved and consume_unanswered():
             return ToolResult.success(
                 "Nobody answered the plan approval before it timed out; the "
                 "user did not reject it. Plan mode stays on. Give the plan in "
                 "your reply, or call exit_plan_mode again later.",
                 summary="plan approval timed out")
-        verdict, feedback = ("approve" if approved else "revise"), ""
+        if approved:
+            verdict, feedback = "approve", ""
+            if detail is not None and detail[0] == "autorun":
+                verdict = "autorun"
+        else:
+            verdict, feedback = "revise", ""
+            if detail is not None and detail[0] == "revise":
+                feedback = detail[1][:MAX_ANSWER]
     else:
         return ToolResult.error(
             "exit_plan_mode cannot get an approval: this run is unattended. "

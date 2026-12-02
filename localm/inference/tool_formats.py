@@ -1,0 +1,1223 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The tool-call dialects a model can be prompted and parsed in, one
+:class:`ToolFormat` per dialect.
+
+``json``             ``<tool_call>\\n{"name": ..., "args": {...}}\\n</tool_call>``,
+                     localm's own format, for every model whose template teaches
+                     no other.
+``qwen3_coder_xml``  ``<tool_call>\\n<function=NAME>\\n<parameter=KEY>\\nraw
+                     value\\n</parameter>\\n</function>\\n</tool_call>``, the
+                     format Qwen3-Coder, Qwen3.5 and Nanbeige templates teach. A
+                     value is written as is, with no quotes and no escaping.
+
+Each format supplies the tool-use prompt block, example calls, the lazy and
+forced grammars, the rendering of a call for history, the progress labels and
+the shortening of long arguments. :func:`parse_native_calls` reads native calls
+out of any reply, whatever format the session teaches.
+
+Detection from the chat template lives in
+``localm.model_manager.capabilities.chat_template_tool_format``;
+:func:`resolve_tool_format` combines it with the ``coder_tool_format`` setting.
+
+Pure Python: no engine, no web framework."""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Iterator, Optional, Sequence
+
+from localm.inference import gbnf
+from localm.inference.json_schema_grammar import (
+    SchemaGrammarError, _Compiler, literal, loosen_schema,
+)
+from localm.inference.tool_calling import Tool
+from localm.model_manager.capabilities import (
+    TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
+)
+
+__all__ = [
+    "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMATS",
+    "SETTING_AUTO", "SETTING_VALUES", "ResolvedFormat", "resolve_tool_format",
+    "ToolFormat", "JsonFormat", "QwenXmlFormat", "JSON", "QWEN3_CODER_XML",
+    "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
+    "parse_native_calls", "native_attempt", "needs_choice", "choice_message",
+    "read_choice", "apply_choice", "ambiguity_note", "atomic_edit_groups",
+    "rerender_calls",
+]
+
+# ``coder_tool_format`` values: "auto" follows the model's template, "json"
+# keeps localm's own format for every model.
+SETTING_AUTO = "auto"
+SETTING_VALUES = (SETTING_AUTO, TOOL_FORMAT_JSON)
+
+SOURCE_OVERRIDE = "override"
+SOURCE_TEMPLATE = "template"
+SOURCE_UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class ResolvedFormat:
+    """The format a session runs in and where it came from.
+
+    ``source`` is ``"override"`` (the setting asked for json), ``"template"``
+    (the model's template named the format) or ``"unknown"`` (nothing was
+    detected, so json). ``note`` is a sentence for the log when the setting held
+    a value that is not one of ``SETTING_VALUES``, else ``""``."""
+
+    name: str
+    source: str
+    note: str = ""
+
+
+def resolve_tool_format(setting: Any, detected: Optional[str]) -> ResolvedFormat:
+    """The format for a session from the ``coder_tool_format`` *setting* and the
+    format *detected* from the model's template (``None`` when unknown).
+
+    ``"json"`` always wins. ``"auto"`` takes *detected* when it is one of
+    ``TOOL_FORMATS``, else json. Any other setting value is read as ``"auto"``
+    and named in ``note``."""
+    note = ""
+    if setting == TOOL_FORMAT_JSON:
+        return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_OVERRIDE)
+    if setting != SETTING_AUTO:
+        note = (f"coder_tool_format is {setting!r}, which is not one of "
+                f"{', '.join(SETTING_VALUES)}; it is read as {SETTING_AUTO!r}")
+    if detected in TOOL_FORMATS:
+        return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note)
+    return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_UNKNOWN, note)
+
+
+#  Shared text
+
+_RULE = "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+_HEAD = f"{_RULE}\nTOOL USE\n{_RULE}\n"
+_RESULT_LINES = ("You will receive the result in a <tool_result> block, then continue.\n"
+                 "You may call multiple tools in sequence across turns.")
+
+# An identifier the grammars accept as a tool or parameter name.
+_IDENT = r"[A-Za-z0-9_.-]{1,64}"
+_IDENT_RE = re.compile(rf"^{_IDENT}$")
+_ROOT_RULE_RE = re.compile(r"^root\s*::=\s*")
+
+
+def _log_info(message: str, *args: Any) -> None:
+    from localm.debuglog import logger
+    logger.info(message, *args)
+
+
+class ToolFormat:
+    """One tool-call dialect. Subclasses fill in every member; the base holds
+    what both share."""
+
+    name: str = ""
+    # Text that opens a call, and text that closes one.
+    openers: tuple[str, ...] = ()
+    closers: tuple[str, ...] = ()
+    # The exit marker of a call started inside a <think> block (see
+    # gbnf.think_exit_marker).
+    think_marker: str = "<tool_call>"
+
+    def prompt_block(self, family: str) -> str:
+        """The TOOL USE section of the system prompt for the model *family*
+        ("gemma", "small", "thinking" or "default")."""
+        raise NotImplementedError
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        """The example call shown under one tool in the tool catalogue."""
+        raise NotImplementedError
+
+    def example(self, name: str, args: dict) -> str:
+        """One whole call of *name* with *args*, as the model writes it."""
+        return self.render_call(name, args)
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        """A call skeleton for a format reminder: *name* with ``{...}`` for its
+        arguments, or with one ``PARAM`` set to ``VALUE`` when *filled*."""
+        raise NotImplementedError
+
+    def value_rule(self) -> str:
+        """One sentence on how an argument value is written in this format."""
+        raise NotImplementedError
+
+    def render_call(self, name: str, args: dict) -> str:
+        """The call as it is stored in, and sent back as, conversation history."""
+        raise NotImplementedError
+
+    def owns(self, raw: str) -> bool:
+        """Whether the call text *raw* is already written in this format."""
+        raise NotImplementedError
+
+    def wrap_result(self, text: str) -> str:
+        """A tool result as it is sent to the model. Unchanged in both formats."""
+        return text
+
+    def lazy_grammar(self) -> str:
+        """The grammar that holds a call to this format once a trigger fires."""
+        raise NotImplementedError
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        """The lazy-grammar trigger patterns for a session with *tool_names*.
+        *reasoning* is the template's reasoning signal (``None`` unknown)."""
+        return [gbnf.TOOL_CALL_TRIGGER]
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        """The grammar of a turn that must be a call of one of *tools*: an
+        optional reasoning block, then calls held to each tool's schema. A
+        static any-name grammar when the schemas give no usable grammar (logged).
+        Never raises."""
+        raise NotImplementedError
+
+    def choice_grammar(self, tools: Sequence[Tool], *, with_b: bool = True) -> str:
+        """:meth:`forced_grammar` that also takes the bare answer ``A``, and
+        ``B`` when *with_b*, after an optional reasoning block: the reply to
+        :func:`choice_message`. Pass ``with_b=False`` for an ``unchecked`` call,
+        which has no second reading."""
+        grammar = self.forced_grammar(tools)
+        root, _, rest = grammar.partition("\n")
+        expr = _ROOT_RULE_RE.sub("", root, count=1)
+        answers = '("A" | "B")' if with_b else '"A"'
+        return (f"root ::= opt-think choice-ws {answers} choice-ws | {expr}\n"
+                + rest.rstrip("\n") + "\n"
+                + r"choice-ws ::= [ \t\n\r]? [ \t\n\r]?" + "\n")
+
+    def progress_name(self, pending: str) -> str:
+        """The tool name of the call being written in *pending*, or ""."""
+        raise NotImplementedError
+
+    def progress_target(self, pending: str) -> str:
+        """The first path, command, pattern, url or task value of the call being
+        written in *pending* (at most 48 characters), or ""."""
+        raise NotImplementedError
+
+    def targets(self, text: str) -> list[str]:
+        """Every path, command, pattern, url or task value in *text*, in order,
+        each at most 48 characters."""
+        raise NotImplementedError
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+        """*text* with every call argument string longer than *limit* cut to its
+        first *keep* characters and a note of how many were dropped."""
+        raise NotImplementedError
+
+
+def _drop_note(count: int) -> str:
+    return f" ...[{count:,} characters dropped from the context]"
+
+
+#  The json format
+
+_JSON_TOOL_BLOCK_GEMMA = f"""\
+{_HEAD}Call a tool by writing EXACTLY one of these formats - nothing else:
+
+Preferred (XML):
+<tool_call>
+{{"name": "TOOL_NAME", "args": {{...}}}}
+</tool_call>
+
+Also accepted (native Gemma format):
+<|tool_call>call:TOOL_NAME{{"key": "value"}}<tool_call|>
+
+{_RESULT_LINES}"""
+
+_JSON_TOOL_BLOCK_SMALL = f"""\
+{_HEAD}Call a tool using this EXACT format:
+
+<tool_call>
+{{"name": "TOOL_NAME", "args": {{...}}}}
+</tool_call>
+
+Result arrives in <tool_result>, then continue."""
+
+_JSON_TOOL_BLOCK = f"""\
+{_HEAD}Call a tool by writing EXACTLY this format - nothing else:
+
+<tool_call>
+{{"name": "TOOL_NAME", "args": {{...}}}}
+</tool_call>
+
+{_RESULT_LINES}"""
+
+_JSON_NAME_PROGRESS_RE = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_]+)"')
+_JSON_TARGET_PROGRESS_RE = re.compile(
+    r'"(?:path|command|pattern|url|task)"\s*:\s*"([^"\\]{1,48})')
+# The key the arguments of one call object stand under in tool_grammar's output.
+_RE_ARGUMENTS_KEY = re.compile(
+    r'^(root-body(?:-\d+)?-arguments-kv ::= )"\\"arguments\\""', re.MULTILINE)
+_JSON_BODY_START_RE = re.compile(r"<tool_call>\s*\{")
+
+
+class JsonFormat(ToolFormat):
+    """``<tool_call>\\n{"name": ..., "args": {...}}\\n</tool_call>``."""
+
+    name = TOOL_FORMAT_JSON
+    openers = ("<tool_call>",)
+    closers = ("</tool_call>",)
+
+    def prompt_block(self, family: str) -> str:
+        if family == "gemma":
+            return _JSON_TOOL_BLOCK_GEMMA
+        if family == "small":
+            return _JSON_TOOL_BLOCK_SMALL
+        return _JSON_TOOL_BLOCK
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        return json.dumps({"name": name, "args": args}, ensure_ascii=False)
+
+    def example(self, name: str, args: dict) -> str:
+        return f"<tool_call>\n{self.catalogue_example(name, args)}\n</tool_call>"
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        args = '{"PARAM": "VALUE"}' if filled else "{...}"
+        return f'<tool_call>\n{{"name": "{name}", "args": {args}}}\n</tool_call>'
+
+    def value_rule(self) -> str:
+        return ('The args must be valid JSON: use a single double-quoted string with '
+                '\\n escapes for multi-line "content" - NOT a Python triple-quoted '
+                'string.')
+
+    def render_call(self, name: str, args: dict) -> str:
+        return f'<tool_call>\n{json.dumps({"name": name, "args": args})}\n</tool_call>'
+
+    def owns(self, raw: str) -> bool:
+        return _JSON_BODY_START_RE.match(raw) is not None
+
+    def lazy_grammar(self) -> str:
+        return gbnf.TOOL_CALLS_ONLY
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        from localm.inference.backends.base import InvalidGrammarError
+        from localm.inference.tool_calling import ToolChoice, ToolsError, tool_grammar
+        if not tools:
+            return gbnf.TOOL_CALLS_AFTER_THINK
+        try:
+            grammar, _lazy, _triggers = tool_grammar(list(tools), ToolChoice(kind="required"))
+            grammar = _RE_ARGUMENTS_KEY.sub(r'\1"\\"args\\""', grammar)
+            root, _, rest = grammar.partition("\n")
+            if not root.startswith("root ::= "):
+                return gbnf.TOOL_CALLS_AFTER_THINK
+            grammar = (f"root ::= opt-think tc-ws {root.removeprefix('root ::= ')}\n"
+                       + gbnf.OPT_THINK_RULES + rest)
+            gbnf.check_grammar_structure(grammar)
+        except (ToolsError, InvalidGrammarError) as e:
+            _log_info("coder: the tools' schemas gave no usable grammar (%s); a "
+                      "forced call is not held to them", e)
+            return gbnf.TOOL_CALLS_AFTER_THINK
+        return grammar
+
+    def progress_name(self, pending: str) -> str:
+        m = _JSON_NAME_PROGRESS_RE.search(pending)
+        return m.group(1) if m else ""
+
+    def progress_target(self, pending: str) -> str:
+        m = _JSON_TARGET_PROGRESS_RE.search(pending)
+        return m.group(1) if m else ""
+
+    def targets(self, text: str) -> list[str]:
+        return _JSON_TARGET_PROGRESS_RE.findall(text)
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+        pattern = re.compile(
+            r'("[A-Za-z_][A-Za-z0-9_]{0,63}"\s*:\s*")((?:[^"\\]|\\.){%d,})"' % (limit + 1))
+        return pattern.sub(
+            lambda mo: f'{mo.group(1)}{mo.group(2)[:keep]}{_drop_note(len(mo.group(2)))}"',
+            text)
+
+
+#  The qwen3_coder_xml format
+
+_NATIVE_TOOL_BLOCK = f"""\
+{_HEAD}Call a tool by writing EXACTLY this format - nothing else after it:
+
+<tool_call>
+<function=TOOL_NAME>
+<parameter=PARAM_NAME>
+value
+</parameter>
+<parameter=OTHER_PARAM>
+a value can span
+several lines
+</parameter>
+</function>
+</tool_call>
+
+Write each value exactly as it is between its tags, with no quotes around it
+and no escaping inside it: code, quotes, backslashes and newlines are written
+as they are. A list or object value is written as JSON.
+To change several places at once, write several edit_file calls one after
+another in one reply: they are applied together, all of them or none. edit_files
+takes its edits as a JSON list and suits short edits.
+
+{_RESULT_LINES}"""
+
+_NATIVE_TOOL_BLOCK_SMALL = f"""\
+{_HEAD}Call a tool using this EXACT format:
+
+<tool_call>
+<function=TOOL_NAME>
+<parameter=PARAM_NAME>
+value
+</parameter>
+</function>
+</tool_call>
+
+Write each value as it is, with no quotes and no escaping.
+Result arrives in <tool_result>, then continue."""
+
+_NATIVE_NAME_PROGRESS_RE = re.compile(r"<function=([A-Za-z0-9_]+)>")
+_NATIVE_TARGET_PROGRESS_RE = re.compile(
+    r"<parameter=(?:path|command|pattern|url|task)>\n?([^\n]{1,48})")
+
+_TC_OPEN = "<tool_call>"
+_TC_CLOSE = "</tool_call>"
+_FN_CLOSE = "</function>"
+_PARAM_OPEN = "<parameter="
+_PARAM_CLOSE = "</parameter>"
+_TAGGED_OPENER_RE = re.compile(rf"<tool_call>[ \t]*\n\s*<function=({_IDENT})>")
+_BARE_OPENER_RE = re.compile(rf"<function=({_IDENT})>")
+_PARAM_HEAD_RE = re.compile(rf"<parameter=({_IDENT})>")
+_WS = " \t\r\n"
+
+# Backtracks after a locally valid value end that later leads nowhere, per
+# parse_native_calls call. A rejected end that is not followed by the rest of a
+# call is not counted.
+MAX_SPLIT_RETRIES = 32
+# Parameters one call may carry, and calls one strict chain is followed through.
+MAX_PARAMS = 64
+MAX_STRICT_CHAIN = 128
+# Calls searched for a later split, per parse_native_calls call.
+_MAX_ALTERNATIVE_SEARCHES = 4 * MAX_SPLIT_RETRIES
+# Longest value read with ast.literal_eval.
+_MAX_LITERAL_CHARS = 65536
+
+
+def _render_value(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
+class QwenXmlFormat(ToolFormat):
+    """``<tool_call>\\n<function=NAME>\\n<parameter=KEY>\\nvalue\\n</parameter>\\n
+    </function>\\n</tool_call>``. String values are raw text; other values are
+    JSON."""
+
+    name = TOOL_FORMAT_QWEN3_CODER_XML
+    openers = (_TC_OPEN, gbnf.NATIVE_OPENER)
+    closers = (_TC_CLOSE, _FN_CLOSE)
+
+    def prompt_block(self, family: str) -> str:
+        if family == "small":
+            return _NATIVE_TOOL_BLOCK_SMALL
+        return _NATIVE_TOOL_BLOCK
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        return self.render_call(name, args)
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        param = "<parameter=PARAM>\nVALUE\n</parameter>\n" if filled else (
+            "<parameter=PARAM>\n...\n</parameter>\n")
+        return f"<tool_call>\n<function={name}>\n{param}</function>\n</tool_call>"
+
+    def value_rule(self) -> str:
+        return ("Write each value exactly as it is between its <parameter=...> and "
+                "</parameter> tags, with no quotes and no escaping; a list or object "
+                "value is JSON.")
+
+    def render_call(self, name: str, args: dict) -> str:
+        parts = [f"<tool_call>\n<function={name}>\n"]
+        for key, value in args.items():
+            parts.append(f"<parameter={key}>\n{_render_value(value)}\n</parameter>\n")
+        parts.append("</function>\n</tool_call>")
+        return "".join(parts)
+
+    def owns(self, raw: str) -> bool:
+        return (_TAGGED_OPENER_RE.match(raw) is not None
+                or _BARE_OPENER_RE.match(raw) is not None)
+
+    def lazy_grammar(self) -> str:
+        return gbnf.TOOL_CALLS_QWEN_XML
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        """``[TOOL_CALL_TRIGGER]``, plus the ``<function=NAME>`` opener trigger
+        when the template is known to have no reasoning block (*reasoning* is
+        False) and *tool_names* give a usable pattern."""
+        out = [gbnf.TOOL_CALL_TRIGGER]
+        if reasoning is False:
+            opener = gbnf.native_opener_trigger(tool_names)
+            if opener is not None:
+                out.append(opener)
+        return out
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        from localm.inference.backends.base import InvalidGrammarError
+        usable = [t for t in tools if _IDENT_RE.match(t.name)]
+        if not usable:
+            return gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK
+        try:
+            grammar = _native_forced_grammar(usable)
+            gbnf.check_grammar_structure(grammar)
+        except (SchemaGrammarError, InvalidGrammarError) as e:
+            _log_info("coder: the tools' schemas gave no usable native grammar (%s); "
+                      "a forced call is not held to them", e)
+            return gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK
+        return grammar
+
+    def progress_name(self, pending: str) -> str:
+        m = _NATIVE_NAME_PROGRESS_RE.search(pending)
+        return m.group(1) if m else ""
+
+    def progress_target(self, pending: str) -> str:
+        m = _NATIVE_TARGET_PROGRESS_RE.search(pending)
+        return m.group(1) if m else ""
+
+    def targets(self, text: str) -> list[str]:
+        return _NATIVE_TARGET_PROGRESS_RE.findall(text)
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+        cuts: list[tuple[int, int, str]] = []
+        for call in parse_native_calls(text).calls:
+            for p in call.params:
+                if len(p.value) > limit:
+                    cuts.append((p.start, p.end, p.value[:keep] + _drop_note(len(p.value))))
+        for start, end, new in sorted(cuts, reverse=True):
+            text = text[:start] + new + text[end:]
+        return text
+
+
+def _schema_types(schema: Any) -> list[str]:
+    if not isinstance(schema, dict):
+        return []
+    declared = schema.get("type")
+    if isinstance(declared, str):
+        return [declared]
+    if isinstance(declared, list):
+        return [t for t in declared if isinstance(t, str)]
+    return []
+
+
+def _param_schemas(parameters: Any) -> tuple[dict[str, Any], list[str]]:
+    """``(properties, required)`` of a tool's parameters schema."""
+    if not isinstance(parameters, dict):
+        return {}, []
+    props = parameters.get("properties")
+    req = parameters.get("required")
+    props = props if isinstance(props, dict) else {}
+    req = [r for r in req if isinstance(r, str) and r in props] if isinstance(req, list) else []
+    return props, req
+
+
+def _native_forced_grammar(tools: Sequence[Tool]) -> str:
+    """The forced native grammar for *tools* (each name an identifier). String
+    parameters take any text; other parameters take their schema's JSON value.
+    Up to three required parameters in any order, more in any order and number;
+    the optional ones after them, each at most once, in declared order; with
+    more than three required, every declared parameter in any order and number
+    (a missing or repeated one is left to the parser and the argument check). Raises
+    SchemaGrammarError when the compiled schemas pass the grammar size limit."""
+    comp = _Compiler(None)
+    lines: list[str] = []
+    calls: list[str] = []
+    notes: list[str] = []
+    for i, tool in enumerate(tools):
+        props, required = _param_schemas(tool.parameters)
+        rule_of: dict[str, str] = {}
+        for j, (key, schema) in enumerate(props.items()):
+            if not _IDENT_RE.match(key):
+                notes.append(f"{tool.name}.{key}: not a name the format can carry")
+                continue
+            types = _schema_types(schema)
+            value = "raw-value"
+            if types and "string" not in types:
+                loosened, dropped, error = loosen_schema(schema)
+                if loosened is None:
+                    notes.append(f"{tool.name}.{key}: its schema cannot be compiled "
+                                 f"({error}); any text is accepted")
+                else:
+                    try:
+                        value = comp.visit(loosened, f"p-{i}-{j}")
+                    except SchemaGrammarError as exc:
+                        notes.append(f"{tool.name}.{key}: {exc}; any text is accepted")
+                        value = "raw-value"
+                    if dropped:
+                        notes.append(f"{tool.name}.{key}: not enforced: {', '.join(dropped)}")
+            rule = f"x-p-{i}-{j}"
+            lines.append(f'{rule} ::= {literal(f"<parameter={key}>" + chr(10))} {value} '
+                         f'{literal(chr(10) + "</parameter>" + chr(10))}')
+            rule_of[key] = rule
+        req = [rule_of[k] for k in required if k in rule_of]
+        opt = [rule_of[k] for k in rule_of if k not in required]
+        if len(req) <= 3:
+            body = ("(" + " | ".join(" ".join(o) for o in _permutations(req)) + ")"
+                    if req else "")
+            params = " ".join(part for part in (body, " ".join(f"{r}?" for r in opt))
+                              if part)
+        else:
+            params = "(" + " | ".join(rule_of.values()) + ")+"
+        call = f"x-call-{i}"
+        head = literal(f"<function={tool.name}>\n")
+        lines.append(f'{call} ::= {head} {params} "</function>"' if params
+                     else f'{call} ::= {head} "</function>"')
+        calls.append(call)
+    for note in notes:
+        _log_info("tools: %s", note)
+    top = [
+        'x-block ::= "<tool_call>\\n" x-call "\\n</tool_call>" tc-ws',
+        "x-call ::= " + " | ".join(calls),
+        *lines,
+        "raw-value ::= .*",
+        r"tc-ws ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?",
+    ]
+    rendered = comp.render("opt-think tc-ws x-block+")
+    root, _, rest = rendered.partition("\n")
+    return root + "\n" + "\n".join(top) + "\n" + gbnf.OPT_THINK_RULES + rest
+
+
+def _permutations(items: list[str]) -> list[list[str]]:
+    if len(items) <= 1:
+        return [list(items)]
+    out = []
+    for k, item in enumerate(items):
+        for rest in _permutations(items[:k] + items[k + 1:]):
+            out.append([item, *rest])
+    return out
+
+
+JSON = JsonFormat()
+QWEN3_CODER_XML = QwenXmlFormat()
+_FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML)}
+
+
+def get_format(name: Optional[str]) -> ToolFormat:
+    """The :class:`ToolFormat` named *name*; the json format for any other name."""
+    return _FORMATS.get(name or "", JSON)
+
+
+#  Parsing native calls
+
+@dataclass(frozen=True)
+class NativeParam:
+    """One parameter of a native call: its key, its raw text value, and the span
+    of that value in the parsed text."""
+
+    key: str
+    value: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class NativeReading:
+    """One way to split a native call into parameters: the typed arguments, the
+    parameters, the end of the call in the parsed text and the call's text."""
+
+    args: dict[str, Any]
+    params: tuple[NativeParam, ...]
+    end: int
+    raw: str
+
+
+@dataclass
+class NativeCall:
+    """A native call read out of a reply.
+
+    ``args`` are typed by the tool's schema (see :func:`parse_native_calls`).
+    ``tagged`` is True when the call opened with ``<tool_call>``.
+    ``alternative`` is set when a closing tag of the format stands after this
+    call or a later one, before the next call opening (or the end of the text),
+    and this call can also be read as ending past that tag: its next valid split
+    that does. ``args`` then hold the earliest split. More than one call of a
+    reply can carry one.
+    ``contingent_on`` is the index of an earlier ambiguous call this call stands
+    inside of under that call's alternative reading: the call exists only when
+    the earlier call is read with its earliest split.
+    ``unchecked`` is True when a closing tag stands behind the call but the
+    retry budget ran out before a later split was searched for: the call may
+    have been read too short."""
+
+    name: str
+    args: dict[str, Any]
+    raw: str
+    start: int
+    end: int
+    tagged: bool
+    params: tuple[NativeParam, ...]
+    alternative: Optional[NativeReading] = None
+    contingent_on: Optional[int] = None
+    unchecked: bool = False
+
+    @property
+    def ambiguous(self) -> bool:
+        return self.alternative is not None
+
+
+@dataclass
+class NativeParse:
+    """What :func:`parse_native_calls` found.
+
+    ``calls``       complete calls, in order.
+    ``unfinished``  the name of a call the text ends inside of (no closing
+                    ``</tool_call>``, or ``</function>`` for a call without the
+                    wrapper; under *strict*, a first call with no reading; under
+                    *cut*, a last call that text follows), else "".
+                    ``unfinished_at`` is its start, else -1.
+    ``malformed``   the start offset of a call that has its closing tag but no
+                    valid reading (reading stops there), else empty.
+    ``exhausted``   the retry budget ran out: splits past that point were not
+                    searched, so a call may lack its alternative or its
+                    reading."""
+
+    calls: list[NativeCall] = field(default_factory=list)
+    unfinished: str = ""
+    unfinished_at: int = -1
+    malformed: list[int] = field(default_factory=list)
+    exhausted: bool = False
+
+
+@dataclass(frozen=True)
+class _Split:
+    name: str
+    start: int
+    end: int
+    tagged: bool
+    params: tuple[tuple[str, int, int], ...]
+
+
+class _Frame:
+    """One parameter being split: its key, the value ends still to try, the
+    chosen value span, and whether an end was chosen before."""
+
+    __slots__ = ("key", "ends", "a", "b", "chosen")
+
+    def __init__(self, key: str, ends: Iterator[tuple[int, int, int]]) -> None:
+        self.key = key
+        self.ends = ends
+        self.a = 0
+        self.b = 0
+        self.chosen = False
+
+
+class _Budget:
+    def __init__(self, retries: int) -> None:
+        self.left = retries
+        self.exhausted = False
+
+    def spend(self) -> bool:
+        if self.left <= 0:
+            self.exhausted = True
+            return False
+        self.left -= 1
+        return True
+
+
+def _skip_ws(text: str, i: int) -> int:
+    n = len(text)
+    while i < n and text[i] in _WS:
+        i += 1
+    return i
+
+
+class _Parser:
+    def __init__(self, text: str, names: Optional[set], strict: bool) -> None:
+        self.text = text
+        self.names = names
+        self.strict = strict
+        self.budget = _Budget(MAX_SPLIT_RETRIES)
+        self._valid_from: dict[int, bool] = {}
+        self._depth = 0
+
+    def opener_at(self, i: int) -> Optional[tuple[str, bool, int]]:
+        """``(name, tagged, position after the head)`` of a call opening at *i*."""
+        text = self.text
+        if text.startswith(_TC_OPEN, i):
+            m = _TAGGED_OPENER_RE.match(text, i)
+            if m is None:
+                return None
+            if self.strict and text[i + len(_TC_OPEN):m.start(1) - len("<function=")] != "\n":
+                return None
+            return m.group(1), True, m.end()
+        m = _BARE_OPENER_RE.match(text, i)
+        if m is None or (self.names is not None and m.group(1) not in self.names):
+            return None
+        after = _skip_ws(text, m.end())
+        if not (text.startswith(_PARAM_OPEN, after) or text.startswith(_FN_CLOSE, after)
+                or after >= len(text)):
+            return None
+        return m.group(1), False, m.end()
+
+    def _item_at(self, pos: int) -> int:
+        """Position of the next parameter or close after *pos*."""
+        if self.strict:
+            return pos
+        return _skip_ws(self.text, pos)
+
+    def _finish(self, at: int, tagged: bool) -> Optional[int]:
+        """End of the call whose ``</function>`` stands at *at*."""
+        text = self.text
+        fe = at + len(_FN_CLOSE)
+        if not tagged:
+            return fe
+        if self.strict:
+            return fe + 1 + len(_TC_CLOSE) if text.startswith("\n" + _TC_CLOSE, fe) else None
+        j = _skip_ws(text, fe)
+        return j + len(_TC_CLOSE) if text.startswith(_TC_CLOSE, j) else None
+
+    def _value_ends(self, vs: int) -> Iterator[tuple[int, int, int]]:
+        """``(value start, value end, position after the delimiter)`` for each
+        ``</parameter>`` after *vs* that can end the value, nearest first."""
+        text = self.text
+        if self.strict and not text.startswith("\n", vs):
+            return
+        i = vs
+        while True:
+            d = text.find(_PARAM_CLOSE, i)
+            if d < 0:
+                return
+            i = d + 1
+            e = d + len(_PARAM_CLOSE)
+            if self.strict:
+                if d - 1 >= vs + 1 and text[d - 1] == "\n" and text.startswith("\n", e):
+                    yield vs + 1, d - 1, e + 1
+                continue
+            a = vs + 1 if text.startswith("\n", vs) else vs
+            b = d - 1 if d - 1 >= a and text[d - 1] == "\n" else d
+            yield a, b, e
+
+    def call_splits(self, start: int) -> Iterator[_Split]:
+        """Every valid split of the call opening at *start*, earliest value ends
+        first. A value end is tried only where the call goes on after it; taking
+        a later end for a value that already had one costs one retry."""
+        head = self.opener_at(start)
+        if head is None:
+            return
+        name, tagged, after = head
+        text = self.text
+        if self.strict:
+            if not text.startswith("\n", after):
+                return
+            after += 1
+        frames: list[_Frame] = []
+        pos = after
+        while True:
+            at = self._item_at(pos)
+            if text.startswith(_FN_CLOSE, at):
+                end = self._finish(at, tagged)
+                if end is not None:
+                    yield _Split(name, start, end, tagged,
+                                 tuple((f.key, f.a, f.b) for f in frames))
+            else:
+                m = _PARAM_HEAD_RE.match(text, at)
+                if (m is not None and len(frames) < MAX_PARAMS
+                        and m.group(1) not in {f.key for f in frames}):
+                    frames.append(_Frame(m.group(1), self._value_ends(m.end())))
+            while True:
+                if not frames:
+                    return
+                top = frames[-1]
+                nxt = next(top.ends, None)
+                if nxt is None:
+                    frames.pop()
+                    continue
+                top.a, top.b, pos = nxt
+                if self._continues(pos, {f.key for f in frames}):
+                    if top.chosen and not self.budget.spend():
+                        return
+                    top.chosen = True
+                    break
+
+    def _continues(self, pos: int, keys: set) -> bool:
+        """Whether a call goes on at *pos* with a new parameter or its close."""
+        at = self._item_at(pos)
+        if self.text.startswith(_FN_CLOSE, at):
+            return True
+        m = _PARAM_HEAD_RE.match(self.text, at)
+        return m is not None and m.group(1) not in keys
+
+    def valid_from(self, pos: int) -> bool:
+        """Strict mode: whether the text from *pos* is white space, or calls
+        with valid splits and white space to the end."""
+        if pos in self._valid_from:
+            return self._valid_from[pos]
+        j = _skip_ws(self.text, pos)
+        if j >= len(self.text):
+            ok = True
+        elif self._depth >= MAX_STRICT_CHAIN or self.opener_at(j) is None:
+            ok = False
+        else:
+            self._depth += 1
+            try:
+                ok = any(self.valid_from(s.end) for s in self.call_splits(j))
+            finally:
+                self._depth -= 1
+        self._valid_from[pos] = ok
+        return ok
+
+    def readings(self, start: int) -> Iterator[_Split]:
+        """The splits of the call at *start* that a full parse accepts."""
+        for s in self.call_splits(start):
+            if not self.strict or self.valid_from(s.end):
+                yield s
+
+
+def _typed_value(value: str, schema: Any) -> Any:
+    """*value* converted to the type its *schema* declares. A string schema, or
+    none, keeps the text. Integer, number and boolean values are read from the
+    trimmed text, arrays and objects as JSON and then as a Python literal,
+    ``null`` and ``None`` as None. A value that converts to no declared type
+    stays the text."""
+    types = _schema_types(schema)
+    if not types or types == ["string"]:
+        return value
+    t = value.strip()
+    for kind in types:
+        if kind == "integer" and re.fullmatch(r"-?\d{1,19}", t):
+            return int(t)
+        if kind == "number":
+            try:
+                num = json.loads(t)
+            except (ValueError, RecursionError):
+                num = None
+            if isinstance(num, (int, float)) and not isinstance(num, bool):
+                return num
+        if kind == "boolean" and t.lower() in ("true", "false"):
+            return t.lower() == "true"
+        if kind == "null" and t in ("null", "None"):
+            return None
+        if kind in ("array", "object"):
+            want = list if kind == "array" else dict
+            got = _structured(t)
+            if isinstance(got, want):
+                return got
+    if "string" not in types and t in ("null", "None"):
+        return None
+    return value
+
+
+def _structured(t: str) -> Any:
+    if not t or t[0] not in "[{(":
+        return None
+    try:
+        return json.loads(t)
+    except (ValueError, RecursionError):
+        pass
+    if len(t) > _MAX_LITERAL_CHARS:
+        return None
+    try:
+        got = ast.literal_eval(t)
+    except (ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
+        return None
+    return list(got) if isinstance(got, tuple) else got
+
+
+def _reading(text: str, split: _Split, schemas: Optional[dict]) -> NativeReading:
+    props: dict[str, Any] = {}
+    if schemas is not None:
+        props, _req = _param_schemas(schemas.get(split.name))
+    params = tuple(NativeParam(k, text[a:b], a, b) for k, a, b in split.params)
+    args = {p.key: _typed_value(p.value, props.get(p.key)) for p in params}
+    return NativeReading(args, params, split.end, text[split.start:split.end])
+
+
+_OPENER_SCAN_RE = re.compile(r"<tool_call>|<function=")
+
+
+def parse_native_calls(text: str, tool_names: Optional[set] = None,
+                       schemas: Optional[dict] = None, *, strict: bool = False,
+                       bare_trigger: bool = False, cut: bool = False) -> NativeParse:
+    """Every native call in *text*, left to right.
+
+    *tool_names* gates a call written without its ``<tool_call>`` wrapper: such a
+    ``<function=NAME>`` is a call only when NAME is one of them (any name when
+    None) and a parameter or ``</function>`` follows it. *schemas* maps a tool
+    name to its JSON-schema ``parameters`` and types the values (see
+    ``_typed_value``); without it every value is text.
+
+    A value ends at a ``</parameter>`` that the rest of the call follows: a new
+    parameter or ``</function>`` (and ``</tool_call>`` for a wrapped call). One
+    newline on each side of a value is part of the format and removed. A call
+    with no valid split is never returned and nothing after its opening is read
+    as a call: it is ``unfinished`` when its closing tag (``</tool_call>``, or
+    ``</function>`` without the wrapper) does not follow it, else
+    ``malformed``.
+
+    *strict* is for a reply generated under the lazy native grammar: the calls
+    start at the first ``<tool_call>`` (or the first ``<function=NAME>`` when
+    *bare_trigger*, the opener trigger, was armed too), text before it is free
+    text, every value end is exactly ``\\n</parameter>\\n``, and from that start
+    only calls and white space may follow to the end. When no such reading
+    exists the first call is ``unfinished``.
+
+    When the earliest splits leave a closing tag behind a call, every call up to
+    it that has a later split ending past the tag carries that split as its
+    ``alternative`` (see :class:`NativeCall`). A strict reading never leaves
+    one. The search backtracks at most ``MAX_SPLIT_RETRIES``
+    times; past that, ``exhausted`` is set.
+
+    *cut* says the reply was stopped by the token limit: a call with no valid
+    split is ``unfinished`` (never ``malformed``), and otherwise a last call
+    that text other than white space follows is reported as unfinished instead
+    of returned, since the reply may have been cut inside its value.
+
+    Never raises."""
+    if not text or gbnf.NATIVE_OPENER not in text:
+        return NativeParse()
+    parser = _Parser(text, tool_names, strict)
+    if not strict:
+        return _apply_cut(text, _parse(parser, schemas, 0), cut)
+    start = _strict_start(parser, bare_trigger)
+    if start is None:
+        return NativeParse()
+    if not parser.valid_from(start):
+        head = parser.opener_at(start)
+        return NativeParse(unfinished=head[0] if head else "", unfinished_at=start,
+                           exhausted=parser.budget.exhausted)
+    return _apply_cut(text, _parse(parser, schemas, start), cut)
+
+
+def _strict_start(parser: _Parser, bare_trigger: bool) -> Optional[int]:
+    """Where the lazy grammar took over: the first wrapped call opening, or the
+    first call opening of either kind when *bare_trigger*."""
+    for m in _OPENER_SCAN_RE.finditer(parser.text):
+        head = parser.opener_at(m.start())
+        if head is not None and (head[1] or bare_trigger):
+            return m.start()
+    return None
+
+
+_CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
+
+
+def _closer_between(text: str, pos: int, end: int) -> int:
+    """Position of the first closing tag of the format in ``text[pos:end]``,
+    else -1: what a call read too short leaves behind."""
+    m = _CLOSER_RE.search(text, pos, end)
+    return m.start() if m else -1
+
+
+def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
+    text = parser.text
+    out = NativeParse()
+    n = len(text)
+    while pos < n:
+        m = _OPENER_SCAN_RE.search(text, pos)
+        if m is None:
+            break
+        start = m.start()
+        head = parser.opener_at(start)
+        if head is None:
+            pos = start + 1
+            continue
+        found = parser.readings(start)
+        first = next(found, None)
+        if first is None:
+            closer = _TC_CLOSE if head[1] else _FN_CLOSE
+            if text.find(closer, head[2]) < 0:
+                out.unfinished, out.unfinished_at = head[0], start
+            else:
+                out.malformed.append(start)
+            break
+        a = _reading(text, first, schemas)
+        out.calls.append(NativeCall(first.name, a.args, a.raw, start, first.end,
+                                    first.tagged, a.params))
+        pos = first.end
+    _mark_ambiguous(parser, schemas, out.calls)
+    out.exhausted = parser.budget.exhausted
+    return out
+
+
+def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[NativeCall]) -> None:
+    """Give every call that can be read as ending past a left-behind closing tag
+    its ``alternative``: for each call followed by such a tag (before the next
+    call that was read, or the end of the text), each call up to and including
+    it whose earliest later split ends past the tag. A call inside an
+    alternative's span is ``contingent_on`` the first call whose alternative
+    covers it."""
+    text = parser.text
+    searches = 0
+    for k, call in enumerate(calls):
+        bound = calls[k + 1].start if k + 1 < len(calls) else len(text)
+        tag = _closer_between(text, call.end, bound)
+        if tag < 0:
+            continue
+        for j in range(k + 1):
+            cj = calls[j]
+            if cj.alternative is not None:
+                continue
+            searches += 1
+            if searches > _MAX_ALTERNATIVE_SEARCHES or parser.budget.exhausted:
+                parser.budget.exhausted = True
+                cj.unchecked = True
+                continue
+            later = next((s for s in parser.readings(cj.start) if s.end > tag), None)
+            if later is not None:
+                cj.alternative = _reading(text, later, schemas)
+            elif parser.budget.exhausted:
+                cj.unchecked = True
+    for i, call in enumerate(calls):
+        alt = call.alternative
+        if alt is None:
+            continue
+        for later_call in calls[i + 1:]:
+            if later_call.start < alt.end and later_call.contingent_on is None:
+                later_call.contingent_on = i
+
+
+def _apply_cut(text: str, parsed: NativeParse, cut: bool) -> NativeParse:
+    if cut and parsed.malformed:
+        start = parsed.malformed[0]
+        head = _Parser(text, None, False).opener_at(start)
+        return replace(parsed, malformed=[], unfinished=head[0] if head else "",
+                       unfinished_at=start)
+    if not cut or not parsed.calls:
+        return parsed
+    last = parsed.calls[-1]
+    if not text[last.end:].strip():
+        return parsed
+    return replace(parsed, calls=parsed.calls[:-1], unfinished=last.name,
+                   unfinished_at=last.start)
+
+
+def native_attempt(text: str, tool_names: Optional[set] = None) -> bool:
+    """Whether *text* tries a native call: a ``<tool_call>`` followed by
+    ``<function=``, or a ``<function=NAME>`` (NAME one of *tool_names* when
+    given) followed by ``<parameter=`` or ``</function>``."""
+    if not text or gbnf.NATIVE_OPENER not in text:
+        return False
+    parser = _Parser(text, tool_names, strict=False)
+    for m in re.finditer(r"<tool_call>|<function=", text):
+        if parser.opener_at(m.start()) is not None:
+            return True
+    return False
+
+
+#  Ambiguous calls
+
+def needs_choice(call: NativeCall, read_only_tools: Sequence[str] | frozenset) -> bool:
+    """Whether *call* must not run before the model picks a reading: it is
+    ambiguous or ``unchecked``, and its tool is not one of *read_only_tools*. A
+    read-only tool runs its earliest split with :func:`ambiguity_note` in its
+    result."""
+    return (call.ambiguous or call.unchecked) and call.name not in set(read_only_tools)
+
+
+def _tail(value: str, size: int = 400) -> str:
+    return value if len(value) <= size else "..." + value[-size:]
+
+
+def choice_message(call: NativeCall) -> str:
+    """The message that shows the model both readings of an ambiguous *call*
+    and asks for ``A``, ``B`` or the call written again. The parameter values
+    that differ are shown side by side, each by its length and its end."""
+    alt = call.alternative
+    if alt is None:
+        if not call.unchecked:
+            return ""
+        return (f"[ambiguous call] Nothing ran. Your {call.name} call is followed by "
+                "a closing tag such as </parameter>, so a value may have been read too "
+                "short. As read, its values end:\n"
+                + "\n".join(f"{p.key} ({len(p.value):,} characters): {_tail(p.value)}"
+                            for p in call.params)
+                + "\nAnswer with exactly A to run it as read, or write the call again.")
+    a = {p.key: p.value for p in call.params}
+    b = {p.key: p.value for p in alt.params}
+    lines = [
+        f"[ambiguous call] Nothing ran. Your {call.name} call can be read two ways: "
+        "a value contains the closing sequence </parameter> followed by more of a "
+        "call, so it is not clear where that value ends.",
+    ]
+    for key in list(dict.fromkeys([*a, *b])):
+        if a.get(key) == b.get(key):
+            continue
+        for label, values in (("A", a), ("B", b)):
+            if key in values:
+                lines.append(f"{label}: {key} is {len(values[key]):,} characters and "
+                             f"ends with:\n{_tail(values[key])}")
+            else:
+                lines.append(f"{label}: no {key}")
+    lines.append("A reads the value up to the first closing sequence, B up to the "
+                 "next one. Answer with exactly A or B, or write the call again.")
+    return "\n".join(lines)
+
+
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.S)
+
+
+def read_choice(reply: str) -> Optional[str]:
+    """``"A"`` or ``"B"`` when *reply*, without its reasoning block, is that one
+    letter; else None (the reply is a rewritten call, or no answer)."""
+    answer = _THINK_BLOCK_RE.sub("", reply or "").strip()
+    return answer if answer in ("A", "B") else None
+
+
+def apply_choice(calls: list[NativeCall], index: int, choice: str) -> list[NativeCall]:
+    """*calls* with the ambiguous call at *index* read as *choice*: ``"A"`` keeps
+    its earliest split; ``"B"`` takes its alternative and drops every later
+    call that starts inside the alternative's span. The chosen
+    call carries no alternative and is not ``unchecked``. Raises ValueError for
+    another *choice*, a call with no such reading (``"B"`` needs an
+    alternative), or a call that is neither ambiguous nor unchecked."""
+    call = calls[index]
+    readable = call.alternative is not None or (call.unchecked and choice == "A")
+    if not readable or choice not in ("A", "B"):
+        raise ValueError(f"no reading {choice!r} for call {index}")
+    if choice == "A":
+        chosen = replace(call, alternative=None, unchecked=False)
+        return [*calls[:index], chosen, *calls[index + 1:]]
+    alt = call.alternative
+    if alt is None:
+        raise ValueError(f"no reading {choice!r} for call {index}")
+    chosen = replace(call, args=alt.args, params=alt.params, end=alt.end,
+                     raw=alt.raw, alternative=None, unchecked=False)
+    rest = [c for c in calls[index + 1:] if c.start >= alt.end]
+    return [*calls[:index], chosen, *rest]
+
+
+def ambiguity_note(call: NativeCall) -> str:
+    """The line a read-only ambiguous *call*'s result carries: which value was
+    read up to its first closing sequence, and how long it is."""
+    alt = call.alternative
+    if alt is None:
+        if not call.unchecked:
+            return ""
+        return (f"[note] This {call.name} call was followed by a closing tag such as "
+                "</parameter>, so a value may have been read too short. If so, call "
+                f"{call.name} again.")
+    b = {p.key: p.value for p in alt.params}
+    keys = [p.key for p in call.params if b.get(p.key) != p.value]
+    key = keys[0] if keys else (call.params[-1].key if call.params else "")
+    value = next((p.value for p in call.params if p.key == key), "")
+    return (f"[note] The {key} value of this {call.name} call contained the closing "
+            f"sequence </parameter> followed by more of a call, so it was read up to "
+            f"the first one ({len(value):,} characters). If that cut it short, call "
+            f"{call.name} again.")
+
+
+#  Edit groups and history
+
+def atomic_edit_groups(calls: Sequence[Any], *, tool: str = "edit_file",
+                       is_native: Callable[[Any], bool] = lambda c: True) -> list[list[int]]:
+    """Index lists of the calls of one reply to apply as one all-or-none group:
+    every native call of *tool* (by ``.name``) in *calls*, as one group, when
+    there are two or more; else no group. Calls of other tools between them do
+    not split the group."""
+    group = [i for i, c in enumerate(calls)
+             if getattr(c, "name", None) == tool and is_native(c)]
+    return [group] if len(group) >= 2 else []
+
+
+def rerender_calls(text: str, calls: Sequence[tuple[int, int, str, dict]],
+                   fmt: ToolFormat) -> str:
+    """*text* with each call ``(start, end, name, args)`` that *fmt* does not
+    own replaced by ``fmt.render_call(name, args)``. A call already written in
+    *fmt* stays byte-identical. Spans must not overlap."""
+    out: list[str] = []
+    pos = 0
+    for start, end, name, args in sorted(calls, key=lambda c: c[0]):
+        raw = text[start:end]
+        out.append(text[pos:start])
+        out.append(raw if fmt.owns(raw) else fmt.render_call(name, args))
+        pos = end
+    out.append(text[pos:])
+    return "".join(out)

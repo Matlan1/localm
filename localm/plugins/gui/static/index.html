@@ -112,6 +112,8 @@
       <button type="button" class="btn-secondary" id="sidebar-unload-btn"
               title="Unload the active model from memory (it reloads automatically on the next chat request)"
               data-i18n-title="sidebar.unloadModelTitle" data-i18n="sidebar.unloadModel" hidden>unload model</button>
+      <button type="button" class="btn-secondary theme-btn" id="feedback-link" title="Report a bug, send feedback or suggest something"
+              data-i18n-title="sidebar.feedbackTitle" data-i18n="sidebar.feedback"><span class="btn-ic" data-icon="send"></span>feedback</button>
       <button class="btn-secondary theme-btn" id="theme-toggle" title="Toggle light/dark"
               data-i18n-title="sidebar.toggleTheme" data-i18n="sidebar.theme"><span class="btn-ic" data-icon="theme"></span>theme</button>
     </div>
@@ -349,7 +351,10 @@
           <button class="send" id="coder-send" data-icon="send" title="Send" data-i18n-title="chat.send"></button>
         </div>
         <div class="composer-row">
-          <button class="btn-secondary" id="coder-estimate" title="Plan the task in the composer without running it: one turn, no tools, nothing written" data-i18n-title="coder.composer.estimateTitle" data-i18n="coder.composer.estimateBtn">estimate</button>
+          <span class="composer-actions">
+            <button class="btn-secondary" id="coder-estimate" title="Plan the task in the composer without running it: one turn, no tools, nothing written" data-i18n-title="coder.composer.estimateTitle" data-i18n="coder.composer.estimateBtn">estimate</button>
+            <button class="btn-secondary" id="coder-plan" aria-pressed="false" title="Plan mode: the agent only reads and proposes a plan, and nothing is written until you approve it" data-i18n-title="coder.composer.planTitle" data-i18n="coder.composer.planBtn">plan mode</button>
+          </span>
           <span id="coder-usage"></span>
         </div>
       </div>
@@ -1182,6 +1187,68 @@
                  RELEASED version history is fetched from /api/changelog (which
                  strips the in-progress section) and rendered in the shared modal
                  via the same DOMPurify markdown path as chat. -->
+            <section class="card settings-section" id="sec-feedback" data-group="system" data-sec-label="Feedback">
+              <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
+                <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
+              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text and the localm version are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="Your feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
+              <div class="actions">
+                <!-- Shown instead of the send button when no upload endpoint is
+                     configured (capabilities.bugreport_upload). -->
+                <button class="btn-secondary" id="feedback-save" data-i18n="settings.feedback.saveButton">Save</button>
+                <button class="btn-primary" id="feedback-upload" hidden data-i18n="settings.bug.sendButton">Send to maintainer</button>
+              </div>
+              <div id="feedback-result" class="sub" role="status" aria-live="polite" hidden></div>
+              <!-- The saved text. Nothing is sent until feedback-confirm is pressed. -->
+              <div id="feedback-review" hidden>
+                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
+                <textarea id="feedback-preview" rows="10" readonly aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div class="actions">
+                  <button class="btn-primary" id="feedback-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
+                  <button class="btn-secondary" id="feedback-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>
+                </div>
+                <!-- Shown when a send was refused because Network access is off
+                     and the caller is the owner. -->
+                <div id="feedback-anyway" hidden>
+                  <div class="sub" data-i18n="settings.bug.sendAnywayHelp">Network access is off. Send anyway makes one connection to the bug-report server to send this report only. Network access stays off.</div>
+                  <div class="actions">
+                    <button class="btn-secondary" id="feedback-send-anyway" data-i18n="settings.bug.sendAnywayButton">Send anyway</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card settings-section" id="sec-suggestion" data-group="system" data-sec-label="Suggestion">
+              <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
+                <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
+              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text and the localm version are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="Your suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
+              <div class="actions">
+                <!-- Shown instead of the send button when no upload endpoint is
+                     configured (capabilities.bugreport_upload). -->
+                <button class="btn-secondary" id="suggestion-save" data-i18n="settings.feedback.saveButton">Save</button>
+                <button class="btn-primary" id="suggestion-upload" hidden data-i18n="settings.bug.sendButton">Send to maintainer</button>
+              </div>
+              <div id="suggestion-result" class="sub" role="status" aria-live="polite" hidden></div>
+              <!-- The saved text. Nothing is sent until suggestion-confirm is pressed. -->
+              <div id="suggestion-review" hidden>
+                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
+                <textarea id="suggestion-preview" rows="10" readonly aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div class="actions">
+                  <button class="btn-primary" id="suggestion-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
+                  <button class="btn-secondary" id="suggestion-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>
+                </div>
+                <!-- Shown when a send was refused because Network access is off
+                     and the caller is the owner. -->
+                <div id="suggestion-anyway" hidden>
+                  <div class="sub" data-i18n="settings.bug.sendAnywayHelp">Network access is off. Send anyway makes one connection to the bug-report server to send this report only. Network access stays off.</div>
+                  <div class="actions">
+                    <button class="btn-secondary" id="suggestion-send-anyway" data-i18n="settings.bug.sendAnywayButton">Send anyway</button>
+                  </div>
+                </div>
+              </div>
+            </section>
+
             <section class="card settings-section" id="sec-changelog" data-group="system" data-sec-label="Changelog">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="clock"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.changelog.title">Changelog</h3></div></div>
@@ -1273,6 +1340,18 @@
                 <div id="update-rollback-status" class="sub" role="status" aria-live="polite" hidden></div>
               </div>
 
+              <!-- The GUI form of `localm update --remove-old-backup`: the backup an older
+                   localm's update left that is kept because it cannot be proven to be
+                   this install's. Revealed only when there is one (GET /api/update/old-backup). -->
+              <div class="update-subsection" id="app-old-backup-block" hidden>
+                <h4 class="update-sub-head" data-i18n="settings.oldBackup.subHead">Backup of an earlier update</h4>
+                <div class="sub" id="update-old-backup-text"></div>
+                <div class="actions">
+                  <button class="btn-secondary" id="update-old-backup-remove" data-i18n="settings.oldBackup.removeButton">Remove</button>
+                </div>
+                <div id="update-old-backup-status" class="sub" role="status" aria-live="polite" hidden></div>
+              </div>
+
               <!-- The GUI half of `localm update --repair`, and the results of the
                    runtime and component updates of the last day. Revealed only
                    when a part of the install differs from the installed version
@@ -1287,6 +1366,30 @@
                   <button class="btn-secondary" id="update-repair" data-i18n="settings.parts.repairButton">Repair</button>
                 </div>
                 <div id="update-repair-status" class="sub" role="status" aria-live="polite" hidden></div>
+              </div>
+
+              <!-- The GUI form of `localm integrity`: localm's files against the list of
+                   the installed release, with Repair and Keep my changes. -->
+              <div class="update-subsection" id="app-integrity-block">
+                <h4 class="update-sub-head" data-i18n="settings.integrity.subHead">Integrity</h4>
+                <div class="sub" data-i18n="settings.integrity.help">Compares localm's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
+                <div class="sub" id="integrity-status" role="status" aria-live="polite" data-i18n="settings.integrity.notChecked">Not checked yet.</div>
+                <ul id="integrity-list" class="sub"></ul>
+                <div class="actions">
+                  <button class="btn-secondary" id="integrity-check" data-i18n="settings.integrity.checkButton">Check now</button>
+                  <button class="btn-secondary" id="integrity-full" data-i18n="settings.integrity.fullButton">Check every file in full</button>
+                  <button class="btn-secondary" id="integrity-repair" data-i18n="settings.integrity.repairButton" hidden>Repair</button>
+                  <button class="btn-secondary" id="integrity-keep" data-i18n="settings.integrity.keepButton" hidden>Keep my changes</button>
+                </div>
+                <div id="integrity-action-status" class="sub" role="status" aria-live="polite" hidden></div>
+                <!-- integrity_check_at_start / integrity_notice: schema-driven, rendered
+                     here by refreshSettingsPage's "core-Updates" case in settings.js. -->
+                <div id="integrity-settings-block" hidden>
+                  <div id="integrity-settings" class="settings-fields"></div>
+                  <div class="actions">
+                    <button class="btn-secondary" id="integrity-settings-save" data-i18n="settings.integrity.saveButton">Save integrity settings</button>
+                  </div>
+                </div>
               </div>
 
               <!-- The GUI form of `localm make-launcher`. Its OWN sub-block, not part
@@ -1398,8 +1501,8 @@
             <section class="card settings-section" id="sec-issues" data-group="system" data-sec-label="Issues" hidden>
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="book"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.issues.title">Issues</h3></div></div>
-              <div class="sub" data-i18n="settings.issues.help">The bug reports you sent from this install (read-only) - see
-              whether one has been fixed.</div>
+              <div class="sub" data-i18n="settings.issues.help">The reports you sent from this install (read-only) - see
+              whether one has been answered or fixed.</div>
               <div class="actions">
                 <button class="btn-secondary" id="issues-refresh" data-i18n="settings.issues.refreshButton">Refresh</button>
               </div>

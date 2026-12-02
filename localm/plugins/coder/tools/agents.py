@@ -192,6 +192,20 @@ def patch_mode_refusal(parent: Any, tool: str) -> Optional[ToolResult]:
     return None
 
 
+def background_terminal_refusal(parent: Any) -> Optional[str]:
+    """Why a background sub-agent cannot start under *parent*, which confirms
+    tools at the terminal, or None when it can. Also the check a caller makes
+    BEFORE asking anyone to approve the spawn."""
+    if (getattr(parent, "confirm_handler", None) is None
+            and not getattr(parent, "auto_approve", True)):
+        return (
+            "spawn_agent_background: this session confirms tools at the terminal, "
+            "and a background sub-agent cannot prompt there while you are still "
+            "working. Use spawn_agent (synchronous) instead, or start the session "
+            "with --yes to pre-approve.")
+    return None
+
+
 def inherit_session_state(parent: Any, child: Any) -> None:
     """Copy the confirmation state that is not a constructor argument from
     *parent* to *child*: whether untrusted content is in context, whether
@@ -200,6 +214,44 @@ def inherit_session_state(parent: Any, child: Any) -> None:
     child._untrusted_in_context = getattr(parent, "_untrusted_in_context", False) is True
     child.taint_rearms_confirm = getattr(parent, "taint_rearms_confirm", True) is not False
     child.unattended_network = getattr(parent, "unattended_network", False) is True
+
+
+def child_backend(backend: Any, model: Any) -> tuple:
+    """The backend a sub-agent asked to run on *model* uses.
+
+    Returns ``(backend, detail, refused)``. The parent's *backend* with an
+    empty detail when no other model is asked for. ``refused`` is True, with
+    the parent's backend, when the parent cannot offer another model: it
+    declares ``supports_model_override = False`` (a session answered by
+    another instance, or a server that is not a localm), and the caller
+    reports it. Otherwise the parent's own ``for_model(model)``: the same
+    server, TLS setting, pinning and credential, only the model changed. A
+    backend that cannot be built gives the parent's backend and a detail line
+    the caller shows."""
+    if not model or model == getattr(backend, "model_id", None):
+        return backend, "", False
+    if (not getattr(backend, "supports_model_override", True)
+            or not callable(getattr(backend, "for_model", None))):
+        return backend, (f"requested model '{model}' is not available to this "
+                         "session's sub-agents; ran on the parent's model "
+                         "instead"), True
+    try:
+        return backend.for_model(model), "", False
+    except Exception as exc:
+        return backend, model_fallback_detail(model, exc), False
+
+
+def model_not_registered(exc: BaseException) -> bool:
+    """Whether *exc* is a localm server's answer that the requested model is
+    not registered: a ``CoderServerError`` carrying HTTP status 404."""
+    from ..backends.http import CoderServerError
+    return isinstance(exc, CoderServerError) and exc.status == 404
+
+
+def model_fallback_detail(model: Any, exc: BaseException) -> str:
+    """The detail line for a child whose requested *model* the server refused."""
+    return (f"requested model '{model}' unavailable ({exc}); "
+            "ran on the parent's model instead")
 
 
 def _prepare_child(
@@ -249,24 +301,12 @@ def _prepare_child(
 
     from ..agent import Agent
 
-    backend = parent.backend
-    if model and model != backend.model_id:
-        if not getattr(backend, "supports_model_override", True):
-            return None, ToolResult.error(
-                f"{tool}: this session runs every sub-agent on its own model "
-                f"({backend.model_id}); the 'model' override is not available "
-                "here. Call again without 'model'.")
-        from ..backends.http import make_localm_backend
-        raw_url = getattr(backend, "_base_url", "http://127.0.0.1:8642/v1")
-        try:
-            port = int(raw_url.split(":")[-1].split("/")[0])
-        except Exception:
-            port = 8642
-        try:
-            backend = make_localm_backend(model, port=port)
-            backend.session_mode = getattr(parent.backend, "session_mode", None)
-        except Exception:
-            backend = parent.backend
+    backend, override_note, refused = child_backend(parent.backend, model)
+    if refused:
+        return None, ToolResult.error(
+            f"{tool}: this session runs every sub-agent on its own model "
+            f"({backend.model_id}); the 'model' override is not available "
+            "here. Call again without 'model'.")
 
     preload_text = ""
     if files:
@@ -294,12 +334,13 @@ def _prepare_child(
     if preload_text:
         full_task = f"Context files:\n{preload_text}\n\nTask:\n{task}"
 
-    child = Agent(**inherited_child_kwargs(
+    child: Any = Agent(**inherited_child_kwargs(
         parent, backend=backend, cwd=cwd, name=name, max_turns=max_turns,
         confirm_handler=confirm_handler, role=role,
         verify_cmd=_isolated_verify_cmd(parent, cwd) if isolated else None,
     ))
     inherit_session_state(parent, child)
+    child.model_override_note = override_note
     return child, full_task
 
 
@@ -348,7 +389,28 @@ def tool_spawn_agent(
         child.report_progress = True
         child.progress_sink = sink
 
-    result_text = child.run_task(full_task)
+    try:
+        result_text = child.run_task(full_task)
+    except Exception as exc:
+        if not (model and child.backend is not _parent_agent.backend
+                and model_not_registered(exc)):
+            raise
+        child.close()
+        retry: Any
+        retask: Any
+        retry, retask = _prepare_child(
+            cwd, task, name, files, None, max_turns, role, _parent_agent,
+            confirm_handler=_inherited_confirm_handler(_parent_agent),
+            tool="spawn_agent",
+        )
+        if retry is None:
+            return retask
+        child = retry
+        child.model_override_note = model_fallback_detail(model, exc)
+        if sink is not None:
+            child.report_progress = True
+            child.progress_sink = sink
+        result_text = child.run_task(retask)
     turns_used  = child.turns
 
     # Fold the child's changed-files + failure trace into the parent so a
@@ -381,15 +443,24 @@ def tool_spawn_agent(
     verdict = ("finished in" if child_ok else
                "DID NOT COMPLETE its task, stopping after")
     denied = list(getattr(child, "denied_unconfirmed", None) or [])
-    note = ""
+    note = _override_note_line(child, name)
     if denied:
         from ..runner import describe_denied
-        note = f"[sub-agent '{name}': {describe_denied(denied)}]\n\n"
+        note += f"[sub-agent '{name}': {describe_denied(denied)}]\n\n"
     return ToolResult.success(
         compose(note, untrusted_span(result_text)),
         summary=f"sub-agent '{name}' {verdict} {turns_used} turn(s)"
                 + (f", {len(denied)} tool call(s) denied" if denied else ""),
     )
+
+
+def _override_note_line(child: Any, name: str) -> str:
+    """The line telling the parent its sub-agent's requested model could not be
+    used, or an empty string."""
+    detail = getattr(child, "model_override_note", "")
+    if not isinstance(detail, str) or not detail:
+        return ""
+    return f"[sub-agent '{name}': {detail}]\n\n"
 
 
 def _isolate_child(cwd: Path, name: str):
@@ -582,12 +653,9 @@ def tool_spawn_agent_background(
     # here. An explicit confirm_handler (GUI/web) is a real async channel and is
     # fine; auto_approve means the user already said yes to everything.
     explicit_handler = getattr(_parent_agent, "confirm_handler", None)
-    if explicit_handler is None and not getattr(_parent_agent, "auto_approve", True):
-        return ToolResult.error(
-            "spawn_agent_background: this session confirms tools at the terminal, "
-            "and a background sub-agent cannot prompt there while you are still "
-            "working. Use spawn_agent (synchronous) instead, or start the session "
-            "with --yes to pre-approve.")
+    terminal_refusal = background_terminal_refusal(_parent_agent)
+    if terminal_refusal is not None:
+        return ToolResult.error(terminal_refusal)
 
     # The AUTHORITATIVE ceiling: one shared gate across every kind of concurrent
     # child, so background jobs and worktree-isolated parallel dispatch cannot
@@ -626,8 +694,29 @@ def tool_spawn_agent_background(
         child.worktree_path = str(info["worktree"])
         child.worktree_branch = info["branch"]
 
+        retry_cwd, worktree_path, worktree_branch = (
+            child.cwd, child.worktree_path, child.worktree_branch)
+
+        def _fallback(exc: BaseException):
+            if not (model and child.backend is not _parent_agent.backend
+                    and model_not_registered(exc)):
+                return None
+            retry: Any
+            retask: Any
+            retry, retask = _prepare_child(
+                retry_cwd, task, name, files, None, max_turns, role,
+                _parent_agent, confirm_handler=explicit_handler,
+                tool="spawn_agent_background", isolated=True)
+            if retry is None:
+                return None
+            retry.detached = True
+            retry.worktree_path = worktree_path
+            retry.worktree_branch = worktree_branch
+            return retry, retask, model_fallback_detail(model, exc)
+
         job = get_registry().submit(
             lambda: AgentJob(child, full_task, label=name, token=token,
+                             fallback=_fallback,
                              finalize=_finalize_isolated_child(info),
                              # Attributed to the PARENT's session, not the
                              # child's own agent: the child is an implementation
@@ -651,11 +740,14 @@ def tool_spawn_agent_background(
         return ToolResult.error(f"spawn_agent_background: {exc}")
 
     return ToolResult.success(
+        _override_note_line(child, name) +
         f"Started sub-agent '{name}' in the background as {job.id}, isolated in "
         f"its own worktree on branch '{info['branch']}'.\n"
         f"Check it with check_agent_job('{job.id}'); its result is also folded "
         "in automatically at the start of a later turn. Its changes land on that "
-        "branch and are NEVER merged into your working tree automatically.",
+        "branch and are NEVER merged into your working tree automatically. "
+        "It is stopped when localm exits, which for a one-shot run is right "
+        "after your final answer.",
         summary=f"sub-agent '{name}' started in background ({job.id})",
     )
 

@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from localm.media import held
+
 _POLL_INTERVAL = 0.2
 
 PROBE_TIMEOUT = 120.0
@@ -23,6 +25,7 @@ GENERATE_TIMEOUT = 7200.0
 
 # How long a cancelled generation may take to stop before the worker is killed.
 CANCEL_GRACE = 15.0
+STOPPING_GRACE = 3.0   # the same while localm is stopping
 
 
 class SdCancelled(Exception):
@@ -121,6 +124,33 @@ class SdRunner:
         return describe_exit_code(None if self._proc is None else self._proc.exitcode)
 
     def _crash_detail(self) -> str:
+        return self._native_trace_detail() + self._native_output_detail()
+
+    def _native_output_detail(self) -> str:
+        """The native output the worker captured while it loaded the library
+        (``_child._off_the_console``), when the worker died before it could
+        report it; "" when there is none. The file is removed."""
+        from ._child import native_output_path
+        native = native_output_path(self._crash_trace_path)
+        if native is None:
+            return ""
+        p = Path(native)
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+        finally:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        if not text:
+            return ""
+        from localm.debuglog import logger
+        logger.error("sd.cpp worker native output before it stopped:\n%s", text)
+        return f" Native output: {text.splitlines()[-1].strip()}."
+
+    def _native_trace_detail(self) -> str:
         path = self._crash_trace_path
         if path is None:
             return " No native stack trace was captured."
@@ -158,6 +188,8 @@ class SdRunner:
                 if wanted:
                     cancel.set()
                     cancel_deadline = time.monotonic() + CANCEL_GRACE
+            if cancel_deadline is not None and held.CLOSING.is_set():
+                cancel_deadline = min(cancel_deadline, time.monotonic() + STOPPING_GRACE)
             try:
                 msg = resp_q.get(timeout=_POLL_INTERVAL)
             except _queue.Empty:

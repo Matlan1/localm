@@ -10,7 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
-import { confirmLoadText, modelCache, refreshModels } from "./models-sidebar.js";
+import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, refreshModels } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
 import { composerEnterToSend, saveTextFile } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
@@ -55,6 +55,10 @@ function setCoderState(stateKey) {
 }
 
 const CODER_STALL_SECS = 30;
+// The tool_result summary of a call the user refused: its confirm card already
+// narrates it, so the tool card is dropped. Same literal as REJECTED_SUMMARY in
+// agent/execution.py; a timed-out approval has its own summary and keeps its card.
+const REJECTED_SUMMARY = "rejected by user";
 
 export function formatCoderElapsed(totalSecs) {
   const n = Math.max(0, Math.floor(totalSecs));
@@ -65,6 +69,94 @@ export function formatCoderElapsed(totalSecs) {
   return Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m";
 }
 
+// A card that still needs the user's answer: a confirm card not yet marked
+// answered (resolveConfirmCard keeps answered entries in the map).
+export function pendingConfirms(s) {
+  const out = [];
+  if (!s.confirmCards) return out;
+  for (const entry of s.confirmCards.values()) {
+    if (!entry.card.classList.contains("answered")) out.push(entry);
+  }
+  return out;
+}
+
+function waitingText(waiting, now) {
+  const oldest = Math.min(...waiting.map((e) => e.at || now));
+  const time = formatCoderElapsed((now - oldest) / 1000);
+  if (waiting.length === 1) {
+    return waiting[0].plan
+      ? t("coder.state.waitingPlan", { time })
+      : t("coder.state.waitingTool", { tool: waiting[0].tool, time });
+  }
+  return tn("coder.state.waitingMany", waiting.length, { time });
+}
+
+// While an answer is wanted the pill is also a button: a click brings the
+// oldest pending card into view.
+function setWaitingAffordance(node, on) {
+  node.classList.toggle("waiting-approval", on);
+  if (on) {
+    node.setAttribute("role", "button");
+    node.tabIndex = 0;
+  } else {
+    node.removeAttribute("role");
+    node.removeAttribute("tabindex");
+  }
+}
+
+let _baseTitle = "";
+let _shownPrefix = "";
+
+// A background tab shows that an answer is wanted, from any session.
+export function syncCoderTitle() {
+  let pending = 0;
+  for (const s of coder.sessions.values()) {
+    if (!s.closed) pending += pendingConfirms(s).length;
+  }
+  const current = document.title;
+  if (_shownPrefix && current.startsWith(_shownPrefix)) {
+    _baseTitle = current.slice(_shownPrefix.length);
+  } else {
+    _baseTitle = current;
+  }
+  _shownPrefix = pending > 0 ? t("coder.title.waiting") + " - " : "";
+  const want = _shownPrefix + _baseTitle;
+  if (current !== want) document.title = want;
+}
+
+/** Scroll a pending card into view and focus its first button. An answer is
+ *  wanted, so this overrides the "do not move the feed" rule of feedAppend.
+ *  `force` is a click on the pill; without it, a user typing into another
+ *  card's feedback box is left alone. */
+export function revealConfirmCard(s, card, force = false) {
+  if (!card || card.classList.contains("answered")) return;
+  const typing = document.activeElement;
+  if (!force && typing && typing !== document.body && s.feedEl.contains(typing)
+      && /^(TEXTAREA|INPUT)$/.test(typing.tagName)) return;
+  if (typeof card.scrollIntoView === "function") {
+    card.scrollIntoView({ block: "nearest" });
+  }
+  const first = card.querySelector(".buttons button");
+  if (first) first.focus({ preventScroll: true });
+}
+
+function revealOldestPending() {
+  const s = activeSession();
+  const waiting = s ? pendingConfirms(s) : [];
+  if (waiting.length > 0) revealConfirmCard(s, waiting[0].card, true);
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest("#coder-state.waiting-approval")) revealOldestPending();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  if (e.target.closest && e.target.closest("#coder-state.waiting-approval")) {
+    e.preventDefault();
+    revealOldestPending();
+  }
+});
+
 // Updates the busy pill with the time since the active session's current
 // phase began (the busy state, or the model's latest status such as loading
 // the model or processing the prompt). Keepalive comments do not touch it.
@@ -72,11 +164,19 @@ export function formatCoderElapsed(totalSecs) {
 // CODER_STALL_SECS, a "no output for" readout is appended. No-op unless the
 // active session is busy and its pill is currently showing the running state.
 export function tickCoderBusyIndicator() {
+  syncCoderTitle();
   const s = activeSession();
   if (!s || !s.busy || typeof s.phaseStartedAt !== "number") return;
   const node = $("coder-state");
   if (!node.classList.contains("st-running")) return;
   const now = Date.now();
+  const waiting = pendingConfirms(s);
+  setWaitingAffordance(node, waiting.length > 0);
+  if (waiting.length > 0) {
+    node.textContent = waitingText(waiting, now);
+    node.classList.add("st-warn");
+    return;
+  }
   const time = formatCoderElapsed((now - s.phaseStartedAt) / 1000);
   let text = s.statusText
     ? t("coder.state.workingStatus", { status: s.statusText, time })
@@ -229,7 +329,9 @@ export function removeDormantProject(proj) {
 function _dormantRow(projectPath, sess, available) {
   const item = el("div", "coder-session-item dormant");
   item.appendChild(el("span", "title", sess.title || t("coder.session.untitled")));
-  const meta = [_when(sess.interrupted_at), tn("coder.session.turnsCount", sess.turns || 0)]
+  const kind = sess.state === "finished" || sess.state === "interrupted"
+    ? t("coder.session.kind." + sess.state) : "";
+  const meta = [kind, _when(sess.interrupted_at), tn("coder.session.turnsCount", sess.turns || 0)]
     .filter(Boolean).join(" · ");
   item.appendChild(el("span", "coder-session-meta", meta));
   item.appendChild(_railDeleteButton(t("coder.session.deleteTitle"),
@@ -401,9 +503,15 @@ export function activateSession(id) {
   if (s) {
     $("coder-cwd").textContent = s.info.cwd;
     setCoderState(s.busy ? "working" : "idle");
+    tickCoderBusyIndicator();
+    if (previousId !== id) {
+      const waiting = pendingConfirms(s);
+      if (waiting.length > 0) setTimeout(() => revealConfirmCard(s, waiting[0].card), 0);
+    }
     $("coder-usage").textContent = s.info.total_tokens
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
+    syncPlanToggle(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
       modelBtn.textContent = s.info.model || "";
@@ -593,6 +701,62 @@ function renderLiveBlock(s) {
   if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
 }
 
+// The bracketed lines the harness appends to a run's final text.
+const FINAL_NOTE_RE =
+  /\[(?:max_turns=\d+ reached|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
+
+/** The final text without the harness's trailing bracketed lines
+ *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
+export function splitFinalNotes(text) {
+  let body = String(text || "").trim();
+  const notes = [];
+  for (;;) {
+    const m = FINAL_NOTE_RE.exec(body);
+    if (!m) break;
+    notes.unshift(m[0]);
+    body = body.slice(0, m.index).trim();
+  }
+  return { body, notes };
+}
+
+/** Whether the info text *text* was already shown to the user since the last
+ *  user message. */
+export function infoShown(s, text) {
+  const key = String(text || "").trim();
+  return !!key && !!s.shownInfo && s.shownInfo.has(key);
+}
+
+/** Append one `feed-info` line and remember its text. Returns false, and
+ *  appends nothing, when the same text was already shown since the last user
+ *  message. */
+export function feedInfoOnce(s, text) {
+  const key = String(text || "").trim();
+  if (!key || infoShown(s, key)) return false;
+  (s.shownInfo = s.shownInfo || new Set()).add(key);
+  feedAppend(s, el("div", "feed-info", key));
+  return true;
+}
+
+/** *text* without each already-shown info text that stands as its own lines in
+ *  it (a harness notice the run's final text repeats after it was emitted as an
+ *  info event). */
+export function withoutShownInfo(s, text) {
+  let out = String(text || "");
+  for (const shown of s.shownInfo || []) {
+    let at = 0;
+    for (;;) {
+      const i = out.indexOf(shown, at);
+      if (i < 0) break;
+      const end = i + shown.length;
+      const startOk = i === 0 || out[i - 1] === "\n";
+      const endOk = end === out.length || out[end] === "\n";
+      if (startOk && endOk) { out = out.slice(0, i) + out.slice(end); at = i; }
+      else at = i + 1;
+    }
+  }
+  return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function flushAssistantBlock(s) {
   // CODER-EMPTY-MODEL: when the assistant turn produced no VISIBLE text (it emitted
   // only a tool call, or its text scrubbed to nothing), drop the empty "Model" row
@@ -685,18 +849,92 @@ export function buildToolCard(ev) {
 /** Mark a confirm card as resolved. Idempotent - fed both by the local
  *  button click and by the confirm_resolved event from the server (which is
  *  also what replay sends for already-answered confirmations). */
-export function resolveConfirmCard(s, confirmId, approved, timedOut) {
+export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
   entry.card.classList.add("answered");
+  tickCoderBusyIndicator();
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
+  if (entry.plan) {
+    let key = "coder.plan.revised";
+    if (timedOut) key = "coder.plan.timedOut";
+    else if (approved) key = verdict === "autorun" ? "coder.plan.approvedAutorun" : "coder.plan.approved";
+    entry.title.appendChild(document.createTextNode(t(key)));
+    return;
+  }
   entry.title.appendChild(document.createTextNode(timedOut
     ? t("coder.confirm.timedOut", { tool: entry.tool })
     : t(approved ? "coder.confirm.approved" : "coder.confirm.rejected") + entry.tool));
 }
 
+/** POST the user's answer to a pending confirmation. Resolves true when the
+ *  server took it; a confirmation that is no longer pending (answered in
+ *  another tab, timed out) toasts and resolves false, and the confirm_resolved
+ *  event carries the real outcome. */
+async function postConfirmAnswer(s, confirmId, payload) {
+  try {
+    const r = await fetch(`/api/coder/sessions/${s.info.id}/confirm`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ confirm_id: confirmId, ...payload }),
+    });
+    if (!r.ok) {
+      toast(t("coder.confirm.noLongerPending"), true);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    toast(t("coder.confirm.answerFailed") + e.message, true);
+    return false;
+  }
+}
+
+/** The approval card for a plan (the agent's exit_plan_mode call): the plan as
+ *  rendered markdown, approve, approve with auto-run, or send it back with an
+ *  optional note. Answers through the same /confirm route as every other card. */
+export function buildPlanCard(s, ev) {
+  const card = el("div", "confirm-card plan-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title", t("coder.plan.cardTitle"));
+  inner.appendChild(title);
+  const body = el("div", "plan-body");
+  const plan = ev.args && typeof ev.args.plan === "string" ? ev.args.plan : "";
+  renderMarkdown(body, plan, { document: true, imageScope: "coder:" + s.info.id });
+  inner.appendChild(body);
+  const buttons = el("div", "buttons plan-actions");
+  const feedback = document.createElement("textarea");
+  feedback.className = "plan-feedback";
+  feedback.placeholder = t("coder.plan.feedbackPlaceholder");
+  feedback.maxLength = 4000;
+  const approve = el("button", "btn-primary", t("coder.plan.approveBtn"));
+  const autorun = el("button", "btn-secondary", t("coder.plan.autorunBtn"));
+  autorun.title = t("coder.plan.autorunTitle");
+  const revise = el("button", "btn-danger", t("coder.plan.reviseBtn"));
+  const answer = async (approved, verdict) => {
+    for (const b of [approve, autorun, revise]) b.disabled = true;
+    const ok = await postConfirmAnswer(s, ev.confirm_id, {
+      approved, verdict,
+      feedback: approved ? "" : feedback.value.trim(),
+    });
+    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, verdict);
+    else for (const b of [approve, autorun, revise]) b.disabled = false;
+  };
+  approve.onclick = () => answer(true, "approve");
+  autorun.onclick = () => answer(true, "autorun");
+  revise.onclick = () => answer(false, "revise");
+  buttons.appendChild(feedback);
+  buttons.appendChild(approve);
+  buttons.appendChild(autorun);
+  buttons.appendChild(revise);
+  inner.appendChild(buttons);
+  card.appendChild(inner);
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, plan: true, at: Date.now() });
+  return card;
+}
+
 export function buildConfirmCard(s, ev) {
+  if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
   const card = el("div", "confirm-card");
   const inner = el("div", "inner");
   const title = el("div", "title");
@@ -730,28 +968,12 @@ export function buildConfirmCard(s, ev) {
   allowLabel.appendChild(document.createTextNode(
     t("coder.confirm.alwaysAllow", { tool: ev.tool })));
   const answer = async (approved) => {
-    try {
-      const r = await fetch(`/api/coder/sessions/${s.info.id}/confirm`, {
-        method: "POST",
-        headers: authHeaders(),
-        body: JSON.stringify({
-          confirm_id: ev.confirm_id, approved,
-          always_allow: approved && allowCb.checked,
-        }),
-      });
-      if (!r.ok) {
-        // Already answered elsewhere (another tab) or timed out server-side -
-        // the confirm_resolved event carries the real outcome.
-        toast(t("coder.confirm.noLongerPending"), true);
-        return;
-      }
-      if (approved && allowCb.checked) {
-        toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
-      }
-      resolveConfirmCard(s, ev.confirm_id, approved, false);
-    } catch (e) {
-      toast(t("coder.confirm.answerFailed") + e.message, true);
-    }
+    const alwaysAllow = approved && allowCb.checked;
+    const ok = await postConfirmAnswer(s, ev.confirm_id,
+                                       { approved, always_allow: alwaysAllow });
+    if (!ok) return;
+    if (alwaysAllow) toast(t("coder.confirm.autoApprovedToast", { tool: ev.tool }));
+    resolveConfirmCard(s, ev.confirm_id, approved, false);
   };
   yes.onclick = () => answer(true);
   no.onclick = () => answer(false);
@@ -761,7 +983,7 @@ export function buildConfirmCard(s, ev) {
   if (!ev.exact) buttons.appendChild(allowLabel);
   inner.appendChild(buttons);
   card.appendChild(inner);
-  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool });
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, at: Date.now() });
   return card;
 }
 
@@ -784,6 +1006,11 @@ export function handleCoderEvent(s, ev) {
       if (!s.busy) break;
       s.statusText = statusLabel(ev.text || "", ev.code || null, ev.args || null);
       s.statusWarn = isWarnStatus(ev.text || "", ev.code || null);
+      // The pill is transient; a warning stays in the feed once per text.
+      if (s.statusWarn && s.statusText) {
+        flushAssistantBlock(s);
+        feedInfoOnce(s, s.statusText);
+      }
       if (s.info.id === coder.activeId) tickCoderBusyIndicator();
       break;
     }
@@ -850,7 +1077,7 @@ export function handleCoderEvent(s, ev) {
         // "Rejected <tool>" (confirm_resolved, resolveConfirmCard) - this
         // tool_call card has no output and nothing left to add, so showing
         // both reads as the same rejection reported twice for one click.
-        if (ev.summary === "rejected by user") {
+        if (ev.summary === REJECTED_SUMMARY) {
           card.remove();
           break;
         }
@@ -870,7 +1097,7 @@ export function handleCoderEvent(s, ev) {
         } else if (ev.output) {
           body.appendChild(el("pre", "tool-output", ev.output));
         }
-      } else if (ev.call_id && ev.summary !== "rejected by user") {
+      } else if (ev.call_id && ev.summary !== REJECTED_SUMMARY) {
         // A result for a call that never got a card (stopped or cancelled
         // before it ran): a line of its own, never another tool's card.
         flushAssistantBlock(s);
@@ -880,23 +1107,34 @@ export function handleCoderEvent(s, ev) {
     }
     case "confirm_request": {
       flushAssistantBlock(s);
-      feedAppend(s, buildConfirmCard(s, ev));
+      const card = buildConfirmCard(s, ev);
+      feedAppend(s, card);
+      tickCoderBusyIndicator();
+      setTimeout(() => {
+        if (s.info.id === coder.activeId) revealConfirmCard(s, card);
+      }, 0);
       break;
     }
     case "confirm_resolved": {
-      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out);
+      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict);
+      break;
+    }
+    case "plan_mode": {
+      s.info.plan_mode = !!ev.on;
+      syncPlanToggle(s);
       break;
     }
     case "user": {
       // replayed user message (emitted client-side on send; replay rebuilds it)
       flushAssistantBlock(s);
+      s.shownInfo = new Set();
       addMessageRow(s.feedEl, "user", ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       break;
     }
     case "info": {
       flushAssistantBlock(s);
-      feedAppend(s, el("div", "feed-info", ev.text || ""));
+      if (ev.text) feedInfoOnce(s, ev.text);
       break;
     }
     case "episodes_recalled": {
@@ -958,9 +1196,16 @@ export function handleCoderEvent(s, ev) {
       }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
-      const reason = (ev.text || "").trim();
-      if (!ev.ok && reason && reason !== (s.lastAssistantText || "").trim()) {
-        feedAppend(s, el("div", "feed-info", reason));
+      if (!ev.ok) {
+        const { body: reason, notes } = splitFinalNotes(withoutShownInfo(s, ev.text));
+        if (reason && reason !== (s.lastAssistantText || "").trim()) {
+          feedInfoOnce(s, reason);
+        }
+        const fresh = notes.filter((n) => !infoShown(s, n));
+        if (fresh.length) {
+          feedInfoOnce(s, fresh.join(" · "));
+          for (const n of fresh) s.shownInfo.add(n);
+        }
       }
       feedAppend(s, el("div", "feed-final", finalLine));
       break;
@@ -1199,7 +1444,11 @@ function _needsModelConfirm(r, data) {
 
 // Asks with the same dialog the sidebar model picker uses. Resolves to the
 // fields a retry adds: {force: true} to go ahead, {keep_others: true} to load
-// beside the other models (an "unload_choice" answer), or null to stop.
+// beside the other models (an "unload_choice" answer), {ram_ok: true} to load
+// although the weights the CPU reads do not fit the free RAM (a "ram_short"
+// answer; it does not let the switch unload other models), {} when the user
+// chose to use the copy another localm instance already has loaded (the retry
+// then loads nothing), or null to stop.
 async function _confirmModelLoad(detail) {
   if (detail && detail.reason === "unload_choice") {
     const names = (Array.isArray(detail.unloaded) ? detail.unloaded : [])
@@ -1212,11 +1461,36 @@ async function _confirmModelLoad(detail) {
     return choice === "beside" ? { keep_others: true } : { force: true };
   }
   const unloadAsk = detail && detail.reason === "unload_ask";
+  const ramShort = detail && detail.reason === "ram_short";
+  if ((unloadAsk || ramShort) && detail.model && Array.isArray(detail.peers) && detail.peers.length) {
+    const peer = await maybeRoutePeer(detail.model);
+    if (peer.cancelled) return null;
+    if (peer.routed) return {};
+  }
   const ok = await confirmDangerAsync(
     t(unloadAsk ? "models.switch.unloadAskTitle" : "models.switch.confirmTitle"),
     confirmLoadText(detail),
     t(unloadAsk ? "models.switch.unloadAskLabel" : "models.switch.confirmLabel"));
-  return ok ? { force: true } : null;
+  if (!ok) return null;
+  return ramShort ? { ram_ok: true } : { force: true };
+}
+
+// Posts *body* with *post* through the model picker's confirm loop
+// (confirmLoadLoop): while the server answers confirm_required, asks
+// (_confirmModelLoad) and posts again with the answers added to *body*.
+// Resolves to {r, data} of the last answer, or null when the user stopped; a
+// reason answered twice throws the server's text.
+async function _postConfirmingModelLoad(post, body) {
+  const done = await confirmLoadLoop({
+    post: async (answers) => {
+      const r = await post({ ...body, ...answers });
+      return { r, data: await r.json().catch(() => ({})) };
+    },
+    question: ({ r, data }) => (_needsModelConfirm(r, data) ? data.detail : null),
+    ask: (detail) => _confirmModelLoad(detail),
+    repeatError: (detail, { r, data }) => _detailText(data) || r.statusText,
+  });
+  return done ? done.resp : null;
 }
 
 // The server's error text, whether detail is a string, a {detail} object, or
@@ -1266,7 +1540,10 @@ export async function startCoderSession(opts = {}) {
     if (_cwdResumeInFlight.has(cwd)) return;
     _cwdResumeInFlight.add(cwd);
   }
-  $("setup-start").disabled = true;
+  const startBtn = $("setup-start");
+  const startLabel = startBtn.textContent;
+  startBtn.disabled = true;
+  startBtn.textContent = t("coder.setup.starting");
   try {
     const body = {
       cwd,
@@ -1296,7 +1573,10 @@ export async function startCoderSession(opts = {}) {
     const maxTurns = $("setup-max-turns").value.trim();
     if (maxTurns !== "") body.max_turns = Number(maxTurns);
     const model = opts.model || $("setup-model").value;
-    if (model) body.model = model;
+    if (model) {
+      body.model = model;
+      startBtn.textContent = t("coder.setup.loadingModel", { model });
+    }
     const temp = $("setup-temperature").value.trim();
     if (temp !== "") body.temperature = Number(temp);
     // Blank = no seed at all (a fresh random one per run), which is NOT the same
@@ -1332,22 +1612,16 @@ export async function startCoderSession(opts = {}) {
     const verifyRetries = $("setup-verify-retries").value.trim();
     if (verifyRetries !== "") body.verify_max_retries = Number(verifyRetries);
 
-    const post = () => fetch("/api/coder/sessions", {
+    const post = (sent) => fetch("/api/coder/sessions", {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify(body),
+      body: JSON.stringify(sent),
     });
-    let r = await post();
-    let data = await r.json().catch(() => ({}));
     // Loading the chosen model needs the user's go-ahead: ask, then re-post
-    // with force. Declining leaves no session and no model change.
-    if (_needsModelConfirm(r, data)) {
-      const retry = await _confirmModelLoad(data.detail);
-      if (!retry) return;
-      Object.assign(body, retry);
-      r = await post();
-      data = await r.json().catch(() => ({}));
-    }
+    // with the answer. Declining leaves no session and no model change.
+    const posted = await _postConfirmingModelLoad(post, body);
+    if (!posted) return;
+    const { r, data } = posted;
     // The server refuses a resume naming a checkpoint other than the one this
     // folder already has open. Reached when this tab holds the live session but
     // its rail is out of date: a stale tab, or a second window.
@@ -1391,7 +1665,8 @@ export async function startCoderSession(opts = {}) {
   } catch (e) {
     toast(t("coder.session.startFailed") + e.message, true);
   } finally {
-    $("setup-start").disabled = false;
+    startBtn.disabled = false;
+    startBtn.textContent = startLabel;
     if (resume) _cwdResumeInFlight.delete(cwd);
   }
 }
@@ -1422,7 +1697,14 @@ export async function refreshResumable() {
     if (r.ok && d.resumable) {
       const when = d.interrupted_at
         ? new Date(d.interrupted_at).toLocaleString() : t("coder.session.earlier");
-      btn.textContent = t("coder.session.continueLastDetail", { turns: d.turns, when });
+      const labelKey = d.state === "finished" ? "coder.session.continueLastFinished"
+        : d.state === "interrupted" ? "coder.session.continueLastInterrupted"
+        : "coder.session.continueLastDetail";
+      btn.textContent = tn(labelKey, Number(d.turns) || 0, { turns: d.turns, when });
+      const alt = d.alternative;
+      btn.title = alt ? t("coder.session.continueLastAlt", {
+        kind: t("coder.session.kind." + alt.state), turns: alt.turns,
+      }) : "";
       btn.style.display = "";
     } else {
       if (r.ok && d.unreadable) {
@@ -2068,6 +2350,10 @@ export async function openEpisodesModal(view = "live") {
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const rows = (view === "archive" ? data.archived : data.episodes) || [];
     openModal(t(view === "archive" ? "coder.episodes.droppedTitle" : "coder.episodes.storedTitle"), (body) => {
+      if (data.authorized === false) {
+        body.appendChild(el("div", "sub", t("coder.episodes.ownerOnly")));
+        return;
+      }
       const tabs = el("div", "actions");
       const liveBtn = el("button", "btn-secondary", t("coder.episodes.storedTab"));
       liveBtn.onclick = () => openEpisodesModal("live");
@@ -2188,6 +2474,10 @@ export async function openHooksModal() {
     if (!r.ok) throw new Error(data.detail || r.statusText);
     const mcpTitle = (data.mcp_servers || []).length > 0;
     openModal(t(mcpTitle ? "coder.hooks.titleMcp" : "coder.hooks.title"), (body) => {
+      if (data.authorized === false) {
+        body.appendChild(el("div", "sub", t("coder.hooks.ownerOnly")));
+        return;
+      }
       for (const w of data.warnings || []) body.appendChild(el("p", "sub", w));
       if (!data.configured) {
         body.appendChild(emptyState("book", t("coder.hooks.emptyTitle"), t("coder.hooks.emptyHint")));
@@ -2206,8 +2496,7 @@ export async function openHooksModal() {
       for (const m of servers) {
         const card = el("div", "card");
         card.appendChild(el("div", "row", m.line));
-        if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));
-        body.appendChild(card);
+        if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));        body.appendChild(card);
       }
       for (const line of data.project || []) {
         const card = el("div", "card");
@@ -2289,7 +2578,35 @@ export async function estimateCoderTask() {
   }
 }
 
+/** Show *s*'s plan-mode state on the composer switch. Only the session on
+ *  screen drives it. */
+export function syncPlanToggle(s = activeSession()) {
+  const btn = $("coder-plan");
+  if (!btn || !s || s.info.id !== coder.activeId) return;
+  const on = !!s.info.plan_mode;
+  btn.classList.toggle("active", on);
+  btn.setAttribute("aria-pressed", on ? "true" : "false");
+}
+
+/** Switch the active session's plan mode (the REPL's `/plan`). */
+export async function toggleCoderPlanMode() {
+  const s = activeSession();
+  if (!s) { toast(t("coder.session.none"), true); return; }
+  const btn = $("coder-plan");
+  btn.disabled = true;
+  try {
+    const d = await postSessionSettings({ plan_mode: !s.info.plan_mode }, s);
+    syncPlanToggle(s);
+    toast(t(d.plan_mode ? "coder.plan.on" : "coder.plan.off"));
+  } catch (e) {
+    toast(t("coder.plan.toggleFailed") + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 $("coder-files").onclick = openFilesModal;
+$("coder-plan").onclick = toggleCoderPlanMode;
 $("coder-patch").onclick = downloadCoderPatch;
 $("coder-estimate").onclick = estimateCoderTask;
 $("setup-episodes").onclick = openEpisodesModal;
@@ -2402,14 +2719,9 @@ export async function postSessionModel(sessionId, model, pin = true) {
   const post = (body) => fetch(`/api/coder/sessions/${sessionId}/model`, {
     method: "POST", headers: authHeaders(), body: JSON.stringify(body),
   });
-  let r = await post({ model, pin });
-  let data = await r.json().catch(() => ({}));
-  if (_needsModelConfirm(r, data)) {
-    const retry = await _confirmModelLoad(data.detail);
-    if (!retry) return null;
-    r = await post({ model, pin, ...retry });
-    data = await r.json().catch(() => ({}));
-  }
+  const posted = await _postConfirmingModelLoad(post, { model, pin });
+  if (!posted) return null;
+  const { r, data } = posted;
   if (!r.ok) throw new Error(_detailText(data) || r.statusText);
   return data;
 }
@@ -2790,7 +3102,7 @@ export async function openCoderMemoryModal(s = activeSession()) {
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(d.detail || r.statusText);
-        toast(t("coder.memory.remembered"));
+        toast(t(d.added === false ? "coder.memory.alreadyRemembered" : "coder.memory.remembered"));
         openCoderMemoryModal(s);
       } catch (e) { toast(t("coder.memory.addFailed") + e.message, true); }
       finally { addBtn.disabled = false; }

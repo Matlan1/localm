@@ -50,12 +50,10 @@ def _wire_plugin_cli_entries() -> None:
     if "coder" not in wired:
         @main.command("coder", context_settings={"ignore_unknown_options": True})
         def _coder_stub(**_):
-            """Offline AI coding agent (run: pip install "localm[coder]" to enable)."""
+            """Offline AI coding agent (run: localm plugin install coder to enable)."""
             console.print(
-                '[yellow]The coder plugin could not be loaded.[/yellow]\n'
-                'Install its dependencies with:  [bold]pip install "localm[coder]"[/bold]\n'
-                '  or (editable):  [bold]pip install -e ".[coder]"[/bold]\n'
-                'then activate it with:  [bold]localm plugin install coder[/bold]'
+                '[yellow]The coder plugin is not installed or could not be loaded.[/yellow]\n'
+                'Install it with:  [bold]localm plugin install coder[/bold]'
             )
 
 
@@ -443,6 +441,52 @@ def bug_report_cmd(message: str, expected: str, happened: str,
         sys.exit(1)
 
 
+@main.command("feedback")
+@click.option("-m", "--message", default="", help="What you want to say.")
+@click.option("--suggestion", is_flag=True,
+              help="It is a suggestion or feature request, not general feedback.")
+@click.option("-s", "--send", is_flag=True,
+              help="Send it to the maintainer immediately via the hosted proxy - "
+                   "no GitHub account needed.")
+@click.option("--send-anyway", "send_anyway", is_flag=True,
+              help="Send it immediately, as --send does, also with Network access "
+                   "off: one connection to the bug-report server for this report "
+                   "only. Network access stays off.")
+def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool) -> None:
+    """Write feedback or a suggestion and offer to send it to the maintainer.
+
+    Only your text and the localm version are included: no diagnostics, log,
+    settings or chat content. It is saved as an editable markdown file first,
+    and becomes a public GitHub issue when sent. No GitHub account is needed.
+    To report a problem use localm bug-report."""
+    from rich.markup import escape
+
+    from localm import bugreport
+    kind = "suggestion" if suggestion else "feedback"
+    interactive = bugreport.stdin_is_interactive()
+    text = bugreport.feedback_text(message)
+    if interactive and not text:
+        text = bugreport.feedback_text(click.prompt(
+            "Your suggestion" if suggestion else "Your feedback", default="", show_default=False))
+    if not text:
+        console.print("[yellow]Write something first (-m, or answer the prompt).[/yellow]")
+        sys.exit(1)
+    report = bugreport.build_feedback(text)
+    path = bugreport.save_feedback(text, kind)
+    if path is not None:
+        console.print(f"[dim]Saved (edit it before sending):[/dim] {escape(str(path))}",
+                      soft_wrap=True)
+    else:
+        console.print("[yellow]Could not save a file; you can still copy this:[/yellow]")
+        console.print(escape(report), soft_wrap=True)
+    sent = bugreport.offer_to_send(
+        bugreport.report_title_from_markdown(report), path, report, interactive=interactive,
+        auto_send=send, send_anyway=send_anyway, kind=kind,
+        command="localm feedback --suggestion" if suggestion else "localm feedback")
+    if (send or send_anyway) and not sent:
+        sys.exit(1)
+
+
 
 
 def _update_list(updater) -> None:
@@ -477,12 +521,57 @@ def _update_list(updater) -> None:
     console.print("[dim]Install one with: localm update --to <version>[/dim]")
 
 
-def _defer_update_steps(version) -> bool:
-    """Whether a terminal update to *version* leaves its runtime and component
-    steps to that version's next start: True unless *version* is older than the
-    running localm (a downgrade), whose steps the update carries out itself."""
-    from localm import _version, updater
-    return updater._direction(str(version or ""), _version.read_version()) != "older"
+def _install_with_applier(asset_id, signature, *, yes: bool, target_version=None,
+                          allow_unverified: bool = False, expect=None) -> None:
+    """Install the build *asset_id* through its update program
+    (``localm.updater_handoff``): prepares and checks it, asks about the other processes
+    of localm it ends, hands it over and exits with ``HANDED_OFF`` to the waiting
+    ``localm update`` that started this process (``localm._update_parent``). Raises
+    LocalmError, with nothing changed when no such ``localm update`` started this
+    process, or ``updater.UnverifiedBuild``."""
+    import os
+
+    from localm import _update_parent, updater_handoff
+    from localm.bugreport import LocalmError
+    from rich.markup import escape
+    if os.environ.get(_update_parent.WORK) != "1":
+        raise LocalmError("the update was not started; nothing was changed",
+                          reason="start it with the localm command: localm update")
+    prepared = updater_handoff.prepare(asset_id, signature=signature,
+                                       target_version=target_version,
+                                       allow_unverified=allow_unverified, expect_sha256=expect,
+                                       say=_say_step)
+    try:
+        if prepared.processes:
+            named = updater_handoff.describe(prepared.processes)
+            console.print(f"[yellow]The update restarts or ends these processes of "
+                          f"localm:[/yellow] {escape(named)}. A server restarts into the new "
+                          "version by itself; a chat or a command ends; an MCP server is "
+                          "started again by its client.")
+            lost = prepared.lost()
+            if yes and lost:
+                console.print("[red]Not installed:[/red] --yes restarts the servers, ends the "
+                              "MCP servers (their clients start them again) and ends nothing "
+                              f"else that is running: "
+                              f"{escape(updater_handoff.describe(lost))}. Close them, or run "
+                              "the update without --yes and agree.")
+                sys.exit(1)
+            if not yes and not (sys.stdin.isatty()
+                                and click.confirm("  Restart or end them and update?",
+                                                  default=False)):
+                console.print("[dim]Not installed.[/dim]")
+                sys.exit(1)
+        for rel in prepared.edited:
+            console.print(f"[yellow]You changed {escape(rel)}:[/yellow] your version is kept "
+                          "in .localm-update/kept.")
+        updater_handoff.hand_off(prepared, mode="command",
+                                 confirmed=[p["key"] for p in prepared.processes],
+                                 ask=not yes and sys.stdin.isatty() and sys.stderr.isatty(),
+                                 say=_say_step)
+    except BaseException:
+        prepared.discard()
+        raise
+    sys.exit(updater_handoff.HANDED_OFF)
 
 
 def _update_to(updater, version: str, *, yes: bool, allow_unverified: bool) -> None:
@@ -524,12 +613,10 @@ def _update_to(updater, version: str, *, yes: bool, allow_unverified: bool) -> N
     accept = False
     while True:
         try:
-            res = updater.apply(asset["id"], signature=rel.get("signature"),
-                                target_version=rel["version"], allow_unverified=accept,
-                                expect_sha256=expect,
-                                defer_runtime=_defer_update_steps(rel["version"]),
-                                steps_when="at the next start of localm", say=_say_step)
-            break
+            _install_with_applier(asset["id"], rel.get("signature"), yes=yes,
+                                  target_version=rel["version"], allow_unverified=accept,
+                                  expect=expect)
+            return
         except updater.UnverifiedBuild as e:
             console.print(f"[bold yellow]Warning: the signature of {escape(rel['version'])} "
                           f"does not verify:[/bold yellow] {escape(e.reason)}.")
@@ -551,21 +638,6 @@ def _update_to(updater, version: str, *, yes: bool, allow_unverified: bool) -> N
             console.print(f"[red]Install failed:[/red] {escape(e.summary)} "
                           f"({escape(e.reason)}).")
             sys.exit(1)
-    console.print(f"[green]Installed {escape(res['version'])}[/green] "
-                  f"({updater.class_summary(res['klass'])}).")
-    if not res.get("verified", True):
-        console.print("[yellow]Installed without a verified signature.[/yellow]")
-    _print_update_extras(res)
-    if res.get("data_backup"):
-        console.print(f"[dim]Your data from before the downgrade: "
-                      f"{escape(res['data_backup'])} (to restore it, copy those files back "
-                      "into the data folder while localm is stopped)[/dim]")
-    if res["klass"] == "setup":
-        console.print(f"[yellow]This version needs {updater.setup_script()} re-run (a "
-                      "Python/venv change) before it will start.[/yellow]")
-    else:
-        console.print("[bold]Restart localm to load it.[/bold]  "
-                      "[dim](undo: localm update --rollback)[/dim]")
 
 
 def _catch_up_after_rollback() -> None:
@@ -612,32 +684,6 @@ def _say_step(text: str) -> None:
     console.print(f"[dim]{escape(text)}[/dim]")
 
 
-def _print_update_extras(res: dict) -> None:
-    """Print what an applied update did to the native runtime and the other
-    components, on a selected install which parts of the current version the
-    installed one keeps, and on a git clone that git lists the replaced files."""
-    from rich.markup import escape
-
-    from localm import updater
-    note = res.get("runtime_note")
-    status = res.get("runtime") or {}
-    if note:
-        failed = status.get("state") in ("failed", "waiting") or " NOT " in note
-        style = "yellow" if failed else "dim"
-        console.print(f"[{style}]Native runtime: {escape(note)}[/{style}]")
-    cnote = res.get("components_note")
-    if cnote:
-        cstate = (res.get("components") or {}).get("state")
-        style = "yellow" if cstate in ("failed", "waiting") or "NOT done" in cnote else "dim"
-        console.print(f"[{style}]Components: {escape(cnote)}[/{style}]")
-    for part in res.get("kept_for_updates") or []:
-        console.print(f"[dim]Kept from the version you had, so this one can update "
-                      f"again: {escape(part)}[/dim]")
-    if res.get("git_clone"):
-        note = updater.GIT_CLONE_NOTE
-        console.print(f"[dim]{note[0].upper()}{escape(note[1:])}.[/dim]")
-
-
 @main.command("update")
 @click.option("--check", "check_only", is_flag=True,
               help="Only report whether an update is available; do not apply.")
@@ -654,8 +700,12 @@ def _print_update_extras(res: dict) -> None:
 @click.option("--repair", "do_repair", is_flag=True,
               help="Bring every part of the install (dependencies, native runtime, "
                    "components) to the installed localm version.")
+@click.option("--remove-old-backup", "remove_old_backup", is_flag=True,
+              help="Remove the backup an older localm's update left that is kept because "
+                   "it cannot be proven to be this install's.")
 def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
-               to_version, allow_unverified: bool, do_repair: bool = False) -> None:
+               to_version, allow_unverified: bool, do_repair: bool = False,
+               remove_old_backup: bool = False) -> None:
     """Check for a newer localm build and apply it. You always initiate it - localm
     never updates itself automatically.
 
@@ -675,10 +725,15 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
     from localm.bugreport import LocalmError
     from rich.markup import escape
 
-    if sum(map(bool, (do_rollback, list_only, to_version, check_only, do_repair))) > 1:
-        console.print("[yellow]Use only one of --check, --rollback, --list, --to and "
-                      "--repair.[/yellow]")
+    if sum(map(bool, (do_rollback, list_only, to_version, check_only, do_repair,
+                      remove_old_backup))) > 1:
+        console.print("[yellow]Use only one of --check, --rollback, --list, --to, "
+                      "--repair and --remove-old-backup.[/yellow]")
         sys.exit(2)
+    if remove_old_backup:
+        from .old_backup import remove_old_backup as _remove_old_backup
+        _remove_old_backup(yes=yes)
+        return
     if do_repair:
         _update_repair()
         return
@@ -694,6 +749,14 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
         return
 
     if do_rollback:
+        back = updater.rollback_info()
+        if back.get("reinstall"):
+            if not updater.available():
+                console.print("[yellow]The updater is not configured.[/yellow] Set the update "
+                              f"endpoint in config to install {escape(back['version'])} again.")
+                sys.exit(1)
+            _update_to(updater, back["version"], yes=yes, allow_unverified=False)
+            return
         try:
             updater.rollback_last(say=_say_step)
         except LocalmError as e:
@@ -749,25 +812,10 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
 
     console.print(f"[dim]Downloading and applying {escape(latest)} ...[/dim]")
     try:
-        res = updater.apply(asset["id"], signature=info.get("signature"),
-                            defer_runtime=_defer_update_steps(latest),
-                            steps_when="at the next start of localm", say=_say_step)
+        _install_with_applier(asset["id"], info.get("signature"), yes=yes)
     except LocalmError as e:
-        # The error says whether apply() changed nothing, rolled back, or needs a manual restore.
         console.print(f"[red]Update failed:[/red] {escape(e.summary)} ({escape(e.reason)}).")
         sys.exit(1)
-    console.print(f"[green]Updated to {escape(res['version'])}[/green] "
-                  f"({updater.class_summary(res['klass'])}).")
-    _print_update_extras(res)
-    if res["klass"] == "setup":
-        console.print(f"[yellow]This update needs {updater.setup_script()} re-run (a "
-                      "Python/venv change) before it will start.[/yellow]")
-    else:
-        console.print("[bold]Restart localm to load the new version.[/bold]  "
-                      "[dim](undo: localm update --rollback)[/dim]")
-        console.print("[dim]If the new version will not start, run the rollback script "
-                      "in the install folder (rollback.bat / rollback.sh) to restore "
-                      "this one.[/dim]")
 
 
 
@@ -775,11 +823,11 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
 @main.command("issues")
 @click.argument("number", required=False, type=int)
 def issues_cmd(number) -> None:
-    """Show the bug reports this install filed, or any issue of the localm
+    """Show the reports this install filed, or any issue of the localm
     tracker by NUMBER (marked when this install did not file it).
 
     Read-only, through the bug-report proxy - no GitHub account needed. Lets a tester
-    see whether a bug they filed is acknowledged or fixed. Requires the proxy to be
+    see whether a report they filed is answered or fixed. Requires the proxy to be
     configured."""
     from localm import issue_tracker
     from localm.bugreport import LocalmError
@@ -814,7 +862,7 @@ def issues_cmd(number) -> None:
         return
 
     if not issues:
-        console.print("[dim]This install has not filed any bug reports. "
+        console.print("[dim]This install has not filed any reports. "
                       f"All issues: {issue_tracker.ISSUES_URL}[/dim]")
         return
     for it in issues:

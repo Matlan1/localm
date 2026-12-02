@@ -27,6 +27,7 @@
 | `_runner.py` | Subprocess isolation for the whole GGUF model lifecycle (load, generate, tokenize, grammar-check, unload), so a native abort in the child kills only that child |
 | `_worker.py` | `GgufWorker`: owns the real native model; runs only inside the isolated child process spawned by `_runner.py` |
 | `_sizing.py` | VRAM measurement and load-sizing logic shared by `GgufBackend` (preflight checks before spawning) and `GgufWorker` (mid-generation context-grow checks) |
+| `_gpu_targets.py` | Checks the installed ROCm runtime's GPU kernels against the card's gfx target after a native fault, so the error can name the unsupported card and the `localm setup-llama` command that fixes it |
 | `_vram_probe.py` | Standalone daemon entry point that answers the native ggml backend's VRAM-view query out-of-process, so a native abort inside the query cannot take down the caller |
 | `__init__.py` | Exports `LlamaCpp` |
 
@@ -143,7 +144,7 @@ call sites need no layout awareness at all):
 | 24 | 28 | 28 | i32 | `n_threads` | 4 |
 | 36 | 40 | 40 | i32 | `rope_scaling_type` | -1 (unspecified) |
 | 48 | 52 | 52 | i32 | `flash_attn_type` | -1 (unspecified) |
-| 80 | 84 | 84 | f32 | `defrag_thold` | -1.0 |
+| 80 | 84 | 84 | f32 | `defrag_thold` | -1.0; removed upstream by b12617, where the V3 and V4 offset is padding |
 | - | - | 112 | size_t | `moe_cache_size` | 0 (disabled) |
 | 112 | 112 | 120 | ptr | `abort_callback` | NULL |
 | 128 | 128 | 136 | bool | `embeddings` | False |
@@ -264,6 +265,12 @@ A mid-struct reorder/insert exits non-zero; a purely trailing addition is a note
 provisions the real cpu prebuilt to run `verify_abi` against the actual binary,
 and checks with `scripts/confirm_llama_runtime.py` that the pinned build
 generates.
+
+The same run checks the functions localm binds: that each is still declared, and
+that the `llama.h` ones bound in `_api.py` with fixed types have the number of
+arguments, the argument types and the return type localm gives them. It sees no
+default value, no change of meaning behind an unchanged declaration, and no enum
+outside `_ENUM_BINDINGS`.
 
 ### Enum domains
 

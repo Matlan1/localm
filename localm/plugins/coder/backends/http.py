@@ -27,6 +27,11 @@ _RETRY_STATUSES = {429, 500, 502, 503, 529}
 _MAX_RETRIES = 4
 _BACKOFF_BASE_S = 2.0
 
+# Seconds an explicit ``--url`` server has in all to answer the identity probe,
+# and the most bytes of its answer that are read.
+_IDENTIFY_TIMEOUT_S = 5.0
+_IDENTIFY_MAX_BYTES = 4096
+
 # 503 from OUR OWN local server is never retried at all, unlike 429/500/502/529,
 # which keep the full budget above (a cloud provider's genuine
 # rate-limit/overload signal). Every 503 reachable from this backend's own call
@@ -62,7 +67,20 @@ class CoderServerError(RuntimeError):
     body, or plain text), folded into the message - unlike
     ``resp.raise_for_status()``, which only reports the status line
     ("503 Server Error: Service Unavailable for url: ...") and never reads the
-    body."""
+    body. ``status`` is the HTTP status of the response, or None when the
+    error did not come from one."""
+
+    def __init__(self, message: str = "", *, status: Optional[int] = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+class CoderServerLostError(CoderServerError, requests.exceptions.ConnectionError):
+    """A connection that broke while the server was answering. It is both a
+    CoderServerError (the coder prints it and exits) and a
+    ``requests.ConnectionError``, so every caller that treats a dropped
+    connection as "the server cannot be used" (a peer fallback, a cancelled
+    run) still recognises it."""
 
 
 def _response_detail(resp) -> str:
@@ -118,7 +136,8 @@ def _raise_for_status(resp, auth_advice: str = _LOCALM_KEY_ADVICE) -> None:
     detail = _response_detail(resp)
     if detail:
         raise CoderServerError(
-            f"HTTP {resp.status_code} error from {resp.url}: {detail}")
+            f"HTTP {resp.status_code} error from {resp.url}: {detail}",
+            status=resp.status_code)
     resp.raise_for_status()
 
 
@@ -140,6 +159,135 @@ def _raise_on_redirect(resp: requests.Response, url: str) -> None:
             "refused: the coder backend does not follow redirects")
 
 
+_LOST_SERVER_ERRORS = (requests.exceptions.ChunkedEncodingError,
+                       requests.exceptions.ConnectionError,
+                       requests.exceptions.Timeout)
+
+# Seconds a lost server's registry entry is given to disappear before the
+# stop is judged not recorded (a graceful stop removes its entry as it exits).
+_STOP_RECORD_GRACE_S = 3.0
+
+# Registry entry id of the localm server answering on a port, by port, noted
+# before the first request to it so a later loss can be compared with it.
+_SERVER_ENTRY_IDS: dict[int, str] = {}
+
+
+def _url_port(url: str) -> Optional[int]:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _note_server_entry(url: str) -> None:
+    """Remember which registry entry belongs to the loopback server at *url*,
+    once per port, so :func:`_stop_was_recorded` can tell a stop from a loss."""
+    port = _url_port(url)
+    if port is None or port in _SERVER_ENTRY_IDS:
+        return
+    try:
+        from urllib.parse import urlsplit
+        from localm.bindhost import is_loopback_host
+        if not is_loopback_host(urlsplit(url).hostname or ""):
+            return
+        from localm import instances
+        from localm.config import HOME_DIR
+        for entry in instances.list_entries(HOME_DIR):
+            if (entry.get("port") == port and entry.get("instance_id")
+                    and instances.entry_process_state(entry)[0]
+                    in ("same", "unknown")):
+                _SERVER_ENTRY_IDS[port] = str(entry["instance_id"])
+                return
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("coder: registry entry of %s not read: %r", url, e)
+
+
+def _stop_was_recorded(url: str) -> bool:
+    """True when the registry entry noted for the server at *url* is gone: a
+    graceful stop removes it as the server exits. A server whose entry stays
+    (killed, crashed) or was never seen is not reported as stopped."""
+    port = _url_port(url)
+    instance_id = _SERVER_ENTRY_IDS.get(port) if port is not None else None
+    if not instance_id:
+        return False
+    try:
+        from localm import instances
+        from localm.config import HOME_DIR
+        path = instances.registry_path(HOME_DIR, instance_id)
+        deadline = time.monotonic() + _STOP_RECORD_GRACE_S
+        while path.exists():
+            entry = instances.read_entry(path)
+            if entry is None:
+                return True
+            if (instances.entry_process_state(entry)[0] == "gone"
+                    or time.monotonic() >= deadline):
+                return False
+            time.sleep(0.1)
+        return True
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("coder: stop record of %s not read: %r", url, e)
+        return False
+
+
+def _is_connect_failure(exc: BaseException) -> bool:
+    """True when *exc* says no connection was ever made (refused, unresolvable
+    host, connect timeout), found anywhere in its cause chain."""
+    from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+    seen: set[int] = set()
+    todo: list = [exc]
+    while todo and len(seen) < 16:
+        cur = todo.pop()
+        if id(cur) in seen or not isinstance(cur, BaseException):
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (requests.exceptions.ConnectTimeout,
+                            ConnectTimeoutError, NewConnectionError)):
+            return True
+        todo.extend(cur.args)
+        todo.extend([cur.__cause__, cur.__context__,
+                     getattr(cur, "reason", None)])
+    return False
+
+
+def _lost_server_error(exc: BaseException, url: str, *,
+                       mid_reply: bool) -> Optional[CoderServerLostError]:
+    """The CoderServerLostError for a connection that broke while *url* was
+    answering, or None when *exc* is not such a break (a connection that was
+    never made keeps its own error unless the reply had already started)."""
+    if not isinstance(exc, _LOST_SERVER_ERRORS):
+        return None
+    if not mid_reply and _is_connect_failure(exc):
+        return None
+    port = _url_port(url)
+    where = f"{url} (port {port})" if port is not None else url
+    what = "was stopped" if _stop_was_recorded(url) else "stopped answering"
+    return CoderServerLostError(
+        f"The model server at {where} {what} while the coder was waiting for "
+        "its reply. Start the server again, then run `localm coder --resume` "
+        "to continue this session.")
+
+
+def _guarded_lines(resp, url: str) -> Iterator:
+    """``resp.iter_lines()`` where a connection that breaks mid-reply raises
+    the CoderServerError of :func:`_lost_server_error`."""
+    lines = iter(resp.iter_lines())
+    while True:
+        try:
+            line = next(lines)
+        except StopIteration:
+            return
+        except _LOST_SERVER_ERRORS as exc:
+            mapped = _lost_server_error(exc, url, mid_reply=True)
+            if mapped is None:
+                raise
+            raise mapped from exc
+        yield line
+
+
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
                      timeout: int, stream: bool = False,
                      verify=True, retry_503: bool = True,
@@ -156,16 +304,24 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
     netpolicy.pinned_request, which resolves and validates the host's IP
     itself and pins the socket to it - see HTTPBackend.__init__."""
     last = None
+    _note_server_entry(url)
     for attempt in range(_MAX_RETRIES + 1):
-        if pinned:
-            from localm import netpolicy
-            resp = netpolicy.pinned_request(
-                "POST", url, headers=headers, json=json_body, timeout=timeout,
-                stream=stream, verify=verify, allow_redirects=False)
-        else:
-            resp = requests.post(url, headers=headers, json=json_body,
-                                 timeout=timeout, stream=stream, verify=verify,
-                                 allow_redirects=False)
+        try:
+            if pinned:
+                from localm import netpolicy
+                resp = netpolicy.pinned_request(
+                    "POST", url, headers=headers, json=json_body,
+                    timeout=timeout, stream=stream, verify=verify,
+                    allow_redirects=False)
+            else:
+                resp = requests.post(url, headers=headers, json=json_body,
+                                     timeout=timeout, stream=stream,
+                                     verify=verify, allow_redirects=False)
+        except _LOST_SERVER_ERRORS as exc:
+            mapped = _lost_server_error(exc, url, mid_reply=False)
+            if mapped is None:
+                raise
+            raise mapped from exc
         _raise_on_redirect(resp, url)
         if resp.status_code not in _RETRY_STATUSES or attempt == _MAX_RETRIES:
             return resp
@@ -260,10 +416,89 @@ class HTTPBackend(BaseLLMBackend):
     session_mode: Optional[str] = None
     _ANTHROPIC_VERSION = "2023-06-01"
 
-    assume_ctx_window = False
-    """True for a backend reached by an explicit ``--url``: when its server
-    reports no context window, the agent budgets against the configured
-    ``n_ctx`` instead of not compacting ahead of the server's refusal."""
+    @property
+    def assume_ctx_window(self) -> bool:
+        """True for a backend reached by an explicit ``--url`` to a server that
+        is not localm: when that server reports no context window, the agent
+        budgets against the configured ``n_ctx`` instead of not compacting
+        ahead of the server's refusal. Setting it True marks the backend as
+        reached by an explicit URL, which lets it ask once whether the server
+        is a localm (see ``_identify_localm``): at once for a server on this
+        machine, and for any other host at the first contact with it (a
+        request, the window probe), after the off-machine warning and gate; a
+        localm server reports its own window and compacts for itself, so this
+        reads False for it."""
+        return self._explicit_url and not self._is_local_server
+
+    @assume_ctx_window.setter
+    def assume_ctx_window(self, value: bool) -> None:
+        self._explicit_url = bool(value)
+        self._identify_armed = (
+            self._explicit_url and not self._local_server
+            and not self.anthropic and not self.native_tools)
+        if self._identify_armed:
+            from urllib.parse import urlsplit
+
+            from localm.bindhost import is_loopback_host
+            if is_loopback_host(urlsplit(self._base_url).hostname or ""):
+                self.identify()
+
+    _identify_armed = False
+
+    @property
+    def _is_local_server(self) -> bool:
+        """Whether this backend's server is a localm: built as one, or an
+        explicit ``--url`` server that answered the identity probe as one. The
+        probe is sent the first time this is read for an off-machine server;
+        every read is a contact with the server."""
+        if self._identify_armed:
+            with self._identify_lock:
+                if self._identify_armed:
+                    self._identify_localm()
+                    self._identify_armed = False
+        return self._local_server
+
+    @_is_local_server.setter
+    def _is_local_server(self, value: bool) -> None:
+        self._local_server = bool(value)
+        self._identify_armed = False
+
+    @property
+    def supports_model_override(self) -> bool:
+        """Whether a sub-agent may run on another model of this backend's
+        server: only for a localm server speaking the OpenAI shape. Reading it
+        may contact an explicit ``--url`` server once (the identity probe)."""
+        return self._is_local_server and not self.anthropic
+
+    def for_model(self, model: str) -> HTTPBackend:
+        """A backend for *model* on this backend's own server: the same base
+        URL, TLS setting, address pinning, credential, timeout, capability
+        requirements and session mode; only the model differs. The credential
+        is this backend's own value, so a backend with none (the ``"localm"``
+        placeholder) hands none on. A localm server identified here stays
+        identified, with no second probe. The destination already passed the
+        off-machine gate when this backend was built."""
+        child = HTTPBackend(
+            self._base_url, model, api_key=self._api_key,
+            timeout=self._timeout, native_tools=self.native_tools,
+            anthropic=self.anthropic, localm_server=self._is_local_server,
+            verify=self._verify, pinned=self._pinned,
+            required_capabilities=self.required_capabilities,
+            trusted_peer=True, **self._extra)
+        child.session_mode = self.session_mode
+        return child
+
+    @property
+    def supports_grammar(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """Whether requests carry the tool-call grammar: only for a localm
+        server, and never for the Anthropic Messages shape. Reading it contacts
+        nothing: an off-machine ``--url`` server reads False until its first
+        contact identifies it."""
+        return self._local_server and self._grammar
+
+    @supports_grammar.setter
+    def supports_grammar(self, value: bool) -> None:  # pyright: ignore[reportIncompatibleVariableOverride]
+        self._grammar = bool(value)
 
     if TYPE_CHECKING:
         _last_usage: dict
@@ -311,7 +546,12 @@ class HTTPBackend(BaseLLMBackend):
         # supports_grammar below: that flag is ALSO False whenever anthropic
         # is set, which would wrongly re-enable full 503 retries for the
         # localm_server=True, anthropic=True combination.
-        self._is_local_server = bool(localm_server)
+        self._local_server = bool(localm_server)
+        self._identify_armed = False
+        self._identify_lock = threading.RLock()
+        self._explicit_url = False
+        self._replies = 0
+        self.ctx_unknown_reason: Optional[str] = None
         # TLS verification for the POST. A localm network bind serves HTTPS via
         # its own local CA, so a loopback self-call must trust that CA; external
         # HTTPS (OpenAI/Anthropic) keeps normal public verification. verify=None
@@ -344,7 +584,7 @@ class HTTPBackend(BaseLLMBackend):
         # body fields can 400 there. A remote localm reached via a hand-typed
         # --backend URL loses grammar (conservative); the attach flow and
         # self-connections pass the flag.
-        self.supports_grammar = bool(localm_server) and not anthropic
+        self._grammar = bool(localm_server) and not anthropic
         self._ctx_capacity_cached = False
         self._ctx_capacity: Optional[int] = None
         self.model_pinned = bool(model_pinned)
@@ -357,6 +597,100 @@ class HTTPBackend(BaseLLMBackend):
         # called with each new note.
         self.routing_note: Optional[str] = None
         self.on_routing_note: Optional[Callable[[str], None]] = None
+
+    def _identify_localm(self) -> None:
+        """Ask the server at this backend's own address, once, whether it is a
+        localm: ``GET <root>/whoami``, which every localm answers without a
+        credential, so none is sent. An answer naming ``app == "localm"`` makes
+        this backend treat the server as a localm (grammar, the server's window,
+        its routing fields); any other answer, or none, leaves it a third-party
+        server."""
+        base = self._base_url
+        root = base[:-3] if base.endswith("/v1") else base
+        from localm.debuglog import logger
+        try:
+            data = self._read_identity(f"{root}/whoami")
+        except Exception as exc:
+            logger.debug("coder identity probe: no usable answer from %s/whoami "
+                         "(%s: %s); treated as a third-party server",
+                         root, type(exc).__name__, exc)
+            return
+        from localm.instances import APP_NAME
+        if isinstance(data, dict) and data.get("app") == APP_NAME:
+            self._local_server = True
+            self._grammar = not self.anthropic
+            logger.debug("coder identity probe: %s is a localm server", root)
+        else:
+            logger.debug("coder identity probe: %s/whoami is not a localm "
+                         "server; treated as a third-party server", root)
+
+    def _read_identity(self, url: str) -> Optional[dict]:
+        """The JSON object *url* answers with, read without a credential, or
+        None when the answer is not a 200 with a JSON object. The whole exchange
+        (DNS, connect, headers, body) gets ``_IDENTIFY_TIMEOUT_S`` seconds in
+        all and the body at most ``_IDENTIFY_MAX_BYTES`` bytes; an answer over
+        either limit is None. The exchange runs on its own thread so the caller
+        never waits past the deadline; a thread still reading is cut off by
+        closing its response."""
+        box: dict = {}
+
+        def _run() -> None:
+            try:
+                box["data"] = self._fetch_identity(url, box)
+            except Exception as exc:
+                box["exc"] = exc
+
+        worker = threading.Thread(target=_run, daemon=True,
+                                  name="coder-identity-probe")
+        worker.start()
+        worker.join(_IDENTIFY_TIMEOUT_S)
+        if worker.is_alive():
+            resp = box.get("resp")
+            if resp is not None:
+                threading.Thread(target=resp.close, daemon=True,
+                                 name="coder-identity-close").start()
+            return None
+        if "exc" in box:
+            raise box["exc"]
+        return box.get("data")
+
+    def _fetch_identity(self, url: str, box: dict) -> Optional[dict]:
+        """The exchange of ``_read_identity``; the response is put in *box* so
+        the caller can close it at the deadline."""
+        import json as _json
+        resp = self._get(url, credentials=False, timeout=_IDENTIFY_TIMEOUT_S,
+                         stream=True)
+        box["resp"] = resp
+        try:
+            if resp.status_code != 200:
+                return None
+            raw = b""
+            for chunk in resp.iter_content(chunk_size=1024):
+                raw += chunk
+                if len(raw) > _IDENTIFY_MAX_BYTES:
+                    return None
+        finally:
+            resp.close()
+        try:
+            data = _json.loads(raw)
+        except (ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
+
+    def identify(self) -> bool:
+        """Whether this backend's server is a localm, asking an explicit
+        ``--url`` server once if that has not happened yet (a contact with the
+        server)."""
+        return self._is_local_server
+
+    @property
+    def ctx_window_pending(self) -> bool:
+        """True while this backend talks to a localm server whose context window
+        is not known yet: the model has not loaded and no reply has reported the
+        window (``usage.context_capacity``). A caller waits for it instead of
+        budgeting against an assumed size."""
+        return (self._is_local_server and self._ctx_capacity is None
+                and self._replies == 0)
 
     @property
     def supports_native_tools(self) -> bool:
@@ -400,10 +734,23 @@ class HTTPBackend(BaseLLMBackend):
         that does not report the model is cached as before."""
         if self._ctx_capacity_cached:
             return self._ctx_capacity
+        self.identify()
         latch = True
         try:
             url = f"{self._base_url}/config"
             resp = self._get(url)
+            self.ctx_unknown_reason = None
+            if resp.status_code in (401, 403):
+                self.ctx_unknown_reason = (
+                    f"the server refused the window request (HTTP "
+                    f"{resp.status_code}): it wants an API key or this "
+                    "instance's token")
+                from localm.debuglog import logger
+                logger.debug(
+                    "coder context probe: GET %s refused (HTTP %s): the server "
+                    "wants an API key or this instance's token and the backend "
+                    "holds none that it accepts; the window is read from the "
+                    "first reply instead", url, resp.status_code)
             if resp.ok:
                 body = resp.json()
                 v = body.get("effective_ctx_max")
@@ -413,26 +760,39 @@ class HTTPBackend(BaseLLMBackend):
                         or self._model in ("", "localm"))
                 if not mine or reported is None:
                     latch = False
+                    self.ctx_unknown_reason = "the model is not loaded yet"
                 elif isinstance(v, int) and v > 0:
                     self._ctx_capacity = v
+                else:
+                    self.ctx_unknown_reason = "the server reported no window"
+            elif resp.status_code not in (401, 403):
+                self.ctx_unknown_reason = (
+                    f"the server answered the window request with HTTP "
+                    f"{resp.status_code}")
             if latch and self._ctx_capacity is None and not self._is_local_server:
                 self._ctx_capacity = self._llama_server_ctx()
-        except Exception:
+        except Exception as exc:
             self._ctx_capacity = None
+            self.ctx_unknown_reason = (
+                f"the server did not answer the window request "
+                f"({type(exc).__name__})")
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
-    def _get(self, url: str):
-        """One GET of *url* with this backend's headers, TLS setting and
-        address pinning; redirects are refused."""
+    def _get(self, url: str, *, credentials: bool = True, timeout: float = 15,
+             stream: bool = False):
+        """One GET of *url* with this backend's headers (none when *credentials*
+        is False), TLS setting and address pinning; redirects are refused."""
+        headers = self._headers() if credentials else {}
         if self._pinned:
             from localm import netpolicy
             resp = netpolicy.pinned_request(
-                "GET", url, headers=self._headers(), timeout=15,
+                "GET", url, headers=headers, timeout=timeout, stream=stream,
                 verify=self._verify, allow_redirects=False)
         else:
-            resp = requests.get(url, headers=self._headers(), timeout=15,
-                                verify=self._verify, allow_redirects=False)
+            resp = requests.get(url, headers=headers, timeout=timeout,
+                                stream=stream, verify=self._verify,
+                                allow_redirects=False)
         _raise_on_redirect(resp, url)
         return resp
 
@@ -509,15 +869,23 @@ class HTTPBackend(BaseLLMBackend):
             return {}
         from urllib.parse import urlencode
         url = f"{self._base_url}/models/load?{urlencode({'model': model})}"
-        if self._pinned:
-            from localm import netpolicy
-            resp = netpolicy.pinned_request(
-                "POST", url, headers=self._headers(), timeout=self._timeout,
-                verify=self._verify, allow_redirects=False)
-        else:
-            resp = requests.post(url, headers=self._headers(),
-                                 timeout=self._timeout, verify=self._verify,
-                                 allow_redirects=False)
+        _note_server_entry(url)
+        try:
+            if self._pinned:
+                from localm import netpolicy
+                resp = netpolicy.pinned_request(
+                    "POST", url, headers=self._headers(),
+                    timeout=self._timeout, verify=self._verify,
+                    allow_redirects=False)
+            else:
+                resp = requests.post(url, headers=self._headers(),
+                                     timeout=self._timeout, verify=self._verify,
+                                     allow_redirects=False)
+        except _LOST_SERVER_ERRORS as exc:
+            mapped = _lost_server_error(exc, url, mid_reply=False)
+            if mapped is None:
+                raise
+            raise mapped from exc
         _raise_on_redirect(resp, url)
         if resp.status_code == 403:
             detail = _response_detail(resp)
@@ -569,6 +937,8 @@ class HTTPBackend(BaseLLMBackend):
             self.model_pinned = bool(pinned)
         self._ctx_capacity_cached = False
         self._ctx_capacity = None
+        self._replies = 0
+        self.ctx_unknown_reason = None
 
     def _note_routing(self, headers) -> None:
         """Record the ``note`` of the ``X-Localm-Model-Routing`` response header
@@ -616,6 +986,7 @@ class HTTPBackend(BaseLLMBackend):
         """Record which model answered, and the context capacity it reported
         (``usage.context_capacity``), which then answers ``context_capacity()``
         in place of the loaded model's."""
+        self._replies += 1
         if isinstance(model, str) and model:
             self.answered_model = model
         cap = usage.get("context_capacity") if isinstance(usage, dict) else None
@@ -937,7 +1308,7 @@ class HTTPBackend(BaseLLMBackend):
             routing_noted = bool(_header(headers, "X-Localm-Model-Routing"))
             if routing_noted:
                 self._note_routing(headers)
-            for line in resp.iter_lines():
+            for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
                     continue
                 text = line.decode() if isinstance(line, bytes) else line
@@ -1041,7 +1412,7 @@ class HTTPBackend(BaseLLMBackend):
             pinned=self._pinned,
         ) as resp:
             _raise_for_status(resp, self._auth_advice())
-            for line in resp.iter_lines():
+            for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
                     continue
                 text = line.decode() if isinstance(line, bytes) else line

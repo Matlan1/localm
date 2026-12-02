@@ -58,6 +58,21 @@ test("an open-mode peer is used without asking for a key", async () => {
     "no local copy was loaded");
 });
 
+test("the offer names the other instance's project folder", async () => {
+  PEER.root_dir = "D:/work/other-project";
+  try {
+    const { window } = setup({ requiresKey: false, modelsPayload: { models: [] } });
+    const doc = window.document;
+    const pending = window.switchModel("shared");
+    await tick();
+    assert.match(doc.querySelector("#modal").textContent, /D:\/work\/other-project/);
+    modalButton(doc, "Use it").click();
+    await pending;
+  } finally {
+    delete PEER.root_dir;
+  }
+});
+
 test("a keyed peer asks for its key and sends it", async () => {
   const { window, calls } = setup({ requiresKey: true, modelsPayload: { models: [] } });
   const doc = window.document;

@@ -28,11 +28,22 @@ A test file is selected when any of these holds:
   - it is listed in _TREE_SCANNERS with a pattern a changed path matches (it
     lists a folder of the checkout instead of importing the changed file);
   - it imports a changed dependency, names it in a string literal, imports a
-    module that imports it (with --depth N, also that module's importers, up
-    to N hops), or sits under the folder of a conftest.py that imports it. A
-    changed dependency is a distribution whose requirement in pyproject.toml
-    or whose entry in uv.lock differs, and every package in uv.lock that
-    depends on one, transitively.
+    module that imports it (a function-local import and a literal
+    import_module() target count; with --depth N, also that module's
+    importers, up to N hops), or sits under the folder of a conftest.py that
+    imports it. A changed dependency is a distribution whose requirement in
+    pyproject.toml or whose entry in uv.lock differs (an added and a removed
+    package included), and every package in uv.lock that depends on one,
+    transitively, on either side of the change;
+  - a changed dependency the project declares outside the dev extra that the
+    rule above reaches no test file from selects the test files reaching a
+    module that uses it another way: one that spells it in a string literal
+    (alone or opening a requirement), or one in a plugin whose plugin.toml
+    requires_extras names an extra that declares it; with --depth N, also
+    that module's importers. When none of those is reached within N hops, the
+    test files importing the nearest importers any test file imports stand
+    in, with the ones naming such a module; when no module uses it, the test
+    files that name pyproject.toml or uv.lock, which read the dependency set.
 
 A version bump selects the tests that read the version instead of every test
 file: the files that spell the project version (VERSION, localm/__init__.py
@@ -41,17 +52,37 @@ pyproject.toml, the version of the project's own editable entry in uv.lock)
 select the test files that reference __version__, name the VERSION, pyproject.toml,
 uv.lock or CHANGELOG.md files, or spell the old or the new version.
 
+A change to localm/config.py that only adds keys to DEFAULT_CONFIG (new key
+lines and their comment lines inserted inside the table, each new value a
+literal, every existing key kept with its value and its place in the order,
+nothing else in the file changed) selects the tests that read the default
+table instead of every importer of the module: the test files named
+test_config*.py or test_settings*.py, the ones that name DEFAULT_CONFIG,
+validate_update or settings_schema, and the ones that name a new key. They are
+added after the importers of the other changed modules are followed, so they
+never make --max-share leave one of those out. The tree scanners that read
+localm/*.py stay selected. Any other change to localm/config.py counts as a
+change to the module. The addition is read against the base like a version
+bump: with --files the base is HEAD, so a committed change to the file is not
+seen.
+
 A change to tests/conftest.py affects every test file. So does a change to
 pyproject.toml or uv.lock outside the [project] requirement lists, the
 [tool.ruff], [tool.basedpyright], [tool.mutmut] and [tool.uv] tables (a
 change to [tool.mutmut] selects the tests listed in _TOOL_TABLE_READERS), the lock's
-resolution-markers and supported-markers and the locked packages, either file
-missing or unparsable on either side, a listed
-pyproject.toml or uv.lock that does not differ from the base (a committed
-change named with --files), and a changed dependency the project declares
-outside the dev extra that the rules above reach no test file from. A changed
-dependency declared only in the dev extra selects only the test files those
-rules reach, possibly none.
+resolution-markers and supported-markers and the locked packages, a change to
+the project's own locked entry outside its dependency declarations, either
+file missing or unparsable on either side, a listed pyproject.toml or uv.lock
+that does not differ from the base (a committed change named with --files),
+and a changed dependency the project declares outside the dev extra that the
+rules above reach no test file from even through the test files naming
+pyproject.toml or uv.lock (a checkout where none does). A changed dependency
+declared only in the dev extra, or only locked as another package's
+dependency, selects only the test files the import and name rules reach,
+possibly none: such a package reaches the code through a declared package
+that depends on it, which the rules above follow as well. A dependency
+change wider than --max-share names on stderr the distributions that select
+the most test files.
 
 Changes are read from git: the diff from the merge base with --base (default
 origin/master) to HEAD, plus staged, unstaged and untracked work. --files takes
@@ -80,6 +111,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import difflib
 import fnmatch
 import functools
 import json
@@ -113,6 +145,13 @@ _PACKAGE_INIT = "localm/__init__.py"
 _PROJECT_LOCK_SOURCE = {"editable": "."}
 _VERSION_FILE_NAMES = ("pyproject.toml", "uv.lock", "CHANGELOG.md")
 _VERSION_FILE_WORD = re.compile(r"(?<![A-Za-z0-9_])VERSION(?![A-Za-z0-9_])")
+_CONFIG_MODULE = "localm/config.py"
+_CONFIG_TABLE = "DEFAULT_CONFIG"
+# A test file whose name marks it as a test of the config or the settings.
+_CONFIG_TEST_NAME = re.compile(r"(^|/)test_(?:config|settings)[^/]*\.py$")
+# The default table, the settings-write validator that checks a write against
+# it, and the settings schema module that every key needs a field in.
+_CONFIG_TABLE_READER = re.compile(r"(?<!\w)(?:DEFAULT_CONFIG|validate_update|settings_schema)(?!\w)")
 _DEV_EXTRA = "dev"
 _REQUIREMENT_KEYS = ("dependencies", "optional-dependencies")
 # Modules whose callers import and patch the module itself, which re-exports the
@@ -134,12 +173,23 @@ _BUILTIN_PLUGINS = ("localm/plugins/builtin/*",)
 _WORKFLOWS = (".github/workflows/*",)
 _RERANK_CORPUS = ("tests/fixtures/rag_rerank_eval/*",)
 _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
+    "tests/test_update_gate.py": (
+        ("localm/update_mechanism/*.py", "*.bat", "*.sh", "launcher.pyw", "installer/gui.py"),
+        "builds its install from the update mechanism and reads every launch script"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
+    "tests/test_update_old_code_is_gone.py": (
+        _LOCALM_PY, "scans every localm module for the names of the old update swap"),
+    "tests/test_procs_repair.py": (("localm/*",),
+                                   "copies the localm package into an install of its own and starts it"),
     "tests/test_embedding_model_writers_refuse_a_chat_model.py": (
         _LOCALM_PY, "reads every localm/*.py for embedding_model config writers"),
     "tests/test_streaming_response_closes_body.py": (_LOCALM_PY, "reads every localm/*.py for StreamingResponse uses"),
-    "tests/test_update_steps_run_in_the_new_version.py": (
-        _LOCALM_PY, "scans every localm module for updater.apply calls"),
+    "tests/test_process_start_sites.py": (
+        ("localm/*.py", "installer/*.py", "runtime/*.py", "launcher.pyw", "hatch_build.py",
+         "localm.py", "scripts/crash_recovery_watchdog.py", "scripts/report_issue.py",
+         "scripts/rollback_update.py", "scripts/update_gate.pyw", "scripts/update_watchdog.py",
+         "scripts/verify_release.py"),
+        "walks the AST of every shipped Python file for process starts"),
     "tests/test_process_tree_guard.py": (
         _LOCALM_PY, "scans every localm module that lists processes for a parent pid read"),
     "tests/test_amd_windows_torch_pin_one_source.py": (
@@ -161,6 +211,10 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                       "lists the vendored TTS runtime"),
     "tests/test_bump_vendored_js.py": ((_GUI_STATIC + "vendor/*",), "copies the vendored GUI libraries"),
     "tests/test_merge_policy.py": (("*",), "checks every merge-policy pattern against the tracked files"),
+    "tests/test_update_mechanism.py": (
+        ("localm/update_mechanism/*", "localm/_apply_update.py", "localm/update_package.py",
+         "localm/updater_components.py"),
+        "runs a copy of the update mechanism and of the modules it loads by file path"),
     "tests/test_update_launchers.py": (("*",), "reads the git mode of every tracked file for the executable list"),
     "tests/test_native_stderr_redirect_scope.py": (_LOCALM_PY, "walks the AST of every localm .py for stderr redirects"),
     "tests/test_terminal_control_safety.py": (_LOCALM_PY, "walks the AST of every localm .py for rich Console imports"),
@@ -197,6 +251,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                                 "walks the AST of every localm .py for store writes in async functions"),
     "tests/test_mtp_arch_allowlist.py": (_LOCALM_PY, "runs the MTP architecture gate over localm/"),
     "tests/test_config_write.py": (("localm/plugins/*.py",), "scans every plugin module for direct config writes"),
+    "tests/test_rag_save_is_one_change.py": (
+        ("localm/rag/store.py", "localm/rag/_store/*.py"), "reads every module of the RAG store for file writes"),
     "tests/test_rag_store_live_lookups.py": (("localm/rag/_store/*.py",), "reads every module of the RAG store"),
     "tests/test_setup_llama_live_lookups.py": (("localm/setup_llama/*.py",), "reads every module of setup_llama"),
     "tests/test_vc_runtime.py": (("localm/setup_llama/*.py", "localm/media/sdcpp/*.py",
@@ -247,7 +303,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_native_fault_debug_log_hint.py": (("localm/inference/*.py",), "scans every localm/inference .py"),
     "tests/test_debug_scrub.py": (_TESTS_PY, "walks the AST of every test file for delenv of LOCALM_DEBUG"),
     "tests/test_real_gguf_gate.py": (_TESTS_PY, "scans every test file for broad skips around model loads"),
-    "tests/test_tk_root.py": (_TESTS_PY, "scans every test file that builds Tk windows"),
+    "tests/test_time_sleep_replacements_are_thread_scoped.py": (
+        _TESTS_PY, "walks the AST of every test file for replacements of time.sleep"),
+    "tests/test_tk_root.py": (_TESTS_PY,"scans every test file that builds Tk windows"),
     "tests/test_bugreport_live_lookups.py": (_TESTS_PY + ("localm/bugreport/*.py",),
                                              "scans every test file that mentions bugreport"),
     "tests/test_no_console_window.py": (_TESTS_PY, "scans every test file for window-opening calls"),
@@ -292,7 +350,9 @@ _NOT_TREE_SCANNERS: dict[str, str] = {
     "tests/test_installer_gui.py": "loads scripts.report_issue to read one constant; it calls nothing that lists a folder",
     "tests/test_docker_image_files.py": "puts the checkout path into an environment mapping",
     "tests/test_update_components.py": "reads named pin and archive files",
-    "tests/test_updater.py": "asks whether the checkout is a site-packages install",
+    "tests/test_update_steps_packages.py": "reads the checkout's pyproject.toml only",
+    "tests/test_update_steps_run.py": "starts the app of the checkout and asks it for its version",
+    "tests/test_update_old_clients.py": "starts the app of the checkout and asks it for its version",
     "tests/test_uv_tool.py": "reads the uv pin file",
     "tests/test_shell_entrypoints_executable.py": "reads the index mode of a fixed list of files",
     "tests/test_llama_pin_constant_and_currency.py": "names check_llama_abi.py as a workflow step without running it",
@@ -302,7 +362,19 @@ _ROOT_METADATA_DECLARATIONS = ("requires-dist", "requires-dev", "provides-extras
 _SOURCE_ROOTS = ("localm", "scripts", "tests")
 _TESTS_ROOT = "tests"
 _TEST_FILE = re.compile(r"(^|/)test_[^/]*\.py$")
+# A string literal that is a distribution or import name, alone or opening a
+# requirement (an extras list, a version specifier, a marker, a direct reference).
+_NAME_LITERAL = re.compile(
+    r"\s*([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*?)\s*"
+    r"(?:\[[^\]]*\]\s*)?(?:$|[<>=!~;@])")
+# A plugin manifest of the package: the modules under its folder use every
+# distribution of each extra its [plugin] requires_extras names.
+_PLUGIN_MANIFEST = re.compile(r"^localm/(?:.+/)?plugin\.toml$")
+# The dependency files a test names when it reads the declared or locked set.
+_DEPENDENCY_SET_NAMES = ("pyproject.toml", "uv.lock")
 _WIDE_EXIT = 3
+# How many of the distributions selecting the most test files a wide selection names.
+_WIDE_DEPENDENCIES = 5
 _NOTHING_AFFECTED = "tests/NO_TEST_FILE_IS_AFFECTED"
 _TOO_WIDE = "tests/SELECTION_TOO_WIDE_FOR_A_TARGETED_RUN_SEE_STDERR"
 _FAILED = "tests/AFFECTED_TESTS_FAILED_SEE_STDERR"
@@ -365,6 +437,35 @@ def _top_levels(names: set[str]) -> set[str]:
     return {n.split(".", 1)[0] for n in names if n}
 
 
+def named_distributions(source: str) -> set[str]:
+    """The normalized names *source* spells as a whole string literal (`"librosa"`,
+    `"open-clip-torch"`) or as the name opening a requirement literal
+    (`"librosa>=0.11"`, `"mir_eval; sys_platform != 'win32'"`, `"uv[extra]"`)."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            m = _NAME_LITERAL.match(node.value)
+            if m:
+                out.add(dist_key(m.group(1)))
+    return out
+
+
+def plugin_extras(manifest: str) -> list[str]:
+    """The extras the [plugin] requires_extras list of a plugin.toml text names;
+    empty when the text does not parse or the key is not a list of strings."""
+    try:
+        extras = tomllib.loads(manifest).get("plugin", {}).get("requires_extras", [])
+    except tomllib.TOMLDecodeError:
+        return []
+    if not isinstance(extras, list):
+        return []
+    return [e for e in extras if isinstance(e, str)]
+
+
 def route_prefixes(source: str) -> set[str]:
     """The static prefix of every literal or f-string route path a decorated
     handler in *source* registers. A prefix cut short by a placeholder that
@@ -413,8 +514,13 @@ class Graph:
         self.test_imports: dict[str, set[str]] = {}
         self.source_top: dict[str, set[str]] = {}  # module name -> top-level names it imports
         self.test_top: dict[str, set[str]] = {}    # test file -> top-level names it imports
+        self.source_named: dict[str, set[str]] = {}  # module name -> names its string literals spell
+        self.extra_users: dict[str, set[str]] = {}   # extra -> modules of a plugin that requires it
+        manifests: list[str] = []
         for root in _SOURCE_ROOTS:
             for rel in _tracked(root):
+                if _PLUGIN_MANIFEST.match(rel):
+                    manifests.append(rel)
                 if not rel.endswith(".py"):
                     continue
                 if _TEST_FILE.search(rel):
@@ -427,8 +533,10 @@ class Graph:
                     self.aliases[mod.split(".", 1)[1]] = mod
         self.test_files.sort()
         for mod, rel in self.sources.items():
-            names = imported_names(_read(rel), mod, rel.endswith("__init__.py"))
+            text = _read(rel)
+            names = imported_names(text, mod, rel.endswith("__init__.py"))
             self.source_top[mod] = _top_levels(names)
+            self.source_named[mod] = named_distributions(text)
             for dep in self.resolve(names):
                 if dep != mod:
                     self.reverse.setdefault(dep, set()).add(mod)
@@ -450,6 +558,11 @@ class Graph:
                 inside = dep == facade or dep.startswith(facade + ".")
                 if not inside and any(u.startswith(facade + ".") for u in users):
                     users.add(facade)
+        for rel in manifests:
+            folder = rel.rsplit("/", 1)[0] + "/"
+            inside = {m for m, path in self.sources.items() if path.startswith(folder)}
+            for extra in plugin_extras(_read(rel)):
+                self.extra_users.setdefault(dist_key(extra), set()).update(inside)
 
     def resolve(self, names: set[str]) -> set[str]:
         """The known modules the dotted *names* refer to, by longest prefix."""
@@ -466,8 +579,15 @@ class Graph:
 
     def tests_importing(self, modules: set[str] | dict[str, int]) -> set[str]:
         """The test files that import any of *modules* directly."""
-        wanted = set(modules)
-        return {t for t in self.test_files if self.test_imports[t] & wanted}
+        if not hasattr(self, "_importing"):
+            self._importing: dict[str, set[str]] = {}
+            for t, mods in self.test_imports.items():
+                for m in mods:
+                    self._importing.setdefault(m, set()).add(t)
+        out: set[str] = set()
+        for m in modules:
+            out |= self._importing.get(m, set())
+        return out
 
     def importers(self, modules: set[str], depth: int) -> dict[str, int]:
         """{module: hops} for *modules* (0 hops) and everything that imports
@@ -707,6 +827,108 @@ def version_readers(graph: Graph, versions: set[str], test_text) -> dict[str, li
     return out
 
 
+def _config_table(tree: ast.Module) -> ast.Dict | None:
+    """The dict literal the one module-level statement assigning
+    DEFAULT_CONFIG assigns; None when no statement or more than one assigns
+    it, or the value is not a dict literal."""
+    found = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == _CONFIG_TABLE for t in targets):
+            found.append(node)
+    if len(found) != 1 or not isinstance(found[0].value, ast.Dict):
+        return None
+    return found[0].value
+
+
+def _table_keys(table: ast.Dict) -> list[str] | None:
+    """The keys of *table* in order; None when a key is not a string literal
+    (a `**` spread included) or a key repeats."""
+    keys: list[str] = []
+    for key in table.keys:
+        if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+            return None
+        keys.append(key.value)
+    return keys if len(set(keys)) == len(keys) else None
+
+
+def config_key_additions(old_source: str, new_source: str) -> set[str] | None:
+    """The keys *new_source* adds to DEFAULT_CONFIG when that is all that
+    differs from *old_source* (two texts of localm/config.py): every line
+    the new text adds lies between the table's opening and closing lines, no
+    line is removed or changed, every old key keeps its value and its place in
+    the order, every new value is a literal (ast.literal_eval reads it, so it
+    names, calls and assigns nothing), and the module is otherwise the same.
+    None otherwise, when
+    nothing is added, or when either text does not parse or has no single
+    DEFAULT_CONFIG dict literal with string keys."""
+    try:
+        old_tree, new_tree = ast.parse(old_source), ast.parse(new_source)
+    except (SyntaxError, ValueError):
+        return None
+    old_table, new_table = _config_table(old_tree), _config_table(new_tree)
+    if old_table is None or new_table is None:
+        return None
+    old_keys, new_keys = _table_keys(old_table), _table_keys(new_table)
+    if old_keys is None or new_keys is None:
+        return None
+    added = set(new_keys) - set(old_keys)
+    if not added or [k for k in new_keys if k not in added] != old_keys:
+        return None
+    old_values = {k: ast.dump(v) for k, v in zip(old_keys, old_table.values, strict=True)}
+    for k, v in zip(new_keys, new_table.values, strict=True):
+        if k not in added:
+            if ast.dump(v) != old_values[k]:
+                return None
+            continue
+        try:
+            ast.literal_eval(v)
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            return None
+    # 0-based indices of the new text's lines strictly between the table's
+    # opening line and its closing line.
+    inside = range(new_table.lineno, (new_table.end_lineno or 0) - 1)
+    matcher = difflib.SequenceMatcher(None, old_source.splitlines(), new_source.splitlines(),
+                                      autojunk=False)
+    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            continue
+        if tag != "insert" or j1 < inside.start or j2 > inside.stop:
+            return None
+    old_table.keys, old_table.values = [], []
+    new_table.keys, new_table.values = [], []
+    if ast.dump(old_tree) != ast.dump(new_tree):
+        return None
+    return added
+
+
+def config_key_readers(graph: Graph, keys: set[str], test_text) -> dict[str, list[str]]:
+    """{test file: reasons} for the test files that read the default config
+    table when localm/config.py adds only the DEFAULT_CONFIG *keys*: a file
+    named test_config*.py or test_settings*.py, one that names DEFAULT_CONFIG,
+    validate_update or settings_schema, and one that names a key of *keys* as
+    a whole word. *test_text* reads a test file."""
+    label = "localm/config.py adds DEFAULT_CONFIG keys only"
+    spelled = [(k, re.compile(r"(?<!\w)" + re.escape(k) + r"(?!\w)")) for k in sorted(keys)]
+    out: dict[str, list[str]] = {}
+    for t in graph.test_files:
+        text = test_text(t)
+        why: list[str] = []
+        if _CONFIG_TEST_NAME.search(t):
+            why.append(f"a config or settings test: {label}")
+        why += [f"names {name}: {label}"
+                for name in sorted(set(_CONFIG_TABLE_READER.findall(text)))]
+        why += [f"names the new key {k}: {label}" for k, rx in spelled if rx.search(text)]
+        if why:
+            out[t] = why
+    return out
+
+
 def dependency_change(old_pyproject: str, new_pyproject: str, old_lock: str,
                       new_lock: str) -> tuple[set[str], set[str], set[str]] | None:
     """(changed, affected, runtime) for a change to pyproject.toml and uv.lock,
@@ -774,16 +996,122 @@ def _names_in_a_string(names: set[str]) -> re.Pattern[str]:
     return re.compile(r"""["'](?:""" + alternatives + r""")(?=["'.\[<>=!~;\s])""", re.IGNORECASE)
 
 
+def _declared_extras(old_pyproject: str, new_pyproject: str) -> dict[str, set[str]]:
+    """{distribution: the normalized extras that declare it} over both
+    pyproject.toml texts; the main dependency list is no extra."""
+    out: dict[str, set[str]] = {}
+    for text in (old_pyproject, new_pyproject):
+        try:
+            reqs = _requirements(tomllib.loads(text)) or {}
+        except tomllib.TOMLDecodeError:
+            continue
+        for name, pairs in reqs.items():
+            out.setdefault(name, set()).update(dist_key(extra) for extra, _ in pairs if extra)
+    return out
+
+
+def _users(graph: Graph, dist: str, names: set[str], extras: set[str]) -> dict[str, str]:
+    """{module: how it uses *dist*} for the source modules that import one of
+    its import *names* (a function-local import and a literal import_module()
+    target included), spell it or one of *names* in a string literal, or sit in
+    a plugin whose manifest requires one of the *extras* that declare it."""
+    keys = {dist} | {dist_key(n) for n in names}
+    how: dict[str, str] = {}
+    for extra in sorted(extras):
+        for m in graph.extra_users.get(extra, ()):
+            how[m] = f"is in a plugin that requires the {extra} extra, which declares {dist}"
+    for m, named in graph.source_named.items():
+        if named & keys:
+            how[m] = f"names {dist} in a string literal"
+    for m, top in graph.source_top.items():
+        if top & names:
+            how[m] = f"imports {dist}"
+    return how
+
+
+def _reach(graph: Graph, users: set[str], depth: int | None) -> dict[str, tuple[int, str]]:
+    """{module: (hops, the user it was reached from)} for *users* and their
+    importers within *depth* hops. With *depth* None, only the modules of the
+    nearest hop that a test file imports directly; empty when none does."""
+    reached = {m: (0, m) for m in sorted(users)}
+    frontier = sorted(users)
+    hop = 0
+    while frontier:
+        if depth is None:
+            tested = {m: reached[m] for m in frontier if graph.tests_importing({m})}
+            if tested:
+                return tested
+        elif hop == depth:
+            break
+        hop += 1
+        nxt: list[str] = []
+        for m in frontier:
+            for importer in sorted(graph.reverse.get(m, ())):
+                if importer not in reached:
+                    reached[importer] = (hop, reached[m][1])
+                    nxt.append(importer)
+        frontier = nxt
+    return {} if depth is None else reached
+
+
+def _unreached_dependency(graph: Graph, dist: str, names: set[str], extras: set[str], depth: int,
+                          label: str, test_text) -> dict[str, list[str]]:
+    """{test file: reasons} for a distribution *dist* that no test imports or
+    names and no module a test reaches imports: the test files that import,
+    within *depth* hops, a module using it (see _users); when none does, the
+    ones importing the nearest importers of those modules that any test file
+    imports, and the ones naming one of those modules (a localm module by its
+    dotted name, any other by its file name); when no module uses it, the
+    test files that name pyproject.toml or uv.lock, which read the declared or
+    the locked dependency set. Empty when none of those exists."""
+    how = _users(graph, dist, names, extras)
+
+    def via(mod: str, hop: int, origin: str) -> str:
+        if hop == 0:
+            return f"imports {mod}, which {how[mod]}: {label}"
+        return f"imports {mod} ({hop} hop(s) from {origin}, which {how[origin]}): {label}"
+
+    hits: dict[str, list[str]] = {}
+    if how:
+        hops = _reach(graph, set(how), depth)
+        for t in graph.test_files:
+            why = [via(mod, *hops[mod]) for mod in sorted(graph.test_imports[t] & set(hops),
+                                                          key=lambda m: (hops[m][0], m))]
+            if why:
+                hits[t] = why
+    if how and not hits:
+        nearest = _reach(graph, set(how), None)
+        spelled = {m: re.escape(m) + r"\b" if graph.sources[m].startswith("localm/")
+                   else re.escape(Path(graph.sources[m]).name) for m in sorted(how)}
+        anyone = re.compile("|".join(f"(?:{rx})" for rx in spelled.values()))
+        for t in graph.test_files:
+            why = [via(mod, *nearest[mod]) for mod in sorted(graph.test_imports[t] & set(nearest))]
+            if anyone.search(test_text(t)):
+                why += [f"names {m}, which {how[m]}: {label}" for m, rx in spelled.items()
+                        if re.search(rx, test_text(t))]
+            if why:
+                hits[t] = why
+    if not hits:
+        for t in graph.test_files:
+            why = [f"names {name}, which declares or locks {dist}: no module a test reaches "
+                   f"uses {dist}: {label}" for name in _DEPENDENCY_SET_NAMES if name in test_text(t)]
+            if why:
+                hits[t] = why
+    return hits
+
+
 def _dependency_reasons(graph: Graph, base_ref: str, listed: list[str], depth: int,
-                        test_text) -> dict[str, list[str]] | None:
+                        test_text, reach: dict[str, int] | None = None) -> dict[str, list[str]] | None:
     """{test file: reasons} for the test files a change to the *listed*
-    dependency files reaches: a test that imports an affected distribution,
-    names it in a string literal, or imports (within *depth* hops) a module
+    dependency files reaches, per affected distribution: a test that imports
+    it, names it in a string literal, or imports (within *depth* hops) a module
     that imports it, and every test file under the folder of a conftest.py
-    that imports it. None when every test file is affected:
-    dependency_change() returned None, a listed file does not differ from
-    *base_ref*, or an affected distribution the project requires outside the
-    dev extra reaches no test file. *test_text* reads a test file."""
+    that imports it. A distribution the project requires outside the dev extra
+    that none of those reaches selects what _unreached_dependency finds. None
+    when every test file is affected: dependency_change() returned None, a
+    listed file does not differ from *base_ref*, or such a distribution
+    reaches nothing even so. *test_text* reads a test file. *reach*, when
+    passed, gets {distribution: the number of test files it selects}."""
     texts = {rel: (_read_at(base_ref, rel), _read(rel)) for rel in _DEPENDENCY_FILES}
     if any(texts[rel][0] == texts[rel][1] for rel in listed):
         return None
@@ -791,16 +1119,17 @@ def _dependency_reasons(graph: Graph, base_ref: str, listed: list[str], depth: i
     if change is None:
         return None
     changed, affected, runtime = change
+    extras = _declared_extras(*texts["pyproject.toml"])
     reasons: dict[str, list[str]] = {}
     for dist in sorted(affected):
         names = import_names(dist)
-        users = {m for m, top in graph.source_top.items() if top & names}
+        importers = {m for m, top in graph.source_top.items() if top & names}
         named = _names_in_a_string(names | {dist})
-        hops = graph.importers(users, depth)
-        folders = sorted(graph.sources[m].rsplit("/", 1)[0] + "/" for m in users
+        folders = sorted(graph.sources[m].rsplit("/", 1)[0] + "/" for m in importers
                          if graph.sources[m].endswith("/conftest.py"))
         label = f"changed dependency {dist}" if dist in changed else \
             f"dependency {dist} (it depends on a changed package)"
+        hops = graph.importers(importers, depth)
         hits: dict[str, list[str]] = {}
         for t in graph.test_files:
             why = [f"every test file under {folder}: its conftest.py imports {dist}: {label}"
@@ -815,7 +1144,12 @@ def _dependency_reasons(graph: Graph, base_ref: str, listed: list[str], depth: i
             if why:
                 hits[t] = why
         if not hits and dist in runtime:
-            return None
+            hits = _unreached_dependency(graph, dist, names, extras.get(dist, set()), depth,
+                                         label, test_text)
+            if not hits:
+                return None
+        if reach is not None:
+            reach[dist] = len(hits)
         for t, why in hits.items():
             reasons.setdefault(t, []).extend(why)
     return reasons
@@ -886,12 +1220,14 @@ def follow(graph: Graph, modules: set[str], depth: int, max_share: float | None 
 
 def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
            max_share: float | None = None,
-           held: dict[str, float] | None = None) -> dict[str, list[str]]:
+           held: dict[str, float] | None = None,
+           reach: dict[str, int] | None = None) -> dict[str, list[str]]:
     """{test file: reasons} for the test files *changed* affects. With
     *max_share*, the importers of the changed modules that the most test files
     import are left out until the selection fits that share of the test
     files, as `follow` describes; the left-out importers and their shares go
-    into *held* when a dict is passed."""
+    into *held* when a dict is passed, and the number of test files each
+    changed or affected distribution selects into *reach*."""
     reasons: dict[str, list[str]] = {}
 
     def add(test: str, why: str) -> None:
@@ -902,9 +1238,11 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     listed = [c for c in changed if c in _DEPENDENCY_FILES]
     dependency_reasons: dict[str, list[str]] = {}
     if listed:
-        found = _dependency_reasons(graph, base_ref, listed, depth, test_text)
+        found = _dependency_reasons(graph, base_ref, listed, depth, test_text, reach)
         if found is None:
             whole += listed
+            if reach is not None:
+                reach.clear()
         else:
             dependency_reasons = found
     if whole:
@@ -921,6 +1259,10 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         for t, whys in version_readers(graph, versions, test_text).items():
             for why in whys:
                 add(t, why)
+
+    config_keys = None
+    if _CONFIG_MODULE in changed:
+        config_keys = config_key_additions(_read_at(base_ref, _CONFIG_MODULE), _read(_CONFIG_MODULE))
 
     if "pyproject.toml" in listed:
         readers = changed_tool_table_readers(_read_at(base_ref, "pyproject.toml"),
@@ -944,7 +1286,7 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         if rel in graph.test_imports:
             add(rel, "changed")
             continue
-        if rel in bump_files:
+        if rel in bump_files or (rel == _CONFIG_MODULE and config_keys):
             continue
         if rel.endswith("/conftest.py"):
             folder = rel.rsplit("/", 1)[0] + "/"
@@ -997,6 +1339,10 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             add(t, label)
         for why in dependency_reasons.get(t, []):
             add(t, why)
+    if config_keys:
+        for t, whys in config_key_readers(graph, config_keys, test_text).items():
+            for why in whys:
+                add(t, why)
     return reasons
 
 
@@ -1031,8 +1377,9 @@ def _run(args) -> int:
     else:
         changed, base_ref = changed_files(args.base)
     held: dict[str, float] = {}
+    reach: dict[str, int] = {}
     reasons = select(changed, graph, depth=args.depth, base_ref=base_ref,
-                     max_share=args.max_share, held=held)
+                     max_share=args.max_share, held=held, reach=reach)
     selected = sorted(reasons)
     total = len(graph.test_files)
     share = len(selected) / total if total else 0.0
@@ -1051,6 +1398,9 @@ def _run(args) -> int:
         print(f"not followed: {mod}, which {mod_share:.0%} of the test files import, so "
               f"following it would exceed --max-share {args.max_share:.0%}", file=sys.stderr)
     if wide:
+        for dist, count in sorted(reach.items(), key=lambda kv: (-kv[1], kv[0]))[:_WIDE_DEPENDENCIES]:
+            if count:
+                print(f"dependency {dist} selects {count} of {total} test files", file=sys.stderr)
         print(f"WIDE: {share:.0%} of the suite exceeds --max-share {args.max_share:.0%}; "
               "the change touches a module most tests import, so a targeted run "
               "cannot stand in for the suite" + ("" if args.list_wide else

@@ -39,6 +39,9 @@ REFUSE_SPLIT_SHORTFALL = "refuse_split_shortfall"   # a static split share is sh
 CONFIRM_DEGRADED_LOAD = "confirm_degraded_load"     # explicit switch: ask before a partial offload
 DEFER_TO_BACKEND = "defer_to_backend"               # load and let the backend size itself
 
+# ram_short_confirm() reason: the weights the CPU reads do not fit available RAM.
+RAM_SHORT = "ram_short"
+
 # unload_for_room setting values.
 UNLOAD_ALWAYS = "always"   # unload this instance's idle models without asking
 UNLOAD_ASK = "ask"         # ask before unloading anything
@@ -506,6 +509,72 @@ def unload_choice_confirm(name: str, budget: LoadBudget, free: int,
         "unloaded": models, "plan_mb": plan_mb, "full_mb": full_mb, "free_mb": free_mb,
         "moe": budget.keeps_experts_in_ram, "fits_with_experts_in_ram": fits,
         "detail": detail,
+    }
+
+
+@dataclass(frozen=True)
+class RamShortfall:
+    """A load whose weights the CPU reads while generating do not fit the
+    available system RAM with ``headroom`` bytes to spare.
+
+    ``read_bytes`` is what the CPU reads while generating, ``host_bytes`` what
+    the load keeps in system RAM, ``available`` the available RAM reading and
+    ``headroom`` the RAM that must stay free beyond ``read_bytes``."""
+
+    read_bytes: int
+    host_bytes: int
+    available: int
+    headroom: int
+
+    @property
+    def need_bytes(self) -> int:
+        """The available RAM the load needs: ``read_bytes`` plus ``headroom``."""
+        return self.read_bytes + self.headroom
+
+
+def ram_shortfall(placement: Any, headroom: int) -> Optional[RamShortfall]:
+    """The :class:`RamShortfall` of *placement* (an ``Engine.predict_placement``
+    answer), or None when the load fits RAM, the placement is not known (None,
+    or not a mapping) or a figure it needs is missing (RAM that cannot be read
+    is admitted). *headroom* is the RAM that must stay free beyond the weights
+    the CPU reads (``HOST_RAM_HEADROOM_BYTES``, the figure the placement's own
+    ``reads_from_disk`` already uses)."""
+    if not isinstance(placement, Mapping) or placement.get("reads_from_disk") is not True:
+        return None
+    read, host, available = (placement.get("cpu_read_bytes"), placement.get("host_bytes"),
+                             placement.get("ram_available"))
+    if type(read) is not int or type(available) is not int or read <= 0:
+        return None
+    return RamShortfall(read_bytes=read, host_bytes=host if type(host) is int else read,
+                        available=available, headroom=headroom)
+
+
+def ram_short_confirm(name: str, shortfall: RamShortfall, peers: Iterable[str] = ()) -> dict:
+    """The confirm_required result asking before a load whose weights do not fit
+    the available RAM (*shortfall*): loading it anyway makes llama.cpp read the
+    weights the CPU needs from the model file while generating. *peers* names
+    other localm instances that already hold *name* (``"'<model>' (port N)"``);
+    the detail then says to use that copy. A client answers by loading anyway
+    (``force``) or by using a peer. Carries ``reason`` "ram_short",
+    ``ram_free_mb``, ``ram_need_mb``, ``ram_read_mb``, ``ram_floor_mb`` and
+    ``peers`` besides ``detail``."""
+    peers = list(peers)
+    free_mb, need_mb, read_mb, floor_mb = (
+        shortfall.available // _MB, shortfall.need_bytes // _MB,
+        shortfall.read_bytes // _MB, shortfall.headroom // _MB)
+    detail = (f"'{name}' does not fit the free RAM: the weights the CPU reads while "
+              f"generating take about {read_mb} MB and {floor_mb} MB of RAM must stay "
+              f"free, so it needs about {need_mb} MB free and about {free_mb} MB is free.")
+    if peers:
+        detail += (f" {', '.join(peers)} of another localm instance already has it "
+                   "loaded: use that copy instead of loading a second one.")
+    detail += (" Loading it anyway makes llama.cpp read those weights from the model "
+               "file while generating, so replies are limited by the disk, and other "
+               "programs on this machine may run short of memory.")
+    return {
+        "status": "confirm_required", "model": name, "reason": RAM_SHORT,
+        "ram_free_mb": free_mb, "ram_need_mb": need_mb, "ram_read_mb": read_mb,
+        "ram_floor_mb": floor_mb, "peers": peers, "detail": detail,
     }
 
 

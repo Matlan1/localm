@@ -37,7 +37,8 @@ uninstall treats a journaled shortcut or command it never got to record as if it
 been recorded (through the same checks). A step that was begun but never finished
 while it could touch the user's profile is reported as a note.
 
-Stdlib only, plus ``localm._home_cfg`` (itself stdlib only).
+Stdlib only, plus ``localm._home_cfg`` and, inside the function that lists the files to
+remove, ``localm.procs`` (stdlib only themselves).
 """
 
 from __future__ import annotations
@@ -1485,6 +1486,27 @@ def _kept_venv_folders(root: Path) -> list[Path]:
     return out
 
 
+def _update_items(root: Path, *, purge_data: bool) -> list:
+    """What updates left in the clone at *root* and in its runtime package: removed,
+    except files of the user that an update replaced, which go with *purge_data* only.
+    Those of the Python environment go with it."""
+    items = []
+    for folder in (root / ".localm-update", root.joinpath(*_DEFAULT_LIB).parent / ".localm-update"):
+        if _is_link(folder) or not folder.is_dir():
+            continue
+        kept = folder / "kept"
+        if purge_data or _is_link(kept) or not kept.is_dir() or not any(kept.iterdir()):
+            items.append(_Item(folder, "update", "remove"))
+            continue
+        items += [_Item(p, "update", "remove") for p in sorted(folder.iterdir()) if p != kept]
+        items.append(_Item(kept, "update", "keep", "files of your own that an update replaced"))
+    kept = root / ".venv" / ".localm-kept"
+    if not _is_link(kept) and kept.is_dir() and any(kept.iterdir()):
+        items.append(_Item(kept, "note", "note", "files of your own that an update replaced; "
+                           "they are removed with the Python environment"))
+    return items
+
+
 def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
           defer_runtime: bool, old_root: str = "") -> tuple[list[_Item], list]:
     items: list[_Item] = []
@@ -1528,6 +1550,7 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
                                "not a LocaLM environment (no setup marker)"))
     for kept in _kept_venv_folders(root):
         items.append(_Item(kept, "venv-copy", "remove"))
+    items += _update_items(root, purge_data=purge_data)
 
     # Portable Python tooling.
     for key, name in RUNTIME_DIRS.items():
@@ -1711,10 +1734,12 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
     if lib_ok and lock.is_dir():
         items.append(_Item(lock, "lib", "warn", "left by an interrupted runtime download"))
 
-    # Scratch files setup.bat keeps in the clone while it runs.
-    scratch = root / SETUP_TMP_NAME
-    if scratch.exists() or _is_link(scratch):
-        items.append(_Item(scratch, "data-entry", "remove"))
+    # Scratch files setup.bat keeps in the clone while it runs, and the files that
+    # name the running processes.
+    from localm import procs
+    for scratch in (root / SETUP_TMP_NAME, root / procs.FOLDER):
+        if scratch.exists() or _is_link(scratch):
+            items.append(_Item(scratch, "data-entry", "remove"))
 
     # uv's own entries that point into this folder: PATH, shell files, receipt.
     uv_item = next((i for i in items if _same(i.path, root / ".uv")), None)
@@ -2284,7 +2309,8 @@ def _classify(report: dict, it: _Item, *, force: bool, dry_run: bool,
             except OSError:
                 report["skipped"].append((it.path, "not empty - kept"))
                 return
-        elif it.kind in ("data", "runtime", "venv", "venv-copy", "data-entry", "lib"):
+        elif it.kind in ("data", "runtime", "venv", "venv-copy", "update", "data-entry",
+                         "lib"):
             _remove_entry(p)
         elif p.is_dir() and not _is_link(p):
             report["refused"].append((it.path, "expected a file, found a folder"))
@@ -2293,7 +2319,7 @@ def _classify(report: dict, it: _Item, *, force: bool, dry_run: bool,
             _remove_entry(p)
         report["removed"].append(it.path)
     except OSError as e:
-        if it.kind == "venv-copy":
+        if it.kind in ("venv-copy", "update"):
             report["refused"].append((it.path, f"could not remove it: {e} - delete it by hand"))
             report["partial"] = True
         else:

@@ -66,6 +66,7 @@ export function safeStorageSet(key, value) {
 // of actual write-gated call sites) cannot drift apart unnoticed again.
 export const INSTANCE_SCOPED_KEYS = [
   "localm.conversations",
+  "localm.chatOwner",
   "localm.activeView",
   "localm.coderCwd",
   "localm.kbAddPath",
@@ -83,7 +84,7 @@ export const INSTANCE_SCOPED_KEYS = [
   "localm.recentErrors",
 ];
 
-const INSTANCE_ID_KEY = "localm.instanceId";
+export const INSTANCE_ID_KEY = "localm.instanceId";
 
 /** True when this browser origin already confirmed the connected backend's id on
  *  an EARLIER /v1/config round trip. Gates every instance-scoped localStorage
@@ -216,12 +217,16 @@ export function sentPreviousShellToken(headers) {
 // The token is an HMAC of the session computed server-side, so it is always in
 // lockstep with the session cookie - there is no separate cookie to fall out of
 // sync. Called at boot and by the 403-CSRF self-heal. Returns the token or "".
+// Also stashes the answer's `required` as window.__LOCALM_AUTH_REQUIRED__ (false:
+// no key is configured and Require an API key is off; left unchanged when the
+// answer has no boolean `required`).
 export async function refreshCsrf() {
   try {
     const r = await fetch("/api/session", { cache: "no-store" });
     if (!r.ok) return "";
     const j = await r.json();
     window.__LOCALM_CSRF__ = (j && j.csrf) || "";
+    if (j && typeof j.required === "boolean") window.__LOCALM_AUTH_REQUIRED__ = j.required;
     return window.__LOCALM_CSRF__;
   } catch {
     return "";
@@ -523,17 +528,26 @@ function maskCode(text) {
  *  The opening `<think>` is searched with code masked, so a tag quoted in code
  *  is not an opener. The closing `</think>` is searched in the raw text, so an
  *  unbalanced backtick inside the reasoning cannot hide it.
+ *  A tag set off inside a line of text (a space, quote or bracket before it) is
+ *  a mention, not an opener, unless its block is closed and a line break follows
+ *  the tag.
  *  Returns {start, bodyStart, bodyEnd, end, closed}; an unclosed block runs to
  *  the end of *src*. See test "an unbalanced backtick in the reasoning does not
  *  swallow the answer". */
 function findThinkBlock(src, from) {
-  const i = maskCode(src.slice(from)).indexOf("<think>");
-  if (i < 0) return null;
-  const start = from + i;
-  const bodyStart = start + 7;
-  const close = src.indexOf("</think>", bodyStart);
-  if (close < 0) return { start, bodyStart, bodyEnd: src.length, end: src.length, closed: false };
-  return { start, bodyStart, bodyEnd: close, end: close + 8, closed: true };
+  const masked = maskCode(src.slice(from));
+  for (let i = masked.indexOf("<think>"); i >= 0; i = masked.indexOf("<think>", i + 7)) {
+    const start = from + i;
+    const bodyStart = start + 7;
+    const close = src.indexOf("</think>", bodyStart);
+    const line = src.slice(Math.max(from, src.lastIndexOf("\n", start - 1) + 1), start);
+    const mention = line.trim() && /[\s"'\u201c\u2018([{*_]$/.test(line) &&
+      (close < 0 || !/^[ \t]*\r?\n/.test(src.slice(bodyStart)));
+    if (mention) continue;
+    if (close < 0) return { start, bodyStart, bodyEnd: src.length, end: src.length, closed: false };
+    return { start, bodyStart, bodyEnd: close, end: close + 8, closed: true };
+  }
+  return null;
 }
 
 /** Reply text with reasoning blocks removed - what gets sent back to the
@@ -1212,12 +1226,61 @@ function _rememberThinkChoice(det, key, open) {
   if (_thinkChoices.size > _THINK_CHOICES_MAX) _thinkChoices.delete(_thinkChoices.keys().next().value);
 }
 
+// Whether DOMPurify drops the element *name* but keeps its text, which is what
+// it does to a tag it does not know (`<id>`, `<T>`). Decided by sanitising
+// probes, so the answer always matches the sanitiser. The HTML parser drops
+// some elements outside their parent (`tr` outside a table, `option` outside a
+// select), so the name is probed bare and inside each parent below; it counts
+// as dropped only when no probe keeps the element. Elements the sanitiser
+// removes together with their content (script, style) are not dropped-keeping-text.
+const _PROBE_PARENTS = [
+  ["", ""],
+  ["<table>", "</table>"],
+  ["<table><tbody>", "</tbody></table>"],
+  ["<table><tbody><tr>", "</tr></tbody></table>"],
+  ["<table><colgroup>", "</colgroup></table>"],
+  ["<select>", "</select>"],
+  ["<dl>", "</dl>"],
+  ["<ruby>", "</ruby>"],
+  ["<fieldset>", "</fieldset>"],
+  ["<video>", "</video>"],
+  ["<audio>", "</audio>"],
+  ["<map>", "</map>"],
+  ["<object>", "</object>"],
+  ["<ul>", "</ul>"],
+  ["<frameset>", "</frameset>"],
+];
+const _tagDroppedCache = new Map();
+function _tagIsDroppedKeepingText(name) {
+  const key = name.toLowerCase();
+  let dropped = _tagDroppedCache.get(key);
+  if (dropped === undefined) {
+    const kept = new RegExp(`<${key}[\\s>/]`, "i");
+    dropped = String(DOMPurify.sanitize(`<${key}>x</${key}>`)) === "x"
+      && !_PROBE_PARENTS.some(([open, close]) => kept.test(String(DOMPurify.sanitize(`${open}<${key}>x</${key}>${close}`))));
+    _tagDroppedCache.set(key, dropped);
+  }
+  return dropped;
+}
+
+const _HTML_TAG = /<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:\s[^<>]*)?)>/g;
+
+// A marked walkTokens step: inside an inline or block HTML token, each tag the
+// sanitiser would drop is written as escaped text, so `List<T>` and
+// `/habits/<id>/logs` keep their angle brackets. Tags it keeps are untouched.
+// It only replaces `<` and `>` of a tag with entities; it never adds markup.
+function _escapeUnknownTags(token) {
+  if (token.type !== "html" || typeof token.text !== "string") return;
+  token.text = token.text.replace(_HTML_TAG, (m, _slash, name) =>
+    _tagIsDroppedKeepingText(name) ? m.replace(/</g, "&lt;").replace(/>/g, "&gt;") : m);
+}
+
 /** Fill *box* with the sanitised HTML of the Markdown *source*. When marked or
  *  DOMPurify throws, *box* gets *source* as plain text instead, with a note on
  *  the console and in the Recent errors list. Never throws. */
 function _renderMarkdownInto(box, source) {
   try {
-    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source)));
+    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }));
   } catch (e) {
     const why = String((e && e.message) || e);
     console.warn("localm: Markdown rendering failed, the text is shown unformatted:", e);

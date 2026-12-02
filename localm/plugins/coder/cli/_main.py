@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Optional, cast
+from typing import Any, Optional, cast
 
 import click
 
@@ -46,6 +46,7 @@ from ..backends.http import (
     CoderAuthError,
     CoderServerError,
 )
+from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
 from ..audit import SessionMode
 from ..privacy import (
     clear_shell_history_traces,
@@ -53,7 +54,11 @@ from ..privacy import (
     warn_external_provider,
     warn_external_url,
 )
-from ..project_config import ProjectConfigUnreadable, load_project_config
+from ..project_config import (
+    ProjectConfigUnreadable,
+    ignored_untrusted_keys,
+    load_project_config,
+)
 from ..runner import (
     InvalidSessionMode,
     browser_enabled as _browser_enabled,
@@ -78,6 +83,8 @@ from .estimate import _run_estimate
 from .repl import _repl
 
 force_utf8_stdio()
+
+_AGENT_CONTEXT_RESERVE = HTTPBackend.AGENT_CONTEXT_RESERVE
 
 def _complete_model(ctx, param, incomplete):
     """Shell completion callback: suggest registered localm model names."""
@@ -180,7 +187,9 @@ def _complete_model(ctx, param, incomplete):
 @click.option("--mode",             default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
               help=(
-                  "Session persistence mode [default: privacy]. "
+                  "Session persistence mode [default: the project's "
+                  ".localcoder/config.toml, the coder_mode or mode setting, "
+                  "else full]. "
                   "privacy = nothing saved automatically; "
                   "log = JSONL audit trail to <data dir>/sessions/; "
                   "full = log + markdown transcript in .localcoder/sessions/."
@@ -198,7 +207,8 @@ def _complete_model(ctx, param, incomplete):
               help=(
                   "Custom system instructions for the agent (conventions, style, "
                   "constraints). Overrides .localcoder/system.md for this run; when "
-                  "omitted, that file is used automatically if present."
+                  "omitted, that file is used automatically if present and the "
+                  "project is trusted (see --trust-hooks)."
               ))
 @click.option("--episodes", "show_episodes", is_flag=True, default=False,
               help="List the episodic-memory lessons stored for this project and exit.")
@@ -317,6 +327,15 @@ def main(
         print_error("--until requires a TASK to work on.")
         sys.exit(2 if ci else 1)
 
+    # --estimate and a misused --resume are settled from the arguments alone, so
+    # they refuse before any server is attached, model switched or transcript
+    # saved.
+    if estimate and not task:
+        print_error("--estimate requires a TASK to estimate.")
+        sys.exit(2 if ci else 1)
+    if resume is not None and not estimate:
+        _refuse_resume_misuse(resume)
+
     # The project's trust decides which of its settings and files apply, so it
     # is settled before they are read.
     from .hooks_cli import settle_project_trust
@@ -355,9 +374,7 @@ def main(
     # Every coder request needs structured tool calls. A localm server answers
     # one --model cannot serve with an installed model that can, unless pinned;
     # any other server ignores both.
-    if hasattr(backend, "model_pinned"):
-        backend.model_pinned = bool(pin_model)
-        backend.required_capabilities = ("tool_use",)
+    _apply_backend_pin(backend, pin_model)
     # A server that kept this session's model because a model that could have
     # answered was skipped or failed to load says so in the terminal.
     if hasattr(backend, "on_routing_note"):
@@ -444,47 +461,27 @@ def main(
 
     try:
         if estimate:
-            if not task:
-                print_error("--estimate requires a TASK to estimate.")
-                sys.exit(2 if ci else 1)
             _run_estimate(agent, task, output_format)
             return
         if resume is not None:
             ckpt_id = resume.strip() or None
-            from ..agent.checkpoint import is_valid_checkpoint_id
-            if ckpt_id and not is_valid_checkpoint_id(ckpt_id):
-                print_warning(
-                    f"--resume/-r took '{ckpt_id}' as a checkpoint id, not a task: a "
-                    "value right after --resume/-r is read as the id, not as TASK. To "
-                    "resume the latest session and give it a task, put the task first: "
-                    'localm coder "TASK" --resume. To resume one specific saved session '
-                    "with a task, name its id: --resume ID TASK."
-                )
-            else:
-                ckpt = agent.load_checkpoint(ckpt_id)
-                if ckpt is None:
-                    if ckpt_id and not task:
-                        print_warning(
-                            f"No saved session with id '{ckpt_id}'. A value right "
-                            "after --resume/-r is read as a session id; to resume "
-                            'the latest session with a task, put the task first: '
-                            f'localm coder "{ckpt_id}" --resume. /sessions lists '
-                            "the saved ids.")
-                    elif ckpt_id:
-                        print_warning(f"No saved session with id '{ckpt_id}'.")
-                    else:
-                        print_warning("No interrupted session found to resume.")
+            ckpt = agent.resume_session(ckpt_id)
+            if ckpt is None:
+                if ckpt_id and not task:
+                    print_warning(
+                        f"No saved session with id '{ckpt_id}'. A value right "
+                        "after --resume/-r is read as a session id; to resume "
+                        'the latest session with a task, put the task first: '
+                        f'localm coder "{ckpt_id}" --resume. /sessions lists '
+                        "the saved ids.")
+                elif ckpt_id:
+                    print_warning(f"No saved session with id '{ckpt_id}'.")
                 else:
-                    # The checkpoint stays on disk until the next turn clears or
-                    # rewrites it. See
-                    # test_leaving_the_repl_right_after_resume_keeps_the_session.
-                    agent.resume_checkpoint(ckpt)
-                    ts = ckpt.get("interrupted_at", "unknown time")
-                    turns = ckpt.get("turns", "?")
-                    title = ckpt.get("title")
-                    label = f' "{title}"' if title else ""
-                    print_success(
-                        f"Resumed session{label} ({turns} turns, interrupted {ts}) on {backend.model_id}.")
+                    print_warning("No saved session found to resume.")
+            else:
+                # The checkpoint stays on disk until the next turn rewrites it.
+                # See test_leaving_the_repl_right_after_resume_keeps_the_session.
+                print_success(f"{describe_saved_session(ckpt)} Model: {backend.model_id}.")
 
         if task:
             # Non-interactive single-task mode (optionally a verify-until-pass loop)
@@ -519,10 +516,17 @@ def main(
                 else:
                     sys.stdout.write(_json.dumps(result, indent=2) + "\n")
 
-            # Goal mode: a failed verification is a real non-zero exit, not only
-            # under --ci.
-            if (until_cmd or ci) and not success:
-                sys.exit(1)
+            # A one-shot that did not finish exits 1 (the --ci contract: 1 =
+            # incomplete) and says how it ended and how to go on. A run the
+            # user stopped is not a failure of the task: exit 0 unless --ci or
+            # --until asked for the strict code.
+            if not success:
+                stopped = bool(getattr(agent, "_user_stopped", False))
+                if not stopped:
+                    print_warning(_incomplete_summary(response, denied),
+                                  to_stderr=True)
+                if until_cmd or ci or not stopped:
+                    sys.exit(1)
         else:
             # Interactive REPL
             print_banner(backend.model_id, work_dir,
@@ -543,10 +547,23 @@ def main(
                 elif info:
                     ts = info.get("interrupted_at", "unknown time")
                     turns = info.get("turns", "?")
-                    print_warning(
-                        f"Interrupted session found ({turns} turns, {ts}). "
-                        "Type /resume to continue, or /sessions to see all of them."
-                    )
+                    if info.get("state") == STATE_FINISHED:
+                        print_info(
+                            f"The last session here finished ({turns} turns, {ts}). "
+                            "Type /resume to continue that conversation, or just "
+                            "start a new task."
+                        )
+                    else:
+                        alt = info.get("alternative")
+                        also = (f" The last finished session ({alt['turns']} turns, "
+                                f"{alt['interrupted_at']}) is saved too: "
+                                f"/resume {alt['id']} continues that one."
+                                if alt else "")
+                        print_warning(
+                            f"Interrupted session found ({turns} turns, {ts}). "
+                            "Type /resume to continue it, or /sessions to see all "
+                            f"of them.{also}"
+                        )
             _repl(agent)
     except (CoderAuthError, CoderServerError) as e:
         print_error(str(e))
@@ -581,24 +598,64 @@ def main(
             clear_shell_history_traces()
 
 
+def _refuse_resume_misuse(resume: str) -> None:
+    """Exit 2 when the value of --resume/-r cannot be a checkpoint id, which is
+    what a task typed right after the flag turns out to be."""
+    ckpt_id = resume.strip()
+    from ..agent.checkpoint import is_valid_checkpoint_id
+    if not ckpt_id or is_valid_checkpoint_id(ckpt_id):
+        return
+    print_error(
+        f"--resume/-r took '{ckpt_id}' as a checkpoint id, not a task: a "
+        "value right after --resume/-r is read as the id, not as TASK. To "
+        "resume the latest session and give it a task, put the task first: "
+        'localm coder "TASK" --resume. To resume one specific saved session '
+        "with a task, name its id: --resume ID TASK.")
+    sys.exit(2)
+
+
+def _incomplete_summary(response, denied) -> str:
+    """The one line a one-shot prints when it did not finish: what ended it
+    (the first line of its last message) and how to go on."""
+    lines = [ln.strip() for ln in str(response or "").splitlines() if ln.strip()]
+    notes = [ln for ln in lines if ln.startswith("[")
+             and not ln.startswith("[session record")]
+    first = (notes or lines or [""])[-1]
+    if first.startswith("[") and first.endswith("]"):
+        first = first[1:-1]
+    first = first.strip().removeprefix("not finished:").strip().rstrip(".")
+    if len(first) > 200:
+        first = first[:197].rstrip() + "..."
+    why = first or "the run ended without a final answer"
+    if denied:
+        why += f" ({len(denied)} tool call(s) were denied)"
+    return (f"Task not finished (exit 1): {why}. To continue, run localm coder "
+            "again in this folder with a task that says what is left; the "
+            "files the run changed stay as they are.")
+
+
 def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
                 provider, verify_cmd, output_format) -> None:
     """``localm coder doctor``: print the report and exit 1 when a check fails.
     Starts no model server; it reports on the one the session would use."""
     from ..doctor import render, report_ok, run_doctor
+    session_mode = None
     try:
-        model = resolve_task_config(
+        resolved = resolve_task_config(
             work_dir, model=model, max_turns=None, max_tokens=None,
             temperature=None, seed=None, yes=False, interactive_confirm=False,
-            mode=None).model
+            mode=None)
+        model, session_mode = resolved.model, resolved.session_mode
     except (ProjectConfigUnreadable, InvalidSessionMode):
         # The doctor's own "config" check reports an unreadable project config.
         pass
+    session_mode = session_mode or SessionMode.PRIVACY
+    _warn_if_url_leaves_machine(session_mode, provider, url)
     backend = _build_backend(
         provider, url, model or "localm", api_key, native_tools, port, False,
         False, work_dir, False, probe_only=True,
         machine_output=(output_format or "text").lower() in ("json", "jsonl"),
-        check_registered=bool(model))
+        session_mode=session_mode, check_registered=bool(model))
     checks = run_doctor(work_dir, backend, verify_cmd=verify_cmd)
     click.echo(render(checks, output_format))
     if not report_ok(checks):
@@ -658,9 +715,9 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                 f"{restore_episode_id} could not be looked up. The archive file "
                 f"exists ({store.archive_path.name}); it may be locked by another "
                 f"process. Nothing was changed - try again.", err=True)
-            # Non-zero: the lookup did not happen, which a script must be able to
-            # tell apart from a genuine no-such-episode.
-            sys.exit(1)
+            # Exit 3: the lookup did not happen, which a script must be able to
+            # tell apart from a genuine no-such-episode (exit 1).
+            sys.exit(3)
         else:
             click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
             sys.exit(1)
@@ -675,7 +732,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                 f"file exists ({store.archive_path.name}) but could not be read, "
                 f"so this list would be INCOMPLETE - it may be locked by another "
                 f"process. Try again.", err=True)
-            sys.exit(1)          # not the same outcome as an empty archive
+            sys.exit(3)          # not the same outcome as an empty archive
         if not rows:
             click.echo("No dropped episodes archived for this project.")
             return True
@@ -759,8 +816,6 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
     # CI mode setup
     if ci:
         yes = True          # never prompt
-        if mode is None:
-            mode = "log"    # always leave an audit trail in CI
         # Strip Rich colors so log output is plain text
         import os as _os
         _os.environ.setdefault("NO_COLOR", "1")
@@ -788,6 +843,7 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
         print_error(str(exc))
         sys.exit(2 if ci else 1)
     model, max_turns, yes = cfg.model, cfg.max_turns, cfg.auto_approve
+    _warn_untrusted_project_model(work_dir, model)
     always_confirm = set(cfg.always_confirm)
     session_mode = cfg.session_mode
     gen_kw = dict(cfg.gen_kw)
@@ -807,6 +863,23 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
         warn_external_provider(provider)
     return (model, max_turns, yes, always_confirm, session_mode, gen_kw,
             cfg.max_tokens_explicit)
+
+
+def _warn_untrusted_project_model(work_dir, model) -> None:
+    """Tell the user when the project config names a ``model`` that is not used
+    because the project is not trusted and no model was given another way."""
+    if model:
+        return
+    try:
+        ignored = ignored_untrusted_keys(Path(work_dir))
+    except ProjectConfigUnreadable:
+        return
+    if "model" in ignored:
+        print_warning(
+            "The project's .localcoder/config.toml sets `model`, which is "
+            "ignored because the project is not trusted. Trust it with "
+            "--trust-hooks (or answer the trust prompt in a terminal), or "
+            "pass --model.", to_stderr=True)
 
 
 def _warn_if_url_leaves_machine(session_mode, provider, url) -> None:
@@ -988,6 +1061,170 @@ def _serve_on_attached(base_url: str, token, model: str, *, machine_output: bool
     return model
 
 
+def _apply_backend_pin(backend, pin_model: bool) -> None:
+    """Set *backend*'s model pin and required capability. A backend attached
+    to the localm of another project folder is always pinned: a request must
+    never make that instance load another model."""
+    if hasattr(backend, "model_pinned"):
+        backend.model_pinned = bool(pin_model) or bool(
+            getattr(backend, "attached_to_other_folder", False))
+        backend.required_capabilities = ("tool_use",)
+
+
+def _same_home_peer_with_model(home, work_dir, model: str, api_key: str,
+                               explicit: bool, *,
+                               unattended: bool = False) -> Optional[dict]:
+    """A localm server of this home that serves another project folder than
+    *work_dir* and has *model* loaded, as ``{base_url, token, port, root_dir,
+    active}``, once the user agreed to use it, or None.
+
+    A candidate is a registry entry whose address this machine holds, whose
+    listener this OS user runs and that answers the identity handshake. It is
+    first asked for its model list WITHOUT a credential; the credential
+    (``_attach_credential``) is built only after the user answered (a run
+    outside a terminal is not asked), and is what confirms the model on a
+    server that wants one. The server is only read, never switched."""
+    import os
+
+    from localm import instances
+    from localm.bindhost import is_own_address, self_connect_host
+    from localm.inference.server_switch import (
+        active_model_if_requested,
+        requested_model_state,
+    )
+    from localm.peer_routing import peer_listener_is_ours
+
+    def _same(a, b) -> bool:
+        return os.path.normcase(os.path.realpath(str(a))) == \
+            os.path.normcase(os.path.realpath(str(b)))
+
+    try:
+        own_root = instances.resolve_root_dir(start=str(work_dir))
+        entries = sorted(instances.list_entries(home),
+                         key=lambda e: str(e.get("started") or ""))
+    except Exception:
+        return None
+    for entry in entries:
+        root = str(entry.get("root_dir") or "")
+        if not root or _same(root, own_root):
+            continue
+        try:
+            if not is_own_address(self_connect_host(entry.get("host"))):
+                continue
+            if not peer_listener_is_ours(entry.get("host"), entry.get("port")):
+                continue
+            if not instances.default_probe(entry):
+                continue
+        except Exception:
+            continue
+        base_url = instances.attach_url(entry).rstrip("/") + "/v1"
+        state, active = requested_model_state(base_url, None, model)
+        if state in ("other", "empty"):
+            continue
+        peer = {"base_url": base_url, "token": None, "port": entry.get("port"),
+                "root_dir": root, "active": active}
+        if not _attach_to_peer_decision(peer, model, unattended=unattended):
+            return None
+        token = _attach_credential(api_key, explicit, entry.get("token"))
+        found = active_model_if_requested(base_url, token, model)
+        if found is None:
+            continue
+        return {**peer, "token": token, "active": found}
+    return None
+
+
+def _attach_to_peer_decision(peer: dict, model: str, *,
+                             unattended: bool) -> bool:
+    """Whether this run uses *peer* (see ``_same_home_peer_with_model``)
+    instead of starting a server that loads its own copy. Asked in a terminal
+    (Yes is the default); outside one the same model is used, as the offer's
+    default. *peer*'s ``active`` is None when the server would not list its
+    model without a credential."""
+    interactive = (sys.stdin.isatty() and sys.stdout.isatty()
+                   and not unattended)
+    if not interactive:
+        return True
+    where = f"{peer['root_dir']} (port {peer['port']})"
+    has = (f"already has {peer['active']} loaded" if peer.get("active")
+           else f"is running; use it if it has {model} loaded")
+    return click.confirm(
+        f"A localm for {where} {has}. Use it instead of loading a second "
+        "copy? Its model stays loaded; this run asks it for no larger window "
+        "than a request needs.", default=True)
+
+
+def _starting_server_line(home, work_dir) -> str:
+    """The line printed before a server is started for *work_dir*: names each
+    localm server already running (its project folder and port), since the new
+    one loads its own model beside them; says no server runs when none does."""
+    from rich.markup import escape
+
+    from localm import instances
+    try:
+        running = [e for e in instances.snapshot(home, reap=False)
+                   if e.get("alive")]
+    except Exception:
+        running = []
+    if not running:
+        return "[dim]No server running. Starting one in the background...[/dim]"
+    named = ", ".join(
+        f"{escape(str(e.get('root_dir') or '?'))} (port {e.get('port')})"
+        for e in running[:3])
+    more = f" and {len(running) - 3} more" if len(running) > 3 else ""
+    which = ("A localm is running for" if len(running) == 1
+             else f"{len(running)} localm servers are running for")
+    return (f"[dim]{which} {named}{more}; starting a separate one for "
+            f"{escape(str(work_dir))} in the background...[/dim]")
+
+
+def _stop_started_server(launch_tag: str, machine_output: bool) -> None:
+    """Stop the server this run started under *launch_tag* (a ``--new`` run) through
+    its own ``POST /v1/server/shutdown`` and wait for its process to end. Finds
+    it by the registry entry carrying the tag; nothing else is touched. A server
+    that does not stop gets a warning naming its port and ``localm stop`` id."""
+    import time
+
+    from localm import instances, tls
+    from localm.auth import resolve_bearer_headers
+    from localm.bindhost import is_own_address, self_connect_host
+    from localm.config import home_dir
+    from localm.loopback_http import local_request
+    try:
+        mine = [e for e in instances.list_entries(home_dir())
+                if e.get("launch_tag") == launch_tag]
+    except Exception:
+        mine = []
+    for entry in mine:
+        if instances.entry_process_state(entry)[0] == "gone":
+            continue
+        url = instances.attach_url(entry).rstrip("/")
+        stopped = False
+        try:
+            if not is_own_address(self_connect_host(entry.get("host"))):
+                raise requests.ConnectionError(
+                    f"registry host {entry.get('host')!r} is not an address "
+                    "this machine holds")
+            resp = local_request(
+                "POST", f"{url}/v1/server/shutdown", timeout=5,
+                headers=resolve_bearer_headers(entry.get("token")),
+                verify=tls.requests_verify(url))
+            if resp.status_code == 200:
+                deadline = time.monotonic() + instances.shutdown_wait(resp)
+                while time.monotonic() < deadline and not stopped:
+                    if instances.pid_alive(int(entry.get("pid") or -1)):
+                        time.sleep(0.25)
+                    else:
+                        stopped = True
+        except requests.RequestException:
+            pass
+        if not stopped:
+            print_warning(
+                f"The server this run started on port {entry.get('port')} did "
+                f"not stop and is still running. Stop it with: localm stop "
+                f"{str(entry.get('instance_id', ''))[:8]}",
+                to_stderr=machine_output)
+
+
 def _build_backend(provider, url, model, api_key, native_tools, port, no_server,
                    force_new, work_dir, ci, probe_only=False, machine_output=False,
                    session_mode=None, check_registered=True):
@@ -1085,6 +1322,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 _tgt = instances.attach_target(home_dir(), _root)
             except Exception:
                 _tgt = None
+            from localm.peer_routing import attach_target_if_ours
+            _tgt = attach_target_if_ours(_tgt)
             if _tgt:
                 attach_key = _attach_credential(api_key, _api_key_explicit,
                                                 _tgt.get("token"))
@@ -1100,7 +1339,29 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                     console.print(
                         f"[dim]Using the localm already running for[/dim] "
                         f"[cyan]{_root}[/cyan] [dim](port {_tgt['port']}, "
-                        f"mode {_tgt.get('mode')}) - {_how}.[/dim]")
+                        f"api server) - {_how}.[/dim]")
+
+        if attached is None and not (force_new or no_server or probe_only):
+            from localm.config import home_dir
+            peer = _same_home_peer_with_model(
+                home_dir(), work_dir, model, api_key, _api_key_explicit,
+                unattended=machine_output or ci)
+            if peer:
+                attached = HTTPBackend(peer["base_url"], peer["active"],
+                                       api_key=peer["token"],
+                                       native_tools=native_tools,
+                                       localm_server=True)
+                cast(Any, attached).AGENT_CONTEXT_RESERVE = None
+                attached.model_pinned = True
+                cast(Any, attached).attached_to_other_folder = True
+                line = (f"Using the localm already running for {peer['root_dir']} "
+                        f"(port {peer['port']}), which has {peer['active']} "
+                        f"loaded; this project's files stay in {work_dir}.")
+                if machine_output:
+                    click.echo(line, err=True)
+                else:
+                    from rich.markup import escape
+                    console.print(f"[dim]{escape(line)}[/dim]")
 
         if attached is not None:
             backend = attached
@@ -1114,11 +1375,12 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 attach_key = api_key if _api_key_explicit else ""
                 backend = make_localm_backend(model, port=srv_port, api_key=attach_key)
             else:
-                console.print("[dim]No server running. Starting one in the background...[/dim]")
                 import subprocess
                 import time
                 from localm import instances
                 from localm.config import PortInUseError, home_dir, pick_port
+
+                console.print(_starting_server_line(home_dir(), work_dir))
 
                 # An explicit --port that is already busy is refused by localm gui
                 # in its OWN console, which this process never reads, so check up
@@ -1135,6 +1397,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                 cmd = [sys.executable, "-m", "localm", "gui", "--no-browser", "--api-mode"]
                 if model:
                     cmd.append(model)
+                    cmd.extend(["--context-reserve",
+                                str(_AGENT_CONTEXT_RESERVE)])
                 else:
                     cmd.append("--no-model")
                 if port:
@@ -1219,6 +1483,9 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                             # ours flushes anything buffered before the
                             # early-exit read below.
                             child_log.close()
+                    if launch_tag:
+                        click.get_current_context().call_on_close(
+                            lambda: _stop_started_server(launch_tag, machine_output))
                     from ..display import ActivitySpinner
                     _tgt = None
                     with ActivitySpinner("Waiting for localm server to start..."):

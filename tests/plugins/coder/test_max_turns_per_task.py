@@ -103,17 +103,21 @@ def test_new_task_runs_after_session_used_more_than_max_turns(home, tmp_path):
     assert agent.turns == 8
 
 
+# The end text of a run that used its 3 turns reading 3 files: the notice line, then the record.
+_MAX_TURNS_END = "[max_turns=3 reached]\n\n[session record: no files changed; 3 file(s) read]"
+
+
 def test_single_task_still_stops_at_max_turns(home, tmp_path):
-    """One task that never gives a final answer stops after exactly
-    max_turns LLM calls."""
+    """One task that never gives a final answer stops after exactly max_turns
+    turns, and the one closing reply it is then asked for runs no tool."""
     work = _workspace(tmp_path, 10)
     backend = _Scripted([_read(f"f{i}.txt") for i in range(10)])
     agent = _agent(work, backend, max_turns=3)
 
     reply = agent.run_task("Read every file.")
 
-    assert reply == "[max_turns=3 reached]"
-    assert backend.calls == 3
+    assert reply == _MAX_TURNS_END
+    assert backend.calls == 3 + 1
     assert agent.turns == 3
     assert agent.last_run_ok is False
 
@@ -132,8 +136,8 @@ def test_task_after_earlier_tasks_still_stops_at_its_own_max_turns(home, tmp_pat
 
     reply = agent.chat("Read every file.")
 
-    assert reply == "[max_turns=3 reached]"
-    assert backend.calls == 5
+    assert reply == _MAX_TURNS_END
+    assert backend.calls == 5 + 1
     assert agent.turns == 5
 
 
@@ -172,6 +176,6 @@ def test_reset_starts_the_next_task_from_zero(home, tmp_path):
     agent.reset()
     reply = agent.run_task("Read every file.")
 
-    assert reply == "[max_turns=3 reached]"
-    assert backend.calls == 5
+    assert reply == _MAX_TURNS_END
+    assert backend.calls == 5 + 1
     assert agent.turns == 3

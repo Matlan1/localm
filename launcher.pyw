@@ -34,6 +34,26 @@ except ImportError:
 REPO_DIR = Path(__file__).resolve().parent
 
 
+def _update_gate() -> None:
+    """Wait for an unfinished update of this install or undo it, before anything of localm
+    is imported, then start this file anew, which may have been replaced."""
+    if ("LOCALM_GATE" in os.environ
+            or not os.path.lexists(REPO_DIR / ".localm-update" / "job.json")):
+        os.environ.pop("LOCALM_GATE", None)
+        return
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    code = subprocess.call([sys.executable, "-I", "-S",
+                            str(REPO_DIR / "scripts" / "update_gate.pyw")], creationflags=hidden)
+    if code == 0:
+        code = subprocess.call([sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]],
+                               env={**os.environ, "LOCALM_GATE": "1"}, creationflags=hidden)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    _update_gate()
+
+
 def _settings_file() -> Path | None:
     """Launcher settings live in the localm data dir (LOCALM_HOME / portable
     home/ folder / ~/.localm) so each checkout stays self-contained. None when
@@ -220,16 +240,26 @@ def _spawn_detached(cmd: list, *, cwd: str, env: dict | None = None,
     if sys.platform == "win32":
         cmd = _windows_command_line(cmd, env)
         kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+    elif terminal:
+        return _open_terminal(cmd, **kwargs)
     else:
-        if terminal:
-            wrapped = terminal_command(cmd, env)
-            if wrapped is None:
-                raise RuntimeError(
-                    "no terminal program was found to open it in; run "
-                    f"{shlex.join(cmd)} in a terminal, or set TERMINAL")
-            cmd = wrapped
         kwargs["start_new_session"] = True
-    return subprocess.Popen(cmd, **kwargs)
+    try:
+        from localm import procs
+    except ImportError:
+        return subprocess.Popen(cmd, **kwargs)
+    return procs.start(cmd, purpose="launcher window", **kwargs)
+
+
+def _open_terminal(cmd: list, *, env: dict | None = None, **kwargs):
+    """Start *cmd* in a terminal window. The terminal program is the user's and may hold
+    other windows, so it is not recorded; the localm in it records itself."""
+    wrapped = terminal_command(cmd, env)
+    if wrapped is None:
+        raise RuntimeError(
+            "no terminal program was found to open it in; run "
+            f"{shlex.join(cmd)} in a terminal, or set TERMINAL")
+    return subprocess.Popen(wrapped, env=env, start_new_session=True, **kwargs)
 
 
 def _invalid_numeric_fields(port: str, ctx: str, gpu: str):
@@ -398,30 +428,42 @@ def save_settings(data: dict) -> str | None:
     return None
 
 
-def surface_mode(mode: str, glob: str, chat: str, coder: str) -> str:
-    """The session mode of the surface launch *mode* starts: the chat or coder
-    choice when it is not USE_GLOBAL, else the global one (privacy when empty)."""
-    glob = glob or "privacy"
-    own = {"chat": chat, "coder": coder}.get(mode, USE_GLOBAL)
-    return own if own and own != USE_GLOBAL else glob
-
-
-def config_privacy_modes() -> tuple | None:
-    """``(global, chat, coder)`` session modes from localm's config.json, with
-    USE_GLOBAL for a surface that has no mode of its own, or None when the
-    config cannot be read."""
+def read_privacy_config() -> tuple | None:
+    """``(global, chat, coder, global_chosen, coder_is_default)`` from localm's
+    config.json, or None when it cannot be read. *chat* and *coder* are
+    USE_GLOBAL for a surface with no mode of its own, except that *coder* is the
+    coder's own default mode (``localm.audit.default_mode``) while no global mode
+    is stored either; *coder_is_default* says so. *global_chosen* says whether
+    config.json stores a global mode."""
     try:
         sys.path.insert(0, str(REPO_DIR))
-        from localm.config import load_config
-        cfg = load_config()
+        from localm.audit import default_mode
+        from localm.config import config_keys_stored_checked, load_config_checked
+        cfg, read_ok = load_config_checked()
+        stored, keys_ok = config_keys_stored_checked()
+        coder_default = default_mode("coder").value
     except Exception:
         return None
+    if not (read_ok and keys_ok):
+        return None
+    global_chosen = "mode" in stored
     glob = cfg.get("mode") if cfg.get("mode") in PRIVACY_MODES else "privacy"
 
     def _surface(key):
         value = cfg.get(key)
         return value if value in PRIVACY_MODES else USE_GLOBAL
-    return glob, _surface("chat_mode"), _surface("coder_mode")
+    coder = _surface("coder_mode")
+    coder_is_default = coder == USE_GLOBAL and not global_chosen
+    if coder_is_default:
+        coder = coder_default
+    return glob, _surface("chat_mode"), coder, global_chosen, coder_is_default
+
+
+def config_privacy_modes() -> tuple | None:
+    """``(global, chat, coder)`` as :func:`read_privacy_config` gives them, or
+    None when the config cannot be read."""
+    read = read_privacy_config()
+    return None if read is None else read[:3]
 
 
 # Terminal programs tried on Linux for the terminal modes, with the argument
@@ -492,11 +534,17 @@ class Launcher(tk.Tk):
         self._style()
 
         saved = load_settings()
-        modes = config_privacy_modes()
-        if modes is None:
+        read = read_privacy_config()
+        if read is None:
             modes = (saved.get("privacy_global", "privacy"),
                      saved.get("privacy_chat", USE_GLOBAL),
                      saved.get("privacy_coder", USE_GLOBAL))
+            self._global_chosen, self._coder_is_default = True, False
+        else:
+            modes = read[:3]
+            self._global_chosen, self._coder_is_default = read[3], read[4]
+        # The config keys of the privacy boxes the user picked in this window.
+        self._privacy_picked: set = set()
         self.mode = tk.StringVar(value=saved.get("mode", "gui"))
         self.model = tk.StringVar(value=saved.get("model", ""))
         self.debug = tk.BooleanVar(value=saved.get("debug", False))
@@ -729,19 +777,25 @@ class Launcher(tk.Tk):
 
         ttk.Label(priv_card, text="Global", style="Card.TLabel").grid(
             row=2, column=0, sticky="w")
-        ttk.Combobox(priv_card, textvariable=self.privacy_global,
-                     values=PRIVACY_MODES, state="readonly", width=12).grid(
-            row=3, column=0, sticky="w")
+        global_box = ttk.Combobox(priv_card, textvariable=self.privacy_global,
+                                  values=PRIVACY_MODES, state="readonly", width=12)
+        global_box.grid(row=3, column=0, sticky="w")
+        global_box.bind("<<ComboboxSelected>>", lambda _e: self._pick_privacy("mode"))
         ttk.Label(priv_card, text="Chat", style="Card.TLabel").grid(
             row=2, column=1, sticky="w", padx=(14, 0))
-        ttk.Combobox(priv_card, textvariable=self.privacy_chat,
-                     values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
-                     width=12).grid(row=3, column=1, sticky="w", padx=(14, 0))
+        chat_box = ttk.Combobox(priv_card, textvariable=self.privacy_chat,
+                                values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
+                                width=12)
+        chat_box.grid(row=3, column=1, sticky="w", padx=(14, 0))
+        chat_box.bind("<<ComboboxSelected>>", lambda _e: self._pick_privacy("chat_mode"))
         ttk.Label(priv_card, text="Coder", style="Card.TLabel").grid(
             row=2, column=2, sticky="w", padx=(14, 0))
-        ttk.Combobox(priv_card, textvariable=self.privacy_coder,
-                     values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
-                     width=12).grid(row=3, column=2, sticky="w", padx=(14, 0))
+        coder_box = ttk.Combobox(priv_card, textvariable=self.privacy_coder,
+                                 values=[USE_GLOBAL] + PRIVACY_MODES, state="readonly",
+                                 width=12)
+        coder_box.grid(row=3, column=2, sticky="w", padx=(14, 0))
+        coder_box.bind("<<ComboboxSelected>>",
+                       lambda _e: self._pick_privacy("coder_mode"))
         # Privacy mode saves nothing - including the diagnostics a bug report
         # needs. This keeps hang/crash diagnostics + a debug log even in privacy
         # mode (never chat content). Passed as --keep-diagnostics at launch.
@@ -1020,17 +1074,17 @@ class Launcher(tk.Tk):
         port = self.port.get().strip()
         if port:
             cmd += ["-p", port]
-        cmd += ["--mode", self.privacy_global.get() or "privacy"]
         problem = self._save_privacy_config()
-        if problem:
-            self.status_msg(f"Your privacy choice applies to this download only: {problem}",
-                            error=True)
+        cmd, note = self._mode_fallback(cmd, problem)
+        if note:
+            self.status_msg(f"Downloading, but {note}.", error=True)
         try:
             _spawn_detached(cmd, cwd=str(REPO_DIR))
         except Exception as e:
             self.status_msg(f"Launch failed: {e}", error=True)
             return
-        self.status_msg("Downloading in the Web GUI - watch the Models page ✓")
+        if not note:
+            self.status_msg("Downloading in the Web GUI - watch the Models page ✓")
         if not self.keep_open.get():
             self.after(900, self.destroy)
 
@@ -1201,29 +1255,80 @@ class Launcher(tk.Tk):
             if self.coder_yes.get():
                 cmd += ["--yes"]
             # coder has no --debug flag; the env var below covers it
-        cmd += ["--mode", surface_mode(mode, self.privacy_global.get(),
-                                       self.privacy_chat.get(), self.privacy_coder.get())]
         return cmd
 
+    def _pick_privacy(self, key: str) -> None:
+        """Record that the user picked the privacy box of config key *key*. A
+        global pick moves a Coder box that still shows the coder's own default,
+        untouched, to USE_GLOBAL; a USE_GLOBAL pick in the Coder box while no
+        global mode is stored counts as picking the global mode shown."""
+        self._privacy_picked.add(key)
+        if key == "coder_mode":
+            self._coder_is_default = False
+            if self.privacy_coder.get() == USE_GLOBAL and not self._global_chosen:
+                self._privacy_picked.add("mode")
+        elif key == "mode" and self._coder_is_default:
+            self._coder_is_default = False
+            self.privacy_coder.set(USE_GLOBAL)
+
+    def _picked_privacy(self, surface: str) -> bool:
+        """True when a box the user picked in this window makes a surface that
+        launch mode *surface* (gui, serve, chat or coder) starts private: the
+        chat or coder box set to privacy, or one that follows the global box
+        while a picked global box says privacy. A Web GUI or API server launch
+        starts both."""
+        picked = self._privacy_picked
+        glob_private = ("mode" in picked
+                        and (self.privacy_global.get() or "privacy") == "privacy")
+        own = {"chat": ("chat_mode", self.privacy_chat.get()),
+               "coder": ("coder_mode", self.privacy_coder.get())}
+        boxes = [own[surface]] if surface in own else list(own.values())
+        if surface not in own and glob_private:
+            return True
+        return any((key in picked and value == "privacy")
+                   or (value == USE_GLOBAL and glob_private)
+                   for key, value in boxes)
+
     def _save_privacy_config(self) -> str | None:
-        """Persist the privacy choices in localm's config.json, the one place
-        every surface reads them from. Returns None on success, else why it
-        failed."""
+        """Persist the privacy boxes the user picked in this window in localm's
+        config.json, the one place every surface reads them from. Returns None
+        on success, else why it failed."""
+        picked = set(self._privacy_picked)
+        if not picked:
+            return None
         try:
             sys.path.insert(0, str(REPO_DIR))
             from localm.config import update_config
-            glob = self.privacy_global.get() or "privacy"
-            chat = self.privacy_chat.get()
-            coder = self.privacy_coder.get()
+            values = {"mode": self.privacy_global.get() or "privacy",
+                      "chat_mode": self.privacy_chat.get(),
+                      "coder_mode": self.privacy_coder.get()}
 
             def _mutate(cfg: dict) -> None:
-                cfg["mode"] = glob
-                cfg["chat_mode"] = None if chat == USE_GLOBAL else chat
-                cfg["coder_mode"] = None if coder == USE_GLOBAL else coder
+                for key in picked:
+                    value = values[key]
+                    cfg[key] = None if value == USE_GLOBAL else value
             update_config(_mutate)
         except Exception as e:
             return str(e) or type(e).__name__
         return None
+
+    def _mode_fallback(self, cmd: list, config_problem: str | None,
+                       surface: str = "gui") -> tuple:
+        """``(cmd, note)`` for launch mode *surface* after the privacy save.
+        Saved (*config_problem* None): *cmd* unchanged and no note; the launch
+        resolves its mode from config.json like any other start in that folder.
+        Not saved: ``--mode privacy`` is added when a picked box makes a surface
+        of this launch private (_picked_privacy), and *cmd* is otherwise
+        unchanged; *note* says which of the two applies. The fallback only ever
+        makes a launch more private."""
+        if not config_problem:
+            return cmd, None
+        if self._picked_privacy(surface):
+            return cmd + ["--mode", "privacy"], (
+                f"your privacy choices could not be saved ({config_problem}); "
+                "this launch runs in privacy mode")
+        return cmd, (f"your privacy choices could not be saved ({config_problem}) "
+                     "and are not applied; the settings saved before apply")
 
     @staticmethod
     def _expose_key_plan(mode, host_lan, current_key, auth_mod):
@@ -1306,6 +1411,7 @@ class Launcher(tk.Tk):
             "privacy_coder": self.privacy_coder.get(),
         })
         config_problem = self._save_privacy_config()
+        cmd, mode_note = self._mode_fallback(cmd, config_problem, self.mode.get())
 
         try:
             _spawn_detached(cmd, cwd=str(REPO_DIR), env=env,
@@ -1313,11 +1419,10 @@ class Launcher(tk.Tk):
         except Exception as e:
             self.status_msg(f"Launch failed: {e}", error=True)
             return
-        if config_problem or settings_problem:
-            what = ("the privacy modes apply to this launch only"
-                    if config_problem else "your launcher choices were not saved")
-            self.status_msg(f"Launched, but {what}: {config_problem or settings_problem}",
-                            error=True)
+        if mode_note or settings_problem:
+            what = (mode_note if mode_note
+                    else f"your launcher choices were not saved: {settings_problem}")
+            self.status_msg(f"Launched, but {what}.", error=True)
             return
 
         if auto_keyed:

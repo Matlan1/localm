@@ -41,6 +41,11 @@ _CLASSIFIED = {
     ("gpu_registry.py", "_post_json"): "peer",
     ("http_ssl.py", "_open"): "fixed-host",
     ("inference/_hang_alarm.py", "_probe_once"): "self",
+    # The applier cannot import localm (``-I -S``); it asks the server it let through.
+    ("update_mechanism/applier.py", "whoami"): "self",
+    # The starter after a failed update runs with only the standard library; it asks
+    # whether a localm already answers on the loopback port of the command it starts.
+    ("updater_old_clients.py", "_answers_on"): "fixed-host",
     ("inference/http_engine.py", "HttpEngine.context_capacity"): "operator-cli",
     ("inference/http_engine.py", "HttpEngine.chat_stream"): "operator-cli",
     ("inference/http_engine.py", "remote_model_status"): "operator-cli",
@@ -56,7 +61,7 @@ _CLASSIFIED = {
     ("plugins/coder/backends/http.py", "HTTPBackend.load_model"): "operator-cli",
     ("plugins/coder/server.py", "_port_open"): "fixed-host",
     ("plugins/gui/cli.py", "_mount_remote_gui"): "operator-cli",
-    ("plugins/gui/cli.py", "_running_session_mode"): "operator-cli",
+    ("plugins/gui/cli.py", "_running_session_modes"): "operator-cli",
     ("plugins/gui/cli.py", "_open_when_ready"): "fixed-host",
     ("plugins/gui/cli.py", "_mark_ready_when_listening"): "fixed-host",
     ("plugins/gui/cli.py", "_serve_beside_native_window"): "fixed-host",

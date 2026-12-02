@@ -22,9 +22,9 @@ from typing import Optional
 
 #  JSON grammars
 
-# Any valid JSON value at the root
+# Any valid JSON value at the root. Nothing follows the root value in these three.
 JSON_VALUE = r"""
-root   ::= ws value ws
+root   ::= ws value
 value  ::= object | array | string | number | "true" | "false" | "null"
 object ::= "{" ws (string ws ":" ws value ws ("," ws string ws ":" ws value ws)*)? "}"
 array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
@@ -35,7 +35,7 @@ ws     ::= ([ \t\n\r])*
 
 # Root must be a JSON object (dict)
 JSON_OBJECT = r"""
-root   ::= ws object ws
+root   ::= ws object
 object ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member ::= string ws ":" ws value
 value  ::= object | array | string | number | "true" | "false" | "null"
@@ -47,7 +47,7 @@ ws     ::= ([ \t\n\r])*
 
 # Root must be a JSON array
 JSON_ARRAY = r"""
-root   ::= ws array ws
+root   ::= ws array
 array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
 value  ::= object | array | string | number | "true" | "false" | "null"
 object ::= "{" ws (member ws ("," ws member ws)*)? "}"
@@ -134,18 +134,85 @@ opt-ws      ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
 TOOL_CALL_TRIGGER = r"(<tool_call>[\s\S]*)"
 
 
+#  Tool-call grammars (Qwen3-Coder XML format)
+
+# A parameter value is any text: raw-value matches every character. The value
+# ends at "\n</parameter>\n" only where the next text continues the call (a
+# further <parameter= or the </function> close); llama.cpp keeps every live
+# parse, so a value that contains the closing sequence keeps both readings and
+# is never forced to end there. The root also takes a call written without its
+# <tool_call> wrapper, for the opener trigger of native_opener_trigger.
+TOOL_CALLS_QWEN_XML = r"""
+root       ::= opt-ws (tool-block+ | bare-call+) opt-ws
+tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
+bare-call  ::= fn-call opt-ws
+fn-call    ::= "<function=" ident ">\n" param* "</function>"
+param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+raw-value  ::= .*
+ident      ::= [A-Za-z0-9_.-]{1,64}
+opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
+""".strip()
+
+# An optional reasoning block, bounded as in TOOL_CALLS_AFTER_THINK.
+OPT_THINK_RULES = r"""opt-think ::= ("<think>" think-body "</think>")?
+think-body ::= think-char{0,1900}
+think-char ::= [^<] | "<" [^/] | "</" [^t]
+"""
+
+# TOOL_CALLS_QWEN_XML used alone (no trigger): an optional reasoning block, then
+# at least one wrapped call of any name. The fallback of a forced native call
+# when the tools' schemas give no usable grammar.
+TOOL_CALLS_QWEN_XML_AFTER_THINK = (r"""
+root       ::= opt-think opt-ws tool-block+ opt-ws
+tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
+fn-call    ::= "<function=" ident ">\n" param* "</function>"
+param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+raw-value  ::= .*
+ident      ::= [A-Za-z0-9_.-]{1,64}
+opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
+""".strip() + "\n" + OPT_THINK_RULES)
+
+# The opening of a native call written without its <tool_call> wrapper.
+NATIVE_OPENER = "<function="
+_NATIVE_OPENER_TRIGGER_HEAD = "(<function=(?:"
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+
+
+def native_opener_trigger(tool_names) -> Optional[str]:
+    """The lazy-grammar trigger that fires on ``<function=NAME>`` for one of
+    *tool_names*, in the capture-group form TOOL_CALL_TRIGGER uses, or None when
+    no name is usable (each must match ``[A-Za-z0-9_.-]{1,64}``) or the pattern
+    would pass MAX_TRIGGER_PATTERN_BYTES. Names are sorted, so one tool set gives
+    one pattern."""
+    names = sorted({n for n in tool_names if isinstance(n, str) and _TOOL_NAME_RE.match(n)})
+    if not names:
+        return None
+    pattern = (_NATIVE_OPENER_TRIGGER_HEAD
+               + "|".join(n.replace(".", r"\.") for n in names) + r")>[\s\S]*)")
+    if len(pattern) > MAX_TRIGGER_PATTERN_BYTES:
+        return None
+    return pattern
+
+
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
-    """``"<tool_call>"`` when a request's lazy grammar is triggered by
-    TOOL_CALL_TRIGGER, else None: the ``exit_marker`` for textnorm's think
-    splitting.
+    """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
+    grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is
+    among them, else ``"<function="`` when a native_opener_trigger pattern is,
+    else None. None also when the grammar is not lazy.
 
     llama.cpp matches the trigger anywhere in the generated text, a <think>
     block included, and from the trigger on the grammar allows only tool calls
     and the end of generation. A call started while thinking therefore ends
     the reply with the think block still open, and without the marker the
     whole call is split off as reasoning instead of reaching the content."""
-    if grammar_lazy and TOOL_CALL_TRIGGER in (grammar_triggers or ()):
+    if not grammar_lazy:
+        return None
+    triggers = tuple(grammar_triggers or ())
+    if TOOL_CALL_TRIGGER in triggers:
         return "<tool_call>"
+    if any(isinstance(t, str) and t.startswith(_NATIVE_OPENER_TRIGGER_HEAD)
+           for t in triggers):
+        return NATIVE_OPENER
     return None
 
 

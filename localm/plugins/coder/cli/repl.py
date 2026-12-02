@@ -11,6 +11,8 @@ import time
 from pathlib import Path
 
 from ..agent import Agent
+from ..agent.checkpoint import STATE_FINISHED, checkpoint_state, describe_saved_session
+from ..agent.persistence import drop_created_and_deleted
 from ..audit import SessionMode
 from ..backends.http import CoderAuthError
 from ..display import (
@@ -272,7 +274,7 @@ def _warn_goal_run_sensitive_changes(agent: Agent, before: dict) -> None:
 
     See test_goal_run_warning_is_scoped_to_that_run_not_the_whole_session."""
     try:
-        touched = [f for f in agent.changed_files()
+        touched = [f for f in drop_created_and_deleted(agent.changed_files())
                    if f["writes"] > before.get(f["path"], 0)]
         message = render_warning(classify_sensitive_changes(touched))
         if message:
@@ -346,6 +348,10 @@ def _repl(agent: Agent) -> None:
             import traceback
             if agent.verbose:
                 traceback.print_exc()
+
+        if getattr(agent, "quit_requested", False) is True:
+            console.print("[dim]Bye.[/dim]")
+            break
 
 
 def _project_path(agent: Agent, arg: str) -> Path:
@@ -483,32 +489,29 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                 console.print(
                     f"  [bold]{safe_markup(e['id'])}[/bold]  "
                     f"{safe_markup(e['title'])}  "
-                    f"[dim]({e['turns']} turns{changed}, {safe_markup(when)})[/dim]")
+                    f"[dim]({e['state']}, {e['turns']} turns{changed}, "
+                    f"{safe_markup(when)})[/dim]")
 
     elif cmd == "resume":
         # No id -> the most recent (the zero-argument default); an id from
         # /sessions resumes that SPECIFIC one, so several interrupted sessions
         # can coexist in one project.
-        ckpt = agent.load_checkpoint(arg or None)
+        ckpt = agent.resume_session(arg or None)
         if ckpt is None:
             if arg:
                 print_info(f"No saved session with id '{arg}'. Try /sessions "
                           "to list what is available.")
             else:
-                print_info("No interrupted session found.")
+                print_info("No saved session found.")
         else:
-            agent.resume_checkpoint(ckpt)
-            ts    = ckpt.get("interrupted_at", "unknown time")
-            turns = ckpt.get("turns", "?")
-            title = ckpt.get("title")
-            label = f' "{title}"' if title else ""
-            print_success(f"Resumed session{label} ({turns} turns, interrupted {ts}).")
-            try:
-                agent.chat("Continue from where we left off.", record_request=False)
-            except KeyboardInterrupt:
-                pass
-            except Exception as e:
-                print_error(f"Agent error: {e}")
+            print_success(describe_saved_session(ckpt))
+            if checkpoint_state(ckpt) != STATE_FINISHED:
+                try:
+                    agent.chat("Continue from where we left off.", record_request=False)
+                except KeyboardInterrupt:
+                    pass
+                except Exception as e:
+                    print_error(f"Agent error: {e}")
 
     elif cmd == "undo":
         msg = agent.undo()
@@ -542,7 +545,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                        if not delegated else "No files changed in this tree.")
         else:
             for f in files:
-                badge = "new" if f["created"] else "edited"
+                badge = ("captured (not written)" if f.get("captured")
+                         else "new" if f["created"] else "edited")
                 gone = "" if f["exists"] else "  [red](deleted since)[/red]"
                 console.print(
                     f"  [cyan]{safe_markup(f['path'])}[/cyan]  [dim]{badge}, "
@@ -679,8 +683,10 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             m = agent.mode.value
             notes = {
                 "privacy": (
-                    "nothing saved; readline + shell history scrubbed on exit. "
-                    "cmd.exe: no history anyway. "
+                    "nothing saved automatically; on exit the lines that start localm's "
+                    "coder are removed from the shell history files. An open bash or zsh "
+                    "writes its own history when it closes, so the line of this session "
+                    "goes with the next privacy session. cmd.exe keeps no history. "
                     "Online providers are explicit opt-in - warning shown if active."
                 ),
                 "log":     "JSONL audit trail → <data dir>/sessions/",
@@ -717,7 +723,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             out_path = _project_path(agent, arg)
         else:
             ts_label = _time.strftime("%Y-%m-%d_%H%M%S")
-            out_path = agent.cwd / ".localcoder" / "sessions" / f"{ts_label}.md"
+            out_path = agent.session_markdown_path(ts_label)
 
         if agent.mode == SessionMode.PRIVACY:
             console.print(
@@ -729,13 +735,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 return False
 
         try:
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            md_path = agent._write_session_markdown()
-            if arg:
-                # Move to the requested path
-                import shutil as _shutil
-                _shutil.move(str(md_path), str(out_path))
-                md_path = out_path
+            md_path = agent._write_session_markdown(out_path)
             print_success(f"Session exported → {md_path}")
         except Exception as e:
             print_error(f"Export failed: {e}")

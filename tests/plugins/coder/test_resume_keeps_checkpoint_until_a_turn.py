@@ -2,8 +2,8 @@
 """A saved coder session stays on disk until a turn decides its fate. After
 `localm coder --resume`, leaving the REPL before sending anything leaves the
 session resumable; a turn interrupted with Ctrl-C rewrites the SAME checkpoint; a
-turn, or a one-shot TASK, that finishes cleanly removes it; a turn that fails with
-an error leaves the last saved state in place. The REPL's own /resume follows the
+turn, or a one-shot TASK, that finishes cleanly keeps it as a finished session; a
+turn that fails with an error leaves the last saved state in place. The REPL's own /resume follows the
 same lifetime, and the message printed on Ctrl-C matches what is on disk."""
 
 from __future__ import annotations
@@ -202,7 +202,7 @@ def test_an_interrupted_first_turn_after_resume_rewrites_the_same_checkpoint(
     assert result.exit_code == 0, result.output
 
 
-def test_a_first_turn_after_resume_that_finishes_clears_the_checkpoint(
+def test_a_first_turn_after_resume_that_finishes_keeps_a_finished_checkpoint(
         proj, monkeypatch):
     ckpt_id = _saved_session(proj)
 
@@ -211,40 +211,43 @@ def test_a_first_turn_after_resume_that_finishes_clears_the_checkpoint(
 
     assert "Resumed session" in result.output, result.output
     assert backend.calls >= 1, "the first message must have run a turn"
-    assert not _checkpoint_path_for(proj, ckpt_id).exists(), (
-        "a resumed session whose next turn finished cleanly left its checkpoint "
-        "behind")
-    assert _ids(proj) == []
+    assert _ids(proj) == [ckpt_id], (
+        "a resumed session whose next turn finished cleanly lost its checkpoint")
+    assert list_checkpoints(proj)[0]["state"] == "finished"
     assert result.exception is None, repr(result.exception)
     assert result.exit_code == 0, result.output
 
 
-def test_resume_with_a_task_that_finishes_clears_the_checkpoint(proj, monkeypatch):
+def test_resume_with_a_task_that_finishes_keeps_a_finished_checkpoint(proj, monkeypatch):
     ckpt_id = _saved_session(proj)
 
-    result, backend = _cli(proj, monkeypatch, "now add tests", "--resume", "--yes")
+    # A question needs no file change, so the scripted plain reply is a finished
+    # run; "add tests" asks for a change, and a reply that writes nothing is
+    # reported as not finished (exit 1).
+    result, backend = _cli(proj, monkeypatch, "what did we do so far?", "--mode", "log", "--resume", "--yes")
 
     assert "Resumed session" in result.output, result.output
     assert backend.calls >= 1, "the one-shot task must have run"
-    assert not _checkpoint_path_for(proj, ckpt_id).exists(), (
-        "a resumed one-shot task that finished cleanly left its checkpoint behind")
-    assert _ids(proj) == []
+    assert _ids(proj) == [ckpt_id], (
+        "a resumed one-shot task that finished cleanly lost its checkpoint")
+    assert list_checkpoints(proj)[0]["state"] == "finished"
     assert result.exception is None, repr(result.exception)
     assert result.exit_code == 0, result.output
 
 
 # --------------------------------------------------------------------------- #
-#  The REPL's own /resume: same lifetime                                      #
+#  The REPL's own /resume: same lifetime                                     #
 # --------------------------------------------------------------------------- #
 
-def test_repl_resume_whose_turn_finishes_clears_the_checkpoint(proj):
+def test_repl_resume_whose_turn_finishes_keeps_a_finished_checkpoint(proj):
     ckpt_id = _saved_session(proj)
     resumer = _agent(proj)
 
     repl_mod._handle_command("/resume", resumer)
 
     assert resumer._checkpoint_id == ckpt_id
-    assert _ids(proj) == []
+    assert _ids(proj) == [ckpt_id]
+    assert list_checkpoints(proj)[0]["state"] == "finished"
 
 
 def test_repl_resume_whose_turn_is_interrupted_rewrites_the_same_checkpoint(
@@ -337,7 +340,8 @@ def test_ctrl_c_in_privacy_mode_after_resume_says_resume_still_works(
     ckpt_id = _saved_session(proj)
     monkeypatch.setattr(Agent, "_call_llm", MagicMock(side_effect=KeyboardInterrupt))
 
-    result, _ = _cli(proj, monkeypatch, "--resume", stdin="now add tests\n")
+    result, _ = _cli(proj, monkeypatch, "--mode", "privacy", "--resume",
+                     stdin="now add tests\n")
 
     text = _text(result)
     assert "Resumed session" in text, result.output
@@ -355,7 +359,7 @@ def test_ctrl_c_in_privacy_mode_with_nothing_saved_says_resume_is_unavailable(
         proj, monkeypatch):
     monkeypatch.setattr(Agent, "_call_llm", MagicMock(side_effect=KeyboardInterrupt))
 
-    result, _ = _cli(proj, monkeypatch, stdin="first task\n")
+    result, _ = _cli(proj, monkeypatch, "--mode", "privacy", stdin="first task\n")
 
     assert _ids(proj) == []
     assert "no checkpoint saved; /resume is unavailable" in _text(result), (

@@ -9,6 +9,8 @@ from the http_server module global and the session-scoped audit mode from ctx.
 from __future__ import annotations
 
 import os
+from pathlib import Path
+from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -70,6 +72,29 @@ def _credentials_not_saved(reason: str, config_saved: bool) -> str:
     return detail
 
 
+def _engine_tool_format(engine) -> tuple[Optional[str], Optional[bool]]:
+    """``(tool_format, reasoning)`` of the loaded *engine*'s model, read from its
+    chat template: the format is one of ``capabilities.TOOL_FORMATS``, json when
+    the template names none or cannot be read; reasoning is the template's
+    tri-state reasoning signal. ``(None, None)`` when no model is loaded. Reads
+    the model file's header (kept per file), so it runs off the event loop."""
+    if engine is None:
+        return None, None
+    from localm.model_manager.capabilities import (
+        TOOL_FORMAT_JSON, path_template_signals)
+    model_path = getattr(engine, "model_path", None)
+    if not isinstance(model_path, str) or not model_path:
+        return TOOL_FORMAT_JSON, None
+    try:
+        _tool_use, reasoning, tool_format = path_template_signals(Path(model_path))
+    except (OSError, ValueError) as e:
+        from localm.debuglog import logger
+        logger.debug("tool format: the chat template of %s could not be read (%s: %s); "
+                     "json is reported", model_path, type(e).__name__, e)
+        return TOOL_FORMAT_JSON, None
+    return tool_format or TOOL_FORMAT_JSON, reasoning
+
+
 def register(app: FastAPI, ctx) -> None:
     require_scope = _hs.require_scope
 
@@ -117,6 +142,10 @@ def register(app: FastAPI, ctx) -> None:
         cfg["effective_ctx_model"] = ctx_model if isinstance(ctx_model, str) else None
         ctx_key = _hs._active_model_name if _hs._engine else None
         cfg["effective_ctx_model_key"] = ctx_key if isinstance(ctx_key, str) else None
+        # The tool-call format that model's chat template teaches, and whether
+        # the template has a reasoning block.
+        cfg["tool_format"], cfg["chat_template_reasoning"] = await run_in_threadpool(
+            _engine_tool_format, _hs._engine)
         # A stable per-data-directory id, so the GUI can tell a restart of this
         # install apart from a different install that shares the browser origin
         # (localStorage is scoped by origin only, not by data directory).
@@ -163,7 +192,7 @@ def register(app: FastAPI, ctx) -> None:
                     "effective_net_mode", "net_mode_from_env", "warnings",
                     "effective_ctx_max", "effective_ctx_model",
                     "effective_ctx_model_key", "instance_id",
-                    "instance_port"}
+                    "instance_port", "tool_format", "chat_template_reasoning"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
         # here alongside the read-only extras so validate_update never sees it.
         confirm = bool(body.get("confirm"))
@@ -243,11 +272,14 @@ def register(app: FastAPI, ctx) -> None:
                 unresolved = await run_in_threadpool(embedding_model_unresolved, asked)
                 if unresolved:
                     save_warnings.append(unresolved)
+        # A blank or null value unsets the model, so the default one applies.
         if "embedding_model" in body and not confirm:
             from localm.config import load_config
-            new_model = str(body["embedding_model"]).strip()
-            current_model = str(load_config().get("embedding_model") or "")
-            if new_model and new_model != current_model:
+            from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
+            new_model = str(body["embedding_model"] or "").strip() or DEFAULT_EMBEDDING_MODEL
+            current_model = str(load_config().get("embedding_model")
+                                or DEFAULT_EMBEDDING_MODEL).strip()
+            if new_model != current_model:
                 from localm.rag import collection_provenance_note, collection_provenance_report
                 affected = await run_in_threadpool(
                     collection_provenance_report, candidate_model=new_model)

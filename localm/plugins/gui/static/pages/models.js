@@ -2414,6 +2414,15 @@ function _overlayAfterUpdate(d, before) {
     d.data_backup ? 6000 : 800);
 }
 
+// The server names the other processes of LocaLM an update restarts or ends; the same
+// request again is the agreement to that.
+async function _agreeToProcesses(d, out) {
+  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), d.error || "",
+    t("settings.update.processesConfirm"));
+  if (!ok && out) out.textContent = t("settings.update.notInstalled");
+  return ok;
+}
+
 export async function updateApply() {
   const out = $("update-status"), btn = $("update-apply");
   if (btn) btn.disabled = true;
@@ -2423,6 +2432,10 @@ export async function updateApply() {
     const r = await fetch("/api/update/apply", { method: "POST", headers: authHeaders() });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
+    if (d.needs_confirmation === "processes") {
+      if (await _agreeToProcesses(d, out)) return await updateApply();
+      return;
+    }
     if (d.applied) {
       const version = d.version || "";
       if (out) {
@@ -2535,6 +2548,10 @@ async function _postSelectedVersion(rel, extra) {
       if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return; }
       return await _postSelectedVersion(rel, { allow_unverified: true, sha256: d.sha256 });
     }
+    if (d.needs_confirmation === "processes") {
+      if (await _agreeToProcesses(d, out)) return await _postSelectedVersion(rel, extra);
+      return;
+    }
     if (d.applied) {
       const version = d.version || rel.version;
       if (out) {
@@ -2604,6 +2621,34 @@ export async function updateRollbackCheck() {
 }
 window.__localmRollbackCheck = updateRollbackCheck;
 
+// One POST of the rollback, with the confirmations an install of the version the last
+// update replaced asks for (processes it ends, a build that does not verify), as
+// _postSelectedVersion asks them. The reply, or null when the user declined.
+async function _postRollback(out, extra) {
+  const r = await fetch("/api/update/rollback", {
+    method: "POST",
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify(extra),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || r.statusText);
+  if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
+    const version = d.version || "";
+    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: d.reason || "" });
+    const ok = await confirmDangerAsync(
+      t("settings.update.unverifiedTitle", { version }),
+      t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+      t("settings.update.unverifiedConfirm"));
+    if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return null; }
+    return await _postRollback(out, { allow_unverified: true, sha256: d.sha256 });
+  }
+  if (d.needs_confirmation === "processes") {
+    if (!(await _agreeToProcesses(d, out))) return null;
+    return await _postRollback(out, extra);
+  }
+  return d;
+}
+
 export async function updateRollback() {
   const out = $("update-rollback-status"), btn = $("update-rollback");
   confirmDanger(t("settings.rollback.confirmTitle"), t("settings.rollback.confirmBody"),
@@ -2611,10 +2656,11 @@ export async function updateRollback() {
       if (btn) btn.disabled = true;
       if (out) { out.hidden = false; out.textContent = t("settings.rollback.rollingBack"); }
       try {
-        const r = await fetch("/api/update/rollback",
-                              { method: "POST", headers: authHeaders() });
-        const d = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(d.detail || r.statusText);
+        const d = await _postRollback(out, {});
+        if (!d) { if (btn) btn.disabled = false; return; }
+        if (!d.applied && !d.rolled_back) {
+          throw new Error(d.error || d.reason || t("settings.update.notInstalled"));
+        }
         if (out) {
           out.textContent = t("settings.rollback.rolledBackTo",
             { version: d.version || t("settings.rollback.unknownBuild") });
@@ -2630,6 +2676,51 @@ export async function updateRollback() {
     });
 }
 if ($("update-rollback")) $("update-rollback").onclick = updateRollback;
+
+// The backup an older localm's update left that is kept because it cannot be proven to
+// be this install's: the GUI form of `localm update --remove-old-backup`. The block
+// shows only while there is one (GET /api/update/old-backup).
+export async function oldBackupCheck() {
+  const block = $("app-old-backup-block"), text = $("update-old-backup-text");
+  if (!block) return;
+  try {
+    const r = await fetch("/api/update/old-backup", { headers: authHeaders() });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.kept) { block.hidden = true; return; }
+    block.hidden = false;
+    const size = Math.max(1, Math.round((d.bytes || 0) / (1024 * 1024)));
+    if (text) {
+      text.textContent = t("settings.oldBackup.text", { version: d.version || "", size });
+      text.dataset.version = d.version || "";
+    }
+  } catch (e) {
+    block.hidden = true;
+    console.warn("could not read the backup of an earlier update:", e);
+  }
+}
+window.__localmOldBackupCheck = oldBackupCheck;
+
+export async function oldBackupRemove() {
+  const out = $("update-old-backup-status"), btn = $("update-old-backup-remove");
+  const version = ($("update-old-backup-text") && $("update-old-backup-text").dataset.version) || "";
+  confirmDanger(t("settings.oldBackup.confirmTitle"), t("settings.oldBackup.confirmBody", { version }),
+    t("settings.oldBackup.confirmLabel"), async () => {
+      if (btn) btn.disabled = true;
+      if (out) { out.hidden = false; out.textContent = t("settings.oldBackup.removing"); }
+      try {
+        const r = await fetch("/api/update/old-backup/remove", { method: "POST", headers: authHeaders() });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.detail || r.statusText);
+        if (!d.removed) throw new Error(d.error || r.statusText);
+        if (out) out.textContent = t("settings.oldBackup.removed");
+        if (btn) btn.hidden = true;
+      } catch (e) {
+        showInlineError(out, t("settings.oldBackup.failed", { message: e.message }));
+        if (btn) btn.disabled = false;
+      }
+    });
+}
+if ($("update-old-backup-remove")) $("update-old-backup-remove").onclick = oldBackupRemove;
 
 // Installed parts: the GUI form of `localm update --repair`. The block shows
 // only when a part of the install differs from the installed version.
@@ -2685,6 +2776,175 @@ export async function updateRepair() {
   }
 }
 if ($("update-repair")) $("update-repair").onclick = updateRepair;
+
+// Integrity: the GUI form of `localm integrity`. Shows the last result of this
+// server, lists each differing file, and offers Repair and Keep my changes.
+export function renderIntegrity(state) {
+  const status = $("integrity-status"), list = $("integrity-list");
+  if (!status) return;
+  const r = state && state.result;
+  const item = (text) => {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  };
+  const items = [];
+  let differs = false;
+  if (state && state.running) {
+    status.textContent = t("settings.integrity.running");
+  } else if (!r) {
+    status.textContent = t(state && state.pending ? "settings.integrity.pending" : "settings.integrity.notChecked");
+  } else if (!r.available) {
+    status.textContent = t("settings.integrity.unavailable", { reason: r.reason || "" });
+  } else {
+    const rt = r.runtime || {};
+    differs = r.count > 0;
+    status.textContent = differs
+      ? t("settings.integrity.differ", { count: r.count, version: r.version })
+      : (r.kept || []).length
+        ? t("settings.integrity.allMatchKept", { version: r.version, kept: r.kept.length })
+        : t("settings.integrity.allMatch", { version: r.version });
+    for (const path of r.differ || []) items.push(t("settings.integrity.itemDiffer", { path }));
+    for (const path of r.missing || []) items.push(t("settings.integrity.itemMissing", { path }));
+    for (const path of [...(rt.differ || []), ...(rt.missing || [])]) {
+      items.push(t("settings.integrity.itemRuntime", { path }));
+    }
+    for (const path of [...(r.unreadable || []), ...(rt.unreadable || [])]) {
+      items.push(t("settings.integrity.itemUnreadable", { path }));
+    }
+    for (const path of r.kept || []) items.push(t("settings.integrity.itemKept", { path }));
+    if (rt.error) items.push(t("settings.integrity.runtimeListUnreadable", { reason: rt.error }));
+    else if (rt.present && !rt.listed) items.push(t("settings.integrity.runtimeUnlisted"));
+    if ((rt.differ || []).length || (rt.missing || []).length) items.push(t("settings.integrity.runtimeHint"));
+  }
+  if (list) list.replaceChildren(...items.map(item));
+  const releaseFiles = r && r.available && ((r.differ || []).length + (r.missing || []).length) > 0;
+  const rtFiles = r && r.available && r.runtime
+    && ((r.runtime.differ || []).length + (r.runtime.missing || []).length) > 0;
+  if ($("integrity-repair")) $("integrity-repair").hidden = !(releaseFiles || rtFiles);
+  if ($("integrity-keep")) $("integrity-keep").hidden = !releaseFiles;
+  return differs;
+}
+
+async function _integrityState() {
+  const r = await fetch("/api/integrity", { headers: authHeaders() });
+  const d = (await r.json().catch(() => null)) || {};
+  if (!r.ok) throw new Error(d.detail || r.statusText);
+  return d;
+}
+
+// Seconds between reads of the startup check's result while it has not run yet.
+const INTEGRITY_POLL_MS = 15000;
+const INTEGRITY_POLL_MAX = 40;
+let _integrityPolling = false;
+
+// Read the check's state for Settings, and once the startup check has a result that
+// finds differing files, show the notice (when its setting is on) once per result.
+export async function integrityCheckState(polls = 0) {
+  if (!$("integrity-status")) return;
+  let state;
+  try {
+    state = await _integrityState();
+  } catch (e) {
+    console.warn("could not read the integrity check:", e);
+    return;
+  }
+  const differs = renderIntegrity(state);
+  if ((state.pending || state.running) && polls < INTEGRITY_POLL_MAX) {
+    if (polls === 0 && _integrityPolling) return;
+    _integrityPolling = true;
+    setTimeout(() => integrityCheckState(polls + 1), INTEGRITY_POLL_MS);
+    return;
+  }
+  _integrityPolling = false;
+  if (differs && state.notice) {
+    const key = "localm.integrityNoticeShown";
+    const seen = String(state.result.at);
+    let shown = null;
+    try { shown = sessionStorage.getItem(key); } catch { /* no storage: show it */ }
+    if (shown !== seen) {
+      toast(t("settings.integrity.notice", { count: state.result.count, version: state.result.version }));
+      try { sessionStorage.setItem(key, seen); } catch { /* shown again next load */ }
+    }
+  }
+}
+window.__localmIntegrityCheck = integrityCheckState;
+
+async function _integrityPost(path, body, out, busyText) {
+  if (out) { out.hidden = false; out.textContent = busyText; }
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { ...authHeaders(), "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || r.statusText);
+  return d;
+}
+
+export async function integrityRun(full) {
+  const out = $("integrity-action-status");
+  const buttons = ["integrity-check", "integrity-full"].map((id) => $(id)).filter(Boolean);
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    renderIntegrity({ running: true });
+    const result = await _integrityPost("/api/integrity/check", { full }, null, "");
+    renderIntegrity({ result });
+    if (out) out.hidden = true;
+  } catch (e) {
+    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+  } finally {
+    buttons.forEach((b) => (b.disabled = false));
+  }
+}
+if ($("integrity-check")) $("integrity-check").onclick = () => integrityRun(false);
+if ($("integrity-full")) $("integrity-full").onclick = () => integrityRun(true);
+
+export async function integrityRepair() {
+  const out = $("integrity-action-status"), btn = $("integrity-repair");
+  if (btn) btn.disabled = true;
+  try {
+    const d = await _integrityPost("/api/integrity/repair", {}, out, t("settings.integrity.repairing"));
+    const rt = d.runtime;
+    const lines = [];
+    if (!d.repaired) {
+      if (!(rt && rt.needed)) throw new Error(d.error || t("settings.integrity.notRepairedAny"));
+      lines.push(t("settings.integrity.failed", { message: d.error || t("settings.integrity.notRepairedAny") }));
+    } else if ((d.files || []).length || (d.failed || []).length || !(rt && rt.needed)) {
+      lines.push(t("settings.integrity.repaired", { count: (d.files || []).length }));
+    }
+    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: f.reason }));
+    if (rt && rt.needed && rt.repaired) {
+      lines.push(t("settings.integrity.runtimeRepaired",
+        { backend: rt.backend || "", build: rt.build || "", count: (rt.files || []).length }));
+      if (rt.note) lines.push(rt.note);
+    } else if (rt && rt.needed) {
+      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: rt.fix || "" }));
+    }
+    if (out) out.textContent = lines.join(" ");
+    if (d.result) renderIntegrity({ result: d.result });
+  } catch (e) {
+    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+if ($("integrity-repair")) $("integrity-repair").onclick = integrityRepair;
+
+export async function integrityKeep() {
+  const out = $("integrity-action-status"), btn = $("integrity-keep");
+  if (btn) btn.disabled = true;
+  try {
+    const d = await _integrityPost("/api/integrity/keep", {}, out, t("settings.integrity.keeping"));
+    if (out) out.textContent = t("settings.integrity.kept", { count: (d.kept || []).length });
+    renderIntegrity({ result: d.result });
+  } catch (e) {
+    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+if ($("integrity-keep")) $("integrity-keep").onclick = integrityKeep;
 
 // The GUI form of `localm make-launcher --force`. Always passes force=true, so a
 // launcher already on disk is rebuilt rather than returning an idempotent no-op.
@@ -3065,7 +3325,7 @@ export async function showChangelog() {
 }
 if ($("changelog-show")) $("changelog-show").onclick = showChangelog;
 
-// Issues: the bug reports this install filed, each looked up by number
+// Issues: the reports this install filed, each looked up by number
 // (textContent only - never raw innerHTML for proxy data).
 export async function issuesRefresh() {
   const out = $("issues-list");
@@ -3120,6 +3380,140 @@ export async function issuesRefresh() {
   } catch (e) { showInlineError(out, t("settings.issues.loadFailed", { message: e.message })); }
 }
 if ($("issues-refresh")) $("issues-refresh").onclick = issuesRefresh;
+
+// Settings > Feedback and Suggestion: one text box each. "Send to maintainer"
+// saves the text (with the localm version, nothing else) and shows it; nothing is
+// sent until "Send" is pressed, and what is sent is that saved text, named by its
+// file and digest. Without an upload endpoint the cards only save.
+const _feedbackCards = [];
+
+/** Offer sending (true) or only saving (false) on the Feedback and Suggestion cards. */
+export function setFeedbackUpload(available) {
+  for (const card of _feedbackCards) card.setUpload(available);
+}
+window.setFeedbackUpload = setFeedbackUpload;
+
+function initFeedbackCard(kind) {
+  const at = (part) => $(`${kind}-${part}`);
+  const text = at("text"), result = at("result"), save = at("save"), upload = at("upload");
+  if (!text) return;
+  // The saved text on review ({ filename, sha256, where }) and whether sending is offered.
+  let reviewed = null;
+  let canUpload = false;
+  const buttons = ["save", "upload", "confirm", "cancel", "send-anyway"].map(at);
+  let working = false;
+  const busy = (on) => {
+    working = on;
+    for (const b of buttons) b.disabled = on;
+    text.readOnly = on || !!reviewed;
+  };
+  const say = (message) => { result.hidden = false; result.textContent = message; };
+  const layout = () => {
+    at("review").hidden = !reviewed;
+    save.hidden = canUpload || !!reviewed;
+    upload.hidden = !canUpload || !!reviewed;
+    text.readOnly = working || !!reviewed;
+  };
+  const close = () => {
+    reviewed = null;
+    at("preview").value = "";
+    at("anyway").hidden = true;
+    layout();
+  };
+
+  const submit = async (review) => {
+    const body = text.value.trim();
+    if (reviewed) return;
+    if (!body) { toast(t("settings.feedback.empty"), true); return; }
+    busy(true);
+    try {
+      const r = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify({ kind, text: body }),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || r.statusText);
+      const where = data.path || data.filename || t("settings.bug.unnamedReport");
+      if (review && data.report_markdown && data.report_sha256 && data.filename) {
+        reviewed = { filename: data.filename, sha256: data.report_sha256, where };
+        at("preview").value = data.report_markdown;
+        say(t("settings.feedback.reviewPrompt", { where }));
+      } else if (review) {
+        result.hidden = false;
+        showInlineError(result, t("settings.bug.reviewUnavailable", { where }));
+      } else {
+        say(t("settings.bug.saved", { where }) + (data.maintainer
+          ? t("settings.bug.maintainerSuffix", { maintainer: data.maintainer }) : ""));
+        text.value = "";
+      }
+    } catch (e) {
+      toast(t("settings.feedback.failed", { message: e.message }), true);
+    } finally {
+      busy(false);
+      layout();
+    }
+  };
+
+  const send = async (anyway) => {
+    const rep = reviewed;
+    if (!rep) return;
+    busy(true);
+    at("anyway").hidden = true;
+    result.textContent = "";
+    try {
+      const payload = { filename: rep.filename, sha256: rep.sha256 };
+      if (anyway) payload.send_anyway = true;
+      const r = await fetch("/api/bug-report/send", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        body: JSON.stringify(payload),
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(data.detail || r.statusText);
+      if (data.uploaded) {
+        close();
+        text.value = "";
+        say(t("settings.bug.sent")
+          + (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : ""));
+        toast(t("settings.feedback.sentToast"));
+        return;
+      }
+      if (data.rate_limited) {
+        say(t("settings.feedback.savedRateLimited", { where: rep.where }));
+        return;
+      }
+      at("anyway").hidden = !(data.upload_stage === "network_off" && data.can_send_anyway === true);
+      result.hidden = false;
+      showInlineError(result, t("settings.feedback.couldNotSend", {
+        message: data.upload_message || data.upload_error, where: rep.where,
+        maintainer: data.maintainer || t("settings.bug.defaultMaintainer") }));
+    } catch (e) {
+      toast(t("settings.bug.couldNotSendToast", { message: e.message }), true);
+    } finally {
+      busy(false);
+    }
+  };
+
+  save.onclick = () => submit(false);
+  upload.onclick = () => submit(true);
+  at("confirm").onclick = () => send(false);
+  at("send-anyway").onclick = () => send(true);
+  at("cancel").onclick = () => {
+    const where = reviewed && reviewed.where;
+    close();
+    if (where) say(t("settings.feedback.notSent", { where }));
+  };
+  _feedbackCards.push({ setUpload: (available) => { canUpload = available; layout(); } });
+  if (window.__localmFeedbackUpload) _feedbackCards.at(-1).setUpload(true);
+}
+initFeedbackCard("feedback");
+initFeedbackCard("suggestion");
+
+if ($("feedback-link")) $("feedback-link").onclick = () => {
+  if (typeof window.showView === "function") window.showView("settings");
+  if (typeof window.gotoSettingsSection === "function") window.gotoSettingsSection("sec-bugreport");
+};
 
 // Export all logs of this instance to a folder the user picks with the shared
 // directory-picker modal, then POST the chosen path to /api/logs/export.

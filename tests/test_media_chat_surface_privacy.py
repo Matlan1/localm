@@ -120,11 +120,18 @@ def _activity_text(root=None):
 
 
 def _wait_finished(job):
+    # finished_at is stamped BEFORE the terminal persist runs, so it is not the
+    # moment the activity record is final. The "end" event is pushed after
+    # mark_finished (and its persist) returns: wait for that.
     deadline = time.monotonic() + 30
-    while job.finished_at is None and time.monotonic() < deadline:
+    while time.monotonic() < deadline:
+        with job._sub_lock:
+            ended = any(e.get("type") == "end" for e in job._history)
+        if ended:
+            break
         time.sleep(0.02)
-    time.sleep(0.1)
     assert job.finished_at is not None
+    assert ended
 
 
 def test_a_private_chat_job_keeps_no_finished_row(chat_private, server):
@@ -320,6 +327,26 @@ def test_another_failed_command_still_saves_its_report(chat_private):
 
 def test_a_private_jobs_own_write_keeps_other_jobs_rows(chat_private, jobs, tmp_path):
     from localm.audit import request_privacy
+    open_job = jobs.start_fn("pull", lambda job: True)
+    _wait_finished(open_job)
+    with request_privacy(True):
+        private_job = jobs.start_fn("imagine", lambda job: True)
+    _wait_finished(private_job)
+    text = _activity_text(tmp_path / "activity")
+    assert open_job.id in text
+    assert private_job.id not in text
+
+
+def test_a_slow_final_persist_is_waited_for_not_slept_through(chat_private, jobs,
+                                                              tmp_path):
+    from localm.audit import request_privacy
+    real_write = jobs._store.write
+
+    def slow_write(rows):
+        if all(r["status"] != "running" for r in rows):
+            time.sleep(0.5)
+        return real_write(rows)
+    jobs._store.write = slow_write
     open_job = jobs.start_fn("pull", lambda job: True)
     _wait_finished(open_job)
     with request_privacy(True):

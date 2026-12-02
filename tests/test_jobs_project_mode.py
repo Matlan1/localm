@@ -59,6 +59,23 @@ def _job(cwd):
                schedule_kind="interval", schedule=60)
 
 
+@pytest.mark.parametrize("ok,denied,named", [
+    (True, (), None), (False, (), "ran"), (True, (("run_shell", "lenient"),), "run_shell")])
+def test_a_coder_run_that_did_not_finish_is_an_error(home, tmp_path, agent_spy, monkeypatch,
+                                                     ok, denied, named):
+    runner, _built = agent_spy
+    import localm.plugins.coder.agent as agent_mod
+    monkeypatch.setattr(agent_mod.Agent, "last_run_ok", ok, raising=False)
+    monkeypatch.setattr(agent_mod.Agent, "denied_unconfirmed", denied, raising=False)
+    result = runner.run_job(_job(_project(tmp_path, None)))
+    if named is None:
+        assert result["status"] == "ok" and result["output"] == "ran"
+    else:
+        assert result["status"] == "error"
+        assert "did not finish" in result["error"] and named in result["error"]
+        assert "ran" in result["error"]
+
+
 @pytest.mark.parametrize("line", ['mode = "bogus"', 'mode = "privcy"', "mode = 3"])
 def test_an_invalid_project_mode_is_refused(home, tmp_path, agent_spy, line):
     runner, built = agent_spy
@@ -77,14 +94,18 @@ def test_the_refusal_is_recorded_in_the_job_result(home, tmp_path, agent_spy):
     assert "invalid mode" in str(record), record
 
 
-@pytest.mark.parametrize("line, expected", [
-    ('mode = "privacy"', "privacy"),
-    ('mode = "Log"', "privacy"),
-    (None, None),
+@pytest.mark.parametrize("line, stored, expected", [
+    ('mode = "privacy"', {}, "privacy"),
+    ('mode = "Log"', {}, "log"),
+    ('mode = "Log"', {"coder_mode": "privacy"}, "privacy"),
+    (None, {}, "full"),
 ])
-def test_a_valid_or_absent_project_mode_still_runs(home, tmp_path, agent_spy, line, expected):
+def test_a_valid_or_absent_project_mode_still_runs(home, tmp_path, agent_spy, line,
+                                                   stored, expected):
+    if stored:
+        from localm.config import update_config
+        update_config(lambda c: c.update(stored))
     runner, built = agent_spy
     runner._run_coder(_job(_project(tmp_path, line)))
     assert len(built) == 1
-    if expected is not None:
-        assert built[0]["mode"].value == expected
+    assert built[0]["mode"].value == expected

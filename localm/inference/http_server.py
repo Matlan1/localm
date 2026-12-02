@@ -22,6 +22,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -66,7 +67,7 @@ from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
-    status_code_of,
+    is_warn_status, status_code_of,
 )
 
 # Models whose last load failed; capability routing leaves them out of its
@@ -722,7 +723,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
                         allow_embedding: bool = False,
                         reserve_ctx: Optional[int] = None,
                         keep_others: bool = False, own_pins: int = 0,
-                        claim: bool = False) -> dict:
+                        claim: bool = False, ram_ok: bool = False) -> dict:
     """Make model *name* resident and, with *activate*, the active model.
     An embedding-typed *name* (an embedding model, a reranker, a media text
     encoder) is refused with a 422 unless *allow_embedding*.
@@ -821,7 +822,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
             on_status=on_status, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
-            claim=claim)
+            claim=claim, ram_ok=ram_ok)
     finally:
         _forget_routing_reading()
         left = _loads_in_flight.get(name, 1) - 1
@@ -895,7 +896,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 allow_embedding: bool = False,
                                 reserve_ctx: Optional[int] = None,
                                 keep_others: bool = False, own_pins: int = 0,
-                                claim: bool = False) -> dict:
+                                claim: bool = False, ram_ok: bool = False) -> dict:
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
     global _engine_factory, _switch_desired
 
@@ -1049,6 +1050,14 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     else None)
                 attempt.release_wait_extended = release.extended
                 evictions.append(release)
+            if healing is None and budget is not None:
+                ask = await _switch_ram_gate(
+                    loop, name, _engines.get(name) or built, budget, preempt=preempt,
+                    force=force, keep_others=keep_others, ram_ok=ram_ok, reading=reading)
+                if ask is not None:
+                    if preempt and _switch_desired != name:
+                        return _superseded_result(name)
+                    return ask
             if budget is not None:
                 early = await _switch_make_room(loop, budget, preempt=preempt,
                                                 force=force, activate=activate,
@@ -1104,6 +1113,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                            on_active=on_active)
             loaded = True
             _log_switch_placement(name, new_engine, evictions)
+            _announce_load_degraded(name, new_engine, on_status)
             _record_placement_heal(name, new_engine,
                                    budget.pinned if budget is not None else frozenset(),
                                    evictions, allowed=healing is None,
@@ -1986,6 +1996,120 @@ def _peer_model_names() -> list:
                                       or peer.get("gpu_index") in my_gpus)]
 
 
+def _same_model_peer_names(name: str) -> list:
+    """``"'<model>' (port <port>)"`` for a live sibling localm instance that
+    already has the same model as *name* loaded (matched by file, as
+    ``peer_routing.find_offer`` does); [] when this instance is not registered
+    for coordination, no such peer is live, or the lookup fails (logged at
+    INFO). Blocking network IO; must not run on the event loop thread."""
+    if not _gpu_coord:
+        return []
+    try:
+        from localm import peer_routing
+        from localm.config import load_registry
+        registry = load_registry()
+        canonical, aliases = peer_routing.registry_name_and_aliases(registry, name)
+        peer = peer_routing.find_offer(
+            canonical, aliases, exclude_self_id=_gpu_coord.get("instance_id"),
+            identity=peer_routing.local_identity(registry, canonical))
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("switch_engine: could not look for a peer instance holding '%s' (%s: %s)",
+                  name, type(exc).__name__, exc)
+        return []
+    if peer is None:
+        return []
+    return [f"'{peer.get('matched_model') or peer.get('model')}' (port {peer.get('port')})"]
+
+
+async def _switch_planned_free_vram(loop, budget: switch_admission.LoadBudget,
+                                    probe: switch_admission.VramProbe, mode: str
+                                    ) -> Optional[int]:
+    """The free VRAM *budget*'s load would see once the eviction loop has freed
+    what it plans to, without evicting anything: *probe*'s free VRAM plus the
+    VRAM held by each idle resident model the loop would evict, in its order,
+    until the whole model fits and the resident cap is met. Only under the
+    "always" unload policy (*mode*) is anything evicted; a victim whose hold is
+    unknown counts as 0. None when *probe* carries no trusted device-wide
+    reading. Blocking reads run off the event loop."""
+    if not probe.probe_ok or probe.free is None or probe.process_scoped:
+        return None
+    free = probe.free
+    if mode != switch_admission.UNLOAD_ALWAYS:
+        return free
+    remaining = list(_eviction_order())
+    engines = dict(_engines)
+    while remaining:
+        over_cap = residency.exceeds_resident_cap(remaining, budget.name, budget.resident_cap)
+        if free >= budget.needed_bytes and not over_cap:
+            break
+        victim = residency.pick_eviction_victim(
+            remaining, engines, requested=budget.name, pinned=budget.pinned)
+        if victim is None:
+            break
+        remaining.remove(victim)
+        hold = await loop.run_in_executor(None, _resident_vram_hold, engines[victim])
+        free += max(0, hold)
+    return free
+
+
+async def _switch_ram_gate(loop, name: str, engine, budget: switch_admission.LoadBudget, *,
+                           preempt: bool, force: bool, keep_others: bool, ram_ok: bool,
+                           reading: Optional[_FirstPassReading]) -> Optional[dict]:
+    """The RAM check of an explicit switch (*preempt*), made before the eviction
+    loop frees or unloads anything: the placement *engine* would get once the
+    planned evictions have freed their VRAM
+    (``_switch_planned_free_vram``; ``engine.predict_placement`` read under
+    *reading*) against the available system RAM. Returns
+    ``switch_admission.ram_short_confirm`` when the weights the CPU would read
+    while generating do not fit available RAM with ``HOST_RAM_HEADROOM_BYTES`` to
+    spare (the backend's own mmap threshold, so the question and the load's
+    warning agree) and the user has not answered it (*ram_ok*, a flag of its own:
+    *force* and *keep_others* answer other questions and are not read here, but
+    *force* and *keep_others* set the unload policy the plan follows); the result
+    names a sibling instance that holds the same model. None otherwise: for a
+    load that is not an explicit switch (it has nobody to ask; the backend warns
+    when the load runs), an engine that cannot predict its placement, RAM that
+    cannot be read, a placement that cannot be computed (logged at WARNING) and
+    an answered question (logged at WARNING with the figures)."""
+    predict = getattr(engine, "predict_placement", None)
+    if not preempt or not callable(predict):
+        return None
+    from localm.debuglog import logger as _dbg
+    mode = switch_admission.effective_unload_policy(
+        budget.unload_policy, preempt=preempt, force=force, keep_others=keep_others)
+    try:
+        probe = await _switch_probe_vram(loop, budget, reading=reading)
+        planned = await _switch_planned_free_vram(loop, budget, probe, mode)
+        read = (predict if planned is None or planned == probe.free or probe.implicit_split
+                else functools.partial(predict, planned))
+        placement = await _FirstPassReading.run(loop, reading, read)
+    except Exception as exc:
+        _dbg.warning("switch_engine: could not predict where '%s' keeps its weights (%s: %s); "
+                     "free RAM is not checked for this load", name, type(exc).__name__, exc)
+        return None
+    from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+    short = switch_admission.ram_shortfall(placement, HOST_RAM_HEADROOM_BYTES)
+    if short is None:
+        if (isinstance(placement, dict) and placement.get("ram_available") is None
+                and placement.get("cpu_read_bytes")):
+            _dbg.info("switch_engine: available RAM could not be read; admitting '%s' "
+                      "without a RAM check", name)
+        return None
+    mb = 1024 ** 2
+    if ram_ok:
+        _dbg.warning("switch_engine: loading '%s' on the user's confirmation although the "
+                     "~%s MB of weights the CPU reads need ~%s MB of RAM free and ~%s MB is "
+                     "free", name, short.read_bytes // mb, short.need_bytes // mb,
+                     short.available // mb)
+        return None
+    peers = await loop.run_in_executor(None, _same_model_peer_names, name)
+    _dbg.info("switch_engine: asking before loading '%s': ~%s MB of RAM needed, ~%s MB free%s",
+              name, short.need_bytes // mb, short.available // mb,
+              f", already held by {peers}" if peers else "")
+    return switch_admission.ram_short_confirm(name, short, peers)
+
+
 async def _switch_ask_peers(loop, probe: switch_admission.VramProbe,
                             budget: switch_admission.LoadBudget,
                             attempt: switch_admission.EvictionAttempt):
@@ -2764,7 +2888,10 @@ def _describe_load_placement(name: str, engine, evictions=()) -> str:
                        f" (full offload needs ~{need // mb} MB: weights "
                        f"{sizing.get('model_bytes', 0) // mb} + KV "
                        f"{sizing.get('kv_bytes', 0) // mb} + overhead "
-                       f"{sizing.get('overhead_bytes', 0) // mb})")
+                       f"{sizing.get('overhead_bytes', 0) // mb}")
+            if sizing.get("projector_bytes"):
+                detail += f", of which projector {sizing['projector_bytes'] // mb}"
+            detail += ")"
             if sizing.get("cause"):
                 detail += f" - {sizing['cause']}"
         elif sizing.get("mode") == "unmeasurable":
@@ -2812,15 +2939,96 @@ def _log_switch_placement(name: str, engine, evictions=()) -> None:
     at INFO (a Mixture-of-Experts load with routed experts in system RAM
     included)."""
     from localm.debuglog import logger as _dbg
-    from localm.inference.engine import placement_moves_layers
     line = "switch_engine: " + _describe_load_placement(name, engine, evictions)
-    placement = getattr(engine, "gpu_placement", None)
-    if (isinstance(placement, dict) and placement_moves_layers(placement)
-            and not _placement_as_configured(placement,
-                                             getattr(engine, "gpu_sizing", None))):
+    if _layers_moved_off_gpu(engine):
         _dbg.warning(line)
     else:
         _dbg.info(line)
+
+
+def _layers_moved_off_gpu(engine) -> bool:
+    """Whether fewer than all layers of *engine*'s load landed on the GPU
+    and that is not the configured placement (``_placement_as_configured``)."""
+    from localm.inference.engine import placement_moves_layers
+    placement = getattr(engine, "gpu_placement", None)
+    return (isinstance(placement, dict) and placement_moves_layers(placement)
+            and not _placement_as_configured(placement,
+                                             getattr(engine, "gpu_sizing", None)))
+
+
+def _experts_chosen_in_ram(engine) -> int:
+    """How many layers keep their routed experts in system RAM although the
+    configuration did not ask for it (``Engine.gpu_placement``'s
+    ``moe_cpu_layers`` with an auto-chosen ``n_cpu_moe``), else 0."""
+    placement = getattr(engine, "gpu_placement", None)
+    if not isinstance(placement, dict):
+        return 0
+    moe = placement.get("moe_cpu_layers")
+    if not (isinstance(moe, int) and moe > 0):
+        return 0
+    sizing = getattr(engine, "gpu_sizing", None)
+    if isinstance(sizing, dict) and sizing.get("mode") == "configured" \
+            and not sizing.get("n_cpu_moe_auto") \
+            and moe <= int(sizing.get("n_cpu_moe") or 0):
+        return 0
+    return moe
+
+
+_GB = 1024 ** 3
+
+
+def _announce_load_degraded(name: str, engine, on_status) -> None:
+    """Tell the waiting caller, through *on_status*, that the load of *name*
+    just committed runs partly on the CPU (``_layers_moved_off_gpu``, or the
+    routed experts of some layers in system RAM, ``_experts_chosen_in_ram``;
+    ``offloaded`` then counts the layers wholly on the GPU) or reads
+    its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk`` or
+    ``mmap_ram_short``), as a ``load_degraded`` status. Nothing for a load
+    that is not degraded or without *on_status*. A failure building or
+    sending the status is logged at debug and never fails the load."""
+    if on_status is None:
+        return
+    from localm.debuglog import logger as _dbg
+    try:
+        mmap_state = getattr(engine, "mmap_state", None)
+        mmap_state = mmap_state if isinstance(mmap_state, dict) else {}
+        from_disk = bool(mmap_state.get("mmap_cpu_from_disk")
+                         or mmap_state.get("mmap_ram_short"))
+        moe = _experts_chosen_in_ram(engine)
+        if not (_layers_moved_off_gpu(engine) or moe or from_disk):
+            return
+        placement = getattr(engine, "gpu_placement", None)
+        placement = placement if isinstance(placement, dict) else {}
+        offloaded = placement.get("gpu_layers_offloaded")
+        if moe and isinstance(offloaded, int):
+            offloaded = max(0, offloaded - moe)
+        read = mmap_state.get("mmap_cpu_read_bytes")
+        free = mmap_state.get("mmap_ram_available_bytes")
+        read_gb = (read / _GB if from_disk and isinstance(read, int)
+                   and isinstance(free, int) else None)
+        free_gb = free / _GB if read_gb is not None and isinstance(free, int) else None
+        from localm.inference.protocol import load_degraded_status
+        on_status(load_degraded_status(
+            name, offloaded, placement.get("gpu_layers_total"), read_gb, free_gb))
+    except Exception as exc:
+        _dbg.debug("switch_engine: the load_degraded status for '%s' was not "
+                   "sent (%s: %s)", name, type(exc).__name__, exc)
+
+
+def _announce_window_short(name: str, have, wanted, on_status) -> None:
+    """Tell the waiting caller, through *on_status*, that the context window
+    of *name* holds *have* tokens although *wanted* are needed, as a
+    ``window_short`` status. A failure building or sending it is logged at
+    debug and never fails the request."""
+    if on_status is None:
+        return
+    from localm.debuglog import logger as _dbg
+    try:
+        from localm.inference.protocol import window_short_status
+        on_status(window_short_status(int(have), int(wanted)))
+    except Exception as exc:
+        _dbg.debug("context: the window_short status for '%s' was not sent "
+                   "(%s: %s)", name, type(exc).__name__, exc)
 
 
 def _resolve_unnamed_model_name() -> str | None:
@@ -4596,22 +4804,153 @@ _bearer_scheme = HTTPBearer(auto_error=False)
 SESSION_COOKIE = "localm_session"
 
 
+# An unqualified or port-named session cookie, as older builds set them.
+_OLDER_SESSION_COOKIE = re.compile(rf"{SESSION_COOKIE}(_[0-9]{{1,5}})?")
+
+
+def _session_cookie_names(request) -> tuple[str, str]:
+    """This install's session cookie name for *request*'s scheme, and the one for
+    the other scheme (http, https)."""
+    from localm import sessions
+    from localm.config import instance_id
+    tag = hashlib.sha256(
+        f"localm-session-cookie:{instance_id()}:{sessions.data_folder_id()}".encode(
+            "utf-8", "surrogatepass")).hexdigest()[:12]
+    plain = f"{SESSION_COOKIE}_{tag}"
+    tls = f"{plain}_tls"
+    return (tls, plain) if request.url.scheme == "https" else (plain, tls)
+
+
 def session_cookie_name(request) -> str:
-    """Per-instance session cookie name. Browsers share cookies across ports of
-    one host, so the name carries the port the request arrived on; a request
-    with no explicit port uses the legacy ``SESSION_COOKIE``."""
-    try:
-        port = request.url.port
-    except ValueError:
-        port = None
-    return f"{SESSION_COOKIE}_{port}" if port else SESSION_COOKIE
+    """This install's session cookie name: ``SESSION_COOKIE`` plus a short hash
+    of ``config.instance_id()`` and the data folder (``sessions.data_folder_id``), with
+    ``_tls`` appended over https. Browsers share cookies across the ports of one
+    host, so the name is the install's and not the port's; http and https use two
+    names because a browser does not let an http response replace a Secure cookie
+    of the same name."""
+    return _session_cookie_names(request)[0]
+
+
+def _presented_session_cookies(request) -> dict[str, str]:
+    """The non-empty cookies in *request* under a session cookie name of this
+    install (either scheme) or of an older build. A cookie of another install with
+    its own name is never among them."""
+    names = set(_session_cookie_names(request))
+    return {n: v.strip() for n, v in request.cookies.items()
+            if (n in names or _OLDER_SESSION_COOKIE.fullmatch(n)) and v.strip()}
+
+
+def _older_build_choice(values) -> str:
+    """The session id that counts of *values*, the ones older builds' cookies carry:
+    the newest when every one is a live session, otherwise one that is not live."""
+    newest, issued = "", -1.0
+    for value in dict.fromkeys(values):
+        rec = _valid_session(value)
+        if rec is None:
+            return value
+        if rec["issued"] > issued:
+            newest, issued = value, rec["issued"]
+    return newest
 
 
 def session_cookie_value(request) -> str:
-    """The session id presented by *request*: the instance-specific cookie, else
-    the legacy unsuffixed one left by an older build."""
-    jar = request.cookies
-    return (jar.get(session_cookie_name(request)) or jar.get(SESSION_COOKIE) or "").strip()
+    """The session id presented by *request*. Under this install's own cookie name
+    only that one counts, live or not; without it the one under the other scheme's
+    name; without both: ``_older_build_choice``. "" when none is presented. Decided
+    once per request."""
+    chosen = getattr(request.state, "localm_session_id", None)
+    if isinstance(chosen, str):
+        return chosen
+    presented = _presented_session_cookies(request)
+    own, other = _session_cookie_names(request)
+    chosen = (presented.get(own) or presented.get(other)
+              or _older_build_choice(presented.values()))
+    request.state.localm_session_id = chosen
+    return chosen
+
+
+def _set_session_cookie(request, response, sid: str, others) -> None:
+    """Set this install's session cookie to *sid* on *response* (HttpOnly,
+    SameSite=Strict, Secure over https, kept for ``SESSION_MAX_AGE``) and delete
+    the cookies named in *others*."""
+    secure = request.url.scheme == "https"
+    own = session_cookie_name(request)
+    response.set_cookie(own, sid, httponly=True, secure=secure, samesite="strict",
+                        path="/", max_age=SESSION_MAX_AGE)
+    for name in others:
+        if name != own:
+            response.delete_cookie(name, path="/", httponly=True, secure=secure,
+                                   samesite="strict")
+
+
+def start_session(request, response, *, key_hash: Optional[str], **snapshot) -> str:
+    """Log this browser in: end every other session of this install the request
+    presents, except one under the other scheme's name that the same key minted,
+    mint a session (``sessions.create`` with *key_hash* and *snapshot*), set its
+    cookie on *response* and delete the cookies of the ended ones. Returns the
+    session id. Raises a 503 ``HTTPException``, with no session made, when the
+    presented sessions could not be ended or the new one not stored. Blocking."""
+    from localm import sessions
+    presented = _presented_session_cookies(request)
+    _own, other = _session_cookie_names(request)
+    ending = set(presented.values())
+    rec = sessions.lookup(presented.get(other))
+    if rec is not None and key_hash and rec["key_hash"] == key_hash:
+        ending.discard(presented[other])
+    ended = sessions.revoke_many(ending)
+    if ended is None:
+        raise HTTPException(503, "The earlier login of this browser could not be "
+                                 "ended, so it was not signed in. Try again.")
+    try:
+        sid = sessions.create(key_hash=key_hash, **snapshot)
+    except (OSError, ValueError) as e:
+        from localm.debuglog import logger as _dbg
+        _dbg.warning("could not store a browser login (%s)", e)
+        raise HTTPException(503, "The login could not be stored, so this browser was "
+                                 "not signed in. Try again.") from e
+    _set_session_cookie(request, response, sid,
+                        [n for n, v in presented.items() if v in ended])
+    return sid
+
+
+def move_session_to_own_name(request, response) -> bool:
+    """When the live session *request* is signed in with came under another name (an
+    older build's, or the other scheme's), set it under this install's own name on
+    *response*, end the other sessions older builds' cookies present and delete the
+    cookies of both. The other scheme's cookie is kept. False, with nothing changed,
+    when those sessions could not be ended. Blocking."""
+    from localm import sessions
+    presented = _presented_session_cookies(request)
+    own, other = _session_cookie_names(request)
+    if not presented or own in presented:
+        return True
+    sid = session_cookie_value(request)
+    presented.pop(other, None)
+    ended = sessions.revoke_many(set(presented.values()) - {sid})
+    if ended is None:
+        return False
+    _set_session_cookie(request, response, sid,
+                        [n for n, v in presented.items() if v == sid or v in ended])
+    return True
+
+
+def end_sessions(request, response) -> bool:
+    """Sign this browser out: end every session of this install *request* presents
+    and delete this install's cookies and theirs on *response*. False when the
+    store could not be read or written; the cookie the request is signed in with is
+    deleted then too. Blocking."""
+    from localm import sessions
+    presented = _presented_session_cookies(request)
+    own, other = _session_cookie_names(request)
+    ended = sessions.revoke_many(presented.values())
+    gone = {session_cookie_value(request)} if ended is None else ended
+    secure = request.url.scheme == "https"
+    for name in {own, *(n for n, v in presented.items() if n == other or v in gone)}:
+        response.delete_cookie(name, path="/", httponly=True, secure=secure,
+                               samesite="strict")
+    return ended is not None
+
+
 CSRF_HEADER = "X-CSRF-Token"
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 
@@ -5490,11 +5829,11 @@ def mount_gui_surface(app) -> bool:
         )
 
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
-                           keep_others: bool = False) -> dict:
+                           keep_others: bool = False, ram_ok: bool = False) -> dict:
         # Preemptive switch: a newer selection aborts an in-flight load rather
         # than waiting for the abandoned model to finish (see switch_engine).
         return await switch_engine(name, _build_engine, force=force, activate=activate,
-                                   keep_others=keep_others)
+                                   keep_others=keep_others, ram_ok=ram_ok)
 
     from localm.plugins.gui.web import attach_gui
     # Marks the GUI mounted before attaching; unless attach_gui returns, the routes
@@ -5548,11 +5887,54 @@ def _dbg_swallow(msg: str, *, level: str = "debug") -> None:
         pass
 
 
+def _end_private_media_runs() -> None:
+    """End the running generations that must leave nothing, before anything they need
+    is stopped."""
+    try:
+        from localm.media import held
+        held.end_private_runs()
+    except Exception:
+        _dbg_swallow("ending the running private generations failed (non-fatal)",
+                     level="warning")
+
+
+@contextmanager
+def _media_runs_again():
+    """Around a stop or restart: generations may run again when it did not end this
+    process."""
+    try:
+        yield
+    finally:
+        from localm.vram import MEDIA_CLOSING
+        MEDIA_CLOSING.clear()
+
+
+def _discard_held_media() -> None:
+    """Delete the generated media held for this run, once nothing that writes it is
+    left."""
+    try:
+        from localm.media import held
+        held.discard_all()
+    except Exception:
+        _dbg_swallow("removing generated media held for this run failed; the next start "
+                     "removes it", level="warning")
+
+
+def _finish_comgr_temp() -> None:
+    """Remove the empty temp folders this server's ended GPU processes left."""
+    try:
+        from localm import comgr_temp
+        comgr_temp.finish()
+    except Exception:
+        _dbg_swallow("removing the GPU runtime's empty temp folders failed (non-fatal)")
+
+
+@_media_runs_again()
 def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     """The stop sequence, WITHOUT the process exit.
 
-    Stops in-flight job children (both the GUI's and the coder plugin's own
-    background shell/agent jobs), closes every live GUI coder session
+    Ends the running private generations, stops in-flight job children (both the GUI's
+    and the coder plugin's own background shell/agent jobs), closes every live GUI coder session
     (waiting a few seconds at most), stops any localm-launched ComfyUI instance,
     unloads the model so the native context is freed cleanly (a hard exit
     while it is loaded segfaults during teardown), releases the shared
@@ -5574,6 +5956,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         _dbg_swallow("removing this instance's registry entry during shutdown "
                      "failed (non-fatal); it is reaped once the process is gone",
                      level="warning")
+    _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
     # provision, a ComfyUI setup): os._exit below bypasses atexit, the job worker
@@ -5686,6 +6069,8 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         _speech_mod.release_for_exit()
     except Exception:
         _dbg_swallow("speech worker release during shutdown failed (non-fatal)")
+    _discard_held_media()
+    _finish_comgr_temp()
     try:
         from localm import bugreport
         bugreport.disarm_crash_guard(instance_id=instance_id)
@@ -5840,9 +6225,9 @@ def _mark_fds_noninheritable() -> None:
         pass  # never let fd hygiene block the restart
 
 
-def _do_restart(*, update_watchdog: Optional[dict] = None,
-                port: Optional[int] = None,
-                instance_id: Optional[str] = None) -> None:
+@_media_runs_again()
+def _do_restart(*, port: Optional[int] = None,
+                instance_id: Optional[str] = None, update=None) -> None:
     """Restart this server IN PLACE. Unload the model FIRST (clean native
     teardown, like _do_shutdown - a hard re-exec while it is loaded can segfault),
     clear the crash marker so this intentional restart is not reported as a crash,
@@ -5860,22 +6245,16 @@ def _do_restart(*, update_watchdog: Optional[dict] = None,
     set by advertise()); it is pinned into the re-exec command line so "comes back
     on the same port" is TRUE rather than merely intended - see _restart_argv.
 
-    *update_watchdog*, when given (only by the post-update restart path - see
-    routes/admin.py's /api/update/apply), is a
-    ``{host, port, scheme, expect_version}`` dict describing this instance. A
-    DETACHED health-check watchdog is spawned right before the re-exec; it
-    polls the restarted instance's own /whoami and auto-rolls back if the
-    expected version never comes up healthy within its timeout. It is not spawned
-    when this restart's update steps rolled the update back: the previous version
-    starts instead, and it would be rolled back again under the running server. The
-    plain "restart the server" button (/v1/server/restart) calls this with no
-    update_watchdog, so it is entirely unaffected.
+    *update*, an ``updater_handoff.Prepared``, is handed over to the program the build
+    ships as the last act before the re-exec (:func:`_hand_off_update`); the re-exec'd
+    process waits for it at the gate of ``localm/__init__.py``.
 
     Free VRAM is captured BEFORE the teardown below so the wait after it (once
     every native free has been issued) can confirm the releases actually landed
     before re-exec spawns a fresh worker into them. Best-effort: an
     unmeasurable or wedged probe must not block a restart the user asked for,
     and vram_capacity() is itself deadline-bounded."""
+    _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
     # provision, a ComfyUI setup): os.execv below bypasses atexit, the job worker
@@ -6025,6 +6404,8 @@ def _do_restart(*, update_watchdog: Optional[dict] = None,
         released_embedder = _speech_mod.release_for_exit() or released_embedder
     except Exception:
         _dbg_swallow("speech worker release during restart failed (non-fatal)")
+    _discard_held_media()
+    _finish_comgr_temp()
 
     # Wait for the frees above to actually land before re-exec. The re-exec'd
     # process spawns a brand-new GGUF worker that constructs a fresh
@@ -6048,7 +6429,8 @@ def _do_restart(*, update_watchdog: Optional[dict] = None,
     # the update steps out at its own start (cli._core._update_steps_at_start).
     from localm import updater as _updater
     deferred = _updater.newer_version_installed()
-    rolled_back = False if deferred else _finish_pending_runtime_update()
+    if not deferred:
+        _finish_pending_runtime_update()
 
     try:
         from localm import bugreport
@@ -6094,32 +6476,29 @@ def _do_restart(*, update_watchdog: Optional[dict] = None,
     _mark_fds_noninheritable()
     _set_restart_env()
 
-    if update_watchdog and rolled_back:
-        from localm.debuglog import logger as _dbg
-        _dbg.info("update health check not started: the update to %s was rolled back during "
-                  "this restart", update_watchdog.get("expect_version"))
-    elif update_watchdog:
-        # Spawned as the LAST step before execv: the watchdog's own timeout
-        # clock starts when its process begins executing, so spawning as late as
-        # possible keeps that clock closest to the actual restart moment.
-        try:
-            from localm import updater
-            updater.spawn_health_watchdog(
-                host=update_watchdog["host"], port=update_watchdog["port"],
-                scheme=update_watchdog.get("scheme", "http"),
-                expect_version=update_watchdog["expect_version"],
-                relaunch_argv=_restart_argv(port))
-        except Exception as e:
-            # spawn_health_watchdog() already never raises; this is
-            # belt-and-suspenders so even a malformed dict here can never block
-            # the restart itself. Logged rather than silenced.
-            try:
-                from localm.debuglog import logger as _dbg
-                _dbg.warning("update watchdog not started: %s", e)
-            except Exception:
-                pass
-
+    if update is not None:
+        _hand_off_update(update, port)
     _execv_restart(port, instance_id, update_steps_done=not deferred)
+
+
+def _hand_off_update(prepared, port: Optional[int]) -> None:
+    """Hand the prepared update over (``updater_handoff.hand_off``) and mark the coming
+    re-exec as the process that goes on with it. When that fails, the update is
+    discarded, the reason is written where Settings shows it, and the restart loads
+    this version again."""
+    from localm import updater_handoff
+    from localm.debuglog import logger as _dbg
+    try:
+        updater_handoff.hand_off(prepared, mode="server",
+                                 confirmed=[p["key"] for p in prepared.processes],
+                                 watch=prepared.watch, relaunch=_restart_argv(port),
+                                 say=_dbg.info)
+    except Exception as e:
+        _dbg.warning("the update to %s was not started: %s", prepared.new, e)
+        updater_handoff.note_failed(prepared, f"The update to {prepared.new} was not "
+                                              f"started: {e}")
+        return
+    os.environ["LOCALM_UPDATE_PRIMARY"] = prepared.id
 
 
 def _finish_pending_runtime_update() -> bool:
@@ -6253,19 +6632,28 @@ def _restart_for_pending_update_steps(app) -> None:
 def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                    update_steps_done: bool = False) -> None:
     """Remove this instance's own registry entry, then re-exec this server with
-    os.execv. The re-exec'd process registers under a new instance id. When
-    os.execv raises, the entry is written back and the error re-raised.
+    os.execve. The re-exec'd process registers under a new instance id. When
+    os.execve raises, the entry is written back and the error re-raised.
 
-    With *update_steps_done* (this restart carried out the pending update
-    steps, :func:`_finish_pending_runtime_update`), ``LOCALM_UPDATE_STEPS_DONE``
-    is set to the installed version for the re-exec'd process, whose start-up
-    then does not repeat them; it is removed again when os.execv raises."""
+    The re-exec'd process gets a copy of this process's environment with two more
+    variables; ``os.environ`` itself is not changed, so a child another thread starts
+    meanwhile gets neither. With *update_steps_done* (this restart carried out the
+    pending update steps, :func:`_finish_pending_runtime_update`),
+    ``LOCALM_UPDATE_STEPS_DONE`` is the installed version, and its start-up then does
+    not repeat them. ``LOCALM_RESTARTED_FROM`` is ``<pid>-<start>`` of this process:
+    the re-exec'd one writes it into its file at the gate of ``localm/__init__.py``,
+    which removes the variable, so that an update matches it to the server it
+    restarted from."""
     import os
     import sys
 
-    from localm import _version, instances
+    from localm import _version, instances, procs
+    env = dict(os.environ)
     if update_steps_done:
-        os.environ["LOCALM_UPDATE_STEPS_DONE"] = _version.read_version()
+        env["LOCALM_UPDATE_STEPS_DONE"] = _version.read_version()
+    me = procs.current()
+    if me is not None:
+        env["LOCALM_RESTARTED_FROM"] = f"{me.pid}-{me.start}"
     removed = None
     try:
         removed = instances.unregister_own(instance_id)
@@ -6274,9 +6662,8 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
                      "failed (non-fatal); `localm ps` may list it until it is "
                      "reaped", level="warning")
     try:
-        os.execv(sys.executable, _execv_argv(_restart_argv(port)))
+        os.execve(sys.executable, _execv_argv(_restart_argv(port)), env)
     except BaseException:
-        os.environ.pop("LOCALM_UPDATE_STEPS_DONE", None)
         try:
             instances.restore_own(removed)
         except Exception:
@@ -6285,20 +6672,18 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         raise
 
 
-def _request_restart(delay: float = 0.25, *, update_watchdog: Optional[dict] = None,
-                     port: Optional[int] = None,
-                     instance_id: Optional[str] = None) -> None:
+def _request_restart(delay: float = 0.25, *, port: Optional[int] = None,
+                     instance_id: Optional[str] = None, update=None) -> None:
     """Run _do_restart shortly after returning, so the 200 response flushes to the
-    client before the process re-execs (mirrors _request_shutdown). *update_watchdog*,
-    *port*, and *instance_id* are forwarded to _do_restart unchanged - see its
+    client before the process re-execs (mirrors _request_shutdown). *port*,
+    *instance_id* and *update* are forwarded to _do_restart unchanged - see its
     docstring."""
     import threading
     import time as _t
 
     def _run():
         _t.sleep(delay)
-        _do_restart(update_watchdog=update_watchdog, port=port,
-                   instance_id=instance_id)
+        _do_restart(port=port, instance_id=instance_id, update=update)
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -6358,6 +6743,30 @@ def _init_session_audit():
     return AppContext(recorder=_session_recorder)
 
 
+def _remove_leftovers(app: FastAPI) -> None:
+    """Remove what earlier localm processes left: generated media that was not to be
+    kept and empty GPU temp folders. A private ComfyUI job one of them left
+    unfinished is told to the owner, on the console and in the activity list (which
+    no scoped key sees there: its owner is nobody's id), until the app showed it."""
+    def tell(text: str, note) -> None:
+        from localm.auth import any_key_configured
+        from localm.console import console
+        from localm.media import held
+        console.print(text, style="yellow", markup=False)
+        jobs = getattr(app.state, "jobs", None)
+        if jobs is not None:
+            jobs.add_note("imagine", text,
+                          held.OWNER_ONLY if any_key_configured() else None,
+                          lambda: held.dismiss_note(note))
+    try:
+        from localm.media import held
+        held.sweep_leftovers(tell)
+    except Exception:
+        _dbg_swallow("removing generated media left by an earlier run failed", level="warning")
+    from localm import comgr_temp
+    comgr_temp.sweep()
+
+
 def _make_lifespan():
     """The app's lifespan. Startup publishes the running loop (_server_loop),
     sweeps expired browser sessions, installs the asyncio exception handler,
@@ -6390,7 +6799,8 @@ def _make_lifespan():
             _sessions.sweep()
         except Exception:
             from localm.debuglog import logger as _dbg
-            _dbg.debug("session sweep at startup failed (non-fatal)", exc_info=True)
+            _dbg.warning("session sweep at startup failed", exc_info=True)
+        await asyncio.get_running_loop().run_in_executor(None, _remove_leftovers, app)
         # Route an uncaught asyncio task exception through the bug reporter
         # instead of a silent "Task exception was never retrieved". Skipped under
         # pytest so the test runner keeps its own loop handling.
@@ -7046,11 +7456,11 @@ def _messages_prompt_text(messages: list) -> str:
     )
 
 
-def _debug_prompt_dump(messages: list) -> str:
-    """One line per message: index, role, and its text; non-text content parts
-    (e.g. an image) are named, not embedded."""
+def _debug_prompt_lines(messages: list) -> list[str]:
+    """The text of each message, one string per message (role and content);
+    non-text content parts (e.g. an image) are named, not embedded."""
     lines = []
-    for i, m in enumerate(messages):
+    for m in messages:
         content = m.get("content")
         if isinstance(content, str):
             text = content
@@ -7062,23 +7472,70 @@ def _debug_prompt_dump(messages: list) -> str:
                 elif isinstance(p, dict):
                     parts.append(f"<{p.get('type', 'non-text')}>")
             text = " ".join(parts)
-        lines.append(f"[{i}] {m.get('role', '?')}: {text}")
-    return "\n".join(lines)
+        lines.append(f"{m.get('role', '?')}: {text}")
+    return lines
+
+
+def _debug_prompt_dump(messages: list, start: int = 0) -> str:
+    """One line per message from index *start*: index, role, and its text;
+    non-text content parts (e.g. an image) are named, not embedded."""
+    lines = _debug_prompt_lines(messages)
+    return "\n".join(f"[{i}] {lines[i]}" for i in range(start, len(lines)))
+
+
+_PROMPT_DUMP_HISTORY_MAX = 8
+_prompt_dump_lock = threading.Lock()
+_prompt_dump_history: collections.deque[list[str]] =collections.deque(
+    maxlen=_PROMPT_DUMP_HISTORY_MAX)
+
+
+def _prompt_dump_delta(lines: list[str]) -> tuple[int, str]:
+    """(count of leading messages identical to the longest earlier logged
+    request, hash of that shared prefix). (0, "") when no earlier request is a
+    prefix of *lines*. Records *lines* as the newest logged request in place of
+    the one it extends."""
+    digests = [hashlib.sha256(line.encode("utf-8", "replace")).hexdigest()
+               for line in lines]
+    with _prompt_dump_lock:
+        best = None
+        for prev in _prompt_dump_history:
+            n = len(prev)
+            if n and n < len(digests) and prev == digests[:n]:
+                if best is None or n > len(best):
+                    best = prev
+        if best is not None:
+            _prompt_dump_history.remove(best)
+        _prompt_dump_history.append(digests)
+    if best is None:
+        return 0, ""
+    return len(best), best[-1][:12]
 
 
 def _log_assembled_prompt(messages: list, raw_prompt: Optional[str] = None) -> None:
     """Debug-log the messages about to reach the backend, or with *raw_prompt*
-    that raw completion prompt, content-gated on debug_content_enabled(). See
-    test_assembled_prompt_debug_capture.py."""
+    that raw completion prompt, content-gated on debug_content_enabled(). A
+    request that extends an earlier logged request (its leading messages equal
+    that request's messages and it has more) logs a
+    note naming how many are unchanged (and the hash of the last of them),
+    then only the messages after them; any other request logs every message.
+    See test_assembled_prompt_debug_capture.py."""
     from localm.debuglog import debug_content_enabled, logger as _dbg
     if not debug_content_enabled():
         return
     if raw_prompt is not None:
         _dbg.debug("raw completion prompt (%d character(s), no chat template):\n%s",
                    len(raw_prompt), raw_prompt)
+        return
+    same, digest = _prompt_dump_delta(_debug_prompt_lines(messages))
+    if same:
+        _dbg.debug("assembled chat prompt (%d message(s)):\n"
+                   "[0..%d] unchanged since an earlier logged request (message %d hash %s); "
+                   "new messages follow\n%s",
+                   len(messages), same - 1, same - 1, digest,
+                   _debug_prompt_dump(messages, same))
     else:
         _dbg.debug("assembled chat prompt (%d message(s)):\n%s",
-                    len(messages), _debug_prompt_dump(messages))
+                   len(messages), _debug_prompt_dump(messages))
 
 
 def _log_chat_reply(reply: str, finish_reason: str = "stop") -> None:
@@ -7299,18 +7756,39 @@ PREP_KEEPALIVE_S = 15.0
 
 
 class PrepProgress:
-    """The live status text of one chat request's preparation phase.
+    """The status of one chat request's preparation phase.
 
-    ``set`` and ``wait_changed`` must be called on the event loop thread."""
+    ``text`` is the latest status. ``take`` hands out what still has to be
+    sent: a plain status replaces an unsent plain status (the latest wins),
+    while a warn-coded status (``protocol.WARN_STATUS_CODES``) is queued and
+    taken once, in order, however soon the next status follows.
+
+    ``set``, ``take`` and ``wait_changed`` must be called on the event loop
+    thread."""
 
     def __init__(self) -> None:
         self.text: Optional[str] = None
+        self._queue: list[str] = []
         self._changed = asyncio.Event()
 
     def set(self, text: str) -> None:
-        if text != self.text:
-            self.text = text
-            self._changed.set()
+        if text == self.text:
+            return
+        self.text = text
+        if (self._queue and not is_warn_status(self._queue[-1])
+                and not is_warn_status(text)):
+            self._queue[-1] = text
+        else:
+            self._queue.append(text)
+        self._changed.set()
+
+    def pending(self) -> bool:
+        """True while a status has been set and not yet taken."""
+        return bool(self._queue)
+
+    def take(self) -> Optional[str]:
+        """The oldest status not yet taken, or None."""
+        return self._queue.pop(0) if self._queue else None
 
     async def wait_changed(self, task: asyncio.Future, timeout: float) -> None:
         """Return when the text changes, *task* finishes, or *timeout* passes."""
@@ -7412,15 +7890,17 @@ async def stream_after_prep(
         yield f"data: {role.model_dump_json()}\n\n"
         shown: Optional[str] = None
         while True:
-            if progress.text is not None and progress.text != shown:
-                shown = progress.text
-                status = ChatChunk.status_chunk(shown, model_id, chunk_id, ts)
-                yield f"data: {status.model_dump_json()}\n\n"
+            if progress.pending():
+                taken = progress.take()
+                if taken is not None and taken != shown:
+                    shown = taken
+                    status = ChatChunk.status_chunk(shown, model_id, chunk_id, ts)
+                    yield f"data: {status.model_dump_json()}\n\n"
                 continue
             if task.done():
                 break
             await progress.wait_changed(task, PREP_KEEPALIVE_S)
-            if not task.done() and progress.text == shown:
+            if not task.done() and not progress.pending():
                 yield ": keepalive\n\n"
         try:
             prepared = task.result()
@@ -8352,10 +8832,12 @@ async def grow_context_window(engine, tokens: int, *,
     capacity = engine.context_capacity()
     if not (isinstance(capacity, int) and capacity < target):
         return engine
+    name = next((n for n, e in _engines.items() if e is engine), None)
     failed = getattr(engine, "context_grow_failed", None)
     if isinstance(failed, int) and target >= failed:
+        if name is not None:
+            _announce_window_short(name, capacity, target, on_status)
         return engine
-    name = next((n for n, e in _engines.items() if e is engine), None)
     if name is None:
         return engine
     _dbg.info("context: '%s' has a %s-token window and a request needs %s; "
@@ -8403,6 +8885,8 @@ async def grow_context_window(engine, tokens: int, *,
         answering.context_grow_failed = target
         _dbg.info("context: reloading '%s' did not grow its %s-token window; not "
                   "reloading it again for a window of %s or more", name, capacity, target)
+        _announce_window_short(name, new_capacity if isinstance(new_capacity, int)
+                               else capacity, target, on_status)
     return answering
 
 
@@ -8843,6 +9327,36 @@ def _capability_route_header(route, placement=None) -> dict:
     return {"X-Localm-Model-Routing": blob}
 
 
+# The X-Localm-Memory value stays below this many bytes.
+MEMORY_HEADER_BYTES = 4096
+# The encoded bytes each text of that header may take, the first that fits.
+_MEMORY_HEADER_TEXT_BYTES = (200, 100, 40)
+
+
+def _cut_for_header(text: str, room: int) -> str:
+    """*text* cut so that its JSON form takes at most *room* bytes, a cut marked with
+    "..." at the end."""
+    if len(text) <= room and len(json.dumps(text)) - 2 <= room:
+        return text
+    out, size = [], 3
+    for ch in text[:room]:
+        size += len(json.dumps(ch)) - 2
+        if size > room:
+            break
+        out.append(ch)
+    return "".join(out).rstrip() + "..." if room >= 3 else ""
+
+
+def _cut_texts(value, room: int):
+    """*value* (JSON data) with every ``text`` string in it cut to *room* bytes."""
+    if isinstance(value, list):
+        return [_cut_texts(v, room) for v in value]
+    if isinstance(value, dict):
+        return {k: _cut_for_header(v, room) if k == "text" and isinstance(v, str)
+                else _cut_texts(v, room) for k, v in value.items()}
+    return value
+
+
 def _memory_used_header(ctx) -> dict:
     """Observability: render the memory plugin's per-turn recall (stashed in
     ``ctx.state`` by its inlet) into a response-header dict so a client can show a
@@ -8851,8 +9365,11 @@ def _memory_used_header(ctx) -> dict:
     for this turn (plugin disabled, privacy mode, recall off). The value is
     compact ASCII JSON, header-safe: ``{"n":<int>,"degrade":<reason|null>,"items":
     [{"id","text","source","kind"}...],"saved":{"text","status"}}`` (``saved`` only
-    when the message asked to remember something) - json.dumps(ensure_ascii=True)
-    escapes newlines and non-ASCII, so the blob is a single header-legal line."""
+    when the message asked to remember something; with several facts it holds
+    ``"facts":[{"text","status"}...]`` in place of ``text``) -
+    json.dumps(ensure_ascii=True) escapes newlines and non-ASCII, so the blob is a
+    single header-legal line. Each text is cut (``_cut_for_header``) so that the
+    whole value stays under MEMORY_HEADER_BYTES."""
     if ctx is None:
         return {}
     state = getattr(ctx, "state", {})
@@ -8867,7 +9384,13 @@ def _memory_used_header(ctx) -> dict:
     if saved is not None:
         payload["saved"] = saved
     try:
-        blob = json.dumps(payload, ensure_ascii=True, separators=(",", ":"))
+        for room in _MEMORY_HEADER_TEXT_BYTES:
+            blob = json.dumps(_cut_texts(payload, room), ensure_ascii=True,
+                              separators=(",", ":"))
+            if len(blob) < MEMORY_HEADER_BYTES:
+                return {"X-Localm-Memory": blob}
+        blob = json.dumps(_cut_texts({**payload, "items": []}, 0), ensure_ascii=True,
+                          separators=(",", ":"))
     except (TypeError, ValueError):
         return {}
     return {"X-Localm-Memory": blob}

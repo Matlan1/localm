@@ -67,25 +67,40 @@ def bad_args_message(name: str, tool_def, args: dict) -> Optional[str]:
     except (TypeError, ValueError):
         return None
     names = [p for p in list(sig.parameters)[1:] if not p.startswith("_")]
+    accepts_any = any(p.kind is inspect.Parameter.VAR_KEYWORD
+                      for p in sig.parameters.values())
+    declared = _params(tool_def)
+    # A function that takes **kwargs (an MCP or plugin tool) binds whatever is
+    # sent, so the required flags of its declared parameters are the check.
+    declared_missing = [
+        p for p, meta in declared.items()
+        if accepts_any and isinstance(meta, dict) and meta.get("required")
+        and not p.startswith("_") and p not in args]
     try:
         sig.bind(None, **args)
-        return None
+        if not declared_missing:
+            return None
     except TypeError:
         pass
     required = [p for p in names
                 if sig.parameters[p].default is inspect.Parameter.empty
                 and sig.parameters[p].kind not in (inspect.Parameter.VAR_KEYWORD,
                                                    inspect.Parameter.VAR_POSITIONAL)]
-    accepts_any = any(p.kind is inspect.Parameter.VAR_KEYWORD
-                      for p in sig.parameters.values())
     missing = [p for p in required if p not in args]
     unknown = [] if accepts_any else [k for k in args if k not in sig.parameters]
+    if accepts_any:
+        missing += [p for p in declared_missing if p not in missing]
+        names = [p for p in declared if not p.startswith("_")] or names
+        unknown = [k for k in args if declared and k not in declared]
     sent = ", ".join(args) if args else "nothing"
     lines = [f"{name} was not run: its arguments do not fit the tool. You sent: {sent}."]
     if missing:
         lines.append(f"Missing: {', '.join(missing)}.")
     if unknown:
         lines.append(f"Unknown: {', '.join(unknown)}. {name} takes: {', '.join(names)}.")
+    if len(missing) == 1 and len(unknown) == 1:
+        lines.append(f"You sent `{unknown[0]}`; the tool wants `{missing[0]}`. "
+                     "Send it under that name.")
     from .prompts import _example_args
     example = json.dumps({"name": name, "args": _example_args(name, tool_def)},
                          ensure_ascii=False)

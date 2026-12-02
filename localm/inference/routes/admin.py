@@ -11,6 +11,7 @@ import asyncio
 import re
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from starlette.concurrency import run_in_threadpool
 
 import localm.inference.http_server as _hs
 from localm import scopes
@@ -19,7 +20,7 @@ from localm.inference.errors import format_localm_error
 
 
 def _watchdog_probe_host(bind_host) -> str:
-    """The address the post-update health watchdog should probe: a wildcard bind
+    """The address the update program asks for the new version: a wildcard bind
     (0.0.0.0 / :: / unset) is not itself connectable, so it is mapped to the
     loopback it covers; a concrete single-interface bind is used AS-IS, since
     that is the only address it answers on.
@@ -53,6 +54,10 @@ _BUG_REPORT_SAVE_TIMEOUT_S = 2 * _BUG_REPORT_OWN_WORK_TIMEOUT_S
 # independently; this is 2x that pair.
 _BUG_REPORT_UPLOAD_TIMEOUT_S = 60.0
 
+#: Seconds within which a second press of Update confirms the processes it ends; then
+#: the update the first press prepared is discarded.
+_UPDATE_CONFIRM_S = 600.0
+
 
 def _strip_unreleased(markdown: str) -> str:
     """Return *markdown* with the ``[Unreleased]`` section (and its link-reference
@@ -74,6 +79,32 @@ def _strip_unreleased(markdown: str) -> str:
     return "".join(ln for ln in kept if not _UNRELEASED_LINKDEF.match(ln))
 
 
+async def _saved_report_response(save, show, what: str) -> dict:
+    """Run *save* (blocking; returns the saved path or None) off the event loop and
+    return the save routes' response: the file's name, path and text, with the
+    digest the send route checks. When the file cannot be read back, its text and
+    digest are left out. HTTPException 500 when nothing was saved, 504 when saving
+    took too long, both naming *what* was being saved."""
+    from localm import bugreport
+    try:
+        path = await run_in_threadpool_bounded(save, timeout=_BUG_REPORT_SAVE_TIMEOUT_S)
+    except ThreadCallTimeout as e:
+        raise HTTPException(504, f"Saving the {what} timed out: {e}") from e
+    if path is None:
+        # A failed save must not report success.
+        raise HTTPException(500, f"Could not save the {what} to disk.")
+    result = {"saved": True, "filename": path.name,
+              "path": show(path),
+              "maintainer": bugreport.MAINTAINER_EMAIL}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return result
+    result["report_markdown"] = text
+    result["report_sha256"] = bugreport.report_digest(text)
+    return result
+
+
 def register(app: FastAPI, ctx) -> None:
     require_scope = _hs.require_scope
     _request_shutdown = _hs._request_shutdown
@@ -84,9 +115,13 @@ def register(app: FastAPI, ctx) -> None:
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def server_shutdown_ep():
         """Stop this server cleanly (owner / config-write scope). Loaded models
-        are unloaded before the process exits. Returns ``{"stopping": true}``."""
+        are unloaded before the process exits. Returns ``{"stopping": true}``, with
+        ``wait_s`` when a private generation is running: the seconds the stop waits
+        at most until it ended."""
+        from localm.media import held
+        wait = await run_in_threadpool(held.private_run_wait)
         _request_shutdown(instance_id=getattr(app.state, "instance_id", None))
-        return {"stopping": True}
+        return {"stopping": True, **({"wait_s": wait} if wait else {})}
 
     @app.post("/v1/server/restart",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -160,27 +195,35 @@ def register(app: FastAPI, ctx) -> None:
                 stall_stacks=recent_stall_stacks(),
                 scrub=None if show is str else show)
 
-        try:
-            path = await run_in_threadpool_bounded(
-                _save, timeout=_BUG_REPORT_SAVE_TIMEOUT_S)
-        except ThreadCallTimeout as e:
-            raise HTTPException(504, f"Saving the bug report timed out: {e}") from e
-        if path is None:
-            # A failed save must not report success.
-            raise HTTPException(500, "Could not save the bug report to disk.")
-        result = {"saved": True, "filename": path.name,
-                  "path": show(path),
-                  "maintainer": bugreport.MAINTAINER_EMAIL}
-        # The saved text for review and download, with the digest the send route
-        # checks. When it cannot be read back, neither is returned: the file is on
-        # disk, and the report cannot be sent from the GUI.
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
-            return result
-        result["report_markdown"] = text
-        result["report_sha256"] = bugreport.report_digest(text)
-        return result
+        return await _saved_report_response(_save, show, "bug report")
+
+    @app.post("/api/feedback",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def save_feedback_ep(body: dict, request: Request):
+        """Save feedback or a suggestion from the GUI and return it for review.
+        Never sends.
+
+        *body* is ``{"kind": "feedback" | "suggestion", "text": ...}``. Saves an
+        editable markdown file with that text and the localm version, nothing
+        else, and returns ``filename``, ``path``, ``maintainer``,
+        ``report_markdown`` and ``report_sha256`` as ``POST /api/bug-report``
+        does; sending is ``POST /api/bug-report/send`` with that filename and
+        digest. For a caller other than the local operator the text is
+        path-scrubbed before it is saved. 400 for another kind or an empty text,
+        500 when the file cannot be written, 504 when saving takes too long.
+        Requires the owner or config-write scope, and a same-origin request."""
+        from localm import bugreport
+        kind, text = body.get("kind"), body.get("text")
+        if not isinstance(kind, str) or kind not in bugreport.FEEDBACK_KINDS:
+            raise HTTPException(400, 'kind must be "feedback" or "suggestion".')
+        if not isinstance(text, str) or not bugreport.feedback_text(text):
+            raise HTTPException(400, "Please write something before sending.")
+        show = _hs.path_formatter(request)
+
+        def _save():
+            return bugreport.save_feedback(text, kind, scrub=None if show is str else show)
+
+        return await _saved_report_response(_save, show, kind)
 
     @app.post("/api/bug-report/send",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
@@ -188,7 +231,8 @@ def register(app: FastAPI, ctx) -> None:
         """Upload a report the user has reviewed, as a GitHub issue via the
         configured proxy.
 
-        *body* names a report saved by ``POST /api/bug-report``: ``filename``
+        *body* names a report saved by ``POST /api/bug-report`` or ``POST
+        /api/feedback``, whose kind is sent with it: ``filename``
         and ``sha256``, the ``report_sha256`` that route returned. The saved
         file is uploaded only when its current text has that digest, so what is
         sent is the text the user was shown, without its closing edit note;
@@ -225,12 +269,13 @@ def register(app: FastAPI, ctx) -> None:
                 409, "The saved report changed after it was shown. Review it again "
                      "before sending.")
         title = bugreport.report_title_from_markdown(text)
+        kind = bugreport.saved_report_kind(filename)
         result: dict = {"filename": filename, "maintainer": bugreport.MAINTAINER_EMAIL}
 
         # Off the event loop: a blocking HTTPS POST to the upload proxy on
         # upload_report's own 15s socket timeout.
         def _upload():
-            return bugreport.upload_report(title, text, send_anyway=send_anyway)
+            return bugreport.upload_report(title, text, send_anyway=send_anyway, kind=kind)
 
         try:
             up = await run_in_threadpool_bounded(
@@ -262,7 +307,8 @@ def register(app: FastAPI, ctx) -> None:
             result["upload_stage"] = "upload"
             result["upload_message"] = (
                 "The upload did not complete in time. The report is saved - "
-                "you can retry, or download it and send it by hand.")
+                "you can retry, or download it and send it by hand."
+                if kind == "bug" else "The upload did not complete in time.")
             # Not str(e): ThreadCallTimeout's message names the offloaded callable
             # by __qualname__, which the client has no use for. The budget and the
             # callable are already logged at WARNING by run_in_threadpool_bounded.
@@ -272,7 +318,7 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/api/issues", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
     async def issues_ep():
-        """The bug reports this install filed, each looked up by number through
+        """The reports this install filed, each looked up by number through
         the proxy. Rows are ``{number, title, state, closed_at, html_url}``; a row
         whose lookup failed, or that the lookup's time budget did not reach,
         carries ``error`` instead of ``state``. ``persisted`` is False when the
@@ -343,38 +389,102 @@ def register(app: FastAPI, ctx) -> None:
         with discover.torch_probes_held(), probe_daemon_held():
             return fn(*args, **kwargs)
 
-    def _restart_after_apply(res: dict) -> None:
-        """Restart in place after a successful apply so the swapped code loads,
-        except for a setup-class update, which needs the setup script
-        (setup.bat or setup.sh) re-run by the user. Sets ``res["restarting"]`` when it restarts."""
-        if res.get("klass") == "setup":
-            return
-        # This is the only restart trigger that transitions automatically with no
-        # user watching, so it carries a post-restart health watchdog. Built from
-        # app.state (set by advertise()); with no instance_port the watchdog stays
-        # None and the restart proceeds unwatched.
-        watchdog = None
+    #: Held while an update is prepared through the program its build ships.
+    _handing = asyncio.Lock()
+
+    def _discard(prepared) -> None:
+        """Delete what *prepared* holds; a failure is logged."""
+        try:
+            prepared.discard()
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("the prepared update to %s could not be deleted: %s",
+                         prepared.new, e)
+
+    def _expire(armed) -> None:
+        """Disarm the owner's first press *armed* (``app.state.update_confirm``) once
+        :data:`_UPDATE_CONFIRM_S` has passed and no press took it, and discard what it
+        prepared, in a thread."""
+        if getattr(app.state, "update_confirm", None) is armed:
+            app.state.update_confirm = None
+            asyncio.get_running_loop().run_in_executor(None, _discard, armed[3])
+
+    async def _with_applier(request: Request, asset_id, **kwargs):
+        """:func:`_hand_over` for one press at a time: 409 while another press is
+        preparing an update or one was handed over, with the reply's notes, files and
+        error shown to this caller as :func:`path_formatter` does."""
+        if _handing.locked() or getattr(app.state, "update_handed_off", False):
+            raise HTTPException(409, "An update of localm is already being started.")
+        async with _handing:
+            res = await _hand_over(request, asset_id, **kwargs)
+        if res is not None:
+            show = _hs.path_formatter(request)
+            for key in ("notes", "edited"):
+                res[key] = [show(v) for v in res.get(key) or ()]
+            if res.get("error"):
+                res["error"] = show(res["error"])
+        return res
+
+    async def _hand_over(request: Request, asset_id, **kwargs):
+        """Install the build *asset_id* through the program it ships
+        (``localm.updater_handoff``): prepare and check it, then restart into it. When
+        other processes of localm run, an owner's first press answers ``{applied: false,
+        needs_confirmation: "processes", processes, error}`` naming them and keeps the
+        prepared update; the owner's second press for the same build within
+        :data:`_UPDATE_CONFIRM_S` that finds the same processes is the agreement to end
+        them, and uses what was prepared; once that window has passed, what the first press
+        prepared is discarded (:func:`_expire`). Anyone else gets 403, and the owner's first press
+        stays armed: only an owner's press uses or discards it. Raises LocalmError or
+        ``updater.UnverifiedBuild``."""
+        import time as _time
+
+        from localm import updater_handoff
+        target = (asset_id, kwargs.get("target_version"))
+        owner = _hs.caller_is_operator(request)
+        asked = getattr(app.state, "update_confirm", None) if owner else None
+        if owner:
+            app.state.update_confirm = None
+        prepared = None
+        if asked and asked[1] == target and _time.monotonic() - asked[2] < _UPDATE_CONFIRM_S:
+            prepared = await asyncio.to_thread(updater_handoff.look_around, asked[3])
+        elif asked:
+            asked[3].discard()
+        if prepared is None:
+            prepared = await asyncio.to_thread(_probes_held, updater_handoff.prepare,
+                                               asset_id, **kwargs)
+        keys = sorted(p["key"] for p in prepared.processes)
+        if keys:
+            if not owner:
+                prepared.discard()
+                raise HTTPException(403, "Ending the other processes of localm for an update "
+                                         "requires an owner (admin) key.")
+            if not (asked and asked[3] is prepared and asked[0] == keys):
+                armed = (keys, target, _time.monotonic(), prepared)
+                app.state.update_confirm = armed
+                asyncio.get_running_loop().call_later(_UPDATE_CONFIRM_S, _expire, armed)
+                return {"applied": False, "needs_confirmation": "processes",
+                        "processes": prepared.processes,
+                        "error": f"The update to {prepared.new} restarts or ends these "
+                                 "processes of localm: "
+                                 f"{updater_handoff.describe(prepared.processes)}. A server "
+                                 "restarts into the new version by itself; a chat or a command "
+                                 "ends; an MCP server is started again by its client. The "
+                                 "same request again restarts or ends them and updates."}
         port = getattr(app.state, "instance_port", None)
-        new_version = res.get("version")
-        if port and new_version:
-            watchdog = {
-                "host": _watchdog_probe_host(getattr(app.state, "bind_host", None)),
-                "port": port,
-                "scheme": getattr(app.state, "instance_scheme", None) or "http",
-                "expect_version": new_version,
-            }
-        else:
-            from localm.debuglog import logger
-            logger.warning(
-                "update applied but the instance has no bind port/version to "
-                "probe (never fully advertised); restarting WITHOUT a health "
-                "watchdog")
-        # Pin the port we are bound to into the re-exec, so the new process comes
-        # back on the same port the watchdog probes. Without it the restart re-runs
-        # pick_port() and can bind a different one.
-        _request_restart(update_watchdog=watchdog, port=port,
-                         instance_id=getattr(app.state, "instance_id", None))
-        res["restarting"] = True
+        prepared.watch = {"host": _watchdog_probe_host(getattr(app.state, "bind_host", None)),
+                          "port": port,
+                          "scheme": getattr(app.state, "instance_scheme", None) or "http"}
+        app.state.update_handed_off = True
+        kept = getattr(app.state, "update_confirm", None)
+        if kept is not None and kept[3] is not prepared:
+            app.state.update_confirm = None
+            kept[3].discard()
+        _request_restart(port=port, instance_id=getattr(app.state, "instance_id", None),
+                         update=prepared)
+        return {"applied": True, "version": prepared.new, "restarting": True,
+                "handed_off": True, "verified": prepared.verified,
+                "verify_reason": prepared.verify_reason, "downgrade": prepared.downgrade,
+                "edited": prepared.edited, "notes": prepared.notes, "available": True}
 
     async def _apply_selected(request: Request, body: dict):
         """Install the release ``body["version"]``, OWNER only. Its asset and
@@ -410,29 +520,24 @@ def register(app: FastAPI, ctx) -> None:
         if not asset.get("id"):
             raise HTTPException(400, "This release has no downloadable build attached.")
         try:
-            res = await asyncio.to_thread(
-                _probes_held, updater.apply, asset["id"], signature=rel.get("signature"),
-                target_version=rel["version"], allow_unverified=allow_unverified,
-                expect_sha256=sha256, defer_runtime=True)
+            return await _with_applier(request, asset["id"], signature=rel.get("signature"),
+                                       target_version=rel["version"],
+                                       allow_unverified=allow_unverified,
+                                       expect_sha256=sha256)
         except updater.UnverifiedBuild as e:
             return {"applied": False, "needs_confirmation": "unverified",
                     "version": rel["version"], "reason": e.reason, "sha256": e.sha256}
         except LocalmError as e:
             return {"applied": False, "error": format_localm_error(e)}
-        res["available"] = True
-        _restart_after_apply(res)
-        return res
 
     @app.post("/api/update/apply", dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def update_apply_ep(request: Request):
-        """Apply the latest update (download, swap, class step), then restart in
-        place so the new code loads. Only an explicit request applies an update;
-        localm never updates itself. A failed apply is rolled back and reported as
-        an error, never as success. The build to install is chosen by the server
-        from the latest release, not taken from the request. The ``backup``,
-        ``runtime_note``, ``components_note`` and ``error`` fields are path-scrubbed
-        for a caller other than the local operator. A native runtime re-provision
-        the update needs runs during the restart, after the models are unloaded.
+        """Install the latest update: download, verify and check it, then hand it over
+        to its update program and restart into it. Only an explicit request applies an
+        update; localm never updates itself. An update that was not started is reported
+        as an error, never as success. The build to install is chosen by the server from
+        the latest release, not taken from the request. The ``error``, ``notes`` and
+        ``edited`` fields are path-scrubbed for a caller other than the local operator.
 
         A JSON body ``{"version": V}`` installs release V instead, older ones
         included. That form needs an owner (admin) key (403 otherwise) and answers
@@ -473,19 +578,10 @@ def register(app: FastAPI, ctx) -> None:
         if not asset.get("id"):
             raise HTTPException(400, "This release has no downloadable build attached.")
         try:
-            res = await asyncio.to_thread(
-                _probes_held, updater.apply, asset["id"], signature=info.get("signature"),
-                defer_runtime=True)
+            return await _with_applier(request, asset["id"], signature=info.get("signature"))
         except LocalmError as e:
-            # The error says whether apply() changed nothing, rolled back, or needs a manual restore.
             return {"applied": False,
                     "error": _hs.path_formatter(request)(format_localm_error(e))}
-        for key in ("backup", "runtime_note", "components_note"):
-            if res.get(key) is not None:
-                res[key] = _hs.path_formatter(request)(res[key])
-        res["available"] = True
-        _restart_after_apply(res)
-        return res
 
     # -----------------------------------------------------------------------
     #  Installed parts: which version each part is at, and the repair
@@ -532,6 +628,126 @@ def register(app: FastAPI, ctx) -> None:
         return out
 
     # -----------------------------------------------------------------------
+    #  Integrity: localm's files against the installed release
+    # -----------------------------------------------------------------------
+
+    def _integrity_paths(body):
+        paths = body.get("paths") if isinstance(body, dict) else None
+        if paths is None:
+            return None
+        if not (isinstance(paths, list) and len(paths) <= 10000
+                and all(isinstance(p, str) and 0 < len(p) <= 1024 for p in paths)):
+            raise HTTPException(400, "paths must be a list of file paths.")
+        return paths
+
+    async def _integrity_body(request: Request) -> dict:
+        import json as _json
+        raw = await request.body()
+        if not raw.strip():
+            return {}
+        try:
+            body = _json.loads(raw)
+        except (ValueError, RecursionError):
+            raise HTTPException(400, "The request body is not valid JSON.") from None
+        if not isinstance(body, dict):
+            raise HTTPException(400, "The request body must be a JSON object.")
+        return body
+
+    def _integrity_owner(request: Request, what: str) -> None:
+        if not _hs.caller_is_operator(request):
+            raise HTTPException(403, f"{what} requires an owner (admin) key: it changes "
+                                "which of localm's files count as the release's.")
+
+    @app.get("/api/integrity", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
+    async def integrity_ep(request: Request):
+        """The integrity check's settings and the last result in this server:
+        ``{at_start, notice, pending, running, result}`` (``integrity.state``).
+        Read-only; ``result`` is None until a check ran."""
+        from localm import integrity
+        out = await asyncio.to_thread(integrity.state)
+        if out["result"] is not None and out["result"].get("reason"):
+            out["result"] = {**out["result"],
+                             "reason": _hs.path_formatter(request)(out["result"]["reason"])}
+        return out
+
+    @app.post("/api/integrity/check",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def integrity_check_ep(request: Request):
+        """Run the integrity check now; the JSON body ``{full}`` reads every file in
+        full. Returns the result (``integrity.check``)."""
+        from localm import integrity
+        body = await _integrity_body(request)
+        res = await asyncio.to_thread(integrity.run, full=body.get("full") is True)
+        if res.get("reason"):
+            res = {**res, "reason": _hs.path_formatter(request)(res["reason"])}
+        return res
+
+    @app.post("/api/integrity/keep",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def integrity_keep_ep(request: Request):
+        """Keep the differing files ``{paths}`` (default every differing one) as the
+        user's own. OWNER-only. Returns ``{kept, result}``."""
+        from localm import integrity
+        _integrity_owner(request, "Keeping changed files")
+        paths = _integrity_paths(await _integrity_body(request))
+        if paths is None:
+            found = await asyncio.to_thread(integrity.check)
+            paths = found["differ"] + found["missing"]
+        why = await asyncio.to_thread(integrity.refusal, paths)
+        if why:
+            raise HTTPException(400, _hs.path_formatter(request)(why))
+        try:
+            done = await asyncio.to_thread(integrity.keep, paths)
+        except (integrity.IntegrityError, OSError) as e:
+            from localm.debuglog import logger
+            logger.warning("integrity: keeping %d file(s) failed: %s", len(paths), e)
+            raise HTTPException(500, "Your changes could not be recorded; the log says "
+                                "why.") from None
+        return {"kept": done, "result": await asyncio.to_thread(integrity.run)}
+
+    @app.post("/api/integrity/repair",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def integrity_repair_ep(request: Request):
+        """Write the differing files ``{paths}`` (default every differing one) again
+        from the signed build of the installed version; without ``paths``, also install
+        the native runtime again when files of it differ
+        (``setup_llama.repair.repair_runtime``).
+        OWNER-only. Returns ``{repaired: true, files, failed, runtime, result}``
+        (``runtime`` the runtime repair's result, its ``error`` and ``fix``
+        path-scrubbed, or None with ``paths`` given) or ``{repaired: false, error}``, with
+        ``runtime`` too when the release files could not be repaired."""
+        from localm import integrity
+        from localm.bugreport import LocalmError
+        _integrity_owner(request, "Repairing files")
+        paths = _integrity_paths(await _integrity_body(request))
+        fmt = _hs.path_formatter(request)
+        why = await asyncio.to_thread(integrity.refusal, paths, repairing=True)
+        if why:
+            return {"repaired": False, "error": fmt(why)}
+        async def runtime_repair():
+            if paths is not None:
+                return None
+            from localm.setup_llama.repair import repair_runtime
+            rt = await asyncio.to_thread(_probes_held, repair_runtime)
+            return {**rt, **{k: fmt(rt[k]) for k in ("error", "fix", "note")
+                             if rt[k] is not None}}
+
+        try:
+            res = await asyncio.to_thread(integrity.repair, paths)
+        except integrity.IntegrityError as e:
+            from localm.debuglog import logger
+            logger.warning("integrity: the repair was refused: %s", e)
+            return {"repaired": False, "error": "Nothing was repaired; the log says why.",
+                    "runtime": await runtime_repair()}
+        except LocalmError as e:
+            return {"repaired": False, "error": fmt(format_localm_error(e)),
+                    "runtime": await runtime_repair()}
+        failed = [{"path": f["path"], "reason": fmt(f["reason"])} for f in res["failed"]]
+        return {"repaired": True, "files": res["repaired"], "failed": failed,
+                "runtime": await runtime_repair(),
+                "result": await asyncio.to_thread(integrity.run)}
+
+    # -----------------------------------------------------------------------
     #  Update rollback: restore the previous build (owner-only)
     # -----------------------------------------------------------------------
     # Both routes are gated on the same owner check as the admin_only settings in
@@ -557,7 +773,13 @@ def register(app: FastAPI, ctx) -> None:
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def update_rollback_ep(request: Request):
         """Restore the previous build from the last update backup, then restart in
-        place so the restored code loads. Needs an owner (admin) key (403
+        place so the restored code loads. Without a backup, after an update the program of
+        its build carried out, the version it replaced is installed again as a chosen
+        release (``updater.rollback_info``'s ``reinstall``), answered as ``/api/update/apply``
+        with a version answers (``needs_confirmation`` "processes" or "unverified"); the
+        optional JSON body ``{allow_unverified, sha256}`` of that form confirms an
+        unverified build. A reply that restored or installed it says ``applied: true``.
+        Needs an owner (admin) key (403
         otherwise). Restores every part the update replaced, the same as the CLI:
         the files, the virtual environment as it was before the update's
         dependency step, the native runtime and the components. The reply,
@@ -574,7 +796,24 @@ def register(app: FastAPI, ctx) -> None:
                 "version, which can put back a fixed defect.")
         # Read the target version before restoring, so the reply can name what it put
         # back. rollback_info() is read-only and never calls rollback_last.
-        target_version = (await asyncio.to_thread(updater.rollback_info)).get("version")
+        back = await asyncio.to_thread(updater.rollback_info)
+        if back.get("reinstall"):
+            import json as _json
+            raw = await request.body()
+            try:
+                body = _json.loads(raw) if raw.strip() else {}
+            except (ValueError, RecursionError):
+                raise HTTPException(400, "The request body is not valid JSON.") from None
+            if not isinstance(body, dict):
+                raise HTTPException(400, "The request body must be a JSON object.")
+            res = await _apply_selected(request, {
+                "version": back["version"],
+                **{k: body[k] for k in ("allow_unverified", "sha256") if k in body}})
+            if not res.get("applied") and not res.get("needs_confirmation"):
+                raise HTTPException(500, res.get("error") or res.get("reason")
+                                    or f"{back['version']} could not be installed")
+            return res
+        target_version = back.get("version")
         try:
             res = await asyncio.to_thread(_probes_held, updater.rollback_last)
         except LocalmError as e:
@@ -608,5 +847,6 @@ def register(app: FastAPI, ctx) -> None:
         _request_restart(port=getattr(app.state, "instance_port", None),
                          instance_id=getattr(app.state, "instance_id", None))
         res["restarting"] = True
+        res["applied"] = True
         res["version"] = target_version
         return res

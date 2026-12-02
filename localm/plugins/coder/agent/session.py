@@ -49,8 +49,13 @@ class _SessionMixin:
         self._compact_warned = False
         self._consecutive_errors.clear()
         self._global_error_streak = 0
+        self._reject_run = 0
         self._abort_no_progress = False
+        self._plan_refusals = {}
+        self._abort_plan_refused = None
         self._last_response_fp = ""
+        self._loose_run_confirmed = False
+        self._format_reminder_due = False
         self._repeat_response_count = 0
         # Cleared with them: the similarity breaker compares against this history,
         # so a new session must not trip on responses the user can no longer see.
@@ -85,6 +90,10 @@ class _SessionMixin:
         import uuid
         self._checkpoint_id = uuid.uuid4().hex[:12]
         self._session_title = ""
+        # Nothing of the dropped conversation is finished or continued: the next
+        # transcript and checkpoint must not carry its state.
+        self.__dict__["_run_finished"] = False
+        self.__dict__["_continues_finished"] = False
 
     def _rebuild_system_prompt(self) -> None:
         """Single source of truth for (re)building the system prompt.
@@ -167,7 +176,7 @@ class _SessionMixin:
         from ..harness_profiles import agent_gen_overrides, cli_max_tokens
         explicit = {k: self.gen_kwargs[k] for k in self._explicit_gen_kwargs
                     if k in self.gen_kwargs}
-        new_gen_kwargs = {**agent_gen_overrides(model), **explicit}
+        new_gen_kwargs = {**agent_gen_overrides(model, getattr(self, "backend", None)), **explicit}
         if self._max_tokens_explicit is False:
             new_gen_kwargs["max_tokens"] = cli_max_tokens(model)
         elif "max_tokens" in self.gen_kwargs:
@@ -338,6 +347,7 @@ class _SessionMixin:
         if self.mode == SessionMode.PRIVACY or self.restricted:
             return
         changed = self.changed_files()
+        changed = [f for f in changed if not f.get("captured")]
         diff_override = None
         if not changed:
             # run_shell writes (git apply, formatters, codegen) are invisible to
@@ -465,11 +475,17 @@ class _SessionMixin:
         except Exception as e:
             print_warning("episodic memory: reflection skipped (%s)" % e)
 
-    def _write_session_markdown(self) -> Path:
+    def session_markdown_path(self, ts_label: str) -> Path:
+        """The transcript file ``_write_session_markdown`` writes for the time
+        *ts_label* (``YYYY-MM-DD_HHMMSS``)."""
+        return (self.cwd / ".localcoder" / "sessions"
+                / f"{ts_label}_{self._checkpoint_id}.md")
+
+    def _write_session_markdown(self, out_path: Path | None = None) -> Path:
         """
-        Write a human-readable Markdown transcript of the session to
-        ``.localcoder/sessions/<YYYY-MM-DD_HHMMSS>_<checkpoint id>.md`` inside
-        the project working directory.
+        Write a human-readable Markdown transcript of the session to *out_path*,
+        or to ``.localcoder/sessions/<YYYY-MM-DD_HHMMSS>_<checkpoint id>.md``
+        inside the project working directory.
 
         Tool-result messages (which are large XML blobs) are skipped.
         Tool calls embedded in assistant messages are extracted and listed
@@ -480,10 +496,13 @@ class _SessionMixin:
         ts_label = _time.strftime("%Y-%m-%d_%H%M%S")
         ts_human = _time.strftime("%Y-%m-%d %H:%M:%S")
 
-        out_dir = self.cwd / ".localcoder" / "sessions"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        ensure_private_state_ignored(self.cwd)
-        out_path = out_dir / f"{ts_label}_{self._checkpoint_id}.md"
+        in_sessions = out_path is None or (
+            out_path.parent == self.session_markdown_path(ts_label).parent)
+        if out_path is None:
+            out_path = self.session_markdown_path(ts_label)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        if in_sessions:
+            ensure_private_state_ignored(self.cwd)
 
         tokens_line = (
             f"**Tokens (billed est.)**: ~{self._total_tokens:,}  "
@@ -500,6 +519,8 @@ class _SessionMixin:
         ]
         if tokens_line:
             lines.append(tokens_line)
+        if self.__dict__.get("_continues_finished"):
+            lines.append("**Continues**: a finished run  ")
         lines += ["", "---", ""]
 
         # tool_names mirrors the live agentic loop's own gate (loop.py's _loop

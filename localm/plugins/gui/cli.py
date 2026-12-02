@@ -13,6 +13,7 @@ from pathlib import Path
 
 import click
 
+from localm import procs
 from localm.netlisten import is_wildcard_host
 
 
@@ -428,6 +429,14 @@ def _running_session_mode(existing: dict):
     """The session mode (``privacy``, ``log`` or ``full``) the instance
     *existing* reports as ``effective_mode`` on ``GET /v1/config``, or None when
     it cannot be read."""
+    return _running_session_modes(existing).get("effective_mode")
+
+
+def _running_session_modes(existing: dict) -> dict:
+    """The session modes the instance *existing* reports on ``GET /v1/config``:
+    each of ``effective_mode``, ``effective_chat_mode`` and
+    ``effective_coder_mode`` it answers with, lower-cased. Empty when the
+    config cannot be read."""
     import requests
 
     from localm import tls
@@ -439,12 +448,57 @@ def _running_session_mode(existing: dict):
                          timeout=5, allow_redirects=False,
                          verify=tls.requests_verify(url))
         if r.status_code != 200:
-            return None
+            return {}
         body = response_json(r)
     except (requests.RequestException, ValueError):
-        return None
-    mode = body.get("effective_mode") if isinstance(body, dict) else None
-    return mode.lower() if isinstance(mode, str) and mode else None
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    return {k: v.lower() for k in ("effective_mode", "effective_chat_mode",
+                                   "effective_coder_mode")
+            if isinstance(v := body.get(k), str) and v}
+
+
+# (surface, the key a server reports that surface's mode under, how a
+# conflict names that surface's own setting), for _chosen_mode_conflicts.
+_CHOSEN_MODE_SURFACES = (
+    ("server", "effective_mode", "Session persistence"),
+    ("chat", "effective_chat_mode", "chat persistence"),
+    ("coder", "effective_coder_mode", "coder persistence"),
+)
+
+
+def _chosen_mode_conflicts(existing: dict) -> list:
+    """The session modes somebody chose that this process would apply and the
+    instance *existing* does not (``audit.chosen_modes``: an inherited
+    ``LOCALM_MODE``, the modes stored in config.json, or privacy when
+    config.json cannot be read), as conflict strings for _attach_conflicts. A
+    surface conflicts when *existing* reports another mode for it, or none."""
+    from localm.audit import CHOSEN_BY_ENV, CHOSEN_UNREADABLE, chosen_modes
+    chosen = chosen_modes()
+    if not chosen:
+        return []
+    running = _running_session_modes(existing)
+    conflicts: list = []
+    for surface, reported, label in _CHOSEN_MODE_SURFACES:
+        if surface not in chosen:
+            continue
+        mode, source = chosen[surface]
+        want = mode.value
+        if source == CHOSEN_BY_ENV:
+            says = f"LOCALM_MODE={want}"
+        elif source == CHOSEN_UNREADABLE:
+            says = "an unreadable config.json (privacy)"
+        else:
+            says = f"your {label} setting {want}"
+        have = running.get(reported)
+        if have is None:
+            conflicts.append(f"{says} (the running server's {surface} mode "
+                             f"could not be read)")
+        elif have != want:
+            conflicts.append(f"{says} (the running server records {surface} "
+                             f"in {have} mode)")
+    return conflicts
 
 
 def _attach_conflicts(ctx, existing: dict) -> list:
@@ -475,6 +529,8 @@ def _attach_conflicts(ctx, existing: dict) -> list:
         elif have != want:
             conflicts.append(f"--mode {want} (the running server records in "
                              f"{have} mode)")
+    else:
+        conflicts.extend(_chosen_mode_conflicts(existing))
     for name, flag in _ATTACH_CONFLICT_FLAGS.items():
         if _explicit(ctx, name):
             conflicts.append(flag)
@@ -705,7 +761,7 @@ def _open_attached(url: str) -> None:
     sep = "&" if "?" in url else "?"
     open_url = f"{url}{sep}lm={secrets.token_hex(3)}"
     if not appface.run_native_window(open_url, hide_on_close=False):
-        webbrowser.open(open_url)
+        procs.open_for_user(webbrowser.open, open_url)
 
 
 def _sync_models_folder(console) -> None:
@@ -963,6 +1019,17 @@ def _engine_factories(model, *, ctx, gpu_layers, mmproj, device):
     return _engine_for, _make_engine
 
 
+def _apply_context_reserve(engine, tokens) -> None:
+    """Make *engine*'s first load keep *tokens* of context usable, so a client
+    that needs that window finds it already loaded. No effect when *engine* is
+    None, *tokens* is empty, or the engine's backend cannot reserve a window."""
+    if engine is None or not tokens:
+        return
+    can = getattr(engine, "can_reserve_context", None)
+    if callable(can) and can() is True:
+        engine.reserve_context(int(tokens))
+
+
 def _build_startup_engine(console, engine_for, model, info, *, mmproj,
                           api_mode: bool):
     """Construct the startup model's unloaded Engine with --mmproj, else its
@@ -989,7 +1056,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     app = hs.create_app(engine, api_landing=api_mode)
 
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
-                           keep_others: bool = False) -> dict:
+                           keep_others: bool = False, ram_ok: bool = False) -> dict:
         """Swap engines, PREEMPTING any in-flight load so the latest selection
         wins immediately instead of waiting for an abandoned model to finish
         loading (see http_server.switch_engine). Serialised on the inference
@@ -997,7 +1064,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
         model is made resident without becoming the active model. *keep_others*
         loads beside the other models instead of unloading them."""
         return await hs.switch_engine(name, make_engine, force=force, activate=activate,
-                                      keep_others=keep_others)
+                                      keep_others=keep_others, ram_ok=ram_ok)
 
     if not api_mode:
         attach_gui(
@@ -1162,7 +1229,7 @@ def _open_when_ready(url: str, self_host: str, port: int, timeout: float = 20.0)
         except OSError:
             time.sleep(0.25)
     try:
-        webbrowser.open(url)
+        procs.open_for_user(webbrowser.open, url)
     except Exception:
         pass
 
@@ -1297,7 +1364,7 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
             open_url, on_quit=quit_app, server_stopped=server_stopped)
         if not window_loaded and not server_stopped.is_set():
             hs.set_restart_ui("browser")
-            webbrowser.open(open_url)
+            procs.open_for_user(webbrowser.open, open_url)
         # Returns only once the server thread has ended.
         # See test_native_window_close_waits_for_the_server_to_stop.
         server_thread.join()
@@ -1327,9 +1394,10 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "EXCEPT in privacy mode (chat content is never written there).")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence [default: config 'mode', else privacy]. "
-                   "privacy = nothing saved; log = JSONL audit of chat traffic; "
-                   "full = log + markdown transcript.")
+              help="Session persistence for every surface of this server, the "
+                   "coder's included [default: the settings: chat and the server "
+                   "privacy, the coder full]. privacy = nothing saved; log = JSONL "
+                   "audit of chat traffic; full = log + markdown transcript.")
 @click.option("--keep-diagnostics", "keep_diagnostics", is_flag=True,
               help="Keep diagnostics (a hang stack trace, restart breadcrumbs, and "
                    "a debug log) even in privacy mode, so a bug report has "
@@ -1365,13 +1433,18 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "safety). Implies --new.")
 @click.option("--api-mode", is_flag=True,
               help="Run as an API server only (do not mount the Web GUI).")
+@click.option("--context-reserve", "context_reserve", default=None,
+              type=click.IntRange(1), hidden=True,
+              help="Context window (tokens) the startup model's first load "
+                   "keeps usable. Passed by `localm coder` when it starts this "
+                   "server.")
 @click.option("--mmproj", default=None,
               help="Path to multimodal projector file (for LLaVA).")
 @click.option("--device", default=None,
               help="Explicit device (e.g., cuda:0, metal).")
 def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, debug,
          mode, keep_diagnostics, insecure, no_tls, tls_cert, tls_key, show_qr,
-         project, force_new, isolated, api_mode, mmproj, device):
+         project, force_new, isolated, api_mode, context_reserve, mmproj, device):
     """Open the localm web GUI - chat and the coder agent in your browser.
 
     \b
@@ -1412,6 +1485,7 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     if not model_less:
         engine, model_less = _build_startup_engine(
             console, engine_for, model, info, mmproj=mmproj, api_mode=api_mode)
+        _apply_context_reserve(engine, context_reserve)
     app = _build_app(engine, make_engine, plan, api_mode=api_mode)
     open_url = _launch_url(app, plan.base_url, pull_spec=pull_spec, model_less=model_less)
 

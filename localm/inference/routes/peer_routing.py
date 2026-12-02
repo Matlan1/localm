@@ -8,7 +8,7 @@ model loaded, and let the caller accept or clear a route to it. See
 from __future__ import annotations
 
 import requests
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 import localm.inference.http_server as _hs
@@ -58,9 +58,10 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/v1/models/{model_id}/peer-offer",
              dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def peer_offer(model_id: str):
+    async def peer_offer(model_id: str, request: Request):
         """Whether a live sibling instance already has this model loaded. If so,
-        returns enough about that instance (never a credential) for a client to
+        returns enough about that instance (never a credential; its project
+        folder only to the local operator) for a client to
         offer routing to the user."""
         from localm import peer_routing
         from localm.config import load_registry
@@ -86,12 +87,15 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(504, f"Looking for a peer with '{name}' loaded timed out: {e}") from e
         if peer is None:
             return {"available": False, "peer": None}
+        operator = _hs.caller_is_operator(request)
         return {"available": True, "peer": {
             "instance_id": peer.get("instance_id"),
             "host": peer.get("host"),
             "port": peer.get("port"),
             "scheme": peer.get("scheme") or "http",
             "model": peer.get("matched_model") or peer.get("model"),
+            "root_dir": (peer.get("root_dir") if operator and isinstance(peer.get("root_dir"), str)
+                         else None),
             "requires_key": requires_key,
         }}
 

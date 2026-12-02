@@ -241,15 +241,16 @@ class TestRunSingleTask:
             "turns": result.turns, "total_tokens": result.total_tokens,
             "denied": []}
 
-    def test_a_run_leaves_no_checkpoint_claimed(self, home, project):
-        from localm.plugins.coder.agent.checkpoint import checkpoint_info
-        before = checkpoint_info(project)
+    def test_a_run_leaves_a_finished_checkpoint_and_no_interrupted_one(self, home, project):
+        from localm.plugins.coder.agent.checkpoint import list_checkpoints
+        assert list_checkpoints(project) == []
         agent = _build(_Scripted(["done"]), project, "say done", auto_approve=True)
         try:
             runner.run_single_task(agent, "say done")
         finally:
             runner.finish_agent(agent)
-        assert checkpoint_info(project) == before
+        assert [(e["id"], e["state"]) for e in list_checkpoints(project)] == [
+            (agent._checkpoint_id, "finished")]
 
     def test_shell_tool_is_denied_without_yes_and_runs_with_it(self, home, project):
         marker = project / "marker.txt"

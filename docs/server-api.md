@@ -19,7 +19,7 @@ management gate: `POST /api/session` without the GUI shell token is a 403 from t
 gate, and with it a 400 (there is no key to log in with). `POST /v1/surfaces/gui` and `GET /v1/instances/status`, `POST /v1/instances/status`, `POST
 /v1/instances/vouch` and `POST /v1/instances/cooperate-unload` are not gated by the
 route scopes below, but carry a credential of their own (an attach token or an instance
-vouch; see [SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md)). Most authenticated
+vouch; see [security.md](security.md)). Most authenticated
 routes also check the caller's key for a specific scope (noted per section
 below; the `admin` scope implies every other one). CORS is locked to
 localhost by default; widen it with the `cors_origins` config key. See
@@ -47,7 +47,7 @@ under another name, such as a container calling `http://host.docker.internal:864
 or a reverse proxy that forwards its own host name, needs that name in the
 `allowed_hosts` setting or the `LOCALM_ALLOWED_HOSTS` environment variable,
 then a restart; see [docker.md](docker.md#a-client-in-a-container-hostdockerinternal)
-and [SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md#host-header-check-dns-rebinding).
+and [security.md](security.md#host-header-check-dns-rebinding).
 
 Open mode does not open the management routes. With no key configured, every
 state-changing request and every `GET` under `/api/` or `/v1/` outside the
@@ -59,7 +59,7 @@ missing or wrong token is a 403 `Open-mode management requires the localm GUI
 shell on this machine, or an API key`; a cross-origin state-changing request is
 refused earlier with a 403 `Cross-origin request refused ...`. The exempt reads are every `GET` under `/v1/models`, `GET /api/tags`,
 `GET /api/ps`, `GET /api/version` and `GET /api/session`. See
-[SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md).
+[security.md](security.md).
 
 ## Errors
 
@@ -111,12 +111,15 @@ in all), `encoding_image`, `encoding_image_gpu`, `encoding_image_cpu`,
 `audio_cpu_retry`, `loading_model`, `growing_context`, `recalling_memory`,
 `downloading_embedder` (the embedding model memory recall needs, on its first
 download), `chat_hooks` (chat plugins' inlet hooks are running),
-`checking_grammar`, `generating` and `loading_beside` (the model loads beside
+`checking_grammar`, `generating`, `loading_beside` (the model loads beside
 models that could not be unloaded, so part of it runs on the CPU; its delta also
 carries `status_args` with `model`, the name of the model, and `resident`, the quoted names of those
-models), and `loading_routed` (capability routing loads another model for this request because the
+models), `loading_routed` (capability routing loads another model for this request because the
 current one lacks what it needs; its delta also carries `status_args` with `model`, the model being
-loaded, `current`, the model that lacks it, and `needs`, what it lacks in words). A streaming request that is compacted
+loaded, `current`, the model that lacks it, and `needs`, what it lacks in words),
+`load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
+carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all) and
+`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
 `finish_reason: "error"` instead of an HTTP 413.
@@ -299,6 +302,8 @@ A streamed reply carries the entries of each delta's content in that chunk's
 | `{"type": "text"}` (or no field) | Unconstrained. |
 | `{"type": "json_object"}` | One JSON object. |
 | `{"type": "json_schema", "json_schema": {"name": "...", "schema": {...}, "strict": true}}` | JSON matching the schema (the keywords listed for `format` in [ollama-api.md](ollama-api.md)). With `strict: true` a keyword that cannot be enforced (such as `pattern`) is a 400 naming it; otherwise that keyword is left out, the rest of the schema is still enforced, and the omission is written to the debug log. A keyword that gives the schema its shape (`type`, `properties`, `required`, `items`, `anyOf`, ...) is never left out: if it cannot be compiled where it is (for example `type` next to `anyOf`), the request is a 400 in either mode. Without `schema` the reply is any JSON object. |
+
+The reply ends where the JSON value ends: no text or whitespace follows it.
 
 A reasoning model answers without thinking when a format is set, unless the
 request sends `chat_template_kwargs: {"enable_thinking": true}`; then the reply
@@ -498,7 +503,7 @@ GUI offers it when you pick that model in the sidebar.
 
 | Route | Scope | Purpose |
 |---|---|---|
-| `GET /v1/models/{model}/peer-offer` | `models:read` | Whether a live instance has this model loaded. `{"available": bool, "peer": {"instance_id", "host", "port", "scheme", "model", "requires_key"}}`, with `peer` null when `available` is false. `model` is that instance's own name for it; `requires_key` is false for an instance with no API key. A lookup that takes too long is a 504. |
+| `GET /v1/models/{model}/peer-offer` | `models:read` | Whether a live instance has this model loaded. `{"available": bool, "peer": {"instance_id", "host", "port", "scheme", "model", "root_dir", "requires_key"}}`, with `peer` null when `available` is false. `model` is that instance's own name for it; `root_dir` is that instance's project folder, for the local operator (open mode, or an owner key) only and null for any other key; `requires_key` is false for an instance with no API key. A lookup that takes too long is a 504. |
 | `POST /v1/models/{model}/peer-route` | `models:write` | Accept an offer. Body `{"instance_id": "...", "api_key": "..."}`, with `api_key` empty for an instance that has no key. The key is checked against that instance first: a refused key is a 403 and nothing is stored. Returns `{"status": "routed", "model", "peer": {"instance_id", "host", "port", "scheme", "model", "peer_model"}}`. An empty `instance_id` or no model to route is a 400 (an absent `instance_id` field is a 422); an instance that is no longer live, no longer has the model loaded or is not reachable over loopback is a 409, as is a route to an instance that would record the chat more than this instance's session mode allows, or that does not say how it would record it; a check that takes too long is a 504. |
 | `DELETE /v1/models/{model}/peer-route` | `models:write` | Stop forwarding. Returns `{"status": "unrouted", "model", "was_routed": bool}`; clearing a model with no route is a success. |
 
@@ -790,7 +795,10 @@ configured, `response_format` defaults to `url`: the gallery file route
 route cannot be fetched by an API client, so `b64_json` is the default and asking for
 `url` is a `400`. In privacy mode nothing is kept: the image is generated into a
 private directory, returned as `b64_json` (the default there; asking for `url` is a
-`400`), and the directory is deleted before the response is sent.
+`400`), and the directory is deleted before the response is sent. An image written after
+the session turned private during the request, and each one after it, is returned as
+`b64_json`, whatever format was asked for, with a warning, and not kept, in ComfyUI
+neither.
 
 The image is returned only when its embedded metadata (which can carry the prompt)
 was stripped and, when ComfyUI's own copy is to be removed, that copy is gone;
@@ -982,7 +990,8 @@ still-reclaiming GPU driver). An API-only instance that a second `localm gui`
 attached to comes back with the GUI mounted again. `POST /v1/server/shutdown`
 unloads and exits without relaunching - a clean alternative to force-closing
 the window or a Ctrl+C that does not always land. Both return immediately
-(`{"restarting": true}` / `{"stopping": true}`) while the actual
+(`{"restarting": true}` / `{"stopping": true}`, the latter with `wait_s`, seconds, while
+a private generation has to be ended first) while the actual
 restart/shutdown runs a moment later, so the response reaches the client
 first.
 
@@ -1001,7 +1010,7 @@ Read and update `<data dir>/config.json`. PATCH accepts only known keys and
 persists immediately; engine values (context sizes, GPU layers) apply on the
 next model load. These settings widen a trust boundary and are hidden from, and refused for, a
 non-owner `config:write` key - only an `admin`-scoped key or the open-mode
-owner may read or change them: `allow_network_drives`, `allowed_hosts`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
+owner may read or change them: `allow_network_drives`, `allowed_hosts`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
 
 Two further keys, `plugins` and `plugins_enabled`, are plugin STATE rather than
 settings: this endpoint cannot validate what is inside them, and their own write
@@ -1013,14 +1022,18 @@ requires `plugins:admin`). PATCH therefore refuses both to a non-owner
 general route cannot be used to bypass a specific one. Their values stay
 readable.
 
-`GET /v1/config` returns the whole config plus up to ten read-only extras (the
+`GET /v1/config` returns the whole config plus up to twelve read-only extras (the
 two network ones only for the owner):
 `effective_mode`, `effective_chat_mode`, `effective_coder_mode`,
 `effective_net_mode` (the network access mode in force: the stored `net_mode`,
 or the server's `LOCALM_NET_MODE` when set), `net_mode_from_env` (true when
 `LOCALM_NET_MODE` sets it), `effective_ctx_max`, `effective_ctx_model`,
-`effective_ctx_model_key`, `instance_id` and `instance_port`.
-PATCH ignores those ten (and `warnings`), so a client can send back what it read, and returns
+`effective_ctx_model_key`, `instance_id`, `instance_port`, `tool_format` (the
+tool-call format the loaded model's chat template teaches: `qwen3_coder_xml`
+for templates with `<tool_call>`, `<function=` and `<parameter=` calls, else
+`json`; `null` when no model is loaded) and `chat_template_reasoning` (whether
+that template has a reasoning block; `null` when it cannot tell).
+PATCH ignores those twelve (and `warnings`), so a client can send back what it read, and returns
 the full merged config; a non-owner caller gets neither the owner-only keys nor
 their values. `hf_token` and `civitai_api_key` are kept in a separate owner-only
 file, not in `config.json`, and are written last, so an error leaves them
@@ -1028,7 +1041,8 @@ unchanged. A new `embedding_model` that names a registered model of another type
 (a chat model, for example), a GGUF file whose header marks it as another type,
 or a reranker is refused with a 400; one that names no
 known key, registered model or file yet is saved, and the answer carries
-`warnings`, a list of sentences saying so. A change to `embedding_model` that would leave an existing
+`warnings`, a list of sentences saying so. Sending an `embedding_model`, the default's name
+included, chooses that model; `null` or `""` unsets the choice. A change to `embedding_model` that would leave an existing
 collection's vectors unusable is not applied by the first request: it answers 200
 `{"needs_confirm": true, "model", "collections", "note"}`, and the same body with
 `"confirm": true` applies it. PATCH errors: 400 for an unknown key, an invalid
@@ -1076,17 +1090,24 @@ present on a headless `localm serve` with no plugins installed, not only under
 
 | Route | Scope | Purpose |
 |---|---|---|
-| `GET /api/issues` | `config:read` | List the bug reports this install filed, newest first (up to 30), each looked up by number through the bug-report proxy. Takes no parameters. Returns `{"available": true, "issues": [...], "persisted": bool, "issues_url": "..."}`, or `{"available": false, "issues": []}` when no tracker is configured. Each row is `{number, title, state, closed_at, html_url}`; a row whose lookup failed or found nothing carries an `error` string instead of `state`, and so does a row the lookups did not reach within their 30 second budget. `persisted` is false when the record of filed numbers is kept in memory only (privacy mode). |
+| `GET /api/issues` | `config:read` | List the reports this install filed, newest first (up to 30), each looked up by number through the bug-report proxy. Takes no parameters. Returns `{"available": true, "issues": [...], "persisted": bool, "issues_url": "..."}`, or `{"available": false, "issues": []}` when no tracker is configured. Each row is `{number, title, state, closed_at, html_url}`; a row whose lookup failed or found nothing carries an `error` string instead of `state`, and so does a row the lookups did not reach within their 30 second budget. `persisted` is false when the record of filed numbers is kept in memory only (privacy mode). |
 | `GET /api/update/check` | `config:read` | Ask whether a newer build is available. Does not apply anything. Returns `{"available": true, "current", "latest", "newer", "comparable", "notes", "published_at", "asset", "signature"}`; `{"available": false}` when no updater is configured; `{"available": true, "error": "..."}` when the check fails. |
 | `GET /api/changelog` | `config:read` | Return the shipped `CHANGELOG.md`. Local file read, no network call, works offline. Returns `{"available": true, "version", "markdown"}` with the released history and without the `[Unreleased]` section, or `{"available": false}` when the file is absent from this build. |
 | `GET /api/update/releases` | `config:read` | The releases that can be installed. Read-only. Returns `{"available": true, "current", "releases"}`, or `{"available": false}` when no updater is configured. |
-| `POST /api/update/apply` | `config:write` | Apply an available update. A JSON body `{"version": "<V>"}` installs that release instead of the latest, older ones included; that form needs an owner (`admin`) key (403 otherwise) and answers 400 for an invalid `version` or `sha256`. A build whose signature does not verify is not installed: the reply is `{"applied": false, "needs_confirmation": "unverified", "version", "reason", "sha256"}`, and repeating the request with `"allow_unverified": true` and that `sha256` installs it. See [SECURITY.md](https://github.com/Matlan1/localm/blob/master/SECURITY.md) for the signing and rollback model. Returns `{"applied": false, "reason": "already up to date", "current"}` when there is nothing newer, `{"applied": false, "error": "..."}` when the apply failed and was rolled back, and otherwise `{"applied": true, "version", "klass", "backup", "restart_needed", "available": true}` plus `"restarting": true` for every class except a setup-class update. 400 when the updater is not configured or the release has no downloadable build; 502 when the check for the latest release fails, or, in the `{"version"}` form, when the update server has no such release or cannot be asked. The `backup` path and any `error` text carry the full path for the owner and open mode, and a scrubbed one (data dir as `<data>`, file name kept) for a scoped key. |
+| `POST /api/update/apply` | `config:write` | Apply an available update. A JSON body `{"version": "<V>"}` installs that release instead of the latest, older ones included; that form needs an owner (`admin`) key (403 otherwise) and answers 400 for an invalid `version` or `sha256`. A build whose signature does not verify is not installed: the reply is `{"applied": false, "needs_confirmation": "unverified", "version", "reason", "sha256"}`, and repeating the request with `"allow_unverified": true` and that `sha256` installs it. See [security.md](security.md) for the signing and rollback model. Returns `{"applied": false, "reason": "already up to date", "current"}` when there is nothing newer, `{"applied": false, "error": "..."}` when the update was not started (nothing was changed), `{"applied": false, "needs_confirmation": "processes", "processes", "error"}` when other processes of localm run (an owner's second request within 10 minutes that finds the same processes ends or restarts them and updates; anyone else gets 403), and otherwise `{"applied": true, "version", "restarting": true, "handed_off": true, "verified", "verify_reason", "downgrade", "edited", "notes", "available": true}`: the update program of the build holds the update and the server restarts into the new version. 409 while another update is being started. 400 when the updater is not configured or the release has no downloadable build; 502 when the check for the latest release fails, or, in the `{"version"}` form, when the update server has no such release or cannot be asked. The `notes`, `edited` and `error` texts carry the full path for the owner and open mode, and a scrubbed one (data dir as `<data>`, file name kept) for a scoped key. |
 | `GET /api/update/parts` | `config:read` | Which version each part of the install is at against the installed localm version. Read-only. Returns `{"app", "install_record", "install_record_matches", "install_record_problem", "deps_problems", "runtime", "components", "problems", "consistent", "last_steps"}`: `install_record` is the version of localm's record in its environment (null when there is none to compare), `runtime` is `{"backend", "current", "target", "matches"}`, each `components` entry is `{"name", "label", "current", "target", "matches"}`, `problems` has one line per part that differs, and `last_steps` lists the runtime and component update results of the last day as `{"part", "state", "note", "at"}` (both scrubbed for a scoped key). |
 | `POST /api/update/repair` | `admin` | Bring every part of the install to the installed localm version: reinstall its packages when they differ (put back as they were if that fails), then re-provision the native runtime and update the components during the restart that follows. Returns `{"repaired": true, "notes", "restarting"}`, or `{"repaired": false, "error"}` when a step failed; 403 for a key without `admin`. |
+| `GET /api/integrity` | `config:read` | The integrity check: its two settings and the last result in this server. Read-only. Returns `{"at_start", "notice", "pending", "running", "result"}`; `result` is null until a check ran, else as `POST /api/integrity/check` returns it. |
+| `POST /api/integrity/check` | `config:write` | Compare localm's files with the list of the installed release now. The optional JSON body `{"full": true}` reads every file in full. Returns `{"available", "reason", "version", "checked", "differ", "missing", "unreadable", "kept", "runtime", "count", "hashed", "full", "at"}`: `differ` and `missing` list the release's paths whose file is not the stated one or is absent, `unreadable` those that could not be read, `kept` the differing or deleted files kept as the user's, `runtime` the native runtime's result `{"present", "listed", "checked", "differ", "missing", "unreadable", "hashed", "full", "error"}` (`error` says why the runtime's list could not be read, else null), and `available` is false with a `reason` when there is no list to compare with. |
+| `POST /api/integrity/keep` | `admin` | Keep the differing files `{"paths": [...]}` (default every differing one) as the user's own, so the check lists them apart while the release states the same content for them. Returns `{"kept", "result"}`; 400 for a path the release does not state; 403 for a key without `admin`. |
+| `POST /api/integrity/repair` | `admin` | Write the differing files `{"paths": [...]}` (default every differing one) again from the signed build of the installed version, downloaded through the updater and checked against its signature. Without `paths`, files of the native runtime that differ are repaired too, by installing the runtime again (the installed backend and build). Returns `{"repaired": true, "files", "failed", "runtime", "result"}` (`failed`: `{"path", "reason"}` per file not written; `runtime` null when `paths` was given, else `{"needed", "repaired", "backend", "build", "files", "error", "fix", "note"}`, with `error` why the runtime was not repaired and `fix` what repairs it; it is also part of a `"repaired": false` answer, since the runtime is repaired even when the release files could not be), or `{"repaired": false, "error"}` when nothing could be repaired; 403 for a key without `admin`. |
+| `GET /api/update/old-backup` | `config:read` | The backup an older localm's update left that is kept because it cannot be proven to be this install's (localm 0.3.2 keeps no proof). Read-only. Returns `{"kept": true, "version", "bytes"}`, or `{"kept": false}` when there is none. |
+| `POST /api/update/old-backup/remove` | `admin` | Remove that backup. Returns `{"removed": true}`; 403 for a key without `admin`, 409 with the reason when it is refused (there is none, an update watchdog of this install may still run, or an update, rollback or start's check of the last update runs), 500 naming what could not be removed. |
 | `GET /api/update/rollback` | `config:read` | Whether a rollback is possible, and which build it would restore. Read-only; never rolls anything back. Returns `{"available", "backup", "version", "current"}`, with `version` null when the backup does not record one. `backup` is the full path for the owner and open mode, and a scrubbed one for a scoped key. |
 | `POST /api/update/rollback` | `admin` | Restore the previous build from the last update's local backup and restart into it. No signature check and no network request - it restores files, not a download. Requires `admin` specifically (not merely `config:write`). It restores the previous build's files, its dependencies (the venv as it was before the update's dependency step), its native runtime and its components. Returns `{"rolled_back": true, "backup", "version", "restarting": true}`; 403 for a key without `admin`, 409 when there is no backup, the backup is incomplete, or an update or rollback is already running, 500 when the restore failed partway (the backup is kept). Only open mode or an owner key reaches it, so its `backup` path and error texts are never scrubbed. |
 | `POST /api/bug-report` | `config:write` | Generate and save a bug report for review. |
-| `POST /api/bug-report/send` | `config:write` | File a saved, reviewed bug report. |
+| `POST /api/feedback` | `config:write` | Save feedback or a suggestion for review. |
+| `POST /api/bug-report/send` | `config:write` | File a saved, reviewed report. |
 
 **A proxy failure is reported in the body, not the status.** `GET /api/update/check`
 answers `200` with an `error` string when the proxy cannot be reached, rather than
@@ -1179,19 +1200,29 @@ every machine path in it, the attached log included, keeps only its file name
 after `<data>`, `<install>`, `<env>`, `~` or `<path>` (any other folder, such as
 that of a model registered in place).
 
+### `POST /api/feedback`
+
+Scope: `config:write`.
+
+Takes `{"kind": "feedback" | "suggestion", "text": ...}`. It saves the text with
+the localm version, and nothing else, as `<kind>-<stamp>.md` and never files it
+anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
+scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
+
 ### `POST /api/bug-report/send`
 
 Scope: `config:write`.
 
 Takes `{"filename": ..., "sha256": ...}`: a report saved by `POST
-/api/bug-report`, and the `report_sha256` that route returned for it. The saved
+/api/bug-report` or `POST /api/feedback`, and the `report_sha256` that route returned
+for it. Feedback and suggestions are filed as that type. The saved
 file is filed as an issue through the configured proxy only when its current
 text still has that digest, so what is filed is the text that was shown,
 apart from its closing note about editing the report, which is left out. The
 issue title is the report's own heading.
 
 - A missing digest, or a filename that is not a bare saved-report name
-  (`bug-<stamp>.md`), returns `400`. A file that cannot be read returns `404`.
+  (`bug-<stamp>.md`, `feedback-<stamp>.md` or `suggestion-<stamp>.md`), returns `400`. A file that cannot be read returns `404`.
   A file whose text no longer matches the digest returns `409`, and nothing is
   sent.
 - Past those checks the response is a `200` carrying `filename` and `maintainer`.
@@ -1316,8 +1347,8 @@ Scope: `keys:admin`.
 | Route | Purpose |
 |---|---|
 | `GET /v1/keys` | List every scoped key (metadata only, never the plaintext key). Returns `{"keys": [{"id", "name", "scopes", "created", "expires", "last_used", "fs_access", "rag_roots"}], "is_owner", "presets", "owner_key_warning"}`: whether the caller is the owner, the configured key presets, and `owner_key_warning`, a notice (or null) that the owner key file exists but holds no key, so the server runs keyless; it names the key file: the full path for the owner and open mode, a scrubbed one for a scoped key. |
-| `POST /v1/keys` | Mint a new scoped key. Body: `name`, `scopes` (list of scope strings), `fs_access` (`none` or `host`; any other value is read as `none`), `rag_roots` (list of folder paths to confine RAG indexing to; omit for the key's normal, unconfined RAG reach), and either `expires_in` (seconds from now) or `expires` (epoch seconds); returns `{"id", "name", "scopes", "expires", "fs_access", "rag_roots", "key"}` (plus `warnings` when a granted scope unlocks a plugin that is not installed or not ready), with the plaintext `key` exactly once. A `scopes` that is not a list, an `expires_in` or `expires` that is not a number, a `rag_roots` that is not a list, or a scope that is neither a shipped scope nor a plain plugin-name identifier is a 400. Only an owner/`admin` caller may grant a privileged scope (`admin`, `plugins:admin`, `keys:admin`, `config:write`, `coder:full`), `fs_access=host`, or a non-empty `rag_roots` list - each is host-filesystem reach in some form, and a non-owner request for any of them gets 403. Owner here means a request presenting an owner key: in open mode (no key configured yet) these grants are refused too. Minting the very first key from an open-mode loopback GUI also seeds an owner key and hands that browser a session cookie, so the local user is never locked out; that response carries `owner_key_created` (true when the owner key was made by this request), and `localm key show --reveal` or rolling it from the Owner key card shows it. 409 when the key store file exists but cannot be read as a JSON list; nothing is written. |
-| `DELETE /v1/keys/{key_id}` | Revoke a key. This also ends what runs under it: the browser sessions signed in with it, the coder sessions it opened at once, and each of its open streaming responses at its next chunk, which also stops the generation behind the stream. A key revoked from another process (`localm key rm`) is noticed by a running server within about five seconds: its coder sessions end then, and each of its streams at its next chunk after that. Returns `{"status": "revoked", "id"}`; 404 if no such key exists, 409 when the key store file cannot be read as a JSON list, and 409 on a server bound past loopback (without `--insecure`) when it is the last key. |
+| `POST /v1/keys` | Mint a new scoped key. Body: `name`, `scopes` (list of scope strings), `fs_access` (`none` or `host`; any other value is read as `none`), `rag_roots` (list of folder paths to confine RAG indexing to; omit for the key's normal, unconfined RAG reach), and either `expires_in` (seconds from now) or `expires` (epoch seconds); returns `{"id", "name", "scopes", "expires", "fs_access", "rag_roots", "key"}` (plus `warnings` when a granted scope unlocks a plugin that is not installed or not ready), with the plaintext `key` exactly once. A `scopes` that is not a list, an `expires_in` or `expires` that is not a number, a `rag_roots` that is not a list, or a scope that is neither one of localm's own nor the scope of an installed plugin is a 400 naming it and the closest known one. Only an owner/`admin` caller may grant a privileged scope (`admin`, `plugins:admin`, `keys:admin`, `config:write`, `coder:full`), `fs_access=host`, or a non-empty `rag_roots` list - each is host-filesystem reach in some form, and a non-owner request for any of them gets 403. Owner here means a request presenting an owner key: in open mode (no key configured yet) these grants are refused too. Minting the very first key from an open-mode loopback GUI also seeds an owner key and hands that browser a session cookie, so the local user is never locked out; that response carries `owner_key_created` (true when the owner key was made by this request), and `localm key show --reveal` or rolling it from the Owner key card shows it. 409 when the key store file exists but cannot be read as a JSON list; nothing is written. |
+| `DELETE /v1/keys/{key_id}` | Revoke a key. This also ends what runs under it: the browser sessions signed in with it, the coder sessions it opened at once, its running jobs (a model download, indexing, a ComfyUI setup), which are cancelled (a llama.cpp runtime or ComfyUI update and a model removal run to their end, because stopping them half way would leave a broken install), and each of its open streaming responses at its next chunk, which also stops the generation behind the stream. A key revoked from another process (`localm key rm`), or one that expires, is noticed by a running server within about five seconds: its coder sessions and jobs end then, and each of its streams at its next chunk after that. Returns `{"status": "revoked", "id", "jobs"}`, where `jobs` lists the key's jobs as `{"id", "kind", "label", "cancelled", "ended"}`: `cancelled` is false for one that runs to its end, `ended` is false for a job whose work has not stopped yet (an embedding or speech model download in progress runs to its end), and `label` is null for a caller other than the owner; 404 if no such key exists, 409 when the key store file cannot be read as a JSON list, and 409 on a server bound past loopback (without `--insecure`) when it is the last key. |
 
 `POST /api/auth/key/clear` (owner key, scope `admin`; CSRF-protected for
 cookie-authenticated callers) deletes the server-side owner key and signs out
@@ -1360,16 +1391,20 @@ the store refuses (too short, or with characters an `Authorization` header canno
 carry) is a 400, and the previous key stays.
 
 `POST /api/session/logout` reports the same way: it always clears the calling
-browser's own cookie, and answers `{"authed": false, "warnings": [...]}` with a
-`warnings` entry when the server-side session record could not be dropped (403
+browser's session cookies for this install, and answers `{"authed": false, "warnings": [...]}` with a
+`warnings` entry when the server-side session records could not be read or dropped (403
 for a cookie-authenticated call without a valid CSRF token).
 
 The two other session routes stay public. `POST /api/session` exchanges a key,
-sent as `{"key": "..."}` or as a bearer token, for the HttpOnly `localm_session`
-cookie and answers `{"authed": true, "scopes": [...], "csrf": "..."}`, where
+sent as `{"key": "..."}` or as a bearer token, for the HttpOnly session cookie
+(`localm_session_` and a short hash of this install's id and data folder, with
+`_tls` appended over https, so a change of port keeps the login and two installs on
+one machine keep separate ones), ends every other login of this install the browser
+sends (except one the same key made over the other of http and https), and answers `{"authed": true, "scopes": [...], "csrf": "..."}`, where
 `csrf` is the token to send as `X-CSRF-Token` on later changes; it is a 401 for
 a key that does not verify and, once past the open-mode gate above, a 400 in open
-mode, where there is nothing to log into. `GET /api/session` answers `{"authed", "scopes", "required", "csrf",
+mode, where there is nothing to log into, and a 503, with nobody signed in, when the
+other logins could not be ended or the new one not stored. `GET /api/session` answers `{"authed", "scopes", "required", "csrf",
 "session_mode"}`: `required` is true when a key is configured (or `require_auth`
 is on), `csrf` is empty unless the caller holds a cookie session, and
 `session_mode` is the mode a chat from this caller is recorded under.
@@ -1397,11 +1432,11 @@ and `vector_dim`.
 | `POST /api/rag/collections` | Create an empty collection. `{"name": ...}`; returns its stats; 409 if it already exists. |
 | `GET /api/rag/collections/{name}` | One collection's stats plus `docs` (each `{"path", ...}`) and `dim_mismatch`. 404 for an unknown name. |
 | `DELETE /api/rag/collections/{name}` | Delete a collection and its on-disk index. Returns `{"status": "deleted", "name"}`; 404 if it does not exist. |
-| `POST /api/rag/collections/{name}/add` | Index paths into a collection. Always starts a background job and returns `{"job_id": ...}` immediately, on `localm gui` and a headless `localm serve` alike. Follow progress with `GET /api/jobs/{id}/events` (see [jobs.md](jobs.md#two-things-live-under-apijobs)). Body: `paths` (1 to 50), `embed` (default true; degrades to lexical-only when no embedder is available), `reindex` (default false; re-index unchanged files). 400 for no paths, more than 50, a path the indexing policy denies outright, or one that does not exist; for a path outside the allowed folders the owner gets a 409 `{"needs_consent": true, "reason": "outside_allowed", "addable": [...], "detail"}` and any other key a 403; 503 when the server has no job registry. |
-| `POST /api/rag/collections/{name}/upload` | Same, for uploaded files; same `{"job_id": ...}` response. Body: `files` (1 to 50 of `{"filename", "content_b64"}`), `embed`, `reindex`. 400 for no files, more than 50, or invalid base64; 413 for a file over 30 MB or a request over 100 MB. |
+| `POST /api/rag/collections/{name}/add` | Index paths into a collection. Always starts a background job and returns `{"job_id": ...}` immediately, on `localm gui` and a headless `localm serve` alike. Follow progress with `GET /api/jobs/{id}/events` (see [jobs.md](jobs.md#two-things-live-under-apijobs)). Body: `paths` (1 to 50), `embed` (default true; degrades to lexical-only when no embedder is available), `reindex` (default false; re-index unchanged files), `confirm` (default false). A `reindex` that would remove the embeddings the collection has (`embed` false, or no embedder available) answers 409 `{"needs_confirm": true, "reason": "drops_embeddings", "detail"}` until re-sent with `confirm: true`; if the embedder fails part way the job ends with an error and the collection keeps every embedding. 400 for no paths, more than 50, a path the indexing policy denies outright, or one that does not exist; for a path outside the allowed folders the owner gets a 409 `{"needs_consent": true, "reason": "outside_allowed", "addable": [...], "detail"}` and any other key a 403; 503 when the server has no job registry. |
+| `POST /api/rag/collections/{name}/upload` | Same, for uploaded files; same `{"job_id": ...}` response. Body: `files` (1 to 50 of `{"filename", "content_b64"}`), `embed`, `reindex`, `confirm` (as for `.../add`). 400 for no files, more than 50, or invalid base64; 413 for a file over 30 MB or a request over 100 MB. |
 | `POST /api/rag/collections/{name}/query` | Semantic/lexical search against one collection; body `query` (empty is a 400), `k` (default 4, clamped to 1 to 20), `relevant_only`, `rerank` (null follows the `rag_rerank` setting), `context`; returns up to `k` hits; with `"relevant_only": true` it drops hits below the collection's relevance floor, so an unrelated query returns none; `"context"` (the user's previous message, cut to 600 characters) is searched together with a `relevant_only` query that refers back to the conversation, and the response's `context_used` says whether it was. The response is `{"collection", "query", "hits", "relevant_only", "reranked", "rerank_model", "rerank_note", "context_used"}`. Chunk text is defanged of control/frame tokens before it comes back, since it is untrusted content headed for a chat prompt. |
 | `POST /api/rag/collections/{name}/reembed` | Recompute the collection's vectors with the currently-loaded embedding model, from the stored chunk text (no re-read of the source files). Job-backed (`{"job_id": ...}`); 400 when no embedding model is available. |
-| `POST /api/rag/collections/{name}/repair` | Re-index every rebuildable document (mirrors `localm rag repair`). Upload-only documents cannot be rebuilt (the uploaded bytes are never retained) and are reported, not silently dropped. Returns `{"needs_confirm": true, ...}` instead of starting a job when repairing without embeddings would remove existing vectors; re-POST with `confirm: true` to proceed. Body: `embed` (default true), `confirm`. Returns `{"job_id": ...}` otherwise; 400 when the collection has no documents or every document was uploaded. For a key other than the owner's, each source is re-checked against that key's indexing policy, as `.../add` checks it; a refused source is skipped and named in the job log. |
+| `POST /api/rag/collections/{name}/repair` | Re-index every rebuildable document (mirrors `localm rag repair`). Upload-only documents cannot be rebuilt (the uploaded bytes are never retained) and are reported, not silently dropped. Returns `{"needs_confirm": true, ...}` instead of starting a job when repairing without embeddings would remove existing vectors; re-POST with `confirm: true` to proceed (without it, an embedder that fails part way ends the job with an error and leaves the existing embeddings in place). The job log names the sources that no longer exist on disk. Body: `embed` (default true), `confirm`. Returns `{"job_id": ...}` otherwise; 400 when the collection has no documents or every document was uploaded. For a key other than the owner's, each source is re-checked against that key's indexing policy, as `.../add` checks it; a refused source is skipped and named in the job log. |
 | `POST /api/rag/collections/{name}/remove-doc` | Remove one indexed document (`{"path": ...}`) from a collection. Returns `{"status": "removed", "path"}`; 404 if it is not indexed there. |
 | `POST /api/rag/extract` | Extract plain text from an uploaded chat attachment, entirely in memory (30 MB cap). Body: `filename`, `content_b64`, `max_chars` (omit for the whole text; otherwise clamped to 500 to 200000). Returns `{"filename", "text", "chars", "truncated"}`; 400 for invalid base64, 413 over 30 MB, 422 when no text can be extracted. Not used by collection indexing. The GUI's Chat and Coder attachments use `POST /api/chat/extract` instead: the same request and answer, served by the built-in chat plugin (`chat` scope), so it works without this plugin. |
 | `GET /api/rag/rerank` | Whether Knowledge results are reranked. Returns `{"enabled", "installed", "model", "candidates", "note"}`: the `rag_rerank` setting, the registered reranker names, the reranker a query would use (null when none), how many hits it would see, and why a wanted rerank cannot run. Never loads a model. |
@@ -1433,7 +1468,13 @@ namespace.
 When the memory plugin recalls facts for a chat turn, `POST /v1/chat/completions`
 returns an `X-Localm-Memory` response header: a compact JSON blob with the count
 of injected facts, the items, and a degrade reason when semantic recall could not
-be used (for example `no_embedder` before `localm setup-embeddings`).
+be used (for example `no_embedder` before `localm setup-embeddings`, or
+`embedder_failed` when the installed embedding model could not be loaded). When the
+message asked to remember something, `saved` holds its outcome, `{"text", "status"}`
+with status `saved`, `exists`, `full`, `failed` or `off` (memory is off); with several
+requests in one message it is `{"status", "facts"}`, where `facts` lists every fact as
+`{"text", "status"}` and `status` is `saved` when any was saved. Each text in the header is
+cut to a short length (a cut ends in `...`), and the whole value stays under 4 KB.
 
 ## Other routes the GUI and plugins serve
 

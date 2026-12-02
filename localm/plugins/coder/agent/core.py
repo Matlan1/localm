@@ -356,6 +356,8 @@ class Agent(
         self._abort_streak_tool: Optional[str] = None  # set when the circuit breaker trips
         self._global_error_streak: int = 0     # consecutive failed tool calls (ANY tool)
         self._abort_no_progress: bool = False  # set when the no-progress breaker trips
+        self._plan_refusals: dict[str, int] = {}  # tool_name -> plan-mode refusals this run
+        self._abort_plan_refused: Optional[str] = None  # set when they reach the limit
         self._last_response_fp: str = ""       # last LLM response (repeated-scaffold breaker)
         self._repeat_response_count: int = 0   # consecutive near-identical responses
         self._recent_finals: list[str] = []    # bounded history the breaker compares against
@@ -384,6 +386,9 @@ class Agent(
         # answers. Consumers that want "was this verified" read this;
         # _last_run_ok keeps meaning "did the run itself complete".
         self._last_verify_state: Optional[str] = None
+        # Per-run: the newest test run of this run (run_tests, or a run_shell
+        # test command), as {"state", "detail"}; None when none ran.
+        self._last_test_run: Optional[dict] = None
         # Session-level: True once ANY run this session failed. The close-time
         # episodic reflection (session.py) needs the session-wide answer and
         # reads this one, so _last_run_ok being per-run does not narrow "did this
@@ -420,7 +425,8 @@ class Agent(
         # parent's, so ids are unique and the size cap is one cap.
         from ..spill import SpillStore
         inherited = getattr(parent, "_spill_store", None) if parent is not None else None
-        self._spill_store = inherited if inherited is not None else SpillStore()
+        self._spill_store = (inherited if inherited is not None
+                             else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
         # Changed-files tracker: rel path -> {original: bytes|None, writes: int,
@@ -460,6 +466,37 @@ class Agent(
         # work tree.
         self._shell_baseline_captured: bool = False
         self._git_baseline: Optional[frozenset] = None
+        # For the session record: shell commands run since the baseline above
+        # that may have written files, and the paths read_file read this run.
+        self._writing_commands: int = 0
+        self._files_read: set[str] = set()
+        # What the model answered about each loosely written call of the reply
+        # being executed, and why one was not asked about, by id of the call;
+        # empty outside a reply (see execution._loose_call_meant).
+        self._loose_answers: dict[int, Optional[bool]] = {}
+        self._loose_unasked: dict[int, str] = {}
+        # Ids of the calls of that reply that were refused for their format or as
+        # an example.
+        self._loose_refused: set[int] = set()
+        # The calls of this task that also stand in foreign text and were refused.
+        self._refused_quotations: list = []
+        # Calls that stand in text that did not come from the user: tool -> the
+        # arguments of each, and whether some text held more than were read (see
+        # context._note_foreign_text).
+        self._foreign_calls: dict[str, list] = {}
+        self._foreign_unread: set[str] = set()
+        self._foreign_read: list[dict] = []
+        # Ids of the calls of the reply being executed that localm answered
+        # itself with an example call.
+        self._answered_with_example: set[int] = set()
+        # The user's own words in the message that is added next.
+        self._typed_now = ""
+        # Tools a forced turn may not name (see context._forced_call_grammar);
+        # set and cleared with _force_tool_grammar.
+        self._force_not: frozenset = frozenset()
+        # The reply limit of the rest of this run when a call was cut off at
+        # the default one (see loop._raise_reply_limit); None leaves it alone.
+        self._reply_limit: Optional[int] = None
         # Mid-task steering: messages queued (possibly from another thread)
         # while the loop runs, delivered at the next turn boundary.
         self._queued_messages: list[str] = []
@@ -499,7 +536,8 @@ class Agent(
         # (e.g. a steadier temperature for a small model); explicit caller values win.
         # max_tokens is handled in the CLI, not here (see harness_profiles).
         from ..harness_profiles import agent_gen_overrides
-        self.gen_kwargs = {**agent_gen_overrides(self._model_name), **self.gen_kwargs}
+        self.gen_kwargs = {**agent_gen_overrides(self._model_name, backend),
+                           **self.gen_kwargs}
         self._audit: AuditLogT = make_audit_log(
             mode, label=name, session_id=self._checkpoint_id)
         self._project_map: ProjectMap = self._build_project_map(cwd)
