@@ -13,6 +13,12 @@ import pytest
 from localm.inference.backends._hf_runner import HFRunner
 from localm.inference.backends._hf_worker import HFWorker
 from localm.inference.backends.base import ModelRefusedError
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 pytest.importorskip("transformers")
 

@@ -27,6 +27,12 @@ from localm.model_manager.unsupported import hf_folder_refusal
 from localm.plugins.builtin.exllama import backend as exl_backend
 from localm.plugins.builtin.exllama import plug as exl_plug
 from localm.plugins.builtin.exllama import worker as exl_worker
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 # Verbatim quantization_config blocks from the public repositories named.
 EXL2_QUANT = json.loads(

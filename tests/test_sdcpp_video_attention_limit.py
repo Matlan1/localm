@@ -20,6 +20,12 @@ from localm.media.sdcpp.runner import SdWorkerError
 from tests.test_sdcpp_gpu_reset_limit import (DMA, GROUP, ON_PCI, RX6900XT, THREAD, Adapter,
                                               FakeHost, dgpu, linux)
 from tests.test_sdcpp_vae_decode_tiling import GIB, _generate, _generate_video
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

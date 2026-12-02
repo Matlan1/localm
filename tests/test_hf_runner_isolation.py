@@ -769,6 +769,12 @@ class TestShutdownRequestedDuringChatStream:
 # --------------------------------------------------------------------------- #
 
 from localm.inference.backends._hf_runner import _ctrl_msg_cancels_seq  # noqa: E402
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 class TestCtrlMsgCancelsSeq:

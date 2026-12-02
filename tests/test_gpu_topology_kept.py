@@ -19,6 +19,12 @@ import threading
 import pytest
 
 from localm import discover, gpu_usage
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 GB = 1024 ** 3
 

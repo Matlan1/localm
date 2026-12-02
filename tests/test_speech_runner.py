@@ -12,6 +12,12 @@ import pytest
 
 from localm.inference import _speech_runner as sr
 from localm.inference.backends.llamacpp import mtmd_gen as g
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 @pytest.fixture

@@ -12,6 +12,12 @@ import pytest
 
 from localm.inference.backends import hf as hf_backend
 from localm.inference.backends.hf import BUNDLED_CODE_NOTE, HFBackend, with_bundled_code_note
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 torch = pytest.importorskip("torch")
 tr = pytest.importorskip("transformers")

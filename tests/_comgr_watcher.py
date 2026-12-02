@@ -38,5 +38,8 @@ def watching_stopped_at_teardown(monkeypatch: pytest.MonkeyPatch):
     """Generator body for an autouse fixture: short poll while the test runs, the
     watcher stopped after it."""
     monkeypatch.setattr(comgr_temp, "_POLL_SECONDS", 0.05)
+    # A background probe the test's own code started may call watch() after the
+    # stop below; a short idle budget makes such a thread end by itself.
+    monkeypatch.setattr(comgr_temp, "_IDLE_POLLS", 40)
     yield
     stop_comgr_watcher()

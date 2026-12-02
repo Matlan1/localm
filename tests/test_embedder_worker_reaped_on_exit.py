@@ -25,6 +25,12 @@ import pytest
 from localm.inference import embedder as emb
 from localm.inference import http_server as hs
 from localm.inference._embedder_runner import EmbedderRunner
+from tests._comgr_watcher import watching_stopped_at_teardown
+
+
+@pytest.fixture(autouse=True)
+def _comgr_watcher_stopped(monkeypatch):
+    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
