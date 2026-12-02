@@ -570,11 +570,9 @@ def test_descendants_that_appear_after_a_read_are_found_by_the_next_one(
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
-def test_a_failed_read_before_the_stop_is_followed_by_a_read_after_it(
-        tmp_path, monkeypatch):
-    """The read before the job is ended fails; the read after it succeeds and
-    its descendants are ended, and the result does not say they went
-    unchecked."""
+def test_a_failed_read_before_the_stop_is_tried_again(tmp_path, monkeypatch):
+    """The first read before the job is ended fails; it is tried again before
+    the job is ended, so its descendants are found and ended."""
     wd = _load_wd()
     script = tmp_path / "leader.py"
     script.write_text(_JOB, encoding="utf-8")
@@ -601,6 +599,44 @@ def test_a_failed_read_before_the_stop_is_followed_by_a_read_after_it(
         assert _wait(lambda: not _running(child), 10), (
             f"a descendant kept running after a failed first read; {outcome!r}")
         assert outcome.startswith("stopped"), outcome
+    finally:
+        for p in tree:
+            if _running(p):
+                p.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_when_every_read_before_the_stop_fails_the_tree_is_read_after_it(
+        tmp_path, monkeypatch):
+    """Every read before the job is ended fails: the tree is still read after
+    the job ended and what that read finds is ended, but the result does not
+    claim a checked tree, because a child whose parent ended with the job can
+    no longer be found."""
+    wd = _load_wd()
+    script = tmp_path / "leader.py"
+    script.write_text(_JOB, encoding="utf-8")
+    marker = tmp_path / "child.pid"
+    leader = subprocess.Popen([sys.executable, str(script), str(marker)],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    tree: list = []
+    try:
+        assert _wait(lambda: marker.exists() and marker.read_text().strip(), 20)
+        tree = [psutil.Process(leader.pid), *psutil.Process(leader.pid).children(recursive=True)]
+        real = wd._win_descendants
+        calls = {"n": 0, "after": 0}
+
+        def _before_fails(pid, start, **kw):
+            calls["n"] += 1
+            if calls["n"] <= wd._PRESTOP_READ_TRIES:
+                raise OSError("the running processes cannot be listed (test)")
+            calls["after"] += 1
+            return real(pid, start, **kw)
+
+        monkeypatch.setattr(wd, "_win_descendants", _before_fails)
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        assert calls["after"] >= 1, "the tree was not read after the job ended"
+        assert "every read before it failed" in outcome, outcome
+        assert not outcome.startswith("stopped"), outcome
     finally:
         for p in tree:
             if _running(p):

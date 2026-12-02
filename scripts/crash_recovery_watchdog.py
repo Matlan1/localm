@@ -547,8 +547,9 @@ def _win_end(k32, pid: int, start: str, held: Optional[list] = None) -> bool:
 
 
 # How many times in all the tree of a stopped job is read, the read before the
-# job is ended included.
+# job is ended included, and how often that first read is tried.
 _TREE_READS = 10
+_PRESTOP_READ_TRIES = 3
 
 
 def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
@@ -560,12 +561,13 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
     (:func:`_win_end`). A handle to every process found is held until the end,
     and every read walks from all processes found so far, so the tree can be
     read again through processes that have ended (by this stop or on their
-    own). The tree is read before the job is ended and again after, also when
-    the first read failed, then again until a read finds nothing new, at most
+    own). The tree is read before the job is ended (tried up to
+    :data:`_PRESTOP_READ_TRIES` times) and again after, also when that first
+    read failed, then again until a read finds nothing new, at most
     :data:`_TREE_READS` reads in all; what each read finds is ended. A
     descendant that survives, a tree whose last allowed read still found new
-    processes, or a tree whose last read failed is reported, never
-    "stopped"."""
+    processes, a tree whose last read failed, or one read only after the job
+    ended is reported, never "stopped"."""
     import ctypes
     k32 = _win_k32()
     ctypes.set_last_error(0)
@@ -587,11 +589,17 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
         tree: dict = {}
         left: list = []
         growing = False
+        before_failed = ""
         try:
-            try:
-                batch = _win_descendants(pid, start, held=held)
-            except OSError as e:
-                batch, unlisted = {}, str(e)
+            batch: dict = {}
+            for _attempt in range(_PRESTOP_READ_TRIES):
+                try:
+                    batch = _win_descendants(pid, start, held=held)
+                    before_failed = ""
+                    break
+                except OSError as e:
+                    before_failed = str(e)
+                    time.sleep(0.1)
             how = "TerminateProcess through its checked handle"
             k32.TerminateProcess(handle, 1)
             if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
@@ -628,6 +636,11 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
         if growing:
             return (f"the job ended ({how}) but its tree was still growing at the "
                     f"last of {reads} reads ({len(tree)} descendant(s) ended)")
+        if before_failed:
+            return (f"the job ended ({how}) and the {len(tree)} descendant(s) read "
+                    f"after it were ended, but every read before it failed "
+                    f"({before_failed}), so a descendant whose parent ended with the "
+                    "job may not have been found")
         return f"stopped ({how}; {len(tree)} descendant(s) checked gone)"
     finally:
         k32.CloseHandle(handle)
