@@ -723,10 +723,15 @@ def torch_step(tree: Path, spec: str) -> tuple:
         if a.startswith("--torch-backend="):
             line = a.split("=", 1)[1]
     from localm.hwdetect import TORCH_PINS_FILE
-    return (_requirements_in(args) + _extras(tree, ["hf", "audio"]),
-            [["pip", "install", "-p", ".venv", *args],
-             ["pip", "install", "-p", ".venv", "-r", "pyproject.toml",
-              "--extra", "hf", "--extra", "audio", "-c", TORCH_PINS_FILE]], line)
+    coupled = [str(r) for r in (_literals(tree / "localm" / "hwdetect.py",
+                                          {"TORCH_COUPLED_REQUIREMENTS"})
+                                .get("TORCH_COUPLED_REQUIREMENTS") or ())]
+    commands = [["pip", "install", "-p", ".venv", *args],
+                ["pip", "install", "-p", ".venv", "-r", "pyproject.toml",
+                 "--extra", "hf", "--extra", "audio", "-c", TORCH_PINS_FILE]]
+    if coupled:
+        commands.append(["pip", "install", "-p", ".venv", *coupled, "-c", TORCH_PINS_FILE])
+    return (_requirements_in(args) + _extras(tree, ["hf", "audio"]) + coupled, commands, line)
 
 
 def _local_label(version: str) -> Optional[str]:

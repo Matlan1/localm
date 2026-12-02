@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""timm and open_clip_torch are installed after the PyTorch install in every setup
+variant and in the updater, from one list (``hwdetect.TORCH_COUPLED_REQUIREMENTS``),
+held to the installed torch by ``hwdetect.TORCH_PINS_FILE``."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from localm import hwdetect, updater, updater_components as uc
+from localm.model_manager import missing_packages, model_packages
+
+ROOT = Path(__file__).resolve().parent.parent
+COUPLED = hwdetect.TORCH_COUPLED_REQUIREMENTS
+
+
+def _name(req: str) -> str:
+    return re.split(r"[<>=;\[ ]", req, maxsplit=1)[0].replace("_", "-").lower()
+
+
+def _floor(req: str) -> str:
+    return re.search(r">=\s*([\d.]+)", req).group(1)
+
+
+def test_the_list_names_timm_and_open_clip_with_the_floors_the_extra_and_on_demand_use():
+    import tomllib
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    gpu = {_name(r): r for r in data["project"]["optional-dependencies"]["gpu"]}
+    assert [_name(r) for r in COUPLED] == ["timm", "open-clip-torch"]
+    for req in COUPLED:
+        assert _floor(req) == _floor(gpu[_name(req)]), req
+    assert _floor(COUPLED[0]) == model_packages.ON_DEMAND["timm"].floor
+    assert _floor(COUPLED[1]) == model_packages.ON_DEMAND["open_clip"].floor
+
+
+@pytest.mark.parametrize("plat, machine", [("win32", "AMD64"), ("win32", "ARM64"),
+                                           ("linux", "x86_64"), ("linux", "aarch64"),
+                                           ("darwin", "arm64")])
+def test_the_markers_leave_out_only_what_the_platform_gaps_leave_out(plat, machine):
+    from packaging.requirements import Requirement
+    env = {"sys_platform": plat, "platform_machine": machine}
+    got = {_name(r) for r in COUPLED
+           if Requirement(r).marker is None or Requirement(r).marker.evaluate(env)}
+    assert ("open-clip-torch" in got) == missing_packages.PLATFORM_GAPS["open_clip"](plat, machine)
+    assert "timm" in got
+
+
+def test_torch_coupled_writes_the_requirements_file(tmp_path, capsys):
+    out = tmp_path / "coupled.txt"
+    assert hwdetect.main(["torch-coupled", "--out", str(out)]) == 0
+    assert out.read_text(encoding="utf-8").splitlines() == list(COUPLED)
+    assert capsys.readouterr().out == ""
+    assert hwdetect.main(["torch-coupled"]) == 0
+    assert capsys.readouterr().out.splitlines() == list(COUPLED)
+    assert hwdetect.main(["torch-coupled", "--out", str(tmp_path / "no" / "c.txt")]) == 1
+    assert hwdetect.main(["torch-coupled", "--out"]) == 2
+
+
+def _logical_lines(text: str) -> list:
+    out, cur = [], ""
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if ln.endswith("\\"):
+            cur += ln[:-1].strip() + " "
+            continue
+        out.append(cur + ln)
+        cur = ""
+    return out
+
+
+@pytest.mark.parametrize("script, python, coupled, pins", [
+    ("setup.bat", r".venv\Scripts\python", r'".venv\localm-torch-coupled.txt"',
+     r'".venv\localm-torch-pins.txt"'),
+    ("setup.sh", ".venv/bin/python", ".venv/localm-torch-coupled.txt",
+     ".venv/localm-torch-pins.txt"),
+])
+def test_every_console_setup_installs_the_coupled_packages_after_the_hf_install(
+        script, python, coupled, pins):
+    assert coupled.strip('"').replace("\\", "/") == hwdetect.TORCH_COUPLED_FILE
+    text = (ROOT / script).read_text(encoding="utf-8")
+    lines = (_logical_lines(text) if script.endswith(".sh")
+             else [ln.strip() for ln in text.splitlines()])
+    hf = [i for i, ln in enumerate(lines) if 'uv pip install -p .venv -e ".[hf,audio]"' in ln]
+    mine = [i for i, ln in enumerate(lines)
+            if f"{python} -m localm.hwdetect torch-coupled --out {coupled} && "
+               f"uv pip install -p .venv -r {coupled} -c {pins} ||" in ln]
+    assert len(hf) == 1 and len(mine) == 1 and hf[0] < mine[0], (hf, mine)
+
+
+def test_the_gui_installer_installs_the_coupled_packages_after_the_hf_install():
+    text = (ROOT / "installer" / "gui.py").read_text(encoding="utf-8")
+    assert f'TORCH_COUPLED_FILE = "{hwdetect.TORCH_COUPLED_FILE}"' in text
+    hf = text.index('"-e", ".[hf,audio]"')
+    ask = text.index('"torch-coupled"', hf)
+    run = text.index('"-r", TORCH_COUPLED_FILE', ask)
+    assert '"-c", TORCH_PINS_FILE' in text[run:run + 200]
+
+
+@pytest.fixture
+def tree(tmp_path):
+    (tmp_path / "localm").mkdir()
+    (tmp_path / "localm" / "hwdetect.py").write_text(
+        (ROOT / "localm" / "hwdetect.py").read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "1"\n',
+                                             encoding="utf-8")
+    return tmp_path
+
+
+@pytest.mark.parametrize("spec", ["torch torchvision --torch-backend=cu126",
+                                  "torch==2.11.0+rocm7.13.0 --index-url https://x/"])
+def test_the_updater_installs_the_coupled_packages_after_its_hf_install(tree, spec):
+    reqs, commands, _line = uc.torch_step(tree, spec)
+    assert commands[-1] == ["pip", "install", "-p", ".venv", *COUPLED,
+                            "-c", hwdetect.TORCH_PINS_FILE]
+    assert len(commands) == 3 and set(COUPLED) <= set(reqs)
+
+
+def test_the_updater_leaves_the_coupled_step_out_for_a_tree_without_the_list(tree):
+    (tree / "localm" / "hwdetect.py").write_text("X = 1\n", encoding="utf-8")
+    _reqs, commands, _line = uc.torch_step(tree, "torch torchvision --torch-backend=cpu")
+    assert len(commands) == 2
+
+
+def test_the_updater_writes_the_pins_before_the_coupled_step(tree, monkeypatch):
+    monkeypatch.setattr(updater, "_uv_for_deps", lambda root: "uv")
+    (tree / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
+    _reqs, commands, _line = uc.torch_step(tree, "torch torchvision --torch-backend=cpu")
+    seen = list(uc._commands({"name": "pytorch", "items": commands}, tree))
+    assert seen[-1][-2:] == ["-c", hwdetect.TORCH_PINS_FILE]
+    assert (tree / hwdetect.TORCH_PINS_FILE).exists()

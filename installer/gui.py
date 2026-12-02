@@ -345,6 +345,7 @@ def torch_spec_for(backend: str) -> tuple:
 # The constraints file the step after the PyTorch install uses (relative to ROOT;
 # localm.hwdetect.TORCH_PINS_FILE).
 TORCH_PINS_FILE = ".venv/localm-torch-pins.txt"
+TORCH_COUPLED_FILE = ".venv/localm-torch-coupled.txt"
 
 
 @dataclass
@@ -1024,6 +1025,11 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             codes.append(_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-pins",
                                "--out", TORCH_PINS_FILE], emit, plan, allow_fail=True))
             codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
+                                      "-c", TORCH_PINS_FILE),
+                              emit, plan, allow_fail=True))
+            codes.append(_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",
+                               "--out", TORCH_COUPLED_FILE], emit, plan, allow_fail=True))
+            codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-r", TORCH_COUPLED_FILE,
                                       "-c", TORCH_PINS_FILE),
                               emit, plan, allow_fail=True))
         if any(codes):
