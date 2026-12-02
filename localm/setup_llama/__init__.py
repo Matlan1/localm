@@ -162,7 +162,7 @@ from localm.setup_llama.load_probe import (
 )
 from localm.setup_llama.rocm_cpu import (
     CPU_OVERLAY_FAILED_MARKER, CPU_OVERLAY_MARKER, cpu_overlay_failed,
-    install_rocm_simd_cpu, installed_cpu_overlay, rocm_build, rocm_build_is_current,
+    describe_build, install_rocm_simd_cpu, installed_cpu_overlay, rocm_build, rocm_build_is_current,
     rocm_cpu_overlay_url,
 )
 from localm.setup_llama.provision import (
@@ -230,7 +230,7 @@ __all__ = [
     "_read_marker", "_recent_tags", "_record_provisioned_backend",
     "_record_runtime_history", "_refresh_install_record", "_release_assets",
     "_RELEASE_TAG_RE", "_repo_runtime_lib", "_resolve_backend_asset",
-    "_resolve_backend_url", "_resolve_cuda_pair", "_resolve_linux_cudart_asset", "_asset_sha256", "rocm_build", "_ROCM_BUILD",
+    "_resolve_backend_url", "_resolve_cuda_pair", "_resolve_linux_cudart_asset", "_asset_sha256", "rocm_build", "describe_build", "_ROCM_BUILD",
     "_ROCM_CPU_ASSET", "_ROCM_CPU_TAG", "rocm_cpu_overlay_url", "_ROCM_TAG", "runtime_history",
     "_RUNTIME_HISTORY_MAX", "_runtime_pkg_dir", "RuntimeInUseError",
     "_safe_extractall_tar", "_safe_is_file", "set_pinned_tag", "_sha256_file",

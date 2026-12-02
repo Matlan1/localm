@@ -72,6 +72,20 @@ def rocm_build(target: Path) -> str:
     return _ROCM_TAG
 
 
+def describe_build(build: str, backend: Optional[str] = None) -> str:
+    """*build* as recorded in the runtime marker, with what each part names.
+
+    The amd-rocm marker carries ``_ROCM_BUILD`` (``<rocm tag>-cpu-<cpu tag>``)
+    once the SIMD CPU backend is installed: the first tag is the amd-rocm build,
+    the second the upstream CPU build laid over it. Any other build is returned
+    unchanged."""
+    marker = "-cpu-"
+    head, sep, tail = build.partition(marker)
+    if backend == "amd-rocm" and sep and head and tail:
+        return f"{build} (amd-rocm build {head} + SIMD CPU backend {tail})"
+    return build
+
+
 def cpu_overlay_failed(target: Path, cpu_tag: Optional[str] = None) -> bool:
     """True when installing the SIMD CPU backend for *cpu_tag* (default the
     current ``_ROCM_CPU_TAG``) was attempted in *target* and did not succeed.
