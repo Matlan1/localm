@@ -72,7 +72,12 @@ test("a running job row shows its state and address, and its buttons reach the r
   assert.ok(disp, calls.map((c) => c.url).join(","));
   assert.equal(disp.method, "POST");
   assert.deepEqual(JSON.parse(disp.body), { disposition: "with_run" });
-  row.querySelector("button[data-action=stop]").click();
+  // After an action the row's buttons stay disabled until the caller redraws.
+  assert.ok(row.querySelector("button[data-action=stop]").disabled);
+  const again = window.buildCoderJobRow({ id: "job_k", label: "x", state: "running",
+                                          disposition: "keep", ports: [] },
+                                        (action) => done.push(action));
+  again.querySelector("button[data-action=stop]").click();
   await tick();
   const stop = calls.find((c) => c.url.endsWith("/api/coder/jobs/job_k/stop"));
   assert.ok(stop && stop.method === "POST");

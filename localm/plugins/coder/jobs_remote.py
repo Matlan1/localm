@@ -345,9 +345,10 @@ class RemoteJobs:
             raise self._refusal(resp)
         return str(self._json(resp).get("outcome") or "")
 
-    def release(self, owner) -> list[tuple[str, str]]:
-        """End the run *owner* on the server: its jobs that are not kept stop.
-        The lease of *owner* is closed after the release."""
+    def release(self, owner, *, keep_lease: bool = False) -> list[tuple[str, str]]:
+        """Stop the jobs of the run *owner* on the server that are not kept.
+        The lease of *owner* is closed after the release (the run ended),
+        unless *keep_lease* (the run goes on, as after Ctrl+C in the REPL)."""
         try:
             resp = self._call("POST", "/api/coder/jobs/release", json={"owner": owner},
                               timeout=_STOP_TIMEOUT_S)
@@ -357,7 +358,8 @@ class RemoteJobs:
             return [(str(s.get("id")), str(s.get("outcome"))) for s in stopped
                     if isinstance(s, dict)]
         finally:
-            self.drop(owner)
+            if not keep_lease:
+                self.drop(owner)
 
     def holds(self, owner) -> bool:
         """Whether the run *owner* has started a job here and not ended."""

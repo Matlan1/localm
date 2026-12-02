@@ -314,6 +314,56 @@ def test_the_servers_of_this_home_are_found_from_its_registry(served, monkeypatc
     assert host.token == OWNER_KEY
 
 
+class _CliSide(jobctl.LocalJobs):
+    """This process seen from a CLI run: the server's jobs are not in it."""
+
+    def get(self, job_id, *, sample_ports=False):
+        return None
+
+    def list(self, owner):
+        return []
+
+    def ids(self):
+        return []
+
+    def release(self, owner, *, keep_lease=False):
+        return []
+
+
+def test_ctrl_c_stops_the_runs_server_jobs_and_keeps_its_lease(served, tmp_path,
+                                                                monkeypatch):
+    """A REPL attached to a server: Ctrl+C stops the run's jobs that are not
+    kept, and the run keeps its lease, so its later end still releases a job
+    the user lets go after the Ctrl+C."""
+    from localm.plugins.coder import jobs_run
+    monkeypatch.setattr(jobctl, "local_jobs", _CliSide())
+    host = RemoteJobs(served.root, OWNER_KEY)
+    agent: Any = SimpleNamespace(cwd=tmp_path, job_owner="repl-run", job_host=host,
+                                 job_choice=None, job_questions=True)
+    plain, _ = host.start(_sleeper("plain"), tmp_path, label="tsc --watch", env=None,
+                          owner="repl-run")
+    kept, _ = host.start(_sleeper("kept"), tmp_path, label="npm run dev", env=None,
+                         owner="repl-run", disposition="keep")
+    try:
+        lines = jobs_run.interrupted(agent)
+        server_plain, server_kept = jobctl.get(plain.id), jobctl.get(kept.id)
+        assert server_plain is not None and server_kept is not None
+        assert _wait(lambda: server_plain.state != "running")
+        assert server_kept.state == "running"
+        assert any(f"localm coder jobs stop {kept.id}" in ln for ln in lines), lines
+        assert host.holds("repl-run"), "Ctrl+C dropped the run's lease"
+        assert jobs_run.user_action(agent, kept.id, "unkeep").startswith(kept.id)
+        jobs_run.finish(agent)
+        assert _wait(lambda: server_kept.state != "running"), \
+            "a job let go after Ctrl+C outlived the run"
+    finally:
+        host.close()
+        for job_id in (plain.id, kept.id):
+            job = jobctl.get(job_id)
+            if job is not None:
+                job.kill()
+
+
 # --------------------------------------------------------------------------- #
 #  The routes                                                                  #
 # --------------------------------------------------------------------------- #

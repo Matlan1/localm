@@ -433,7 +433,9 @@ class LocalJobs:
     def stop(self, job) -> str:
         return stop(job)
 
-    def release(self, owner) -> list[tuple[str, str]]:
+    def release(self, owner, *, keep_lease: bool = False) -> list[tuple[str, str]]:
+        """Stop *owner*'s jobs that are not kept. No lease is held here, so
+        *keep_lease* changes nothing."""
         return release(owner, kind="shell")
 
     def close(self) -> None:

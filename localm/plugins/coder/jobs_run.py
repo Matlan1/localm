@@ -408,7 +408,9 @@ def interrupted(agent) -> list[str]:
     lines: list[str] = []
     for host in _hosts(agent):
         try:
-            stopped = host.release(owner)
+            # The run goes on after Ctrl+C, so it keeps its lease on the server.
+            stopped = (host.release(owner, keep_lease=True)
+                       if getattr(host, "remote", False) else host.release(owner))
         except Exception as e:                              # noqa: BLE001
             problem = str(getattr(e, "reason", e))
             continue
@@ -486,6 +488,10 @@ def user_action(agent, job_id: str, action: str) -> str:
             outcome = host.stop(job)
             log_stopped([(job_id, outcome)], "the user stopped it")
             return f"{job_id}: {outcome}"
+        if action == "keep" and not getattr(host, "keeps", True):
+            why = getattr(host, "why", None) or "No localm server holds this job"
+            return (f"{job_id} cannot be kept: {why}, so it stops when this run "
+                    "ends.")
         host.set_disposition(job_id, "keep" if action == "keep" else "with_run")
         return (f"{job_id} kept running; {kept_stop_hint(job_id)}" if action == "keep"
                 else f"{job_id} stops when the run that started it ends")

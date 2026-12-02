@@ -32,7 +32,7 @@ import click
 
 from ..display import console, print_info, print_warning, safe_markup
 
-_JOB_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _LOG_CHARS = 64_000
 
 

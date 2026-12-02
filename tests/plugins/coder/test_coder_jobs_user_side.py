@@ -302,8 +302,26 @@ def test_ctrl_c_in_the_repl_stops_the_runs_jobs_but_not_a_kept_one(
         other.kill()
 
 
-def test_bg_stop_keep_and_unkeep(tmp_path, stop_spy, capsys):
+def test_bg_keep_is_refused_where_the_job_cannot_outlive_the_run(tmp_path, capsys):
     from localm.plugins.coder.cli.repl import _handle_command
+    agent = _repl_agent(tmp_path)
+    agent.job_host = jobctl.LocalJobs(keeps=False, why="This run is not attached "
+                                                      "to a localm server")
+    job = jobctl.start(_sleeper("cli"), tmp_path, owner=agent.job_owner)
+    try:
+        _handle_command(f"/bg keep {job.id}", agent)
+        out = capsys.readouterr().out
+        assert job.disposition == "with_run"
+        assert "cannot be kept" in out and "not attached to a localm server" in out
+        assert "localm coder jobs stop" not in out
+    finally:
+        job.kill()
+
+
+def test_bg_stop_keep_and_unkeep(tmp_path, stop_spy, capsys, monkeypatch):
+    from localm import portmux
+    from localm.plugins.coder.cli.repl import _handle_command
+    monkeypatch.setattr(portmux, "_active_runs", 1)   # this process is the server
     agent = _repl_agent(tmp_path)
     job = jobctl.start(_sleeper("bg"), tmp_path, owner="some-run")
     try:
