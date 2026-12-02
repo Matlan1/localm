@@ -50,6 +50,11 @@ updates:
       # See test_huggingface_hub_stays_below_what_tokenizers_accepts.
       - dependency-name: "huggingface-hub"
         update-types: ["version-update:semver-major"]
+      # 2026.11.25 brings back the stale required-string cache ghost match (the heap-read
+      # bug, regex issue 612) that tests/test_model_supplied_regex_bound.py pins; a newer
+      # release is still proposed.
+      - dependency-name: "regex"
+        versions: ["2026.11.25"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
