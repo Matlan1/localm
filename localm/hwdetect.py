@@ -560,10 +560,16 @@ def _hardware_install_backend(d: Detection) -> str:
     return "vulkan"
 
 
+def on_apple_silicon() -> bool:
+    """Whether this interpreter runs natively on an Apple Silicon Mac, the one
+    macOS PyPI publishes current PyTorch builds for."""
+    return sys.platform == "darwin" and machine_arch() == "arm64"
+
+
 def recommended_torch_variant(backend: str, det: Detection | None = None) -> str:
     """The PyTorch variant the INSTALLER should provision for the HuggingFace /
     transformers backend, given the user's chosen llama.cpp *backend* and the
-    detected hardware. Returns "cuda" | "rocm" | "xpu" | "none". Both setup.bat and
+    detected hardware. Returns "cuda" | "rocm" | "xpu" | "mps" | "none". Both setup.bat and
     setup.sh call this (via ``python -m localm.hwdetect torch <backend>``) AFTER the
     backend pick, so the GGUF runtime choice and the HF torch choice stay coherent.
 
@@ -574,12 +580,17 @@ def recommended_torch_variant(backend: str, det: Detection | None = None) -> str
       * ``cuda`` backend           -> cuda   (the user asked for the NVIDIA path)
       * ``amd-rocm`` / ``hip``     -> rocm   (the user asked for the AMD path)
       * ``sycl`` backend           -> xpu    (explicit Intel GGUF pick -> Intel HF torch)
+      * ``metal`` backend          -> mps    on Apple Silicon (an arm64 interpreter on
+                                             macOS), the PyPI build that runs on the Apple GPU
       * ``cpu`` backend            -> none   (no GPU; HF torch is opt-in, see installer)
       * ``vulkan`` / ``own`` / other -> cuda when an NVIDIA GPU is present, xpu when an
                                        Intel GPU is present (both clean pip wheels that
                                        self-provision their runtime; the xpu wheels carry
-                                       the oneAPI runtime), else none. NEVER rocm on a
-                                       vendor-neutral pick.
+                                       the oneAPI runtime), mps on Apple Silicon, else
+                                       none. NEVER rocm on a vendor-neutral pick.
+
+    An Intel Mac gets none: the newest macOS x86_64 PyTorch on PyPI is 2.2.2, and
+    the transformers the ``hf`` extra installs needs 2.6 or newer.
 
     "none" means the installer SKIPS the heavy torch stack and tells the user how to add
     CPU / CUDA / ROCm / Intel-XPU torch themselves."""
@@ -592,13 +603,17 @@ def recommended_torch_variant(backend: str, det: Detection | None = None) -> str
         return "xpu"          # explicit Intel GGUF pick -> Intel HF torch (xpu)
     if b == "cpu":
         return "none"
+    if b == "metal" and on_apple_silicon():
+        return "mps"
     # Vendor-neutral runtime choice: route the HF torch by the detected GPU.
-    # NVIDIA -> cuda, Intel -> xpu, never rocm. No GPU signal -> none.
+    # NVIDIA -> cuda, Intel -> xpu, Apple Silicon -> mps, never rocm. No GPU signal -> none.
     d = det or detect()
     if "nvidia" in d.vendors:
         return "cuda"
     if "intel" in d.vendors:
         return "xpu"
+    if "apple" in d.vendors and on_apple_silicon():
+        return "mps"
     return "none"
 
 
@@ -777,6 +792,8 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
       * rocm, Linux, any other AMD -> upstream ROCm wheels
       * rocm, Windows, any other AMD -> "" (no prebuilt; the installer skips and
                            prints how to add torch by hand)
+      * mps             -> PyPI's torch, whose macOS arm64 build runs on the Apple
+                           GPU (MPS)
       * none            -> ""
     """
     variant = recommended_torch_variant(backend, det)
@@ -795,6 +812,8 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
         if sys.platform != "win32":
             return f"torch torchvision --torch-backend={_TORCH_BACKEND['rocm-linux']}"
         return ""
+    if variant == "mps":
+        return "torch torchvision"
     return ""
 
 
@@ -828,7 +847,7 @@ def main(argv=None) -> int:
     on one line, for the shell installers (setup.bat / setup.sh).
 
     ``python -m localm.hwdetect torch <backend>`` -> prints the HF torch variant
-    ("cuda" | "rocm" | "xpu" | "none") for that backend on this machine.
+    ("cuda" | "rocm" | "xpu" | "mps" | "none") for that backend on this machine.
 
     ``python -m localm.hwdetect torch-args <backend>`` -> prints the exact
     ``uv pip install`` arguments for the torch wheel SOURCE on this machine

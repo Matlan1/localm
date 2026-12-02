@@ -487,9 +487,18 @@ uv pip install -p .venv torch==2.11.0+rocm7.13.0 torchvision==0.26.0+rocm7.13.0 
 # AMD on Linux, a card of no family below - upstream ROCm wheels:
 uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
 
+# Apple Silicon Mac - PyPI's build runs on the Apple GPU (MPS):
+uv pip install -p .venv torch torchvision
+
 # CPU (any machine):
 uv pip install -p .venv torch torchvision --torch-backend=cpu
 ```
+
+On Apple Silicon, HF models load on the Apple GPU (`mps`) when no `--device` is
+given (or with `--device mps`): in bfloat16 on macOS 14 and newer, in float16
+on older macOS, with `PYTORCH_ENABLE_MPS_FALLBACK=1` so an operation MPS lacks
+runs on the CPU instead of failing (set it to `0` yourself to turn that off).
+When PyTorch cannot use the Apple GPU, the load says why and runs on the CPU.
 
 | Cards (chip) | LIBRARIES | INDEX | Platforms |
 |---|---|---|---|

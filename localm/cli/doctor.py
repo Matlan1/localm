@@ -266,6 +266,10 @@ def _check_vram_torch() -> bool:
                     f"{note}"
                 )
                 torch_gpu_found = True
+        elif getattr(getattr(torch, "backends", None), "mps", None) is not None \
+                and torch.backends.mps.is_available():
+            console.print(f"  {_OK_SYM}  GPU: Apple GPU (mps), shares the system memory")
+            torch_gpu_found = True
         else:
             console.print(f"  {_WARN_SYM}  torch available but torch.cuda.is_available() = False")
     except ImportError as e:
