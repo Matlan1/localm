@@ -100,8 +100,8 @@ def test_the_gui_installer_installs_the_coupled_packages_after_the_hf_install():
     assert f'TORCH_COUPLED_FILE = "{hwdetect.TORCH_COUPLED_FILE}"' in text
     hf = text.index('"-e", ".[hf,audio]"')
     ask = text.index('"torch-coupled"', hf)
-    run = text.index('"-r", TORCH_COUPLED_FILE', ask)
-    assert '"-c", TORCH_PINS_FILE' in text[run:run + 200]
+    window = " ".join(text[ask:ask + 600].split())
+    assert '"-r", TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE' in window
 
 
 @pytest.fixture
