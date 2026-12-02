@@ -172,3 +172,6 @@ def test_coder_command_exits_1_without_a_bug_report(cutting_server, tmp_path):
                if p.is_file() and "report" in p.name.lower()
                and p.suffix in (".json", ".txt", ".md", ".zip")]
     assert not reports, reports
+    saved = [p for p in (home / "checkpoints").rglob("*.json")
+             if p.name != "projectmap.json"]
+    assert saved, "the interrupted run left no checkpoint for --resume"

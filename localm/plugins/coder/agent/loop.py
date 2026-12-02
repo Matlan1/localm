@@ -1512,6 +1512,10 @@ class _LoopMixin:
                     )
             raise
 
+        except Exception:
+            self._save_checkpoint_after_error()
+            raise
+
         else:
             if not self._last_run_ok and not self._user_stopped:
                 self._record_unanswered_end(final_response)
@@ -1593,6 +1597,22 @@ class _LoopMixin:
             "ends. Stop collecting. Write what you have so far with your tools "
             "now, then give your final answer: what is done, what is not done, "
             "and what you did not check.")
+
+    def _save_checkpoint_after_error(self) -> None:
+        """Keep the conversation as an interrupted checkpoint when a run ends on
+        an exception, so ``--resume`` continues it. Writes under the same gate as
+        ``finish_checkpoint`` (not in privacy mode, not a restricted session, not
+        a sub-agent, only with messages); a failed save is logged and never
+        replaces the error being raised."""
+        try:
+            if (self._checkpoint_writable()
+                    and not getattr(self, "restricted", False)
+                    and getattr(self, "parent", None) is None
+                    and self._messages):
+                self.save_checkpoint()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("checkpoint after a failed run not saved: %r", e)
 
     def _closing_summary(self, interactive: bool, st) -> str:
         """The model's own account of a run that used up its turns, or "".
