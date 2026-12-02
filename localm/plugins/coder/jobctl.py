@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from . import background as bg
 from . import ports as _ports
@@ -73,8 +73,8 @@ def describe(job: bg.BackgroundJob, *, output_chars: int = 0) -> dict:
     st["owner"] = job.owner
     st["cwd"] = getattr(job, "cwd", None)
     st.setdefault("pid", getattr(job, "pid", None))
-    output = getattr(job, "output", None)
-    if output_chars > 0 and callable(output):
+    output: Optional[Callable[[], tuple[str, str, int]]] = getattr(job, "output", None)
+    if output_chars > 0 and output is not None:
         n = min(int(output_chars), _OUTPUT_TAIL_MAX)
         out, err, dropped = output()
         st["stdout"] = out[-n:]
