@@ -66,6 +66,14 @@ async def _tiny_asgi_app(scope, receive, send):
         await send({"type": "http.response.body", "body": body})
 
 
+def _procs_start():
+    """This process's start as its process record names it (run_server puts it
+    in the crash marker's context so a later start can find its coder jobs)."""
+    from localm import procs
+    me = procs.current()
+    return me.start if me is not None else None
+
+
 def _free_port() -> int:
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -1102,7 +1110,8 @@ def test_run_server_plain_wires_crash_guard_and_extracts_instance_id(monkeypatch
     portmux.run_server(App(), "0.0.0.0", 9999)
 
     assert calls[0] == ("checked",)
-    assert calls[1] == ("armed", {"host": "0.0.0.0", "port": 9999, "tls": False}, "inst-abc")
+    assert calls[1] == ("armed", {"host": "0.0.0.0", "port": 9999, "tls": False,
+                                  "procs_start": _procs_start()}, "inst-abc")
     assert calls[2] == ("cleared", "inst-abc")
 
 
@@ -1117,7 +1126,8 @@ def test_run_server_handles_a_bare_asgi_callable_with_no_state(monkeypatch):
 
     portmux.run_server(_bare_app, "127.0.0.1", 8000)
 
-    assert calls[1] == ("armed", {"host": "127.0.0.1", "port": 8000, "tls": False}, None)
+    assert calls[1] == ("armed", {"host": "127.0.0.1", "port": 8000, "tls": False,
+                                  "procs_start": _procs_start()}, None)
     assert calls[2] == ("cleared", None)
 
 

@@ -9,10 +9,12 @@ chain its handler runs behind (``scope:<s>`` is a ``require_scope`` gate,
 host-filesystem gate). A route that is served and has no entry here fails, and
 so does an entry whose route is gone or whose gate changed.
 
-The coder plugin has three tiers on top of its scope gate: a session-scoped
+The coder plugin has four tiers on top of its scope gate: a session-scoped
 route resolves the caller's own session before the handler runs, an owner-only
-route refuses a non-owner before the handler runs, and the remaining routes are
-either restricted-safe or answer a non-owner with an empty body themselves.
+route refuses a non-owner before the handler runs, a background-job route
+refuses a caller that may not run shell commands (not the owner and no
+coder:full) before the handler runs, and the remaining routes are either
+restricted-safe or answer a non-owner with an empty body themselves.
 """
 
 import pathlib
@@ -408,7 +410,8 @@ def test_every_coder_route_has_a_tier(full_app):
     assert coder, "no coder routes were mounted"
     for (_, method, path), labels in coder.items():
         tiers = [t for t, label in (("session", "_bind_session"),
-                                    ("owner", "_require_owner")) if label in labels]
+                                    ("owner", "_require_owner"),
+                                    ("coder_full", "_require_coder_full")) if label in labels]
         listed = (method, path) in _CODER_SAFE | _CODER_ANSWERS_NON_OWNER_ITSELF
         assert len(tiers) + int(listed) == 1, (
             f"{method} {path} must sit in exactly one coder tier, "
