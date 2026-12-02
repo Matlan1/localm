@@ -94,6 +94,38 @@ def test_a_chosen_mode_the_running_server_does_not_apply_is_refused(
     assert "attaching" not in flat
 
 
+def test_an_inherited_localm_mode_the_running_server_does_not_apply_is_refused(
+        running, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    _running_modes(monkeypatch, "log")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    flat = _flat(result.output)
+    assert result.exit_code == 1, result.output
+    assert "localm_mode=privacy" in flat and "log mode" in flat
+    assert "attaching" not in flat
+
+
+def test_an_inherited_localm_mode_the_running_server_applies_still_attaches(
+        running, monkeypatch):
+    monkeypatch.setenv("LOCALM_MODE", "log")
+    _running_modes(monkeypatch, "log")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    assert result.exit_code == 0, result.output
+    assert "attaching" in _flat(result.output)
+
+
+def test_an_unreadable_config_is_privacy_for_the_attach(running, monkeypatch):
+    from localm.config import CONFIG_FILE
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text("{ not json", encoding="utf-8")
+    _running_modes(monkeypatch, "full")
+    result = CliRunner().invoke(guicli.main, ["--no-browser"])
+    flat = _flat(result.output)
+    assert result.exit_code == 1, result.output
+    assert "unreadable config.json (privacy)" in flat and "full mode" in flat
+    assert "attaching" not in flat
+
+
 @pytest.mark.parametrize("stored", [{}, {"coder_mode": "log", "mode": "log"}])
 def test_an_unchosen_or_applied_mode_still_attaches(running, monkeypatch, stored):
     if stored:

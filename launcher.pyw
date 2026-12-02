@@ -1075,16 +1075,16 @@ class Launcher(tk.Tk):
         if port:
             cmd += ["-p", port]
         problem = self._save_privacy_config()
-        cmd = self._mode_fallback(cmd, problem)
-        if problem:
-            self.status_msg(f"Your privacy choice applies to this download only: {problem}",
-                            error=True)
+        cmd, note = self._mode_fallback(cmd, problem)
+        if note:
+            self.status_msg(f"Downloading, but {note}.", error=True)
         try:
             _spawn_detached(cmd, cwd=str(REPO_DIR))
         except Exception as e:
             self.status_msg(f"Launch failed: {e}", error=True)
             return
-        self.status_msg("Downloading in the Web GUI - watch the Models page ✓")
+        if not note:
+            self.status_msg("Downloading in the Web GUI - watch the Models page ✓")
         if not self.keep_open.get():
             self.after(900, self.destroy)
 
@@ -1271,20 +1271,23 @@ class Launcher(tk.Tk):
             self._coder_is_default = False
             self.privacy_coder.set(USE_GLOBAL)
 
-    def _chosen_mode(self, surface: str) -> str | None:
-        """The session mode the user chose for launch mode *surface* (gui, serve,
-        chat or coder): a chat or coder box that names a mode, else a global mode
-        that is stored in config.json or was picked here. None when nothing was
-        chosen, so localm applies its own defaults."""
-        own = {"chat": self.privacy_chat.get(),
-               "coder": self.privacy_coder.get()}.get(surface, USE_GLOBAL)
-        if surface == "coder" and self._coder_is_default:
-            return None
-        if own and own != USE_GLOBAL:
-            return own
-        if self._global_chosen or "mode" in self._privacy_picked:
-            return self.privacy_global.get() or "privacy"
-        return None
+    def _picked_privacy(self, surface: str) -> bool:
+        """True when a box the user picked in this window makes a surface that
+        launch mode *surface* (gui, serve, chat or coder) starts private: the
+        chat or coder box set to privacy, or one that follows the global box
+        while a picked global box says privacy. A Web GUI or API server launch
+        starts both."""
+        picked = self._privacy_picked
+        glob_private = ("mode" in picked
+                        and (self.privacy_global.get() or "privacy") == "privacy")
+        own = {"chat": ("chat_mode", self.privacy_chat.get()),
+               "coder": ("coder_mode", self.privacy_coder.get())}
+        boxes = [own[surface]] if surface in own else list(own.values())
+        if surface not in own and glob_private:
+            return True
+        return any((key in picked and value == "privacy")
+                   or (value == USE_GLOBAL and glob_private)
+                   for key, value in boxes)
 
     def _save_privacy_config(self) -> str | None:
         """Persist the privacy boxes the user picked in this window in localm's
@@ -1310,13 +1313,22 @@ class Launcher(tk.Tk):
         return None
 
     def _mode_fallback(self, cmd: list, config_problem: str | None,
-                       surface: str = "gui") -> list:
-        """*cmd* with ``--mode`` and the mode chosen for launch mode *surface*
-        added when the privacy choices could not be saved (*config_problem*), so
-        they apply to this launch; else *cmd* unchanged, and the launch resolves
-        its mode from config.json like any other start in that folder."""
-        chosen = self._chosen_mode(surface) if config_problem else None
-        return cmd + ["--mode", chosen] if chosen else cmd
+                       surface: str = "gui") -> tuple:
+        """``(cmd, note)`` for launch mode *surface* after the privacy save.
+        Saved (*config_problem* None): *cmd* unchanged and no note; the launch
+        resolves its mode from config.json like any other start in that folder.
+        Not saved: ``--mode privacy`` is added when a picked box makes a surface
+        of this launch private (_picked_privacy), and *cmd* is otherwise
+        unchanged; *note* says which of the two applies. The fallback only ever
+        makes a launch more private."""
+        if not config_problem:
+            return cmd, None
+        if self._picked_privacy(surface):
+            return cmd + ["--mode", "privacy"], (
+                f"your privacy choices could not be saved ({config_problem}); "
+                "this launch runs in privacy mode")
+        return cmd, (f"your privacy choices could not be saved ({config_problem}) "
+                     "and are not applied; the settings saved before apply")
 
     @staticmethod
     def _expose_key_plan(mode, host_lan, current_key, auth_mod):
@@ -1399,7 +1411,7 @@ class Launcher(tk.Tk):
             "privacy_coder": self.privacy_coder.get(),
         })
         config_problem = self._save_privacy_config()
-        cmd = self._mode_fallback(cmd, config_problem, self.mode.get())
+        cmd, mode_note = self._mode_fallback(cmd, config_problem, self.mode.get())
 
         try:
             _spawn_detached(cmd, cwd=str(REPO_DIR), env=env,
@@ -1407,11 +1419,10 @@ class Launcher(tk.Tk):
         except Exception as e:
             self.status_msg(f"Launch failed: {e}", error=True)
             return
-        if config_problem or settings_problem:
-            what = ("the privacy modes apply to this launch only"
-                    if config_problem else "your launcher choices were not saved")
-            self.status_msg(f"Launched, but {what}: {config_problem or settings_problem}",
-                            error=True)
+        if mode_note or settings_problem:
+            what = (mode_note if mode_note
+                    else f"your launcher choices were not saved: {settings_problem}")
+            self.status_msg(f"Launched, but {what}.", error=True)
             return
 
         if auto_keyed:

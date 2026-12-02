@@ -200,19 +200,55 @@ def test_a_coder_launch_resolves_like_localm_coder_so_a_project_pin_wins(
     assert resolve_task_config(proj).session_mode == SessionMode.PRIVACY
 
 
-@pytest.mark.parametrize("launch", ["chat", "coder"])
-def test_a_failed_save_passes_the_chosen_mode_to_a_terminal_launch(
-        mod, monkeypatch, tmp_path, launch):
+def _failed_save_launch(mod, monkeypatch, tmp_path, launch, picks, cwd=None):
+    """Launch *launch* after picking *picks* ({config key: value}) with a save
+    that fails; returns (the --mode passed or None, the status line)."""
     app = _app(mod, monkeypatch, tmp_path)
+    boxes = {"mode": app.privacy_global, "chat_mode": app.privacy_chat,
+             "coder_mode": app.privacy_coder}
     try:
-        box = app.privacy_chat if launch == "chat" else app.privacy_coder
-        box.set("log")
-        app._pick_privacy("chat_mode" if launch == "chat" else "coder_mode")
+        for key, value in picks.items():
+            boxes[key].set(value)
+            app._pick_privacy(key)
+        if cwd is not None:
+            app.coder_dir.set(str(cwd))
         monkeypatch.setattr(app, "_save_privacy_config", lambda: "disk full")
         cmd, _ = _launch_capture(mod, monkeypatch, app, mode=launch)
+        status = app._status_full
     finally:
         app.destroy()
-    assert cmd[cmd.index("--mode") + 1] == "log"
+    return (cmd[cmd.index("--mode") + 1] if "--mode" in cmd else None), status
+
+
+@pytest.mark.parametrize("launch, picks, expected", [
+    ("chat", {"chat_mode": "privacy"}, "privacy"),
+    ("coder", {"coder_mode": "privacy"}, "privacy"),
+    ("coder", {"mode": "privacy"}, "privacy"),
+    ("chat", {"chat_mode": "log"}, None),
+    ("coder", {"coder_mode": "full"}, None),
+    ("coder", {"chat_mode": "privacy"}, None),
+])
+def test_a_failed_save_only_ever_tightens_a_terminal_launch(
+        mod, monkeypatch, tmp_path, launch, picks, expected):
+    got, status = _failed_save_launch(mod, monkeypatch, tmp_path, launch, picks)
+    assert got == expected
+    assert "disk full" in status
+    assert ("runs in privacy mode" if expected else "are not applied") in status
+
+
+def test_a_failed_save_of_a_full_pick_keeps_a_pinned_project_private(
+        mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    proj = tmp_path / "proj"
+    (proj / ".localcoder").mkdir(parents=True)
+    (proj / ".localcoder" / "config.toml").write_text('mode = "privacy"\n',
+                                                      encoding="utf-8")
+    got, _ = _failed_save_launch(mod, monkeypatch, tmp_path, "coder",
+                                 {"coder_mode": "full"}, cwd=proj)
+    assert got is None
+    from localm.audit import SessionMode
+    from localm.plugins.coder.runner import resolve_task_config
+    assert resolve_task_config(proj).session_mode == SessionMode.PRIVACY
 
 
 def test_a_coder_full_pick_reaches_the_gui_coder_under_a_privacy_global(
@@ -235,34 +271,34 @@ def test_a_coder_full_pick_reaches_the_gui_coder_under_a_privacy_global(
     assert effective_mode("chat") == SessionMode.PRIVACY
 
 
-@pytest.mark.parametrize("picked, expected", [(True, "log"), (False, None)])
-def test_a_failed_save_passes_only_a_chosen_global_mode_to_the_gui(
-        mod, monkeypatch, tmp_path, picked, expected):
-    app = _app(mod, monkeypatch, tmp_path)
-    try:
-        if picked:
-            app.privacy_global.set("log")
-            app._pick_privacy("mode")
-        monkeypatch.setattr(app, "_save_privacy_config", lambda: "disk full")
-        cmd, _ = _launch_capture(mod, monkeypatch, app, mode="gui")
-    finally:
-        app.destroy()
-    got = cmd[cmd.index("--mode") + 1] if "--mode" in cmd else None
+@pytest.mark.parametrize("picks, expected", [
+    ({"mode": "privacy"}, "privacy"),
+    ({"chat_mode": "privacy"}, "privacy"),
+    ({"coder_mode": "privacy", "mode": "full"}, "privacy"),
+    ({"mode": "log"}, None),
+    ({"coder_mode": "full"}, None),
+    ({}, None),
+])
+def test_a_failed_save_only_ever_tightens_a_gui_launch(
+        mod, monkeypatch, tmp_path, picks, expected):
+    got, status = _failed_save_launch(mod, monkeypatch, tmp_path, "gui", picks)
     assert got == expected
+    assert ("runs in privacy mode" if expected else "are not applied") in status
 
 
-def test_a_failed_config_write_passes_the_mode_and_says_so(mod, monkeypatch, tmp_path):
-    app = _app(mod, monkeypatch, tmp_path)
-    try:
-        app.privacy_global.set("log")
-        app.privacy_chat.set("full")
-        monkeypatch.setattr(app, "_save_privacy_config", lambda: "disk full")
-        cmd, _ = _launch_capture(mod, monkeypatch, app, mode="chat")
-        status = app._status_full
-    finally:
-        app.destroy()
-    assert cmd[cmd.index("--mode") + 1] == "full"
-    assert "disk full" in status
+def test_a_failed_config_write_of_a_looser_pick_says_it_is_not_applied(
+        mod, monkeypatch, tmp_path):
+    got, status = _failed_save_launch(mod, monkeypatch, tmp_path, "chat",
+                                      {"mode": "log", "chat_mode": "full"})
+    assert got is None
+    assert "disk full" in status and "are not applied" in status
+
+
+def test_an_unreadable_config_reads_as_no_privacy_config(mod, tmp_path):
+    from localm.config import CONFIG_FILE
+    CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    CONFIG_FILE.write_text("{ not json", encoding="utf-8")
+    assert mod.read_privacy_config() is None
 
 
 def test_terminal_modes_ask_for_a_terminal(mod, monkeypatch, tmp_path):

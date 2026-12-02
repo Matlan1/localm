@@ -469,44 +469,56 @@ _CHOSEN_MODE_SURFACES = (
 
 
 def _chosen_mode_conflicts(existing: dict) -> list:
-    """The session modes set in config.json that the instance *existing* does
-    not apply, as conflict strings for _attach_conflicts. A surface is checked
-    when its own key or the global ``mode`` is stored; it conflicts when the
-    mode this home resolves for it differs from the one *existing* reports, or
-    when *existing* reports none. Empty when config.json cannot be read."""
+    """The session modes this process would apply that the instance *existing*
+    does not, as conflict strings for _attach_conflicts.
+
+    - ``LOCALM_MODE`` naming a mode (inherited, not typed): that mode, for
+      every surface.
+    - Otherwise each surface whose own key or the global ``mode`` is stored in
+      config.json, with the mode this home resolves for it.
+    - A config.json that cannot be read: privacy, for every surface.
+
+    A surface conflicts when *existing* reports another mode for it, or none."""
     from localm.audit import effective_mode
     from localm.config import config_keys_stored_checked
-    stored, ok = config_keys_stored_checked()
-    if not ok:
-        return []
-    checked = [s for s in _CHOSEN_MODE_SURFACES
-               if s[0] in stored or "mode" in stored]
-    if not checked:
+    env_mode = _mode_from_env()
+    if env_mode:
+        wants = [(s, env_mode, f"LOCALM_MODE={env_mode}")
+                 for s in _CHOSEN_MODE_SURFACES]
+    else:
+        stored, ok = config_keys_stored_checked()
+        if not ok:
+            wants = [(s, "privacy", "an unreadable config.json (privacy)")
+                     for s in _CHOSEN_MODE_SURFACES]
+        else:
+            wants = [(s, effective_mode(s[1]).value,
+                      f"your {s[3]} setting {effective_mode(s[1]).value}")
+                     for s in _CHOSEN_MODE_SURFACES
+                     if s[0] in stored or "mode" in stored]
+    if not wants:
         return []
     running = _running_session_modes(existing)
     conflicts: list = []
-    for _key, surface, reported, label in checked:
-        want = effective_mode(surface).value
+    for (_key, surface, reported, _label), want, says in wants:
         have = running.get(reported)
         if have is None:
-            conflicts.append(f"your {label} setting {want} (the running "
-                             f"server's {surface} mode could not be read)")
+            conflicts.append(f"{says} (the running server's {surface} mode "
+                             f"could not be read)")
         elif have != want:
-            conflicts.append(f"your {label} setting {want} (the running "
-                             f"server records {surface} in {have} mode)")
+            conflicts.append(f"{says} (the running server records {surface} "
+                             f"in {have} mode)")
     return conflicts
 
 
-def _mode_from_env() -> bool:
-    """True when ``LOCALM_MODE`` in this process names a session mode."""
+def _mode_from_env() -> str | None:
+    """The session mode ``LOCALM_MODE`` in this process names, or None."""
     import os
 
     from localm.audit import MODE_ENV_VAR, parse_mode
     try:
-        parse_mode(os.environ.get(MODE_ENV_VAR, ""))
+        return parse_mode(os.environ.get(MODE_ENV_VAR, "")).value
     except ValueError:
-        return False
-    return True
+        return None
 
 
 def _attach_conflicts(ctx, existing: dict) -> list:
@@ -537,7 +549,7 @@ def _attach_conflicts(ctx, existing: dict) -> list:
         elif have != want:
             conflicts.append(f"--mode {want} (the running server records in "
                              f"{have} mode)")
-    elif not _mode_from_env():
+    else:
         conflicts.extend(_chosen_mode_conflicts(existing))
     for name, flag in _ATTACH_CONFLICT_FLAGS.items():
         if _explicit(ctx, name):

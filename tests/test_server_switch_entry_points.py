@@ -399,7 +399,6 @@ def _launcher_argv(mode: str, model: str, privacy: str) -> list:
         setattr(fake, key, _Var(val))
     fake._global_chosen, fake._coder_is_default = True, False
     fake._privacy_picked = set()
-    fake._chosen_mode = lambda surface: launcher.Launcher._chosen_mode(fake, surface)
     cmd = launcher.Launcher._build_command(fake)
     return cmd[cmd.index("localm") + 1:]
 
