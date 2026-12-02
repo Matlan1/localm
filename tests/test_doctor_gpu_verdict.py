@@ -27,12 +27,6 @@ import pytest
 
 import localm.cli as cli
 from tests._real_gguf import require_native_runtime
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 # The doctor MODULE (localm.cli.doctor resolves to the re-exported click Command,
 # so import the module object explicitly for monkeypatching its globals).

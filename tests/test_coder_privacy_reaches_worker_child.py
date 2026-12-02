@@ -18,12 +18,6 @@ import pytest
 from localm import audit
 from localm.audit import SessionMode
 from localm.inference.backends.llamacpp import _runner
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 def _probe_main(req_q, resp_q, ctrl_q) -> None:

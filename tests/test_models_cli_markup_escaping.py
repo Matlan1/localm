@@ -34,12 +34,6 @@ import pytest
 from click.testing import CliRunner
 
 from localm.cli import main
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 BRACKET_DROP = "alpha[draft]beta"
 BRACKET_STYLE = "alpha[bold red]beta"

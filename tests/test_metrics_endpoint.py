@@ -21,12 +21,6 @@ from localm.inference import http_server as hs
 from localm.inference import metrics
 from localm.inference.app_assembly import metrics as assembly
 from localm.inference.http_server import create_app
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 SECRET = "ZQXJ-distinctive-7731"
 

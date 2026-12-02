@@ -34,12 +34,6 @@ from rich.console import Console
 
 from localm.inference.backends.llamacpp import _loader
 from localm.inference.backends.llamacpp._sizing import VramSizingMixin
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 doctor_mod = importlib.import_module("localm.cli.doctor")
 

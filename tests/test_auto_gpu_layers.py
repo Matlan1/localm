@@ -18,12 +18,6 @@ from unittest.mock import patch
 
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import _loader
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 GB = 1024 ** 3

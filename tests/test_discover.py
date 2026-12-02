@@ -31,12 +31,6 @@ from localm.discover import (
     resolve_gpu_split, resolve_main_gpu_index, split_device_count, vram_capacity,
     vram_info,
 )
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 @pytest.fixture(autouse=True)

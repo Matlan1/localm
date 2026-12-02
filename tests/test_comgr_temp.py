@@ -9,7 +9,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,38 +16,9 @@ from types import SimpleNamespace
 import pytest
 
 from localm import comgr_temp
-from tests._comgr_watcher import stop_comgr_watcher, watching_stopped_at_teardown
 
 _REPO = Path(__file__).resolve().parents[1]
 _LOCALM = _REPO / "localm"
-
-
-@pytest.fixture(autouse=True)
-def _watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
-
-
-def test_the_teardown_helper_stops_a_started_watcher(temp, monkeypatch):
-    monkeypatch.setattr(comgr_temp, "_watcher", None)
-    budget = comgr_temp._IDLE_POLLS
-    comgr_temp.watch()
-    thread = comgr_temp._watcher
-    assert thread is not None and thread.is_alive()
-    stop_comgr_watcher()
-    assert not thread.is_alive()
-    assert comgr_temp._IDLE_POLLS == budget
-
-
-def test_the_autouse_fixture_leaves_no_watcher_after_a_test(temp, monkeypatch):
-    monkeypatch.setattr(comgr_temp, "_watcher", None)
-    fixture = watching_stopped_at_teardown(monkeypatch)
-    next(fixture)
-    comgr_temp.watch()
-    thread = comgr_temp._watcher
-    assert thread is not None and thread.is_alive()
-    assert next(fixture, None) is None
-    assert not thread.is_alive()
-    assert not [t for t in threading.enumerate() if t is thread]
 
 
 @pytest.fixture

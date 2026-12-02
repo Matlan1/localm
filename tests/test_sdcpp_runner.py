@@ -16,12 +16,6 @@ import pytest
 
 from localm.media.sdcpp import runner as runner_mod
 from localm.media.sdcpp.runner import SdCancelled, SdRunner, SdWorkerError
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 _FAULT = "LOCALM_SDCPP_FAULT_FOR_TEST"
 

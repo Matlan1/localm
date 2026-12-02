@@ -1008,13 +1008,6 @@ class TestAdapterUtilisationAggregation:
 
 
 from localm import gpu_usage as _gpu_usage_for_capture
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
-
 
 # Captured at IMPORT time, before the autouse _no_wddm_fallback fixture can
 # replace it, so the tests that exercise the real function are not shadowed by

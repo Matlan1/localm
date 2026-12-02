@@ -30,13 +30,6 @@ import localm.cli.comfy as comfy_cli
 import localm.cli.media as media_cli
 from localm.media import comfy_client as cc
 from localm.media import comfy_launch_record as rec
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
-
 
 try:
     import psutil

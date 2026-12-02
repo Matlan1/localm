@@ -28,11 +28,12 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 import time
 from pathlib import Path
 
 import pytest
+
+from tests._thread_sleep import own_thread_only
 
 _PATH = Path(__file__).resolve().parent.parent / "scripts" / "pin_pipeline.py"
 _spec = importlib.util.spec_from_file_location("pin_pipeline", _PATH)
@@ -900,10 +901,7 @@ def test_reset_empties_the_worktree_temp_dir(monkeypatch, tmp_path):
 
 def _open_pr_with_fake_gh(monkeypatch, tmp_path, returncode=0):
     sleeps, calls = [], []
-    # Records only this test's own thread; a daemon thread another test started may sleep meanwhile.
-    me, real_sleep = threading.get_ident(), pipeline.time.sleep
-    monkeypatch.setattr(pipeline.time, "sleep",
-                        lambda s: sleeps.append(s) if threading.get_ident() == me else real_sleep(s))
+    monkeypatch.setattr(pipeline.time, "sleep", own_thread_only(lambda s: sleeps.append(s)))
     monkeypatch.setattr(pipeline.subprocess, "run",
                         lambda cmd, **k: calls.append(cmd) or _FakeCompleted(
                             returncode=returncode, stdout="https://x/pull/7", stderr="refused"))

@@ -18,12 +18,6 @@ from localm.inference.backends import gguf as gguf_mod
 from localm.inference.backends.llamacpp import _runner as runner_mod
 from localm.inference.backends.llamacpp._runner import (
     ModelRunner, NativeLoadCrashError, crash_phase_from_trace)
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 # The crashing-thread block from a real report (Linux, localm 0.2.0), with the
 # install path shortened. The main context's llama_init_from_model is on top.

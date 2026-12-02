@@ -10,12 +10,6 @@ from localm.inference.backends.llamacpp import _gpu_targets as gt
 from localm.inference.backends.llamacpp import _loader
 from localm.inference.backends.llamacpp import _runner as runner_mod
 from localm.inference.backends.llamacpp._runner import ModelRunner
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 def _runtime_dir(tmp_path, targets):

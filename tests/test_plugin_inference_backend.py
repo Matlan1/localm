@@ -17,12 +17,6 @@ from fastapi import FastAPI
 
 from localm.inference import backend_registry
 from localm.plugins.contract import InferenceBackendDescriptor
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 EXL2_QUANT = json.loads(
     '{"quant_method":"exl2","version":"0.1.7","bits":4.0,"head_bits":6,'

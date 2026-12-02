@@ -708,13 +708,6 @@ class TestLogExportEndpoint:
 
 
 from localm.discover import GPU_PROBE_BUSY, GPU_PROBE_OK, GPU_PROBE_TIMEOUT
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
-
 
 _GB = 1024 ** 3
 

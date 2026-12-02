@@ -25,13 +25,6 @@ from tests._exe_stub import write_exe_stub
 from tests._old_client_update import old_client_update
 from tests._net_config import set_config
 from tests._update_signing import envelope, keyset
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
-
 
 _PROGRAM = Path(sys.executable).read_bytes() if os.name == "nt" else b"trampoline"
 _PRIV = Ed25519PrivateKey.generate()

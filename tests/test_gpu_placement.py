@@ -24,13 +24,6 @@ from localm.inference.backends.llamacpp._gpu_plan import (ModelUnits, PlanDevice
                                                          plan_placement)
 from localm.inference.backends.llamacpp._split_fit import layer_devices
 from tests._sysprog_fakes import _nvidia_smi_found  # noqa: F401
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
-
 
 GiB = 1024 ** 3
 MiB = 1024 ** 2

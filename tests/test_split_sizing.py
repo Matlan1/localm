@@ -27,12 +27,6 @@ import pytest
 from localm.discover import GPU_PROBE_OK, GPU_PROBE_TIMEOUT, vram_capacity
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import _loader, _sizing
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 GB = 1024 ** 3

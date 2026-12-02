@@ -27,12 +27,6 @@ import pytest
 from localm.inference import _embedder_runner as runner_mod
 from localm.inference._embedder_runner import EmbedderRunner
 from localm.inference.embedder import IsolatedEmbedder
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 
 _GPU_VISIBILITY_VARS = (

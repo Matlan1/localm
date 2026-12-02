@@ -21,13 +21,6 @@ import types
 
 import localm.cli as cli
 from localm.media import managed_comfy as mc
-import pytest
-from tests._comgr_watcher import watching_stopped_at_teardown
-
-
-@pytest.fixture(autouse=True)
-def _comgr_watcher_stopped(monkeypatch):
-    yield from watching_stopped_at_teardown(monkeypatch)
 
 # localm.cli re-exports `doctor` as the click Command itself, shadowing the
 # submodule name - go through importlib for the module.

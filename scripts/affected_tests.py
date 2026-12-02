@@ -286,7 +286,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_native_fault_debug_log_hint.py": (("localm/inference/*.py",), "scans every localm/inference .py"),
     "tests/test_debug_scrub.py": (_TESTS_PY, "walks the AST of every test file for delenv of LOCALM_DEBUG"),
     "tests/test_real_gguf_gate.py": (_TESTS_PY, "scans every test file for broad skips around model loads"),
-    "tests/test_tk_root.py": (_TESTS_PY, "scans every test file that builds Tk windows"),
+    "tests/test_time_sleep_replacements_are_thread_scoped.py": (
+        _TESTS_PY, "walks the AST of every test file for replacements of time.sleep"),
+    "tests/test_tk_root.py": (_TESTS_PY,"scans every test file that builds Tk windows"),
     "tests/test_bugreport_live_lookups.py": (_TESTS_PY + ("localm/bugreport/*.py",),
                                              "scans every test file that mentions bugreport"),
     "tests/test_no_console_window.py": (_TESTS_PY, "scans every test file for window-opening calls"),
