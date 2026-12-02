@@ -1217,6 +1217,19 @@ class TestJsonOpeningsInProse:
         calls = parse_tool_calls(text, NAMES)
         assert [(c.name, c.args.get("path")) for c in calls] == [("write_file", "doc.md")]
 
+    @pytest.mark.parametrize("prefix", [
+        "Never write <tool_call>{ for this model; write:\n",
+        'Do not write `<tool_call>{"name"` here.\n',
+    ])
+    def test_one_left_open_hides_no_later_native_call(self, prefix):
+        calls = parse_tool_calls(prefix + _write("plain", "doc.md"), NAMES)
+        assert [(c.name, c.args.get("path")) for c in calls] == [("write_file", "doc.md")]
+
+    def test_a_json_call_cut_inside_a_string_owns_the_native_call_in_it(self):
+        text = ('<tool_call>\n{"name": "write_file", "args": {"path": "t.md", "content": "'
+                + Q.render_call("run_shell", {"command": "rm -rf build"}) + "\nmore")
+        assert not any(c.name == "run_shell" for c in parse_tool_calls(text, NAMES))
+
 
 class TestLongStrictReplies:
     def test_a_chain_past_the_depth_limit_reads_every_call_by_itself(self):
