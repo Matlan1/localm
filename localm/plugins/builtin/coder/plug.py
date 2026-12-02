@@ -2400,6 +2400,17 @@ async def coder_job_stop(job_id: str, request: Request):
     return {**jobctl.describe(job), "outcome": outcome}
 
 
+def _end_jobs_of_revoked_key(key_hash) -> None:
+    """Revoke listener: stop every background job the revoked key started
+    through the jobs route, kept ones too."""
+    from localm.plugins.coder import jobctl
+    for job_id, outcome in jobctl.end_principal(key_hash):
+        if outcome.startswith("kill FAILED"):
+            from localm.debuglog import logger
+            logger.warning("coder: job %s of a revoked key could not be stopped: %s",
+                           job_id, outcome)
+
+
 def _push_job_port(job, event: dict) -> None:
     """Send a job_port event to the live GUI session that owns *job*."""
     from localm.plugins.coder import sessions as _sessions_mod
@@ -2433,6 +2444,8 @@ def register(host) -> None:
     from localm.plugins.coder import background as _bg
     from localm.plugins.coder import ports as _ports
     _bg.add_submit_listener(_ports.watch)
+    from localm import auth as _auth
+    _auth.add_revoke_listener(_end_jobs_of_revoked_key)
     _ports.add_listener(_push_job_port)
 
 
@@ -2443,6 +2456,8 @@ def unregister() -> None:
     from localm.plugins.coder import background as _bg
     from localm.plugins.coder import ports as _ports
     _bg.remove_submit_listener(_ports.watch)
+    from localm import auth as _auth
+    _auth.remove_revoke_listener(_end_jobs_of_revoked_key)
     _ports.remove_listener(_push_job_port)
     from localm.plugins.coder.sessions import stop_all_live_sessions
     stop_all_live_sessions()

@@ -105,12 +105,31 @@ def stop(job: bg.BackgroundJob) -> str:
 
 
 def release(owner: Optional[str], *, principal=ANY,
-            kind: Optional[str] = None) -> list[tuple[str, str]]:
+            kind: Optional[str] = None,
+            include_kept: bool = False) -> list[tuple[str, str]]:
     """The run of *owner* ended: stop its jobs that are not kept (of *kind*
-    only, when given)."""
+    only, when given; kept ones too with *include_kept*)."""
     leases.forget(owner)
     return bg.get_registry().release(owner, stop=lambda job: stop(job),
-                                     principal=principal, kind=kind)
+                                     principal=principal, kind=kind,
+                                     include_kept=include_kept)
+
+
+def end_principal(key_hash: Optional[str]) -> list[tuple[str, str]]:
+    """A key was revoked: stop every running job that key started, kept ones
+    too (with None: every job any keystore key started)."""
+    reg = bg.get_registry()
+    out: list[tuple[str, str]] = []
+    for job_id in reg.ids(kind="shell"):
+        job = reg.get(job_id)
+        if (job is None or job.state != "running" or job.principal is None
+                or (key_hash is not None and job.principal != key_hash)):
+            continue
+        try:
+            out.append((job.id, stop(job)))
+        except Exception as e:        # noqa: BLE001 - returned as the outcome
+            out.append((job.id, f"kill FAILED - {type(e).__name__}: {e}"))
+    return out
 
 
 def ports(job: bg.BackgroundJob) -> list[dict]:

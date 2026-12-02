@@ -1162,18 +1162,19 @@ class JobRegistry:
 
     def release(self, owner, stop: Optional[Callable[[BackgroundJob], str]] = None,
                 principal=_ANY_OWNER,
-                kind: Optional[str] = None) -> list[tuple[str, str]]:
+                kind: Optional[str] = None,
+                include_kept: bool = False) -> list[tuple[str, str]]:
         """The run of *owner* has ended: stop its running jobs that are not
         kept. Kept jobs keep running until the server stops (shutdown_all).
         *stop* stops one job (default ``job.kill``); *principal*, when given,
         narrows it to the jobs that caller started, and *kind* to one kind of
-        job. Returns ``(job id,
+        job; *include_kept* stops kept jobs too. Returns ``(job id,
         outcome)`` per job it stopped. A stop that raises is recorded as that
         job's outcome; the rest still stop."""
         with self._lock:
             jobs = [j for j in self._jobs.values()
                     if j.state == "running" and j.owner == owner
-                    and j.disposition != "keep"
+                    and (include_kept or j.disposition != "keep")
                     and (kind is None or j.kind == kind)
                     and (principal is _ANY_OWNER or j.principal == principal)]
         stop = stop or (lambda job: job.kill())
@@ -1184,7 +1185,7 @@ class JobRegistry:
             # listing above is honoured. Only a shell job can be kept.
             guard = job._lock if job.kind == "shell" else contextlib.nullcontext()
             with guard:
-                if job.disposition == "keep":
+                if job.disposition == "keep" and not include_kept:
                     continue
                 try:
                     outcome = stop(job)

@@ -246,6 +246,86 @@ def test_the_stop_and_release_routes_reach_jobctl_stop(app, tmp_path, stop_spy):
     assert stop_spy == [a["id"], b["id"]]
 
 
+def _wait_state(job, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    while job.state == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return job.state
+
+
+@pytest.mark.parametrize("ending", [
+    "delete route", "idle reap", "key revoked", "plugin unloaded",
+    "server closes every session", "a close step raises"])
+def test_every_way_a_session_ends_stops_its_jobs_but_not_a_kept_one(
+        app, tmp_path, monkeypatch, ending):
+    from localm import auth
+    from localm.plugins.coder import sessions as sessions_mod
+    headers = OWNER
+    key_id = None
+    if ending == "key revoked":
+        made = auth.create_key("dev", ["coder:full"], allow_privileged=True)
+        headers, key_id = {"Authorization": f"Bearer {made['key']}"}, made["id"]
+    with TestClient(app) as client:
+        r = client.post("/api/coder/sessions", headers=headers, json={"cwd": str(tmp_path)})
+        assert r.status_code == 200, r.text
+        sid = r.json()["id"]
+        mgr = app.state.coder_sessions
+        session = mgr.get(sid)
+        owner = session.agent.job_owner
+        plain = client.post("/api/coder/jobs", headers=headers,
+                            json=_start_body(tmp_path, owner=owner)).json()
+        kept = client.post("/api/coder/jobs", headers=headers,
+                           json=_start_body(tmp_path, owner=owner)).json()
+        assert client.post(f"/api/coder/jobs/{kept['id']}/disposition", headers=headers,
+                           json={"disposition": "keep"}).status_code == 200
+        if ending == "delete route":
+            assert client.delete(f"/api/coder/sessions/{sid}", headers=headers).status_code == 200
+        elif ending == "idle reap":
+            assert mgr.reap_idle(max_idle_s=0, now=time.time() + 60) == [sid]
+        elif ending == "key revoked":
+            assert auth.revoke_key(key_id) is True
+        elif ending == "plugin unloaded":
+            assert sessions_mod.stop_all_live_sessions() >= 1
+        elif ending == "server closes every session":
+            assert mgr.close_all() >= 1
+        else:
+            def _boom(*a, **k):
+                raise RuntimeError("checkpoint write failed (test)")
+            monkeypatch.setattr(session, "persist_checkpoint", _boom)
+            with pytest.raises(RuntimeError):
+                mgr.remove(sid)
+    reg = bg.get_registry()
+    assert _wait_state(reg.get(plain["id"])) == "killed", (
+        f"{ending}: the session ended but its job still runs")
+    if ending == "key revoked":
+        assert _wait_state(reg.get(kept["id"])) == "killed", (
+            "a kept job outlived the revoke of the key that started it")
+    else:
+        assert reg.get(kept["id"]).state == "running", f"{ending}: a kept job was stopped"
+
+
+def test_a_revoked_key_s_own_jobs_stop_kept_or_not(app, tmp_path):
+    """Jobs a key started through the route for a run of its own (a coder CLI
+    run, not a GUI session) stop when that key is revoked, kept ones too."""
+    from localm import auth
+    made = auth.create_key("cli", ["coder:full"], allow_privileged=True)
+    key = {"Authorization": f"Bearer {made['key']}"}
+    with TestClient(app) as client:
+        a = client.post("/api/coder/jobs", headers=key,
+                        json=_start_body(tmp_path, owner="cli-run")).json()
+        b = client.post("/api/coder/jobs", headers=key,
+                        json=_start_body(tmp_path, owner="cli-run")).json()
+        client.post(f"/api/coder/jobs/{b['id']}/disposition", headers=key,
+                    json={"disposition": "keep"})
+        mine = client.post("/api/coder/jobs", headers=OWNER,
+                           json=_start_body(tmp_path, owner="owner-run")).json()
+        assert auth.revoke_key(made["id"]) is True
+    reg = bg.get_registry()
+    assert _wait_state(reg.get(a["id"])) == "killed"
+    assert _wait_state(reg.get(b["id"])) == "killed"
+    assert reg.get(mine["id"]).state == "running", "the owner's job was stopped"
+
+
 def test_closing_a_gui_session_reaches_jobctl_stop_and_spares_a_kept_job(
         app, tmp_path, stop_spy):
     with TestClient(app) as client:
