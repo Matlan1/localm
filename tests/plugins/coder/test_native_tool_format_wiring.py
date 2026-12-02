@@ -430,6 +430,39 @@ class TestIndentedParameters:
                 "path": {"type": "string"}}, "required": ["path"]})])
 
 
+#  A call without its <tool_call> wrapper, closed by </tool_call> (Qwen3-Coder-30B
+#  writes "<function=..>...</function>\n</tool_call>\n<function=..>")
+
+class TestUnwrappedCallsWithAClosingTag:
+    _REPLY = ("<function=write_file>\n<parameter=path>\nindex.html\n</parameter>\n"
+              "<parameter=content>\n<html>\n</html>\n</parameter>\n</function>\n</tool_call>\n"
+              "<function=run_shell>\n<parameter=command>\nls -l index.html\n</parameter>\n"
+              "</function>\n</tool_call>")
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_each_call_ends_at_its_own_close(self, strict):
+        calls = parse_tool_calls(self._REPLY, NAMES, strict=strict, bare_trigger=True)
+        assert [(c.name, c.args) for c in calls] == [
+            ("write_file", {"path": "index.html", "content": "<html>\n</html>"}),
+            ("run_shell", {"command": "ls -l index.html"})]
+
+    def test_no_call_is_read_two_ways(self):
+        parsed = tf.parse_native_calls(self._REPLY, NAMES)
+        assert [c.alternative for c in parsed.calls] == [None, None]
+        assert not any(c.ambiguous for c in parsed.calls)
+
+    def test_a_closing_tag_inside_the_value_still_leaves_two_readings(self):
+        reply = ("<function=write_file>\n<parameter=content>\nhead\n</parameter>\n</function>\n"
+                 "</tool_call>\nrest\n</parameter>\n</function>")
+        parsed = tf.parse_native_calls(reply, NAMES)
+        assert parsed.calls[0].args == {"content": "head"}
+        assert parsed.calls[0].alternative is not None
+        assert parsed.calls[0].alternative.args["content"].endswith("rest")
+
+    def test_the_lazy_grammar_allows_it(self):
+        assert 'bare-call  ::= fn-call ("\\n</tool_call>")? opt-ws' in gbnf.TOOL_CALLS_QWEN_XML
+
+
 #  Q5: an ambiguous native call
 
 _TAIL = "\n</parameter>\n</function>\n</tool_call>\nrest = 1\n"

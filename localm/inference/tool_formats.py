@@ -835,11 +835,16 @@ class _Parser:
         return _skip_ws(self.text, pos)
 
     def _finish(self, at: int, tagged: bool) -> Optional[int]:
-        """End of the call whose ``</function>`` stands at *at*."""
+        """End of the call whose ``</function>`` stands at *at*. A call written
+        without its wrapper also takes a ``</tool_call>`` that follows it (on the
+        next line under *strict*, as the lazy grammar allows)."""
         text = self.text
         fe = at + len(_FN_CLOSE)
         if not tagged:
-            return fe
+            if self.strict:
+                return fe + 1 + len(_TC_CLOSE) if text.startswith("\n" + _TC_CLOSE, fe) else fe
+            j = _skip_ws(text, fe)
+            return j + len(_TC_CLOSE) if text.startswith(_TC_CLOSE, j) else fe
         if self.strict:
             return fe + 1 + len(_TC_CLOSE) if text.startswith("\n" + _TC_CLOSE, fe) else None
         j = _skip_ws(text, fe)

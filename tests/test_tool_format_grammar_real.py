@@ -215,6 +215,19 @@ def test_a_parameter_indented_with_a_space_ends_the_value_before_it(check):
         assert r["valid"] and r["accepted"] and r["can_end"], got
 
 
+def test_a_call_without_its_wrapper_takes_a_closing_tag(check):
+    """Qwen3-Coder-30B writes `</function>\\n</tool_call>` after a call it opened
+    without `<tool_call>`: the grammar reads that as the end of the call, so the
+    next call is a call and not more of the first call's value."""
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    one = "<function=read_file>\n<parameter=path>\na.py\n</parameter>\n</function>"
+    two = "<function=read_file>\n<parameter=path>\nb.py\n</parameter>\n</function>"
+    got = check([(lazy, one + "\n</tool_call>"),
+                 (lazy, one + "\n</tool_call>\n" + two + "\n</tool_call>")])
+    for r in got:
+        assert r["valid"] and r["accepted"] and r["can_end"], got
+
+
 def test_the_json_grammar_shuts_a_string_at_a_bare_quote(check):
     text = '<tool_call>{"name": "write_file", "args": {"content": "habits = [{"id": 1}]"}}'
     got = check([(gbnf.TOOL_CALLS_ONLY, text)])[0]
