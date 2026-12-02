@@ -69,8 +69,10 @@ _LANGS: dict[str, _Lang] = {
     ".less": _Lang(comment_needs_space=True, squote="string"),
 }
 
-_DQ = re.compile(r'"(?:\\.|[^"\\\n])*"', re.DOTALL)
-_SQ = re.compile(r"'(?:\\.|[^'\\\n])*'", re.DOTALL)
+_QUOTED_RUN = {
+    '"': re.compile(r'[^"\\\n]*'),
+    "'": re.compile(r"[^'\\\n]*"),
+}
 _CHAR = re.compile(
     r"'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|.)|[^\\'\n])'",
     re.DOTALL)
@@ -81,6 +83,42 @@ _REGEX_KEYWORDS = frozenset((
     "return", "typeof", "case", "in", "of", "delete", "void", "throw", "new",
     "else", "do", "yield", "await", "instanceof"))
 _PAIRS = {")": "(", "]": "[", "}": "{"}
+
+
+def _skip_quoted(text: str, j: int) -> int:
+    """End index of the single-line string whose opening quote is at *j*
+    (a backslash escapes any character), or -1 when it does not close on its
+    own line."""
+    quote = text[j]
+    run = _QUOTED_RUN[quote]
+    n = len(text)
+    k = j + 1
+    while True:
+        m = run.match(text, k)
+        assert m is not None
+        k = m.end()
+        if k >= n:
+            return -1
+        c = text[k]
+        if c == quote:
+            return k + 1
+        if c != "\\":
+            return -1
+        k += 2
+
+
+def _trailing_identifier(text: str, k: int) -> str:
+    """The identifier that ends at index *k* (inclusive), looking back at most
+    17 characters; "" when none."""
+    lo = max(0, k - 16)
+    s = k
+    while s >= lo and (text[s].isalnum() or text[s] in "_$"):
+        s -= 1
+    s += 1
+    while s <= k and not (text[s] in "_$" or ("A" <= text[s] <= "Z")
+                          or ("a" <= text[s] <= "z")):
+        s += 1
+    return text[s:k + 1]
 
 
 def _regex_allowed(text: str, i: int) -> bool:
@@ -95,8 +133,7 @@ def _regex_allowed(text: str, i: int) -> bool:
     if ch == ">":
         return k > 0 and text[k - 1] == "="
     if ch.isalpha() or ch in "_$":
-        m = re.search(r"[A-Za-z_$][\w$]*$", text[max(0, k - 16):k + 1])
-        return bool(m) and m.group(0) in _REGEX_KEYWORDS
+        return _trailing_identifier(text, k) in _REGEX_KEYWORDS
     return False
 
 
@@ -210,18 +247,18 @@ def _scan_clike(text: str, lang: _Lang) -> Optional[str]:
                     return f"a string opened on line {_line(text, j)}"
                 i = k + 3
                 continue
-            ms = _DQ.match(text, j)
-            if ms:
-                i = ms.end()
+            end = _skip_quoted(text, j)
+            if end >= 0:
+                i = end
                 continue
             if "\n" not in text[j:]:
                 return f"a string opened on line {_line(text, j)}"
             raise _Unreadable
         if c == "'":
             if lang.squote == "string":
-                ms = _SQ.match(text, j)
-                if ms:
-                    i = ms.end()
+                end = _skip_quoted(text, j)
+                if end >= 0:
+                    i = end
                     continue
                 if lang.jsx:
                     i = j + 1
@@ -345,7 +382,25 @@ def _scan_shell(text: str) -> Optional[str]:
 
 
 _YAML_TEMPLATE = re.compile(r"(?<!\$)\{\{|\{%|\{#|<%")
-_BLOCK_SCALAR = re.compile(r"[|>][+\-0-9]*[ \t]*(?:#.*)?$", re.MULTILINE)
+
+
+def _block_scalar_header_end(text: str, i: int) -> int:
+    """End index of a YAML block scalar header (``|`` or ``>``, optional
+    indicators, optional comment) starting at *i* and ending its line, or -1."""
+    n = len(text)
+    if i >= n or text[i] not in "|>":
+        return -1
+    k = i + 1
+    while k < n and text[k] in "+-0123456789":
+        k += 1
+    while k < n and text[k] in " \t":
+        k += 1
+    if k < n and text[k] == "#":
+        eol = text.find("\n", k)
+        k = n if eol == -1 else eol
+    if k < n and text[k] != "\n":
+        return -1
+    return k
 
 
 def _scan_yaml(text: str) -> Optional[str]:
@@ -409,14 +464,14 @@ def _scan_yaml(text: str) -> Optional[str]:
         if c == ":" and text[i + 1:i + 2] in (" ", "\n", "\r", ""):
             at_start = True
             i += 1
-            m = _BLOCK_SCALAR.match(text, _skip_ws(text, i))
-            if m:
-                i = _skip_block_scalar(text, text.rfind("\n", 0, i) + 1, m.end())
+            end = _block_scalar_header_end(text, _skip_ws(text, i))
+            if end >= 0:
+                i = _skip_block_scalar(text, text.rfind("\n", 0, i) + 1, end)
             continue
         if c in "|>" and at_start:
-            m = _BLOCK_SCALAR.match(text, i)
-            if m:
-                i = _skip_block_scalar(text, text.rfind("\n", 0, i) + 1, m.end())
+            end = _block_scalar_header_end(text, i)
+            if end >= 0:
+                i = _skip_block_scalar(text, text.rfind("\n", 0, i) + 1, end)
                 at_start = True
                 continue
         at_start = False
@@ -450,15 +505,32 @@ def _skip_block_scalar(text: str, key_line_start: int, from_index: int) -> int:
 _HTML_TEMPLATE = re.compile(r"\{\{|\{%|\{#|<%|<\?|<#|\$\{|@\{|\{\$")
 _TAG_START = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9:_.-]*)|<![A-Za-z]")
 _RAW_TEXT_ELEMENTS = ("script", "style", "textarea", "title")
+_RAW_TEXT_END = {
+    name: re.compile(r"</" + name + r"\b", re.IGNORECASE)
+    for name in _RAW_TEXT_ELEMENTS}
 _HTML_VOID = frozenset((
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
     "param", "source", "track", "wbr"))
 
 
+def _has_internal_subset(text: str) -> bool:
+    """True when a ``<!DOCTYPE`` declaration opens a ``[`` before its ``>``."""
+    p = text.find("<!DOCTYPE")
+    while p >= 0:
+        start = p + len("<!DOCTYPE")
+        gt = text.find(">", start)
+        if text.find("[", start, len(text) if gt < 0 else gt) >= 0:
+            return True
+        if gt < 0:
+            return False
+        p = text.find("<!DOCTYPE", gt)
+    return False
+
+
 def _scan_markup(text: str, xml: bool) -> Optional[str]:
     if not xml and _HTML_TEMPLATE.search(text):
         return None
-    if xml and re.search(r"<!DOCTYPE[^>]*\[", text):
+    if xml and _has_internal_subset(text):
         return None
     n = len(text)
     stack: list[tuple[str, int]] = []
@@ -520,7 +592,7 @@ def _scan_markup(text: str, xml: bool) -> Optional[str]:
                 stack.append((lname, j))
             continue
         if lname in _RAW_TEXT_ELEMENTS and not self_closing:
-            e = re.compile(r"</" + lname + r"\b", re.IGNORECASE).search(text, i)
+            e = _RAW_TEXT_END[lname].search(text, i)
             if e is None:
                 return f"a <{lname}> element opened on line {_line(text, j)}"
             i = e.end()
