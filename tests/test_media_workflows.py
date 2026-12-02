@@ -138,20 +138,25 @@ def test_router_endpoints_list_upload_select_delete():
     assert c.get("/api/image/workflows").json()["workflows"] == []
 
 
-def test_upload_route_504s_when_the_write_hangs_past_budget(monkeypatch):
+def test_upload_route_504s_when_the_write_hangs_past_budget(monkeypatch, home):
     """A wedged save_workflow() call must not leave the HTTP request hanging:
     the route returns a clear 504 within the configured budget, proven end to
-    end through the real route rather than only the underlying wrapper."""
+    end through the real route rather than only the underlying wrapper.
+
+    The abandoned worker is stopped before the test ends: left to wake up on its
+    own, it would carry on into config.json and create the data folder of
+    whichever test happens to be running by then."""
     import time as _time
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
     monkeypatch.setattr(mw, "_WORKFLOW_RMW_TIMEOUT_S", 0.2)
+    release = threading.Event()
 
     def _hangs(media, name, content):
-        _time.sleep(2.0)
-        return "should never get here in time"
+        release.wait(30)
+        raise RuntimeError("the wedged write was released")
 
     monkeypatch.setattr(mw, "save_workflow", _hangs)
 
@@ -159,16 +164,26 @@ def test_upload_route_504s_when_the_write_hangs_past_budget(monkeypatch):
     app.include_router(mw.make_workflow_router("image"))
     c = TestClient(app)
 
-    start = _time.monotonic()
-    r = c.post("/api/image/workflows",
-              json={"name": "x", "workflow": {"3": {"class_type": "K"}}})
-    elapsed = _time.monotonic() - start
+    try:
+        start = _time.monotonic()
+        r = c.post("/api/image/workflows",
+                  json={"name": "x", "workflow": {"3": {"class_type": "K"}}})
+        elapsed = _time.monotonic() - start
+    finally:
+        release.set()
+        lock = mw._lock_for("image")
+        worker_ended = lock.acquire(timeout=10)
+        if worker_ended:
+            lock.release()
 
     assert r.status_code == 504, r.text
     assert "timed out" in r.json()["detail"].lower()
     assert elapsed < 1.5, (
         f"the route waited {elapsed:.2f}s despite a 0.2s budget - the "
         "timeout did not actually bound the request")
+    assert worker_ended, "the abandoned worker was still running 10s after its release"
+    assert not (home / "models").exists(), (
+        "the released worker went on to read the config and created the data folder")
 
 
 def test_an_abandoned_worker_keeps_holding_the_media_lock_it_took():
