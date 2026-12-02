@@ -8,7 +8,7 @@ the gfx103X wheel (pyproject ``[tool.uv.sources]``).
 
 `recommended_torch_variant(backend, det)` is the single shared policy both
 setup.bat and setup.sh call (via ``python -m localm.hwdetect torch <backend>``).
-Returns one of "cuda" | "rocm" | "xpu" | "none".
+Returns one of "cuda" | "rocm" | "xpu" | "mps" | "none".
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ def test_variant_is_always_a_known_token():
     for backend in ("cuda", "amd-rocm", "hip", "vulkan", "cpu", "own", "metal", ""):
         for det in (AMD, NVIDIA, INTEL, NOGPU, MIXED):
             assert hwdetect.recommended_torch_variant(backend, det) in (
-                "cuda", "rocm", "xpu", "none")
+                "cuda", "rocm", "xpu", "mps", "none")
 
 
 # --------------------------- the CLI the shells call --------------------- #
@@ -116,7 +116,7 @@ def test_cli_torch_mode_is_deterministic_for_hw_independent_backends(capsys):
 def test_cli_torch_mode_emits_one_known_token(capsys):
     assert hwdetect.main(["torch", "vulkan"]) == 0
     out = capsys.readouterr().out.strip()
-    assert out in ("cuda", "xpu", "none")        # depends on this box's GPU vendor
+    assert out in ("cuda", "xpu", "mps", "none")  # depends on this box's GPU vendor
 
 
 def test_cli_default_mode_unchanged(capsys):

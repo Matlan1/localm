@@ -431,7 +431,7 @@ def _load_options_given() -> list:
               help="Path to a multimodal projector (mmproj) GGUF, enabling vision "
                    "on a vision-capable GGUF model. Pair with --image to attach "
                    "pictures.")
-@click.option("--device",             default=None,  help="HF device override (cuda / cpu).")
+@click.option("--device",             default=None,  help="HF device override (auto, cuda, cuda:N, xpu, mps or cpu).")
 @click.option("--image", "images",   multiple=True, type=click.Path(exists=True),
               help="Local image file to include (repeat for multiple). Use with -p.")
 @click.option("--audio", "audios",   multiple=True, type=click.Path(exists=True),

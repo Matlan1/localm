@@ -195,6 +195,9 @@ def _check_vram_torch() -> bool:
         return torch_gpu_found
     try:
         import torch
+
+        from localm import hwdetect
+        from localm.inference.backends._hf_worker import _mps_unavailable_reason
         if torch.cuda.is_available():
             from localm import discover
             # _GPU_PROBE_CLI_DEADLINE is the cold-init-tolerant deadline,
@@ -266,6 +269,11 @@ def _check_vram_torch() -> bool:
                     f"{note}"
                 )
                 torch_gpu_found = True
+        elif (mps_reason := _mps_unavailable_reason(torch)) is None:
+            console.print(f"  {_OK_SYM}  GPU: Apple GPU (mps), shares the system memory")
+            torch_gpu_found = True
+        elif hwdetect.on_apple_silicon():
+            console.print(f"  {_WARN_SYM}  torch cannot use the Apple GPU: {escape(mps_reason)}")
         else:
             console.print(f"  {_WARN_SYM}  torch available but torch.cuda.is_available() = False")
     except ImportError as e:
