@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._leaked_writer_guard import leaked_writer_guard  # noqa: F401  (autouse)
+
 _REPO = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO / "scripts" / "model_census.py"
 _spec = importlib.util.spec_from_file_location("model_census", _SCRIPT)

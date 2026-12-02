@@ -53,9 +53,10 @@ from ._core import (
                    "stderr, and log requests.")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence [default: config 'mode', else privacy]. "
-                   "privacy = nothing saved; log = JSONL audit of chat traffic; "
-                   "full = log + markdown transcript.")
+              help="Session persistence for every surface of this server, the "
+                   "coder's included [default: the settings: chat and the server "
+                   "privacy, the coder full]. privacy = nothing saved; log = JSONL "
+                   "audit of chat traffic; full = log + markdown transcript.")
 def serve(model, host, port, ctx, gpu_layers, no_model, mmproj, device, no_tls, tls_cert,
           tls_key, insecure, project, force_new, isolated, debug, mode):
     """Start an OpenAI-compatible inference server.

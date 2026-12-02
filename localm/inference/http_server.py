@@ -67,7 +67,7 @@ from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
-    status_code_of,
+    is_warn_status, status_code_of,
 )
 
 # Models whose last load failed; capability routing leaves them out of its
@@ -7756,18 +7756,39 @@ PREP_KEEPALIVE_S = 15.0
 
 
 class PrepProgress:
-    """The live status text of one chat request's preparation phase.
+    """The status of one chat request's preparation phase.
 
-    ``set`` and ``wait_changed`` must be called on the event loop thread."""
+    ``text`` is the latest status. ``take`` hands out what still has to be
+    sent: a plain status replaces an unsent plain status (the latest wins),
+    while a warn-coded status (``protocol.WARN_STATUS_CODES``) is queued and
+    taken once, in order, however soon the next status follows.
+
+    ``set``, ``take`` and ``wait_changed`` must be called on the event loop
+    thread."""
 
     def __init__(self) -> None:
         self.text: Optional[str] = None
+        self._queue: list[str] = []
         self._changed = asyncio.Event()
 
     def set(self, text: str) -> None:
-        if text != self.text:
-            self.text = text
-            self._changed.set()
+        if text == self.text:
+            return
+        self.text = text
+        if (self._queue and not is_warn_status(self._queue[-1])
+                and not is_warn_status(text)):
+            self._queue[-1] = text
+        else:
+            self._queue.append(text)
+        self._changed.set()
+
+    def pending(self) -> bool:
+        """True while a status has been set and not yet taken."""
+        return bool(self._queue)
+
+    def take(self) -> Optional[str]:
+        """The oldest status not yet taken, or None."""
+        return self._queue.pop(0) if self._queue else None
 
     async def wait_changed(self, task: asyncio.Future, timeout: float) -> None:
         """Return when the text changes, *task* finishes, or *timeout* passes."""
@@ -7869,15 +7890,17 @@ async def stream_after_prep(
         yield f"data: {role.model_dump_json()}\n\n"
         shown: Optional[str] = None
         while True:
-            if progress.text is not None and progress.text != shown:
-                shown = progress.text
-                status = ChatChunk.status_chunk(shown, model_id, chunk_id, ts)
-                yield f"data: {status.model_dump_json()}\n\n"
+            if progress.pending():
+                taken = progress.take()
+                if taken is not None and taken != shown:
+                    shown = taken
+                    status = ChatChunk.status_chunk(shown, model_id, chunk_id, ts)
+                    yield f"data: {status.model_dump_json()}\n\n"
                 continue
             if task.done():
                 break
             await progress.wait_changed(task, PREP_KEEPALIVE_S)
-            if not task.done() and progress.text == shown:
+            if not task.done() and not progress.pending():
                 yield ": keepalive\n\n"
         try:
             prepared = task.result()

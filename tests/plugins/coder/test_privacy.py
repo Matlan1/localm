@@ -476,7 +476,7 @@ class TestGitBashHistory:
 
 
 @pytest.mark.parametrize("configured,flag,expected", [
-    ("privacy", None, "privacy"), ("log", None, "log"), (None, None, "privacy"),
+    ("privacy", None, "privacy"), ("log", None, "log"), (None, None, "full"),
     ("privacy", "full", "full")])
 def test_ci_follows_the_configured_mode(configured, flag, expected, tmp_path, monkeypatch):
     from localm.config import update_config

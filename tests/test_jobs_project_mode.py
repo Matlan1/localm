@@ -94,14 +94,18 @@ def test_the_refusal_is_recorded_in_the_job_result(home, tmp_path, agent_spy):
     assert "invalid mode" in str(record), record
 
 
-@pytest.mark.parametrize("line, expected", [
-    ('mode = "privacy"', "privacy"),
-    ('mode = "Log"', "privacy"),
-    (None, None),
+@pytest.mark.parametrize("line, stored, expected", [
+    ('mode = "privacy"', {}, "privacy"),
+    ('mode = "Log"', {}, "log"),
+    ('mode = "Log"', {"coder_mode": "privacy"}, "privacy"),
+    (None, {}, "full"),
 ])
-def test_a_valid_or_absent_project_mode_still_runs(home, tmp_path, agent_spy, line, expected):
+def test_a_valid_or_absent_project_mode_still_runs(home, tmp_path, agent_spy, line,
+                                                   stored, expected):
+    if stored:
+        from localm.config import update_config
+        update_config(lambda c: c.update(stored))
     runner, built = agent_spy
     runner._run_coder(_job(_project(tmp_path, line)))
     assert len(built) == 1
-    if expected is not None:
-        assert built[0]["mode"].value == expected
+    assert built[0]["mode"].value == expected

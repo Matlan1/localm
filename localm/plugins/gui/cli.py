@@ -429,6 +429,14 @@ def _running_session_mode(existing: dict):
     """The session mode (``privacy``, ``log`` or ``full``) the instance
     *existing* reports as ``effective_mode`` on ``GET /v1/config``, or None when
     it cannot be read."""
+    return _running_session_modes(existing).get("effective_mode")
+
+
+def _running_session_modes(existing: dict) -> dict:
+    """The session modes the instance *existing* reports on ``GET /v1/config``:
+    each of ``effective_mode``, ``effective_chat_mode`` and
+    ``effective_coder_mode`` it answers with, lower-cased. Empty when the
+    config cannot be read."""
     import requests
 
     from localm import tls
@@ -440,12 +448,57 @@ def _running_session_mode(existing: dict):
                          timeout=5, allow_redirects=False,
                          verify=tls.requests_verify(url))
         if r.status_code != 200:
-            return None
+            return {}
         body = response_json(r)
     except (requests.RequestException, ValueError):
-        return None
-    mode = body.get("effective_mode") if isinstance(body, dict) else None
-    return mode.lower() if isinstance(mode, str) and mode else None
+        return {}
+    if not isinstance(body, dict):
+        return {}
+    return {k: v.lower() for k in ("effective_mode", "effective_chat_mode",
+                                   "effective_coder_mode")
+            if isinstance(v := body.get(k), str) and v}
+
+
+# (surface, the key a server reports that surface's mode under, how a
+# conflict names that surface's own setting), for _chosen_mode_conflicts.
+_CHOSEN_MODE_SURFACES = (
+    ("server", "effective_mode", "Session persistence"),
+    ("chat", "effective_chat_mode", "chat persistence"),
+    ("coder", "effective_coder_mode", "coder persistence"),
+)
+
+
+def _chosen_mode_conflicts(existing: dict) -> list:
+    """The session modes somebody chose that this process would apply and the
+    instance *existing* does not (``audit.chosen_modes``: an inherited
+    ``LOCALM_MODE``, the modes stored in config.json, or privacy when
+    config.json cannot be read), as conflict strings for _attach_conflicts. A
+    surface conflicts when *existing* reports another mode for it, or none."""
+    from localm.audit import CHOSEN_BY_ENV, CHOSEN_UNREADABLE, chosen_modes
+    chosen = chosen_modes()
+    if not chosen:
+        return []
+    running = _running_session_modes(existing)
+    conflicts: list = []
+    for surface, reported, label in _CHOSEN_MODE_SURFACES:
+        if surface not in chosen:
+            continue
+        mode, source = chosen[surface]
+        want = mode.value
+        if source == CHOSEN_BY_ENV:
+            says = f"LOCALM_MODE={want}"
+        elif source == CHOSEN_UNREADABLE:
+            says = "an unreadable config.json (privacy)"
+        else:
+            says = f"your {label} setting {want}"
+        have = running.get(reported)
+        if have is None:
+            conflicts.append(f"{says} (the running server's {surface} mode "
+                             f"could not be read)")
+        elif have != want:
+            conflicts.append(f"{says} (the running server records {surface} "
+                             f"in {have} mode)")
+    return conflicts
 
 
 def _attach_conflicts(ctx, existing: dict) -> list:
@@ -476,6 +529,8 @@ def _attach_conflicts(ctx, existing: dict) -> list:
         elif have != want:
             conflicts.append(f"--mode {want} (the running server records in "
                              f"{have} mode)")
+    else:
+        conflicts.extend(_chosen_mode_conflicts(existing))
     for name, flag in _ATTACH_CONFLICT_FLAGS.items():
         if _explicit(ctx, name):
             conflicts.append(flag)
@@ -1339,9 +1394,10 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "EXCEPT in privacy mode (chat content is never written there).")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence [default: config 'mode', else privacy]. "
-                   "privacy = nothing saved; log = JSONL audit of chat traffic; "
-                   "full = log + markdown transcript.")
+              help="Session persistence for every surface of this server, the "
+                   "coder's included [default: the settings: chat and the server "
+                   "privacy, the coder full]. privacy = nothing saved; log = JSONL "
+                   "audit of chat traffic; full = log + markdown transcript.")
 @click.option("--keep-diagnostics", "keep_diagnostics", is_flag=True,
               help="Keep diagnostics (a hang stack trace, restart breadcrumbs, and "
                    "a debug log) even in privacy mode, so a bug report has "

@@ -32,6 +32,7 @@ import pytest
 from localm.plugins.coder import child_limit
 from localm.plugins.coder.audit import SessionMode
 from localm.plugins.coder.parser import ToolCall
+from localm.plugins.coder.prompts import _example_args
 from localm.plugins.coder.tools import ToolResult
 from localm.plugins.coder.tools.git import (
     WORKTREE_PREFIX, git_list_child_worktrees, git_prune_child_worktrees,
@@ -87,7 +88,7 @@ def _agent(cwd, **kw):
         return Agent(_Stub(), cwd=cwd, self_verify=False, **kw)
 
 
-def _call(agent, name, **args):
+def _call(agent, name, /, **args):
     """Dispatch a tool the way the product does: through Agent._execute_tool."""
     return agent._execute_tool(
         ToolCall(name=name, args=args, raw="", start=0, end=0), interactive=False)
@@ -167,7 +168,9 @@ def test_every_registry_tool_receives_its_hidden_args_through_the_real_dispatche
             return ToolResult.success("recorded")
 
         monkeypatch.setattr(td, "fn", recorder)
-        _call(agent, name)
+        # The recorder takes **kwargs, so the dispatcher checks the tool's
+        # declared required params: send what a model would send.
+        _call(agent, name, **_example_args(name, td))
 
         if not seen.get("called"):
             never_called.append(name)

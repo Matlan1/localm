@@ -81,10 +81,10 @@ def refuse_move_into_stricter_project(session_mode: str, dest_cwd) -> str | None
     named: nothing is written into a project that declared itself private, and
     nothing pretends the setting was honoured.
 
-    KEYED ON THE PROJECT'S OWN DECLARATION, NOT ON effective_mode(). The global
-    default coder mode is ``privacy``, so effective_mode() answers "privacy" for
-    every ordinary directory that has said nothing at all, and keying on it would
-    refuse moving a recording session anywhere. Only
+    KEYED ON THE PROJECT'S OWN DECLARATION, NOT ON effective_mode(). With a
+    privacy ``mode`` or ``coder_mode`` setting, effective_mode() answers "privacy"
+    for every ordinary directory that has said nothing at all, and keying on it
+    would refuse moving a recording session anywhere. Only
     ``.localcoder/config.toml`` is a project SAYING something, so only that is
     treated as a claim to respect; a project that has said nothing is not
     asserting privacy, and the session's own mode still governs.

@@ -61,7 +61,7 @@ _CLASSIFIED = {
     ("plugins/coder/backends/http.py", "HTTPBackend.load_model"): "operator-cli",
     ("plugins/coder/server.py", "_port_open"): "fixed-host",
     ("plugins/gui/cli.py", "_mount_remote_gui"): "operator-cli",
-    ("plugins/gui/cli.py", "_running_session_mode"): "operator-cli",
+    ("plugins/gui/cli.py", "_running_session_modes"): "operator-cli",
     ("plugins/gui/cli.py", "_open_when_ready"): "fixed-host",
     ("plugins/gui/cli.py", "_mark_ready_when_listening"): "fixed-host",
     ("plugins/gui/cli.py", "_serve_beside_native_window"): "fixed-host",
