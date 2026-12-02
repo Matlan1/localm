@@ -917,7 +917,7 @@ export function buildPlanCard(s, ev) {
   const approve = el("button", "btn-primary", t("coder.plan.approveBtn"));
   const autorun = el("button", "btn-secondary", t("coder.plan.autorunBtn"));
   autorun.title = t("coder.plan.autorunTitle");
-  const revise = el("button", "btn-danger", t("coder.plan.reviseBtn"));
+  const revise = el("button", "btn-secondary", t("coder.plan.reviseBtn"));
   const answer = async (approved, verdict) => {
     for (const b of [approve, autorun, revise]) b.disabled = true;
     const ok = await postConfirmAnswer(s, ev.confirm_id, {
@@ -972,7 +972,7 @@ export function buildConfirmCard(s, ev) {
   }
   const buttons = el("div", "buttons");
   const yes = el("button", "btn-primary", t("coder.confirm.approveBtn"));
-  const no = el("button", "btn-danger", t("coder.confirm.rejectBtn"));
+  const no = el("button", "btn-secondary", t("coder.confirm.rejectBtn"));
   // "always allow" lives inside .buttons so the answered-state CSS hides it
   const allowCb = document.createElement("input");
   allowCb.type = "checkbox";
