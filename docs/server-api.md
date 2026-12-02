@@ -1512,6 +1512,29 @@ from `GET`, and 404 from the other two.
 | `POST /api/coder/hooks/trust` | Trust and remember them. Body `{"cwd", "digest"}`, where `digest` is the one `GET` returned. 409 when they changed since they were shown, 404 when none are configured. Returns `{"trusted": true, "digest"}`. |
 | `POST /api/coder/hooks/forget` | Withdraw the remembered trust. Body `{"cwd"}`. Returns `{"forgotten": ...}`; 404 when no project config is found. |
 
+### `/api/coder/jobs` (coder plugin)
+
+The background shell jobs the coder started in this server. Every route needs
+the owner key or a key with `coder:full`; a non-owner key sees and acts on only
+the jobs it started and the jobs of its own sessions (404 for any other). A job
+belongs to a run (`owner`); when the run ends its jobs stop unless the user
+chose to keep one, and a kept job still stops when the server stops. A job
+record is `{"id", "kind", "label", "state", "pid", "owner", "run_label", "cwd",
+"disposition", "ports": [{"port", "host", "url", "proven"}], "started_at",
+"finished_at", "elapsed", "result", "error", "warnings"}`. `proven` is false
+for a port read from the job's output and answered on loopback, which another
+program may hold.
+
+| Route | Purpose |
+|---|---|
+| `POST /api/coder/jobs` | Start a job. Body `{"argv", "cwd", "env", "owner", "run_label"}`: `argv` is an argument list or a Windows shell command line, `cwd` an absolute folder, `env` the job's environment (never logged). 409 at the per-run or per-server job limit, naming the running jobs; 400 when it cannot start. |
+| `GET /api/coder/jobs` | The jobs, oldest first. `?owner=` narrows to one run. |
+| `GET /api/coder/jobs/lease?owner=<run>` | An event stream that holds the run open, with a keepalive comment every 15 s. When the last stream of a run closes and none opens within 10 s, the run's jobs that are not kept stop. |
+| `POST /api/coder/jobs/release` | The run ended. Body `{"owner"}`. Stops its jobs that are not kept and returns `{"stopped": [{"id", "outcome"}]}`. |
+| `GET /api/coder/jobs/{id}` | One job, its ports sampled now (for at most 5 s; past that the last sample's ports, with `"ports_stale": true`). `?output_chars=N` adds the last N characters of `stdout` and `stderr`. |
+| `POST /api/coder/jobs/{id}/disposition` | Body `{"disposition": "keep"}` keeps the job until the server stops; `"with_run"` lets it stop with its run. |
+| `POST /api/coder/jobs/{id}/stop` | Stop the job and its process tree. Returns the record plus `outcome`. |
+
 ## Client example
 
 ```python

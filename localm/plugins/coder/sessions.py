@@ -1163,18 +1163,39 @@ class CoderSession:
             pending.approved = False
             pending.answered.set()
 
+    def _release_jobs(self) -> None:
+        """Stop this session's background jobs that the user did not keep
+        (``jobctl.release``). Never raises; each job stopped is logged at INFO,
+        a job that could not be stopped or a release that failed at WARNING."""
+        try:
+            from .jobctl import log_stopped, release
+            owner = getattr(self.agent, "job_owner", None)
+            if owner:
+                log_stopped(release(owner), f"closed session {self.id}")
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("coder: stopping the jobs of closed session %s failed",
+                           self.id, exc_info=True)
+
     def close(self) -> None:
-        """Terminate the session: stop the agent and poison the event queue."""
+        """Terminate the session: stop the agent and poison the event queue,
+        and stop its background jobs that the user did not keep."""
         # Save the conversation first so "Continue last session" works after a
         # graceful close or a server shutdown. Best-effort.
-        self.persist_checkpoint()
-        self.closed = True
-        self.stop()
-        self._push({"type": "closed"})
         try:
-            self.agent.close()
-        except Exception:
-            pass
+            self.persist_checkpoint()
+            self.closed = True
+            self.stop()
+            self._push({"type": "closed"})
+            try:
+                self.agent.close()
+            except Exception:
+                pass
+        finally:
+            # The session's run ends here, also when a step above raised: its
+            # background jobs that the user did not keep stop now; kept ones
+            # run until the server stops.
+            self._release_jobs()
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.
@@ -1225,8 +1246,20 @@ class SessionManager:
                    if s.key_hash and (key_hash is None or s.key_hash == key_hash)]
         ended = []
         for session_id in ids:
-            if self.remove(session_id) is not None:
+            session = self.remove(session_id)
+            if session is not None:
                 ended.append(session_id)
+                # Kept jobs of a session whose key is gone stop too.
+                owner = getattr(getattr(session, "agent", None), "job_owner", None)
+                if owner:
+                    try:
+                        from .jobctl import log_stopped, release
+                        log_stopped(release(owner, include_kept=True),
+                                    f"session {session_id}, whose key was revoked or expired")
+                    except Exception:
+                        from localm.debuglog import logger
+                        logger.warning("coder: stopping the kept jobs of session %s "
+                                       "failed", session_id, exc_info=True)
         if ended:
             from localm.debuglog import logger
             logger.info("coder: ended %d session(s) whose key was revoked or "

@@ -1358,8 +1358,9 @@ class Agent(
         """Cancel this run and every child of it: no further tool call runs
         and the loop stops at its next check. Cancelling a ROOT agent also
         aborts the generation in flight on a backend that can abort one (the
-        backend is shared by the whole tree) and kills the session's running
-        background shell jobs; a child's cancel leaves both to the root.
+        backend is shared by the whole tree) and stops the session's running
+        background shell jobs the user did not keep (``jobctl.release``); a
+        child's cancel leaves both to the root.
         Irreversible for this agent tree."""
         self._cancel_reason = reason or "cancelled"
         self._cancel_event.set()
@@ -1374,16 +1375,13 @@ class Agent(
                 from localm.debuglog import logger
                 logger.debug("cancel: backend abort raised: %s", e)
         try:
-            from ..background import get_registry
-            registry = get_registry()
-            for st in registry.list_status(kind="shell", owner=self.job_owner):
-                if st.get("state") == "running":
-                    job = registry.get(st["id"])
-                    if job is not None:
-                        job.kill()
-        except Exception as e:                            # noqa: BLE001
+            from ..jobctl import log_stopped, release
+            log_stopped(release(self.job_owner, kind="shell"),
+                        f"its run was cancelled: {self._cancel_reason}")
+        except Exception:                                 # noqa: BLE001
             from localm.debuglog import logger
-            logger.debug("cancel: background shell jobs not killed: %s", e)
+            logger.warning("cancel: the run's background shell jobs could not be "
+                           "stopped", exc_info=True)
 
     def queue_message(self, text: str) -> None:
         """

@@ -568,7 +568,7 @@ def tool_run_shell_background(
     try:
         job = registry.submit(
             lambda: ShellJob(argv, cwd, label=command, env=env, owner=_owner),
-            kind="shell")
+            kind="shell", owner=_owner)
     except JobCapacityError as e:
         return ToolResult.error(str(e))
     except FileNotFoundError as e:

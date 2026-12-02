@@ -267,7 +267,8 @@ def test_registry_shutdown_kills_running_jobs(tmp_path, _py):
 
 def test_concurrency_cap_rejects_with_a_clear_error(tmp_path, _py):
     reg = get_registry()
-    assert reg.cap_for("shell") == 4, "default shell cap changed - update this test"
+    assert reg.cap_for("shell") == 12, "default shell cap changed - update this test"
+    assert reg.owner_cap_for("shell") == 4, "default per-run cap changed - update this test"
 
     ids = []
     for _ in range(4):
@@ -1276,7 +1277,9 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
     monkeypatch.setattr(ShellJob, "_surviving_descendants",
                         lambda self: [_Zombie()])
 
-    assert job.kill() == "killed"
+    outcome = job.kill()
+    assert outcome.startswith("killed; ") and "still running" in outcome and "4242" in outcome, (
+        f"the kill's outcome hid a surviving descendant: {outcome!r}")
     assert any("survived the kill" in w and "4242" in w for w in job.warnings), (
         f"a surviving descendant went unreported; warnings: {job.warnings}")
 
@@ -1302,7 +1305,9 @@ def test_kill_says_so_when_it_cannot_verify_the_tree(
                                       tmp_path, label="tree"), kind="shell")
     monkeypatch.setattr(ShellJob, "_surviving_descendants", lambda self: None)
 
-    assert job.kill() == "killed"
+    outcome = job.kill()
+    assert outcome.startswith("killed; its descendants could not be checked"), (
+        f"the kill's outcome claimed a checked tree: {outcome!r}")
     assert any("could not verify" in w for w in job.warnings), job.warnings
 
 

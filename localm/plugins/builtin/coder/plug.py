@@ -33,6 +33,13 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   GET    /api/coder/hooks                       - a project's tool hooks and MCP servers, and their trust
   POST   /api/coder/hooks/trust                 - trust and remember them
   POST   /api/coder/hooks/forget                - withdraw that trust
+  POST   /api/coder/jobs                        - start a background shell job of a run
+  GET    /api/coder/jobs                        - this server's background shell jobs
+  GET    /api/coder/jobs/lease                  - hold a run open (SSE); lapses after a grace
+  POST   /api/coder/jobs/release                - a run ended: stop its jobs that are not kept
+  GET    /api/coder/jobs/{id}                   - one job, its ports and output tail
+  POST   /api/coder/jobs/{id}/disposition       - keep until the server stops, or stop with the run
+  POST   /api/coder/jobs/{id}/stop              - stop a job and its process tree
 
 The REPL's own session controls have a web form here for the same reason
 (parity audit O6): /approve, /scope and /verify are the settings route, /cd is
@@ -82,6 +89,10 @@ _owner_router = APIRouter()
 
 # SSE keepalive interval - must beat proxy/browser idle timeouts.
 _KEEPALIVE_S = 15
+# How often a job lease stream checks that its client is still connected.
+_LEASE_POLL_S = 1.0
+# The longest GET /api/coder/jobs/{id} waits for a fresh port sample.
+_PORT_SAMPLE_TIMEOUT_S = 5.0
 
 
 # ------------------------------------------------------------------ #
@@ -298,16 +309,46 @@ def _principal_from_request(request: Request) -> tuple[bool, str | None]:
     return False, principal_id(request)
 
 
-def _revocable_key_hash(request: Request) -> str | None:
-    """The sha256 of the keystore key this request presented (as a bearer or
-    through its session cookie), or None for the owner key, open mode and no
-    key."""
+def _presents_owner_key(request: Request) -> bool:
+    """Whether the request presents the owner key itself, decided without
+    the keystore: a bearer equal to ``auth.get_api_key()`` (constant-time), or
+    a session cookie the owner key minted (``caller_minted_by_owner_key``).
+    An ADMIN keystore key is not the owner key."""
+    from localm import auth
+    from localm.inference.http_server import _request_token, caller_minted_by_owner_key
+    token, source = _request_token(request)
+    if source == "cookie":
+        return caller_minted_by_owner_key(request)
+    return bool(token) and auth.ct_equal(token.strip(), auth.get_api_key())
+
+
+def _caller_identity(request: Request) -> tuple[bool, str | None, str | None]:
+    """``(is_owner, principal, key_hash)`` of the caller, resolved once:
+    *principal* as :func:`_principal_from_request` gives it, *key_hash* the
+    sha256 of the keystore key the request presented (bearer or session
+    cookie), None for the owner key, open mode and no key. The keystore is read
+    once for *key_hash*. Fails closed: raises HTTPException 503 when the
+    keystore cannot be read, and 401 when a non-owner caller's key is not a
+    live keystore key, so nothing is started or opened under a key whose revoke
+    could not reach it."""
     from localm import auth
     from localm.inference.http_server import principal_id
-    key_hash = principal_id(request)
-    if key_hash and auth.scopes_for_key_hash(key_hash) is not None:
-        return key_hash
-    return None
+    is_owner, principal = _principal_from_request(request)
+    if not auth.any_key_configured():
+        return is_owner, principal, None
+    if is_owner and _presents_owner_key(request):
+        return True, None, None
+    presented = principal if not is_owner else principal_id(request)
+    if presented is None:
+        if not is_owner:
+            raise HTTPException(401, "The key of this request could not be resolved.")
+        return True, None, None
+    live = auth.key_hash_live_checked(presented)
+    if live is None:
+        raise HTTPException(503, "The keystore could not be read; try again.")
+    if not is_owner and not live:
+        raise HTTPException(401, "The key of this request is not live.")
+    return is_owner, principal, (presented if live else None)
 
 
 def _get_session(request: Request, session_id: str):
@@ -704,9 +745,8 @@ async def create_session(req: CreateSessionRequest, request: Request):
     # anything; you review and run. (run_shell is cwd-independent, and write_file +
     # run_tests/git-hooks is RCE, so disabling the executing tools - not just
     # confining the cwd - is the real containment.)
-    is_owner, principal = _principal_from_request(request)
     from fastapi.concurrency import run_in_threadpool
-    creating_key = await run_in_threadpool(_revocable_key_hash, request)
+    is_owner, principal, creating_key = await run_in_threadpool(_caller_identity, request)
     # A key carrying the privileged coder:full scope (owner-only to mint) gets the
     # UNRESTRICTED coder, same as the owner; a plain coder-scoped key stays
     # restricted (read + confined edit, no shell).
@@ -2195,6 +2235,241 @@ async def coder_hooks_forget(request: Request, req: EpisodeTargetRequest):
     return await _hooks_op(_forget)
 
 
+# ------------------------------------------------------------------ #
+#  Background jobs of this server (jobctl)                            #
+# ------------------------------------------------------------------ #
+# Every route takes the permission that runs shell commands in the coder: the
+# owner, or a key with coder:full. A non-owner caller sees and acts on only
+# the jobs it started and the jobs of its own sessions. The environment a
+# start carries is never logged.
+
+class StartJobRequest(BaseModel):
+    argv: list[str] | str
+    cwd: str
+    env: dict[str, str] | None = None
+    owner: str = Field(..., min_length=1, max_length=128)
+    run_label: str | None = Field(None, max_length=200)
+
+
+class JobDispositionRequest(BaseModel):
+    disposition: Literal["with_run", "keep"]
+
+
+class ReleaseJobsRequest(BaseModel):
+    owner: str = Field(..., min_length=1, max_length=128)
+
+
+def _require_coder_full(request: Request) -> None:
+    from localm import scopes as _S
+    from localm.inference.http_server import caller_grants
+    if not caller_grants(request, _S.CODER_FULL):
+        raise HTTPException(403, "Background jobs need the owner key or a key "
+                                 "with coder:full.")
+
+
+_jobs_router = APIRouter(dependencies=[Depends(_require_coder_full)])
+
+
+def _job_viewer(request: Request) -> dict:
+    """``principal`` and ``owners`` for jobctl.visible: the owner sees every
+    job; a scoped caller its own and its sessions' jobs."""
+    from localm.plugins.coder import jobctl
+    is_owner, principal = _principal_from_request(request)
+    if is_owner:
+        return {"principal": jobctl.ANY, "owners": None}
+    mgr = getattr(request.app.state, "coder_sessions", None)
+    owners = set()
+    for s in (mgr.snapshot() if mgr is not None else ()):
+        if s.principal == principal:
+            owner = getattr(s.agent, "job_owner", None)
+            if owner:
+                owners.add(owner)
+    return {"principal": principal, "owners": owners}
+
+
+def _visible_job(request: Request, job_id: str):
+    from localm.plugins.coder import jobctl
+    job = jobctl.get(job_id)
+    if job is None or job.kind != "shell" or not jobctl.visible(job, **_job_viewer(request)):
+        raise HTTPException(404, f"No such job: {job_id}")
+    return job
+
+
+@_jobs_router.post("/api/coder/jobs")
+async def coder_job_start(req: StartJobRequest, request: Request):
+    """Start a background shell job owned by the run *owner*."""
+    from fastapi.concurrency import run_in_threadpool
+
+    from localm.plugins.coder import jobctl
+    from localm.plugins.coder.background import JobCapacityError
+    _is_owner, principal, key_hash = await run_in_threadpool(_caller_identity, request)
+    if not req.argv or (isinstance(req.argv, list) and not all(req.argv)):
+        raise HTTPException(400, "argv must name a command")
+    cwd = Path(req.cwd)
+    if not cwd.is_absolute() or _is_unc_or_device_path(req.cwd):
+        raise HTTPException(400, "cwd must be an absolute local folder")
+    try:
+        job = await run_in_threadpool(
+            jobctl.start, req.argv, cwd, owner=req.owner, run_label=req.run_label,
+            env=req.env, principal=principal, key_hash=key_hash)
+    except JobCapacityError as e:
+        raise HTTPException(409, str(e)) from e
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except OSError as e:
+        raise HTTPException(400, f"Could not start the job: {e}") from e
+    return jobctl.describe(job)
+
+
+@_jobs_router.get("/api/coder/jobs")
+async def coder_jobs_list(request: Request, owner: str | None = None):
+    from localm.plugins.coder import jobctl
+    jobs = jobctl.list_jobs(**_job_viewer(request),
+                            owner=jobctl.ANY if owner is None else owner)
+    return {"jobs": jobs}
+
+
+@_jobs_router.get("/api/coder/jobs/lease")
+async def coder_jobs_lease(request: Request, owner: str):
+    """Hold the run *owner* open. The stream sends a keepalive every
+    _KEEPALIVE_S seconds; once the last stream of *owner* closes and none
+    opens within jobctl.LEASE_GRACE_S seconds, its jobs that are not kept
+    stop."""
+    from localm.plugins.coder import jobctl
+    if not owner or len(owner) > 128:
+        raise HTTPException(400, "owner is required")
+    viewer = _job_viewer(request)
+
+    async def _stream():
+        jobctl.leases.opened(owner, viewer["principal"])
+        try:
+            yield f"data: {json.dumps({'type': 'lease', 'owner': owner})}\n\n"
+            quiet = 0.0
+            while True:
+                if await request.is_disconnected():
+                    return
+                await asyncio.sleep(_LEASE_POLL_S)
+                quiet += _LEASE_POLL_S
+                if quiet >= _KEEPALIVE_S:
+                    quiet = 0.0
+                    yield ": keepalive\n\n"
+        finally:
+            jobctl.leases.closed(owner, viewer["principal"])
+
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache"})
+
+
+@_jobs_router.post("/api/coder/jobs/release")
+async def coder_jobs_release(req: ReleaseJobsRequest, request: Request):
+    """The run *owner* ended: stop its jobs that are not kept."""
+    from localm.inference._threadpool_timeout import (
+        ThreadCallTimeout, run_in_threadpool_bounded,
+    )
+    from localm.plugins.coder import jobctl
+    viewer = _job_viewer(request)
+    principal = viewer["principal"]
+    if principal is not jobctl.ANY and req.owner in (viewer["owners"] or ()):
+        principal = jobctl.ANY
+
+    def _release():
+        return jobctl.release(req.owner, principal=principal)
+
+    try:
+        stopped = await run_in_threadpool_bounded(_release, timeout=120.0)
+    except ThreadCallTimeout as e:
+        raise HTTPException(504, f"Stopping the jobs timed out: {e}") from e
+    return {"stopped": [{"id": i, "outcome": o} for i, o in stopped]}
+
+
+@_jobs_router.get("/api/coder/jobs/{job_id}")
+async def coder_job_get(job_id: str, request: Request, output_chars: int = 0):
+    """One job. Its ports are sampled now, for at most _PORT_SAMPLE_TIMEOUT_S
+    seconds; past that the record carries the last sample's ports and
+    ``ports_stale: true``."""
+    from localm.inference._threadpool_timeout import (
+        ThreadCallTimeout, run_in_threadpool_bounded,
+    )
+    from localm.plugins.coder import jobctl
+    job = _visible_job(request, job_id)
+    stale = False
+    if job.state == "running":
+        try:
+            await run_in_threadpool_bounded(jobctl.ports, job,
+                                            timeout=_PORT_SAMPLE_TIMEOUT_S)
+        except ThreadCallTimeout:
+            stale = True
+    return {**jobctl.describe(job, output_chars=max(0, output_chars)),
+            "ports_stale": stale}
+
+
+@_jobs_router.post("/api/coder/jobs/{job_id}/disposition")
+async def coder_job_disposition(job_id: str, req: JobDispositionRequest,
+                                request: Request):
+    from localm.plugins.coder import jobctl
+    job = _visible_job(request, job_id)
+    try:
+        jobctl.set_disposition(job.id, req.disposition)
+    except (KeyError, ValueError) as e:
+        raise HTTPException(400, str(e)) from e
+    return jobctl.describe(job)
+
+
+@_jobs_router.post("/api/coder/jobs/{job_id}/stop")
+async def coder_job_stop(job_id: str, request: Request):
+    from localm.inference._threadpool_timeout import (
+        ThreadCallTimeout, run_in_threadpool_bounded,
+    )
+    from localm.plugins.coder import jobctl
+    job = _visible_job(request, job_id)
+    try:
+        outcome = await run_in_threadpool_bounded(jobctl.stop, job, timeout=30.0)
+    except ThreadCallTimeout as e:
+        raise HTTPException(504, f"Stopping the job timed out: {e}") from e
+    return {**jobctl.describe(job), "outcome": outcome}
+
+
+def _stamp_session_key(job) -> None:
+    """Submit listener: a job the agent of a live GUI session started carries
+    the keystore key that session was opened with (``session.key_hash``), so
+    the key's revoke or expiry stops it also after the session closed."""
+    owner = getattr(job, "owner", None)
+    if not owner or getattr(job, "key_hash", None):
+        return
+    from localm.plugins.coder import jobctl
+    from localm.plugins.coder import sessions as _sessions_mod
+    with _sessions_mod._live_managers_lock:
+        managers = list(_sessions_mod._live_managers)
+    for manager in managers:
+        for session in manager.snapshot():
+            if (getattr(session.agent, "job_owner", None) == owner
+                    and getattr(session, "key_hash", None)):
+                job.key_hash = session.key_hash
+                jobctl.key_watch.ensure()
+                return
+
+
+def _end_jobs_of_revoked_key(key_hash) -> None:
+    """Revoke listener: stop every background job the revoked key started
+    through the jobs route, kept ones too."""
+    from localm.plugins.coder import jobctl
+    jobctl.log_stopped(jobctl.end_key_jobs(key_hash), "its key was revoked")
+
+
+def _push_job_port(job, event: dict) -> None:
+    """Send a job_port event to the live GUI session that owns *job*."""
+    from localm.plugins.coder import sessions as _sessions_mod
+    owner = getattr(job, "owner", None)
+    if not owner:
+        return
+    with _sessions_mod._live_managers_lock:
+        managers = list(_sessions_mod._live_managers)
+    for manager in managers:
+        for session in manager.snapshot():
+            if getattr(session.agent, "job_owner", None) == owner:
+                session._push(dict(event))
+
+
 def _follow_model_rename(old_name: str, new_name: str) -> None:
     from localm.plugins.coder.sessions import follow_model_rename
     follow_model_rename(old_name, new_name)
@@ -2204,17 +2479,32 @@ _router = APIRouter()
 _router.include_router(_safe_router)
 _router.include_router(_session_router)
 _router.include_router(_owner_router)
+_router.include_router(_jobs_router)
 
 
 def register(host) -> None:
     host.mount_router(_router)
     from localm import model_ids
     model_ids.add_rename_listener(_follow_model_rename)
+    from localm.plugins.coder import background as _bg
+    from localm.plugins.coder import ports as _ports
+    _bg.add_submit_listener(_stamp_session_key)
+    _bg.add_submit_listener(_ports.watch)
+    from localm import auth as _auth
+    _auth.add_revoke_listener(_end_jobs_of_revoked_key)
+    _ports.add_listener(_push_job_port)
 
 
 def unregister() -> None:
     """End every live coder session, so none keeps running once the plugin's
     routes (stop included) are gone. Runs on every unload: disable, uninstall
     and a refresh to a new plugin version."""
+    from localm.plugins.coder import background as _bg
+    from localm.plugins.coder import ports as _ports
+    _bg.remove_submit_listener(_ports.watch)
+    _bg.remove_submit_listener(_stamp_session_key)
+    from localm import auth as _auth
+    _auth.remove_revoke_listener(_end_jobs_of_revoked_key)
+    _ports.remove_listener(_push_job_port)
     from localm.plugins.coder.sessions import stop_all_live_sessions
     stop_all_live_sessions()

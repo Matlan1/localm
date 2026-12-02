@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import atexit
 import codecs
+import contextlib
 import os
 import signal
 import subprocess
@@ -79,15 +80,30 @@ from typing import Any, Callable, Optional
 
 from localm import instances, procs
 
+# The defaults of the coder_background_jobs_per_run and
+# coder_background_jobs_per_server settings: running shell jobs one run (a CLI
+# run or a GUI session, one job owner) may hold, and the whole process may hold.
+CODER_BACKGROUND_JOBS_PER_RUN = 4
+CODER_BACKGROUND_JOBS_PER_SERVER = 12
+
+# What a job does when the run that started it ends: "with_run" stops it with
+# the run, "keep" keeps it until the localm server stops.
+DISPOSITIONS = ("with_run", "keep")
+
 # Per-kind ceilings on jobs running at once. A kind with no entry falls back to
 # _DEFAULT_CAP. Exceeding a cap raises rather than queueing.
 _KIND_CAPS: dict[str, int] = {
-    "shell": 4,
+    "shell": CODER_BACKGROUND_JOBS_PER_SERVER,
     # Each background sub-agent holds a model context. child_limit is the
     # authoritative gate; this entry caps the half the registry can see.
     "agent": 2,
 }
 _DEFAULT_CAP = 4
+# Per-kind ceilings on the running jobs of ONE owner. A kind with no entry has
+# no per-owner ceiling beyond its kind cap.
+_OWNER_CAPS: dict[str, int] = {
+    "shell": CODER_BACKGROUND_JOBS_PER_RUN,
+}
 
 # Per-stream output cap, in characters.
 _RING_MAX_CHARS = 256_000
@@ -252,6 +268,22 @@ class BackgroundJob:
         # Set by JobRegistry.drain_finished once this completion has been handed
         # to its owner. Pruning prefers jobs already collected.
         self.drained = False
+        # "with_run" (stopped when its owner's run ends) or "keep" (until the
+        # server stops). Every server stop path kills a job either way.
+        self.disposition = "with_run"
+        # A short name of the run that started it, for a listing.
+        self.run_label: Optional[str] = None
+        # The caller that started it through the jobs route: None for the
+        # owner, else the principal id of a scoped key. Never returned by
+        # status().
+        self.principal: Optional[str] = None
+        # The sha256 of the keystore key that started it through the jobs
+        # route, or None (the owner key, open mode, a tool call). Never
+        # returned by status().
+        self.key_hash: Optional[str] = None
+        # Listening ports, set by the port sampler (ports.py): dicts with
+        # port, host, url and proven.
+        self.ports: list[dict] = []
         self._lock = threading.RLock()
         self._watcher: Optional[threading.Thread] = None
 
@@ -282,14 +314,16 @@ class BackgroundJob:
         Default: a kind with no process tree has nothing to record.
         """
 
-    def _verify_tree_gone(self) -> None:
+    def _verify_tree_gone(self) -> Optional[str]:
         """Confirm the snapshot's descendants really died. Under ``self._lock``.
 
         Called once the direct child has exited. Appends a warning rather than
         raising: the direct child IS dead by then, so the honest report is
         "killed, but N descendants survived", not a blanket kill failure.
-        Default: nothing to verify.
+        Returns that note for the kill's outcome, or None when the tree is
+        gone. Default: nothing to verify.
         """
+        return None
 
     # -- lifecycle --------------------------------------------------------- #
 
@@ -325,7 +359,10 @@ class BackgroundJob:
         self.state = state
 
     def kill(self) -> str:
-        """Stop the job and its process tree. Returns a human-readable outcome."""
+        """Stop the job and its process tree. Returns a human-readable outcome:
+        "killed", "killed; <what the tree check found>" when descendants
+        survived or could not be checked, "kill FAILED - ..." when the job
+        itself still runs, or "already <state>"."""
         with self._lock:
             if self.state != "running":
                 return f"already {self.state}"
@@ -351,9 +388,9 @@ class BackgroundJob:
                 return "kill FAILED - the process is still running"
             # _wait_for_exit observes only the DIRECT child, so confirm the tree
             # died before reporting a kill.
-            self._verify_tree_gone()
+            note = self._verify_tree_gone()
             self._finish("killed", self._result_for(value))
-            return "killed"
+            return f"killed; {note}" if note else "killed"
 
     def _wait_for_exit(self, timeout: float):
         deadline = time.time() + timeout
@@ -381,6 +418,9 @@ class BackgroundJob:
                 "result": dict(self.result) if self.result is not None else None,
                 "error": self.error,
                 "warnings": list(self.warnings),
+                "disposition": self.disposition,
+                "run_label": self.run_label,
+                "ports": [dict(p) for p in self.ports],
             }
 
 
@@ -407,8 +447,11 @@ class ShellJob(BackgroundJob):
     def __init__(self, argv: list | str, cwd: Path, *, label: str,
                  env: Optional[dict] = None,
                  max_chars: int = _RING_MAX_CHARS,
-                 owner: Optional[str] = None) -> None:
+                 owner: Optional[str] = None,
+                 run_label: Optional[str] = None) -> None:
         super().__init__(label, owner=owner)
+        self.run_label = run_label
+        self.cwd = str(cwd)
         self.stdout = RingBuffer(max_chars)
         self.stderr = RingBuffer(max_chars)
 
@@ -658,7 +701,7 @@ class ShellJob(BackgroundJob):
                 continue
         return alive
 
-    def _verify_tree_gone(self) -> None:
+    def _verify_tree_gone(self) -> Optional[str]:
         survivors = self._surviving_descendants()
         if survivors is None:
             reason = self._tree_unverified_reason or "the tree could not be read"
@@ -666,9 +709,9 @@ class ShellJob(BackgroundJob):
                 f"could not verify the process tree died ({reason}): the kill "
                 "was delivered tree-wide, but a descendant that ignored it "
                 "would go unnoticed here")
-            return
+            return f"its descendants could not be checked ({reason})"
         if not survivors:
-            return
+            return None
         # Every entry is pinned by (pid, create_time) to a process seen as our
         # own descendant, so this cannot signal a recycled pid.
         for proc in survivors:
@@ -684,13 +727,15 @@ class ShellJob(BackgroundJob):
             time.sleep(_POLL_INTERVAL)
             remaining = self._surviving_descendants()
             if not remaining:
-                return
+                return None
         if remaining:
             pids = ", ".join(str(p.pid) for p in remaining[:10])
             self.warnings.append(
                 f"{len(remaining)} descendant process(es) survived the kill "
                 f"(pid(s) {pids}) - the direct child is gone but its tree is "
                 "not")
+            return f"{len(remaining)} descendant(s) still running: pid(s) {pids}"
+        return None
 
     # -- reporting ---------------------------------------------------------- #
 
@@ -888,8 +933,10 @@ class JobRegistry:
 
     def __init__(self, kind_caps: Optional[dict] = None,
                  default_cap: int = _DEFAULT_CAP,
-                 keep_finished: int = _KEEP_FINISHED) -> None:
+                 keep_finished: int = _KEEP_FINISHED,
+                 owner_caps: Optional[dict] = None) -> None:
         self.kind_caps = dict(_KIND_CAPS if kind_caps is None else kind_caps)
+        self.owner_caps = dict(_OWNER_CAPS if owner_caps is None else owner_caps)
         self.default_cap = default_cap
         # Per kind: the table's total bound is this times the number of kinds
         # that have finished work.
@@ -922,13 +969,19 @@ class JobRegistry:
     def cap_for(self, kind: str) -> int:
         return self.kind_caps.get(kind, self.default_cap)
 
+    def owner_cap_for(self, kind: str) -> Optional[int]:
+        """The ceiling on one owner's running jobs of *kind*, or None."""
+        return self.owner_caps.get(kind)
+
     def running(self, kind: Optional[str] = None) -> list:
         with self._lock:
             return [j for j in self._jobs.values()
                     if j.state == "running" and (kind is None or j.kind == kind)]
 
-    def submit(self, factory: Callable[[], BackgroundJob], kind: str) -> BackgroundJob:
-        """Create and register a job of *kind*, enforcing that kind's cap.
+    def submit(self, factory: Callable[[], BackgroundJob], kind: str,
+               owner=_ANY_OWNER) -> BackgroundJob:
+        """Create and register a job of *kind*, enforcing that kind's cap and,
+        when *owner* is given (None included), the per-owner cap of *kind*.
 
         The cap check and the spawn happen under ONE lock acquisition, so there
         is no TOCTOU window: two near-simultaneous submits cannot both observe a
@@ -950,11 +1003,25 @@ class JobRegistry:
                     f"Background {kind} job limit reached ({len(live)}/{cap}). "
                     f"Running: {detail}. Kill one with kill_shell_job before "
                     "starting another.")
+            owner_cap = self.owner_cap_for(kind)
+            if owner is not _ANY_OWNER and owner_cap is not None:
+                own = [j for j in live if j.owner == owner]
+                if len(own) >= owner_cap:
+                    detail = ", ".join(f"{j.id} ({j.label[:40]})" for j in own)
+                    raise JobCapacityError(
+                        f"Background {kind} job limit of this run reached "
+                        f"({len(own)}/{owner_cap}). Running: {detail}. Kill one "
+                        "with kill_shell_job before starting another.")
             job = factory()
             if job.kind == kind:
                 self._jobs[job.id] = job
                 self._prune_locked()
-                return job
+                registered = True
+            else:
+                registered = False
+        if registered:
+            _tell_submit_listeners(job)
+            return job
 
         # Kind mismatch. The factory has already produced a LIVE job, and an
         # unregistered job is invisible to kill_shell_job and shutdown_all, so
@@ -1089,8 +1156,58 @@ class JobRegistry:
             total = sum(self._unreported_drops.pop(k) for k in keys)
             return total
 
+    def set_disposition(self, job_id: str, disposition: str) -> BackgroundJob:
+        """Set what job *job_id* does when its run ends (see DISPOSITIONS).
+        Only a shell job can be kept. Raises KeyError for an unknown id and
+        ValueError for a value or kind that cannot take it."""
+        if disposition not in DISPOSITIONS:
+            raise ValueError(f"disposition must be one of {', '.join(DISPOSITIONS)}")
+        job = self.get(job_id)
+        if job is None:
+            raise KeyError(job_id)
+        if disposition == "keep" and job.kind != "shell":
+            raise ValueError(f"a {job.kind} job cannot be kept; only a shell job can")
+        with job._lock:
+            job.disposition = disposition
+        return job
+
+    def release(self, owner, stop: Optional[Callable[[BackgroundJob], str]] = None,
+                principal=_ANY_OWNER,
+                kind: Optional[str] = None,
+                include_kept: bool = False) -> list[tuple[str, str]]:
+        """The run of *owner* has ended: stop its running jobs that are not
+        kept. Kept jobs keep running until the server stops (shutdown_all).
+        *stop* stops one job (default ``job.kill``); *principal*, when given,
+        narrows it to the jobs that caller started, and *kind* to one kind of
+        job; *include_kept* stops kept jobs too. Returns ``(job id,
+        outcome)`` per job it stopped. A stop that raises is recorded as that
+        job's outcome; the rest still stop."""
+        with self._lock:
+            jobs = [j for j in self._jobs.values()
+                    if j.state == "running" and j.owner == owner
+                    and (include_kept or j.disposition != "keep")
+                    and (kind is None or j.kind == kind)
+                    and (principal is _ANY_OWNER or j.principal == principal)]
+        stop = stop or (lambda job: job.kill())
+        out: list[tuple[str, str]] = []
+        for job in jobs:
+            # A shell job's disposition is read again and the job stopped under
+            # its lock, which set_disposition takes too, so a keep set after the
+            # listing above is honoured. Only a shell job can be kept.
+            guard = job._lock if job.kind == "shell" else contextlib.nullcontext()
+            with guard:
+                if job.disposition == "keep" and not include_kept:
+                    continue
+                try:
+                    outcome = stop(job)
+                except Exception as e:        # noqa: BLE001 - returned as the outcome
+                    outcome = f"kill FAILED - {type(e).__name__}: {e}"
+            out.append((job.id, outcome))
+        return out
+
     def shutdown_all(self) -> int:
-        """Kill every running job. Returns how many were killed. Never raises.
+        """Kill every running job, kept ones included. Returns how many were
+        killed. Never raises.
 
         This is the atexit hook, so it is the LAST chance to say anything: a job
         that could not be killed is a live process the coder started outliving
@@ -1117,6 +1234,8 @@ class JobRegistry:
                     failures.append(f"{job.id} ({job.label[:60]}): {outcome}")
                 else:
                     killed += 1
+                    if outcome.startswith("killed; "):
+                        failures.append(f"{job.id} ({job.label[:60]}): {outcome}")
             except Exception as e:        # noqa: BLE001 - reported, not swallowed
                 # Recorded rather than raised out of the atexit hook.
                 failures.append(f"{_describe(job)}: {type(e).__name__}: {e}")
@@ -1143,6 +1262,36 @@ class JobRegistry:
         except Exception:
             # The stream is gone during interpreter teardown.
             pass
+
+
+_submit_listeners: list[Callable[[BackgroundJob], None]] = []
+_submit_listeners_lock = threading.Lock()
+
+
+def add_submit_listener(fn: Callable[[BackgroundJob], None]) -> None:
+    """Call ``fn(job)`` for every job any registry admits, after it is
+    registered."""
+    with _submit_listeners_lock:
+        if fn not in _submit_listeners:
+            _submit_listeners.append(fn)
+
+
+def remove_submit_listener(fn: Callable[[BackgroundJob], None]) -> None:
+    with _submit_listeners_lock:
+        if fn in _submit_listeners:
+            _submit_listeners.remove(fn)
+
+
+def _tell_submit_listeners(job: BackgroundJob) -> None:
+    with _submit_listeners_lock:
+        listeners = list(_submit_listeners)
+    for fn in listeners:
+        try:
+            fn(job)
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("coder: a background job listener failed for %s",
+                           _describe(job), exc_info=True)
 
 
 _registry: Optional[JobRegistry] = None

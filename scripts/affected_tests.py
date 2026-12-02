@@ -194,6 +194,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "walks the AST of every shipped Python file for process starts"),
     "tests/test_process_tree_guard.py": (
         _LOCALM_PY, "scans every localm module that lists processes for a parent pid read"),
+    "tests/test_crash_watchdog_coder_jobs.py": (
+        _LOCALM_PY, "scans every localm module for a uvicorn server served outside run_server"),
     "tests/test_amd_windows_torch_pin_one_source.py": (
         ("localm/*", "docs/*", "scripts/*", "installer/*", "docker/*", "README.md", "pyproject.toml",
          "uv.lock", "setup.bat", "setup.sh", "setup-gui.bat", "setup-gui.sh"),
