@@ -75,6 +75,14 @@ class CoderServerError(RuntimeError):
         self.status = status
 
 
+class CoderServerLostError(CoderServerError, requests.exceptions.ConnectionError):
+    """A connection that broke while the server was answering. It is both a
+    CoderServerError (the coder prints it and exits) and a
+    ``requests.ConnectionError``, so every caller that treats a dropped
+    connection as "the server cannot be used" (a peer fallback, a cancelled
+    run) still recognises it."""
+
+
 def _response_detail(resp) -> str:
     """Best-effort server-provided detail text from *resp*, or "" if none is
     extractable. Tries the FastAPI error shape (``{"detail": "..."}``) first,
@@ -151,6 +159,135 @@ def _raise_on_redirect(resp: requests.Response, url: str) -> None:
             "refused: the coder backend does not follow redirects")
 
 
+_LOST_SERVER_ERRORS = (requests.exceptions.ChunkedEncodingError,
+                       requests.exceptions.ConnectionError,
+                       requests.exceptions.Timeout)
+
+# Seconds a lost server's registry entry is given to disappear before the
+# stop is judged not recorded (a graceful stop removes its entry as it exits).
+_STOP_RECORD_GRACE_S = 3.0
+
+# Registry entry id of the localm server answering on a port, by port, noted
+# before the first request to it so a later loss can be compared with it.
+_SERVER_ENTRY_IDS: dict[int, str] = {}
+
+
+def _url_port(url: str) -> Optional[int]:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        return parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
+def _note_server_entry(url: str) -> None:
+    """Remember which registry entry belongs to the loopback server at *url*,
+    once per port, so :func:`_stop_was_recorded` can tell a stop from a loss."""
+    port = _url_port(url)
+    if port is None or port in _SERVER_ENTRY_IDS:
+        return
+    try:
+        from urllib.parse import urlsplit
+        from localm.bindhost import is_loopback_host
+        if not is_loopback_host(urlsplit(url).hostname or ""):
+            return
+        from localm import instances
+        from localm.config import HOME_DIR
+        for entry in instances.list_entries(HOME_DIR):
+            if (entry.get("port") == port and entry.get("instance_id")
+                    and instances.entry_process_state(entry)[0]
+                    in ("same", "unknown")):
+                _SERVER_ENTRY_IDS[port] = str(entry["instance_id"])
+                return
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("coder: registry entry of %s not read: %r", url, e)
+
+
+def _stop_was_recorded(url: str) -> bool:
+    """True when the registry entry noted for the server at *url* is gone: a
+    graceful stop removes it as the server exits. A server whose entry stays
+    (killed, crashed) or was never seen is not reported as stopped."""
+    port = _url_port(url)
+    instance_id = _SERVER_ENTRY_IDS.get(port) if port is not None else None
+    if not instance_id:
+        return False
+    try:
+        from localm import instances
+        from localm.config import HOME_DIR
+        path = instances.registry_path(HOME_DIR, instance_id)
+        deadline = time.monotonic() + _STOP_RECORD_GRACE_S
+        while path.exists():
+            entry = instances.read_entry(path)
+            if entry is None:
+                return True
+            if (instances.entry_process_state(entry)[0] == "gone"
+                    or time.monotonic() >= deadline):
+                return False
+            time.sleep(0.1)
+        return True
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("coder: stop record of %s not read: %r", url, e)
+        return False
+
+
+def _is_connect_failure(exc: BaseException) -> bool:
+    """True when *exc* says no connection was ever made (refused, unresolvable
+    host, connect timeout), found anywhere in its cause chain."""
+    from urllib3.exceptions import ConnectTimeoutError, NewConnectionError
+    seen: set[int] = set()
+    todo: list = [exc]
+    while todo and len(seen) < 16:
+        cur = todo.pop()
+        if id(cur) in seen or not isinstance(cur, BaseException):
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (requests.exceptions.ConnectTimeout,
+                            ConnectTimeoutError, NewConnectionError)):
+            return True
+        todo.extend(cur.args)
+        todo.extend([cur.__cause__, cur.__context__,
+                     getattr(cur, "reason", None)])
+    return False
+
+
+def _lost_server_error(exc: BaseException, url: str, *,
+                       mid_reply: bool) -> Optional[CoderServerLostError]:
+    """The CoderServerLostError for a connection that broke while *url* was
+    answering, or None when *exc* is not such a break (a connection that was
+    never made keeps its own error unless the reply had already started)."""
+    if not isinstance(exc, _LOST_SERVER_ERRORS):
+        return None
+    if not mid_reply and _is_connect_failure(exc):
+        return None
+    port = _url_port(url)
+    where = f"{url} (port {port})" if port is not None else url
+    what = "was stopped" if _stop_was_recorded(url) else "stopped answering"
+    return CoderServerLostError(
+        f"The model server at {where} {what} while the coder was waiting for "
+        "its reply. Start the server again, then run `localm coder --resume` "
+        "to continue this session.")
+
+
+def _guarded_lines(resp, url: str) -> Iterator:
+    """``resp.iter_lines()`` where a connection that breaks mid-reply raises
+    the CoderServerError of :func:`_lost_server_error`."""
+    lines = iter(resp.iter_lines())
+    while True:
+        try:
+            line = next(lines)
+        except StopIteration:
+            return
+        except _LOST_SERVER_ERRORS as exc:
+            mapped = _lost_server_error(exc, url, mid_reply=True)
+            if mapped is None:
+                raise
+            raise mapped from exc
+        yield line
+
+
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
                      timeout: int, stream: bool = False,
                      verify=True, retry_503: bool = True,
@@ -167,16 +304,24 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
     netpolicy.pinned_request, which resolves and validates the host's IP
     itself and pins the socket to it - see HTTPBackend.__init__."""
     last = None
+    _note_server_entry(url)
     for attempt in range(_MAX_RETRIES + 1):
-        if pinned:
-            from localm import netpolicy
-            resp = netpolicy.pinned_request(
-                "POST", url, headers=headers, json=json_body, timeout=timeout,
-                stream=stream, verify=verify, allow_redirects=False)
-        else:
-            resp = requests.post(url, headers=headers, json=json_body,
-                                 timeout=timeout, stream=stream, verify=verify,
-                                 allow_redirects=False)
+        try:
+            if pinned:
+                from localm import netpolicy
+                resp = netpolicy.pinned_request(
+                    "POST", url, headers=headers, json=json_body,
+                    timeout=timeout, stream=stream, verify=verify,
+                    allow_redirects=False)
+            else:
+                resp = requests.post(url, headers=headers, json=json_body,
+                                     timeout=timeout, stream=stream,
+                                     verify=verify, allow_redirects=False)
+        except _LOST_SERVER_ERRORS as exc:
+            mapped = _lost_server_error(exc, url, mid_reply=False)
+            if mapped is None:
+                raise
+            raise mapped from exc
         _raise_on_redirect(resp, url)
         if resp.status_code not in _RETRY_STATUSES or attempt == _MAX_RETRIES:
             return resp
@@ -724,15 +869,23 @@ class HTTPBackend(BaseLLMBackend):
             return {}
         from urllib.parse import urlencode
         url = f"{self._base_url}/models/load?{urlencode({'model': model})}"
-        if self._pinned:
-            from localm import netpolicy
-            resp = netpolicy.pinned_request(
-                "POST", url, headers=self._headers(), timeout=self._timeout,
-                verify=self._verify, allow_redirects=False)
-        else:
-            resp = requests.post(url, headers=self._headers(),
-                                 timeout=self._timeout, verify=self._verify,
-                                 allow_redirects=False)
+        _note_server_entry(url)
+        try:
+            if self._pinned:
+                from localm import netpolicy
+                resp = netpolicy.pinned_request(
+                    "POST", url, headers=self._headers(),
+                    timeout=self._timeout, verify=self._verify,
+                    allow_redirects=False)
+            else:
+                resp = requests.post(url, headers=self._headers(),
+                                     timeout=self._timeout, verify=self._verify,
+                                     allow_redirects=False)
+        except _LOST_SERVER_ERRORS as exc:
+            mapped = _lost_server_error(exc, url, mid_reply=False)
+            if mapped is None:
+                raise
+            raise mapped from exc
         _raise_on_redirect(resp, url)
         if resp.status_code == 403:
             detail = _response_detail(resp)
@@ -1155,7 +1308,7 @@ class HTTPBackend(BaseLLMBackend):
             routing_noted = bool(_header(headers, "X-Localm-Model-Routing"))
             if routing_noted:
                 self._note_routing(headers)
-            for line in resp.iter_lines():
+            for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
                     continue
                 text = line.decode() if isinstance(line, bytes) else line
@@ -1259,7 +1412,7 @@ class HTTPBackend(BaseLLMBackend):
             pinned=self._pinned,
         ) as resp:
             _raise_for_status(resp, self._auth_advice())
-            for line in resp.iter_lines():
+            for line in _guarded_lines(resp, self._chat_url()):
                 if not line:
                     continue
                 text = line.decode() if isinstance(line, bytes) else line
