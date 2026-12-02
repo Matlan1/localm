@@ -471,6 +471,17 @@ class TestJsonTexts:
             'The args must be valid JSON: use a single double-quoted string with \\n '
             'escapes for multi-line "content" - NOT a Python triple-quoted string.')
 
+    def test_the_bad_args_example_is_in_the_session_format(self, tmp_path):
+        from localm.plugins.coder.agent import TOOL_REGISTRY
+        from localm.plugins.coder.argnorm import bad_args_message
+        tool = TOOL_REGISTRY["edit_file"]
+        native = bad_args_message("edit_file", tool, {"bogus": 1}, Q)
+        assert native is not None and "<function=edit_file>\n<parameter=path>" in native
+        assert '{"name"' not in native and "<parameter=NAME> tag" in native
+        json_msg = bad_args_message("edit_file", tool, {"bogus": 1})
+        assert json_msg is not None and '<tool_call>\n{"name": "edit_file", "args": {' in json_msg
+        assert 'Every argument goes inside "args"' in json_msg
+
     def test_the_url_conversion_is_today_s(self):
         from localm.plugins.coder.backends.http import HTTPBackend
         got = HTTPBackend._tool_calls_to_xml(
