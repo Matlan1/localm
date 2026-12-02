@@ -531,9 +531,11 @@ def test_a_descendant_that_keeps_spawning_during_the_stop_is_ended_with_its_chil
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
 def test_descendants_that_appear_after_a_read_are_found_by_the_next_one(
         tmp_path, monkeypatch):
-    """The first reads of the tree miss the job's children (as when they start
-    right after a read); the stop reads again until nothing new appears, so
-    they are ended too."""
+    """The first read of the tree misses a grandchild of the job and its own
+    child (as when it starts right after the read); its parent then ends with
+    the job (the venv launcher takes its child with it). The stop reads again,
+    walking from every process found so far, so the grandchild is found and
+    ended too."""
     wd = _load_wd()
     script = tmp_path / "leader.py"
     script.write_text(_JOB, encoding="utf-8")
@@ -544,12 +546,16 @@ def test_descendants_that_appear_after_a_read_are_found_by_the_next_one(
     try:
         assert _wait(lambda: marker.exists() and marker.read_text().strip(), 20)
         child = psutil.Process(int(marker.read_text()))
+        late = {child.pid, *(p.pid for p in child.children(recursive=True))}
         real = wd._win_descendants
         calls = {"n": 0}
 
-        def _late(pid, start):
+        def _late(pid, start, **kw):
             calls["n"] += 1
-            return {} if calls["n"] == 1 else real(pid, start)
+            found = real(pid, start, **kw)
+            if calls["n"] == 1:
+                found = {p: s for p, s in found.items() if p not in late}
+            return found
 
         monkeypatch.setattr(wd, "_win_descendants", _late)
         outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))

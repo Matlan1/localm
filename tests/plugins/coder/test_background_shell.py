@@ -1277,7 +1277,9 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
     monkeypatch.setattr(ShellJob, "_surviving_descendants",
                         lambda self: [_Zombie()])
 
-    assert job.kill() == "killed"
+    outcome = job.kill()
+    assert outcome.startswith("killed; ") and "still running" in outcome and "4242" in outcome, (
+        f"the kill's outcome hid a surviving descendant: {outcome!r}")
     assert any("survived the kill" in w and "4242" in w for w in job.warnings), (
         f"a surviving descendant went unreported; warnings: {job.warnings}")
 
@@ -1303,7 +1305,9 @@ def test_kill_says_so_when_it_cannot_verify_the_tree(
                                       tmp_path, label="tree"), kind="shell")
     monkeypatch.setattr(ShellJob, "_surviving_descendants", lambda self: None)
 
-    assert job.kill() == "killed"
+    outcome = job.kill()
+    assert outcome.startswith("killed; its descendants could not be checked"), (
+        f"the kill's outcome claimed a checked tree: {outcome!r}")
     assert any("could not verify" in w for w in job.warnings), job.warnings
 
 

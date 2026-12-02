@@ -466,36 +466,58 @@ def _win_order(pid: int, start: str) -> Optional[int]:
         k32.CloseHandle(handle)
 
 
-def _win_descendants(pid: int, start: str) -> dict:
+def _win_descendants(pid: int, start: str, known: Optional[dict] = None,
+                     held: Optional[list] = None) -> dict:
     """{pid: start} of the processes below the process ``(pid, start)``,
     which may have ended (this watchdog holds its handle). Parent and start of
     every process come from one table read; a process counts as a child only
     when it is provably younger than that parent: both creation-order numbers
     read through handles whose start matches the table, the child's larger. A
-    process whose order cannot be read is not counted. Raises OSError when the
-    processes cannot be listed."""
+    process whose order cannot be read is not counted.
+
+    *known* ({pid: start} found by an earlier read) are walked as parents too,
+    so a child of one that has ended since is still found. With *held*, a
+    handle to each process found is opened (its start checked through it) and
+    appended there, which keeps an ended one readable and its pid from being
+    reused until the caller closes it. Raises OSError when the processes cannot
+    be listed."""
     table = _win_table()
     found: dict = {}
     orders: dict = {}
+    k32 = _win_k32() if held is not None else None
 
     def order(p: int, s: str) -> Optional[int]:
         if (p, s) not in orders:
             orders[(p, s)] = _win_order(p, s)
         return orders[(p, s)]
 
-    todo = [(int(pid), start)]
+    def hold(p: int, s: str) -> None:
+        if k32 is None or held is None:
+            return
+        handle = k32.OpenProcess(
+            _WIN_QUERY_LIMITED | _WIN_SYNCHRONIZE | _WIN_TERMINATE, 0, int(p))
+        if not handle:
+            return
+        if _win_handle_start(k32, handle) == s:
+            held.append(handle)
+        else:
+            k32.CloseHandle(handle)
+
+    seen = {int(pid)} | set(known or {})
+    todo = [(int(pid), start), *(known or {}).items()]
     while todo:
         above, above_start = todo.pop()
         above_order = order(above, above_start)
         if above_order is None:
             continue
         for child, (parent, child_start) in table.items():
-            if parent != above or child in found or child == int(pid):
+            if parent != above or child in found or child in seen:
                 continue
             child_order = order(child, child_start)
             if child_order is None or child_order <= above_order:
                 continue
             found[child] = child_start
+            hold(child, child_start)
             todo.append((child, child_start))
     return found
 
@@ -535,8 +557,10 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
     so its pid cannot name another process meanwhile. Its descendants
     (:func:`_win_descendants`) are ended parents before children (creation
     order), each through its own handle whose start was checked
-    (:func:`_win_end`); those handles are held until the end, so the tree can
-    be read again through ended processes. The tree is read again until a read
+    (:func:`_win_end`). A handle to every process found is held until the end,
+    and every read walks from all processes found so far, so the tree can be
+    read again through processes that have ended (by this stop or on their
+    own). The tree is read again until a read
     finds nothing new (at most :data:`_TREE_ROUNDS` times). A descendant that
     survives, a tree still growing after the last read, or a tree that could
     not be read is reported, never "stopped"."""
@@ -557,20 +581,19 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
         if live != start:
             return "another process has this pid now - not signalled"
         unlisted = ""
-        try:
-            first = _win_descendants(pid, start)
-        except OSError as e:
-            first, unlisted = {}, str(e)
-        how = "TerminateProcess through its checked handle"
-        k32.TerminateProcess(handle, 1)
-        if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
-            return f"still running after {how}"
         held: list = []
         tree: dict = {}
         left: list = []
         growing = False
         try:
-            batch = first
+            try:
+                batch = _win_descendants(pid, start, held=held)
+            except OSError as e:
+                batch, unlisted = {}, str(e)
+            how = "TerminateProcess through its checked handle"
+            k32.TerminateProcess(handle, 1)
+            if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
+                return f"still running after {how}"
             for round_no in range(_TREE_ROUNDS + 1):
                 new = {p: s for p, s in batch.items() if p not in tree}
                 if not new and round_no > 0:
@@ -583,7 +606,7 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
                 if unlisted:
                     break
                 try:
-                    batch = _win_descendants(pid, start)
+                    batch = _win_descendants(pid, start, known=tree, held=held)
                 except OSError as e:
                     unlisted = str(e)
                     break
