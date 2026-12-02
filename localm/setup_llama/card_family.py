@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Whether the provisioned runtime was built for the card now in this machine.
+
+Two backends differ by card: the AMD ROCm builds (``amd-rocm``, ``hip``) carry
+device code for one GPU family, and the CUDA build comes in a CUDA 12 and a
+CUDA 13 line (Blackwell needs 13). The marker (``runtime_dir``) records the
+family a build was chosen for. This module is the one place that compares it
+with the card in the machine, so the command line, the updater and the GUI
+decide the same way.
+"""
+
+from __future__ import annotations
+
+import glob
+import mmap
+import re
+from pathlib import Path
+from typing import Optional
+
+from localm.debuglog import logger
+
+CARD_BACKENDS = frozenset({"amd-rocm", "hip", "cuda"})
+
+_TARGET_RE = re.compile(rb"gfx[0-9a-f]{3,4}")
+_HIP_LIBRARIES = ("ggml-hip.dll", "libggml-hip.so")
+
+
+def runtime_kernel_targets(binary_dir: Path) -> Optional[set[str]]:
+    """The GPU architecture names the ggml-hip library in *binary_dir* carries
+    device code for, or None when the folder holds no ggml-hip library or it
+    cannot be read."""
+    for name in _HIP_LIBRARIES:
+        lib = Path(binary_dir) / name
+        try:
+            if not lib.is_file():
+                continue
+            with open(lib, "rb") as fh, mmap.mmap(
+                    fh.fileno(), 0, access=mmap.ACCESS_READ) as view:
+                return {m.decode("ascii") for m in _TARGET_RE.findall(view)}
+        except (OSError, ValueError) as e:
+            logger.warning("gpu targets: could not read %s: %s", lib, e)
+            return None
+    return None
+
+
+def current_family(backend: str) -> str:
+    """The family the build of *backend* should be for on this machine: the AMD
+    family of the card (``gfx120x``) for ``amd-rocm`` and ``hip``, the CUDA
+    line (``cuda-13``) for ``cuda``; "" when *backend* does not depend on the
+    card or the card cannot be read."""
+    try:
+        if backend in ("amd-rocm", "hip"):
+            from localm import hwdetect
+            return hwdetect.amd_family()
+        if backend == "cuda":
+            from localm import setup_llama as sl
+            info = sl.nvidia_preflight()
+            return info.cuda_line if info.present else ""
+    except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
+        logger.warning("could not read the %s card family: %s: %s", backend,
+                       type(e).__name__, e)
+    return ""
+
+
+def _family_from_files(target: Path, backend: str, now: str) -> str:
+    """The family the runtime files in *target* serve, for a marker that records
+    none: the families of the gfx targets in the ggml-hip library (*now* when it
+    carries one for the card), or the CUDA line of the bundled cudart library;
+    "" when the files do not say."""
+    if backend in ("amd-rocm", "hip"):
+        from localm import hwdetect
+        targets = runtime_kernel_targets(target) or set()
+        families = sorted({hwdetect.family_of_arch(t) for t in targets} - {""})
+        if not families:
+            return ""
+        return now if now in families else families[0]
+    if backend == "cuda":
+        for line, number in (("cuda-13", "13"), ("cuda-12", "12")):
+            for pattern in (f"cudart64_{number}*", f"libcudart.so.{number}*"):
+                if glob.glob(str(Path(target) / pattern)):
+                    return line
+    return ""
+
+
+def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
+    """``(built_for, now)`` when the *backend* runtime in *target* was built for
+    another card family than the one in this machine, else None. The family is
+    the one the marker records; a marker that records none is answered from the
+    runtime files (:func:`_family_from_files`). None also when *backend* does
+    not depend on the card, the card cannot be read, or the files do not say."""
+    if backend not in CARD_BACKENDS:
+        return None
+    now = current_family(backend)
+    if not now:
+        return None
+    import localm.setup_llama as _sl
+    built = _sl._provisioned_family(target) or _family_from_files(target, backend, now)
+    if not built or built == now:
+        return None
+    return built, now
+
+
+def moved_card_note(backend: str, moved: tuple) -> str:
+    """The sentence naming a moved card, for the command line and the updater."""
+    built, now = moved
+    return (f"the installed {backend} runtime was built for {built}, and this machine's "
+            f"GPU needs {now}")

@@ -66,11 +66,15 @@ ws     ::= ([ \t\n\r])*
 # <think> flow unconstrained until the model starts a <tool_call>, from where
 # the call must be valid JSON. A <tool_call> started inside <think> also ends
 # the reasoning, since the grammar then allows nothing else, </think> included
-# (see think_exit_marker).
+# (see think_exit_marker). The last block may end the reply right after its JSON
+# object, without its closing tag; a block followed by another must be closed.
+# The call object names its arguments "args" or "arguments".
 TOOL_CALLS_ONLY = r"""
-root       ::= opt-ws tool-block+ opt-ws
+root       ::= opt-ws tool-block* last-block
 tool-block ::= "<tool_call>" opt-ws json-obj opt-ws "</tool_call>" opt-ws
-json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws "\"args\"" ws ":" ws object ws "}"
+last-block ::= "<tool_call>" opt-ws json-obj opt-ws ("</tool_call>" opt-ws)?
+json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws args-key ws ":" ws object ws "}"
+args-key   ::= "\"args\"" | "\"arguments\""
 object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member     ::= string ws ":" ws value
 value      ::= object | array | string | number | "true" | "false" | "null"
@@ -141,13 +145,15 @@ TOOL_CALL_TRIGGER = r"(<tool_call>[\s\S]*)"
 # further <parameter= or the </function> close); llama.cpp keeps every live
 # parse, so a value that contains the closing sequence keeps both readings and
 # is never forced to end there. The root also takes a call written without its
-# <tool_call> wrapper, for the opener trigger of native_opener_trigger.
+# <tool_call> wrapper, for the opener trigger of native_opener_trigger, and the
+# </tool_call> a model can write after such a call.
 TOOL_CALLS_QWEN_XML = r"""
 root       ::= opt-ws (tool-block+ | bare-call+) opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
-bare-call  ::= fn-call opt-ws
-fn-call    ::= "<function=" ident ">\n" param* "</function>"
-param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+bare-call  ::= fn-call ("\n</tool_call>")? opt-ws
+fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
+param      ::= item-ws "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+item-ws    ::= [ \t]{0,8}
 raw-value  ::= .*
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
@@ -165,8 +171,9 @@ think-char ::= [^<] | "<" [^/] | "</" [^t]
 TOOL_CALLS_QWEN_XML_AFTER_THINK = (r"""
 root       ::= opt-think opt-ws tool-block+ opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
-fn-call    ::= "<function=" ident ">\n" param* "</function>"
-param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
+param      ::= item-ws "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+item-ws    ::= [ \t]{0,8}
 raw-value  ::= .*
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?

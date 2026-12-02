@@ -213,6 +213,7 @@ _REVIEWED_SITES = {
     ("localm/inference/http_engine.py", "remote_model_identity", "f'Bearer {token}'"),
     ("localm/inference/server_switch.py", "switch_server_model", "f'Bearer {token}'"),
     ("localm/plugins/coder/backends/http.py", "HTTPBackend._headers", "f'Bearer {self._api_key}'"),
+    ("localm/plugins/coder/jobs_remote.py", "RemoteJobs.headers", "f'Bearer {self.token}'"),
     ("localm/plugins/gui/cli.py", "_mount_remote_gui", "f'Bearer {token}'"),
     ("localm/discover.py", "_hf_auth_headers", "f'Bearer {token}'"),
     ("localm/model_manager/sources.py", "_civitai_get", "f'Bearer {api_key}'"),

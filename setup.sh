@@ -1122,6 +1122,9 @@ if [ -n "$TORCHSPEC" ]; then
   .venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt \
     && uv pip install -p .venv -e ".[hf,audio]" -c .venv/localm-torch-pins.txt \
     || say "  [!] transformers install failed. GGUF chat still works. (see docs/gpu-setup.md)"
+  .venv/bin/python -m localm.hwdetect torch-coupled --out .venv/localm-torch-coupled.txt \
+    && uv pip install -p .venv -r .venv/localm-torch-coupled.txt -c .venv/localm-torch-pins.txt \
+    || say "  [!] timm / open_clip install failed. Image and CLIP models need them. (see docs/gpu-setup.md)"
 else
   say ""
   say "  Skipping the PyTorch/transformers stack (not needed for GGUF chat)."

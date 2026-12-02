@@ -42,6 +42,13 @@ _ENGINE_GEN_KWARGS = frozenset({
 })
 
 
+def _engine_finish(engine) -> str:
+    """Why *engine*'s most recent generation on this thread ended
+    (``Engine.last_finish_reason``), "" when it does not say."""
+    reason = getattr(engine, "last_finish_reason", "")
+    return reason if isinstance(reason, str) else ""
+
+
 def _exit_marker(gen: dict):
     """The think-split exit marker for these engine kwargs (see
     ``gbnf.think_exit_marker``): a call the lazy tool grammar forced inside an
@@ -74,6 +81,25 @@ class LocalEngineBackend(BaseLLMBackend):
         # GgufBackend reports True unconditionally.
         self.supports_grammar = self._engine.supports_grammar
 
+    def tool_format_signals(self) -> tuple:
+        """``(tool format, template reasoning, model id)`` read from the chat
+        template of the engine's model file (``capabilities.path_template_signals``);
+        ``(None, None, model id)`` when it cannot be read."""
+        from pathlib import Path
+
+        from localm.model_manager.capabilities import path_template_signals
+        path = getattr(self._engine, "model_path", None)
+        if not isinstance(path, str) or not path:
+            return None, None, self._model_id
+        try:
+            _tool_use, reasoning, fmt = path_template_signals(Path(path))
+        except (OSError, ValueError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the template of %s could not be read "
+                         "(%s: %s)", path, type(e).__name__, e)
+            return None, None, self._model_id
+        return fmt, reasoning, self._model_id
+
     def _ensure_loaded(self) -> None:
         if not self._loaded:
             self._engine.load()
@@ -95,8 +121,10 @@ class LocalEngineBackend(BaseLLMBackend):
         split off and latched as ``last_reasoning``."""
         self._ensure_loaded()
         self._last_reasoning = ""
+        self.last_finish_reason = ""
         gen = self._gen(kwargs)
         text = "".join(self._engine.chat_stream(messages, **gen))
+        self.last_finish_reason = _engine_finish(self._engine)
         answer, reasoning = split_think(text, exit_marker=_exit_marker(gen))
         self._last_reasoning = reasoning
         return answer
@@ -109,6 +137,7 @@ class LocalEngineBackend(BaseLLMBackend):
         never yielded. Engine statuses go to ``on_status``."""
         self._ensure_loaded()
         self._last_reasoning = ""
+        self.last_finish_reason = ""
         gen = self._gen(kwargs)
         if on_status is not None:
             gen["on_status"] = engine_status_relay(on_status)
@@ -127,6 +156,7 @@ class LocalEngineBackend(BaseLLMBackend):
                 _route(reasoning)
                 if content:
                     yield content
+            self.last_finish_reason = _engine_finish(self._engine)
             content, reasoning = splitter.flush()
             _route(reasoning)
             if content:

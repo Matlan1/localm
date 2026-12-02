@@ -147,6 +147,10 @@ _VERSION_FILE_NAMES = ("pyproject.toml", "uv.lock", "CHANGELOG.md")
 _VERSION_FILE_WORD = re.compile(r"(?<![A-Za-z0-9_])VERSION(?![A-Za-z0-9_])")
 _CONFIG_MODULE = "localm/config.py"
 _CONFIG_TABLE = "DEFAULT_CONFIG"
+_SCHEMA_MODULE = "localm/settings_schema.py"
+_SCHEMA_TABLE = "CORE_FIELDS"
+_SCHEMA_ENTRY = "SettingField"
+_SCHEMA_LABEL = "localm/settings_schema.py adds SettingField entries only"
 # A test file whose name marks it as a test of the config or the settings.
 _CONFIG_TEST_NAME = re.compile(r"(^|/)test_(?:config|settings)[^/]*\.py$")
 # The default table, the settings-write validator that checks a write against
@@ -326,6 +330,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                                 "walks the AST of every localm .py for O_EXCL lock-file creates"),
     "tests/test_check_llama_abi.py": (_LOCALM_PY,
                                       "walks the AST of every localm .py for the native functions it binds"),
+    "tests/plugins/coder/test_no_hardcoded_call_examples.py": (
+        ("localm/plugins/coder/*.py",),
+        "walks the AST of every coder .py for hard-coded tool-call examples"),
 }
 # Test files that walk a folder of the checkout, or load a module that does,
 # while their result does not depend on what that folder holds, with how.
@@ -831,10 +838,10 @@ def version_readers(graph: Graph, versions: set[str], test_text) -> dict[str, li
     return out
 
 
-def _config_table(tree: ast.Module) -> ast.Dict | None:
-    """The dict literal the one module-level statement assigning
-    DEFAULT_CONFIG assigns; None when no statement or more than one assigns
-    it, or the value is not a dict literal."""
+def _module_literal(tree: ast.Module, name: str, kind: type) -> ast.AST | None:
+    """The *kind* literal (ast.Dict or ast.List) the one module-level statement
+    assigning *name* assigns; None when no statement or more than one assigns
+    it, or the value is not such a literal."""
     found = []
     for node in tree.body:
         if isinstance(node, ast.Assign):
@@ -843,11 +850,18 @@ def _config_table(tree: ast.Module) -> ast.Dict | None:
             targets = [node.target]
         else:
             continue
-        if any(isinstance(t, ast.Name) and t.id == _CONFIG_TABLE for t in targets):
+        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
             found.append(node)
-    if len(found) != 1 or not isinstance(found[0].value, ast.Dict):
+    if len(found) != 1 or not isinstance(found[0].value, kind):
         return None
     return found[0].value
+
+
+def _config_table(tree: ast.Module) -> ast.Dict | None:
+    """The dict literal the one module-level statement assigning
+    DEFAULT_CONFIG assigns; None otherwise."""
+    table = _module_literal(tree, _CONFIG_TABLE, ast.Dict)
+    return table if isinstance(table, ast.Dict) else None
 
 
 def _table_keys(table: ast.Dict) -> list[str] | None:
@@ -861,38 +875,96 @@ def _table_keys(table: ast.Dict) -> list[str] | None:
     return keys if len(set(keys)) == len(keys) else None
 
 
-def config_key_additions(old_source: str, new_source: str) -> set[str] | None:
-    """The keys *new_source* adds to DEFAULT_CONFIG when that is all that
-    differs from *old_source* (two texts of localm/config.py): every line
-    the new text adds lies between the table's opening and closing lines, no
-    line is removed or changed, every old key keeps its value and its place in
-    the order, every new value is a literal (ast.literal_eval reads it, so it
-    names, calls and assigns nothing), and the module is otherwise the same.
-    None otherwise, when
-    nothing is added, or when either text does not parse or has no single
-    DEFAULT_CONFIG dict literal with string keys."""
+def _config_items(tree: ast.Module) -> tuple[ast.AST, list[tuple[str, ast.AST]]] | None:
+    """DEFAULT_CONFIG as (its dict, [(key, value node)]); None when it is not
+    a dict literal with unique string keys."""
+    table = _config_table(tree)
+    keys = _table_keys(table) if table is not None else None
+    if table is None or keys is None:
+        return None
+    return table, list(zip(keys, table.values, strict=True))
+
+
+def _config_value_is_literal(node: ast.AST) -> bool:
+    try:
+        ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    return True
+
+
+# Nodes that run code when a new settings entry is built; an entry holding one
+# is not a plain declaration.
+_SCHEMA_ACTIVE_NODES = (ast.Call, ast.Lambda, ast.NamedExpr, ast.ListComp, ast.SetComp,
+                        ast.DictComp, ast.GeneratorExp, ast.Await, ast.Yield, ast.YieldFrom)
+
+
+def _schema_entry_key(node: ast.AST) -> str | None:
+    """The key of a `SettingField("key", ...)` call whose key is a string
+    literal, given first or as `key=`; None for anything else."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == _SCHEMA_ENTRY):
+        return None
+    arg = node.args[0] if node.args else next(
+        (kw.value for kw in node.keywords if kw.arg == "key"), None)
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value
+    return None
+
+
+def _schema_items(tree: ast.Module) -> tuple[ast.AST, list[tuple[str, ast.AST]]] | None:
+    """CORE_FIELDS as (its list, [(key, entry node)]); None when it is not a
+    list literal of SettingField calls with unique string-literal keys."""
+    table = _module_literal(tree, _SCHEMA_TABLE, ast.List)
+    if not isinstance(table, ast.List):
+        return None
+    items = []
+    for elt in table.elts:
+        key = _schema_entry_key(elt)
+        if key is None:
+            return None
+        items.append((key, elt))
+    if len({k for k, _ in items}) != len(items):
+        return None
+    return table, items
+
+
+def _schema_entry_is_declaration(node: ast.AST) -> bool:
+    """True when *node*, a SettingField call, runs no code in its arguments:
+    names, attributes, literals and containers of them only."""
+    if not isinstance(node, ast.Call):
+        return False
+    inner = [*node.args, *(kw.value for kw in node.keywords)]
+    return not any(isinstance(n, _SCHEMA_ACTIVE_NODES) for a in inner for n in ast.walk(a))
+
+
+def _table_additions(old_source: str, new_source: str, items_of, accepts) -> set[str] | None:
+    """The keys *new_source* adds to a module-level table when that is all
+    that differs from *old_source*: every line the new text adds lies between
+    the table's opening and closing lines, no line is removed or changed,
+    every old entry keeps its text and its place in the order, every new entry
+    passes *accepts*, and the module is otherwise the same. *items_of* maps a
+    parsed module to (table node, [(key, entry node)]) or None. None
+    otherwise, when nothing is added, or when either text does not parse or
+    has no such table."""
     try:
         old_tree, new_tree = ast.parse(old_source), ast.parse(new_source)
     except (SyntaxError, ValueError):
         return None
-    old_table, new_table = _config_table(old_tree), _config_table(new_tree)
-    if old_table is None or new_table is None:
+    old_found, new_found = items_of(old_tree), items_of(new_tree)
+    if old_found is None or new_found is None:
         return None
-    old_keys, new_keys = _table_keys(old_table), _table_keys(new_table)
-    if old_keys is None or new_keys is None:
-        return None
+    (old_table, old_items), (new_table, new_items) = old_found, new_found
+    old_keys, new_keys = [k for k, _ in old_items], [k for k, _ in new_items]
     added = set(new_keys) - set(old_keys)
     if not added or [k for k in new_keys if k not in added] != old_keys:
         return None
-    old_values = {k: ast.dump(v) for k, v in zip(old_keys, old_table.values, strict=True)}
-    for k, v in zip(new_keys, new_table.values, strict=True):
-        if k not in added:
-            if ast.dump(v) != old_values[k]:
+    old_values = {k: ast.dump(v) for k, v in old_items}
+    for k, v in new_items:
+        if k in added:
+            if not accepts(v):
                 return None
-            continue
-        try:
-            ast.literal_eval(v)
-        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        elif ast.dump(v) != old_values[k]:
             return None
     # 0-based indices of the new text's lines strictly between the table's
     # opening line and its closing line.
@@ -904,20 +976,41 @@ def config_key_additions(old_source: str, new_source: str) -> set[str] | None:
             continue
         if tag != "insert" or j1 < inside.start or j2 > inside.stop:
             return None
-    old_table.keys, old_table.values = [], []
-    new_table.keys, new_table.values = [], []
+    for table in (old_table, new_table):
+        if isinstance(table, ast.Dict):
+            table.keys, table.values = [], []
+        else:
+            table.elts = []
     if ast.dump(old_tree) != ast.dump(new_tree):
         return None
     return added
 
 
-def config_key_readers(graph: Graph, keys: set[str], test_text) -> dict[str, list[str]]:
+def config_key_additions(old_source: str, new_source: str) -> set[str] | None:
+    """The keys *new_source* adds to DEFAULT_CONFIG when that is all that
+    differs from *old_source* (two texts of localm/config.py), and every new
+    value is a literal (ast.literal_eval reads it, so it names, calls and
+    assigns nothing). None otherwise; see _table_additions."""
+    return _table_additions(old_source, new_source, _config_items, _config_value_is_literal)
+
+
+def schema_entry_additions(old_source: str, new_source: str) -> set[str] | None:
+    """The keys of the SettingField entries *new_source* adds to CORE_FIELDS
+    when that is all that differs from *old_source* (two texts of
+    localm/settings_schema.py), and no new entry runs code in its arguments.
+    None otherwise; see _table_additions."""
+    return _table_additions(old_source, new_source, _schema_items, _schema_entry_is_declaration)
+
+
+def config_key_readers(graph: Graph, keys: set[str], test_text,
+                       label: str = "localm/config.py adds DEFAULT_CONFIG keys only"
+                       ) -> dict[str, list[str]]:
     """{test file: reasons} for the test files that read the default config
-    table when localm/config.py adds only the DEFAULT_CONFIG *keys*: a file
-    named test_config*.py or test_settings*.py, one that names DEFAULT_CONFIG,
-    validate_update or settings_schema, and one that names a key of *keys* as
-    a whole word. *test_text* reads a test file."""
-    label = "localm/config.py adds DEFAULT_CONFIG keys only"
+    table when localm/config.py adds only the DEFAULT_CONFIG *keys* (or
+    localm/settings_schema.py only entries for them; *label* names which): a
+    file named test_config*.py or test_settings*.py, one that names
+    DEFAULT_CONFIG, validate_update or settings_schema, and one that names a
+    key of *keys* as a whole word. *test_text* reads a test file."""
     spelled = [(k, re.compile(r"(?<!\w)" + re.escape(k) + r"(?!\w)")) for k in sorted(keys)]
     out: dict[str, list[str]] = {}
     for t in graph.test_files:
@@ -1267,6 +1360,10 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     config_keys = None
     if _CONFIG_MODULE in changed:
         config_keys = config_key_additions(_read_at(base_ref, _CONFIG_MODULE), _read(_CONFIG_MODULE))
+    schema_keys = None
+    if _SCHEMA_MODULE in changed:
+        schema_keys = schema_entry_additions(_read_at(base_ref, _SCHEMA_MODULE),
+                                             _read(_SCHEMA_MODULE))
 
     if "pyproject.toml" in listed:
         readers = changed_tool_table_readers(_read_at(base_ref, "pyproject.toml"),
@@ -1290,7 +1387,8 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
         if rel in graph.test_imports:
             add(rel, "changed")
             continue
-        if rel in bump_files or (rel == _CONFIG_MODULE and config_keys):
+        if (rel in bump_files or (rel == _CONFIG_MODULE and config_keys)
+                or (rel == _SCHEMA_MODULE and schema_keys)):
             continue
         if rel.endswith("/conftest.py"):
             folder = rel.rsplit("/", 1)[0] + "/"
@@ -1345,6 +1443,10 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             add(t, why)
     if config_keys:
         for t, whys in config_key_readers(graph, config_keys, test_text).items():
+            for why in whys:
+                add(t, why)
+    if schema_keys:
+        for t, whys in config_key_readers(graph, schema_keys, test_text, _SCHEMA_LABEL).items():
             for why in whys:
                 add(t, why)
     return reasons

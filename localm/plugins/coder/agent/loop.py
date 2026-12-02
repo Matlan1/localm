@@ -730,22 +730,40 @@ def _announced_step(text: str) -> str:
     return last if _RE_ANNOUNCED_STEP.match(last) else ""
 
 
-def _dedupe_calls(calls: list) -> tuple[list, int]:
+def _mark_last_call_stopped(calls: list) -> None:
+    """Mark the last native call of *calls* ``stopped``: the reply was stopped
+    after it, so its last value may go on over everything after it, the calls
+    in another format included."""
+    native = [c for c in calls if getattr(c, "native", None) is not None]
+    if native:
+        native[-1].native.stopped = True
+
+
+def _dedupe_calls(calls: list, *, settled: bool = False) -> tuple[list, int]:
     """``(calls, dropped)``: *calls* with one of every set of calls that have the
     same name and arguments, in order, and how many were removed. Kept is the one
     written in the call format, else one that stands outside the reply's
-    reasoning, else the first."""
+    reasoning, else the first. Until the native calls are *settled* (the
+    model chose how to read them), a native call that may be read another way
+    or that exists only under another call's earliest reading is kept as it
+    is and stands for no other call."""
     import json
 
     def rank(call) -> tuple:
         return (getattr(call, "lenient", False) is True,
                 getattr(call, "in_reasoning", False) is True)
 
+    def held(call) -> bool:
+        nc = getattr(call, "native", None)
+        return (not settled and nc is not None
+                and (nc.open_reading or nc.contingent_on is not None))
+
     best: dict = {}
     keys: list = []
     for i, call in enumerate(calls):
         try:
-            key = (call.name, json.dumps(call.args, sort_keys=True, default=str))
+            key = ("held", i) if held(call) else (
+                call.name, json.dumps(call.args, sort_keys=True, default=str))
         except (TypeError, ValueError):
             key = i
         keys.append(key)
@@ -754,6 +772,29 @@ def _dedupe_calls(calls: list) -> tuple[list, int]:
     kept = [call for i, call in enumerate(calls) if best[keys[i]] == i]
     return kept, len(calls) - len(kept)
 
+
+def _inline_example(fmt) -> str:
+    """A call skeleton of *fmt* for a sentence: the json one joined onto one
+    line, the native one on its own lines."""
+    from localm.inference.tool_formats import TOOL_FORMAT_JSON
+    text = fmt.placeholder()
+    return text.replace("\n", "") if fmt.name == TOOL_FORMAT_JSON else "\n" + text + "\n"
+
+
+def _likely_fault(fmt) -> str:
+    """What most likely broke an unreadable call written in *fmt*."""
+    from localm.inference.tool_formats import TOOL_FORMAT_JSON
+    if fmt.name == TOOL_FORMAT_JSON:
+        return "the JSON body was likely malformed"
+    return "a tag of the call was likely missing or misspelled"
+
+
+def _args_phrase(fmt) -> str:
+    """How the arguments of a call in *fmt* are written, for a sentence."""
+    from localm.inference.tool_formats import TOOL_FORMAT_JSON
+    if fmt.name == TOOL_FORMAT_JSON:
+        return "valid JSON args"
+    return "each argument value written as is between its tags"
 
 def _with_notices(response: str, *notices: str) -> str:
     """*response* as it is kept in the conversation, with the harness's own
@@ -771,6 +812,10 @@ def response_similarity(a: str, b: str) -> float:
 
 
 class _LoopMixin:
+    # True when the reply just read may end inside a call's value: the token
+    # limit cut it, or the runaway guard stopped it.
+    _reply_cut: bool = False
+
     if TYPE_CHECKING:
         # Set by Agent (core.py) through _PlanModeMixin.
         @property
@@ -815,6 +860,15 @@ class _LoopMixin:
                                 parsed=()) -> dict: ...
 
         def _build_messages(self) -> list[dict]: ...
+
+        @property
+        def tool_format(self) -> Any: ...
+
+        def _refresh_tool_format(self) -> bool: ...
+
+        def _parse_options(self) -> dict: ...
+
+        def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
 
         _max_tokens_explicit: bool | None
         _reply_limit: int | None
@@ -1045,9 +1099,8 @@ class _LoopMixin:
             self.apply_project_trust(interactive)
             self.start_deferred_mcp()
             self.report_deferred_mcp(interactive)
-        # Live attribute lookup, so a patched agent.parse_tool_calls / confirm /
-        # print_warning / TOOL_REGISTRY is honoured.
-        parse_tool_calls = _agent.parse_tool_calls
+        # Live attribute lookup, so a patched agent.confirm / print_warning /
+        # TOOL_REGISTRY is honoured (agent.parse_tool_calls: _read_reply_calls).
         confirm = _agent.confirm
         print_warning = _agent.print_warning
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
@@ -1133,6 +1186,14 @@ class _LoopMixin:
                     if interactive:
                         print_info("(background sub-agent finished)")
 
+                # The ports this run's background shell jobs opened, and whether
+                # the user kept them, at the same point.
+                if self.parent is None and self._has_shell_jobs():
+                    from ..jobs_run import port_notes
+                    for note in port_notes(self):
+                        self._add_user(compose("[background job]\n", note))
+                        self._emit("info", text="background job note delivered")
+
                 self._turns += 1
                 prev_turn_tokens = self._last_turn_tokens
                 self._last_turn_tokens = 0   # reset counter for this turn
@@ -1187,8 +1248,12 @@ class _LoopMixin:
                 self._maybe_compact(interactive=interactive)
 
                 # ---- call LLM -------------------------------------------
+                self._refresh_tool_format()
                 messages = self._build_messages()
                 self._runaway_reason = ""
+                self._call_flood_reason = ""
+                self._invented_stop = False
+                self._reply_finish = ""
                 try:
                     response = self._call_llm(messages, interactive=interactive)
                 except (CoderServerError, ContextCapacityExceededError) as e:
@@ -1216,18 +1281,8 @@ class _LoopMixin:
                 # Pass the known tool names so the name-gated formats (bare JSON
                 # and json / bare fences) are recognised.
                 tool_names = set(TOOL_REGISTRY) - self.disabled_tools
-                parsed_calls = parse_tool_calls(response, tool_names=tool_names)
-                # What follows a result the model invented is dropped, calls
-                # included. Judged on the whole reply, so a call in it is as
-                # trusted or as lenient as it was written.
-                cut_at = invented_result_at(response, tool_names) if isinstance(
-                    response, str) else -1
-                invented = cut_at >= 0
-                if invented:
-                    response = response[:cut_at]
-                    parsed_calls = [c for c in parsed_calls if c.end <= cut_at]
-                    self._audit.notice("invented_result", "the reply went on with a "
-                                       "tool result it wrote itself; cut off there")
+                response, parsed_calls, invented = self._read_reply_calls(
+                    response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
 
                 # ---- repeated-scaffold breaker ---------------------------
@@ -1329,12 +1384,25 @@ class _LoopMixin:
                 self._emit("assistant_text",
                           text="".join(seg for seg in segments if isinstance(seg, str)))
 
+                # A native call that can be read two ways waits for the model's
+                # choice; several native edit_file calls become one change.
+                calls, native_notes = self._settle_native_calls(calls, response)
+                calls, settled_duplicates = _dedupe_calls(calls, settled=True)
+                duplicate_calls += settled_duplicates
+
                 # Execute tools - run non-destructive batches in parallel
                 writes_before = self._write_total()
                 try:
                     result_blocks = self._execute_tools(calls, interactive=interactive)
                 finally:
                     self._loose_answers = {}
+                result_blocks.extend(native_notes)
+                if getattr(self, "_call_flood_reason", ""):
+                    result_blocks.append(
+                        "[stopped] Your reply was stopped after "
+                        f"{self._call_flood_reason}: only the calls up to there were "
+                        "read, and a call repeated with the same arguments ran once. "
+                        "Read the results above before you write the next call.")
                 # A call refused for its format or as an example is no evidence
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
@@ -1345,7 +1413,7 @@ class _LoopMixin:
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
                 from .execution import _FOREIGN, _call_key
-                quoted = all(id(c) in self._loose_refused
+                quoted = bool(calls) and all(id(c) in self._loose_refused
                              and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)
                 st.quotations_in_a_row = st.quotations_in_a_row + 1 if quoted else 0
                 if (st.quotations_in_a_row > 1 and self._used_tools_this_task(st)
@@ -1372,8 +1440,8 @@ class _LoopMixin:
                     result_blocks.append(
                         "[tool-call format] Write every call inside "
                         "<tool_call> and </tool_call> tags, as "
-                        '<tool_call>{"name": "TOOL_NAME", "args": {...}}'
-                        "</tool_call>: a call written as bare JSON is only run "
+                        + _inline_example(self.tool_format)
+                        + ": a call written as bare JSON is only run "
                         "after an extra check, and its quotes are not "
                         "enforced.")
                 if invented:
@@ -1395,7 +1463,7 @@ class _LoopMixin:
                 # re-trigger the notice every turn.
                 prose = "".join(seg for seg in segments if isinstance(seg, str))
                 leftover = strip_orphan_closers(prose)
-                cut_off = unfinished_call(prose, tool_names)
+                cut_off = unfinished_call(prose, tool_names, cut=self._reply_cut)
                 request = getattr(self, "_last_user_request", "") or ""
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
@@ -1410,14 +1478,14 @@ class _LoopMixin:
                                 "  Part of the reply looked like a tool call but "
                                 "could not be read, so it was not run. The model "
                                 "was told.")
+                        fmt = self.tool_format
                         result_blocks.append(
                             "[tool-call format] Part of this response looked "
                             "like another tool call, but it could not be "
-                            "parsed (the JSON body was likely malformed) - "
+                            f"parsed ({_likely_fault(fmt)}) - "
                             "it was NOT run, unlike the call(s) above. If you "
                             "still need it, re-emit just that one call in "
-                            'the exact <tool_call>\n{"name": "TOOL_NAME", '
-                            '"args": {...}}\n</tool_call> format.'
+                            f"the exact {fmt.placeholder()} format."
                         )
                     elif not st.partial_notice_cap_announced:
                         # The cap bounds repetition, not visibility: one final
@@ -1592,8 +1660,8 @@ class _LoopMixin:
             "[nothing ran] You said the tool call in your reply was an example, so "
             "nothing ran and nothing changed. If any part of the user's request "
             "asks for something to be done, do it now with a call, exactly as\n"
-            '<tool_call>\n{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
-            "</tool_call>\nIf the request only asks to be shown or told something, "
+            + self.tool_format.placeholder(filled=True)
+            + "\nIf the request only asks to be shown or told something, "
             "give your answer again.")
         note = "the model called its tool call an example, so nothing ran - asking once more"
         if interactive:
@@ -1723,6 +1791,37 @@ class _LoopMixin:
         resumed session then end with how the run ended."""
         if self._messages and self._messages[-1].get("role") == "user":
             self._add_assistant(final_response)
+
+    def _read_reply_calls(self, response: str, tool_names: set) -> tuple[str, list, bool]:
+        """``(response, calls, invented)`` of the reply just made.
+
+        The calls are read with the reply's parse options and ``cut`` when the
+        token limit cut the reply or the runaway guard stopped it
+        (``_reply_cut``, which may end inside a call's value). What follows a
+        result the model invented is dropped, calls included: judged on the
+        whole reply, so a call in it is as trusted or as lenient as it was
+        written, and *invented* says it happened. When the harness stopped the
+        reply after its calls (the call flood guard, or the stream stop at an
+        invented result), the last native call is ``stopped``: what the model
+        would have written next is unknown, so its last value may go on."""
+        self._reply_cut = (getattr(self, "_reply_finish", "") == "length"
+                           or bool(getattr(self, "_runaway_reason", "")))
+        options = self._parse_options()
+        parsed_calls = _agent.parse_tool_calls(response, tool_names=tool_names,
+                                               cut=self._reply_cut, **options)
+        cut_at = invented_result_at(
+            response, tool_names, strict=options["strict"],
+            bare_trigger=options["bare_trigger"]) if isinstance(response, str) else -1
+        invented = cut_at >= 0
+        if invented:
+            response = response[:cut_at]
+            parsed_calls = [c for c in parsed_calls if c.end <= cut_at]
+            self._audit.notice("invented_result", "the reply went on with a "
+                               "tool result it wrote itself; cut off there")
+        if getattr(self, "_call_flood_reason", "") or (
+                invented and getattr(self, "_invented_stop", False)):
+            _mark_last_call_stopped(parsed_calls)
+        return response, parsed_calls, invented
 
     def _raise_reply_limit(self) -> int:
         """Double this run's reply limit, once, when the limit in force was
@@ -1864,7 +1963,8 @@ class _LoopMixin:
         # recover). Re-prompt once with the exact format.
         # A call the reply ends in the middle of has its own count: it needs
         # smaller steps, not another format.
-        cut_off = unfinished_call(response, tool_names) if attempt else ""
+        cut_off = (unfinished_call(response, tool_names, cut=self._reply_cut)
+                   if attempt else "")
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             st.cut_off_count += 1
             self._add_assistant(response)
@@ -1890,12 +1990,9 @@ class _LoopMixin:
                 "[tool-call format] That looked like a tool call, "
                 "but I could not parse it. Re-emit it in EXACTLY "
                 "this format and nothing else:\n"
-                "<tool_call>\n"
-                '{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
-                "</tool_call>\n"
-                "The args must be valid JSON: use a single double-quoted "
-                'string with \\n escapes for multi-line "content" - NOT a '
-                "Python triple-quoted string. Use one of the available "
+                + self.tool_format.placeholder(filled=True) + "\n"
+                + self.tool_format.value_rule()
+                + " Use one of the available "
                 "tools by its exact name. "
                 + ("This turn is constrained: the only output accepted is a "
                    "tool call." if forced else
@@ -2434,11 +2531,10 @@ class _LoopMixin:
                 "so the task is not done. Do not describe the steps, do not hand "
                 "back a script for me to run: emit the call itself, in EXACTLY "
                 "this format:\n"
-                "<tool_call>\n"
-                '{"name": "TOOL_NAME", "args": {"PARAM": "VALUE"}}\n'
-                "</tool_call>\n"
-                "Use one of the available tools by its exact name, with valid "
-                "JSON args. Emit one call now and I will run it and give you the "
+                + self.tool_format.placeholder(filled=True) + "\n"
+                "Use one of the available tools by its exact name, with "
+                + _args_phrase(self.tool_format)
+                + ". Emit one call now and I will run it and give you the "
                 "result."
                 + ("" if (self._change_still_owed(request, st)
                             or self._tool_demanded(request, st)) else
@@ -2542,8 +2638,8 @@ class _LoopMixin:
             parts.append(f"verify: {self._last_verify_state}")
         jobs = self._running_job_labels()
         if jobs:
-            parts.append(f"{len(jobs)} background job(s) still running, stopped when "
-                         f"localm exits: {', '.join(jobs)}")
+            parts.append(f"{len(jobs)} background job(s) still running: "
+                         f"{', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
 
     def _changed_by_commands(self, known: set) -> list[str]:
@@ -2564,18 +2660,37 @@ class _LoopMixin:
             found.append(path)
         return found
 
-    def _running_job_labels(self) -> list[str]:
-        """``id (label)`` of each background job of this agent that is still
-        running. Empty when the registry cannot be read."""
+    def _has_shell_jobs(self) -> bool:
+        """Whether this run started a background shell job, here or on the
+        localm server that holds its jobs."""
         try:
             from ..background import get_registry
-            return [f"{st['id']} ({str(st.get('label') or '')[:60]})"
-                    for st in get_registry().list_status(owner=self.job_owner)
-                    if st.get("state") == "running"]
+            if any(st.get("kind") == "shell"
+                   for st in get_registry().list_status(owner=self.job_owner)):
+                return True
+        except Exception:
+            return False
+        holds = getattr(getattr(self, "job_host", None), "holds", None)
+        return bool(callable(holds) and holds(self.job_owner))
+
+    def _running_job_labels(self) -> list[str]:
+        """``id (label)`` of each background sub-agent of this agent that is
+        still running, and ``id (command, url, lifetime)`` of each running
+        shell job (jobs_run.record_entries). Empty when nothing can be read."""
+        out = []
+        try:
+            from ..background import get_registry
+            out = [f"{st['id']} ({str(st.get('label') or '')[:60]})"
+                   for st in get_registry().list_status(kind="agent",
+                                                        owner=self.job_owner)
+                   if st.get("state") == "running"]
         except Exception as e:
             from localm.debuglog import logger
-            logger.debug("running background jobs not listed: %r", e)   # The record then omits the jobs line; nothing else depends on it.
-            return []
+            logger.debug("running background sub-agents not listed: %r", e)   # The record then omits them; nothing else depends on it.
+        if self._has_shell_jobs():
+            from ..jobs_run import record_entries
+            out += record_entries(self)
+        return out
 
     def _written_files(self, captured: bool = False,
                        keep_gone: bool = False) -> list[dict]:

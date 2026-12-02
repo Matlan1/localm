@@ -253,8 +253,11 @@ def test_a_watchdog_that_fails_to_spawn_is_logged_and_never_raises(
         raise OSError("spawn failed")
     monkeypatch.setattr(subprocess, "Popen", fail)
     _spawn()
-    assert len(warnings) == 1
-    assert "could not spawn the crash-recovery watchdog" in warnings[0][0]
+    spawn_failures = [w for w in warnings if w[0].startswith("could not spawn")]
+    assert len(spawn_failures) == 1
+    assert "could not spawn the crash-recovery watchdog" in spawn_failures[0][0]
+    assert any("background jobs the coder started keep running" in str(w[-1])
+               for w in warnings)
 
 
 def test_a_spawn_failure_whose_warning_also_fails_still_never_raises(spawn, monkeypatch):
@@ -334,7 +337,7 @@ def test_a_spawn_failure_warning_names_the_error(spawn, monkeypatch, warnings):
         raise OSError("spawn failed")
     monkeypatch.setattr(subprocess, "Popen", fail)
     _spawn()
-    (args,) = warnings
+    (args,) = [w for w in warnings if w[0].startswith("could not spawn")]
     assert args[0] == "could not spawn the crash-recovery watchdog: %s"
     assert str(args[1]) == "spawn failed"
 

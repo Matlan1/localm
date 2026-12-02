@@ -877,6 +877,21 @@ def storm_active(history: list, now_epoch: float) -> bool:
     return len(recent) >= _STORM_LIMIT
 
 
+_DEBUG_ENV = "LOCALM_DEBUG"
+
+
+def relaunch_env(base, history: list) -> dict:
+    """The environment of the relaunched server: *base* with the restart
+    *history* set, and, when ``LOCALM_DEBUG`` names the dead server's debug log
+    file, set to ``1`` instead, so the relaunched server keeps debug on in a
+    log file of its own and the dead server's log stays as it ended."""
+    env = dict(base)
+    env[_HISTORY_ENV] = ",".join(f"{t:.3f}" for t in history)
+    if env.get(_DEBUG_ENV, "").strip().lower() not in ("", "1", "true", "yes"):
+        env[_DEBUG_ENV] = "1"
+    return env
+
+
 def relaunch(argv: list, *, restart_history: list, now_epoch: float,
             log_path: Optional[Path]) -> Optional[int]:
     """Start *argv* detached, with the creation flags of a process meant to
@@ -887,8 +902,7 @@ def relaunch(argv: list, *, restart_history: list, now_epoch: float,
     pid, or None on failure."""
     kept = [t for t in restart_history if now_epoch - t < _STORM_WINDOW_S]
     kept.append(now_epoch)
-    env = os.environ.copy()
-    env[_HISTORY_ENV] = ",".join(f"{t:.3f}" for t in kept)
+    env = relaunch_env(os.environ, kept)
     kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                   stderr=subprocess.DEVNULL, close_fds=True, env=env)
     if sys.platform == "win32":

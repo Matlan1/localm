@@ -1025,6 +1025,26 @@ CORE_FIELDS: list = [
                  "git_push tools without asking? Off still refuses them.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
+    # Owner-only: these decide which of the coder's processes keep running on
+    # the machine, and how many.
+    SettingField("coder_background_servers", Widget.SELECT,
+                 "Coder background servers",
+                 "What happens to a coder background job (dev server, "
+                 "watcher) when its run ends: ask (a job with a port is "
+                 "asked about, others stop), keep until localm stops, or "
+                 "stop. A project's own answer wins.",
+                 group="Coder", owner="coder", options=["ask", "keep", "stop"],
+                 tier=Tier.OWNER),
+    SettingField("coder_background_jobs_per_run", Widget.NUMBER,
+                 "Coder background jobs per run",
+                 "How many background jobs one coder run or session may have "
+                 "running at once.",
+                 group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
+    SettingField("coder_background_jobs_per_server", Widget.NUMBER,
+                 "Coder background jobs per server",
+                 "How many coder background jobs the localm server may have "
+                 "running at once, over every run and session.",
+                 group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
     SettingField("coder_review", Widget.TOGGLE,
                  "Review changes before finishing",
                  "Before the coder declares a task done, a reviewer model reads the "

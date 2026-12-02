@@ -15,6 +15,7 @@ import pytest
 from rich.console import Console
 
 from localm.plugins.coder.agent.loop import unmade_change_claim
+from localm.plugins.coder.jobctl import LocalJobs
 
 _PY = Path(sys.executable).as_posix()
 
@@ -155,15 +156,24 @@ def test_the_sensitive_files_notice_is_in_the_final_text_for_an_event_sink(tmp_p
 
 def test_the_record_names_a_background_job_that_is_still_running(tmp_path):
     agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    agent.job_host = LocalJobs(keeps=True)
     registry = MagicMock()
-    registry.list_status.return_value = [
-        {"id": "job_1", "label": "python server.py", "state": "running"},
-        {"id": "job_2", "label": "done one", "state": "done"}]
-    with patch("localm.plugins.coder.background.get_registry", return_value=registry):
+    rows = [
+        {"id": "job_1", "kind": "shell", "label": "python server.py",
+         "state": "running", "disposition": "with_run",
+         "ports": [{"url": "http://localhost:8765"}], "started_at": 1.0},
+        {"id": "job_2", "kind": "shell", "label": "done one", "state": "done",
+         "started_at": 2.0}]
+    registry.list_status.side_effect = lambda kind=None, owner=None: [
+        r for r in rows if kind is None or r["kind"] == kind]
+    with patch("localm.plugins.coder.background.get_registry", return_value=registry), \
+            patch("localm.plugins.coder.jobctl.list_jobs",
+                  side_effect=lambda **kw: list(rows)):
         result = _run(agent, "start it", [
             _call("write_file", path="a.txt", content="x\n"), "Started."])
-    assert ("1 background job(s) still running, stopped when localm exits: "
-            "job_1 (python server.py)") in result
+    assert ("1 background job(s) still running: job_1 (python server.py, "
+            "http://localhost:8765, stops when this run ends unless the user "
+            "keeps it)") in result
     assert "job_2" not in result
 
 

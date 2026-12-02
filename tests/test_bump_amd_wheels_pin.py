@@ -54,8 +54,11 @@ torchvision = [
 torchaudio = [
   {{ url = "{BASE}/torchaudio-2.10.0%2Brocm7.13.0-cp312-cp312-win_amd64.whl", marker = "sys_platform == 'win32' and python_version == '3.12'" }},
 ]
+rocm = [
+  {{ url = "{BASE}/rocm-7.13.0.tar.gz", marker = "sys_platform == 'win32'" }},
+]
 rocm-sdk-core = [
-  {{ index = "rocm-gfx1030", marker = "sys_platform == 'win32'" }},
+  {{ url = "{BASE}/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl", marker = "sys_platform == 'win32'" }},
 ]
 '''
 
@@ -360,6 +363,13 @@ def test_the_rewrite_moves_the_six_regions_and_nothing_else(bump):
     assert '"torchaudio==2.11.0+rocm7.13.0; sys_platform == \'win32\'",' in new
     assert f"{BASE}/torchaudio-2.11.0%2Brocm7.13.0-cp312-cp312-win_amd64.whl" in new
     assert "2.10.0" not in new and "0.25.0" not in new
+
+
+def test_an_sdk_move_rewrites_the_rocm_and_rocm_sdk_core_source_urls(bump):
+    new = bump.rewrite_pyproject(PYPROJECT, dict(NEW, **{"rocm-sdk-core": "7.14.0"}))
+    assert f"{BASE}/rocm-7.14.0.tar.gz" in new
+    assert f"{BASE}/rocm_sdk_core-7.14.0-py3-none-win_amd64.whl" in new
+    assert "7.13.0.tar.gz" not in new and "core-7.13.0" not in new
 
 
 def test_changed_packages_lists_every_locked_difference(bump):

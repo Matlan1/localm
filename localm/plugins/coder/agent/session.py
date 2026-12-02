@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
@@ -34,6 +34,9 @@ class _SessionMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
         def _init_tool_hooks(self, cwd: Path) -> None: ...
+
+        @property
+        def tool_format(self) -> Any: ...
 
     def reset(self) -> None:
         """Clear conversation history. Allows answered with "a" end with it."""
@@ -118,6 +121,7 @@ class _SessionMixin:
             custom_instructions=self._custom_instructions,
             role_brief=self._role_brief(),
             native_tools=getattr(self, "_native_tools_effective", False) is True,
+            tool_format=self.tool_format,
         )
 
     def _role_brief(self) -> str:

@@ -202,6 +202,32 @@ def test_a_value_that_holds_the_closing_sequence_is_never_forced_shut(check):
         assert r["accepted"] and not r["can_end"], got
 
 
+def test_a_parameter_indented_with_a_space_ends_the_value_before_it(check):
+    """Qwen3-Coder-30B writes `</parameter>\\n <parameter=content>`: the call can
+    end after that parameter, so the space is read as an indent, not as value."""
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    call = ("<function=write_file>\n<parameter=path>\nindex.html\n</parameter>\n"
+            " <parameter=content>\n<html>\n</html>\n</parameter>\n </function>")
+    forced = Q.forced_grammar(_registry_tools())
+    got = check([(lazy, call), (lazy, "<tool_call>\n" + call + "\n</tool_call>"),
+                 (forced, "<tool_call>\n" + call + "\n</tool_call>")])
+    for r in got:
+        assert r["valid"] and r["accepted"] and r["can_end"], got
+
+
+def test_a_call_without_its_wrapper_takes_a_closing_tag(check):
+    """Qwen3-Coder-30B writes `</function>\\n</tool_call>` after a call it opened
+    without `<tool_call>`: the grammar reads that as the end of the call, so the
+    next call is a call and not more of the first call's value."""
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    one = "<function=read_file>\n<parameter=path>\na.py\n</parameter>\n</function>"
+    two = "<function=read_file>\n<parameter=path>\nb.py\n</parameter>\n</function>"
+    got = check([(lazy, one + "\n</tool_call>"),
+                 (lazy, one + "\n</tool_call>\n" + two + "\n</tool_call>")])
+    for r in got:
+        assert r["valid"] and r["accepted"] and r["can_end"], got
+
+
 def test_the_json_grammar_shuts_a_string_at_a_bare_quote(check):
     text = '<tool_call>{"name": "write_file", "args": {"content": "habits = [{"id": 1}]"}}'
     got = check([(gbnf.TOOL_CALLS_ONLY, text)])[0]
@@ -258,3 +284,56 @@ def test_the_fallbacks_and_the_choice_grammar_run(check):
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
         True, True, True, False, True, True, True, True, False]
+
+
+_CALL = '{"name": "read_file", "args": {"path": "a.py"}}'
+_CALL_ARGUMENTS = '{"name": "read_file", "arguments": {"path": "a.py"}}'
+
+
+def test_the_json_grammar_lets_the_reply_end_after_a_complete_object(check):
+    lazy = gbnf.TOOL_CALLS_ONLY
+    closed = f"<tool_call>\n{_CALL}\n</tool_call>"
+    cases = [
+        (lazy, f"<tool_call>\n{_CALL}"),
+        (lazy, f"<tool_call>\n{_CALL}\n"),
+        (lazy, closed),
+        (lazy, closed + "\n" + f"<tool_call>\n{_CALL}"),
+        (lazy, closed + "\n" + closed),
+        (lazy, f"<tool_call>\n{_CALL[:-3]}"),
+        (lazy, f"<tool_call>\n{_CALL}\n<tool_call>\n{_CALL}"),
+        (lazy, f"{closed}\nAnd now some prose."),
+    ]
+    got = check(cases)
+    assert all(r["valid"] for r in got), got
+    for r in got[:5]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    cut, second_after_unclosed, prose_after = got[5], got[6], got[7]
+    assert cut["accepted"] and not cut["can_end"]
+    assert not second_after_unclosed["accepted"]
+    assert not prose_after["accepted"]
+
+
+def test_the_json_grammar_takes_args_and_arguments_and_refuses_other_keys(check):
+    lazy = gbnf.TOOL_CALLS_ONLY
+
+    def wrap(obj: str) -> str:
+        return f"<tool_call>\n{obj}\n</tool_call>"
+
+    cases = [
+        (lazy, wrap(_CALL)),
+        (lazy, wrap(_CALL_ARGUMENTS)),
+        (lazy, f"<tool_call>\n{_CALL_ARGUMENTS}"),
+        (lazy, wrap('{"name": "read_file", "parameters": {"path": "a.py"}}')),
+        (lazy, wrap('{"name": "read_file", "argument": {}}')),
+        (lazy, wrap('{"args": {}, "name": "read_file"}')),
+        (lazy, wrap('{"name": "read_file"}')),
+        (lazy, wrap('{"name": "read_file", "args": ["a.py"]}')),
+        (lazy, wrap('{"name": "read_file", "args": {"path": "a.py"}')),
+    ]
+    got = check(cases)
+    assert all(r["valid"] for r in got), got
+    for r in got[:3]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[3:]:
+        assert not (r["accepted"] and r["can_end"]), (r, got)
+    assert not any(r["accepted"] for r in got[3:8]), got

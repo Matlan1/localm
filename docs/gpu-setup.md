@@ -487,9 +487,18 @@ uv pip install -p .venv torch==2.11.0+rocm7.13.0 torchvision==0.26.0+rocm7.13.0 
 # AMD on Linux, a card of no family below - upstream ROCm wheels:
 uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
 
+# Apple Silicon Mac - PyPI's build runs on the Apple GPU (MPS):
+uv pip install -p .venv torch torchvision
+
 # CPU (any machine):
 uv pip install -p .venv torch torchvision --torch-backend=cpu
 ```
+
+On Apple Silicon, HF models load on the Apple GPU (`mps`) when no `--device` is
+given (or with `--device mps`): in bfloat16 on macOS 14 and newer, in float16
+on older macOS, with `PYTORCH_ENABLE_MPS_FALLBACK=1` so an operation MPS lacks
+runs on the CPU instead of failing (set it to `0` yourself to turn that off).
+When PyTorch cannot use the Apple GPU, the load says why and runs on the CPU.
 
 | Cards (chip) | LIBRARIES | INDEX | Platforms |
 |---|---|---|---|
@@ -513,7 +522,11 @@ above except `-e ".[gpu]"` (which already includes them):
 ```bash
 .venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
 uv pip install -p .venv -e ".[hf]" -c .venv/localm-torch-pins.txt
+.venv/bin/python -m localm.hwdetect torch-coupled --out .venv/localm-torch-coupled.txt
+uv pip install -p .venv -r .venv/localm-torch-coupled.txt -c .venv/localm-torch-pins.txt
 ```
+
+The last two add timm and open_clip_torch, which image and CLIP models need, held to the same PyTorch.
 
 On Windows the first command starts with `.venv\Scripts\python`. The second one
 needs a source checkout; in a `pip install localm` environment it is

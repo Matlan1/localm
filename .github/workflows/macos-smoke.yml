@@ -93,6 +93,44 @@ jobs:
             exit 1
           fi
 
+      - name: Setup installed PyTorch for HF models, and an HF model loads on the Apple GPU
+        env:
+          HF_MODEL: HuggingFaceTB/SmolLM2-135M-Instruct
+          HF_REVISION: 12fd25f77366fa6b3b4b768ec3050bf629380bac
+        run: |
+          set -euo pipefail
+          spec="$(.venv/bin/python -m localm.hwdetect torch-args metal)"
+          echo "torch-args metal: $spec"
+          test "$spec" = "torch torchvision"
+          .venv/bin/python -c "
+          import torch, transformers
+          from localm.inference.backends import _hf_worker as w
+          print('torch', torch.__version__, 'transformers', transformers.__version__)
+          print('mps built', torch.backends.mps.is_built(), 'available', torch.backends.mps.is_available())
+          assert torch.backends.mps.is_built(), 'the PyPI macOS arm64 torch has no MPS'
+          reason = w._mps_unavailable_reason(torch)
+          print('auto device', w._auto_device(torch), 'reason', reason)
+          assert w._auto_device(torch) == ('mps' if reason is None else 'cpu')
+          " | tee torch.log
+          export LOCALM_HOME="$RUNNER_TEMP/localm-hf-home"
+          mkdir -p "$LOCALM_HOME"
+          .venv/bin/python -c "
+          import os, sys
+          from huggingface_hub import snapshot_download
+          print(snapshot_download(os.environ['HF_MODEL'], revision=os.environ['HF_REVISION'],
+                                  local_dir=sys.argv[1], allow_patterns=[
+                                      'config.json', 'generation_config.json', 'model.safetensors', 'tokenizer.json',
+                                      'tokenizer_config.json', 'special_tokens_map.json', 'vocab.json', 'merges.txt']))
+          " "$RUNNER_TEMP/tiny-hf"
+          .venv/bin/localm run "$RUNNER_TEMP/tiny-hf" -p "Say hello." -m 12 --no-server --debug 2>&1 | tee hf-load.log
+          grep -Eq "^[0-9]+ tokens" hf-load.log
+          if grep -q "available True" torch.log; then
+            grep -q "Model loaded.*(device: mps)" hf-load.log
+          else
+            grep -q "Model loaded.*(device: cpu)" hf-load.log
+            grep -q "the Apple GPU is not used" hf-load.log
+          fi
+
       - name: Server starts with no model and answers /v1/models
         run: |
           .venv/bin/localm serve --no-model --isolated --port "$SMOKE_PORT" > serve.log 2>&1 &
@@ -161,6 +199,8 @@ jobs:
           name: macos-smoke-logs
           path: |
             doctor.log
+            torch.log
+            hf-load.log
             serve.log
             generate.log
             models.json

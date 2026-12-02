@@ -75,12 +75,14 @@ models; GGUF chat through the llama.cpp backend needs none of it. There is no
 separate yes/no prompt for it - `setup.sh` installs a matching PyTorch build
 (and the `hf` and `audio` extras) automatically when the llama.cpp backend you
 pick maps to one: CUDA wheels for `cuda`, ROCm wheels for `hip`, XPU wheels for
-`sycl`. For `vulkan`, `metal` or your own build it follows the GPU it finds
-instead: CUDA wheels with an NVIDIA GPU, XPU wheels with an Intel GPU, never
-ROCm. It skips PyTorch for the `cpu` backend (which also gives up
-GPU-accelerated GGUF chat) and for those vendor-neutral picks on a machine with
-neither GPU, such as an AMD or Apple Silicon box, and prints how to add PyTorch
-yourself. If you want GPU-accelerated GGUF chat but not PyTorch, uninstall it
+`sycl`, and PyPI's PyTorch, which runs on the Apple GPU (MPS), for `metal` on
+Apple Silicon. For `vulkan` or your own build it follows the GPU it finds
+instead: CUDA wheels with an NVIDIA GPU, XPU wheels with an Intel GPU, the MPS
+build on Apple Silicon, never ROCm. It skips PyTorch for the `cpu` backend
+(which also gives up GPU-accelerated GGUF chat), for those vendor-neutral picks
+on a machine with none of these GPUs, such as an AMD box, and on an Intel Mac
+(the newest PyTorch PyPI has for it, 2.2.2, is older than the transformers it
+would run needs), and prints how to add PyTorch yourself. If you want GPU-accelerated GGUF chat but not PyTorch, uninstall it
 after setup finishes (`uv pip uninstall -p .venv torch torchvision`) - or add it
 back later yourself (see the README extras).
 

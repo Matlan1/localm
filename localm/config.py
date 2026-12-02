@@ -1119,6 +1119,14 @@ DEFAULT_CONFIG: dict = {
     # Whether an unattended coder run (no one to ask) may use network tools
     # while net_mode is "ask": "deny" or "allow". net_mode "off" still refuses them.
     "coder_unattended_network": "deny",
+    # What happens to a coder background job when its run ends: "ask" (a job
+    # that opens a port is asked about; the rest stop), "keep" (until the localm
+    # server stops) or "stop". A session's or project's own answer wins.
+    "coder_background_servers": "ask",
+    # How many coder background jobs one run or session, and the whole server,
+    # may have running at once.
+    "coder_background_jobs_per_run": 4,
+    "coder_background_jobs_per_server": 12,
     # Pre-done self-review: before the coder declares done, a reviewer model reads
     # the diff and feeds blocking issues back for one more fix pass. Off by default
     # (adds a model round-trip per task that changed files).

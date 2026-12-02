@@ -818,6 +818,7 @@ if not defined TORCHSPEC (
     echo  Installing PyTorch + transformers ...
     uv pip install -p .venv %TORCHSPEC% || echo  [^^!] torch install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
     .venv\Scripts\python -m localm.hwdetect torch-pins --out ".venv\localm-torch-pins.txt" && uv pip install -p .venv -e ".[hf,audio]" -c ".venv\localm-torch-pins.txt" || echo  [^^!] transformers install failed. GGUF chat still works. ^(see docs/gpu-setup.md^)
+    .venv\Scripts\python -m localm.hwdetect torch-coupled --out ".venv\localm-torch-coupled.txt" && uv pip install -p .venv -r ".venv\localm-torch-coupled.txt" -c ".venv\localm-torch-pins.txt" || echo  [^^!] timm / open_clip install failed. Image and CLIP models need them. ^(see docs/gpu-setup.md^)
 )
 call :step_done torch || exit /b 99
 

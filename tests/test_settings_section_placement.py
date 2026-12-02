@@ -101,6 +101,8 @@ VISIBLE_FIELD_GROUP = {
     "coder_tool_grammar": "Coder", "coder_tool_format": "Coder",
     "coder_episodic_memory": "Coder",
     "coder_untrusted_provenance": "Coder", "coder_unattended_network": "Coder",
+    "coder_background_servers": "Coder", "coder_background_jobs_per_run": "Coder",
+    "coder_background_jobs_per_server": "Coder",
     "coder_review": "Coder",
     "coder_reviewer": "Coder", "coder_reviewer_model": "Coder",
     "desktop_window_mode": "Desktop", "desktop_window_quit_on_close": "Desktop",
