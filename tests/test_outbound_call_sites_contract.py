@@ -60,6 +60,8 @@ _CLASSIFIED = {
     ("plugins/coder/backends/http.py", "HTTPBackend.probe"): "operator-cli",
     ("plugins/coder/backends/http.py", "HTTPBackend.load_model"): "operator-cli",
     ("plugins/coder/server.py", "_port_open"): "fixed-host",
+    # A connect to 127.0.0.1 / ::1 on a port a coder job printed, to see that it answers.
+    ("plugins/coder/ports.py", "loopback_answers"): "fixed-host",
     ("plugins/gui/cli.py", "_mount_remote_gui"): "operator-cli",
     ("plugins/gui/cli.py", "_running_session_mode"): "operator-cli",
     ("plugins/gui/cli.py", "_open_when_ready"): "fixed-host",
