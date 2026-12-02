@@ -348,6 +348,41 @@ def effective_mode(surface: str, cwd=None) -> SessionMode:
 _OWN_DEFAULT_MODE = {"coder": SessionMode.FULL}
 
 
+CHOSEN_BY_ENV = "env"
+CHOSEN_BY_CONFIG = "config"
+CHOSEN_UNREADABLE = "unreadable"
+
+
+def chosen_modes() -> dict:
+    """The session mode somebody chose that this process applies to each of
+    "server", "chat" and "coder", as ``{surface: (SessionMode, source)}``:
+
+    - ``LOCALM_MODE`` naming a mode: that mode for every surface, source
+      ``CHOSEN_BY_ENV``.
+    - Otherwise each surface whose own key ("chat_mode", "coder_mode") or the
+      global "mode" is stored in config.json, resolved by :func:`effective_mode`,
+      source ``CHOSEN_BY_CONFIG``.
+    - config.json, or its stored keys, cannot be read: privacy for every
+      surface, source ``CHOSEN_UNREADABLE``.
+
+    A surface nobody chose a mode for is left out. Never raises."""
+    surfaces = ("server", "chat", "coder")
+    env = os.environ.get(MODE_ENV_VAR, "").strip().lower()
+    if env in _VALID_MODES:
+        return {s: (SessionMode(env), CHOSEN_BY_ENV) for s in surfaces}
+    unreadable = {s: (SessionMode.PRIVACY, CHOSEN_UNREADABLE) for s in surfaces}
+    try:
+        from localm.config import config_keys_stored_checked
+        stored, ok = config_keys_stored_checked()
+        if not ok:
+            return unreadable
+        own = {"server": "mode", "chat": "chat_mode", "coder": "coder_mode"}
+        return {s: (effective_mode(s), CHOSEN_BY_CONFIG) for s in surfaces
+                if own[s] in stored or "mode" in stored}
+    except Exception:   # noqa: BLE001 - an unanswerable choice must fail closed
+        return unreadable
+
+
 def default_mode(surface: str) -> SessionMode:
     """The mode *surface* runs in when neither ``--mode``, a project, its own
     setting nor a chosen global ``mode`` names one."""
