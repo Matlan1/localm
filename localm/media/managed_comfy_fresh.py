@@ -7,8 +7,9 @@ localm installs a fresh one, matched to the machine's GPU, under LOCALM_HOME.
 
   1. torch per hardware (decision 4): one testable map, ``comfy_torch_spec()``,
      reusing hwdetect (the single hardware source of truth) for GPU detection, the
-     AMD gfx family, and the shared PyTorch wheel-index table. AMD gfx1030 -> the
-     ROCm gfx103X wheels localm ITSELF runs on (pyproject [gpu]); NVIDIA -> CUDA;
+     AMD gfx family, and the shared PyTorch wheel-index table. AMD -> AMD's ROCm
+     wheels of the card's family (hwdetect.AMD_ROCM_FAMILIES), or upstream ROCm
+     wheels on Linux for a family AMD publishes none for; NVIDIA -> CUDA;
      Intel -> XPU; no GPU -> CPU. ComfyUI cannot run without torch, so a combo with
      no verified GPU wheel degrades to CPU torch (with a note), never to nothing.
   2. custom nodes (decision 5): ``required_custom_nodes()`` derives the nodes a fresh
@@ -67,7 +68,7 @@ COMFYUI_PLACEMENT_MIN_VERSION = "v0.23.0"
 # --------------------------------------------------------------------------- #
 #  torch per hardware (decision 4): ONE testable map                          #
 # --------------------------------------------------------------------------- #
-# AMD on Windows: torch, torchvision, torchaudio and the rocm-sdk packages come from
+# AMD: torch, torchvision, torchaudio and the rocm-sdk packages come from
 # hwdetect's per-family pins and index (the gfx103X set is the one the [gpu] extra
 # pins). torchaudio is pinned so ComfyUI's unpinned torchaudio requirement is
 # already satisfied by the matching ROCm build.
@@ -117,16 +118,15 @@ def comfy_torch_spec(det=None) -> ComfyTorchSpec:
         return ComfyTorchSpec("xpu", ("torch", "torchvision"),
                               index_url=hwdetect.pytorch_index_url("xpu"))
     if "amd" in vendors:
-        if sys.platform != "win32":
-            # Linux: upstream ROCm wheels cover a broad gfx range.
-            return ComfyTorchSpec("rocm", ("torch", "torchvision"),
-                                  index_url=hwdetect.pytorch_index_url("rocm-linux"))
-        fam = hwdetect.amd_gfx_family(det.gpu_names)
-        if fam in ("gfx103x", "gfx110x", "gfx120x"):
+        fam = hwdetect.amd_family(det)
+        index = hwdetect.amd_rocm_index(fam)
+        if index:
             return ComfyTorchSpec(
                 "rocm", hwdetect.amd_rocm_win_torch_packages()
-                + hwdetect.amd_rocm_win_sdk_packages(fam),
-                index_url=hwdetect.amd_rocm_win_index(fam))
+                + hwdetect.amd_rocm_win_sdk_packages(fam), index_url=index)
+        if sys.platform != "win32":
+            return ComfyTorchSpec("rocm", ("torch", "torchvision"),
+                                  index_url=hwdetect.pytorch_index_url("rocm-linux"))
         return _cpu_spec(
             note=("no verified ROCm torch wheel for this AMD GPU on Windows; using "
                   "CPU torch so ComfyUI still runs (on CPU) - add a GPU torch by hand "

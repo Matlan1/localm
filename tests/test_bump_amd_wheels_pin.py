@@ -175,14 +175,15 @@ class FakeIndex:
 
     def __call__(self, url):
         self.requested.append(url)
-        m = re.fullmatch(r"https://repo\.amd\.com/rocm/whl/(gfx1\d\dX-all)/([^/]+)/", url)
+        m = re.fullmatch(r"https://repo\.amd\.com/rocm/whl/(gfx[0-9a-f]+(?:X-all)?)/([^/]+)/", url)
         assert m, url
         family, package = m.group(1), m.group(2)
         if family == "gfx103X-all":
             return index_page(self.pages[package])
         if package == f"rocm-sdk-libraries-{family.lower()}":
             libs = self.pages["rocm-sdk-libraries-gfx103x-all"]
-            return index_page([n.replace("gfx103x", family.lower()[:7]) for n in libs
+            folder = family.lower().replace("-", "_")
+            return index_page([n.replace("gfx103x_all", folder) for n in libs
                                if n not in self.other_drop])
         return index_page([n for n in self.pages[package] if n not in self.other_drop])
 
@@ -389,9 +390,9 @@ def test_a_wheel_the_index_does_not_list_is_refused(bump, drop, fragment):
 
 
 @pytest.mark.parametrize("drop, fragment", [
-    ("torchaudio-2.11.0+rocm7.13.0-cp312-cp312-win_amd64.whl", "gfx110X-all index lists no torchaudio"),
+    ("torchaudio-2.11.0+rocm7.13.0-cp312-cp312-win_amd64.whl", "gfx120X-all index lists no torchaudio"),
     ("rocm_sdk_libraries_gfx103x_all-7.13.0-py3-none-win_amd64.whl",
-     "gfx110X-all index lists no rocm_sdk_libraries_gfx110x_all-7.13.0"),
+     "gfx120X-all index lists no rocm_sdk_libraries_gfx120x_all-7.13.0"),
 ])
 def test_a_wheel_another_family_index_does_not_list_is_refused(bump, drop, fragment):
     with pytest.raises(bump.Refused, match=fragment):

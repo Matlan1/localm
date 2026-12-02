@@ -193,8 +193,8 @@ def _require_torch():
         # child process (see the module docstring), whose stdout is not the
         # server's own console. The raise below carries this message back to
         # the parent as the RPC error envelope.
-        logger.error("torch not installed. Install for AMD GPU: "
-                     "uv pip install -e '.[gpu]'")
+        logger.error("torch not installed. 'python -m localm.hwdetect torch-args <backend>' "
+                     "prints the install arguments for this GPU (docs/gpu-setup.md)")
         raise
 
 
@@ -600,8 +600,8 @@ def _require_transformers():
         return transformers
     except ImportError:
         # logger.error, not console.print - see _require_torch's identical note.
-        logger.error("transformers not installed. Install: "
-                     "uv pip install -e '.[gpu]'")
+        logger.error("transformers not installed. Install it with the PyTorch stack for this "
+                     "GPU: see docs/gpu-setup.md")
         raise
 
 

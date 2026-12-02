@@ -192,7 +192,10 @@ matching PyTorch index (CUDA, ROCm or XPU), and none for `cpu`. If the version
 it picks does not suit your setup, install torch yourself, e.g.:
 
 ```sh
-uv pip install -p .venv torch torchvision --torch-backend=rocm6.2
+uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
+# AMD cards AMD publishes wheels for (RX 6000/7000/9000, Ryzen AI APUs,
+# Instinct): .venv/bin/python -m localm.hwdetect torch-args hip prints the
+# line for yours (see docs/gpu-setup.md).
 # or cu126 (CUDA, most cards) or cu130 (CUDA, Blackwell and newer - cu126 has
 # no kernels for these) or xpu (Intel) or cpu (CPU). --torch-backend, not
 # --index-url: the latter replaces PyPI outright for the whole install, and

@@ -191,17 +191,23 @@ def _resolve_amd_rocm_asset() -> tuple[str, Optional[str], None]:
     _require_prebuilt("amd-rocm", "win32", _sl._machine_arch())
     # Try to resolve dynamically first
     tag = _ROCM_TAG
+    from localm import hwdetect
     try:
-        from localm import hwdetect
-        fam = hwdetect.amd_gfx_family(hwdetect.detect().gpu_names)
+        det = hwdetect.detect()
+        fam = hwdetect.amd_family(det)
     except Exception as e:
-        # Best-effort like _auto_backend's own detection call: a hiccup
-        # here must not block an explicit --backend amd-rocm request. ""
-        # is the same conservative default amd_gfx_family() itself returns
-        # for an unrecognised card, and it resolves to gfx103X below.
-        logger.debug("AMD gfx-family detection failed (%s); defaulting to gfx103X", e)
-        fam = ""
-    asset_tag = _AMD_ROCM_ASSET_TAG.get(fam, "gfx103X")
+        raise click.ClickException(
+            f"The amd-rocm build is made per AMD GPU family, and this machine's GPU could "
+            f"not be read ({e}). Use --backend vulkan, which runs on any AMD GPU.") from e
+    asset_tag = _AMD_ROCM_ASSET_TAG.get(fam)
+    if asset_tag is None:
+        card = det.gpu_names.strip().replace("\n", ", ") or "none found"
+        chips = ", ".join(det.gpu_archs) or "not readable"
+        raise click.ClickException(
+            f"The amd-rocm build is made per AMD GPU family, and this machine's AMD GPU "
+            f"(adapter: {card}; chip: {chips}) is not one it is built for "
+            f"({hwdetect.amd_rocm_label('')}). Use --backend vulkan, which runs on any "
+            "AMD GPU, or --backend hip with AMD's HIP SDK installed.")
     if asset_tag == "gfx103X":
         fallback_url, fallback_sha = DEFAULT_URL, DEFAULT_URL_SHA256
     else:

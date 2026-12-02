@@ -316,7 +316,7 @@ def detect_recommendation() -> tuple:
         det = hwdetect.detect()
         vendor = det.vendors[0] if det.vendors else None
         return (vendor, hwdetect.recommended_install_backend(det),
-                hwdetect.amd_gfx_family(det.gpu_names))
+                hwdetect.amd_family(det))
     except Exception:
         return None, "vulkan", ""
 

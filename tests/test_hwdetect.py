@@ -369,7 +369,7 @@ def test_install_backend_win_amd_rx7000_and_rx9000_is_rocm(monkeypatch, name, to
 
 
 @pytest.mark.parametrize("name", [
-    "", "amd radeon(tm) graphics", "amd radeon pro w6800", "amd radeon rx 580",
+    "", "amd radeon(tm) graphics", "amd radeon rx 580",
     "amd radeon rx 5700", "amd radeon vii", "amd instinct mi100",
 ])
 def test_install_backend_win_amd_unsupported_family_without_rocm_is_vulkan(monkeypatch, name):
@@ -555,8 +555,10 @@ def test_torch_pip_args_cpu_is_empty():
 
 def test_torch_pip_args_rocm_linux(monkeypatch):
     monkeypatch.setattr(hwdetect.sys, "platform", "linux")
+    args = hwdetect.torch_pip_args("rocm", Detection(vendors=["amd"], gpu_names="rx 5700"))
+    assert args == "torch torchvision --torch-backend=rocm7.2"
     args = hwdetect.torch_pip_args("rocm", Detection(vendors=["amd"], gpu_names="rx 6800"))
-    assert "rocm6.2" in args
+    assert "--index-url https://repo.amd.com/rocm/whl/gfx103X-all/" in args
 
 
 def test_torch_pip_args_rocm_win_gfx103x_uses_bundled(monkeypatch):

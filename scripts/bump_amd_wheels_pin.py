@@ -88,8 +88,12 @@ HWDETECT_CONSTANTS = {"torch": "_AMD_ROCM_WIN_TORCH",
                       AUDIO: "_AMD_ROCM_WIN_TORCHAUDIO"}
 # hwdetect.py's rocm-sdk release (rocm, rocm-sdk-core and each family's libraries).
 HWDETECT_SDK = "_AMD_ROCM_WIN_SDK"
-# The other GPU family indexes hwdetect installs the same wheels from.
-OTHER_FAMILIES = ("gfx110X-all", "gfx120X-all")
+sys.path.insert(0, str(REPO))
+from localm.hwdetect import AMD_ROCM_FAMILIES  # noqa: E402
+
+# The other GPU family indexes hwdetect installs the same wheels from on Windows.
+OTHER_FAMILIES = tuple(f.win_torch for f in AMD_ROCM_FAMILIES.values()
+                       if f.win_torch and f.win_torch != INDEX_BASE.rsplit("/", 1)[1])
 
 _STACK_VERSION_RE = re.compile(r"^(\d+(?:\.\d+)*)\+rocm(\d+(?:\.\d+)*)$")
 _SDK_VERSION_RE = re.compile(r"^\d+(?:\.\d+)*$")

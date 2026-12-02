@@ -51,14 +51,11 @@ _ROCM_CPU_ASSET = f"llama-{_ROCM_CPU_TAG}-bin-win-cpu-x64.zip"
 _ROCM_BUILD = f"{_ROCM_TAG}-cpu-{_ROCM_CPU_TAG}"
 
 
-# Maps hwdetect.amd_gfx_family()'s return value to the lemonade-sdk asset name
+# Maps hwdetect.amd_family()'s return value to the lemonade-sdk asset name
 # fragment for the self-contained amd-rocm build of that family, built from
-# hwdetect.AMD_ROCM_FAMILIES (the families amd_gfx_family() distinguishes). An
-# unrecognised card (empty string) resolves to gfx103X.
-# _PINNED_FALLBACK_SHA256 also carries entries for
-# gfx1150/gfx1151/gfx908/gfx90a, but there is no adapter-name heuristic for
-# those families yet, so they stay unreachable until one exists.
-_AMD_ROCM_ASSET_TAG = {fam: v[2] for fam, v in AMD_ROCM_FAMILIES.items()}
+# hwdetect.AMD_ROCM_FAMILIES. An unrecognised card has no entry: setup-llama
+# refuses amd-rocm for it and names the backends that run on it.
+_AMD_ROCM_ASSET_TAG = {fam: v.tag for fam, v in AMD_ROCM_FAMILIES.items()}
 
 
 # Upstream llama.cpp prebuilts (ggml-org/llama.cpp).

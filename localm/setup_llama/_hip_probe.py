@@ -4,6 +4,7 @@ folder reports, one per line. Run in a child interpreter by
 :func:`localm.setup_llama.hip_libraries.gpu_archs`:
 
     python -I _hip_probe.py <folder holding amdhip64_*.dll or libamdhip64.so*>
+    python -I _hip_probe.py --driver      (the display driver's runtime, Windows)
 
 Exit 0 with the names (none when the runtime finds no GPU), 2 when the runtime
 does not load or the device count fails, with the reason on stderr. Imports
@@ -47,20 +48,43 @@ def runtime_in(folder: Path) -> Optional[Path]:
     return found[-1] if found else None
 
 
+#: The HIP runtime library names the AMD display driver installs on the
+#: system library path, newest first. ``--driver`` loads the first that loads.
+DRIVER_RUNTIMES = ("amdhip64_7.dll", "amdhip64_6.dll", "amdhip64.dll")
+
+
+def _load_driver_runtime():
+    """The AMD display driver's own HIP runtime, loaded by name from the system
+    library path, or None with the reason on stderr when none loads."""
+    errors = []
+    for name in DRIVER_RUNTIMES:
+        try:
+            return ctypes.CDLL(name)
+        except OSError as e:
+            errors.append(f"{name}: {e}")
+    sys.stderr.write("no HIP runtime of the display driver loaded (" + "; ".join(errors) + ")")
+    return None
+
+
 def main(argv: list) -> int:
-    folder = Path(argv[1])
-    runtime = runtime_in(folder)
-    if runtime is None:
-        sys.stderr.write(f"no HIP runtime library in {folder}")
-        return 2
-    try:
-        add_dll_directory = getattr(os, "add_dll_directory", None)
-        if add_dll_directory is not None:
-            add_dll_directory(str(folder))
-        hip = ctypes.CDLL(str(runtime))
-    except OSError as e:
-        sys.stderr.write(f"{runtime.name} did not load: {e}")
-        return 2
+    if argv[1] == "--driver":
+        hip = _load_driver_runtime()
+        if hip is None:
+            return 2
+    else:
+        folder = Path(argv[1])
+        runtime = runtime_in(folder)
+        if runtime is None:
+            sys.stderr.write(f"no HIP runtime library in {folder}")
+            return 2
+        try:
+            add_dll_directory = getattr(os, "add_dll_directory", None)
+            if add_dll_directory is not None:
+                add_dll_directory(str(folder))
+            hip = ctypes.CDLL(str(runtime))
+        except OSError as e:
+            sys.stderr.write(f"{runtime.name} did not load: {e}")
+            return 2
     count = ctypes.c_int(0)
     rc = hip.hipGetDeviceCount(ctypes.byref(count))
     if rc == _HIP_ERROR_NO_DEVICE:

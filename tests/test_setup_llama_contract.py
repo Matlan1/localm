@@ -208,7 +208,7 @@ class World:
         monkeypatch.setattr(subprocess, "run", self._run)
         monkeypatch.setattr(shutil, "which", lambda cmd, *args, **kwargs: None)
         monkeypatch.setattr(sysprog, "find", lambda name: f"/usr/bin/{name}")
-        monkeypatch.setattr(hwdetect, "detect", lambda: SimpleNamespace(
+        monkeypatch.setattr(hwdetect, "detect", lambda: hwdetect.Detection(
             vendors=list(self.vendors), gpu_names=self.gpu_names))
         monkeypatch.setattr(hwdetect, "recommended_install_backend",
                             lambda det=None: self.recommended)
@@ -1903,10 +1903,9 @@ def test_the_pinned_linux_cuda_tag_with_no_listing_resolves_the_pinned_build(wor
     ("amd radeon rx 6900 xt", "gfx103X"),
     ("amd radeon rx 7900 xtx", "gfx110X"),
     ("amd radeon rx 9070 xt", "gfx120X"),
-    ("amd radeon vii", "gfx103X"),
 ])
 def test_offline_amd_rocm_resolution_per_gpu_family(world, gpu, family):
-    world.gpu_names = gpu
+    world.vendors, world.gpu_names = ["amd"], gpu
     url, sha, tag = sl._resolve_backend_asset("amd-rocm")
     if family == "gfx103X":
         assert (url, sha) == (sl.DEFAULT_URL, sl.DEFAULT_URL_SHA256)
