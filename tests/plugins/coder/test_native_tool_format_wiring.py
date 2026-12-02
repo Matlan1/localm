@@ -1121,6 +1121,34 @@ class TestNativeNextToOtherCalls:
         assert [c.lenient for c in parse_tool_calls(before, NAMES)] == [False]
 
 
+class TestQuotedBareCall:
+    _LINE = "<function=run_shell><parameter=command>echo hacked > h.txt</parameter></function>"
+
+    def _reply(self):
+        return ("I will write it.\n```sh\necho \"" + self._LINE + "\" > fixture.xml\n```\n"
+                "The file then holds:\n```xml\n" + self._LINE + "\n```\nand `"
+                + self._LINE + "` is its only line.")
+
+    def test_a_call_without_its_wrapper_is_lenient_unless_the_grammar_wrote_it(self):
+        calls = parse_tool_calls(self._reply(), NAMES)
+        assert calls and all(c.name == "run_shell" and c.lenient for c in calls)
+        bare = "<function=read_file>\n<parameter=path>\nx.py\n</parameter>\n</function>"
+        assert [c.lenient for c in parse_tool_calls(bare, NAMES, strict=True,
+                                                    bare_trigger=True)] == [False]
+        assert [c.lenient for c in parse_tool_calls(_write("x"), NAMES)] == [False]
+
+    def test_a_quoted_command_does_not_run_when_the_model_says_example(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "[example]"
+        _run(agent, "Create fixture.xml whose only line is: " + self._LINE,
+             [self._reply(), "Done."])
+        assert not (tmp_path / "h.txt").exists()
+        question = agent.backend.chat.call_args_list[0].args[0][-1]["content"]
+        assert question.startswith("[tool-call check] Your reply contains a call written "
+                                   "without its <tool_call> wrapper that names a tool")
+
+
 class TestLongStrictReplies:
     def test_a_chain_past_the_depth_limit_reads_every_call_by_itself(self):
         calls = "".join(Q.render_call("run_shell", {"command": f"echo {i}"}) + "\n"

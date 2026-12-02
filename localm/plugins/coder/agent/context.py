@@ -2321,8 +2321,10 @@ ws     ::= [ \t\n\r]*
         from .execution import _call_key
         request = (getattr(self, "_last_user_request", "") or "").strip()[:600]
         asked = f"\nThe user's request was: {request}" if request else ""
+        what = ("JSON text" if getattr(call, "native", None) is None else
+                "a call written without its <tool_call> wrapper")
         answer = self._ask_aside(
-            "[tool-call check] Your reply contains JSON text that names a tool:\n"
+            f"[tool-call check] Your reply contains {what} that names a tool:\n"
             f"- {call.name} {_call_key(call)[:600]}\nIt has not run." + asked
             + "\nAnswer [run] if you wrote this one for me to execute now, to do "
             "what the request asks. Answer [example] if you only show, quote or "

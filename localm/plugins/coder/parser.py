@@ -710,7 +710,11 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     only the calls they read in the text as it is, and each of those is
     ``lenient``: it may stand inside that call's value, so the model is asked
     before it runs. A text with no native call is read exactly as by the passes
-    below. A native call carries its native reading in ``ToolCall.native``.
+    below. A native call carries its native reading in ``ToolCall.native``. A
+    native call written without its ``<tool_call>`` wrapper is ``lenient``,
+    as a bare JSON call object is, unless *strict* (the native grammar wrote
+    it): such a call is also what quoting one in prose, a code block or a
+    string looks like, so the model is asked before it runs.
 
     Recognised unconditionally (the wrapper itself signals intent):
       - ``<tool_call>...</tool_call>`` (with or without a ``name=`` attribute)
@@ -743,7 +747,8 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
         return outer
     calls = _parse_passes(rest, tool_names, [
         ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start, end=nc.end,
-                 native=nc) for nc in native.calls])
+                 native=nc, lenient=not strict and not nc.tagged)
+        for nc in native.calls])
     if broken >= 0:
         for c in calls:
             if c.start >= broken:
