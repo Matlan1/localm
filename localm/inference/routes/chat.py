@@ -1179,8 +1179,8 @@ def register(app: FastAPI, ctx) -> None:
                     "completion_tokens": completion_tokens,
                     "total_tokens": prompt_tokens + completion_tokens,
                 },
-                **grammar_field(gen_error is None and bool(_hs._outcome(
-                    timing.get("outcome", {}), "grammar_dropped", engine))),
+                **grammar_field(gen_error is None and bool(
+                    timing.get("outcome", {}).get("grammar_dropped"))),
             }
         finally:
             if not streaming_handoff:
