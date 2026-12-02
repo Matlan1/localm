@@ -81,7 +81,7 @@ NATIVE_FAMILY_MARKERS: dict[str, tuple[str, ...]] = {
 BATCH_BOTH = "both"
 BATCH_EDIT_FILE = "edit_file"
 BATCH_EDIT_FILES = "edit_files"
-NATIVE_PASSED_FAMILIES: dict[str, str] = {}
+NATIVE_PASSED_FAMILIES: dict[str, str] = {"gpt-oss": BATCH_BOTH}
 
 
 def native_family(model: str) -> Optional[str]:

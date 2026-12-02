@@ -678,6 +678,26 @@ class ChatResponse(BaseModel):
     usage: Optional[UsageInfo] = None
 
 
+# localm extension on a reply's response object (non-streaming) or its finish
+# chunk (streaming): GRAMMAR_DROPPED when the reply was generated without the
+# grammar the request carried, or that its tools compiled to. Absent when the
+# grammar was applied or none was asked for, so a server that never sends it
+# reads as "applied".
+GRAMMAR_FIELD = "localm_grammar"
+GRAMMAR_DROPPED = "dropped"
+
+
+def grammar_field(dropped: bool) -> dict[str, str]:
+    """``{GRAMMAR_FIELD: GRAMMAR_DROPPED}`` when *dropped*, else ``{}``."""
+    return {GRAMMAR_FIELD: GRAMMAR_DROPPED} if dropped else {}
+
+
+def grammar_dropped_in(body: Any) -> bool:
+    """True when the response object or chunk *body* says its reply was
+    generated without its grammar (:data:`GRAMMAR_FIELD`)."""
+    return isinstance(body, dict) and body.get(GRAMMAR_FIELD) == GRAMMAR_DROPPED
+
+
 def is_user_written(message: dict) -> bool:
     """True for a plain-dict chat *message* that holds words the user wrote:
     role ``user``, no ``origin`` marker, and ``user_spans`` not an empty

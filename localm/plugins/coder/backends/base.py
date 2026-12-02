@@ -37,6 +37,12 @@ class BaseLLMBackend(ABC):
     # backend was not told.
     last_finish_reason: str = ""
 
+    # True when the most recent reply was generated without the grammar it was
+    # sent with (the server's ``localm_grammar: "dropped"``, or the engine's
+    # ``last_grammar_dropped``); False when it was applied or the backend was
+    # not told.
+    last_grammar_dropped: bool = False
+
     @abstractmethod
     def chat(self, messages: list[dict], **kwargs) -> str:
         """Send messages, return the complete response string."""

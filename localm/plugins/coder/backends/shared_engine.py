@@ -151,9 +151,18 @@ class SharedEngineBackend(BaseLLMBackend):
         not say or the generation was cut short by a cancel."""
         return getattr(self._local, "finish", "")
 
+    @property
+    def last_grammar_dropped(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """True when this thread's most recent generation ran to its end without
+        the grammar it was given (the engine's ``last_grammar_dropped``); False
+        otherwise, and for a generation cut short by a cancel."""
+        return getattr(self._local, "grammar_dropped", False)
+
     def _record_finish(self) -> None:
         reason = getattr(self._engine, "last_finish_reason", "")
         self._local.finish = reason if isinstance(reason, str) else ""
+        self._local.grammar_dropped = getattr(
+            self._engine, "last_grammar_dropped", False) is True
 
     @property
     def cancelled(self) -> bool:
@@ -221,6 +230,7 @@ class SharedEngineBackend(BaseLLMBackend):
         self._local.usage = {}
         self._local.reasoning = ""
         self._local.finish = ""
+        self._local.grammar_dropped = False
         self._check_cancelled()
         gen = self._gen(kwargs)
         parts: list[str] = []
@@ -250,6 +260,7 @@ class SharedEngineBackend(BaseLLMBackend):
         self._local.usage = {}
         self._local.reasoning = ""
         self._local.finish = ""
+        self._local.grammar_dropped = False
         self._check_cancelled()
         gen = self._gen(kwargs)
         if on_status is not None:

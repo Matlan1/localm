@@ -2290,6 +2290,22 @@ ws     ::= [ \t\n\r]*
         return {"schemas": self._call_schemas(), **self._reply_reading(),
                 "grammar_closed": closed}
 
+    def _note_dropped_grammar(self) -> None:
+        """Clear ``_reply_grammar`` when the backend reports that the reply just
+        made was generated without its grammar (``last_grammar_dropped``), so it
+        is read as a reply made without one, and record an audit notice."""
+        if getattr(self, "_reply_grammar", None) is None:
+            return
+        if getattr(self.backend, "last_grammar_dropped", False) is not True:
+            return
+        from localm.debuglog import logger
+        self._reply_grammar = None
+        logger.warning("coder: the reply was generated without its tool-call grammar; "
+                       "its calls are read as written without one")
+        self._audit.notice("grammar_dropped",
+                           "the server generated this reply without the tool-call "
+                           "grammar; its calls are read as written without one")
+
     def _reply_reading(self) -> dict:
         """``{"strict", "bare_trigger"}`` for the reply just made: the strict
         native reading when it was made under a native grammar
@@ -2395,27 +2411,34 @@ ws     ::= [ \t\n\r]*
         if reply and messages[-1].get("role") == "assistant":
             messages = [*messages[:-1], {"role": "assistant", "content": reply}]
         messages.append({"role": "user", "content": question})
-        kw = {k: v for k, v in self.gen_kwargs.items() if k != "max_tokens"}
-        if self.can_force_tool_calls():
-            kw["grammar"] = _answer_grammar(answers)
-            kw["temperature"] = 0.0
-        else:
-            if "temperature" in kw:
-                kw["temperature"] = 0.0
-            kw["max_tokens"] = _ASIDE_MAX_TOKENS
         self._emit("status", code=None, text=(
             "asking the model whether it meant its tool calls to run"))
-        try:
-            said = self.backend.chat(messages, **kw)
-            self._accumulate_usage()
-        except Exception as e:
-            from ..backends.http import CoderServerError
-            if not (isinstance(e, CoderServerError)
-                    and self._disable_grammar_on_unsupported(e)):
-                from localm.debuglog import logger
-                logger.warning("coder: %s: the question failed: %r", what, e)
-            self._audit.notice(kind, f"{what}: the question failed: {e}")
-            return ""
+        while True:
+            kw = {k: v for k, v in self.gen_kwargs.items() if k != "max_tokens"}
+            if self.can_force_tool_calls():
+                kw["grammar"] = _answer_grammar(answers)
+                kw["temperature"] = 0.0
+            else:
+                if "temperature" in kw:
+                    kw["temperature"] = 0.0
+                kw["max_tokens"] = _ASIDE_MAX_TOKENS
+            try:
+                said = self.backend.chat(messages, **kw)
+                self._accumulate_usage()
+                break
+            except Exception as e:
+                from ..backends.http import CoderServerError
+                turned_off = (isinstance(e, CoderServerError)
+                              and self._disable_grammar_on_unsupported(e))
+                # A refused grammar is turned off and the question asked again
+                # without it.
+                if turned_off and "grammar" in kw and not self.can_force_tool_calls():
+                    continue
+                if not turned_off:
+                    from localm.debuglog import logger
+                    logger.warning("coder: %s: the question failed: %r", what, e)
+                self._audit.notice(kind, f"{what}: the question failed: {e}")
+                return ""
         answer = said.strip() if isinstance(said, str) else ""
         if "grammar" in kw:
             answer = answer.rpartition("</think>")[2].strip()
@@ -2431,7 +2454,9 @@ ws     ::= [ \t\n\r]*
         ``("", calls)`` with the calls of a reply that writes the call again,
         or ``("", [])`` for any other reply, a failed request or a stop. Held to
         the session format's choice grammar where the backend can force one
-        (read then as the native grammar wrote it), and not kept in the
+        (read then as the native grammar wrote it; a grammar the server refuses
+        outright is turned off and the question asked once more without it),
+        and not kept in the
         conversation. The calls written again are taken as written, each with
         its earliest reading, when no closing tag of the format stands outside
         them: the model wrote them as separate calls when asked how its reply
@@ -2445,26 +2470,33 @@ ws     ::= [ \t\n\r]*
         if messages[-1].get("role") != "assistant":
             messages.append({"role": "assistant", "content": reply})
         messages.append({"role": "user", "content": question})
-        kw = dict(self.gen_kwargs)
-        if self.can_force_tool_calls():
-            kw["grammar"] = self.tool_format.choice_grammar(
-                self._callable_tools(), with_b=call.alternative is not None)
-        kw["temperature"] = 0.0
         self._emit("status", code=None, text=(
             f"asking the model which reading of its {call.name} call it meant"))
-        try:
-            said = self.backend.chat(messages, **kw)
-            self._accumulate_usage()
-        except Exception as e:
-            from ..backends.http import CoderServerError
-            if not (isinstance(e, CoderServerError)
-                    and self._disable_grammar_on_unsupported(e)):
-                from localm.debuglog import logger
-                logger.warning("coder: the choice for an ambiguous %s call failed: %r",
-                               call.name, e)
-            self._audit.notice("ambiguous_call",
-                               f"asking about {call.name} failed: {e}")
-            return "", []
+        while True:
+            kw = dict(self.gen_kwargs)
+            if self.can_force_tool_calls():
+                kw["grammar"] = self.tool_format.choice_grammar(
+                    self._callable_tools(), with_b=call.alternative is not None)
+            kw["temperature"] = 0.0
+            try:
+                said = self.backend.chat(messages, **kw)
+                self._accumulate_usage()
+                break
+            except Exception as e:
+                from ..backends.http import CoderServerError
+                turned_off = (isinstance(e, CoderServerError)
+                              and self._disable_grammar_on_unsupported(e))
+                # A refused grammar is turned off and the question asked again
+                # without it.
+                if turned_off and "grammar" in kw and not self.can_force_tool_calls():
+                    continue
+                if not turned_off:
+                    from localm.debuglog import logger
+                    logger.warning("coder: the choice for an ambiguous %s call failed: %r",
+                                   call.name, e)
+                self._audit.notice("ambiguous_call",
+                                   f"asking about {call.name} failed: {e}")
+                return "", []
         said = said if isinstance(said, str) else ""
         if self.stop_pending:
             return "", []
@@ -2628,7 +2660,8 @@ ws     ::= [ \t\n\r]*
         from a trigger may still apply one from the first token.
 
         A diffusion-model refusal is a blanket refusal: such a model cannot
-        follow a grammar in either form.
+        follow a grammar in either form. So is the refusal of a GGUF model whose
+        grammar sampler faulted earlier (``GRAMMAR_FAULTED_MESSAGE``).
 
         Matched on the exact refusal messages rather than on exception type,
         since CoderServerError also wraps InvalidGrammarError. The lazy message
@@ -2636,6 +2669,7 @@ ws     ::= [ \t\n\r]*
         mutually non-containing."""
         from localm.inference.backends.base import (
             GRAMMAR_DIFFUSION_UNSUPPORTED_MESSAGE,
+            GRAMMAR_FAULTED_MESSAGE,
             GRAMMAR_LAZY_UNSUPPORTED_HEAD,
             GRAMMAR_UNSUPPORTED_MESSAGE,
         )
@@ -2652,8 +2686,9 @@ ws     ::= [ \t\n\r]*
             return True
         if getattr(self, "_grammar_confirmed_unsupported", False):
             return False   # already disabled; a repeat means something else is wrong
-        if (GRAMMAR_UNSUPPORTED_MESSAGE not in str(e)
-                and GRAMMAR_DIFFUSION_UNSUPPORTED_MESSAGE not in str(e)):
+        if not any(m in str(e) for m in (GRAMMAR_UNSUPPORTED_MESSAGE,
+                                         GRAMMAR_DIFFUSION_UNSUPPORTED_MESSAGE,
+                                         GRAMMAR_FAULTED_MESSAGE)):
             return False
         self._grammar_confirmed_unsupported = True
         self._force_tool_grammar = False
@@ -2808,6 +2843,7 @@ ws     ::= [ \t\n\r]*
             if callable(close):
                 close()
             self._reply_finish = "" if stopped_early else _finish_reason(self.backend)
+            self._note_dropped_grammar()
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -2897,6 +2933,7 @@ ws     ::= [ \t\n\r]*
                     # supports it) still records a separate audit trail.
                     result = self.backend.chat(messages, **self._llm_kwargs())
                     self._reply_finish = _finish_reason(self.backend)
+                    self._note_dropped_grammar()
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     reasoning = getattr(self.backend, "last_reasoning", "") or ""

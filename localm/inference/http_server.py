@@ -67,7 +67,7 @@ from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
     FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
-    is_warn_status, status_code_of,
+    is_warn_status, status_code_of, grammar_field,
 )
 
 # Models whose last load failed; capability routing leaves them out of its
@@ -7172,9 +7172,11 @@ def _admit_generation(gate, engine) -> None:
 
 
 def _call_outcome(engine) -> dict:
-    """The finished reply's finish reason and drafting figures, read on the
-    thread that drove the reply (a GGUF backend keeps them per thread)."""
+    """The finished reply's finish reason, whether it was made without its
+    grammar, and its drafting figures, read on the thread that drove the reply
+    (a GGUF backend keeps them per thread)."""
     return {"finish_reason": _engine_finish_reason(engine),
+            "grammar_dropped": getattr(engine, "last_grammar_dropped", False) is True,
             "mtp": _mtp_usage(engine),
             "speculation": _speculation_usage(engine)}
 
@@ -7994,10 +7996,16 @@ async def _stream_sse_body(
     meter: Optional[_GenerationMeter] = None,
     include_usage: bool = False,
     show_path: Callable[[object], str] = str,
+    grammar_dropped: bool = False,
     **gen_kwargs,
 ) -> AsyncGenerator[str, None]:
     """Stream the reply to *messages* as SSE ``data:`` lines. An error text is
     rendered with *show_path* (``path_formatter`` for the caller).
+
+    The finish chunk of a reply made without its grammar carries
+    ``localm_grammar: "dropped"`` (``protocol.grammar_field``): with
+    *grammar_dropped* (the route left out the grammar the request's tools
+    compiled to) or when the engine reports it (``last_grammar_dropped``).
 
     *chunk_id* reuses the id of a stream the caller already opened, and
     *role_sent* skips the role chunk that caller already sent. With
@@ -8323,22 +8331,28 @@ async def _stream_sse_body(
         engine=engine, outcome=call_outcome)
     meter.record(usage.prompt_tokens, usage.completion_tokens,
                  usage.ttft_ms, usage.tokens_per_sec)
+    dropped = gen_error is None and (
+        grammar_dropped or bool(_outcome(call_outcome, "grammar_dropped", engine)))
     for data in _final_chunks(model_id, chunk_id, ts, finish_reason, usage, include_usage,
                               stop_sequence=(router.stop_sequence
-                                             if finish_reason == "stop" else None)):
+                                             if finish_reason == "stop" else None),
+                              grammar_dropped=dropped):
         yield data
 
 
 def _final_chunks(model_id: str, chunk_id: str, ts: int, finish_reason: str,
                   usage: UsageInfo, include_usage: bool,
-                  stop_sequence: Optional[str] = None) -> list:
+                  stop_sequence: Optional[str] = None,
+                  grammar_dropped: bool = False) -> list:
     """The SSE lines that end a chat stream: the finish chunk (carrying the
-    *stop_sequence* that ended the reply, when one did), then with
-    *include_usage* a chunk with empty ``choices`` carrying *usage* (otherwise
-    the finish chunk carries it), then ``[DONE]``."""
+    *stop_sequence* that ended the reply, when one did, and with
+    *grammar_dropped* ``protocol.grammar_field``), then with *include_usage* a
+    chunk with empty ``choices`` carrying *usage* (otherwise the finish chunk
+    carries it), then ``[DONE]``."""
     done = ChatChunk.done(model_id, chunk_id, ts, finish_reason=finish_reason,
                           usage=None if include_usage else usage).model_dump(mode="json")
     done["choices"][0]["stop_sequence"] = stop_sequence
+    done.update(grammar_field(grammar_dropped))
     lines = [f"data: {json.dumps(done, ensure_ascii=False, separators=(',', ':'))}\n\n"]
     if include_usage:
         tail = ChatChunk(id=chunk_id, created=ts, model=model_id, choices=[], usage=usage)
@@ -8374,7 +8388,8 @@ async def _stream_sse_completion_body(
     """Stream a text completion as SSE ``data:`` lines. *echo*, when given, is
     sent as the first text. With *include_usage* the usage moves from the finish
     chunk to a last chunk with empty ``choices``. An error text is rendered with
-    *show_path* (``path_formatter`` for the caller)."""
+    *show_path* (``path_formatter`` for the caller). The finish chunk of a reply
+    the engine made without its grammar carries ``protocol.grammar_field``."""
     meter = meter or _GenerationMeter()
     chunk_id = make_chunk_id()
     ts = int(time.time())
@@ -8629,6 +8644,8 @@ async def _stream_sse_completion_body(
             "tokens_per_sec": _tokens_per_sec(
                 completion_tokens, _decode_elapsed(first_token_at, gen_end)),
         },
+        **grammar_field(gen_error is None
+                        and bool(_outcome(call_outcome, "grammar_dropped", engine))),
     }
     meter.record(prompt_tokens, completion_tokens,
                  done["usage"]["ttft_ms"], done["usage"]["tokens_per_sec"])
@@ -9550,8 +9567,13 @@ async def _complete(
     ctx=None,
     request=None,
     prompt_tokens: Optional[int] = None,
+    grammar_dropped: bool = False,
     **gen_kwargs,
 ):
+    """The non-streaming chat reply to *messages* as a JSONResponse. A reply
+    made without its grammar carries ``protocol.grammar_field``: with
+    *grammar_dropped* (the route left out the grammar the request's tools
+    compiled to) or when the engine reports it (``last_grammar_dropped``)."""
     # Call the engine's real methods directly, with no hasattr-guarded
     # fallbacks: a method-less engine must surface its failure rather than
     # return a fabricated 200.
@@ -9721,7 +9743,10 @@ async def _complete(
         ],
         usage=usage,
     )
-    return JSONResponse(response.model_dump())
+    dropped = gen_error is None and (
+        grammar_dropped
+        or bool(_outcome(timing.get("outcome", {}), "grammar_dropped", engine)))
+    return JSONResponse({**response.model_dump(), **grammar_field(dropped)})
 
 
 def completion_text_logprobs(generated: str, records: list, top_n: int, visible: str, *,

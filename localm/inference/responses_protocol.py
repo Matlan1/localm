@@ -18,6 +18,8 @@ from typing import Any, AsyncIterator, Optional, Union
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from localm.inference.protocol import grammar_dropped_in, grammar_field
+
 STORE_MAX_RESPONSES = 256
 STORE_MAX_BYTES = 64 * 1024 * 1024
 STORE_TTL_SECONDS = 3600
@@ -410,7 +412,10 @@ class Shell:
     created_at: int = field(default_factory=lambda: int(time.time()))
 
     def response(self, *, model: str, status: str, output: list, usage: Any = None,
-                 error: Optional[dict] = None, incomplete: Optional[str] = None) -> dict:
+                 error: Optional[dict] = None, incomplete: Optional[str] = None,
+                 grammar_dropped: bool = False) -> dict:
+        """The Response object; with *grammar_dropped* it carries
+        ``protocol.grammar_field``."""
         r = self.req
         return {
             "id": self.response_id, "object": "response", "created_at": self.created_at,
@@ -427,6 +432,7 @@ class Shell:
             "top_p": r.top_p, "truncation": r.truncation or "disabled",
             "usage": _usage(usage) if usage is not None else None,
             "user": r.user, "metadata": r.metadata or {},
+            **grammar_field(grammar_dropped),
         }
 
 
@@ -455,7 +461,8 @@ def response_from_completion(shell: Shell, data: dict[str, Any]) -> dict[str, An
             output.append(call_item(call))
     return shell.response(model=model, status="incomplete" if finish == "length" else "completed",
                           output=output, usage=data.get("usage"),
-                          incomplete="max_output_tokens" if finish == "length" else None)
+                          incomplete="max_output_tokens" if finish == "length" else None,
+                          grammar_dropped=grammar_dropped_in(data))
 
 
 class _Events:
@@ -480,6 +487,7 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
     finish: Optional[str] = None
     usage: Any = None
     failure: Optional[str] = None
+    dropped = False
     held: Optional[str] = None
     held_lp: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
@@ -602,6 +610,7 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
                 yield ev("response.output_item.done", output_index=idx, item=item)
             if choice.get("finish_reason"):
                 finish = choice["finish_reason"]
+                dropped = grammar_dropped_in(chunk)
                 break
     finally:
         close = getattr(events, "aclose", None)
@@ -628,7 +637,8 @@ async def response_stream(shell: Shell, events: AsyncIterator[dict[str, Any]],
         yield line
     final = shell.response(model=model, status="incomplete" if incomplete else "completed",
                            output=output, usage=usage,
-                           incomplete="max_output_tokens" if incomplete else None)
+                           incomplete="max_output_tokens" if incomplete else None,
+                           grammar_dropped=dropped)
     if on_done is not None:
         on_done(final)
     yield ev("response.incomplete" if incomplete else "response.completed", response=final)
