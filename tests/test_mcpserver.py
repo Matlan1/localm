@@ -2652,6 +2652,8 @@ class TestRunCoderTaskInProcess:
 
         monkeypatch.setattr(coder_runner, "resolve_task_config", _spy)
         monkeypatch.delenv("LOCALM_MODE", raising=False)
+        from localm.config import update_config
+        update_config(lambda c: c.__setitem__("coder_mode", "privacy"))
         server, _ = _coder_server(_scripted_engine_factory(["done"]))
         project = _project(tmp_path)
         (project / ".localcoder").mkdir()

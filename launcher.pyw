@@ -1261,10 +1261,13 @@ class Launcher(tk.Tk):
     def _pick_privacy(self, key: str) -> None:
         """Record that the user picked the privacy box of config key *key*. A
         global pick moves a Coder box that still shows the coder's own default,
-        untouched, to USE_GLOBAL."""
+        untouched, to USE_GLOBAL; a USE_GLOBAL pick in the Coder box while no
+        global mode is stored counts as picking the global mode shown."""
         self._privacy_picked.add(key)
         if key == "coder_mode":
             self._coder_is_default = False
+            if self.privacy_coder.get() == USE_GLOBAL and not self._global_chosen:
+                self._privacy_picked.add("mode")
         elif key == "mode" and self._coder_is_default:
             self._coder_is_default = False
             self.privacy_coder.set(USE_GLOBAL)

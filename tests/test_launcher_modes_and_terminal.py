@@ -163,6 +163,21 @@ def test_a_picked_global_privacy_is_kept_and_the_coder_follows_it(
     assert effective_mode("coder") == SessionMode.PRIVACY
 
 
+def test_a_use_global_coder_pick_keeps_the_global_mode_shown(mod, monkeypatch, tmp_path):
+    monkeypatch.delenv("LOCALM_MODE", raising=False)
+    app = _app(mod, monkeypatch, tmp_path)
+    try:
+        app.privacy_coder.set(mod.USE_GLOBAL)
+        app._pick_privacy("coder_mode")
+        shown = app.privacy_global.get()
+        _launch_capture(mod, monkeypatch, app, mode="gui")
+    finally:
+        app.destroy()
+    assert _stored_keys().get("mode") == shown == "privacy"
+    from localm.audit import SessionMode, effective_mode
+    assert effective_mode("coder") == SessionMode.PRIVACY
+
+
 def test_a_coder_full_pick_reaches_the_gui_coder_under_a_privacy_global(
         mod, monkeypatch, tmp_path):
     monkeypatch.delenv("LOCALM_MODE", raising=False)

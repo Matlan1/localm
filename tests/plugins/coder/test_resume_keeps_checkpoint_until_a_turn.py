@@ -340,7 +340,8 @@ def test_ctrl_c_in_privacy_mode_after_resume_says_resume_still_works(
     ckpt_id = _saved_session(proj)
     monkeypatch.setattr(Agent, "_call_llm", MagicMock(side_effect=KeyboardInterrupt))
 
-    result, _ = _cli(proj, monkeypatch, "--resume", stdin="now add tests\n")
+    result, _ = _cli(proj, monkeypatch, "--mode", "privacy", "--resume",
+                     stdin="now add tests\n")
 
     text = _text(result)
     assert "Resumed session" in text, result.output
@@ -358,7 +359,7 @@ def test_ctrl_c_in_privacy_mode_with_nothing_saved_says_resume_is_unavailable(
         proj, monkeypatch):
     monkeypatch.setattr(Agent, "_call_llm", MagicMock(side_effect=KeyboardInterrupt))
 
-    result, _ = _cli(proj, monkeypatch, stdin="first task\n")
+    result, _ = _cli(proj, monkeypatch, "--mode", "privacy", stdin="first task\n")
 
     assert _ids(proj) == []
     assert "no checkpoint saved; /resume is unavailable" in _text(result), (
