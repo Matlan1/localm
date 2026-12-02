@@ -11,6 +11,53 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **Plan mode on the Coder page.** A "plan mode" switch under the composer makes the coder investigate read-only and present a plan on a card before it changes anything. Approve it, approve it and let the task run without asking, or send it back with a note.
+- `GET /v1/config` reports the tool-call format the loaded model's chat template teaches (`tool_format`: `qwen3_coder_xml` for Qwen3-Coder, Qwen3.5 and Nanbeige models, else `json`), and Settings has a Coder tool-call format choice (`auto` or `json`).
+
+### Changed
+
+- `localm coder` one-shot tasks that do not finish now exit 1 and say how to continue; `--resume` given a task and `--estimate` without a task refuse before starting anything; `--restore-episode` exits 3 when the archive cannot be read; an ignored project `model` in an untrusted project is reported.
+- The coder attaches to a localm of the same home that already has the requested model loaded (naming its project folder) instead of loading a second copy, and the Coder page offers to use that copy before unloading it; the Start session button shows the model loading.
+- Coder: a run that ends normally is kept as a finished session, so `--resume` and "Continue last session" continue it; privacy mode still saves nothing.
+- The coder now keeps its sessions by default (full mode: checkpoints for `--resume` and Continue last session, an audit log, a transcript and lessons for the project), while chat and the server stay private by default. If you want the coder to stay private, set Coder persistence override to privacy in Settings, use `--mode privacy`, or set it per project in `.localcoder/config.toml`; a Session persistence of privacy that was never changed from its default no longer covers the coder. The desktop launcher saves only the privacy boxes you pick and no longer forces the Web GUI's coder onto the global mode.
+
+### Fixed
+
+- **The coder's `run_tests` runs `unittest` projects, and "no tests found" next to test files is a failure.** A project whose tests are `unittest` (a `tests.py`, or no pytest installed) is run with `python -m unittest` in the project's Python, and a run that collects nothing while test files exist is reported as failed with a note, not as passed. On Windows a multi-line `python -c "..."` in `run_shell` now runs instead of being refused.
+- **Code the coder writes no longer loses its dots.** The server's repeat penalty made the model write `self send_error(...)` for `self.send_error(...)`, so files failed with syntax errors. The coder now sends no repeat penalty to a localm server, and `.localcoder/config.toml` accepts a `repeat_penalty` key to change it.
+- Undoing a coder edit now tells the agent, so it no longer carries on as if the edit were still in place; a missing `--until` program is reported as "could not run", and the undo line count, trust question and missing-plugin message are corrected.
+- The coder forces a valid tool call after the first unreadable one, ends a run that cannot get one with a clear statement and the changed files instead of raw JSON, and stops asking per call after a model writes calls without the `<tool_call>` tags.
+- **A GPU the installed ROCm runtime does not support is now named.** When a model aborts because the runtime has no kernels for the card (an RX 6000 runtime on an RX 9000 card), the error names the card's gfx target and says to run `localm setup-llama --backend amd-rocm --force`, instead of only "Fatal Python error: Aborted".
+- Coder: the final answer of a run that hit its turn limit is shown once, the MCP trust note is not repeated, "1 turn" reads correctly, and non-owners see "owner only" for stored lessons and project hooks.
+- **The coder's `read_file` shows a whole source file that fits the model's context window.** The limit is a quarter of the window instead of a fixed 8,000 characters, and "(truncated)" is shown once. An edit whose old and new text are identical is refused, and a rewrite that removes more than half of a test file's tests is flagged in the result.
+- The coder now reads the model's real context window when the GUI connects to its own server in open mode, and `localm coder --url` pointing at a localm server is recognised as one (tool-call grammar and the server's window), so it no longer assumes a 4,096-token window on the first turn.
+- The coder's end-of-run record now states the last test run, marks an answer that does not mention a failed last test run, or that claims file changes the run did not make, as not finished, lists the files the run created, and no longer asks the model to run a check when the request says not to run anything.
+- `localm coder` starts its server with the coder's context window from the first load, names the localm servers already running before starting its own, and a `--new` run stops the server it started when it ends.
+- The coder no longer saves a file the model's tool call cut off partway: a write or edit whose new text ends inside an unclosed bracket, string or comment is refused with an error that asks the model to resend the whole file, and the file stays as it was.
+- The coder no longer reads an approval prompt that ended without an answer (end of input, Ctrl+C) as "no": the run stops. `/exit` at a prompt ends the run, four rejections in a row stop it with a message saying so, the audit log records a result for every tool call and each context compaction, patch mode lists the files it captured, a timed-out approval card says so, and a background sub-agent is refused before the approval prompt.
+- Coder: a sub-agent started with another model now runs on the same server, key and TLS setting as the session that started it, and says so in its result when it has to use the session's own model instead.
+- Coder: the model is now told that background jobs stop when localm exits, so it no longer promises a started server keeps running after a one-shot run.
+- The coder stops a reply that loops on blank characters or one repeated piece of text inside a tool call, instead of letting it run to the token limit.
+- Coder: a summary written as a list or headings that claims a change the run did not make is now flagged, a reply cut off inside a tool call is reported to the model before it is asked to verify, a file the run created and deleted again is no longer listed or sent to review, the "review these by hand" notice prints once, and the session record names background jobs still running and the last test run.
+- While a Coder run waits for your approval, the page now says it is waiting for you (instead of "no output"), brings the approval card into view, and marks the browser tab title.
+- **Switching to a model whose weights do not fit free RAM asks first.** A second copy of a large Mixture-of-Experts model, or any load that would make llama.cpp read the model's weights from disk because RAM is short, now shows the free and needed RAM, names another localm instance that already has the same model so you can use that copy, and loads only when you confirm; nothing is unloaded before you answer. A model picked while the model list is still loading is no longer reverted.
+- Coder: calls refused before they run (a stopped or cancelled run, a disabled tool, a skill restriction, plan mode, an unknown tool) are now recorded in the audit, and `/exit` at an approval prompt is recorded as the user stopping the run.
+- A bug report now says "detection failed" when the GPU probe did not run, instead of "no GPU", and labels the parts of an amd-rocm build tag.
+- Angle-bracket text such as `<id>` or `List<T>` in a chat reply or Coder plan is no longer dropped from the rendered message.
+- The coder no longer raises its reply limit after it stops a tool call that kept repeating itself; it tells the model the call looped and was not run.
+- The coder now refuses a call to an MCP or plugin tool that leaves out a required argument, and tells the model which argument was expected, instead of passing the incomplete call on to the server.
+- The coder no longer crashes with a bug report when the model server is stopped while it is replying; it says the server stopped and how to continue.
+- A model that loads partly on the CPU or from disk, or a context window that could not grow, is now reported to the coder and the chat page as a warning while you wait, instead of only in the server log.
+- **A coder run that stops before it answers now lists the files it changed, and warns about edited tests.** When a run ended on the turn limit, a circuit breaker, a stop or the turn budget, the session record and the "review these test and CI files" notice were left out, so a rewritten test could go unflagged on the Coder page. They are now added to every such end. A conversation too long for the model's context window, which compaction cannot shorten, now ends the run with the window size, the tokens needed and what to change, instead of the chat server's "start a new chat" text.
+- Coder page: a stop reason or notice no longer appears twice at the end of a run, and a load warning stays in the feed after the status pill clears.
+- A model load that runs partly from disk or the CPU, or a context window that could not grow, is now always reported to the waiting chat, even when the next status follows immediately.
+- **A temp folder that does not exist or cannot be written to no longer crashes a model load on AMD GPUs.** localm now uses a `tmp` folder in its data folder instead and says so in the log.
+- On Windows ARM64, a model whose code imports `open_clip` is now refused with the same "not available for this platform" message the other platform gaps use, and localm no longer offers to install it on demand there.
+- **Setup now recommends the self-contained AMD ROCm build for RX 7000 and RX 9000 cards on Windows, not only RX 6000.** The menu line names your card's family, and the `hip` line no longer says it needs a ROCm install on Windows.
+- A model process that crashes while the context grows for a longer conversation is now reported as a crash while creating the context, and the note about GPU memory held in shared system memory names the model's own video memory budget when that is the cause.
+
 ## [0.3.4] - 2026-11-26
 
 ### Added
