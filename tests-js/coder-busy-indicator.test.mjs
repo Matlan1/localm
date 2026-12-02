@@ -180,7 +180,8 @@ test("a parameterised status is localized from its args and takes the warning st
   const { window } = loadApp({ fetchImpl: okFetch() });
   runScript(window, `
     coder.activeId = "sid1";
-    window.__s = { info: { id: "sid1" }, busy: true, phaseStartedAt: Date.now(), lastEventAt: Date.now() };
+    window.__s = { info: { id: "sid1" }, busy: true, phaseStartedAt: Date.now(), lastEventAt: Date.now(),
+                   feedEl: document.createElement("div") };
     coder.sessions.set("sid1", window.__s);
     const node = document.getElementById("coder-state");
     node.className = "job-state st-running";
