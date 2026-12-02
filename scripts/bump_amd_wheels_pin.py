@@ -23,6 +23,7 @@ nothing is touched):
   pyproject.toml
     the torch, torchvision and torchaudio ``==`` pins in the gpu extra
     the torch, torchvision and torchaudio wheel URLs in [tool.uv.sources]
+    the rocm sdist and rocm-sdk-core wheel URLs in [tool.uv.sources]
   localm/hwdetect.py
     _AMD_ROCM_WIN_TORCH, _AMD_ROCM_WIN_TORCHVISION, _AMD_ROCM_WIN_TORCHAUDIO (every
     family's index; the RX 7000/9000 indexes are checked to list the same wheels)
@@ -273,6 +274,15 @@ def _url_re(package: str) -> re.Pattern:
                       r'(?P<ver>[^"/]+?)(?P<post>-cp312-cp312-win_amd64\.whl")')
 
 
+def _sdk_url_re(source: str, post: str) -> re.Pattern:
+    return re.compile(rf'(?P<pre>url = "{re.escape(INDEX_BASE)}/{re.escape(source)}-)'
+                      rf'(?P<ver>[^"/]+?)(?P<post>{re.escape(post)}")')
+
+
+# [tool.uv.sources] URL for each rocm-sdk package: (file stem, text after the version).
+SDK_URLS = (("rocm", ".tar.gz"), ("rocm_sdk_core", "-py3-none-win_amd64.whl"))
+
+
 def _hw_sdk_re() -> re.Pattern:
     return re.compile(rf'^(?P<pre>{HWDETECT_SDK} = ")(?P<ver>[^"\s]+)(?P<post>")', re.M)
 
@@ -334,7 +344,8 @@ def read_current(pyproject: str, lock_text: str, hwdetect: str) -> dict:
 
 def rewrite_pyproject(text: str, wanted: dict) -> str:
     """*text* with the torch, torchvision and torchaudio pins and wheel URLs set to
-    *wanted* (torchaudio at torch's version)."""
+    *wanted* (torchaudio at torch's version), and the rocm and rocm-sdk-core source
+    URLs set to *wanted*'s rocm-sdk-core."""
     full = with_audio(wanted)
     for package in PINNED_WHEELS:
         version = full[package]
@@ -343,6 +354,9 @@ def rewrite_pyproject(text: str, wanted: dict) -> str:
                 ("wheel URL", _url_re(package), urllib.parse.quote(version, safe=".-"))):
             m = _only(pattern, text, f"{package} {label}")
             text = text[:m.start("ver")] + value + text[m.end("ver"):]
+    for stem, post in SDK_URLS:
+        m = _only(_sdk_url_re(stem, post), text, f"{stem} source URL")
+        text = text[:m.start("ver")] + wanted[ROCM_SDK[0]] + text[m.end("ver"):]
     return text
 
 
