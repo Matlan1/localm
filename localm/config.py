@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, comgr_temp, mgmt_events
+from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -513,7 +513,7 @@ def user_command_env(base: Optional[dict] = None) -> dict:
         pin = env.pop(_gpu_pin_marker(var), None)
         if pin is not None and env.get(var) == pin:
             del env[var]
-    return env
+    return hiprtc_std.without(env)
 
 
 TEMP_DIR_ENV = "LOCALM_TMPDIR"
@@ -642,6 +642,7 @@ REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
 contain_gpu_caches()
+hiprtc_std.contain()
 contain_temp_dir()
 comgr_temp.set_home(home_dir)
 
