@@ -114,25 +114,37 @@ def tree(tmp_path):
     return tmp_path
 
 
+HF_STEP = ["pip", "install", "-p", ".venv", "-r", "pyproject.toml", "--extra", "hf",
+           "--extra", "audio"]
+
+
 @pytest.mark.parametrize("spec", ["torch torchvision --torch-backend=cu126",
                                   "torch==2.11.0+rocm7.13.0 --index-url https://x/"])
-def test_the_updater_installs_the_coupled_packages_after_its_hf_install(tree, spec):
+def test_the_updaters_last_command_installs_the_hf_extras_and_the_coupled_packages(tree, spec):
     reqs, commands, _line = uc.torch_step(tree, spec)
-    assert commands[-1] == ["pip", "install", "-p", ".venv", *COUPLED,
-                            "-c", hwdetect.TORCH_PINS_FILE]
-    assert len(commands) == 3 and set(COUPLED) <= set(reqs)
-
-
-def test_the_updater_leaves_the_coupled_step_out_for_a_tree_without_the_list(tree):
-    (tree / "localm" / "hwdetect.py").write_text("X = 1\n", encoding="utf-8")
-    _reqs, commands, _line = uc.torch_step(tree, "torch torchvision --torch-backend=cpu")
     assert len(commands) == 2
+    assert commands[-1] == [*HF_STEP, *COUPLED, "-c", hwdetect.TORCH_PINS_FILE]
+    assert set(COUPLED) <= set(reqs)
 
 
-def test_the_updater_writes_the_pins_before_the_coupled_step(tree, monkeypatch):
+def test_the_updater_leaves_the_coupled_packages_out_for_a_tree_without_the_list(tree):
+    (tree / "localm" / "hwdetect.py").write_text("X = 1\n", encoding="utf-8")
+    reqs, commands, _line = uc.torch_step(tree, "torch torchvision --torch-backend=cpu")
+    assert commands[-1] == [*HF_STEP, "-c", hwdetect.TORCH_PINS_FILE]
+    assert not set(COUPLED) & set(reqs)
+
+
+def test_the_updater_checks_after_its_move_the_command_that_installs_both(tree, monkeypatch):
+    from localm.update_mechanism import steps_packages
+    import inspect
+    src = inspect.getsource(steps_packages)
+    assert "[str(uv), *more[-1]]" in src
     monkeypatch.setattr(updater, "_uv_for_deps", lambda root: "uv")
     (tree / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
     _reqs, commands, _line = uc.torch_step(tree, "torch torchvision --torch-backend=cpu")
     seen = list(uc._commands({"name": "pytorch", "items": commands}, tree))
-    assert seen[-1][-2:] == ["-c", hwdetect.TORCH_PINS_FILE]
+    last = seen[-1]
+    assert last[0] == "uv" and "--extra" in last and "hf" in last
+    assert all(r in last for r in COUPLED)
+    assert last[-2:] == ["-c", hwdetect.TORCH_PINS_FILE]
     assert (tree / hwdetect.TORCH_PINS_FILE).exists()

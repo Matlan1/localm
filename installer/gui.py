@@ -1027,11 +1027,14 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
                                       "-c", TORCH_PINS_FILE),
                               emit, plan, allow_fail=True))
-            codes.append(_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",
-                               "--out", TORCH_COUPLED_FILE], emit, plan, allow_fail=True))
-            codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-r", TORCH_COUPLED_FILE,
-                                      "-c", TORCH_PINS_FILE),
-                              emit, plan, allow_fail=True))
+            coupled = [_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",
+                             "--out", TORCH_COUPLED_FILE], emit, plan, allow_fail=True)]
+            coupled.append(_run(uv_argv("pip", "install", "-p", ".venv", "-r",
+                                        TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE),
+                                emit, plan, allow_fail=True))
+            if any(coupled):
+                emit("[!] timm / open_clip install failed. Image and CLIP models need them. "
+                     "(see docs/gpu-setup.md)")
         if any(codes):
             raise StepFailed("the PyTorch stack did not install; GGUF chat still "
                              "works, models that need PyTorch will not")

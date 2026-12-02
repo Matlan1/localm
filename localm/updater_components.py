@@ -728,9 +728,7 @@ def torch_step(tree: Path, spec: str) -> tuple:
                                 .get("TORCH_COUPLED_REQUIREMENTS") or ())]
     commands = [["pip", "install", "-p", ".venv", *args],
                 ["pip", "install", "-p", ".venv", "-r", "pyproject.toml",
-                 "--extra", "hf", "--extra", "audio", "-c", TORCH_PINS_FILE]]
-    if coupled:
-        commands.append(["pip", "install", "-p", ".venv", *coupled, "-c", TORCH_PINS_FILE])
+                 "--extra", "hf", "--extra", "audio", *coupled, "-c", TORCH_PINS_FILE]]
     return (_requirements_in(args) + _extras(tree, ["hf", "audio"]) + coupled, commands, line)
 
 
