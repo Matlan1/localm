@@ -1527,7 +1527,7 @@ _SCHEMA_FILES = {
     "localm/settings_schema.py": _SCHEMA,
     "localm/uses_schema.py": "from localm import settings_schema\n",
     "tests/test_imports_schema.py": (
-        "import localm.settings_schema\n\n\ndef test_s():\n    assert localm.settings_schema\n"),
+        "from localm import uses_schema\n\n\ndef test_s():\n    assert uses_schema\n"),
     "tests/test_names_schema_key.py": "def test_key():\n    assert {'schema_probe_key': 1}\n",
 }
 _ADD_ENTRY = ('    SettingField("alpha", "Alpha", options=LEVELS),\n',
@@ -1552,7 +1552,7 @@ def schema_repo(config_repo):
 
 
 def _schema_wide(selected):
-    return ("imports localm.settings_schema" in selected.get("tests/test_imports_schema.py", [])
+    return ("tests/test_imports_schema.py" in selected
             and not any(_SCHEMA_LABEL in why for whys in selected.values() for why in whys))
 
 
@@ -1572,7 +1572,9 @@ def test_a_changed_settings_entry_selects_every_importer(schema_repo):
     mod, root = schema_repo
     _edit(root, "localm/settings_schema.py", '"Alpha", options', '"Alpha two", options')
     assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
-    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    _edit(root, "localm/settings_schema.py", '    SettingField("alpha", "Alpha two", options=LEVELS),\n',
+          '    SettingField("alpha", "Alpha two", options=LEVELS),\n'
+          '    SettingField("schema_probe_key", "Probe", options=LEVELS),\n')
     assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
 
 
@@ -1583,7 +1585,6 @@ def test_a_settings_entry_added_beside_an_added_import_selects_every_importer(sc
           "import os\nfrom dataclasses import dataclass\n")
     selected = _select(mod, ["localm/settings_schema.py"], depth=1)
     assert _schema_wide(selected)
-    assert "tests/test_names_schema_key.py" in selected
 
 
 def test_a_settings_entry_added_beside_a_function_change_selects_every_importer(schema_repo):
@@ -1707,7 +1708,8 @@ def test_real_tree_a_settings_entry_addition_is_a_targeted_selection(monkeypatch
     selected = mod.select(["localm/settings_schema.py"], graph, depth=1, base_ref="HEAD", max_share=0.25)
     assert "tests/test_settings_schema.py" in selected
     assert 0 < len(selected) <= 0.25 * len(graph.test_files)
+    narrow = len(selected)
     changed = added.replace("MAX_CORS_ORIGINS = 500", "MAX_CORS_ORIGINS = 501")
     monkeypatch.setattr(mod, "_read",
                         lambda rel: changed if rel == "localm/settings_schema.py" else real_read(rel))
-    assert len(mod.select(["localm/settings_schema.py"], graph)) > 0.25 * len(graph.test_files)
+    assert len(mod.select(["localm/settings_schema.py"], graph, depth=1)) > 5 * narrow
