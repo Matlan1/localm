@@ -192,8 +192,13 @@ def _resolve_amd_rocm_asset() -> tuple[str, Optional[str], None]:
     # Try to resolve dynamically first
     tag = _ROCM_TAG
     from localm import hwdetect
-    det = hwdetect.detect()
-    fam = hwdetect.amd_family(det)
+    try:
+        det = hwdetect.detect()
+        fam = hwdetect.amd_family(det)
+    except Exception as e:
+        raise click.ClickException(
+            f"The amd-rocm build is made per AMD GPU family, and this machine's GPU could "
+            f"not be read ({e}). Use --backend vulkan, which runs on any AMD GPU.") from e
     asset_tag = _AMD_ROCM_ASSET_TAG.get(fam)
     if asset_tag is None:
         card = det.gpu_names.strip().replace("\n", ", ") or "none found"
