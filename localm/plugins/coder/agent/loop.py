@@ -23,6 +23,8 @@ from ..parser import (
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
+from ..backends.http import CoderServerError, CoderServerLostError
+from localm.inference.backends.base import ContextCapacityExceededError
 from ..audit import SessionMode
 from .persistence import drop_created_and_deleted
 from .constants import (
@@ -790,6 +792,9 @@ class _LoopMixin:
         def created_and_deleted_files(self) -> list[str]: ...
 
         def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
+        def _is_context_overflow(self, error: Exception) -> bool: ...
+        def _prompt_tokens_estimate(self) -> int: ...
+        def _known_ctx_window(self) -> int | None: ...
 
         _loose_answers: dict
         _loose_unasked: dict
@@ -1184,7 +1189,15 @@ class _LoopMixin:
                 # ---- call LLM -------------------------------------------
                 messages = self._build_messages()
                 self._runaway_reason = ""
-                response = self._call_llm(messages, interactive=interactive)
+                try:
+                    response = self._call_llm(messages, interactive=interactive)
+                except (CoderServerError, ContextCapacityExceededError) as e:
+                    if (isinstance(e, CoderServerLostError)
+                            or not self._is_context_overflow(e)):
+                        raise
+                    final_response = self._context_overflow_end(e, interactive)
+                    self._last_run_ok = False
+                    break
                 # One-shot: the forcing grammar applies only to the turn the
                 # ladder armed it for. Cleared here, next to the single call that
                 # consumes it, so no later path inherits a constrained sampler.
@@ -1521,6 +1534,8 @@ class _LoopMixin:
             raise
 
         else:
+            if not self._last_run_ok:
+                final_response = self._close_unanswered_end(final_response, interactive)
             if not self._last_run_ok and not self._user_stopped:
                 self._record_unanswered_end(final_response)
             self.finish_checkpoint()
@@ -1647,6 +1662,59 @@ class _LoopMixin:
                 self._messages.pop()
             return ""
         return text
+
+    def _close_unanswered_end(self, final_response: str, interactive: bool) -> str:
+        """Give a run that ended without an answer the session record and the
+        sensitive-files notice an answer carries, each only when the text does
+        not hold it already. The console shows the notice at once and notes it
+        as shown, so the close step does not print it again. Never raises; a
+        failure leaves *final_response* as it was."""
+        try:
+            text = final_response
+            if "[session record:" not in text:
+                text += self._grounding_footer()
+            message = self._sensitive_changes_message()
+            if message and message not in text:
+                self._emit("info", text=message)
+                text += "\n\n" + message
+                if interactive and self.on_event is None:
+                    _agent.print_warning(message.strip())
+                    self._note_sensitive_printed(message)
+            return text
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("record of an unanswered end not added: %r", e)
+            return final_response
+
+    def _context_overflow_end(self, error: Exception, interactive: bool) -> str:
+        """The text that ends a run whose prompt no longer fits the window and
+        could not be made to fit: the window, the tokens the prompt needs and
+        what can be done. The numbers come from the server's message, else from
+        what this session knows."""
+        text = str(error)
+        needed = window = None
+        m = re.search(r"\((\d[\d,]*) tokens?\)", text)
+        if m:
+            needed = int(m.group(1).replace(",", ""))
+        m = re.search(r"(?<![\d,(])(\d[\d,]*)[- ]tokens?\b", text)
+        if m:
+            window = int(m.group(1).replace(",", ""))
+        if needed is None:
+            needed = self._prompt_tokens_estimate() or None
+        if window is None:
+            window = self._known_ctx_window()
+        facts = (f"the model's context window is {window:,} tokens" if window
+                 else "the model's context window is too small")
+        if needed:
+            facts += f" and the conversation needs about {needed:,}"
+        msg = (f"[not finished: {facts}, and compacting the conversation did not "
+               "make it fit. Raise the context window (the n_ctx_max setting), "
+               "use a model with a larger window, free memory so the window "
+               "can grow, or continue with a shorter task. The conversation is "
+               "intact.]")
+        _agent.print_warning(msg)
+        self._emit("info", text=msg)
+        return msg
 
     def _record_unanswered_end(self, final_response: str) -> None:
         """Put the end of a failed run into the conversation when the model's
@@ -2541,18 +2609,23 @@ class _LoopMixin:
         ``_grounding_footer`` does, reaches every surface by construction
         instead of by remembering to wire up each one separately.
         """
+        message = self._sensitive_changes_message(files)
+        if not message:
+            return ""
+        self._emit("info", text=message)
+        return "\n\n" + message
+
+    def _sensitive_changes_message(self, files: list[dict] | None = None) -> str:
+        """The sensitive-files warning text for *files* (this session's written
+        files by default), or ``""`` when none or when it cannot be built."""
         try:
             from ..review_guard import classify_sensitive_changes, render_warning
-            message = render_warning(classify_sensitive_changes(
+            return render_warning(classify_sensitive_changes(
                 self._written_files() if files is None else files))
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("sensitive-changes notice skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
             return ""
-        if not message:
-            return ""
-        self._emit("info", text=message)
-        return "\n\n" + message
 
     def _run_pre_done_review(self, diff: str) -> str:
         """Run the pre-done review over *diff* and return the feedback to feed
