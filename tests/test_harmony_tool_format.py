@@ -122,7 +122,7 @@ class TestCallsAreMessages:
 
     def test_a_message_boundary_before_the_object_closes_never_runs_the_call(self):
         raw = ('<|channel|>commentary to=functions.run_shell <|constrain|>json<|message|>'
-               '{"command": "ls", "x": 1<|end|><|start|>assistant<|channel|>final<|message|>Done}')
+               '{"command": "ls"<|end|><|start|>assistant<|channel|>final<|message|>}')
         assert calls_of(raw) == []
 
     def test_white_space_between_end_and_start_keeps_a_message_start(self):
