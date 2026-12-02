@@ -25,6 +25,7 @@ import importlib
 import importlib.metadata as md
 import importlib.util
 import os
+import platform
 import re
 import subprocess
 import sys
@@ -141,6 +142,7 @@ def unavailable_reason(module: str) -> Optional[str]:
     """Why localm cannot add *module* on this machine, or None when it can.
     Never touches the network."""
     from localm.model_manager.missing_packages import (
+        PLATFORM_GAPS,
         SHIPPED_MODULES,
         platform_label,
         shipped_here,
@@ -153,6 +155,9 @@ def unavailable_reason(module: str) -> Optional[str]:
         return reason or "it is not on the list of packages localm has reviewed for installing"
     if entry.platforms and not any(sys.platform.startswith(p) for p in entry.platforms):
         return "it is not available for this operating system"
+    gate = PLATFORM_GAPS.get(module)
+    if gate is not None and not gate(sys.platform, platform.machine()):
+        return f"it is not available for this platform ({platform_label()})"
     for needed in entry.needs:
         if not _importable(needed):
             return f"it needs {needed}, which this install does not have"
