@@ -284,3 +284,56 @@ def test_the_fallbacks_and_the_choice_grammar_run(check):
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
         True, True, True, False, True, True, True, True, False]
+
+
+_CALL = '{"name": "read_file", "args": {"path": "a.py"}}'
+_CALL_ARGUMENTS = '{"name": "read_file", "arguments": {"path": "a.py"}}'
+
+
+def test_the_json_grammar_lets_the_reply_end_after_a_complete_object(check):
+    lazy = gbnf.TOOL_CALLS_ONLY
+    closed = f"<tool_call>\n{_CALL}\n</tool_call>"
+    cases = [
+        (lazy, f"<tool_call>\n{_CALL}"),
+        (lazy, f"<tool_call>\n{_CALL}\n"),
+        (lazy, closed),
+        (lazy, closed + "\n" + f"<tool_call>\n{_CALL}"),
+        (lazy, closed + "\n" + closed),
+        (lazy, f"<tool_call>\n{_CALL[:-3]}"),
+        (lazy, f"<tool_call>\n{_CALL}\n<tool_call>\n{_CALL}"),
+        (lazy, f"{closed}\nAnd now some prose."),
+    ]
+    got = check(cases)
+    assert all(r["valid"] for r in got), got
+    for r in got[:5]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    cut, second_after_unclosed, prose_after = got[5], got[6], got[7]
+    assert cut["accepted"] and not cut["can_end"]
+    assert not second_after_unclosed["accepted"]
+    assert not prose_after["accepted"]
+
+
+def test_the_json_grammar_takes_args_and_arguments_and_refuses_other_keys(check):
+    lazy = gbnf.TOOL_CALLS_ONLY
+
+    def wrap(obj: str) -> str:
+        return f"<tool_call>\n{obj}\n</tool_call>"
+
+    cases = [
+        (lazy, wrap(_CALL)),
+        (lazy, wrap(_CALL_ARGUMENTS)),
+        (lazy, f"<tool_call>\n{_CALL_ARGUMENTS}"),
+        (lazy, wrap('{"name": "read_file", "parameters": {"path": "a.py"}}')),
+        (lazy, wrap('{"name": "read_file", "argument": {}}')),
+        (lazy, wrap('{"args": {}, "name": "read_file"}')),
+        (lazy, wrap('{"name": "read_file"}')),
+        (lazy, wrap('{"name": "read_file", "args": ["a.py"]}')),
+        (lazy, wrap('{"name": "read_file", "args": {"path": "a.py"}')),
+    ]
+    got = check(cases)
+    assert all(r["valid"] for r in got), got
+    for r in got[:3]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[3:]:
+        assert not (r["accepted"] and r["can_end"]), (r, got)
+    assert not any(r["accepted"] for r in got[3:8]), got

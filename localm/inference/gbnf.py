@@ -66,11 +66,15 @@ ws     ::= ([ \t\n\r])*
 # <think> flow unconstrained until the model starts a <tool_call>, from where
 # the call must be valid JSON. A <tool_call> started inside <think> also ends
 # the reasoning, since the grammar then allows nothing else, </think> included
-# (see think_exit_marker).
+# (see think_exit_marker). The last block may end the reply right after its JSON
+# object, without its closing tag; a block followed by another must be closed.
+# The call object names its arguments "args" or "arguments".
 TOOL_CALLS_ONLY = r"""
-root       ::= opt-ws tool-block+ opt-ws
+root       ::= opt-ws tool-block* last-block
 tool-block ::= "<tool_call>" opt-ws json-obj opt-ws "</tool_call>" opt-ws
-json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws "\"args\"" ws ":" ws object ws "}"
+last-block ::= "<tool_call>" opt-ws json-obj opt-ws ("</tool_call>" opt-ws)?
+json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws args-key ws ":" ws object ws "}"
+args-key   ::= "\"args\"" | "\"arguments\""
 object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member     ::= string ws ":" ws value
 value      ::= object | array | string | number | "true" | "false" | "null"
