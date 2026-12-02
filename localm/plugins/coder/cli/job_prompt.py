@@ -73,6 +73,45 @@ def ask_pending(agent) -> None:
         print_info(f"  {line}")
 
 
+def stop_on_interrupt(agent) -> None:
+    """The user pressed Ctrl+C during a run: stop its background jobs that
+    are not kept (``jobs_run.interrupted``) and say what was stopped and
+    which kept jobs run on. Never raises."""
+    from ..jobs_run import interrupted
+    try:
+        lines = interrupted(agent)
+    except Exception as e:                                  # noqa: BLE001
+        print_warning(f"The background jobs of this run could not be stopped: {e}")
+        return
+    for line in lines:
+        print_info(f"  background job {line}" if line.startswith("job_") else f"  {line}")
+
+
+BG_USAGE = "Usage: /bg [stop|keep|unkeep <job id>]"
+
+
+def bg_action(agent, verb: str, job_id: str) -> None:
+    """``/bg stop|keep|unkeep <job id>``: the user's own action on a job of
+    this run's server or process (``jobs_run.user_action``)."""
+    from ..jobs_run import ACTIONS, user_action
+    if verb not in ACTIONS or not job_id or " " in job_id:
+        print_info(BG_USAGE)
+        return
+    try:
+        done = user_action(agent, job_id, verb)
+    except KeyError:
+        print_warning(f"No background job {job_id} here. /bg lists them.")
+        return
+    except Exception as e:                                  # noqa: BLE001
+        print_warning(f"Could not {verb} {job_id}: {getattr(e, 'reason', e)}")
+        return
+    outcome = done.split(": ", 1)[-1]
+    if verb == "stop" and outcome.startswith(("kill FAILED", "killed; ")):
+        print_warning(done)
+    else:
+        print_info(done)
+
+
 def finish_run(agent, *, ask: bool) -> None:
     """End the run's background jobs (``jobs_run.finish``) and report each.
     Never raises."""

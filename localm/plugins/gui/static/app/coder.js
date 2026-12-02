@@ -952,6 +952,12 @@ export function buildConfirmCard(s, ev) {
     who.appendChild(document.createTextNode(t("coder.confirm.askerSuffix")));
     inner.appendChild(who);
   }
+  // What an exact approval does (stopping a kept background job, for one).
+  if (ev.exact && ev.exact_reason) {
+    const banner = el("div", "modal-warn exact-banner", ev.exact_reason);
+    banner.appendChild(el("div", "sub", t("coder.confirm.exactBanner")));
+    inner.appendChild(banner);
+  }
   if (ev.diff) {
     inner.appendChild(renderDiff(ev.diff));
   } else {
@@ -1117,6 +1123,17 @@ export function handleCoderEvent(s, ev) {
     }
     case "confirm_resolved": {
       resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict);
+      break;
+    }
+    case "job_port": {
+      // A background job of this session opened a port: a card that does not
+      // block the run, to keep it running or stop it.
+      if (!ev.open || !ev.job_id) break;
+      s.jobPortCards = s.jobPortCards || new Set();
+      if (s.jobPortCards.has(ev.job_id)) break;
+      s.jobPortCards.add(ev.job_id);
+      flushAssistantBlock(s);
+      feedAppend(s, buildJobPortCard(s, ev));
       break;
     }
     case "plan_mode": {
@@ -3147,6 +3164,178 @@ export async function openCoderMemoryModal(s = activeSession()) {
   });
 }
 
+/* ---- Coder background shell jobs: keep, let go, stop (/api/coder/jobs) ---- */
+
+/** POST one action on the background shell job `id`: "stop", "keep" (until
+ *  localm stops) or "unkeep" (stop with its run). Resolves to the route's
+ *  answer; throws an Error carrying the route's detail and `status`. */
+export async function coderJobAction(id, action) {
+  const base = `/api/coder/jobs/${encodeURIComponent(id)}`;
+  const opts = { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }) };
+  let url = `${base}/stop`;
+  if (action !== "stop") {
+    url = `${base}/disposition`;
+    opts.body = JSON.stringify({ disposition: action === "keep" ? "keep" : "with_run" });
+  }
+  const r = await fetch(url, opts);
+  let data = {};
+  try { data = await r.json(); } catch { /* the status says enough */ }
+  if (!r.ok) {
+    const err = new Error((data && data.detail) || r.statusText || String(r.status));
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+/** The addresses a job listens on, as links. Only http(s) URLs are linked. */
+function jobAddresses(job) {
+  const box = el("span", "job-addresses");
+  for (const p of job.ports || []) {
+    const url = p && typeof p.url === "string" ? p.url : "";
+    if (!url) continue;
+    if (box.childNodes.length) box.appendChild(document.createTextNode(", "));
+    if (/^https?:\/\//i.test(url)) {
+      const a = el("a", "", url);
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      box.appendChild(a);
+    } else {
+      box.appendChild(document.createTextNode(url));
+    }
+  }
+  return box;
+}
+
+/** One running shell job's row: command, id, state pill, addresses, and the
+ *  Stop / Keep running / Let it stop with its run buttons. `onDone` runs after
+ *  an action took effect. */
+export function buildCoderJobRow(job, onDone) {
+  const card = el("div", "card coder-job");
+  card.dataset.jobId = job.id;
+  card.appendChild(el("div", "row", job.label || job.id));
+  const line = el("div", "sub");
+  line.appendChild(document.createTextNode(job.id + " "));
+  const kept = job.state === "running" && job.disposition === "keep";
+  const pill = el("span", "job-state " + (job.state === "running" ? "st-running" : "st-done"),
+                  job.state !== "running" ? job.state
+                    : kept ? t("coder.jobs.kept") : t("coder.jobs.running"));
+  line.appendChild(pill);
+  const addresses = jobAddresses(job);
+  if (addresses.childNodes.length) {
+    line.appendChild(document.createTextNode(" "));
+    line.appendChild(addresses);
+  }
+  card.appendChild(line);
+  card.appendChild(el("div", "sub", kept ? t("coder.jobs.keptNote") : t("coder.jobs.withRunNote")));
+  if (job.state !== "running") return card;
+  const buttons = el("div", "actions");
+  const act = async (action, btn) => {
+    for (const b of buttons.querySelectorAll("button")) b.disabled = true;
+    try {
+      const res = await coderJobAction(job.id, action);
+      const outcome = res && typeof res.outcome === "string" ? res.outcome : "";
+      if (action === "stop" && /^(kill FAILED|killed; )/.test(outcome)) {
+        toast(t("coder.jobs.stopFailed", { id: job.id, outcome }), true);
+      } else if (action === "stop") {
+        toast(t("coder.jobs.stopped", { id: job.id }));
+      }
+      if (onDone) onDone(action, res);
+    } catch (e) {
+      toast(t("coder.jobs.actionFailed", { id: job.id }) + e.message, true);
+      for (const b of buttons.querySelectorAll("button")) b.disabled = false;
+    }
+    return btn;
+  };
+  const stop = el("button", "btn-danger", t("coder.jobs.stopBtn"));
+  stop.dataset.action = "stop";
+  stop.onclick = () => act("stop", stop);
+  const toggle = kept
+    ? el("button", "btn-secondary", t("coder.jobs.unkeepBtn"))
+    : el("button", "btn-primary", t("coder.jobs.keepBtn"));
+  toggle.dataset.action = kept ? "unkeep" : "keep";
+  toggle.onclick = () => act(toggle.dataset.action, toggle);
+  buttons.appendChild(toggle);
+  buttons.appendChild(stop);
+  card.appendChild(buttons);
+  return card;
+}
+
+/** The kept jobs on this server that are not in `exclude` (ids), rendered into
+ *  `box`: one row each, a note when none runs, the banner when this key may not
+ *  use background jobs. `onDone` runs after an action. */
+export async function renderKeptJobs(box, exclude, onDone) {
+  box.textContent = "";
+  let data;
+  try {
+    const r = await fetch("/api/coder/jobs", { headers: authHeaders() });
+    data = await r.json().catch(() => ({}));
+    if (r.status === 403) {
+      box.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
+      return;
+    }
+    if (!r.ok) throw new Error((data && data.detail) || r.statusText);
+  } catch (e) {
+    box.appendChild(el("div", "modal-warn", t("coder.jobs.readFailed") + e.message));
+    return;
+  }
+  const kept = (data.jobs || []).filter(
+    (j) => j && j.state === "running" && j.disposition === "keep" && !exclude.has(j.id));
+  if (!kept.length) {
+    box.appendChild(el("div", "sub", t("coder.jobs.noneKept")));
+  }
+  for (const j of kept) box.appendChild(buildCoderJobRow(j, onDone));
+  box.appendChild(el("div", "sub", t("coder.jobs.cliHint")));
+}
+
+/** The card shown when a background job of this session opened a port: what
+ *  listens where, and Keep running / Stop now. It never blocks the run; left
+ *  unanswered, the job follows the session's choice and stops when the session
+ *  ends. */
+export function buildJobPortCard(s, ev) {
+  const card = el("div", "confirm-card job-port-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title");
+  title.appendChild(el("span", "name", ev.job_id));
+  title.appendChild(document.createTextNode(" " + t("coder.jobs.listening")));
+  inner.appendChild(title);
+  const job = { id: ev.job_id, label: "", state: "running", disposition: "with_run",
+                ports: ev.url ? [{ url: ev.url }] : [] };
+  const body = el("div", "job-port-body");
+  const done = (action) => {
+    card.classList.add("answered");
+    body.textContent = "";
+    body.appendChild(el("div", "sub", action === "keep" ? t("coder.jobs.keptNote")
+      : action === "stop" ? t("coder.jobs.stopped", { id: ev.job_id })
+      : t("coder.jobs.withRunNote")));
+  };
+  body.appendChild(buildCoderJobRow(job, done));
+  inner.appendChild(body);
+  card.appendChild(inner);
+  // The job's own record, when it can be read, replaces the event's view: it
+  // may be kept already (the session's or project's choice) or have ended.
+  (async () => {
+    try {
+      const r = await fetch(`/api/coder/jobs/${encodeURIComponent(ev.job_id)}`,
+                            { headers: authHeaders() });
+      if (!r.ok) {
+        if (r.status === 404) {
+          card.classList.add("answered");
+          body.textContent = "";
+          body.appendChild(el("div", "sub", t("coder.jobs.gone", { id: ev.job_id })));
+        }
+        return;
+      }
+      const rec = await r.json();
+      if (s.closed || !rec || rec.id !== ev.job_id) return;
+      body.textContent = "";
+      body.appendChild(buildCoderJobRow(rec, done));
+    } catch { /* the event's view stays; its buttons still work */ }
+  })();
+  return card;
+}
+
 /** Background work THIS session started (the REPL's /bg). An owner session can
  *  start background shell jobs and sub-agents and, until now, could enumerate
  *  them nowhere. */
@@ -3175,10 +3364,17 @@ export async function openBackgroundModal(s = activeSession()) {
         : emptyState("clock", t("coder.bg.unsupportedTitle"), t("coder.bg.unsupportedHint")));
     }
 
+    const reopen = () => { if (!s.closed) openBackgroundModal(s); };
     const section = (title, rows, cls) => {
       if (!rows.length) return;
       body.appendChild(el("h4", "media-sub-head", title));
       for (const j of rows) {
+        // A running shell job: its addresses, whether it is kept, and the
+        // keep / let go / stop buttons.
+        if (j.kind === "shell" && j.state === "running") {
+          body.appendChild(buildCoderJobRow(j, reopen));
+          continue;
+        }
         const card = el("div", "card");
         card.appendChild(el("div", "row", `${j.kind}  ${j.label}`));
         const bits = [j.id, `${Math.round(j.elapsed)}s`];
@@ -3198,6 +3394,17 @@ export async function openBackgroundModal(s = activeSession()) {
     };
     section(t("coder.bg.runningHeading"), running, "sub");
     section(t("coder.bg.finishedHeading"), done, "sub");
+
+    // Kept jobs of every session and terminal run on this server, which run
+    // until localm stops. A session whose key runs no commands gets the banner.
+    body.appendChild(el("h4", "media-sub-head", t("coder.jobs.heading")));
+    const keptBox = el("div", "coder-kept-jobs");
+    body.appendChild(keptBox);
+    if (data.supported) {
+      renderKeptJobs(keptBox, new Set(jobs.map((j) => j.id)), reopen);
+    } else {
+      keptBox.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
+    }
 
     // What the bounded table discarded: lost sub-agent results as a warning,
     // aged-out finished jobs (no longer checkable by id) as a note.

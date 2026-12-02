@@ -1070,7 +1070,25 @@ stop with the run. The agent is told the address and your answer, and starting t
 same command in the same folder again returns the running job. At most
 `coder_background_jobs_per_run` (4) jobs run per run or session and
 `coder_background_jobs_per_server` (12) per server. Every job stops when the localm
-server stops, and after a crash the server's crash watchdog stops them.
+server stops, and after a crash the server's crash watchdog stops them. Ctrl+C during
+a turn in the interactive session stops that session's jobs that are not kept and
+names the kept ones. At the start of a session the agent is told which jobs other runs
+left running in its folder, with their addresses, so it does not start a second copy.
+The agent stopping a kept job, or another run's, needs your approval of that exact
+call, also with `--yes`, and is refused in a run nobody watches.
+
+`localm coder jobs` lists the background jobs on every localm server of this home on
+this machine, kept ones first, with their address, the run that started them and
+their state. `localm coder jobs stop <id>` stops one and its process tree (`stop
+--all-kept` every kept job, `stop --all` every job), `keep <id>` keeps one until the
+server stops, `unkeep <id>` lets it stop with its run, `log <id> [-n LINES]` prints
+the last lines of its output (read from at most its last 64,000 characters; the
+server keeps the newest 256,000 characters of each stream), and `clear` takes the jobs that have ended out of the list. `--port` picks
+one server when several run, and `list --json` prints the list as JSON. A stop that
+fails, and a server that cannot be asked, exit 1. In the interactive session `/bg
+stop|keep|unkeep <id>` does the same, and the GUI's Background jobs dialog shows the
+session's jobs and the kept ones with Keep running, Let it stop with its run, and
+Stop; a job that opens a port shows the same buttons in the session.
 
 **Verification by exit code.** The agent's own "I am done" is not evidence, so localm
 judges a change by running a command and reading its exit code - the harness runs it,

@@ -480,7 +480,7 @@ class CoderSession:
         tool_call events are NOT forwarded here (children do not inherit
         on_event), so the card is the only place that attribution appears.
         """
-        from .display import exact_approval_required
+        from .display import exact_approval_reason, exact_approval_required
         exact = exact_approval_required()
         # Tools granted "always allow" earlier in the session skip the flow,
         # except for a call that needs an approval of its own.
@@ -509,6 +509,8 @@ class CoderSession:
             "agent": agent,
             # True when the approval covers this call only ("always allow" is ignored).
             "exact": exact,
+            # What this exact call does, for the card's banner; None for most.
+            "exact_reason": exact_approval_reason() if exact else None,
         })
         answered = pending.answered.wait(timeout=_confirm_timeout())
         with self._lock:

@@ -1205,6 +1205,9 @@ pre:hover .canvas-btn { opacity: 1; }
   margin: -4px 0 8px;
 }
 .confirm-card .asker .name { font-family: var(--mono); color: var(--text); }
+.confirm-card .exact-banner { margin: 0 0 8px; }
+.coder-job .actions { margin-top: 8px; }
+.coder-job .job-addresses { font-family: var(--mono); }
 .confirm-card pre.diff {
   background: var(--code-bg);
   border: 1px solid var(--border);

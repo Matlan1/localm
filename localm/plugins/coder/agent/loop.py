@@ -1186,6 +1186,17 @@ class _LoopMixin:
                     if interactive:
                         print_info("(background sub-agent finished)")
 
+                # At the session's first turn: the background jobs other runs
+                # left running in this folder.
+                if self.parent is None and not getattr(self, "_folder_jobs_noted", False):
+                    self._folder_jobs_noted = True
+                    from ..jobs_run import folder_jobs_note
+                    note = folder_jobs_note(self)
+                    if note:
+                        self._add_user(compose("[background job]\n", note))
+                        self._emit("info", text="background jobs already running "
+                                                "in this folder noted")
+
                 # The ports this run's background shell jobs opened, and whether
                 # the user kept them, at the same point.
                 if self.parent is None and self._has_shell_jobs():

@@ -16,6 +16,13 @@ the jobs it had to keep in its own process.
 - :func:`finish`: end the run: ask what is left to ask (when someone can
   answer), apply the choice to every other job, release the run, and return
   one line per job saying what became of it.
+- :func:`folder_jobs_note`: the session-start note naming the jobs other runs
+  left running in the folder.
+- :func:`interrupted`: the user interrupted the run: its jobs that are not kept
+  stop.
+- :func:`kept_kill_target`: the kept job (or another run's) a
+  ``kill_shell_job`` call would stop, for its exact approval.
+- :func:`user_action`: the user's own stop, keep or unkeep of a job (``/bg``).
 """
 
 from __future__ import annotations
@@ -76,9 +83,9 @@ def lifetime_text(rec: dict, agent=None) -> str:
     model: kept; stops with the run (the job cannot outlive the run, or the
     run is unattended, ``agent.job_questions`` False, and keep is not chosen);
     or stops unless the user keeps it."""
-    from .tools.shell import KEPT_STOP_HINT
+    from .tools.shell import kept_stop_hint
     if rec.get("disposition") == "keep":
-        return f"kept running by the user's choice; {KEPT_STOP_HINT}"
+        return f"kept running by the user's choice; {kept_stop_hint(rec.get('id'))}"
     if agent is not None and "_host" in rec and not _host_keeps(agent, rec["_host"]):
         return "stops when this run ends; it cannot be kept"
     if agent is not None and getattr(agent, "job_questions", None) is False:
@@ -204,8 +211,8 @@ def answer(agent, rec: dict, choice: str, scope: str = "job") -> str:
         return f"{rec['id']} stopped: {outcome}.{done}"
     host.set_disposition(rec["id"], choice)
     if choice == "keep":
-        from .tools.shell import KEPT_STOP_HINT
-        return f"{rec['id']} kept running; {KEPT_STOP_HINT}.{done}"
+        from .tools.shell import kept_stop_hint
+        return f"{rec['id']} kept running; {kept_stop_hint(rec['id'])}.{done}"
     return f"{rec['id']} stops when this run ends.{done}"
 
 
@@ -242,7 +249,7 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
     that was running, saying what became of it, plus one line when the server
     could not be reached. Never raises."""
     from .jobctl import log_stopped
-    from .tools.shell import KEPT_STOP_HINT
+    from .tools.shell import kept_stop_hint
     lines: list[str] = []
     try:
         if ask is not None:
@@ -288,7 +295,8 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
         urls = ", ".join(_urls(rec))
         what = f"{rec['id']} ({label}{', ' + urls if urls else ''})"
         if rec.get("disposition") == "keep":
-            lines.append(f"{what} kept running by your choice; {KEPT_STOP_HINT}")
+            lines.append(f"{what} kept running by your choice; "
+                         f"{kept_stop_hint(rec['id'])}")
         elif rec.get("id") in outcomes:
             outcome = outcomes[rec["id"]]
             why = ""
@@ -306,3 +314,185 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
                      f"ended from here: {problem}. The server stops them "
                      "itself shortly after this run ends, unless they were kept.")
     return lines
+
+
+def _same_folder(a, b) -> bool:
+    import os
+    try:
+        return (os.path.normcase(os.path.realpath(str(a)))
+                == os.path.normcase(os.path.realpath(str(b))))
+    except (OSError, ValueError):
+        return False
+
+
+def _owners_of(principal) -> set:
+    """The job owners of the live coder sessions *principal* opened."""
+    from .sessions import _live_managers, _live_managers_lock
+    with _live_managers_lock:
+        managers = list(_live_managers)
+    return {getattr(s.agent, "job_owner", None) for m in managers
+            for s in m.snapshot() if s.principal == principal} - {None}
+
+
+def folder_jobs(agent) -> list[dict]:
+    """The running shell jobs in *agent*'s folder that another run started and
+    that *agent*'s caller may see: on the localm server that holds the run's
+    jobs, or in this process. In a process that serves a localm server, a run
+    whose caller is not known (``agent.job_viewer`` None) is shown none. Raises
+    what the host raises."""
+    from .jobctl import ANY, host_of, list_jobs, server_running
+    owner = getattr(agent, "job_owner", None)
+    host = host_of(agent)
+    if getattr(host, "remote", False):
+        if getattr(host, "unusable", None):
+            return []
+        jobs = host.list(None)
+    else:
+        viewer = getattr(agent, "job_viewer", None)
+        if viewer is None:
+            if server_running():
+                return []
+            viewer = ANY
+        jobs = (list_jobs() if viewer is ANY
+                else list_jobs(principal=viewer, owners=_owners_of(viewer)))
+    return [j for j in jobs
+            if j.get("state") == "running" and j.get("owner") != owner
+            and _same_folder(j.get("cwd") or "", agent.cwd)]
+
+
+_FOLDER_JOBS_SHOWN = 8
+
+
+def folder_jobs_note(agent) -> Optional[str]:
+    """The session-start note for the model naming the background jobs already
+    running in its folder (:func:`folder_jobs`), or None when there are none
+    or they cannot be listed (logged at WARNING). Never raises."""
+    try:
+        jobs = folder_jobs(agent)
+    except Exception as e:                                  # noqa: BLE001
+        from localm.debuglog import logger
+        logger.warning("coder: the background jobs already running in %s could "
+                       "not be listed for the session start: %s", agent.cwd,
+                       getattr(e, "reason", e))
+        return None
+    if not jobs:
+        return None
+    parts = []
+    for rec in jobs[:_FOLDER_JOBS_SHOWN]:
+        urls = ", ".join(_urls(rec))
+        who = ("kept running by the user" if rec.get("disposition") == "keep"
+               else "started by another run")
+        parts.append(f"{rec.get('id')} `{_label(rec)}`"
+                     f"{' at ' + urls if urls else ''} ({who})")
+    more = (f" and {len(jobs) - _FOLDER_JOBS_SHOWN} more"
+            if len(jobs) > _FOLDER_JOBS_SHOWN else "")
+    return ("Background jobs already running in this folder, started outside "
+            f"this run: {'; '.join(parts)}{more}. Use their addresses instead of "
+            "starting a second copy on the same port. This run cannot stop them; "
+            "the user can, with: localm coder jobs stop <id>.")
+
+
+def interrupted(agent) -> list[str]:
+    """The user interrupted *agent*'s run (Ctrl+C): stop its running jobs that
+    are not kept, on every host that holds them. Returns one line per job
+    stopped, one per kept job that runs on (with how to stop it), and one when
+    the server could not be reached. Never raises."""
+    from .jobctl import log_stopped
+    from .tools.shell import kept_stop_hint
+    owner = getattr(agent, "job_owner", None)
+    try:
+        jobs, problem = run_jobs(agent)
+    except Exception as e:                                  # noqa: BLE001
+        jobs, problem = [], str(e)
+    by_id = {r.get("id"): r for r in jobs}
+    lines: list[str] = []
+    for host in _hosts(agent):
+        try:
+            # The run goes on after Ctrl+C, so it keeps its lease on the server.
+            stopped = (host.release(owner, keep_lease=True)
+                       if getattr(host, "remote", False) else host.release(owner))
+        except Exception as e:                              # noqa: BLE001
+            problem = str(getattr(e, "reason", e))
+            continue
+        log_stopped(stopped, "the user interrupted its run")
+        for job_id, outcome in stopped:
+            rec = by_id.get(job_id) or {}
+            what = f"{job_id} ({_label(rec)})" if rec.get("label") else str(job_id)
+            if outcome.startswith("kill FAILED"):
+                lines.append(f"{what} could not be stopped: {outcome}")
+            elif outcome.startswith("killed; "):
+                lines.append(f"{what} stopped, but {outcome[len('killed; '):]}")
+            else:
+                lines.append(f"{what} stopped")
+    for rec in jobs:
+        if rec.get("state") == "running" and rec.get("disposition") == "keep":
+            urls = ", ".join(_urls(rec))
+            lines.append(f"{rec['id']} ({_label(rec)}{', ' + urls if urls else ''}) "
+                         f"kept running by your choice; {kept_stop_hint(rec['id'])}")
+    if problem:
+        lines.append(f"The background jobs on the localm server could not be "
+                     f"stopped from here: {problem}. The server stops the ones "
+                     "that are not kept shortly after this run ends.")
+    return lines
+
+
+def kept_kill_target(agent, job_id) -> Optional[str]:
+    """The running job ``kill_shell_job(job_id)`` of *agent*'s run would stop,
+    named in words, when the user kept it running or another run started it
+    (a kept job a start of the same command handed to this run); else None.
+    A job whose state cannot be read is named as such."""
+    from .tools.shell import _find_job
+    owner = getattr(agent, "job_owner", None)
+    try:
+        job, _error = _find_job(str(job_id), owner, getattr(agent, "job_host", None))
+        if job is None or getattr(job, "kind", "shell") != "shell":
+            return None
+        st = job.status()
+    except Exception as e:                                  # noqa: BLE001
+        return (f"background job {job_id}, whose state could not be read "
+                f"({type(e).__name__}), so it may be one the user kept running")
+    if st.get("state") != "running":
+        return None
+    kept = st.get("disposition") == "keep"
+    if not kept and getattr(job, "owner", owner) == owner:
+        return None
+    urls = ", ".join(_urls(st))
+    why = "which the user kept running" if kept else "which another run started"
+    return (f"background job {st.get('id')} ({_label(st)}"
+            f"{', ' + urls if urls else ''}), {why}")
+
+
+ACTIONS = ("stop", "keep", "unkeep")
+
+
+def user_action(agent, job_id: str, action: str) -> str:
+    """Apply the user's own *action* (``stop``, ``keep`` or ``unkeep``) to the
+    job *job_id*, on the localm server that holds *agent*'s run's jobs or in
+    this process: any job there the run's caller may see. Returns what was
+    done, in words. Raises KeyError when no host has the job, ValueError for
+    an action that is not one, and passes on what the host raises."""
+    from .jobctl import host_of, local_jobs, log_stopped
+    from .tools.shell import kept_stop_hint
+    if action not in ACTIONS:
+        raise ValueError(f"action must be one of {', '.join(ACTIONS)}")
+    hosts = [host_of(agent)]
+    if hosts[0] is not local_jobs:
+        hosts.append(local_jobs)
+    for host in hosts:
+        if getattr(host, "remote", False) and getattr(host, "unusable", None):
+            continue
+        job = host.get(job_id)
+        if job is None or getattr(job, "kind", "shell") != "shell":
+            continue
+        if action == "stop":
+            outcome = host.stop(job)
+            log_stopped([(job_id, outcome)], "the user stopped it")
+            return f"{job_id}: {outcome}"
+        if action == "keep" and not getattr(host, "keeps", True):
+            why = getattr(host, "why", None) or "No localm server holds this job"
+            return (f"{job_id} cannot be kept: {why}, so it stops when this run "
+                    "ends.")
+        host.set_disposition(job_id, "keep" if action == "keep" else "with_run")
+        return (f"{job_id} kept running; {kept_stop_hint(job_id)}" if action == "keep"
+                else f"{job_id} stops when the run that started it ends")
+    raise KeyError(job_id)

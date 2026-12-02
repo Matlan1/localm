@@ -588,7 +588,13 @@ BACKGROUND_LIFETIME_NOTE = (
 )
 
 # How the user stops a kept job; named in the record and in the model's notes.
-KEPT_STOP_HINT = "it stops when the localm server stops (localm stop)"
+KEPT_STOP_HINT = ("it runs until the localm server stops; stop it sooner with: "
+                  "localm coder jobs stop {job_id}")
+
+
+def kept_stop_hint(job_id) -> str:
+    """:data:`KEPT_STOP_HINT` for the job *job_id*."""
+    return KEPT_STOP_HINT.format(job_id=job_id)
 
 
 def _port_text(port: dict) -> str:
@@ -704,17 +710,17 @@ def tool_run_shell_background(
         if job.disposition == "keep":
             from ..jobctl import share
             share(_owner, job.id)
-            kept = f" The user kept it running: {KEPT_STOP_HINT}."
+            kept = f" The user kept it running: {kept_stop_hint(job.id)}."
         notes.insert(0, f"This command already runs in this folder as {job.id}; "
                         f"nothing new was started. Do not start a second copy.{kept}")
     elif how.get("inherited_keep"):
         notes.insert(0, "The user kept an earlier copy of this command, so this "
-                        f"one is kept too: {KEPT_STOP_HINT}.")
+                        f"one is kept too: {kept_stop_hint(job.id)}.")
     elif job.disposition == "keep":
         where = {"session": "for this session", "project": "for this project",
                  "setting": "in their settings"}[level]
         notes.insert(0, f"The user chose {where} to keep background jobs, so this "
-                        f"one is kept: {KEPT_STOP_HINT}.")
+                        f"one is kept: {kept_stop_hint(job.id)}.")
     extra = "".join(f"\n<note>{n}</note>" for n in notes)
     return ToolResult(
         ok=True,
@@ -778,7 +784,8 @@ def tool_kill_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
         if fresh is not None:
             job = fresh
     else:
-        outcome = job.kill()
+        from .. import jobctl
+        outcome = jobctl.stop(job)
     if getattr(job, "kind", "") == "agent":
         # A background sub-agent has no process output; its status is the
         # check_agent_job text.

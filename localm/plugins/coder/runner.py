@@ -84,6 +84,8 @@ _DENIED_REASONS = {
                 "run cannot give"),
     "unconfirmable": ("the tool needs a confirmation an unattended run cannot "
                       "give"),
+    "kept-job": ("stopping a background job the user kept running needs the "
+                 "user's approval, which an unattended run cannot give"),
 }
 
 

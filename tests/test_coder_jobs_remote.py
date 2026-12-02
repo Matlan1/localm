@@ -103,7 +103,7 @@ class _CliSide(jobctl.LocalJobs):
     def ids(self):
         return []
 
-    def release(self, owner):
+    def release(self, owner, *, keep_lease=False):
         return []
 
 
