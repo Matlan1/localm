@@ -145,7 +145,7 @@ def _run_coder(port: int, home: Path, proj: Path):
                PYTHONPATH=str(REPO))
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.json").write_text(json.dumps(
-        {"update_url": "", "bugreport_upload_url": ""}), encoding="utf-8")
+        {"mode": "full", "update_url": "", "bugreport_upload_url": ""}), encoding="utf-8")
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     installed = subprocess.run(
         [sys.executable, "-m", "localm", "plugin", "install", "coder"],
