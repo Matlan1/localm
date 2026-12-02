@@ -35,7 +35,7 @@ def _auto_backend() -> str:
     ``setup-llama`` and setup.bat / setup.sh can never drift:
 
       NVIDIA, any OS -> cuda (self-contained build + runtime fetch on both
-      Windows and Linux, peak performance); AMD on Windows (RX 6000 / unknown)
+      Windows and Linux, peak performance); AMD on Windows (RX 6000 / 7000 / 9000)
       -> the self-contained ROCm build; AMD elsewhere with a system ROCm/HIP
       toolkit detected -> hip; Intel on Windows -> sycl (self-contained);
       Apple Silicon -> metal; every other GPU (Intel on Linux, AMD with no

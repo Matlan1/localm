@@ -1438,10 +1438,10 @@
                   <option value="vulkan" data-i18n="settings.runtime.optVulkan">vulkan - any GPU vendor, via the display driver</option>
                   <option value="cuda" data-i18n="settings.runtime.optCuda">cuda - NVIDIA</option>
                   <option value="sycl" data-i18n="settings.runtime.optSycl">sycl - Intel</option>
-                  <option value="hip" data-i18n="settings.runtime.optHip">hip - AMD, with a system ROCm/HIP toolkit</option>
+                  <option value="hip" data-i18n="settings.runtime.optHip">hip - AMD ROCm/HIP (Linux: needs a system ROCm toolkit)</option>
                   <option value="cpu" data-i18n="settings.runtime.optCpu">cpu - no GPU</option>
                   <option value="metal" data-i18n="settings.runtime.optMetal">metal - Apple Silicon</option>
-                  <option value="amd-rocm" data-i18n="settings.runtime.optAmdRocm">amd-rocm - AMD RX 6000, self-contained</option>
+                  <option value="amd-rocm" data-i18n="settings.runtime.optAmdRocm">amd-rocm - AMD RX 6000/7000/9000, self-contained</option>
                 </select>
                 <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. Changing this re-downloads the runtime. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. Your pick is never swapped silently if it turns out not to load here.</div>
                 <label for="runtime-tag" data-i18n="settings.runtime.buildLabel">Build</label>

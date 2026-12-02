@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -199,12 +200,23 @@ def install_args(extras_csv: str, root=".") -> list | None:
     return sync_args(e.strip() for e in extras_csv.split(",") if e.strip())
 
 
-# Backend menu order, with each label; a dict maps a platform to its own label.
-BACKENDS: tuple = (
+def _amd_rocm_label(plat: str | None) -> str:
+    """The amd-rocm label: the detected card's family on this machine (*plat*
+    None), every family in ``hwdetect.AMD_ROCM_FAMILIES`` for a named platform
+    or when no family is detected."""
+    hw = _hw()
+    family = hw.amd_gfx_family(hw.detect().gpu_names) if plat is None else ""
+    return hw.amd_rocm_label(family)
+
+
+# Backend menu order, with each label; a dict maps a platform to its own label
+# and a function of the platform (None for this machine) computes it.
+BACKENDS: tuple[tuple[str, str | dict[str, str] | Callable[[str | None], str]], ...] = (
     ("vulkan", "any GPU (AMD/NVIDIA/Intel), no vendor toolkit"),
     ("cuda", "NVIDIA, peak performance (fetches the CUDA runtime for you)"),
-    ("hip", "AMD ROCm/HIP, peak performance (needs the ROCm runtime)"),
-    ("amd-rocm", "AMD RX 6000 (gfx103X), self-contained"),
+    ("hip", {"win32": "AMD ROCm/HIP, peak performance (fetches the ROCm libraries for you)",
+             "": "AMD ROCm/HIP, peak performance (needs the ROCm runtime)"}),
+    ("amd-rocm", _amd_rocm_label),
     ("sycl", {"win32": "Intel GPU (incl. integrated), often faster than Vulkan, self-contained",
               "": "Intel GPU (incl. integrated), often faster than Vulkan "
                   "(needs a system oneAPI install)"}),
@@ -228,6 +240,8 @@ def backend_label(key: str, plat: str | None = None) -> str:
     if key == OWN:
         return OWN_LABEL
     label = dict(BACKENDS)[key]
+    if callable(label):
+        return label(plat)
     if isinstance(label, dict):
         plat = plat if plat is not None else _hw().platform_key()
         return label.get(plat, label[""])

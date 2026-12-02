@@ -20,9 +20,10 @@ binary this machine can run), before falling back to vulkan:
     present (``_rocm_toolkit_present`` - the same ``rocminfo``/``rocm-smi``/
     ``/opt/rocm`` signal ``detect()`` probes for vendor identification), else
     ``vulkan``. ``hip`` is a real downloadable prebuilt binary on both platforms
-    (``setup_llama._BACKEND_ASSETS``). gfx103X on Windows keeps the
-    self-contained ``amd-rocm`` bundle regardless, since it needs no system
-    toolkit at all and so beats ``hip`` even when both are viable.
+    (``setup_llama._BACKEND_ASSETS``). On Windows a card of a family in
+    ``AMD_ROCM_FAMILIES`` (RX 6000 / 7000 / 9000) takes the self-contained
+    ``amd-rocm`` bundle regardless, since it needs no system toolkit at all and
+    so beats ``hip`` even when both are viable.
   * Intel, Windows -> ``sycl``: the Windows SYCL build is self-contained
     (bundles the whole oneAPI/Level-Zero runtime, only the GPU driver is
     needed). Intel, Linux -> ``vulkan``: the Linux SYCL build needs a separate
@@ -310,23 +311,44 @@ def _rocm_toolkit_present() -> bool:
     return False
 
 
+#: The AMD GPU families the self-contained ``amd-rocm`` build covers: the
+#: ``amd_gfx_family()`` name -> (adapter-name marker, RX series number, lemonade-sdk
+#: asset tag). Most recent family first, so "rx 9" and "rx 7" win over "rx 6".
+#: ``setup_llama.pins._AMD_ROCM_ASSET_TAG`` is derived from it, the install
+#: recommendation and the ``amd-rocm`` menu label read it, and
+#: tests/test_setup_amd_rocm_families.py fails when a family is missing from any.
+AMD_ROCM_FAMILIES: dict[str, tuple[str, str, str]] = {
+    "gfx120x": ("rx 9", "9000", "gfx120X"),
+    "gfx110x": ("rx 7", "7000", "gfx110X"),
+    "gfx103x": ("rx 6", "6000", "gfx103X"),
+}
+
+
 def amd_gfx_family(names: str) -> str:
-    """Best-effort AMD GPU family from the adapter name, used to pick a Windows
-    PyTorch ROCm wheel source. Coarse and conservative - an unrecognised AMD card
-    returns "". Families (checked most-recent first so "rx 9"/"rx 7" win):
-      * "gfx120x" - RDNA4 / RX 9000 (Navi 4x)
-      * "gfx110x" - RDNA3 / RX 7000 (Navi 3x)
-      * "gfx103x" - RDNA2 / RX 6000 (Navi 2x) -> localm's bundled self-contained build
+    """Best-effort AMD GPU family from the adapter name, used to pick the
+    amd-rocm build and a Windows PyTorch ROCm wheel source. Coarse and
+    conservative - an unrecognised AMD card returns "". The families are
+    ``AMD_ROCM_FAMILIES``: "gfx120x" (RDNA4, RX 9000), "gfx110x" (RDNA3, RX 7000)
+    and "gfx103x" (RDNA2, RX 6000), checked most-recent first.
     RDNA1 (RX 5000) and older return "" - no current prebuilt Windows ROCm wheel.
     """
     n = names or ""
-    if "rx 9" in n:
-        return "gfx120x"
-    if "rx 7" in n:
-        return "gfx110x"
-    if "rx 6" in n:
-        return "gfx103x"
+    for family, (marker, _series, _tag) in AMD_ROCM_FAMILIES.items():
+        if marker in n:
+            return family
     return ""
+
+
+def amd_rocm_label(family: str = "") -> str:
+    """The menu label of the ``amd-rocm`` backend for *family*, or for every
+    family in ``AMD_ROCM_FAMILIES`` when *family* is not one of them."""
+    fam = AMD_ROCM_FAMILIES.get(family)
+    if fam is not None:
+        return f"AMD RX {fam[1]} ({fam[2]}), self-contained"
+    rows = sorted(AMD_ROCM_FAMILIES.values(), key=lambda v: v[1])
+    series = "/".join(v[1] for v in rows)
+    tags = "/".join(v[2].removeprefix("gfx") for v in rows)
+    return f"AMD RX {series} (gfx{tags}), self-contained"
 
 
 def recommended_install_backend(det: Detection | None = None) -> str:
@@ -339,14 +361,15 @@ def recommended_install_backend(det: Detection | None = None) -> str:
         out-of-the-box with no CUDA Toolkit on either, and setup-llama's driver
         preflight + load-test fall back to vulkan if the driver is too old or the
         build fails to load)
-      * AMD, Windows, RX 6000 / unknown       -> amd-rocm  (self-contained gfx103X
-        build; needs no system toolkit at all, so it wins even when a system ROCm
-        install is ALSO present)
+      * AMD, Windows, a family in AMD_ROCM_FAMILIES (RX 6000 / 7000 / 9000)
+                                              -> amd-rocm  (self-contained build of
+        that family; needs no system toolkit at all, so it wins even when a system
+        ROCm install is ALSO present)
       * AMD, any OS, elsewhere, WITH a working system ROCm/HIP toolkit detected
         (see ``_rocm_toolkit_present``)       -> hip       (a real downloadable
         prebuilt binary on both platforms - see ``setup_llama._BACKEND_ASSETS`` -
-        that needs this toolkit to load; covers Linux AMD and Windows
-        gfx110X/gfx120X, where no SELF-CONTAINED build exists)
+        that needs this toolkit to load on Linux; covers Linux AMD and a Windows
+        AMD card of a family outside AMD_ROCM_FAMILIES)
       * AMD, any OS, elsewhere, WITHOUT a detected toolkit -> vulkan (the vendor
         path cannot run here)
       * Intel, Windows                        -> sycl      (self-contained -
@@ -355,8 +378,8 @@ def recommended_install_backend(det: Detection | None = None) -> str:
       * Intel, Linux                          -> vulkan    (the Linux sycl
         build needs a separate system oneAPI install, so it stays an explicit
         opt-in menu pick)
-    The self-contained ROCm bundle is gfx103X + Windows only; self-contained CUDA
-    is both-OS, so only the AMD gfx103X case is narrowed to Windows.
+    The self-contained ROCm bundle is Windows only; self-contained CUDA is
+    both-OS, so only the AMD case is narrowed to Windows.
 
     A pick with no prebuilt build for this machine's CPU architecture (see
     ``has_prebuilt``) becomes vulkan when that has one, else cpu: an Intel Mac
@@ -382,7 +405,7 @@ def _hardware_install_backend(d: Detection) -> str:
     if "nvidia" in d.vendors:
         return "cuda"
     if d.vendors == ["amd"]:
-        if sys.platform == "win32" and amd_gfx_family(d.gpu_names) == "gfx103x":
+        if sys.platform == "win32" and amd_gfx_family(d.gpu_names) in AMD_ROCM_FAMILIES:
             return "amd-rocm"
         if _rocm_toolkit_present():
             return "hip"
