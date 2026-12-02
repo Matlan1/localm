@@ -42,6 +42,13 @@ def test_many_doctype_openers_do_not_go_quadratic() -> None:
         ("x.yaml", "a:" + " " * 150_000 + "x"),
         ("x.js", "$" * 150_000 + "/"),
         ("x.html", "<script>" + "<" * 150_000),
+        ("x.jsx", "'" + "\\'" * 20_000),
+        ("x.tsx", "'" + "\\'" * 20_000),
+        ("x.jsx", "<p>" + "it's " * 40_000),
+        ("x.rs", "a#" * 200_000),
+        ("x.c", "a#" * 200_000),
+        ("x.c", "#define A \\\n" * 40_000),
+        ("x.c", "#define A\n" * 40_000),
     ],
 )
 def test_hostile_text_stays_fast(name: str, text: str) -> None:
@@ -60,7 +67,7 @@ def test_skip_quoted_matches_the_old_string_regexes() -> None:
             text = _rand(rng, "x ", 3) + quote + body
             j = text.index(quote)
             m = old.match(text, j)
-            assert cutoff._skip_quoted(text, j) == (m.end() if m else -1), text
+            assert cutoff._skip_quoted(text, j)[0] == (m.end() if m else -1), text
 
 
 def test_block_scalar_header_matches_the_old_regex() -> None:
@@ -93,3 +100,49 @@ def test_raw_text_elements_still_end_at_their_closing_tag() -> None:
     assert cutoff.unclosed_end(Path("a.html"), "<script>if (a < b) {}</SCRIPT><p>x</p>") is None
     assert cutoff.unclosed_end(Path("a.html"), "<style>a { }") == "a <style> element opened on line 1"
     assert cutoff.unclosed_end(Path("a.xml"), '<!DOCTYPE a [<!ENTITY e "x">]><a>') is None
+
+
+def test_only_blank_before_matches_the_old_line_start_check() -> None:
+    rng = random.Random(4715)
+    for _ in range(4000):
+        text = _rand(rng, "a \t\r\n#", 12) + "#"
+        j = len(text) - 1
+        line_start = text.rfind("\n", 0, j) + 1
+        assert cutoff._only_blank_before(text, j) == (not text[line_start:j].strip()), text
+
+
+def test_skip_directive_matches_the_old_continuation_check() -> None:
+    def old(text: str, i: int) -> int:
+        n = len(text)
+        while True:
+            eol = text.find("\n", i)
+            if eol == -1:
+                return n
+            if text[:eol].rstrip("\r").endswith("\\"):
+                i = eol + 1
+                continue
+            return eol
+
+    rng = random.Random(4716)
+    for _ in range(4000):
+        text = _rand(rng, "a\\\r\n ", 14)
+        i = rng.randint(0, len(text))
+        assert cutoff._skip_directive(text, i) == old(text, i), (text, i)
+
+
+@pytest.mark.parametrize("suffix", [".jsx", ".tsx", ".js", ".c", ".rs", ".java"])
+def test_unclosed_quote_memo_never_changes_the_result(
+    suffix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = random.Random(4717)
+    samples = [_rand(rng, "'\"\\\n{}()<>a ", 24) for _ in range(3000)]
+    expected = [cutoff.unclosed_end(Path("x" + suffix), t) for t in samples]
+    real = cutoff._skip_quoted
+
+    def without_memo(text: str, j: int) -> tuple[int, int]:
+        end, _ = real(text, j)
+        return end, 0
+
+    monkeypatch.setattr(cutoff, "_skip_quoted", without_memo)
+    for text, want in zip(samples, expected, strict=True):
+        assert cutoff.unclosed_end(Path("x" + suffix), text) == want, text

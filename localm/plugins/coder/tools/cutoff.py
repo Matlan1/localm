@@ -85,10 +85,13 @@ _REGEX_KEYWORDS = frozenset((
 _PAIRS = {")": "(", "]": "[", "}": "{"}
 
 
-def _skip_quoted(text: str, j: int) -> int:
-    """End index of the single-line string whose opening quote is at *j*
-    (a backslash escapes any character), or -1 when it does not close on its
-    own line."""
+def _skip_quoted(text: str, j: int) -> tuple[int, int]:
+    """Scan the single-line string whose opening quote is at *j* (a backslash
+    escapes any character). Returns ``(end, stop)``: *end* is the index after
+    the closing quote, or -1 when it does not close on its own line; *stop* is
+    where the scan ended. When *end* is -1, a later quote of the same kind
+    before *stop* cannot close either, because it lies inside the same escape
+    pairs."""
     quote = text[j]
     run = _QUOTED_RUN[quote]
     n = len(text)
@@ -98,13 +101,22 @@ def _skip_quoted(text: str, j: int) -> int:
         assert m is not None
         k = m.end()
         if k >= n:
-            return -1
+            return -1, n
         c = text[k]
         if c == quote:
-            return k + 1
+            return k + 1, k
         if c != "\\":
-            return -1
+            return -1, k
         k += 2
+
+
+def _only_blank_before(text: str, j: int) -> bool:
+    """True when nothing but whitespace sits between the start of *j*'s line
+    and *j*."""
+    k = j - 1
+    while k >= 0 and text[k] != "\n" and text[k].isspace():
+        k -= 1
+    return k < 0 or text[k] == "\n"
 
 
 def _trailing_identifier(text: str, k: int) -> str:
@@ -167,7 +179,10 @@ def _skip_directive(text: str, i: int) -> int:
         eol = text.find("\n", i)
         if eol == -1:
             return n
-        if text[:eol].rstrip("\r").endswith("\\"):
+        k = eol - 1
+        while k >= 0 and text[k] == "\r":
+            k -= 1
+        if k >= 0 and text[k] == "\\":
             i = eol + 1
             continue
         return eol
@@ -179,6 +194,7 @@ def _scan_clike(text: str, lang: _Lang) -> Optional[str]:
     n = len(text)
     stack: list[tuple[str, int]] = []
     i = 0
+    unclosed_squote_before = 0
     while i < n:
         top = stack[-1][0] if stack else ""
         if top == "`":
@@ -230,8 +246,7 @@ def _scan_clike(text: str, lang: _Lang) -> Optional[str]:
             i = j + 1
             continue
         if c == "#":
-            line_start = text.rfind("\n", 0, j) + 1
-            if lang.preproc and not text[line_start:j].strip():
+            if lang.preproc and _only_blank_before(text, j):
                 i = _skip_directive(text, j)
                 continue
             if "#" in lang.line_comments and text[j + 1:j + 2] != "[":
@@ -247,7 +262,7 @@ def _scan_clike(text: str, lang: _Lang) -> Optional[str]:
                     return f"a string opened on line {_line(text, j)}"
                 i = k + 3
                 continue
-            end = _skip_quoted(text, j)
+            end, _ = _skip_quoted(text, j)
             if end >= 0:
                 i = end
                 continue
@@ -256,10 +271,12 @@ def _scan_clike(text: str, lang: _Lang) -> Optional[str]:
             raise _Unreadable
         if c == "'":
             if lang.squote == "string":
-                end = _skip_quoted(text, j)
-                if end >= 0:
-                    i = end
-                    continue
+                if j >= unclosed_squote_before:
+                    end, stop = _skip_quoted(text, j)
+                    if end >= 0:
+                        i = end
+                        continue
+                    unclosed_squote_before = stop
                 if lang.jsx:
                     i = j + 1
                     continue
