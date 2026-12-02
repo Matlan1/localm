@@ -547,7 +547,7 @@ def _stage_hw(payload: dict) -> dict:
     from localm import setup_llama as sl
     det = hwdetect.detect()
     return {"vendors": list(det.vendors), "gpu_names": det.gpu_names.strip(),
-            "amd_gfx_family": hwdetect.amd_gfx_family(det.gpu_names),
+            "amd_gfx_family": hwdetect.amd_family(det),
             "probe_ok": det.probe_ok, "probe_error": det.probe_error,
             "localm_file": localm.__file__, "home_dir": str(config.home_dir()),
             "runtime_lib": str(sl._repo_runtime_lib()), "tmp_dir": _tempfile.gettempdir(),

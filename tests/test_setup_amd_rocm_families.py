@@ -10,11 +10,17 @@ from localm.hwdetect import Detection
 from localm.setup_llama import pins
 
 FAMILIES = sorted(pins._AMD_ROCM_ASSET_TAG)
+NAMED = [f for f in FAMILIES if hwdetect.AMD_ROCM_FAMILIES[f].markers]
 
 
 def _card(family: str) -> str:
-    marker = hwdetect.AMD_ROCM_FAMILIES[family][0]
-    return f"amd radeon {marker}70 xt"
+    return f"amd radeon {hwdetect.AMD_ROCM_FAMILIES[family].markers[0]}70 xt"
+
+
+def _detection(family: str) -> Detection:
+    fam = hwdetect.AMD_ROCM_FAMILIES[family]
+    return Detection(vendors=["amd"], gpu_names="amd radeon(tm) graphics",
+                     gpu_archs=[fam.archs[-1]])
 
 
 def _windows(monkeypatch, toolkit: bool = False) -> None:
@@ -26,20 +32,26 @@ def _windows(monkeypatch, toolkit: bool = False) -> None:
 def test_the_pins_and_the_detection_table_name_the_same_families():
     assert set(pins._AMD_ROCM_ASSET_TAG) == set(hwdetect.AMD_ROCM_FAMILIES)
     for family, tag in pins._AMD_ROCM_ASSET_TAG.items():
-        assert tag == hwdetect.AMD_ROCM_FAMILIES[family][2]
+        assert tag == hwdetect.AMD_ROCM_FAMILIES[family].tag
+
+
+@pytest.mark.parametrize("family", NAMED)
+def test_every_named_family_is_recognised_from_its_card_name(family):
+    assert hwdetect.amd_gfx_family(_card(family)) == family
 
 
 @pytest.mark.parametrize("family", FAMILIES)
-def test_every_pinned_family_is_recognised_from_its_card_name(family):
-    assert hwdetect.amd_gfx_family(_card(family)) == family
+def test_every_pinned_family_is_recognised_from_its_chip(family):
+    for arch in hwdetect.AMD_ROCM_FAMILIES[family].archs:
+        assert hwdetect.family_of_arch(arch) == family
+    assert hwdetect.amd_family(_detection(family)) == family
 
 
 @pytest.mark.parametrize("toolkit", [False, True])
 @pytest.mark.parametrize("family", FAMILIES)
 def test_every_pinned_family_is_recommended_amd_rocm_on_windows(monkeypatch, family, toolkit):
     _windows(monkeypatch, toolkit)
-    det = Detection(vendors=["amd"], gpu_names=_card(family))
-    assert hwdetect.recommended_install_backend(det) == "amd-rocm"
+    assert hwdetect.recommended_install_backend(_detection(family)) == "amd-rocm"
 
 
 @pytest.mark.parametrize("family", FAMILIES)
@@ -55,7 +67,7 @@ def test_the_amd_rocm_label_names_the_given_family(family):
 @pytest.mark.parametrize("family", FAMILIES)
 def test_the_cli_menu_labels_amd_rocm_from_the_detected_card(monkeypatch, capsys, family):
     _windows(monkeypatch)
-    det = Detection(vendors=["amd"], gpu_names=_card(family))
+    det = _detection(family)
     monkeypatch.setattr(hwdetect, "detect", lambda: det)
     assert setup_spec.main(["backend-menu", "amd-rocm"]) == 0
     first = capsys.readouterr().out.splitlines()[0]
@@ -105,5 +117,4 @@ def test_no_amd_rocm_recommendation_off_windows(monkeypatch, family):
     monkeypatch.setattr(hwdetect.sys, "platform", "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
     monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: False)
-    det = Detection(vendors=["amd"], gpu_names=_card(family))
-    assert hwdetect.recommended_install_backend(det) == "vulkan"
+    assert hwdetect.recommended_install_backend(_detection(family)) == "vulkan"

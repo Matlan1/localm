@@ -1134,7 +1134,8 @@ else
   # one that would silently install kernel-less torch on a Blackwell card.
   cudaspec="$(.venv/bin/python -m localm.hwdetect torch-args cuda 2>/dev/null)"
   say "    NVIDIA CUDA:       uv pip install -p .venv ${cudaspec:-torch torchvision --torch-backend=cu126}"
-  say "    AMD ROCm (Linux):  uv pip install -p .venv torch torchvision --torch-backend=rocm6.2"
+  rocmspec="$(.venv/bin/python -m localm.hwdetect torch-args hip 2>/dev/null)"
+  say "    AMD ROCm (Linux):  uv pip install -p .venv ${rocmspec:-torch torchvision --torch-backend=rocm7.2}"
   say "    Intel Arc / XPU:   uv pip install -p .venv torch torchvision --torch-backend=xpu"
 fi
 

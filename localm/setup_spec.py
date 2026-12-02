@@ -206,7 +206,7 @@ def detected_amd_family() -> str:
     hardware detection on every call: an entry point calls it once and passes
     the result to ``backend_menu`` / ``backend_label``, which never detect."""
     hw = _hw()
-    return hw.amd_gfx_family(hw.detect().gpu_names)
+    return hw.amd_family(hw.detect())
 
 
 def _amd_rocm_label(family: str) -> str:

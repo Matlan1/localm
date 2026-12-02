@@ -215,13 +215,23 @@ def test_torch_spec_intel_is_xpu(monkeypatch):
 
 
 def test_torch_spec_amd_linux_is_upstream_rocm(monkeypatch):
-    """Linux AMD -> upstream ROCm wheels (broad gfx). ComfyUI gets ROCm torch on
-    AMD even though the llama runtime uses vulkan there."""
+    """Linux AMD of no family AMD publishes wheels for -> upstream ROCm wheels.
+    ComfyUI gets ROCm torch on AMD even though the llama runtime uses vulkan
+    there."""
+    from localm.media import managed_comfy_fresh as fresh
+    monkeypatch.setattr(sys, "platform", "linux")
+    spec = fresh.comfy_torch_spec(_det(["amd"], "AMD Radeon RX 5700"))
+    assert spec.variant == "rocm"
+    assert spec.index_url == "https://download.pytorch.org/whl/rocm7.2"
+
+
+def test_torch_spec_amd_linux_family_is_its_amd_index(monkeypatch):
+    """Linux AMD of a family AMD publishes wheels for -> that family's index."""
     from localm.media import managed_comfy_fresh as fresh
     monkeypatch.setattr(sys, "platform", "linux")
     spec = fresh.comfy_torch_spec(_det(["amd"], "AMD Radeon RX 6800"))
     assert spec.variant == "rocm"
-    assert spec.index_url == "https://download.pytorch.org/whl/rocm6.2"
+    assert spec.index_url == "https://repo.amd.com/rocm/whl/gfx103X-all/"
 
 
 def test_torch_spec_amd_gfx110x_windows_is_rocm_win(monkeypatch):
