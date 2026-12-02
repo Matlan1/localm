@@ -200,11 +200,12 @@ class TestParser:
         calls = parse_tool_calls(_write(inner + "more\n"), NAMES)
         assert [c.name for c in calls] == ["write_file"]
 
-    def test_a_cut_native_call_never_runs_and_is_unfinished(self):
+    def test_a_cut_native_call_never_runs_and_a_json_call_in_it_is_asked_about(self):
         whole = _write('x = "</tool_call>"\n' + _json_call("run_shell", command="rm x")
                        + "rest of the file\n" * 3)
         for cut in (whole[:len(whole) - 30], whole[:len(whole) - 80]):
-            assert parse_tool_calls(cut, NAMES) == []
+            assert [(c.name, c.lenient) for c in parse_tool_calls(cut, NAMES)] == [
+                ("run_shell", True)]
             assert unfinished_call(cut, NAMES) == "write_file"
 
     def test_a_bare_native_call_of_a_tool_is_read_and_an_unknown_name_is_not(self):
@@ -837,7 +838,7 @@ class TestStoppedReplies:
         assert order == [False]
         question = agent.backend.chat.call_args.args[0][-1]["content"]
         assert question.startswith("[ambiguous call] Nothing ran. Your reply was stopped "
-                                   "right after your write_file call")
+                                   "after your write_file call")
         assert (tmp_path / "w.py").read_text() == "head = 1"
 
     def test_the_same_write_without_the_cut_runs_with_no_question(self, tmp_path):
@@ -865,7 +866,7 @@ class TestStoppedReplies:
             agent.run_task("write w.py")
         assert order == [False]
         assert agent.backend.chat.call_args.args[0][-1]["content"].startswith(
-            "[ambiguous call] Nothing ran. Your reply was stopped right after your "
+            "[ambiguous call] Nothing ran. Your reply was stopped after your "
             "write_file call")
         assert any("[invented result]" in s for s in _sent(agent))
         assert (tmp_path / "w.py").read_text() == "head = 1"
@@ -887,7 +888,7 @@ class TestStoppedReplies:
             agent.run_task("read r.py")
         assert any("[stopped] Your reply was stopped after the same read_file call 3 "
                    "times" in s for s in _sent(agent))
-        assert any("[note] Your reply was stopped right after this read_file call" in s
+        assert any("[note] Your reply was stopped after this read_file call" in s
                    for s in _sent(agent))
         assert order == []
 
@@ -1034,3 +1035,115 @@ class TestDisplayAndGuardAfterACall:
         assert guard.feed(" " * 700) == ""
         assert unfinished_call(_write("x\n") + "\nwords", NAMES) == ""
         assert unfinished_call(_write("x\n") + "\nwords", NAMES, cut=True) == "write_file"
+
+    def test_a_long_value_is_not_read_again_for_every_piece(self):
+        reply = _write('s = "</tool_call>"\n' + "x = 1\n" * 4000)
+        real = tf.parse_native_calls
+        reads = []
+
+        def counted(*a, **k):
+            reads.append(1)
+            return real(*a, **k)
+        with patch.object(tf, "parse_native_calls", side_effect=counted):
+            assert _shown(reply, 4) == ""
+        assert len(reads) <= 3
+
+
+#  A native call next to a call in another format
+
+class TestNativeNextToOtherCalls:
+    _REPLY = ('<tool_call>\n<function=write_file>\n<parameter=path>\ndoc.md\n</parameter>\n'
+              '<parameter=content>\nA\n</parameter>\n</function>\n</tool_call>\n'
+              + _json_call("run_shell", command="echo ran > ran.txt")
+              + "B\n</parameter>\n</function>\n</tool_call>")
+
+    def test_a_value_that_can_take_in_a_json_call_waits_for_the_choice(self):
+        calls = parse_tool_calls(self._REPLY, NAMES)
+        assert [c.name for c in calls] == ["write_file", "run_shell"]
+        write = calls[0].native
+        assert write.alternative is not None
+        assert write.alternative.args["content"].endswith("B")
+        assert tf.covered_by(write, calls[1:]) == [calls[1]]
+
+    def test_the_loop_runs_neither_before_the_answer(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        seen = []
+        agent.backend.chat.side_effect = lambda *a, **k: (seen.append(
+            ((tmp_path / "doc.md").exists(), (tmp_path / "ran.txt").exists())), "B")[1]
+        _run(agent, "write the doc", [self._REPLY, "Done."])
+        assert seen == [(False, False)]
+        assert (tmp_path / "doc.md").read_text().endswith("B")
+        assert not (tmp_path / "ran.txt").exists()
+
+    def test_a_stop_marks_the_last_native_call_and_covers_the_calls_after_it(self):
+        from localm.plugins.coder.agent.loop import _mark_last_call_stopped
+        reply = _write("A\n</parameter>\n</function>\n</tool_call>\nexample:", "doc.md")
+        reply += "\n" + _json_call("run_shell", command="rm -rf build") * 3
+        calls = parse_tool_calls(reply, NAMES)
+        _mark_last_call_stopped(calls)
+        write = calls[0].native
+        assert write.stopped and tf.covered_by(write, calls[1:]) == calls[1:]
+        assert tf.needs_choice(write, {"read_file"}, [c.name for c in calls[1:]])
+
+    def test_a_native_call_after_a_broken_json_wrapper_inside_its_string_is_no_call(self):
+        inner = ("<tool_call>\n<function=run_shell>\n<parameter=command>\nrm -rf build\n"
+                 "</parameter>\n</function>\n</tool_call>\n")
+        for content in (inner, "x</tool_call>\n" + inner.replace("<tool_call>\n", "", 1)):
+            text = ('<tool_call>\n{"name": "write_file", "args": {"path": "f.md", '
+                    '"content": "' + content + '"}}\n</tool_call>')
+            assert not any(c.name == "run_shell" for c in parse_tool_calls(text, NAMES))
+            assert not any(c.name == "run_shell"
+                           for c in parse_tool_calls(text, NAMES, strict=True))
+
+    def test_a_json_call_after_a_broken_native_call_is_asked_about_before_it_runs(self):
+        text = ("Native calls look like <function=read_file> <parameter=path> etc.\n"
+                + _json_call("write_file", path="a.py", content="x"))
+        calls = parse_tool_calls(text, NAMES)
+        assert [(c.name, c.args, c.lenient) for c in calls] == [
+            ("write_file", {"path": "a.py", "content": "x"}, True)]
+        before = _json_call("write_file", path="a.py", content="x") + "Then <function=read_file>\n<parameter=path>\n"
+        assert [c.lenient for c in parse_tool_calls(before, NAMES)] == [False]
+
+
+class TestLongStrictReplies:
+    def test_a_chain_past_the_depth_limit_reads_every_call_by_itself(self):
+        calls = "".join(Q.render_call("run_shell", {"command": f"echo {i}"}) + "\n"
+                        for i in range(130))
+        got = parse_tool_calls(calls, NAMES, strict=True)
+        assert [c.args["command"] for c in got] == [f"echo {i}" for i in range(130)]
+
+
+class TestChoiceLimit:
+    def test_at_most_eight_questions_and_the_rest_does_not_run(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "A"
+        reply = "\n".join(_write(f"x = {i}\n", f"f{i}.py") for i in range(12))
+        _run(agent, "write them", [reply, "Done."])
+        assert agent.backend.chat.call_count == 8
+        assert [p.name for p in sorted(tmp_path.glob("f*.py"))] == [
+            f"f{i}.py" for i in range(8)]
+        assert any("4 call(s) of this reply did NOT run" in s for s in _sent(agent))
+
+
+class TestHistoryOfAnOpenReply:
+    def test_it_stays_as_written_until_the_choice_and_then_shows_the_chosen_reading(
+            self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        asked_with = []
+
+        def answer(messages, **k):
+            asked_with.append(messages[-2]["content"])
+            return "B"
+        agent.backend.chat.side_effect = answer
+        reply = _two_calls(_write("print(1)\n", "w.py"),
+                           Q.render_call("run_shell", {"command": "echo ran > ran.txt"}))
+        _run(agent, "write and run", [reply, "Done."])
+        assert asked_with == [reply]
+        sent = [m["content"] for m in agent._build_messages() if m["role"] == "assistant"]
+        assert sent[0].startswith("Doing it.\n<tool_call>\n{\"name\": \"write_file\"")
+        calls = parse_tool_calls(sent[0], NAMES)
+        assert [(c.name, c.native) for c in calls] == [("write_file", None)]
+        assert calls[0].args["content"] == (tmp_path / "w.py").read_text()

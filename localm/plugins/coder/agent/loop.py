@@ -731,10 +731,12 @@ def _announced_step(text: str) -> str:
 
 
 def _mark_last_call_stopped(calls: list) -> None:
-    """Mark the last of *calls*, when it is a native call, ``stopped``: the
-    reply was stopped right after it, so its last value may go on."""
-    if calls and getattr(calls[-1], "native", None) is not None:
-        calls[-1].native.stopped = True
+    """Mark the last native call of *calls* ``stopped``: the reply was stopped
+    after it, so its last value may go on over everything after it, the calls
+    in another format included."""
+    native = [c for c in calls if getattr(c, "native", None) is not None]
+    if native:
+        native[-1].native.stopped = True
 
 
 def _dedupe_calls(calls: list, *, settled: bool = False) -> tuple[list, int]:

@@ -710,9 +710,10 @@ class NativeCall:
     the earlier call is read with its earliest split.
     ``unchecked`` is True when a later split was to be searched for but the
     retry budget ran out first: the call may have been read too short.
-    ``stopped`` is True when the reply was stopped right after this call (by
-    the token limit or by the harness), so its last value may go on past where
-    the text ends and the call may have been read too short."""
+    ``stopped`` is True when the reply was stopped after this call, its last
+    native call (by the token limit or by the harness), so its last value may
+    go on past where the text ends, over every call after it, and the call may
+    have been read too short."""
 
     name: str
     args: dict[str, Any]
@@ -826,6 +827,22 @@ class _Parser:
     def next_owned(self, i: int) -> int:
         """Start of the first *skip* span that starts at or after *i*, else -1."""
         return next((s for s, _e in self.skip if s >= i), -1)
+
+    def past_other_call(self, i: int) -> int:
+        """Where to look for the next call opening after an opening at *i* that
+        is not a native one: past the *skip* span *i* stands in, past the JSON
+        object of a ``<tool_call>`` whose body is one (a span then added to
+        *skip*: a native opening inside its strings is text of that call), else
+        one character on."""
+        end = self.owner_end(i)
+        if end >= 0:
+            return end
+        m = _JSON_BODY_START_RE.match(self.text, i)
+        if m is None:
+            return i + 1
+        end = _json_object_end(self.text, m.end() - 1)
+        self.skip = sorted([*self.skip, (i, end)])
+        return end
 
     def opener_at(self, i: int) -> Optional[tuple[str, bool, int]]:
         """``(name, tagged, position after the head)`` of a call opening at *i*:
@@ -955,13 +972,18 @@ class _Parser:
 
     def valid_from(self, pos: int) -> bool:
         """Strict mode: whether the text from *pos* is white space, or calls
-        with valid splits and white space to the end."""
+        with valid splits and white space to the end. Past ``MAX_STRICT_CHAIN``
+        calls in a chain the answer is False and the budget is ``exhausted``;
+        a False that rests on that limit is not kept for a later question."""
         if pos in self._valid_from:
             return self._valid_from[pos]
         j = _skip_ws(self.text, pos)
         if j >= len(self.text):
             ok = True
-        elif self._depth >= MAX_STRICT_CHAIN or self.opener_at(j) is None:
+        elif self._depth >= MAX_STRICT_CHAIN:
+            self.budget.exhausted = True
+            return False
+        elif self.opener_at(j) is None:
             ok = False
         else:
             self._depth += 1
@@ -969,7 +991,8 @@ class _Parser:
                 ok = any(self.valid_from(s.end) for s in self.call_splits(j))
             finally:
                 self._depth -= 1
-        self._valid_from[pos] = ok
+        if ok or not self.budget.exhausted:
+            self._valid_from[pos] = ok
         return ok
 
     def readings(self, start: int) -> Iterator[_Split]:
@@ -1105,11 +1128,45 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
 def _strict_start(parser: _Parser, bare_trigger: bool) -> Optional[int]:
     """Where the lazy grammar took over: the first wrapped call opening, or the
     first call opening of either kind when *bare_trigger*."""
-    for m in _OPENER_SCAN_RE.finditer(parser.text):
+    pos = 0
+    while True:
+        m = _OPENER_SCAN_RE.search(parser.text, pos)
+        if m is None:
+            return None
         head = parser.opener_at(m.start())
         if head is not None and (head[1] or bare_trigger):
             return m.start()
-    return None
+        pos = parser.past_other_call(m.start())
+
+
+_JSON_SCAN_RE = re.compile(r'[{}"\\]')
+
+
+def _json_object_end(text: str, i: int) -> int:
+    """End of the JSON object whose ``{`` stands at *i*: just past its closing
+    ``}``, reading strings and escapes, or the end of *text* when it is still
+    open there."""
+    depth = 0
+    in_str = False
+    skip_to = -1
+    for m in _JSON_SCAN_RE.finditer(text, i):
+        j = m.start()
+        if j < skip_to:
+            continue
+        c = m.group()
+        if c == "\\":
+            skip_to = j + 2
+        elif c == '"':
+            in_str = not in_str
+        elif in_str:
+            continue
+        elif c == "{":
+            depth += 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(text)
 
 
 _CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
@@ -1133,7 +1190,7 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
         start = m.start()
         head = parser.opener_at(start)
         if head is None:
-            pos = max(start + 1, parser.owner_end(start))
+            pos = parser.past_other_call(start)
             continue
         found = parser.readings(start)
         first = next(found, None)
@@ -1159,8 +1216,9 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
     earliest split leaves behind (before the next call that was read, the next
     *skip* span or the end of the text), each call up to and including it
     whose first later split ends past that tag. Then each other call that
-    another call follows: its last value can run over the next call's opening,
-    and its alternative is its first later split that ends past that opening.
+    another call follows, native or in another format (a *skip* span): its
+    last value can run over the next call's opening, and its alternative is its
+    first later split that ends past that opening.
     A call whose search the retry budget cut short is ``unchecked``. A call
     inside an alternative's span is ``contingent_on`` the first call whose
     alternative covers it."""
@@ -1189,9 +1247,11 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
         for cj in calls[:k + 1]:
             if cj.alternative is None and not cj.unchecked:
                 _search(cj, tag)
-    for k, call in enumerate(calls[:-1]):
-        if call.alternative is None and not call.unchecked:
-            _search(call, calls[k + 1].start)
+    for k, call in enumerate(calls):
+        heads = [p for p in (calls[k + 1].start if k + 1 < len(calls) else -1,
+                             parser.next_owned(call.end)) if p >= 0]
+        if heads and call.alternative is None and not call.unchecked:
+            _search(call, min(heads))
     for i, call in enumerate(calls):
         alt = call.alternative
         if alt is None:
@@ -1248,8 +1308,12 @@ def needs_choice(call: NativeCall, read_only_tools: Sequence[str] | frozenset,
 
 def covered_by(call: NativeCall, later: Sequence[Any]) -> list[Any]:
     """The items of *later* (calls of the reply after *call*, each with a
-    ``start``) that start inside *call*'s alternative reading: they exist only
-    when *call* is read with its earliest split."""
+    ``start``) that exist only when *call* is read with its earliest split:
+    those that start inside its alternative reading, and every one of them
+    when the reply was stopped after *call* (``stopped``: its last value may
+    run on over all of them)."""
+    if call.stopped:
+        return list(later)
     alt = call.alternative
     if alt is None:
         return []
@@ -1275,9 +1339,12 @@ def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
     alt = call.alternative
     if alt is None:
         if call.stopped:
-            return (f"[ambiguous call] Nothing ran. Your reply was stopped right after "
-                    f"your {call.name} call, so its last value may go on past where it "
-                    "was read. As read, its values end:\n" + _values_as_read(call)
+            after = ("" if not covered else
+                     "\nThe call(s) written after it (" + ", ".join(covered)
+                     + ") run only if you answer A.")
+            return (f"[ambiguous call] Nothing ran. Your reply was stopped after your "
+                    f"{call.name} call, so its last value may go on past where it was "
+                    "read. As read, its values end:\n" + _values_as_read(call) + after
                     + "\nAnswer with exactly A to run it as read, or write the call "
                     "again.")
         if not call.unchecked:
@@ -1352,7 +1419,7 @@ def ambiguity_note(call: NativeCall) -> str:
     alt = call.alternative
     if alt is None:
         if call.stopped:
-            return (f"[note] Your reply was stopped right after this {call.name} call, "
+            return (f"[note] Your reply was stopped after this {call.name} call, "
                     "so its last value may have been read too short. If so, call "
                     f"{call.name} again.")
         if not call.unchecked:

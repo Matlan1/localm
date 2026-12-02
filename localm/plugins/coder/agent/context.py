@@ -1863,8 +1863,17 @@ ws     ::= [ \t\n\r]*
             or -1 while no valid reading of it has arrived (a closing tag inside
             a value being written does not end it), or while a call without its
             wrapper may still take a ``</tool_call>`` that has not fully
-            arrived. Read only when *closer* stands in *haystack*."""
-            if closer not in haystack:
+            arrived. The call is read again only when a *closer* arrived since
+            the last read (``native_seen``)."""
+            if native_seen["tail"] >= 0:
+                end = native_seen["tail"]
+                rest = haystack[end:].lstrip(" \t\r\n")
+                if rest.startswith(_TC_CLOSE):
+                    return len(haystack) - len(rest) + len(_TC_CLOSE)
+                return -1 if _TC_CLOSE.startswith(rest) else end
+            fresh = max(0, native_seen["upto"] - len(closer) + 1)
+            native_seen["upto"] = len(haystack)
+            if haystack.find(closer, fresh) < 0:
                 return -1
             found = parse_native_calls(haystack, tool_names)
             if not (found.calls and found.calls[0].start == 0):
@@ -1873,6 +1882,7 @@ ws     ::= [ \t\n\r]*
             if not call.tagged and not call.raw.endswith(_TC_CLOSE):
                 rest = haystack[call.end:].lstrip(" \t\r\n")
                 if _TC_CLOSE.startswith(rest):
+                    native_seen["tail"] = call.end
                     return -1
             return call.end
 
@@ -1913,6 +1923,9 @@ ws     ::= [ \t\n\r]*
         bare_state = None
         bare_gate = _NameKeyGate(1)
         names = frozenset(tool_names or ())
+        # For the native call being hidden: how much of it _native_end has read,
+        # and where it ended while a "</tool_call>" may still follow it.
+        native_seen = {"upto": 0, "tail": -1}
         for piece in pieces:
             buf += piece
             while True:
@@ -2047,6 +2060,7 @@ ws     ::= [ \t\n\r]*
                     yield _out(buf[:end], True)
                     buf = buf[end:]
                     in_call, call_mode = False, None
+                    native_seen.update(upto=0, tail=-1)
                     continue
 
                 if in_call:
@@ -2960,7 +2974,10 @@ ws     ::= [ \t\n\r]*
         (``tool_formats.rerender_calls``); every other message, and a call
         already in *fmt*, stays as it is. In a json session only native calls
         are rewritten. A call inside reasoning, and a loosely written call, stay
-        as written. Answers are kept per format and text."""
+        as written. The calls of a message whose native calls the model chose a
+        reading for are the chosen ones (``_settled_calls``, by text); every
+        call of any other message whose native calls can be read more than one
+        way stays as written. Answers are kept per format and text."""
         content = message.get("content")
         if message.get("role") != "assistant" or not isinstance(content, str) or not content:
             return message
@@ -2968,13 +2985,18 @@ ws     ::= [ \t\n\r]*
         if fmt.name == tf.TOOL_FORMAT_JSON and tf.gbnf.NATIVE_OPENER not in content:
             return message
         cache = self.__dict__.setdefault("_rerendered", {})
-        key = (fmt.name, content)
+        key = (fmt.name, content, content in self.__dict__.get("_settled_calls", {}))
         new = cache.get(key)
         if new is None:
-            from ..parser import parse_tool_calls
-            names = set(_agent.TOOL_REGISTRY)
-            spans = [(c.start, c.end, c.name, c.args)
-                     for c in parse_tool_calls(content, tool_names=names)
+            settled = self.__dict__.get("_settled_calls", {}).get(content)
+            if settled is None:
+                from ..parser import parse_tool_calls
+                calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY))
+                if any(c.native is not None and c.native.open_reading for c in calls):
+                    calls = []
+            else:
+                calls = settled
+            spans = [(c.start, c.end, c.name, c.args) for c in calls
                      if c.raw and c.end > c.start and not c.lenient and not c.in_reasoning
                      and (fmt.name != tf.TOOL_FORMAT_JSON or c.native is not None)]
             new = tf.rerender_calls(content, spans, fmt) if spans else content

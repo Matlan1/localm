@@ -662,10 +662,12 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
 
     *outer* is what the other passes read in *text* as it is. A call of those
     owns its span: a native opening strictly inside it is text of that call.
-    The native calls found, and everything from the opening of a native call
-    that is unfinished or has no valid reading on, are blanked in the text
-    returned, so no other pass sees inside them. Offsets are unchanged. The
-    text is None when there is nothing to blank: *outer* is then the answer."""
+    The native calls found are blanked in the text returned, so no other pass
+    sees inside them; so is everything from the opening of a native call that
+    is unfinished or has no valid reading on, but the spans of *outer* there.
+    Offsets are unchanged. Returns ``(native parse, text, broken)``: the text is
+    None when there is nothing to blank (*outer* is then the answer), and
+    *broken* is that opening, else -1."""
     from localm.inference.tool_formats import parse_native_calls
     owned = sorted((c.start, c.end) for c in outer if c.end > c.start)
     found = parse_native_calls(text, tool_names, schemas, strict=strict,
@@ -673,11 +675,21 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
     broken = found.unfinished_at if found.unfinished_at >= 0 else (
         found.malformed[0] if found.malformed else -1)
     if not found.calls and broken < 0:
-        return found, None
+        return found, None, -1
     spans = [(nc.start, nc.end) for nc in found.calls]
-    if broken >= (spans[-1][1] if spans else 0):
-        spans.append((broken, len(text)))
-    return found, _blank_spans(text, spans)
+    if broken < (spans[-1][1] if spans else 0):
+        broken = -1
+    if broken >= 0:
+        start = broken
+        for s, e in owned:
+            if s < broken:
+                continue
+            if s > start:
+                spans.append((start, s))
+            start = max(start, e)
+        if start < len(text):
+            spans.append((start, len(text)))
+    return found, _blank_spans(text, spans), broken
 
 
 def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
@@ -692,12 +704,13 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     *bare_trigger* and *cut* (see there). The call whose opening comes first
     owns the text inside it: a native opening inside a call the passes below
     read in the text as it is (such as a JSON string value) is not a call, and
-    the passes below never read inside a native call. Nor do they read
-    anything from the opening of a native call that is unfinished or has no
-    valid reading on (see :func:`unfinished_call` and
-    :func:`looks_like_tool_attempt`). A text with no native call is read
-    exactly as by the passes below. A native call carries its native reading
-    in ``ToolCall.native``.
+    the passes below never read inside a native call. From the opening of a
+    native call that is unfinished or has no valid reading on (see
+    :func:`unfinished_call` and :func:`looks_like_tool_attempt`), they read
+    only the calls they read in the text as it is, and each of those is
+    ``lenient``: it may stand inside that call's value, so the model is asked
+    before it runs. A text with no native call is read exactly as by the passes
+    below. A native call carries its native reading in ``ToolCall.native``.
 
     Recognised unconditionally (the wrapper itself signals intent):
       - ``<tool_call>...</tool_call>`` (with or without a ``name=`` attribute)
@@ -724,13 +737,18 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     outer = _parse_passes(text, tool_names, [])
     if NATIVE_OPENER not in text:
         return outer
-    native, rest = _native_pass(text, tool_names, schemas, strict, bare_trigger, cut,
-                                outer)
+    native, rest, broken = _native_pass(text, tool_names, schemas, strict, bare_trigger,
+                                        cut, outer)
     if rest is None:
         return outer
-    return _parse_passes(rest, tool_names, [
+    calls = _parse_passes(rest, tool_names, [
         ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start, end=nc.end,
                  native=nc) for nc in native.calls])
+    if broken >= 0:
+        for c in calls:
+            if c.start >= broken:
+                c.lenient = True
+    return calls
 
 
 def _parse_passes(text: str, tool_names: Optional[set],

@@ -268,6 +268,10 @@ _CHOICE_FREE_TOOLS = frozenset({
     "check_shell_job", "check_agent_job", "search_tools", "rag_search",
     "rag_list_collections", "browser_read", "browser_console", "browser_network",
 })
+# The most choices between two readings asked about for the calls of one reply.
+_MAX_CHOICES_PER_REPLY = 8
+# The most replies whose chosen readings are kept for the history sent back.
+_MAX_SETTLED_KEPT = 64
 
 
 class _ExecutionMixin:
@@ -338,7 +342,7 @@ class _ExecutionMixin:
 
         A native call that may be read another way (``NativeCall.open_reading``:
         it can be read two ways, its split was not searched to the end, or the
-        reply was stopped right after it):
+        reply was stopped after it):
           - when its tool, and the tool of every later call that exists only
             under its earliest reading (``tool_formats.covered_by``), is in
             ``_CHOICE_FREE_TOOLS``: runs its earliest reading, and
@@ -349,13 +353,19 @@ class _ExecutionMixin:
             the later one and drops every call inside the later reading's span,
             a call written again replaces it. Any other answer runs none of it,
             with a note.
-        The model is asked in every kind of run, an unattended one included.
-        Then each run of two or more native edit_file calls next to each other
+        The model is asked in every kind of run, an unattended one included, at
+        most ``_MAX_CHOICES_PER_REPLY`` times per reply: the call that would be
+        one question more, and every call after it, do not run, with a note.
+        When a call could be read another way and no call was written again,
+        the calls kept are recorded for *reply* (``_settled_calls``), which the
+        history sent back is rewritten from. Then each run of two or more native edit_file calls next to each other
         becomes ONE edit_files call (``tool_formats.atomic_edit_groups``),
         applied all or none and undone as one step, with a note."""
         from localm.inference import tool_formats as tf
         notes: list[str] = []
         out = list(calls)
+        asked = 0
+        opened = rewrote = False
         i = 0
         while i < len(out):
             call = out[i]
@@ -363,6 +373,7 @@ class _ExecutionMixin:
             if nc is None or not nc.open_reading:
                 i += 1
                 continue
+            opened = True
             covered = tf.covered_by(nc, out[i + 1:])
             if not tf.needs_choice(nc, _CHOICE_FREE_TOOLS, [c.name for c in covered]):
                 notes.append(tf.ambiguity_note(nc))
@@ -370,6 +381,19 @@ class _ExecutionMixin:
                                    f"{call.name} ran its earliest reading with a note")
                 i += 1
                 continue
+            if asked >= _MAX_CHOICES_PER_REPLY:
+                left = out[i:]
+                del out[i:]
+                notes.append(
+                    f"[ambiguous call] {len(left)} call(s) of this reply did NOT run ("
+                    + ", ".join(c.name for c in left) + "): it held more calls that can "
+                    f"be read two ways than the {_MAX_CHOICES_PER_REPLY} asked about. "
+                    "Write them again, a few calls per reply.")
+                self._audit.notice("ambiguous_call",
+                                   f"{len(left)} calls not run: more than "
+                                   f"{_MAX_CHOICES_PER_REPLY} choices in one reply")
+                break
+            asked += 1
             answer, rewritten = self._ask_call_choice(nc, reply,
                                                       [c.name for c in covered])
             gone = {id(c) for c in covered}
@@ -384,7 +408,6 @@ class _ExecutionMixin:
                 call.native = chosen
                 if answer == "B":
                     out = [*out[:i + 1], *(c for c in out[i + 1:] if id(c) not in gone)]
-                    dropped = ""
                 notes.append(f"[ambiguous call] You answered {answer}: {call.name} ran "
                              f"with reading {answer}." + dropped)
                 i += 1
@@ -406,6 +429,13 @@ class _ExecutionMixin:
             self._audit.notice("ambiguous_call",
                                f"{call.name}: the model answered {answer or 'no choice'}"
                                + (" with a new call" if rewritten else ""))
+            if rewritten:
+                rewrote = True
+        if opened and not rewrote:
+            settled = self.__dict__.setdefault("_settled_calls", {})
+            if len(settled) >= _MAX_SETTLED_KEPT:
+                settled.clear()
+            settled[reply] = list(out)
         return self._group_native_edits(out, notes)
 
     def _group_native_edits(self, calls: list, notes: list[str]) -> tuple[list, list[str]]:
