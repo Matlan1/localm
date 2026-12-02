@@ -9,6 +9,10 @@
                      value\\n</parameter>\\n</function>\\n</tool_call>``, the
                      format Qwen3-Coder, Qwen3.5 and Nanbeige templates teach. A
                      value is written as is, with no quotes and no escaping.
+``harmony``          a message ``<|channel|>commentary to=functions.NAME
+                     <|constrain|>json<|message|>{...}``, the format gpt-oss
+                     templates teach, read as the engine writes it into the
+                     reply (a ``<tool_call>`` block with ``"arguments"``).
 
 Each format supplies the tool-use prompt block, example calls, the lazy and
 forced grammars, the rendering of a call for history, the progress labels and
@@ -36,13 +40,14 @@ from localm.inference.json_schema_grammar import (
 )
 from localm.inference.tool_calling import Tool
 from localm.model_manager.capabilities import (
-    TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
+    TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
 )
 
 __all__ = [
-    "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMATS",
+    "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMAT_HARMONY", "TOOL_FORMATS",
     "SETTING_AUTO", "SETTING_VALUES", "ResolvedFormat", "resolve_tool_format",
-    "ToolFormat", "JsonFormat", "QwenXmlFormat", "JSON", "QWEN3_CODER_XML",
+    "ToolFormat", "JsonFormat", "QwenXmlFormat", "HarmonyFormat", "JSON", "QWEN3_CODER_XML",
+    "HARMONY",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
     "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
     "read_choice", "apply_choice", "ambiguity_note", "atomic_edit_groups",
@@ -66,6 +71,7 @@ NATIVE_FAMILY_MARKERS: dict[str, tuple[str, ...]] = {
     "qwen3-coder": ("qwen3-coder", "qwen3_coder", "qwen3coder"),
     "qwen3.5": ("qwen3.5", "qwen3_5", "qwen35"),
     "nanbeige": ("nanbeige",),
+    "gpt-oss": ("gpt-oss", "gpt_oss", "gptoss"),
 }
 # The families whose native format passed the measurement in
 # dev-notes, mapped to how the native prompt asks for several edits in one
@@ -175,6 +181,8 @@ class ToolFormat:
     # The exit marker of a call started inside a <think> block (see
     # gbnf.think_exit_marker).
     think_marker: str = "<tool_call>"
+    # Whether lazy_grammar holds calls to the session's tools' schemas.
+    lazy_reads_tools: bool = False
 
     def prompt_block(self, family: str) -> str:
         """The TOOL USE section of the system prompt for the model *family*
@@ -198,6 +206,10 @@ class ToolFormat:
         """One sentence on how an argument value is written in this format."""
         raise NotImplementedError
 
+    def args_place(self) -> str:
+        """Where the arguments of a call go, for "Every argument goes ..."."""
+        raise NotImplementedError
+
     def render_call(self, name: str, args: dict) -> str:
         """The call as it is stored in, and sent back as, conversation history."""
         raise NotImplementedError
@@ -210,8 +222,10 @@ class ToolFormat:
         """A tool result as it is sent to the model. Unchanged in both formats."""
         return text
 
-    def lazy_grammar(self) -> str:
-        """The grammar that holds a call to this format once a trigger fires."""
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
+        """The grammar that holds a call to this format once a trigger fires,
+        for a session with *tools* (a format whose lazy grammar holds no
+        schema does not read them)."""
         raise NotImplementedError
 
     def triggers(self, tool_names: Sequence[str] = (), *,
@@ -331,6 +345,9 @@ class JsonFormat(ToolFormat):
         args = '{"PARAM": "VALUE"}' if filled else "{...}"
         return f'<tool_call>\n{{"name": "{name}", "args": {args}}}\n</tool_call>'
 
+    def args_place(self) -> str:
+        return 'inside "args"'
+
     def value_rule(self) -> str:
         return ('The args must be valid JSON: use a single double-quoted string with '
                 '\\n escapes for multi-line "content" - NOT a Python triple-quoted '
@@ -342,7 +359,7 @@ class JsonFormat(ToolFormat):
     def owns(self, raw: str) -> bool:
         return _JSON_BODY_START_RE.match(raw) is not None
 
-    def lazy_grammar(self) -> str:
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
         return gbnf.TOOL_CALLS_ONLY
 
     def forced_grammar(self, tools: Sequence[Tool]) -> str:
@@ -490,6 +507,9 @@ class QwenXmlFormat(ToolFormat):
             "<parameter=PARAM>\n...\n</parameter>\n")
         return f"<tool_call>\n<function={name}>\n{param}</function>\n</tool_call>"
 
+    def args_place(self) -> str:
+        return "in its own <parameter=NAME> tag"
+
     def value_rule(self) -> str:
         return ("Write each value exactly as it is between its <parameter=...> and "
                 "</parameter> tags, with no quotes and no escaping; a list or object "
@@ -506,7 +526,7 @@ class QwenXmlFormat(ToolFormat):
         return (_TAGGED_OPENER_RE.match(raw) is not None
                 or _BARE_OPENER_RE.match(raw) is not None)
 
-    def lazy_grammar(self) -> str:
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
         return gbnf.TOOL_CALLS_QWEN_XML
 
     def triggers(self, tool_names: Sequence[str] = (), *,
@@ -656,9 +676,195 @@ def _permutations(items: list[str]) -> list[list[str]]:
     return out
 
 
+#  The harmony format
+
+_HARMONY_TOOL_BLOCK = f"""\
+{_HEAD}The tools below are functions in the namespace functions. Calls to these
+tools must go to the commentary channel: 'functions'.
+
+To call a tool, send a message on the commentary channel addressed
+to=functions.TOOL_NAME, constrained to json, whose content is the arguments as
+one JSON object and nothing else. Each tool below shows its call as
+to=functions.TOOL_NAME followed by its arguments.
+
+Only such a message is a call. A call written as text in your final answer, in
+a code block or in your reasoning does not run.
+
+You will receive the result, then continue. You may call tools in sequence
+across turns."""
+
+_HARMONY_TOOL_BLOCK_SMALL = f"""\
+{_HEAD}Call a tool with a message on the commentary channel addressed
+to=functions.TOOL_NAME, constrained to json, whose content is the arguments as
+one JSON object. Result arrives in <tool_result>, then continue."""
+
+# The opening of a call as the engine writes a harmony call into the reply text
+# (``textnorm``): a <tool_call> block whose object holds "name" and then
+# "arguments".
+_HARMONY_BODY_START_RE = re.compile(
+    r'<tool_call>\s*\{\s*"name"\s*:\s*"[^"\\]*"\s*,\s*"arguments"\s*:')
+# Distinct tool sets whose harmony grammars are kept.
+_MAX_HARMONY_GRAMMARS = 16
+
+
+class HarmonyFormat(ToolFormat):
+    """Harmony (gpt-oss): a call is its own message on the commentary channel,
+    ``<|channel|>commentary to=functions.NAME <|constrain|>json<|message|>{...}``,
+    which ends the reply (``<|call|>``).
+
+    The engine rewrites each such message into the reply text as
+    ``<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>``
+    (``textnorm``), and only one that starts a message: a header written inside
+    a message stays text. That rewritten form is what this format reads, renders
+    and shortens; the grammars hold what the model writes before the rewrite."""
+
+    name = TOOL_FORMAT_HARMONY
+    openers = (_TC_OPEN,)
+    closers = (_TC_CLOSE,)
+    lazy_reads_tools = True
+
+    def __init__(self) -> None:
+        self._grammars: dict[tuple, str] = {}
+
+    def prompt_block(self, family: str) -> str:
+        if family == "small":
+            return _HARMONY_TOOL_BLOCK_SMALL
+        return _HARMONY_TOOL_BLOCK
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        return f"to=functions.{name} {json.dumps(args, ensure_ascii=False)}"
+
+    def example(self, name: str, args: dict) -> str:
+        return self.catalogue_example(name, args)
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        args = '{"PARAM": "VALUE"}' if filled else "{...}"
+        return f"to=functions.{name} {args}"
+
+    def args_place(self) -> str:
+        return "inside the one JSON object of arguments"
+
+    def value_rule(self) -> str:
+        return ('The arguments must be one valid JSON object: write a multi-line '
+                '"content" as a single double-quoted string with \\n escapes.')
+
+    def render_call(self, name: str, args: dict) -> str:
+        return f'<tool_call>\n{json.dumps({"name": name, "arguments": args})}\n</tool_call>'
+
+    def owns(self, raw: str) -> bool:
+        return _HARMONY_BODY_START_RE.match(raw) is not None
+
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
+        """The grammar from a harmony call header on (``gbnf.HARMONY_CALL_TRIGGERS``):
+        the header of a call of one of *tools*, then that tool's arguments held
+        to its schema, then the end of the reply. ``gbnf.TOOL_CALLS_HARMONY``
+        (any name, any JSON object) when *tools* is empty or their schemas give
+        no usable grammar (logged)."""
+        return self._grammar(tools, forced=False)
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        return list(gbnf.HARMONY_CALL_TRIGGERS)
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        return self._grammar(tools, forced=True)
+
+    def choice_grammar(self, tools: Sequence[Tool], *, with_b: bool = True) -> str:
+        """An optional analysis message, then the bare answer ``A`` (and ``B``
+        when *with_b*) as the final message, or a call as in
+        :meth:`forced_grammar`."""
+        grammar = self.forced_grammar(tools)
+        _root, _, rest = grammar.partition("\n")
+        answers = '("A" | "B")' if with_b else '"A"'
+        return (f'root ::= h-analysis? ("<|channel|>final<|message|>" h-sp {answers} '
+                f"| h-call-c)\n" + rest)
+
+    def _grammar(self, tools: Sequence[Tool], *, forced: bool) -> str:
+        from localm.inference.backends.base import InvalidGrammarError
+        usable = [t for t in tools if _IDENT_RE.match(t.name)]
+        fallback = (gbnf.TOOL_CALLS_HARMONY_AFTER_ANALYSIS if forced
+                    else gbnf.TOOL_CALLS_HARMONY)
+        if not usable:
+            return fallback
+        try:
+            key = (forced, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
+                                                     default=str)) for t in usable))
+        except (TypeError, ValueError, RecursionError):
+            key = None
+        kept = self._grammars.get(key) if key is not None else None
+        if kept is not None:
+            return kept
+        try:
+            grammar = _harmony_grammar(usable, forced=forced)
+            gbnf.check_grammar_structure(grammar)
+        except (SchemaGrammarError, InvalidGrammarError) as e:
+            _log_info("coder: the tools' schemas gave no usable harmony grammar (%s); "
+                      "a call's arguments are not held to them", e)
+            return fallback
+        if key is not None:
+            if len(self._grammars) >= _MAX_HARMONY_GRAMMARS:
+                self._grammars.clear()
+            self._grammars[key] = grammar
+        return grammar
+
+    def progress_name(self, pending: str) -> str:
+        return JsonFormat.progress_name(JSON, pending)
+
+    def progress_target(self, pending: str) -> str:
+        return JsonFormat.progress_target(JSON, pending)
+
+    def targets(self, text: str) -> list[str]:
+        return JsonFormat.targets(JSON, text)
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+        return JsonFormat.shorten_args(JSON, text, limit, keep)
+
+
+def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
+    """The harmony call grammar for *tools* (each name an identifier): after
+    the header of a call of one tool, an arguments object held to that tool's
+    schema, loosened of what the compiler cannot enforce. A tool whose schema
+    cannot be compiled takes any JSON object (logged). Lazy (*forced* False):
+    the header in either form; forced: an optional analysis message, then the
+    header on the commentary channel. Raises SchemaGrammarError when the
+    compiled schemas pass the grammar size limit."""
+    comp = _Compiler(None)
+    alts_c: list[str] = []
+    alts_r: list[str] = []
+    notes: list[str] = []
+    for i, tool in enumerate(tools):
+        args = ""
+        params = tool.parameters
+        if isinstance(params, dict) and params:
+            loosened, dropped, error = loosen_schema(params)
+            if loosened is None:
+                notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
+                             "any JSON object is accepted")
+            else:
+                args = comp.visit(loosened, f"h-args-{i}")
+                if dropped:
+                    notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
+        if not args:
+            args = comp.prim("object-any")
+        name = literal(tool.name)
+        alts_c.append(f"{name} h-tail-c {args}")
+        alts_r.append(f"{name} h-tail-r {args}")
+    for note in notes:
+        _log_info("tools: %s", note)
+    top = [f"h-call-c ::= {gbnf.HARMONY_HEAD_C} ({' | '.join(alts_c)})",
+           f"h-tail-c ::= {gbnf.HARMONY_TAIL_C}"]
+    if not forced:
+        top += [f"h-call-r ::= {gbnf.HARMONY_HEAD_R} ({' | '.join(alts_r)})",
+                f"h-tail-r ::= {gbnf.HARMONY_TAIL_R}"]
+    rendered = comp.render("h-analysis? h-call-c" if forced else "h-call-c | h-call-r")
+    root, _, rest = rendered.partition("\n")
+    return root + "\n" + "\n".join(top) + "\n" + gbnf.HARMONY_RULES + rest
+
+
 JSON = JsonFormat()
 QWEN3_CODER_XML = QwenXmlFormat()
-_FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML)}
+HARMONY = HarmonyFormat()
+_FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML, HARMONY)}
 
 
 _NATIVE_BY_BATCH = {b: (QWEN3_CODER_XML if b == BATCH_BOTH else QwenXmlFormat(b))

@@ -76,7 +76,7 @@ NO_NEWLINE = (
     "    {{- '<parameter=' ~ name ~ '>' ~ value ~ '</parameter>' }}\n"
     "{%- endfor %}\n")
 
-# gpt-oss-20b-MXFP4.gguf (harmony): renders tool calls, in no format localm speaks natively.
+# gpt-oss-20b-MXFP4.gguf (harmony, Apache 2.0): a call is a message addressed to its recipient.
 HARMONY = (
     "{%- if message.tool_calls %}\n"
     "    {{- '<|start|>assistant to=' + 'functions.' + tool_call.name + "
@@ -93,7 +93,7 @@ TABLE = [
     (NANBEIGE, caps.TOOL_FORMAT_QWEN3_CODER_XML, True),
     (HERMES, caps.TOOL_FORMAT_JSON, False),
     (NO_NEWLINE, caps.TOOL_FORMAT_JSON, False),
-    (HARMONY, caps.TOOL_FORMAT_JSON, False),
+    (HARMONY, caps.TOOL_FORMAT_HARMONY, False),
     (PLAIN, None, False),
 ]
 
@@ -111,6 +111,13 @@ def test_no_template_has_no_format():
 def test_the_markers_are_case_sensitive_as_in_llama_cpp():
     assert caps.chat_template_tool_format(QWEN35.replace("<function=", "<FUNCTION=")) \
         == caps.TOOL_FORMAT_JSON
+
+
+def test_a_harmony_template_needs_both_markers():
+    assert caps.chat_template_tool_format(HARMONY.replace(" to=", " for=")) \
+        == caps.TOOL_FORMAT_JSON
+    assert caps.chat_template_tool_format(
+        HARMONY.replace("<|channel|>commentary", "<|channel|>final")) == caps.TOOL_FORMAT_JSON
 
 
 def test_a_template_needs_all_three_markers():
@@ -161,7 +168,7 @@ REAL_MODELS = {
     "Qwen2.5-Coder-7B-Instruct-Q6_K.gguf": (caps.TOOL_FORMAT_JSON, False),
     "Qwen3-0.6B-Q8_0.gguf": (caps.TOOL_FORMAT_JSON, True),
     "Qwen3VL-8B-Instruct-Q4_K_M.gguf": (caps.TOOL_FORMAT_JSON, False),
-    "gpt-oss-20b-MXFP4.gguf": (caps.TOOL_FORMAT_JSON, True),
+    "gpt-oss-20b-MXFP4.gguf": (caps.TOOL_FORMAT_HARMONY, True),
     "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q8_K_P.gguf": (caps.TOOL_FORMAT_JSON, True),
     "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q2_K.gguf": (caps.TOOL_FORMAT_JSON, False),
     "SmolLM2-135M-Instruct-Q4_K_M.gguf": (None, False),
