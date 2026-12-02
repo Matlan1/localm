@@ -101,6 +101,29 @@ def test_explicit_non_default_value_is_preserved(config_file):
     assert cfg.load_config()["ctx_auto"] is False
 
 
+def test_an_explicit_privacy_mode_is_kept_and_told_from_the_default(config_file):
+    cfg.update_config(lambda c: c.update({"temperature": 0.5}))
+    assert "mode" not in _stored(config_file)
+    assert cfg.config_key_stored("mode") is False
+    cfg.update_config(lambda c: c.__setitem__("mode", cfg.DEFAULT_CONFIG["mode"]))
+    assert _stored(config_file)["mode"] == "privacy"
+    assert cfg.config_key_stored("mode") is True
+    cfg.update_config(lambda c: c.__setitem__("temperature", 0.7))
+    cfg.save_config(cfg.load_config())
+    assert _stored(config_file)["mode"] == "privacy"
+    assert cfg.config_key_stored("mode") is True
+    assert cfg.load_config()["mode"] == "privacy"
+
+
+def test_the_privacy_mode_frozen_in_an_old_full_dump_is_no_choice(config_file):
+    full = json.loads(json.dumps(cfg.DEFAULT_CONFIG))
+    config_file.write_text(json.dumps(full), encoding="utf-8")
+    assert cfg.config_key_stored("mode") is False
+    cfg.update_config(lambda c: c.update({"temperature": 0.5}))
+    assert "mode" not in _stored(config_file)
+    assert cfg.config_key_stored("mode") is False
+
+
 def test_unknown_keys_are_kept_verbatim(config_file):
     # Version-scoped state (plugins_first_use_done) and keys from a newer
     # localm version are not in DEFAULT_CONFIG; they must round-trip.
