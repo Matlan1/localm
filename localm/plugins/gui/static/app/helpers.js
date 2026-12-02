@@ -1226,12 +1226,61 @@ function _rememberThinkChoice(det, key, open) {
   if (_thinkChoices.size > _THINK_CHOICES_MAX) _thinkChoices.delete(_thinkChoices.keys().next().value);
 }
 
+// Whether DOMPurify drops the element *name* but keeps its text, which is what
+// it does to a tag it does not know (`<id>`, `<T>`). Decided by sanitising
+// probes, so the answer always matches the sanitiser. The HTML parser drops
+// some elements outside their parent (`tr` outside a table, `option` outside a
+// select), so the name is probed bare and inside each parent below; it counts
+// as dropped only when no probe keeps the element. Elements the sanitiser
+// removes together with their content (script, style) are not dropped-keeping-text.
+const _PROBE_PARENTS = [
+  ["", ""],
+  ["<table>", "</table>"],
+  ["<table><tbody>", "</tbody></table>"],
+  ["<table><tbody><tr>", "</tr></tbody></table>"],
+  ["<table><colgroup>", "</colgroup></table>"],
+  ["<select>", "</select>"],
+  ["<dl>", "</dl>"],
+  ["<ruby>", "</ruby>"],
+  ["<fieldset>", "</fieldset>"],
+  ["<video>", "</video>"],
+  ["<audio>", "</audio>"],
+  ["<map>", "</map>"],
+  ["<object>", "</object>"],
+  ["<ul>", "</ul>"],
+  ["<frameset>", "</frameset>"],
+];
+const _tagDroppedCache = new Map();
+function _tagIsDroppedKeepingText(name) {
+  const key = name.toLowerCase();
+  let dropped = _tagDroppedCache.get(key);
+  if (dropped === undefined) {
+    const kept = new RegExp(`<${key}[\\s>/]`, "i");
+    dropped = String(DOMPurify.sanitize(`<${key}>x</${key}>`)) === "x"
+      && !_PROBE_PARENTS.some(([open, close]) => kept.test(String(DOMPurify.sanitize(`${open}<${key}>x</${key}>${close}`))));
+    _tagDroppedCache.set(key, dropped);
+  }
+  return dropped;
+}
+
+const _HTML_TAG = /<(\/?)([A-Za-z][A-Za-z0-9-]*)((?:\s[^<>]*)?)>/g;
+
+// A marked walkTokens step: inside an inline or block HTML token, each tag the
+// sanitiser would drop is written as escaped text, so `List<T>` and
+// `/habits/<id>/logs` keep their angle brackets. Tags it keeps are untouched.
+// It only replaces `<` and `>` of a tag with entities; it never adds markup.
+function _escapeUnknownTags(token) {
+  if (token.type !== "html" || typeof token.text !== "string") return;
+  token.text = token.text.replace(_HTML_TAG, (m, _slash, name) =>
+    _tagIsDroppedKeepingText(name) ? m.replace(/</g, "&lt;").replace(/>/g, "&gt;") : m);
+}
+
 /** Fill *box* with the sanitised HTML of the Markdown *source*. When marked or
  *  DOMPurify throws, *box* gets *source* as plain text instead, with a note on
  *  the console and in the Recent errors list. Never throws. */
 function _renderMarkdownInto(box, source) {
   try {
-    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source)));
+    box.innerHTML = DOMPurify.sanitize(marked.parse(escapeDelimiterRuns(source), { walkTokens: _escapeUnknownTags }));
   } catch (e) {
     const why = String((e && e.message) || e);
     console.warn("localm: Markdown rendering failed, the text is shown unformatted:", e);
