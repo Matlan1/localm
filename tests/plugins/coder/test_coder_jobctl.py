@@ -367,4 +367,6 @@ def test_a_lapsed_lease_reaches_jobctl_stop(trees, stop_spy):
     leases.opened("run-a")
     leases.closed("run-a")
     assert _wait(lambda: stop_spy == [job.id], 15)
+    assert _wait(lambda: job.state != "running", 30), "the kill never finished"
+    assert job.state == "killed", (job.state, job.warnings)
     assert _dead(tree)
