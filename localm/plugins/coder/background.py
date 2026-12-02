@@ -947,8 +947,11 @@ class JobRegistry:
         self.kind_caps = dict(_KIND_CAPS if kind_caps is None else kind_caps)
         self.owner_caps = dict(_OWNER_CAPS if owner_caps is None else owner_caps)
         # With neither table given, the shell caps are read from the settings
-        # at each submit (job_choices.caps).
+        # at each submit (job_choices.caps), unless the table's shell entry was
+        # changed after construction, which then takes precedence.
         self.shell_caps_from_settings = kind_caps is None and owner_caps is None
+        self._table_shell_caps = (self.kind_caps.get("shell"),
+                                  self.owner_caps.get("shell"))
         self.default_cap = default_cap
         # Per kind: the table's total bound is this times the number of kinds
         # that have finished work.
@@ -979,14 +982,16 @@ class JobRegistry:
         return sum(self.dropped_undrained_by_kind.values())
 
     def cap_for(self, kind: str) -> int:
-        if kind == "shell" and self.shell_caps_from_settings:
+        if (kind == "shell" and self.shell_caps_from_settings
+                and self.kind_caps.get("shell") == self._table_shell_caps[0]):
             from .job_choices import caps
             return caps()[1]
         return self.kind_caps.get(kind, self.default_cap)
 
     def owner_cap_for(self, kind: str) -> Optional[int]:
         """The ceiling on one owner's running jobs of *kind*, or None."""
-        if kind == "shell" and self.shell_caps_from_settings:
+        if (kind == "shell" and self.shell_caps_from_settings
+                and self.owner_caps.get("shell") == self._table_shell_caps[1]):
             from .job_choices import caps
             return caps()[0]
         return self.owner_caps.get(kind)

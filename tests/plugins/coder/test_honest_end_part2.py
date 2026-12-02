@@ -15,6 +15,7 @@ import pytest
 from rich.console import Console
 
 from localm.plugins.coder.agent.loop import unmade_change_claim
+from localm.plugins.coder.jobctl import LocalJobs
 
 _PY = Path(sys.executable).as_posix()
 
@@ -155,6 +156,7 @@ def test_the_sensitive_files_notice_is_in_the_final_text_for_an_event_sink(tmp_p
 
 def test_the_record_names_a_background_job_that_is_still_running(tmp_path):
     agent = _make_agent(tmp_path, auto_approve=True, self_verify=False)
+    agent.job_host = LocalJobs(keeps=True)
     registry = MagicMock()
     rows = [
         {"id": "job_1", "kind": "shell", "label": "python server.py",

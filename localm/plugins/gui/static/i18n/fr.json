@@ -3309,5 +3309,11 @@
   "chat.usage.firstToken": "premier jeton après {ms} ms",
   "chat.status.waitingForModel": "En attente du chargement de {model}",
   "chat.modelLoadFailed": "{model} ne s'est pas chargé, ce message n'a donc pas reçu de réponse. Renvoyez-le une fois un modèle chargé.",
-  "coder.controls.verifyNoCheckReason": "Aucune vérification ne peut s'exécuter dans ce projet : {reason}"
+  "coder.controls.verifyNoCheckReason": "Aucune vérification ne peut s'exécuter dans ce projet : {reason}",
+  "settings.field.coderBackgroundServers.label": "Serveurs en arrière-plan du coder",
+  "settings.field.coderBackgroundServers.help": "Ce qui arrive à une tâche en arrière-plan du coder (serveur de dev, watcher) quand son exécution se termine : ask (une tâche avec un port est demandée, les autres s'arrêtent), keep jusqu'à l'arrêt de localm, ou stop. La réponse d'un projet l'emporte.",
+  "settings.field.coderBackgroundJobsPerRun.label": "Tâches en arrière-plan du coder par exécution",
+  "settings.field.coderBackgroundJobsPerRun.help": "Combien de tâches en arrière-plan une exécution ou une session du coder peut avoir en cours à la fois.",
+  "settings.field.coderBackgroundJobsPerServer.label": "Tâches en arrière-plan du coder par serveur",
+  "settings.field.coderBackgroundJobsPerServer.help": "Combien de tâches en arrière-plan du coder le serveur localm peut avoir en cours à la fois, toutes exécutions et sessions confondues."
 }

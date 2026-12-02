@@ -1029,12 +1029,10 @@ CORE_FIELDS: list = [
     # the machine, and how many.
     SettingField("coder_background_servers", Widget.SELECT,
                  "Coder background servers",
-                 "When a coder run ends, what happens to a background job it "
-                 "started (a dev server, a watcher): ask (a job that opens a port "
-                 "is asked about; the rest stop), keep (keep running until the "
-                 "localm server stops) or stop. A run nobody watches cannot be "
-                 "asked, so with ask its jobs stop. A session's or project's own "
-                 "answer wins over this.",
+                 "What happens to a coder background job (dev server, "
+                 "watcher) when its run ends: ask (a job with a port is "
+                 "asked about, others stop), keep until localm stops, or "
+                 "stop. A project's own answer wins.",
                  group="Coder", owner="coder", options=["ask", "keep", "stop"],
                  tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,

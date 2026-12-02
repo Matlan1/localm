@@ -398,16 +398,18 @@ def test_the_cli_asks_only_at_a_terminal():
 
 def test_the_terminal_question_reads_the_answer_and_the_scope(monkeypatch):
     from localm.plugins.coder.cli import job_prompt
+    from rich.console import Console
     answers = iter(["x", "k", "p"])
-    monkeypatch.setattr(job_prompt.console, "input", lambda prompt="": next(answers))
-    monkeypatch.setattr(job_prompt.console, "file", io.StringIO())
+    quiet = Console(file=io.StringIO(), highlight=False)
+    monkeypatch.setattr(quiet, "input", lambda prompt="": next(answers))
+    monkeypatch.setattr(job_prompt, "console", quiet)
     rec = {"id": "job_1", "label": "npm run dev",
            "ports": [{"url": "http://localhost:5173"}]}
     assert job_prompt.ask_on_terminal(rec) == ("keep", "project")
 
     def _eof(prompt=""):
         raise EOFError
-    monkeypatch.setattr(job_prompt.console, "input", _eof)
+    monkeypatch.setattr(quiet, "input", _eof)
     assert job_prompt.ask_on_terminal(rec) is None
 
 

@@ -217,7 +217,7 @@ class RemoteJobs:
     def _json(self, resp) -> dict:
         try:
             data = resp.json()
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             raise JobsUnavailable(f"{self.where} answered something that is not "
                                   "a job record", uncertain=True) from e
         if not isinstance(data, dict):
@@ -237,7 +237,7 @@ class RemoteJobs:
     def _detail(resp) -> str:
         try:
             data = resp.json()
-        except ValueError:
+        except (ValueError, RecursionError):
             return (resp.text or "").strip()[:300]
         if isinstance(data, dict) and data.get("detail") is not None:
             return str(data["detail"])[:300]
