@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// <utility> for the HIP runtime compiler: the C++ library's own header when the
+// compiler can reach one, otherwise the utilities device kernels use.
+#pragma once
+
+#if __has_include_next(<utility>)
+#include_next <utility>
+#else
+
+#include <type_traits>
+
+namespace std {
+
+template <class T>
+constexpr T&& forward(remove_reference_t<T>& t) noexcept { return static_cast<T&&>(t); }
+template <class T>
+constexpr T&& forward(remove_reference_t<T>&& t) noexcept {
+    static_assert(!is_lvalue_reference_v<T>, "std::forward of an rvalue as an lvalue");
+    return static_cast<T&&>(t);
+}
+
+template <class T>
+constexpr remove_reference_t<T>&& move(T&& t) noexcept { return static_cast<remove_reference_t<T>&&>(t); }
+
+template <class T>
+constexpr add_const_t<T>& as_const(T& t) noexcept { return t; }
+template <class T>
+void as_const(const T&&) = delete;
+
+template <class T>
+constexpr void swap(T& a, T& b) noexcept {
+    T tmp = static_cast<T&&>(a);
+    a = static_cast<T&&>(b);
+    b = static_cast<T&&>(tmp);
+}
+template <class T, size_t N>
+constexpr void swap(T (&a)[N], T (&b)[N]) noexcept {
+    for (size_t i = 0; i < N; ++i) swap(a[i], b[i]);
+}
+
+template <class T, class U = T>
+constexpr T exchange(T& obj, U&& value) {
+    T old = static_cast<T&&>(obj);
+    obj = static_cast<U&&>(value);
+    return old;
+}
+
+template <class T, T... I>
+struct integer_sequence {
+    using value_type = T;
+    static constexpr size_t size() noexcept { return sizeof...(I); }
+};
+template <size_t... I>
+using index_sequence = integer_sequence<size_t, I...>;
+template <class T, T N>
+using make_integer_sequence = __make_integer_seq<integer_sequence, T, N>;
+template <size_t N>
+using make_index_sequence = make_integer_sequence<size_t, N>;
+template <class... T>
+using index_sequence_for = make_index_sequence<sizeof...(T)>;
+
+template <class T1, class T2>
+struct pair {
+    using first_type = T1;
+    using second_type = T2;
+    T1 first;
+    T2 second;
+    constexpr pair() : first(), second() {}
+    constexpr pair(const T1& a, const T2& b) : first(a), second(b) {}
+    template <class U1, class U2>
+    constexpr pair(U1&& a, U2&& b) : first(static_cast<U1&&>(a)), second(static_cast<U2&&>(b)) {}
+};
+template <class T1, class T2>
+constexpr pair<decay_t<T1>, decay_t<T2>> make_pair(T1&& a, T2&& b) {
+    return pair<decay_t<T1>, decay_t<T2>>(static_cast<T1&&>(a), static_cast<T2&&>(b));
+}
+
+}  // namespace std
+
+#endif
