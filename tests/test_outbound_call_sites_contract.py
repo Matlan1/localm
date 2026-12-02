@@ -62,6 +62,10 @@ _CLASSIFIED = {
     ("plugins/coder/server.py", "_port_open"): "fixed-host",
     # A connect to 127.0.0.1 / ::1 on a port a coder job printed, to see that it answers.
     ("plugins/coder/ports.py", "loopback_answers"): "fixed-host",
+    # The coder CLI's background jobs on the localm server it is attached to,
+    # reached only on a loopback address (jobs_remote.for_backend), redirects off.
+    ("plugins/coder/jobs_remote.py", "RemoteJobs._call"): "peer",
+    ("plugins/coder/jobs_remote.py", "_Lease._run"): "peer",
     ("plugins/gui/cli.py", "_mount_remote_gui"): "operator-cli",
     ("plugins/gui/cli.py", "_running_session_modes"): "operator-cli",
     ("plugins/gui/cli.py", "_open_when_ready"): "fixed-host",

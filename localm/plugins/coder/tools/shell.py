@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 from ..pyenv import find_any_python, find_project_python
 from .base import (
@@ -476,12 +477,58 @@ def tool_run_shell(
 #  security decision as the blocking one; the job bookkeeping lives in the
 #  kind-agnostic registry in ../background.py.
 
-def _job_not_found(registry, job_id: str) -> ToolResult:
-    """Error naming the ids that DO exist, so a wrong id is self-correcting."""
-    known = registry.ids()
+def _job_not_found(registry, job_id: str, owner=None, host=None) -> ToolResult:
+    """Error naming the ids that DO exist for this run (*owner*; every id when
+    None), so a wrong id is self-correcting. *registry* None is this process's."""
+    if registry is None:
+        from ..background import get_registry
+        registry = get_registry()
+    known = [i for i in registry.ids()
+             if owner is None or getattr(registry.get(i), "owner", None) == owner]
+    if host is not None and getattr(host, "remote", False):
+        try:
+            known += [i for i in host.ids(owner) if i not in known]
+        except Exception as e:                              # noqa: BLE001
+            from localm.debuglog import logger
+            logger.debug("job ids of %s not listed: %r", host.where, e)   # The message then names the ids of this process only.
     listing = ", ".join(known) if known else "none"
     return ToolResult.error(
         f"No background job with id '{job_id}'. Known job ids: {listing}.")
+
+
+def _find_job(job_id: str, owner, host, *,
+              sample_ports: bool = False) -> tuple[Any, ToolResult | None]:
+    """``(job, error)``: the job *job_id* of this run (*owner*; any job when
+    None), or a kept job of another run that a start of the same command
+    returned to this run (:func:`..jobctl.shared_with`), from this process's
+    registry or, for a run whose jobs the localm server holds, from the
+    server. *error* is the ToolResult to return when
+    there is no such job or the server does not answer."""
+    from ..background import get_registry
+    from ..jobctl import local_jobs
+    registry = get_registry()
+
+    from ..jobctl import shared_with
+
+    def _mine(job) -> bool:
+        return job is not None and (owner is None or getattr(job, "owner", None) == owner
+                                    or shared_with(owner, job_id))
+
+    job = local_jobs.get(job_id, sample_ports=sample_ports)
+    if _mine(job):
+        return job, None
+    if host is not None and getattr(host, "remote", False):
+        from ..jobs_remote import JobsUnavailable
+        try:
+            job = host.get(job_id, sample_ports=sample_ports)
+        except JobsUnavailable as e:
+            return None, ToolResult.error(
+                f"Could not reach background job '{job_id}': {e.reason}. If the "
+                "localm server stopped, its jobs stopped with it. Go on without "
+                "the job, or start it again.")
+        if _mine(job):
+            return job, None
+    return None, _job_not_found(registry, job_id, owner, host)
 
 
 def _render_job(job) -> tuple[str, str, bool, dict]:
@@ -520,6 +567,7 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
             "(oldest output was discarded to bound memory)")
     for warning in st["warnings"]:
         lines.append(f"<warning>{warning}</warning>")
+    lines.extend(_job_lifetime_lines(st))
     lines.append(f"<output>\n{body}\n</output>")
 
     if st["state"] == "running":
@@ -533,10 +581,38 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
 
 
 BACKGROUND_LIFETIME_NOTE = (
-    "This job is stopped when localm exits, and a one-shot run exits right "
-    "after your final answer, so do not tell the user it keeps running; say "
-    "it stops with this run and give them the command to start it themselves."
+    "A background job stops when this run ends unless the user chooses to keep "
+    "it. If it opens a port, localm asks the user or follows their setting. "
+    "Kept jobs still stop when the localm server stops. Never say a job keeps "
+    "running unless a tool result says the user kept it."
 )
+
+# How the user stops a kept job; named in the record and in the model's notes.
+KEPT_STOP_HINT = "it stops when the localm server stops (localm stop)"
+
+
+def _port_text(port: dict) -> str:
+    proof = ("" if port.get("proven")
+             else " (printed by the job and answering; not proven to be this job's)")
+    return f"{port.get('url')}{proof}"
+
+
+def _job_lifetime_lines(st: dict) -> list[str]:
+    """The ``<ports>`` and ``<lifetime>`` lines of a shell job's status."""
+    if st.get("kind", "shell") != "shell":
+        return []
+    lines = []
+    ports = [p for p in st.get("ports") or [] if isinstance(p, dict)]
+    if ports:
+        lines.append("<ports>" + ", ".join(_port_text(p) for p in ports) + "</ports>")
+    if st.get("state") == "running":
+        if st.get("disposition") == "keep":
+            lines.append("<lifetime>kept: the user chose to keep it running until "
+                         "the localm server stops</lifetime>")
+        else:
+            lines.append("<lifetime>stops when this run ends, unless the user "
+                         "chooses to keep it</lifetime>")
+    return lines
 
 
 def tool_run_shell_background(
@@ -544,6 +620,8 @@ def tool_run_shell_background(
     command: str,
     _privacy: bool = False,
     _owner: str | None = None,
+    _jobs=None,
+    _job_choice: str | None = None,
 ) -> ToolResult:
     """
     Start a shell command in the background and return a job id immediately.
@@ -554,21 +632,62 @@ def tool_run_shell_background(
     just need the result of, use ``run_shell`` instead.
 
     Argument-list vs shell routing and privacy-mode env handling are identical
-    to :func:`tool_run_shell`; only the waiting differs.
+    to :func:`tool_run_shell`; only the waiting differs. *_jobs* is the run's
+    job host (:func:`..jobctl.host_of`; this process when None) and
+    *_job_choice* the run's own answer for its jobs (:mod:`..job_choices`): a
+    job starts kept when the choice for this folder is ``keep``.
     """
-    from ..background import JobCapacityError, ShellJob, get_registry
+    import os
+
+    from ..background import JobCapacityError
+    from ..job_choices import choice_for
+    from ..jobctl import local_jobs
 
     try:
         argv = _shell_argv(command)
     except CommandNotRunnable as e:
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
-    registry = get_registry()
+    host: Any = _jobs if _jobs is not None else local_jobs
+    choice, level = choice_for(cwd, _job_choice)
+    wanted = "keep" if choice == "keep" else "with_run"
+    notes: list[str] = []
+    run_bound = ("so this job runs in this coder process and stops when this "
+                 "run ends; it cannot be kept")
 
+    def _start(on, disposition):
+        forwarded = env
+        if getattr(on, "remote", False) and forwarded is None:
+            forwarded = dict(os.environ)
+        return on.start(argv, cwd, label=command, env=forwarded, owner=_owner,
+                        disposition=disposition)
+
+    if not getattr(host, "keeps", True):
+        wanted = "with_run"
+        if not host.noted:
+            host.noted = True
+            notes.append(f"{host.why or 'No localm server holds the jobs of this run'}"
+                         ", so this job stops when this run ends; it cannot be kept.")
     try:
-        job = registry.submit(
-            lambda: ShellJob(argv, cwd, label=command, env=env, owner=_owner),
-            kind="shell", owner=_owner)
+        if getattr(host, "remote", False) and host.unusable is None:
+            from ..jobs_remote import JobsUnavailable
+            try:
+                job, how = _start(host, wanted)
+            except JobsUnavailable as e:
+                if e.uncertain:
+                    return ToolResult.error(
+                        f"Could not tell whether '{command}' started: {e.reason}. "
+                        "Do not start it again now; if the server started it, it "
+                        "stops when this run ends.")
+                if e.route_missing or e.refused:
+                    host.unusable = e.reason
+                job, how = _start(local_jobs, "with_run")
+                notes.append(f"{e.reason}, {run_bound}.")
+        elif getattr(host, "remote", False):
+            job, how = _start(local_jobs, "with_run")
+            notes.append(f"{host.unusable}, {run_bound}.")
+        else:
+            job, how = _start(host, wanted)
     except JobCapacityError as e:
         return ToolResult.error(str(e))
     except FileNotFoundError as e:
@@ -577,32 +696,52 @@ def tool_run_shell_background(
     except OSError as e:
         return ToolResult.error(f"Could not start '{command}': {e}")
 
+    if notes:
+        from localm.debuglog import logger
+        logger.warning("coder: background job %s: %s", job.id, notes[0])
+    if how.get("duplicate"):
+        kept = ""
+        if job.disposition == "keep":
+            from ..jobctl import share
+            share(_owner, job.id)
+            kept = f" The user kept it running: {KEPT_STOP_HINT}."
+        notes.insert(0, f"This command already runs in this folder as {job.id}; "
+                        f"nothing new was started. Do not start a second copy.{kept}")
+    elif how.get("inherited_keep"):
+        notes.insert(0, "The user kept an earlier copy of this command, so this "
+                        f"one is kept too: {KEPT_STOP_HINT}.")
+    elif job.disposition == "keep":
+        where = {"session": "for this session", "project": "for this project",
+                 "setting": "in their settings"}[level]
+        notes.insert(0, f"The user chose {where} to keep background jobs, so this "
+                        f"one is kept: {KEPT_STOP_HINT}.")
+    extra = "".join(f"\n<note>{n}</note>" for n in notes)
     return ToolResult(
         ok=True,
         output=(
             f"<job>{job.id}</job>\n"
-            f"<state>running</state>\n"
+            f"<state>{job.state}</state>\n"
             f"<pid>{job.pid}</pid>\n"
             f"<note>Started in the background. Poll it with "
             f"check_shell_job(job_id=\"{job.id}\") and stop it with "
             f"kill_shell_job(job_id=\"{job.id}\"). {BACKGROUND_LIFETIME_NOTE}</note>"
+            f"{extra}"
         ),
         summary=f"{job.id} started $ {command[:50]}",
     )
 
 
-def tool_check_shell_job(cwd: Path, job_id: str) -> ToolResult:
+def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
+                         _jobs=None) -> ToolResult:
     """
-    Check a background job: its state, exit code once finished, and the output
-    buffered so far. Safe to call repeatedly; output accumulates until the job
-    is pruned.
+    Check a background job: its state, the ports it listens on, whether the
+    user kept it, its exit code once finished, and the output buffered so far.
+    Safe to call repeatedly; output accumulates until the job is pruned. Only
+    the jobs of this run (*_owner*) are found.
     """
-    from ..background import get_registry
-
-    registry = get_registry()
-    job = registry.get(job_id)
+    job, error = _find_job(job_id, _owner, _jobs, sample_ports=True)
     if job is None:
-        return _job_not_found(registry, job_id)
+        return error or _job_not_found(None, job_id, _owner, _jobs)
 
     # The SAME snapshot the body was rendered from: re-reading here would let a
     # job that finished in between be described as running while ok said it
@@ -616,19 +755,30 @@ def tool_check_shell_job(cwd: Path, job_id: str) -> ToolResult:
     return ToolResult(ok=ok, output=output, summary=summary, truncated=trunc)
 
 
-def tool_kill_shell_job(cwd: Path, job_id: str) -> ToolResult:
+def tool_kill_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
+                        _jobs=None) -> ToolResult:
     """
     Stop a background job and its whole process tree, then report the final
-    state and buffered output.
+    state and buffered output. Only the jobs of this run (*_owner*) are found.
     """
-    from ..background import get_registry
-
-    registry = get_registry()
-    job = registry.get(job_id)
+    job, error = _find_job(job_id, _owner, _jobs)
     if job is None:
-        return _job_not_found(registry, job_id)
+        return error or _job_not_found(None, job_id, _owner, _jobs)
 
-    outcome = job.kill()
+    remote_host = getattr(job, "_host", None)
+    if remote_host is not None:
+        from ..jobs_remote import JobsUnavailable
+        try:
+            outcome = job.kill()
+            fresh = remote_host.get(job_id)
+        except JobsUnavailable as e:
+            return ToolResult.error(
+                f"Could not stop background job '{job_id}': {e.reason}. If the "
+                "localm server stopped, its jobs stopped with it.")
+        if fresh is not None:
+            job = fresh
+    else:
+        outcome = job.kill()
     if getattr(job, "kind", "") == "agent":
         # A background sub-agent has no process output; its status is the
         # check_agent_job text.
