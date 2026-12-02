@@ -207,7 +207,7 @@ gpu = [
     "addict>=2.4.0",
     "easydict>=1.13",
     "matplotlib>=3.11.2",
-    "open_clip_torch>=3.3.0; sys_platform == 'win32'",
+    "open_clip_torch>=3.3.0; sys_platform == 'win32' and platform_machine != 'ARM64'",
     "scipy>=1.18.1",
     "decord>=0.6.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
     "datasets>=5.1.0; sys_platform != 'win32' or platform_machine != 'ARM64'",

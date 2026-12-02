@@ -3819,7 +3819,10 @@ class LlamaCpp:
         holding at least ``_RESIDENCY_SHARED_MIN`` bytes and
         ``_RESIDENCY_SHARED_RATIO`` of its dedicated VRAM in shared system
         memory, once per spell: the next line follows only after a reading
-        under that threshold, which is logged at INFO too.
+        under that threshold, which is logged at INFO too. The line names this
+        process's own video memory budget (``gpu_usage.process_vram_budget``) as
+        the cause when its dedicated plus shared GPU memory is over that budget,
+        else other programs' VRAM use.
 
         Reads at most once per ``_RESIDENCY_RECHECK_S`` seconds, and at the
         first call after a load or a context recreate. Does nothing on other
@@ -3850,10 +3853,16 @@ class LlamaCpp:
                 and shared >= self._RESIDENCY_SHARED_RATIO * dedicated)
         if over and not self._residency_reported:
             self._residency_reported = True
+            budget = gpu_usage.process_vram_budget()
+            if budget is not None and dedicated + shared > budget[0]:
+                cause = (". This model needs more than the %.2f GB of VRAM Windows lets "
+                         "this process keep resident; a shorter conversation or a lower "
+                         "n_ctx_max keeps it in VRAM" % (budget[0] / 1024 ** 3))
+            else:
+                cause = " until other programs release VRAM and Windows moves it back"
             logger.info("gguf model: Windows holds %.2f GB of this model's GPU memory in "
-                        "shared system memory (%.2f GB in VRAM), so replies run slower "
-                        "until other programs release VRAM and Windows moves it back",
-                        shared / 1024 ** 3, dedicated / 1024 ** 3)
+                        "shared system memory (%.2f GB in VRAM), so replies run slower%s",
+                        shared / 1024 ** 3, dedicated / 1024 ** 3, cause)
         elif not over and self._residency_reported:
             self._residency_reported = False
             logger.info("gguf model: Windows moved this model's GPU memory back to VRAM "

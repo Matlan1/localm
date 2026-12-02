@@ -42,13 +42,13 @@ def test_recommended_install_backend_policy(monkeypatch):
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
         return hwdetect.recommended_install_backend(
             hwdetect.Detection(vendors=vendors, gpu_names=names))
-    # AMD on Windows: only RX 6000 (gfx103X) gets the self-contained ROCm build...
+    # AMD on Windows: every family with a self-contained ROCm build gets it...
     assert rec(["amd"], "amd radeon rx 6900 xt") == "amd-rocm"
     assert rec(["amd"], "amd radeon graphics") == "vulkan"
-    # ...but a CLEARLY non-gfx103X AMD with no ROCm/HIP toolkit detected
+    assert rec(["amd"], "amd radeon rx 7800 xt") == "amd-rocm"
+    assert rec(["amd"], "amd radeon rx 9070") == "amd-rocm"
+    # ...but an AMD card of no such family with no ROCm/HIP toolkit detected
     # downgrades to the universal Vulkan build.
-    assert rec(["amd"], "amd radeon rx 7800 xt") == "vulkan"
-    assert rec(["amd"], "amd radeon rx 9070") == "vulkan"
     assert rec(["amd"], "amd radeon rx 5700") == "vulkan"
     # AMD on Linux with no toolkit detected is vulkan too: no self-contained
     # bundle exists there and hip needs the toolkit this asserts is absent.

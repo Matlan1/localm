@@ -16,6 +16,7 @@ from localm.inference.backends import hf as hf_backend
 from localm.inference.backends.base import ModelRefusedError
 from localm.inference.backends.llamacpp._runner import load_error_text
 from localm.model_manager import missing_packages as mp
+from localm.model_manager import model_packages
 from localm.model_manager.unsupported import hf_folder_refusal
 
 ABSENT = "localm_no_such_package_zz"
@@ -222,7 +223,18 @@ def test_every_platform_gap_is_a_shipped_module_with_a_marker():
     hf = _extra_install_map("hf")
     gated = {_DIST_MODULES.get(d, d.replace("-", "_")) for d, row in hf.items()
              if not all(row.values())}
-    assert set(mp.PLATFORM_GAPS) == gated
+    on_demand = {m for m in mp.PLATFORM_GAPS if m in model_packages.ON_DEMAND}
+    assert set(mp.PLATFORM_GAPS) - on_demand == gated
+
+
+def test_an_on_demand_platform_gap_is_the_platform_the_gpu_extra_leaves_the_package_out():
+    gpu = _extra_install_map("gpu")
+    for module in (m for m in mp.PLATFORM_GAPS if m in model_packages.ON_DEMAND):
+        project = model_packages.ON_DEMAND[module].project
+        for (plat, machine), installed in gpu[project].items():
+            if plat == "win32":
+                assert mp.PLATFORM_GAPS[module](plat, machine) is installed, (module, plat, machine)
+        assert mp.PLATFORM_GAPS[module]("linux", "x86_64") is True, module
 
 
 def test_decord_is_left_out_everywhere_its_wheels_are_missing():

@@ -595,6 +595,7 @@ def test_folder_state_sorts_the_missing_packages(tmp_path, trusted, monkeypatch)
     ("linux", "aarch64", "Linux ARM64", "decord", "decord"),
     ("win32", "ARM64", "Windows ARM64", "tiktoken", "tiktoken"),
     ("win32", "ARM64", "Windows ARM64", "cv2", "opencv"),
+    ("win32", "ARM64", "Windows ARM64", "open_clip", "open-clip-torch"),
     ("darwin", "x86_64", "macOS x64", "monai", "monai"),
 ])
 def test_a_module_with_no_build_for_this_platform_is_blocked(

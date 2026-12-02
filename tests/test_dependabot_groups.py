@@ -38,7 +38,7 @@ def _uv_members(mod) -> tuple[set[str], dict[str, list[tuple[str, str]]]]:
     """(the direct dependencies the uv groups take, every direct requirement)."""
     uv = next(u for u in _config()["updates"] if u["package-ecosystem"] == "uv")
     ignored = {mod.dist_key(i["dependency-name"]) for i in uv.get("ignore", [])
-               if "update-types" not in i}
+               if "update-types" not in i and "versions" not in i}
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     requirements = mod._requirements(pyproject)
     assert requirements is not None, "a [project] requirement does not start with a name"

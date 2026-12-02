@@ -23,7 +23,7 @@ See the table below for what each backend needs and when to pick it.
 |---|---|---|
 | `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux and for AMD with no ROCm/HIP toolkit detected |
 | `cuda` | NVIDIA | auto-picked on every OS (peak performance); setup fetches the CUDA runtime for you (no Toolkit) on both Windows and Linux, then load-tests and offers vulkan/cpu if it cannot load |
-| `amd-rocm` | AMD RX 6000/7000/9000 (gfx103X/110X/120X), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked for RX 6000 (gfx103X), the best-tested family - request it explicitly (`--backend amd-rocm`) on RX 7000/9000 too, since auto-detect still defaults those to `hip`/`vulkan`; on Linux use `hip` or `--from` instead |
+| `amd-rocm` | AMD RX 6000/7000/9000 (gfx103X/110X/120X), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for RX 6000, 7000 and 9000 cards; on Linux use `hip` or `--from` instead |
 | `hip` | AMD (any gfx) | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm; auto-picked when a system ROCm/HIP toolkit is detected present, else `vulkan` |
 | `sycl` | Intel GPU (Arc/Battlemage, or an 11th-gen+ Core integrated GPU) | self-contained on Windows (bundles the oneAPI runtime) and auto-picked there; needs a system oneAPI install on Linux, so it stays opt-in there |
 | `metal` | Apple Silicon | auto-picked on Apple Silicon (Intel Macs get `cpu`); experimental, Metal inference unverified - see the note below |
@@ -111,8 +111,9 @@ localm uses the native llama.cpp HIP (ROCm) build for AMD GPUs (`llama.dll` on W
 
 `--backend amd-rocm` detects your card's family from its name and fetches the
 matching self-contained build automatically: gfx103X for RX 6000, gfx110X for RX
-7000, gfx120X for RX 9000. An unrecognised AMD card falls back to the gfx103X
-build. This is Windows only; on Linux use `--backend hip` (needs a system
+7000, gfx120X for RX 9000, and setup recommends it for those cards. An AMD card
+of another family is not given this build by setup (an explicit
+`--backend amd-rocm` on one installs the gfx103X build). This is Windows only; on Linux use `--backend hip` (needs a system
 ROCm/HIP toolkit) instead.
 
 That build's own CPU backend uses no SIMD instructions, so setup also installs

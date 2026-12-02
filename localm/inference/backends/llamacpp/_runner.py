@@ -831,6 +831,24 @@ def _load_crash_advice(phase: Optional[str]) -> str:
     return " Retry the load, or repair the runtime with 'localm setup-llama'."
 
 
+def _stream_death(crash_phase: Optional[str], awaiting_first: bool,
+                  chunks_received: int) -> tuple[str, str]:
+    """``(phase, clause)`` for a worker that died while a reply was streaming:
+    *phase* names where it died for the log line, *clause* is added to the
+    error message ("" when the phase adds nothing). *crash_phase* is
+    :func:`crash_phase_from_trace` of the captured fault trace; ``"context"``
+    there means the worker died inside ``llama_init_from_model``, creating a new
+    context for the request (a growth or resize of the live one)."""
+    if crash_phase == "context":
+        return ("context creation (a new context was being created for this request)",
+                " It crashed inside the GPU runtime while creating a new context for "
+                "this request, which happens when a conversation outgrows the live "
+                "context and the context is recreated at a larger size.")
+    if awaiting_first:
+        return "prefill/dispatch (no response received yet)", ""
+    return f"decode ({chunks_received} token(s) already streamed)", ""
+
+
 class ModelRunner:
     """Parent-side handle to one isolated GGUF worker process. One instance
     per loaded ``GgufBackend`` - never a module-level singleton."""
@@ -1297,21 +1315,15 @@ class ModelRunner:
                                     "Native inference fault"
                                     if native else
                                     "The model process exited unexpectedly")
-                                # Which phase the worker died in: still
-                                # prefilling/dispatching (no envelope ever
-                                # arrived) or generating (N tokens already
-                                # streamed back).
-                                phase = (
-                                    "prefill/dispatch (no response received yet)"
-                                    if awaiting_first else
-                                    f"decode ({chunks_received} token(s) "
-                                    "already streamed)")
+                                phase, clause = _stream_death(
+                                    self._last_crash_phase, awaiting_first,
+                                    chunks_received)
                                 logger.error(
                                     "gguf worker: died mid-stream during %s", phase)
                                 raise WorkerDiedError(
                                     f"{opening} (worker exit "
-                                    f"{self._exit_reason()}). The model has been "
-                                    "unloaded and will reload on the next "
+                                    f"{self._exit_reason()}).{clause} The model has "
+                                    "been unloaded and will reload on the next "
                                     "request." + detail
                                 ) from e
                             if time.monotonic() > deadline:
@@ -1542,13 +1554,12 @@ class ModelRunner:
                             native, detail = self._death_report()
                             opening = ("Native inference fault" if native
                                        else "The model process exited unexpectedly")
-                            phase = ("prefill/dispatch (no response received yet)"
-                                     if awaiting_first else
-                                     f"decode ({chunks_received} token(s) already streamed)")
+                            phase, clause = _stream_death(
+                                self._last_crash_phase, awaiting_first, chunks_received)
                             logger.error("gguf worker: died mid-stream during %s", phase)
                             raise WorkerDiedError(
-                                f"{opening} (worker exit {self._exit_reason()}). The "
-                                "model has been unloaded and will reload on the next "
+                                f"{opening} (worker exit {self._exit_reason()}).{clause} "
+                                "The model has been unloaded and will reload on the next "
                                 "request." + detail) from e
                         if time.monotonic() > deadline:
                             self.shutdown(grace=0)
@@ -1712,10 +1723,14 @@ class ModelRunner:
                         if self._proc is None:
                             raise RuntimeError(
                                 f"The model was unloaded while handling '{name}'.") from e
+                        detail = self._crash_detail()
+                        clause = (" It crashed inside the GPU runtime while creating a "
+                                  "new context."
+                                  if self._last_crash_phase == "context" else "")
                         raise RuntimeError(
                             f"The model process crashed (exit code "
                             f"{self._exit_reason()}) while handling '{name}'."
-                            + self._crash_detail()) from e
+                            + clause + detail) from e
                     if time.monotonic() > deadline:
                         self.shutdown(grace=0)
                         raise RuntimeError(f"'{name}' timed out waiting for the model process.") from e

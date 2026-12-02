@@ -10,7 +10,7 @@ Backends (``--backend``), so any machine has a working out-of-the-box path:
   * ``auto`` (default) - detect the GPU and pick the fastest backend that works
     with no user-installed toolkit: NVIDIA, any OS -> ``cuda`` (self-contained
     build + runtime fetch on both Windows and Linux, see below); AMD on Windows
-    (RX 6000 / unknown) -> the self-contained ROCm build; AMD elsewhere with a
+    (RX 6000 / 7000 / 9000) -> the self-contained ROCm build; AMD elsewhere with a
     system ROCm/HIP toolkit detected present -> ``hip``; Intel on Windows ->
     ``sycl`` (self-contained); Intel on Linux, and AMD with no toolkit detected
     -> ``vulkan`` (runs on NVIDIA/Intel/AMD through the normal display driver,

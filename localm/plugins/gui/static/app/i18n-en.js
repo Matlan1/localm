@@ -3085,10 +3085,10 @@ export const I18N_EN = {
   "settings.runtime.optVulkan": "vulkan - any GPU vendor, via the display driver",
   "settings.runtime.optCuda": "cuda - NVIDIA",
   "settings.runtime.optSycl": "sycl - Intel",
-  "settings.runtime.optHip": "hip - AMD, with a system ROCm/HIP toolkit",
+  "settings.runtime.optHip": "hip - AMD ROCm/HIP (Linux: needs a system ROCm toolkit)",
   "settings.runtime.optCpu": "cpu - no GPU",
   "settings.runtime.optMetal": "metal - Apple Silicon",
-  "settings.runtime.optAmdRocm": "amd-rocm - AMD RX 6000, self-contained",
+  "settings.runtime.optAmdRocm": "amd-rocm - AMD RX 6000/7000/9000, self-contained",
   "settings.runtime.backendHelp":
     "Which prebuilt to install. Changing this re-downloads the runtime. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. Your pick is never swapped silently if it turns out not to load here.",
   "settings.runtime.buildLabel": "Build",
