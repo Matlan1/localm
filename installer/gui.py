@@ -345,6 +345,7 @@ def torch_spec_for(backend: str) -> tuple:
 # The constraints file the step after the PyTorch install uses (relative to ROOT;
 # localm.hwdetect.TORCH_PINS_FILE).
 TORCH_PINS_FILE = ".venv/localm-torch-pins.txt"
+TORCH_COUPLED_FILE = ".venv/localm-torch-coupled.txt"
 
 
 @dataclass
@@ -1026,6 +1027,14 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
                                       "-c", TORCH_PINS_FILE),
                               emit, plan, allow_fail=True))
+            coupled = [_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",
+                             "--out", TORCH_COUPLED_FILE], emit, plan, allow_fail=True)]
+            coupled.append(_run(uv_argv("pip", "install", "-p", ".venv", "-r",
+                                        TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE),
+                                emit, plan, allow_fail=True))
+            if any(coupled):
+                emit("[!] timm / open_clip install failed. Image and CLIP models need them. "
+                     "(see docs/gpu-setup.md)")
         if any(codes):
             raise StepFailed("the PyTorch stack did not install; GGUF chat still "
                              "works, models that need PyTorch will not")

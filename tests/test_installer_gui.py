@@ -626,6 +626,25 @@ class TestInstallParity:
             step.run(lambda s: None)
         assert any("torch-pins" in c for c in ran)
 
+    def test_a_failed_coupled_install_is_named_and_does_not_fail_the_pytorch_step(
+            self, gui, monkeypatch):
+        ran, said = [], []
+
+        def fake_run(cmd, emit, plan, **kw):
+            ran.append([str(c) for c in cmd])
+            return 1 if "torch-coupled" in ran[-1] else 0
+        monkeypatch.setattr(gui, "_run", fake_run)
+        monkeypatch.setattr(gui, "find_uv", lambda root: "uv")
+        monkeypatch.setattr(gui, "torch_spec_for",
+                            lambda b: ("torch torchvision --torch-backend=cu126", ""))
+        monkeypatch.setattr(gui, "make_shortcut",
+                            lambda plan, emit: str(gui.ROOT / "LocaLM.lnk"))
+        monkeypatch.setattr(gui, "_query", lambda args: "queried")
+        step = next(s for s in gui.build_steps(gui.Plan(backend="cuda")) if s.key == "torch")
+        step.run(said.append)
+        assert any("timm / open_clip install failed" in m for m in said)
+        assert not any("PyTorch stack did not install" in m for m in said)
+
 
 class TestGlobalCommandConflict:
     """With another `localm` on PATH the window asks which one runs, as setup.bat

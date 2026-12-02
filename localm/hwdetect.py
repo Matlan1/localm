@@ -823,6 +823,17 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
 TORCH_PIN_PACKAGES = ("torch", "torchvision", "torchaudio")
 TORCH_PINS_FILE = ".venv/localm-torch-pins.txt"
 
+# The packages whose binary parts must match the installed torch, installed after any
+# PyTorch install (every setup variant and the updater) held to TORCH_PINS_FILE, so
+# they never replace the torch build. The one list of them; the [gpu] extra's
+# timm and open_clip_torch entries carry the same names and floors.
+# The requirements are pip requirement lines: markers are evaluated by uv.
+TORCH_COUPLED_REQUIREMENTS = (
+    "timm>=1.0.30",
+    "open_clip_torch>=3.3.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
+)
+TORCH_COUPLED_FILE = ".venv/localm-torch-coupled.txt"
+
 
 def torch_pins(installed: dict | None = None) -> list:
     """``name==version`` for each of :data:`TORCH_PIN_PACKAGES` installed, in that
@@ -861,8 +872,26 @@ def main(argv=None) -> int:
     for this interpreter, one per line (nothing when none is installed): the
     constraints of the install step after the PyTorch install. With ``--out``
     they are written to FILE (empty when none) instead of printed; exit 1 with
-    the reason on stderr when FILE cannot be written."""
+    the reason on stderr when FILE cannot be written.
+
+    ``python -m localm.hwdetect torch-coupled [--out FILE]`` -> the same for
+    :data:`TORCH_COUPLED_REQUIREMENTS`, as a requirements file."""
     args = [] if argv is None else list(argv)
+    if args and args[0] == "torch-coupled":
+        text = "".join(f"{line}\n" for line in TORCH_COUPLED_REQUIREMENTS)
+        if "--out" not in args[1:]:
+            sys.stdout.write(text)
+            return 0
+        i = args.index("--out", 1)
+        if i + 1 >= len(args):
+            print("torch-coupled: --out needs a file", file=sys.stderr)
+            return 2
+        try:
+            Path(args[i + 1]).write_text(text, encoding="utf-8")
+        except OSError as e:
+            print(f"torch-coupled: could not write {args[i + 1]}: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args and args[0] == "torch-pins":
         text = "".join(f"{line}\n" for line in torch_pins())
         if "--out" not in args[1:]:

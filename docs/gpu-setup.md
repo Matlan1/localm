@@ -522,7 +522,11 @@ above except `-e ".[gpu]"` (which already includes them):
 ```bash
 .venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
 uv pip install -p .venv -e ".[hf]" -c .venv/localm-torch-pins.txt
+.venv/bin/python -m localm.hwdetect torch-coupled --out .venv/localm-torch-coupled.txt
+uv pip install -p .venv -r .venv/localm-torch-coupled.txt -c .venv/localm-torch-pins.txt
 ```
+
+The last two add timm and open_clip_torch, which image and CLIP models need, held to the same PyTorch.
 
 On Windows the first command starts with `.venv\Scripts\python`. The second one
 needs a source checkout; in a `pip install localm` environment it is
