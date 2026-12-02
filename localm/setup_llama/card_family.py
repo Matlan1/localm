@@ -93,8 +93,8 @@ def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
     now = current_family(backend)
     if not now:
         return None
-    from localm.setup_llama.runtime_dir import _provisioned_family
-    built = _provisioned_family(target) or _family_from_files(target, backend, now)
+    import localm.setup_llama as _sl
+    built = _sl._provisioned_family(target) or _family_from_files(target, backend, now)
     if not built or built == now:
         return None
     return built, now

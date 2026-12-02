@@ -89,8 +89,8 @@ def _record_provisioned_backend(target: Path, backend: str,
     line = (backend or "").strip()
     if build:
         line = f"{line} {str(build).strip()}"
-    if family is None and (_provisioned_backend(target) or None) == (backend or "").strip():
-        family = _provisioned_family(target)
+    if family is None and (_sl._provisioned_backend(target) or None) == (backend or "").strip():
+        family = _sl._provisioned_family(target)
     if family:
         line = f"{line} {_FAMILY_KEY}{family.strip()}"
     try:
