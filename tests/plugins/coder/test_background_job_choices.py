@@ -413,6 +413,21 @@ def test_the_terminal_question_reads_the_answer_and_the_scope(monkeypatch):
     assert job_prompt.ask_on_terminal(rec) is None
 
 
+def test_the_terminal_question_shows_the_keys_it_offers(monkeypatch):
+    from rich.console import Console
+
+    from localm.plugins.coder.cli import job_prompt
+    shown = io.StringIO()
+    monkeypatch.setattr(job_prompt, "console", Console(file=shown, highlight=False))
+    monkeypatch.setattr("sys.stdin", io.StringIO("k\np\n"))
+    rec = {"id": "job_1", "label": "npm run dev",
+           "ports": [{"url": "http://localhost:5173"}]}
+    assert job_prompt.ask_on_terminal(rec) == ("keep", "project")
+    text = shown.getvalue()
+    assert "[k] keep until localm stops" in text and "[s] stop when this run ends" in text
+    assert "[n] stop now" in text and "[Enter] this job" in text and "[p] always" in text
+
+
 # -- the crash watchdog --------------------------------------------------- #
 
 def _watchdog():

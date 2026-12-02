@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from typing import Optional
 
+from rich.markup import escape
+
 from ..display import console, print_info, print_warning, safe_markup
 
 _CHOICES = {"k": "keep", "s": "with_run", "": "with_run", "n": "stop"}
@@ -14,7 +16,7 @@ _SCOPES = {"": "job", "j": "job", "s": "session", "p": "project"}
 
 def _read(prompt: str) -> Optional[str]:
     try:
-        return console.input(prompt).strip().lower()
+        return console.input(escape(prompt)).strip().lower()
     except (EOFError, KeyboardInterrupt):
         return None
 
