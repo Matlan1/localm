@@ -1179,6 +1179,7 @@ class _LoopMixin:
 
                 # ---- call LLM -------------------------------------------
                 messages = self._build_messages()
+                self._runaway_reason = ""
                 response = self._call_llm(messages, interactive=interactive)
                 # One-shot: the forcing grammar applies only to the turn the
                 # ladder armed it for. Cleared here, next to the single call that
@@ -1644,7 +1645,27 @@ class _LoopMixin:
 
     def _cut_off_note(self, name: str, interactive: bool) -> str:
         """Tell the model, and the person, that the reply ended in the middle of
-        a call to *name*."""
+        a call to *name*. A reply stopped because the call kept repeating
+        (the guard's recorded reason) gets its own note and keeps the limit:
+        more room would only let the same loop run longer. The reason is the
+        one the stream guard recorded for the reply just read."""
+        ran_away = getattr(self, "_runaway_reason", "")
+        if ran_away:
+            self._audit.notice("call_runaway",
+                               f"a {name} call kept repeating and was stopped: {ran_away}")
+            self._emit("info", text=(
+                f"a {name} call kept repeating, so it was stopped and not run"))
+            if interactive:
+                _agent.print_warning(
+                    f"  A {name} call kept repeating, so it was stopped and "
+                    "not run. The model was told.")
+            return ("[tool-call format] Your " + name + " call kept repeating "
+                    f"itself ({ran_away}), so it was stopped and was NOT run. "
+                    "The reply limit is unchanged. Do not send that call "
+                    "again: write a shorter call that ends, with only the text "
+                    "that is really needed. For a long file, write the first "
+                    "part with write_file, then add each next part with "
+                    "edit_file.")
         before = self._reply_limit or self.gen_kwargs.get("max_tokens")
         now = self._raise_reply_limit()
         limit = (f" One reply can be at most {before} tokens long."
@@ -1814,6 +1835,9 @@ class _LoopMixin:
                 f"the run ended on a tool call that could not be used after "
                 f"{tries} attempts")
             notice = (
+                f"[Stopped: my {cut_off} call kept repeating itself and was "
+                "stopped, so it was not run."
+                if cut_off and getattr(self, "_runaway_reason", "") else
                 f"[Stopped: my {cut_off} call kept ending before the call was "
                 "complete, so it was not run."
                 if cut_off else
