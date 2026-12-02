@@ -523,8 +523,10 @@ class TestJsonFormatIsTodaysCoder:
         name_re = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_]+)"')
         target_re = re.compile(r'"(?:path|command|pattern|url|task)"\s*:\s*"([^"\\]{1,48})')
         pending = '<tool_call>\n{"name": "write_file", "args": {"path": "src/a.py", "content": "x'
-        assert J.progress_name(pending) == name_re.search(pending).group(1)
-        assert J.progress_target(pending) == target_re.search(pending).group(1)
+        name, target = name_re.search(pending), target_re.search(pending)
+        assert name is not None and target is not None
+        assert J.progress_name(pending) == name.group(1)
+        assert J.progress_target(pending) == target.group(1)
         text = pending + '"}}\n</tool_call>' + J.example("run_shell", {"command": "ls"})
         assert J.targets(text) == target_re.findall(text)
 

@@ -8,6 +8,7 @@ and the json path stays what it was."""
 
 from __future__ import annotations
 
+import itertools
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -61,7 +62,7 @@ def native_family(monkeypatch):
 
 
 def _run(agent, task: str, replies: list[str]) -> str:
-    it = iter(replies)
+    it = itertools.chain(replies, itertools.repeat("Done."))
     with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(it)):
         return agent.run_task(task)
 
@@ -279,8 +280,9 @@ class TestStreamHider:
 
     def test_progress_reads_a_native_call(self):
         pending = "<tool_call>\n<function=write_file>\n<parameter=path>\nsrc/a.py\n</par"
-        assert _call_progress(pending, Q, NAMES) == ("Preparing write_file", "src/a.py")
-        assert _call_progress(pending, J, NAMES) == ("Preparing write_file", "src/a.py")
+        want = ("Preparing write_file", "src/a.py \u00b7 4 lines")
+        assert _call_progress(pending, Q, NAMES) == want
+        assert _call_progress(pending, J, NAMES) == want
 
 
 #  History

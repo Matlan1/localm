@@ -756,9 +756,8 @@ def _dedupe_calls(calls: list) -> tuple[list, int]:
 
 
 def _inline_example(fmt) -> str:
-    """A call skeleton of *fmt* for a sentence: the json one on one line
-    (``<tool_call>{"name": "TOOL_NAME", "args": {...}}</tool_call>``), the
-    native one on its own lines."""
+    """A call skeleton of *fmt* for a sentence: the json one joined onto one
+    line, the native one on its own lines."""
     from localm.inference.tool_formats import TOOL_FORMAT_JSON
     text = fmt.placeholder()
     return text.replace("\n", "") if fmt.name == TOOL_FORMAT_JSON else "\n" + text + "\n"
