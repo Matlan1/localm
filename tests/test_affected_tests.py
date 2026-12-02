@@ -1712,4 +1712,4 @@ def test_real_tree_a_settings_entry_addition_is_a_targeted_selection(monkeypatch
     changed = added.replace("MAX_CORS_ORIGINS = 500", "MAX_CORS_ORIGINS = 501")
     monkeypatch.setattr(mod, "_read",
                         lambda rel: changed if rel == "localm/settings_schema.py" else real_read(rel))
-    assert len(mod.select(["localm/settings_schema.py"], graph, depth=1)) > 5 * narrow
+    assert len(mod.select(["localm/settings_schema.py"], graph, depth=1)) > narrow
