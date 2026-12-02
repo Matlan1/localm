@@ -417,7 +417,7 @@ def test_the_real_spec_menu_parses(tmp_path):
     stub = bin_dir / "python"
     stub.write_text(f'#!/bin/sh\nexec "{exe}" "$@"\n', encoding="utf-8")
     _mark_executable(stub)
-    rows = setup_spec.backend_menu("cpu")
+    rows = setup_spec.backend_menu("cpu", family=setup_spec.detected_amd_family())
     env = dict(os.environ, PYTHONPATH=str(ROOT))
     r = _run_menu(tmp_path, rec="cpu", bpick=rows[-1][0], rows=None, env=env)
     for n, _key, label in rows:

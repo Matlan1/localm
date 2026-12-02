@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import re
 
+from localm.hwdetect import AMD_ROCM_FAMILIES
+
 # Self-contained AMD build: lemonade-sdk llama.cpp ROCm build for gfx103X
 # (RDNA2), Windows-only. Bundles its own ROCm runtime, so AMD RX 6000 users need
 # no separate HIP SDK. See rocm-canary-forge/windows-native for the provenance.
@@ -50,13 +52,13 @@ _ROCM_BUILD = f"{_ROCM_TAG}-cpu-{_ROCM_CPU_TAG}"
 
 
 # Maps hwdetect.amd_gfx_family()'s return value to the lemonade-sdk asset name
-# fragment for the self-contained amd-rocm build of that family. Only the three
-# families amd_gfx_family() can currently distinguish are listed; an
-# unrecognised card (empty string) falls back to gfx103X, the only build
-# verified on real hardware. _PINNED_FALLBACK_SHA256 also carries entries for
+# fragment for the self-contained amd-rocm build of that family, built from
+# hwdetect.AMD_ROCM_FAMILIES (the families amd_gfx_family() distinguishes). An
+# unrecognised card (empty string) resolves to gfx103X.
+# _PINNED_FALLBACK_SHA256 also carries entries for
 # gfx1150/gfx1151/gfx908/gfx90a, but there is no adapter-name heuristic for
 # those families yet, so they stay unreachable until one exists.
-_AMD_ROCM_ASSET_TAG = {"gfx103x": "gfx103X", "gfx110x": "gfx110X", "gfx120x": "gfx120X"}
+_AMD_ROCM_ASSET_TAG = {fam: v[2] for fam, v in AMD_ROCM_FAMILIES.items()}
 
 
 # Upstream llama.cpp prebuilts (ggml-org/llama.cpp).

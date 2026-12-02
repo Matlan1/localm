@@ -174,14 +174,14 @@ EXIT_UNINSTALL_FAILED = 45
 BASE_EXTRAS = spec.BASE_EXTRAS
 
 
-def backend_choices(recommended: Optional[str] = None) -> list[tuple]:
+def backend_choices(recommended: Optional[str] = None, family: str = "") -> list[tuple]:
     """The runtime menu for this machine, from localm.setup_spec: the console
     menu's entries in its order (*recommended* first, when given), each listed
     once, then "own"."""
-    keys = [k for _, k, _ in spec.backend_menu(recommended or "")[1:-1]]
+    keys = [k for _, k, _ in spec.backend_menu(recommended or "", family=family)[1:-1]]
     if recommended and recommended in dict(spec.BACKENDS):
         keys = [recommended] + [k for k in keys if k != recommended]
-    return ([(key, f"{key} - {spec.backend_label(key)}") for key in keys]
+    return ([(key, f"{key} - {spec.backend_label(key, family=family)}") for key in keys]
             + [(spec.OWN, spec.OWN_LABEL)])
 
 
@@ -305,17 +305,20 @@ def _tooling_fields(root: Path, portable: bool = True) -> dict:
 
 
 def detect_recommendation() -> tuple:
-    """(vendor, recommended_backend) from localm.hwdetect, imported straight out
-    of this source tree. Never raises: an undetectable machine offers the same
-    menu with vulkan preselected, which is the universal fallback."""
+    """(vendor, recommended_backend, amd_family) from localm.hwdetect, imported
+    straight out of this source tree; amd_family names the AMD card's family for
+    the amd-rocm label and is "" when none is recognised. Never raises: an
+    undetectable machine offers the same menu with vulkan preselected, which is
+    the universal fallback."""
     try:
         sys.path.insert(0, str(ROOT))
         from localm import hwdetect
         det = hwdetect.detect()
         vendor = det.vendors[0] if det.vendors else None
-        return vendor, hwdetect.recommended_install_backend(det)
+        return (vendor, hwdetect.recommended_install_backend(det),
+                hwdetect.amd_gfx_family(det.gpu_names))
     except Exception:
-        return None, "vulkan"
+        return None, "vulkan", ""
 
 
 def torch_spec_for(backend: str) -> tuple:
@@ -1520,7 +1523,7 @@ class Wizard:
         self.messagebox = messagebox
         self.theme = detect_theme() if theme is None else theme
         self.palette = PALETTES[self.theme]
-        self.vendor, self.recommended = detect_recommendation()
+        self.vendor, self.recommended, self.amd_family = detect_recommendation()
         self.plugin_rows = plugin_choices()
         self.index = 0
         self.installing = False
@@ -1797,7 +1800,7 @@ class Wizard:
                             command=self._on_gpu_toggled).pack(anchor="w", pady=(0, 8))
         ttk.Label(page, text="Which inference runtime should LocaLM use?",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        for key, desc in backend_choices(self.recommended):
+        for key, desc in backend_choices(self.recommended, self.amd_family):
             suffix = (f"   {spec.RECOMMENDED_SUFFIX}"
                       if key == self.recommended else "")
             ttk.Radiobutton(page, text=desc + suffix, value=key,
