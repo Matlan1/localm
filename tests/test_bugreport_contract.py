@@ -190,7 +190,7 @@ def world(monkeypatch, tmp_path):
         "checked": True, "differ": 2, "missing": 1, "kept": 1, "runtime_differ": 1})
     monkeypatch.setattr(version_mod, "read_version", lambda *a, **k: "0.0.0+contract")
 
-    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: SimpleNamespace(
+    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: hwdetect.Detection(
         vendors=["nvidia"], source="contract-probe", recommended="vulkan"))
     monkeypatch.setattr(hwdetect, "recommended_install_backend",
                         lambda det=None: "cuda")
