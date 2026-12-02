@@ -21,9 +21,10 @@ def test_raising_probe_is_recorded_as_a_failure_not_as_no_gpu(monkeypatch):
     monkeypatch.setattr(hwdetect, "detect", _raising_detect)
     diag = bugreport.collect_diagnostics({})
     assert diag["gpu_vendors"] == "detection failed (RuntimeError)"
-    text = "\n".join(assembly._environment_lines(diag))
-    assert "GPU vendor(s): detection failed (RuntimeError)" in text
-    assert "(none)" not in text
+    lines = assembly._environment_lines(diag)
+    vendor_line = [ln for ln in lines if ln.startswith("- GPU vendor(s):")]
+    assert vendor_line == ["- GPU vendor(s): detection failed (RuntimeError)"]
+    assert "(none)" not in vendor_line[0]
 
 
 def test_unanswered_probe_is_recorded_as_a_failure_not_as_no_gpu(monkeypatch):
