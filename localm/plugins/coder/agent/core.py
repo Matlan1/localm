@@ -334,6 +334,10 @@ class Agent(
         # Whether someone can be asked about this run's background jobs: False
         # for an unattended run, None when the caller did not say.
         self.job_questions: Optional[bool] = getattr(parent, "job_questions", None)
+        # Whose background jobs this run may name to its model in a localm
+        # server (jobs_run.folder_jobs): jobctl.ANY for the owner, a key's
+        # principal, or None when the caller is not known.
+        self.job_viewer: Any = getattr(parent, "job_viewer", None)
         # The raw, pre-episodic-preamble text of this session's first task/
         # message - captured once in loop.py's run_task/chat, restored by
         # resume_checkpoint() so it survives a pause/resume. save_checkpoint()

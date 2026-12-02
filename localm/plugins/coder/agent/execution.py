@@ -744,6 +744,15 @@ class _ExecutionMixin:
             return None, True
         return None, False
 
+    def _kept_job_verdict(self, call: ToolCall) -> Optional[str]:
+        """For a ``kill_shell_job`` call: the job it would stop, in words, when
+        the user kept that job running or another run started it
+        (``jobs_run.kept_kill_target``); else None."""
+        if call.name != "kill_shell_job":
+            return None
+        from ..jobs_run import kept_kill_target
+        return kept_kill_target(self, (call.args or {}).get("job_id", ""))
+
     def _data_guard_verdict(self, call: ToolCall) -> Optional[str]:
         """The label of the localm credential or settings target the call
         reaches (``data_guard.check``), or None. A check that raises answers
@@ -1081,6 +1090,10 @@ class _ExecutionMixin:
         # A call reaching localm's own credentials or settings needs an explicit
         # approval of this exact call, under auto_approve too.
         data_hit = self._data_guard_verdict(call)
+        # Stopping a job the user kept running, or one another run started,
+        # needs an explicit approval of this exact call naming that job, under
+        # auto_approve too.
+        kept_hit = self._kept_job_verdict(call)
 
         # Dry-run: show destructive and code-running calls but don't execute them
         if self.dry_run and (tool_def.destructive
@@ -1176,7 +1189,8 @@ class _ExecutionMixin:
         net_ask = net_gated
         # A reason to confirm the call has however it is written.
         must_confirm = (
-            shell_unchecked or data_hit is not None or tainted or net_ask
+            shell_unchecked or data_hit is not None or kept_hit is not None
+            or tainted or net_ask
             or (gated and (not self.auto_approve or forced)))
         if lenient_call:
             meant = self._loose_call_meant(call)
@@ -1201,7 +1215,8 @@ class _ExecutionMixin:
         allow_key = self._session_allow_key(call)
         session_allowable = (
             allow_key is not None and not shell_unchecked and not lenient_call
-            and data_hit is None and not configured and not tainted
+            and data_hit is None and kept_hit is None and not configured
+            and not tainted
         )
         # session_allowable already excludes a failed shell check, a lenient
         # call and always_confirm, which the read-only shortcut honours too.
@@ -1252,6 +1267,13 @@ class _ExecutionMixin:
                 print_info(f"  ({note})")
             self._emit("info", text=note)
             self._audit.notice("data_guard_confirm", note)
+        if needs_confirm and kept_hit is not None:
+            note = (f"{call.name} would stop the {kept_hit}, so it needs your "
+                    "approval for this exact call.")
+            if interactive:
+                print_info(f"  ({note})")
+            self._emit("info", text=note)
+            self._audit.notice("kept_job_confirm", note)
         if needs_confirm and lenient_call and gated and can_ask:
             note = (f"{call.name} was not written in the <tool_call> format"
                     + unasked + ", so "
@@ -1272,7 +1294,10 @@ class _ExecutionMixin:
                 # False and "".
                 consume_prompt_ended()
                 with offering_session_allow(session_allowable), \
-                        requiring_exact_approval(not session_allowable):
+                        requiring_exact_approval(
+                            not session_allowable,
+                            reason=(f"This stops the {kept_hit}." if kept_hit
+                                    else None)):
                     if self.confirm_handler is not None:
                         approved = invoke_confirm(self.confirm_handler, call,
                                                   agent=self._confirm_agent_label())
@@ -1296,6 +1321,13 @@ class _ExecutionMixin:
                         "needs an explicit approval of this exact call, and this "
                         "run is non-interactive with no approval handler - denied.")
                     reason = "localm-data"
+                elif kept_hit is not None:
+                    result = ToolResult.error(
+                        f"{call.name} was not run: it would stop the {kept_hit}, "
+                        "which needs an explicit approval of this exact call, and "
+                        "this run is non-interactive with no approval handler - "
+                        "denied. Leave that job running.")
+                    reason = "kept-job"
                 elif tainted and not net_ask and not (
                         gated and (not self.auto_approve or forced)):
                     result = ToolResult.error(

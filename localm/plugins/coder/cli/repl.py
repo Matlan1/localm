@@ -337,9 +337,10 @@ def _repl(agent: Agent) -> None:
                 else:
                     agent.chat(user_input)
         except KeyboardInterrupt:
-            # _loop has already dealt with the checkpoint; swallow the
-            # interrupt here.
-            pass
+            # _loop has already dealt with the checkpoint. The run's background
+            # jobs that the user did not keep stop; kept ones run on.
+            from .job_prompt import stop_on_interrupt
+            stop_on_interrupt(agent)
         except CoderAuthError:
             # Must raise here to bypass generic Exception block and bubble up to main
             raise
@@ -583,6 +584,11 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         # SCHEDULED recurring jobs (localm job ..., the GUI Jobs tab,
         # /api/jobs), which are a disjoint list from this session's background
         # work.
+        if arg:
+            from .job_prompt import bg_action
+            verb, _, job_id = arg.partition(" ")
+            bg_action(agent, verb.lower(), job_id.strip())
+            return False
         from ..background import get_registry
         from ..jobs_run import lifetime_text, run_jobs
         registry = get_registry()
@@ -618,10 +624,11 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 console.print("[bold]Running[/bold]")
                 for r in running:
                     age = time.time() - r["started_at"]
+                    kept = "  [green]kept[/green]" if r.get("disposition") == "keep" else ""
                     console.print(
                         f"  [cyan]{safe_markup(r['id'])}[/cyan]  "
                         f"{safe_markup(r['kind']):<6} "
-                        f"{safe_markup(r['label'])}  [dim]{age:.0f}s[/dim]")
+                        f"{safe_markup(r['label'])}  [dim]{age:.0f}s[/dim]{kept}")
             if done:
                 console.print("[bold]Finished[/bold]")
                 for r in done:

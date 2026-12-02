@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import threading
 from typing import Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 _TIMEOUT_S = 15.0
 _STOP_TIMEOUT_S = 130.0
@@ -171,7 +171,7 @@ class RemoteJobs:
 
     remote = True
 
-    def __init__(self, root: str, token: Optional[str], *, verify=True,
+    def __init__(self, root: str, token: Optional[str], *, verify: bool | str = True,
                  keeps: bool = True, why: Optional[str] = None) -> None:
         self.root = root.rstrip("/")
         self.token = token
@@ -295,11 +295,13 @@ class RemoteJobs:
                "inherited_keep": bool(rec.get("inherited_keep"))}
         return RemoteJob(rec, self), how
 
-    def get(self, job_id: str, *, sample_ports: bool = False) -> Optional[RemoteJob]:
-        """The job *job_id*, its ports sampled now by the server, or None when
-        the server has no such job."""
-        resp = self._call("GET", f"/api/coder/jobs/{job_id}",
-                          params={"output_chars": _OUTPUT_CHARS})
+    def get(self, job_id: str, *, sample_ports: bool = False,
+            output_chars: int = _OUTPUT_CHARS) -> Optional[RemoteJob]:
+        """The job *job_id*, its ports sampled now by the server, with the last
+        *output_chars* characters of its output, or None when the server has no
+        such job."""
+        resp = self._call("GET", f"/api/coder/jobs/{quote(str(job_id), safe='')}",
+                          params={"output_chars": output_chars})
         if resp.status_code == 404:
             return None
         if resp.status_code != 200:
@@ -317,8 +319,17 @@ class RemoteJobs:
     def ids(self, owner=None) -> list:
         return [j.get("id") for j in self.list(owner)]
 
+    def clear(self) -> list[str]:
+        """Take the jobs that have ended out of the server's list. Returns the
+        ids taken out."""
+        resp = self._call("DELETE", "/api/coder/jobs")
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+        cleared = self._json(resp).get("cleared")
+        return [str(i) for i in cleared] if isinstance(cleared, list) else []
+
     def set_disposition(self, job_id: str, disposition: str) -> None:
-        resp = self._call("POST", f"/api/coder/jobs/{job_id}/disposition",
+        resp = self._call("POST", f"/api/coder/jobs/{quote(str(job_id), safe='')}/disposition",
                           json={"disposition": disposition})
         if resp.status_code == 404:
             raise KeyError(job_id)
@@ -326,7 +337,7 @@ class RemoteJobs:
             raise self._refusal(resp)
 
     def stop(self, job) -> str:
-        resp = self._call("POST", f"/api/coder/jobs/{job.id}/stop",
+        resp = self._call("POST", f"/api/coder/jobs/{quote(str(job.id), safe='')}/stop",
                           timeout=_STOP_TIMEOUT_S)
         if resp.status_code == 404:
             return "already gone: the server no longer has this job"

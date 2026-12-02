@@ -100,7 +100,31 @@ def _complete_model(ctx, param, incomplete):
         return []
 
 
-@click.command("coder", context_settings={"help_option_names": ["-h", "--help"]})
+_JOBS_ARGS = "localm.coder.jobs_args"
+
+
+class _CoderCommand(click.Command):
+    """The coder command, with ``jobs`` as a reserved first word: ``localm
+    coder jobs ...`` runs the jobs command (``jobs_cli``) instead of a task."""
+
+    def parse_args(self, ctx, args):
+        if args and args[0] == "jobs":
+            ctx.meta[_JOBS_ARGS] = list(args[1:])
+            return []
+        return super().parse_args(ctx, args)
+
+    def invoke(self, ctx):
+        rest = ctx.meta.get(_JOBS_ARGS)
+        if rest is None:
+            return super().invoke(ctx)
+        from .jobs_cli import jobs
+        with jobs.make_context(f"{ctx.info_name} jobs", rest,
+                               parent=ctx.parent) as sub:
+            return jobs.invoke(sub)
+
+
+@click.command("coder", cls=_CoderCommand,
+               context_settings={"help_option_names": ["-h", "--help"]})
 @click.argument("task", default="", required=False, metavar="[TASK]")
 @click.option("-m", "--model",      default=None,  envvar="LOCALCODER_MODEL",
               shell_complete=_complete_model,
@@ -283,6 +307,10 @@ def main(
     Use OpenAI or Anthropic (requires API keys):
       localcoder --online --model gpt-4o "review this code"
       localcoder --anthropic --model claude-opus-4-5 "add tests"
+
+    \b
+    Background jobs (dev servers, watchers) the coder started:
+      localm coder jobs                 list them; jobs --help for stop, keep, log
     """
     # The coder is an optional plugin and ships uninstalled. Running localm coder
     # or localcoder before it is installed and enabled gets a clear refusal.

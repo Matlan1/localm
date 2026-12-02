@@ -1189,6 +1189,16 @@ class JobRegistry:
             total = sum(self._unreported_drops.pop(k) for k in keys)
             return total
 
+    def remove_finished(self, select: Callable[[BackgroundJob], bool]) -> list[str]:
+        """Take every job that has ended and that *select* accepts out of the
+        table. A running job is never taken out. Returns the ids taken out."""
+        with self._lock:
+            gone = [j for j in self._jobs.values()
+                    if j.state != "running" and select(j)]
+            for job in gone:
+                self._jobs.pop(job.id, None)
+        return [j.id for j in gone]
+
     def set_disposition(self, job_id: str, disposition: str) -> BackgroundJob:
         """Set what job *job_id* does when its run ends (see DISPOSITIONS).
         Only a shell job can be kept. Raises KeyError for an unknown id and

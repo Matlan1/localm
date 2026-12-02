@@ -146,6 +146,7 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/coder/hooks/trust'): ('scope:coder', '_require_owner'),
     ('api', 'GET', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'POST', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
+    ('api', 'DELETE', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/jobs/lease'): ('scope:coder', '_require_coder_full'),
     ('api', 'POST', '/api/coder/jobs/release'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/jobs/{job_id}'): ('scope:coder', '_require_coder_full'),

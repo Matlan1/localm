@@ -148,15 +148,53 @@ def describe(job: bg.BackgroundJob, *, output_chars: int = 0) -> dict:
     return st
 
 
+def _unreadable(job: bg.BackgroundJob, error: BaseException) -> dict:
+    """The record of a job whose status could not be read: its id, command,
+    owner and folder as far as they can be read, state ``unreadable`` and the
+    error."""
+    def _attr(name, default=None):
+        try:
+            return getattr(job, name, default)
+        except Exception:                   # noqa: BLE001 - the record says unreadable
+            return default
+    started = _attr("started_at", 0.0)
+    return {"id": str(_attr("id", "?")), "kind": "shell",
+            "label": str(_attr("label", "") or ""), "state": "unreadable",
+            "pid": None, "owner": _attr("owner"), "cwd": _attr("cwd"),
+            "run_label": None, "disposition": _attr("disposition", "with_run"),
+            "ports": [], "started_at": started if isinstance(started, (int, float)) else 0.0,
+            "finished_at": None, "elapsed": 0.0, "result": None,
+            "error": f"its record could not be read: {type(error).__name__}: {error}",
+            "warnings": []}
+
+
 def list_jobs(*, principal=ANY, owners=None, owner=ANY) -> list[dict]:
     """Every shell job a caller may see (see :func:`visible`), narrowed to
-    one *owner* when given, oldest first."""
+    one *owner* when given, oldest first. A job whose record cannot be read is
+    listed with state ``unreadable`` and the error (logged at WARNING); the
+    others are listed as usual."""
     reg = bg.get_registry()
     jobs = [reg.get(i) for i in reg.ids(kind="shell")]
-    out = [describe(j) for j in jobs
-           if j is not None and visible(j, principal=principal, owners=owners)
-           and (owner is ANY or j.owner == owner)]
-    return sorted(out, key=lambda s: s["started_at"])
+    out = []
+    for j in jobs:
+        if j is None or not visible(j, principal=principal, owners=owners) \
+                or not (owner is ANY or j.owner == owner):
+            continue
+        try:
+            out.append(describe(j))
+        except Exception as e:                              # noqa: BLE001
+            from localm.debuglog import logger
+            logger.warning("coder: the record of background job %s could not be "
+                           "read", getattr(j, "id", "?"), exc_info=True)
+            out.append(_unreadable(j, e))
+    return sorted(out, key=lambda s: s.get("started_at") or 0.0)
+
+
+def clear_finished(*, principal=ANY, owners=None) -> list[str]:
+    """Take the shell jobs a caller may see (see :func:`visible`) that have
+    ended out of the list. Running jobs stay. Returns the ids taken out."""
+    return bg.get_registry().remove_finished(
+        lambda j: j.kind == "shell" and visible(j, principal=principal, owners=owners))
 
 
 def set_disposition(job_id: str, disposition: str) -> bg.BackgroundJob:
@@ -393,7 +431,7 @@ class LocalJobs:
         set_disposition(job_id, disposition)
 
     def stop(self, job) -> str:
-        return job.kill()
+        return stop(job)
 
     def release(self, owner) -> list[tuple[str, str]]:
         return release(owner, kind="shell")

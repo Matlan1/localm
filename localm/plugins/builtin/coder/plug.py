@@ -35,6 +35,7 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   POST   /api/coder/hooks/forget                - withdraw that trust
   POST   /api/coder/jobs                        - start a background shell job of a run
   GET    /api/coder/jobs                        - this server's background shell jobs
+  DELETE /api/coder/jobs                        - take the jobs that have ended out of the list
   GET    /api/coder/jobs/lease                  - hold a run open (SSE); lapses after a grace
   POST   /api/coder/jobs/release                - a run ended: stop its jobs that are not kept
   GET    /api/coder/jobs/{id}                   - one job, its ports and output tail
@@ -959,6 +960,10 @@ async def create_session(req: CreateSessionRequest, request: Request):
     ))
     session.principal = principal      # who owns this session (None = the owner)
     session.key_hash = creating_key
+    from localm.plugins.coder import jobctl as _jobctl
+    # The background jobs this session's agent may name to its model: every
+    # job for the owner, else the ones this key's sessions started.
+    session.agent.job_viewer = _jobctl.ANY if is_owner else principal
     # Whether THIS session is itself a resume, for the join-guard above: it
     # must be able to tell "a resume request landed on an already-resumed
     # session" (join it) apart from "a resume request landed on a plain,
@@ -2332,6 +2337,14 @@ async def coder_jobs_list(request: Request, owner: str | None = None):
     jobs = jobctl.list_jobs(**_job_viewer(request),
                             owner=jobctl.ANY if owner is None else owner)
     return {"jobs": jobs}
+
+
+@_jobs_router.delete("/api/coder/jobs")
+async def coder_jobs_clear(request: Request):
+    """Take the jobs that have ended out of the list (the caller's own, for a
+    non-owner key). Running jobs stay."""
+    from localm.plugins.coder import jobctl
+    return {"cleared": jobctl.clear_finished(**_job_viewer(request))}
 
 
 @_jobs_router.get("/api/coder/jobs/lease")
