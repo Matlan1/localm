@@ -2237,13 +2237,9 @@ class _NotedWrites(dict):
 
 def config_key_stored(key: str) -> bool:
     """Whether somebody set *key* in config.json, as opposed to its default applying
-    (see _set_keys). On a running event loop the read follows ``_loop_safe_read``."""
-    return key in _loop_safe_read("config.json keys", _stored_config_keys_now)
-
-
-def _stored_config_keys_now() -> list:
-    """The keys somebody set in config.json, read on the calling thread."""
-    return sorted(_stored_config_keys_checked_now()[0])
+    (see _set_keys); False when config.json cannot be read. The read is
+    config_keys_stored_checked."""
+    return key in config_keys_stored_checked()[0]
 
 
 def config_keys_stored_checked() -> tuple:
