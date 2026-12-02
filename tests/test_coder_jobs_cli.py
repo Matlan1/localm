@@ -172,16 +172,20 @@ def test_jobs_as_the_first_word_runs_the_jobs_command_not_a_task(monkeypatch):
 def test_the_list_shows_kept_jobs_first_with_address_run_and_state(one_server, tmp_path):
     plain = jobctl.start(_sleeper("plain"), tmp_path, owner="run-a",
                          run_label="coder CLI run", label="tsc --watch")
+    time.sleep(0.05)
     port = _free_port()
     kept = jobctl.start(_http_server(port), tmp_path, owner="run-b",
                         disposition="keep", label=f"python -m http.server {port}")
+    time.sleep(0.05)
+    newer = jobctl.start(_sleeper("newer"), tmp_path, owner="run-c", label="vite build --watch")
     try:
         _wait_ports(kept)
         result = _cli("list")
         assert result.exit_code == 0, result.output
         out = result.output
-        assert kept.id in out and plain.id in out
-        assert out.index(kept.id) < out.index(plain.id), "a kept job is not listed first"
+        assert kept.id in out and plain.id in out and newer.id in out
+        assert out.index(kept.id) < min(out.index(plain.id), out.index(newer.id)), \
+            "a kept job is not listed first"
         assert str(kept.ports[0]["url"]) in out
         assert "kept" in out and "running" in out
         assert "coder CLI run" in out
@@ -189,6 +193,7 @@ def test_the_list_shows_kept_jobs_first_with_address_run_and_state(one_server, t
     finally:
         plain.kill()
         kept.kill()
+        newer.kill()
 
 
 def test_jobs_stop_frees_the_port_through_jobctl_stop(one_server, tmp_path, stop_spy):
