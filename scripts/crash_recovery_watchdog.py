@@ -400,59 +400,101 @@ def read_job_records(procs_dir: Path, server_pid: int, server_start: str,
     return sorted(found)
 
 
-def _win_parents() -> dict:
-    """{pid: parent pid} of every process (a Toolhelp snapshot), or {} when
-    the system does not say."""
+def _win_table() -> dict:
+    """{pid: (parent pid, start)} of every process, from one
+    ``NtQuerySystemInformation(SystemProcessInformation)``: parent and start
+    are read together. Mirrors ``localm.procs._win_table`` (pinned by
+    test_watchdog_process_table_matches_procs). Raises OSError when the
+    system does not say."""
     import ctypes
-    import ctypes.wintypes as wt
+    import struct
+    nt = ctypes.WinDLL("ntdll", use_last_error=True)
+    nt.NtQuerySystemInformation.argtypes = [
+        ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+    nt.NtQuerySystemInformation.restype = ctypes.c_uint32
+    size, need = 1 << 20, ctypes.c_uint32(0)
+    for _ in range(8):
+        buf = ctypes.create_string_buffer(size)
+        status = nt.NtQuerySystemInformation(5, buf, size, ctypes.addressof(need))
+        if status == 0:
+            break
+        if status != 0xC0000004:            # STATUS_INFO_LENGTH_MISMATCH
+            raise OSError(f"the running processes cannot be listed (0x{status:08X})")
+        size = max(size, need.value) + (1 << 18)
+    else:
+        raise OSError("the running processes cannot be listed")
+    raw, rows, at = buf.raw, {}, 0
+    while True:
+        step, threads = struct.unpack_from("<II", raw, at)
+        created, = struct.unpack_from("<q", raw, at + 32)
+        pid, parent = struct.unpack_from("<QQ", raw, at + 80)
+        if threads:
+            rows[int(pid)] = (int(parent), str(int(created)))
+        if not step:
+            return rows
+        at += step
 
-    class _Entry(ctypes.Structure):
-        _fields_ = [("dwSize", wt.DWORD), ("cntUsage", wt.DWORD),
-                    ("th32ProcessID", wt.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
-                    ("th32ModuleID", wt.DWORD), ("cntThreads", wt.DWORD),
-                    ("th32ParentProcessID", wt.DWORD), ("pcPriClassBase", ctypes.c_long),
-                    ("dwFlags", wt.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
 
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
-    k32.CreateToolhelp32Snapshot.argtypes = [wt.DWORD, wt.DWORD]
-    k32.Process32FirstW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    k32.CloseHandle.argtypes = [ctypes.c_void_p]
-    snap = k32.CreateToolhelp32Snapshot(0x2, 0)       # TH32CS_SNAPPROCESS
-    if not snap or snap == ctypes.c_void_p(-1).value:
-        return {}
-    out: dict = {}
+def _win_order(pid: int, start: str) -> Optional[int]:
+    """The process's number in the order of creation since this system was
+    installed (``ProcessTelemetryIdInformation``), read through a handle whose
+    start is checked to be *start*, or None. No clock is part of it. Mirrors
+    ``localm.procs._win_order``."""
+    import ctypes
+    import struct
+    k32 = _win_k32()
+    handle = k32.OpenProcess(_WIN_QUERY_LIMITED, 0, int(pid))
+    if not handle:
+        return None
     try:
-        entry = _Entry()
-        entry.dwSize = ctypes.sizeof(_Entry)
-        ok = k32.Process32FirstW(snap, ctypes.byref(entry))
-        while ok:
-            out[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
-            ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        times = (ctypes.c_uint64 * 4)()
+        base = ctypes.addressof(times)
+        if not k32.GetProcessTimes(handle, base, base + 8, base + 16, base + 24):
+            return None
+        if str(int(times[0])) != start:
+            return None
+        nt = ctypes.WinDLL("ntdll", use_last_error=True)
+        nt.NtQueryInformationProcess.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p]
+        buf = ctypes.create_string_buffer(8192)
+        if nt.NtQueryInformationProcess(handle, 64, ctypes.addressof(buf), 8192, None) != 0:
+            return None
+        return struct.unpack_from("<Q", buf.raw, 8)[0]
     finally:
-        k32.CloseHandle(snap)
-    return out
+        k32.CloseHandle(handle)
 
 
 def _win_descendants(pid: int, start: str) -> dict:
-    """{pid: start} of the running processes below the process ``(pid,
-    start)``, which may have ended. A process counts as a child only when it
-    started after the parent its parent field names (that field can be
-    stale)."""
-    parents = _win_parents()
+    """{pid: start} of the processes below the process ``(pid, start)``,
+    which may have ended (this watchdog holds its handle). Parent and start of
+    every process come from one table read; a process counts as a child only
+    when it is provably younger than that parent: both creation-order numbers
+    read through handles whose start matches the table, the child's larger. A
+    process whose order cannot be read is not counted. Raises OSError when the
+    processes cannot be listed."""
+    table = _win_table()
     found: dict = {}
-    todo = [(int(pid), int(start))]
+    orders: dict = {}
+
+    def order(p: int, s: str) -> Optional[int]:
+        if (p, s) not in orders:
+            orders[(p, s)] = _win_order(p, s)
+        return orders[(p, s)]
+
+    todo = [(int(pid), start)]
     while todo:
         above, above_start = todo.pop()
-        for child, parent in parents.items():
+        above_order = order(above, above_start)
+        if above_order is None:
+            continue
+        for child, (parent, child_start) in table.items():
             if parent != above or child in found or child == int(pid):
                 continue
-            child_start = process_start_text(child)
-            if child_start is None or int(child_start) <= above_start:
+            child_order = order(child, child_start)
+            if child_order is None or child_order <= above_order:
                 continue
             found[child] = child_start
-            todo.append((child, int(child_start)))
+            todo.append((child, child_start))
     return found
 
 
@@ -494,7 +536,11 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
             return "gone"
         if live != start:
             return "another process has this pid now - not signalled"
-        tree = _win_descendants(pid, start)
+        unlisted = ""
+        try:
+            tree = _win_descendants(pid, start)
+        except OSError as e:
+            tree, unlisted = {}, str(e)
         system = os.environ.get("SystemRoot") or os.environ.get("windir")
         if not system:
             how = "taskkill not found (no SystemRoot)"
@@ -513,11 +559,17 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
             if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
                 return f"still running after {how} and TerminateProcess"
             how += ", then TerminateProcess"
-        tree.update(_win_descendants(pid, start))
+        try:
+            tree.update(_win_descendants(pid, start))
+        except OSError as e:
+            unlisted = unlisted or str(e)
         left = [p for p, s in sorted(tree.items()) if not _win_end(k32, p, s)]
         if left:
             return (f"the job ended ({how}) but {len(left)} of its {len(tree)} "
                     "descendant(s) still run: pid(s) " + ", ".join(str(p) for p in left))
+        if unlisted:
+            return (f"the job ended ({how}) but its descendants could not be listed "
+                    f"({unlisted}), so they were not checked")
         return f"stopped ({how}; {len(tree)} descendant(s) checked gone)"
     finally:
         k32.CloseHandle(handle)

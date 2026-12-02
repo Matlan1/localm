@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import sys
@@ -422,6 +423,76 @@ def test_windows_tree_stop_checks_the_tree_and_names_survivors(tmp_path, monkeyp
             child.kill()
         if leader.poll() is None:
             leader.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+@pytest.mark.parametrize("how", ["start differs from the live process",
+                                 "started before the job"])
+def test_a_reused_pid_in_the_process_table_is_never_killed(tmp_path, monkeypatch, how):
+    """The table names an unrelated process as the job's child: once with a
+    start the live process does not have (its pid was reused after the read),
+    once with its real start, older than the job. Neither is provably younger
+    than the job, so neither is ended."""
+    wd = _load_wd()
+    bystander = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                                 stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    by_start = _real_start(wd, bystander.pid)
+    time.sleep(0.1)
+    leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    try:
+        leader_start = _real_start(wd, leader.pid)
+        fake_start = str(int(by_start) + 10**7) if how.startswith("start") else by_start
+        real_table = wd._win_table
+
+        def _table():
+            rows = real_table()
+            rows[bystander.pid] = (leader.pid, fake_start)
+            return rows
+
+        monkeypatch.setattr(wd, "_win_table", _table)
+        assert bystander.pid not in wd._win_descendants(leader.pid, leader_start)
+        outcome = wd.stop_job_tree(leader.pid, leader_start)
+        assert outcome.startswith("stopped"), outcome
+        time.sleep(0.3)
+        assert bystander.poll() is None, f"a process the table misnamed was killed ({how})"
+    finally:
+        for p in (bystander, leader):
+            if p.poll() is None:
+                p.kill()
+                p.wait(timeout=10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_a_tree_that_cannot_be_listed_is_reported_unchecked(monkeypatch):
+    wd = _load_wd()
+    leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    try:
+        start = _real_start(wd, leader.pid)
+
+        def _fail():
+            raise OSError("the running processes cannot be listed (test)")
+
+        monkeypatch.setattr(wd, "_win_table", _fail)
+        outcome = wd.stop_job_tree(leader.pid, start)
+        assert "not checked" in outcome and not outcome.startswith("stopped"), outcome
+        assert leader.wait(timeout=10) is not None
+    finally:
+        if leader.poll() is None:
+            leader.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows process table")
+def test_watchdog_process_table_matches_procs(sleeper):
+    wd = _load_wd()
+    child = sleeper()
+    start = _real_start(wd, child.pid)
+    ours, theirs = wd._win_table(), procs._win_table()
+    for pid in (os.getpid(), child.pid):
+        assert ours[pid] == (theirs[pid][0], str(theirs[pid][1]))
+    assert wd._win_order(child.pid, start) == procs._win_order(child.pid, int(start))
+    assert wd._win_order(child.pid, str(int(start) + 1)) is None
 
 
 # --------------------------------------------------------------------------- #

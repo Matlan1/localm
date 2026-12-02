@@ -31,11 +31,13 @@ REPEAT_S = 30.0
 _CONNECT_TIMEOUT_S = 0.3
 _OUTPUT_TAIL_CHARS = 16_000
 _MAX_PORTS = 32
-# Printed ports probed per sample, the time one sample may spend probing, and
-# how long a port that did not answer is not probed again.
+# Printed ports probed per sample, the time one sample may spend probing, how
+# long a port that did not answer is not probed again, and how long one that
+# answered counts without a probe.
 MAX_PROBES = 8
 PROBE_BUDGET_S = 1.0
 CLOSED_TTL_S = 30.0
+ANSWERED_TTL_S = 10.0
 
 _URL_RE = re.compile(
     r"\bhttps?://(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\]|\[::\])(?::(\d{1,5}))?",
@@ -147,14 +149,15 @@ def url_for(host: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-def observe(job: Any, closed: Optional[dict] = None) -> dict:
+def observe(job: Any, memo: Optional[dict] = None) -> dict:
     """One sample of *job*: ``{port: (host, proven)}``.
 
     At most :data:`MAX_PROBES` printed ports are probed per sample, within
-    :data:`PROBE_BUDGET_S` seconds. *closed* (``{port: when}``, kept by the
-    caller between samples) holds the printed ports that did not answer; they
-    are not probed again for :data:`CLOSED_TTL_S` seconds, so the next sample
-    probes the next ones."""
+    :data:`PROBE_BUDGET_S` seconds. *memo* (``{port: (answered, when)}``, kept
+    by the caller between samples) holds the probe results: a port that did
+    not answer is not probed again for :data:`CLOSED_TTL_S` seconds, and one
+    that answered counts without a probe for :data:`ANSWERED_TTL_S` seconds,
+    so the probes of the next samples reach the ports not probed yet."""
     seen: dict = {}
     proven = psutil_listening(job.pid)
     for host, port in sorted(proven) if proven else []:
@@ -162,7 +165,7 @@ def observe(job: Any, closed: Optional[dict] = None) -> dict:
             seen[port] = (host, True)
     output: Optional[Callable[[], tuple[str, str, int]]] = getattr(job, "output", None)
     if output is not None:
-        closed = {} if closed is None else closed
+        memo = {} if memo is None else memo
         out, err, _dropped = output()
         text = out[-_OUTPUT_TAIL_CHARS:] + "\n" + err[-_OUTPUT_TAIL_CHARS:]
         now = time.monotonic()
@@ -171,16 +174,20 @@ def observe(job: Any, closed: Optional[dict] = None) -> dict:
         for host, port in sorted(ports_in_output(text), key=lambda hp: (hp[1], hp[0])):
             if port in seen or (host and host not in _LOOPBACK):
                 continue
-            if now - closed.get(port, -CLOSED_TTL_S) < CLOSED_TTL_S:
-                continue
+            answered, when = memo.get(port, (False, None))
+            if when is not None:
+                if answered and now - when < ANSWERED_TTL_S:
+                    seen[port] = (host or "127.0.0.1", False)
+                    continue
+                if not answered and now - when < CLOSED_TTL_S:
+                    continue
             if probes >= MAX_PROBES or time.monotonic() >= deadline:
-                break
+                continue
             probes += 1
-            if loopback_answers(port):
-                closed.pop(port, None)
+            answered = loopback_answers(port)
+            memo[port] = (answered, time.monotonic())
+            if answered:
                 seen[port] = (host or "127.0.0.1", False)
-            else:
-                closed[port] = time.monotonic()
     return dict(list(seen.items())[:_MAX_PORTS])
 
 
@@ -193,7 +200,7 @@ class _Track:
         self.streak: dict[int, int] = {}
         self.misses: dict[int, int] = {}
         self.counted: dict[int, dict] = {}
-        self.closed: dict[int, float] = {}
+        self.memo: dict[int, tuple[bool, float]] = {}
         self.next_index = 0
 
     def due_at(self) -> float:
@@ -205,7 +212,7 @@ class _Track:
     def sample(self) -> list[dict]:
         """Take one sample and return the events it produced. The probes run
         outside the state lock; their result is applied under it."""
-        seen = observe(self.job, self.closed)
+        seen = observe(self.job, self.memo)
         with self.lock:
             events: list[dict] = []
             for port, (host, proven) in seen.items():

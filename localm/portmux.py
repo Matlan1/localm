@@ -334,9 +334,11 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             argv += ["--procs-dir", os.path.join(procs.root(), procs.FOLDER),
                      "--procs-here", here, "--server-start", me.start]
         else:
-            _log.warning("this localm keeps no process record (%s): the crash "
-                         "watchdog cannot stop the coder's background jobs if "
-                         "this server crashes", procs.problem())
+            missing = (f"this localm keeps no process record ({procs.problem()})"
+                       if me is None else
+                       "this server's own file in the process record was not found")
+            _log.warning("%s: the crash watchdog cannot stop the coder's background "
+                         "jobs if this server crashes", missing)
         if debuglog.debug_enabled() and bugreport._diagnostics_allowed():
             argv += ["--log-file", str(debuglog.logs_dir() / "crash-watchdog.log")]
         kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

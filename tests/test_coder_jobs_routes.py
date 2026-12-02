@@ -192,6 +192,32 @@ def test_a_bad_start_is_refused(app, tmp_path):
     assert bg.get_registry().ids() == []
 
 
+def test_a_port_sample_that_hangs_answers_with_the_last_ports(app, tmp_path, monkeypatch):
+    import threading
+    route = next(r for r in app.routes
+                 if getattr(r, "path", "") == "/api/coder/jobs/{job_id}"
+                 and "GET" in getattr(r, "methods", ()))
+    monkeypatch.setitem(route.endpoint.__globals__, "_PORT_SAMPLE_TIMEOUT_S", 0.3)
+    release = threading.Event()
+    monkeypatch.setattr(jobctl, "ports", lambda job: release.wait(30) and [])
+    last = [{"port": 5173, "host": "127.0.0.1", "url": "http://localhost:5173",
+             "proven": True}]
+    try:
+        with TestClient(app) as client:
+            job_id = client.post("/api/coder/jobs", headers=OWNER,
+                                 json=_start_body(tmp_path)).json()["id"]
+            bg.get_registry().get(job_id).ports = list(last)
+            began = time.monotonic()
+            r = client.get(f"/api/coder/jobs/{job_id}", headers=OWNER)
+            took = time.monotonic() - began
+    finally:
+        release.set()
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ports_stale"] is True and body["ports"] == last
+    assert took < 5, took
+
+
 # --------------------------------------------------------------------------- #
 #  Every surface reaches jobctl.stop                                            #
 # --------------------------------------------------------------------------- #

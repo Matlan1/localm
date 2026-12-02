@@ -177,6 +177,32 @@ def test_many_printed_ports_are_probed_within_a_bound(monkeypatch):
         "a port found closed was probed again in the next sample")
 
 
+def test_every_printed_port_is_reached_over_the_samples(monkeypatch):
+    """Twelve printed ports that answer: the first sample probes eight, the
+    next probes the other four and counts the first eight from the last
+    answers, so all twelve are seen."""
+    from types import SimpleNamespace
+    servers = []
+    try:
+        for _ in range(12):
+            s = socket.socket()
+            s.bind(("127.0.0.1", 0))
+            s.listen(8)
+            servers.append(s)
+        numbers = sorted(s.getsockname()[1] for s in servers)
+        text = "\n".join(f"listening at 127.0.0.1:{p}" for p in numbers)
+        job = SimpleNamespace(pid=0, output=lambda: (text, "", 0))
+        monkeypatch.setattr(ports, "psutil_listening", lambda pid: set())
+        memo: dict = {}
+        first = ports.observe(job, memo)
+        assert len(first) == ports.MAX_PROBES
+        second = ports.observe(job, memo)
+        assert sorted(second) == numbers, "a printed port was never probed"
+    finally:
+        for s in servers:
+            s.close()
+
+
 @pytest.mark.parametrize("text,expected", [
     ("Serving HTTP on :: port 8000 (http://[::]:8000/) ...", {("::", 8000), ("", 8000)}),
     ("  Local:   http://localhost:5173/", {("localhost", 5173)}),
