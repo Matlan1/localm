@@ -328,6 +328,14 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
         restart_history = os.environ.get("LOCALM_CRASH_WATCHDOG_HISTORY", "")
         if restart_history:
             argv += ["--restart-history", restart_history]
+        me = procs.current()
+        if me is not None:
+            argv += ["--procs-dir", os.path.join(procs.root(), procs.FOLDER),
+                     "--server-start", me.start]
+        else:
+            _log.warning("this localm keeps no process record (%s): the crash "
+                         "watchdog cannot stop the coder's background jobs if "
+                         "this server crashes", procs.problem())
         if debuglog.debug_enabled() and bugreport._diagnostics_allowed():
             argv += ["--log-file", str(debuglog.logs_dir() / "crash-watchdog.log")]
         kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -344,6 +352,54 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
         except Exception:
             pass
+
+
+def _own_procs_start() -> Optional[str]:
+    """This process's start as localm's process record names it, or None."""
+    try:
+        from localm import procs
+        me = procs.current()
+        return me.start if me is not None else None
+    except Exception:
+        return None
+
+
+def _stop_leftover_coder_jobs(crash_dir) -> int:
+    """Stop the coder background jobs that an earlier server of this home left
+    running when it died without a clean stop (its crash marker or stopping
+    record is still in *crash_dir*), through ``stop_leftovers`` of
+    ``scripts/crash_recovery_watchdog.py``: matched by pid and recorded start,
+    never by name or port. Returns how many it stopped. Never raises."""
+    try:
+        import importlib.util
+        import os
+        from pathlib import Path
+
+        from localm import procs
+
+        if procs.current() is None:
+            return 0
+        script = Path(procs.root()) / "scripts" / "crash_recovery_watchdog.py"
+        if not script.is_file():
+            _log.warning("%s is missing: coder jobs left by an earlier server "
+                         "that crashed cannot be stopped", script.name)
+            return 0
+        spec = importlib.util.spec_from_file_location("_localm_crash_watchdog", script)
+        if spec is None or spec.loader is None:
+            raise ImportError(str(script))
+        watchdog = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(watchdog)
+        stopped = watchdog.stop_leftovers(
+            Path(crash_dir), Path(os.path.join(procs.root(), procs.FOLDER)))
+        if stopped:
+            _log.warning("stopped %d coder background job(s) left running by an "
+                         "earlier localm server of this home that did not stop "
+                         "cleanly", stopped)
+        return stopped
+    except Exception as e:
+        _log.warning("could not stop the coder jobs left by an earlier server "
+                     "that crashed: %s: %s", type(e).__name__, e)
+        return 0
 
 
 def run_server(
@@ -389,9 +445,11 @@ def run_server(
     _active_runs += 1
     try:
         with route_stop_signals():
+            _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
             bugreport.check_and_report_prior_crash()
             bugreport.arm_crash_guard(context={"host": host, "port": port,
-                                                "tls": bool(ssl_certfile)},
+                                                "tls": bool(ssl_certfile),
+                                                "procs_start": _own_procs_start()},
                                       instance_id=instance_id)
             _spawn_crash_recovery_watchdog(host=host, port=port,
                                            tls=bool(ssl_certfile),

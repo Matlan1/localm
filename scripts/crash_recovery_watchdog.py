@@ -32,6 +32,20 @@ true, and never follows a transition to a different pid:
   watchdogs both adopting the same replacement would race to relaunch it
   twice on a later crash; retiring on handoff avoids that entirely.
 
+Once the watched pid is gone, before any relaunch and whichever of the above
+holds, it stops the coder background jobs the dead server started that still
+run (``stop_recorded_jobs``): the ``coder shell`` entries of localm's process
+record (``localm/procs.py``, folder ``--procs-dir``) whose parent is the dead
+server (``--pid`` with ``--server-start``). Each is stopped only when the
+process with that pid still has the start recorded for it, with the tree stop
+a normal stop of a job uses (``taskkill /F /T`` on Windows, the job's process
+group on POSIX). Nothing is stopped by name or port. While the marker is gone
+but the instance's stopping record (``server-crash.<id>.stopping``) is still
+there, the server is in its stop sequence and is watched on, so a server
+killed while stopping also has its jobs stopped. ``stop_leftovers`` does the
+same at a server's start for every dead earlier instance of the home that left
+a marker or stopping record (``localm.portmux``).
+
 Relaunches are capped within a rolling window (_STORM_LIMIT/_STORM_WINDOW_S)
 so a process that crashes on every startup is not retried forever. Because
 each watchdog is a short-lived, one-shot process, that history cannot live in
@@ -230,6 +244,292 @@ def read_marker_pid(marker: Path) -> Optional[int]:
         return None
 
 
+def stopping_path(crash_dir: Path, instance_id: str) -> Path:
+    """Mirrors localm.bugreport._crash_stopping_path's naming exactly - pinned
+    by test_stopping_path_matches_bugreport."""
+    return crash_dir / f"server-crash.{instance_id}.stopping"
+
+
+# --------------------------------------------------------------------------- #
+#  Coder jobs of a dead server                                                 #
+# --------------------------------------------------------------------------- #
+# The start of a process in the form localm/procs.py records it (_text of the
+# start number): 100 ns units since 1601 on Windows, "<boot id>.<clock ticks
+# since boot>" on Linux, microseconds since 1970 on macOS. Pinned against
+# procs by test_watchdog_start_text_matches_procs.
+
+JOB_PURPOSE = "coder shell"
+_RECORD_MAX_BYTES = 64 * 1024
+_JOB_STOP_GRACE_S = 3.0
+_WIN_SYNCHRONIZE = 0x00100000
+_WIN_TERMINATE = 0x0001
+_WIN_QUERY_LIMITED = 0x1000
+
+
+def _win_k32():
+    import ctypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    k32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.GetProcessTimes.argtypes = [ctypes.c_void_p] * 5
+    k32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.TerminateProcess.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    return k32
+
+
+def _win_handle_start(k32, handle) -> Optional[str]:
+    """The start of the running process *handle* is open on, or None when it
+    has ended or cannot be read."""
+    import ctypes
+    if k32.WaitForSingleObject(handle, 0) == 0:
+        return None
+    times = (ctypes.c_uint64 * 4)()
+    base = ctypes.addressof(times)
+    if not k32.GetProcessTimes(handle, base, base + 8, base + 16, base + 24):
+        return None
+    return str(int(times[0]))
+
+
+def _linux_boot() -> str:
+    with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
+        return f"{int(fh.read().strip().replace('-', ''), 16):032x}"
+
+
+def _linux_start(pid: int) -> Optional[str]:
+    try:
+        with open(f"/proc/{int(pid)}/stat", "rb") as fh:
+            raw = fh.read()
+        fields = raw[raw.rindex(b")") + 2:].split()
+        if fields[0] in (b"Z", b"X"):
+            return None
+        return f"{_linux_boot()}.{int(fields[19])}"
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _mac_start(pid: int) -> Optional[str]:
+    import ctypes
+    import struct
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+        lib.proc_pidinfo.argtypes = [
+            ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        buf = ctypes.create_string_buffer(136)
+        if lib.proc_pidinfo(int(pid), 3, 1, buf, 136) != 136:
+            return None
+        raw = buf.raw
+        if struct.unpack_from("=I", raw, 4)[0] == 5:
+            return None
+        sec, usec = struct.unpack_from("=QQ", raw, 120)
+        return str(sec * 1000000 + usec)
+    except (OSError, AttributeError, struct.error):
+        return None
+
+
+def process_start_text(pid: int) -> Optional[str]:
+    """The start of the running process *pid* as localm/procs.py records it,
+    or None when no such process runs or its start cannot be read."""
+    if sys.platform == "win32":
+        k32 = _win_k32()
+        handle = k32.OpenProcess(_WIN_QUERY_LIMITED | _WIN_SYNCHRONIZE, 0, int(pid))
+        if not handle:
+            return None
+        try:
+            return _win_handle_start(k32, handle)
+        finally:
+            k32.CloseHandle(handle)
+    if sys.platform.startswith("linux"):
+        return _linux_start(pid)
+    if sys.platform == "darwin":
+        return _mac_start(pid)
+    return None
+
+
+def _record_key(text: str) -> Optional[tuple]:
+    """``(pid, start)`` of "pid-start", or None."""
+    pid, sep, start = text.partition("-")
+    if not sep or not pid.isdigit() or not start or not all(
+            c.isdigit() or c == "." or c in "abcdef" for c in start):
+        return None
+    return int(pid), start
+
+
+def read_job_records(procs_dir: Path, server_pid: int, server_start: str,
+                     log_path: Optional[Path] = None) -> list:
+    """``[(pid, start)]`` of every "coder shell" record in *procs_dir* whose
+    parent is the server ``(server_pid, server_start)``. A file that is not a
+    well-formed regular record (and, on POSIX, one of another user) is
+    skipped."""
+    parent = f"{int(server_pid)}-{server_start}"
+    found = []
+    try:
+        names = os.listdir(procs_dir)
+    except OSError as e:
+        _log(log_path, f"the process record {procs_dir} cannot be read: {e}")
+        return found
+    for name in names:
+        if not name.endswith(".proc"):
+            continue
+        here, sep, rest = name[:-5].partition("-")
+        key = _record_key(rest) if sep and len(here) == 16 else None
+        if key is None:
+            continue
+        path = procs_dir / name
+        try:
+            at = os.lstat(path)
+            import stat as _stat
+            if not _stat.S_ISREG(at.st_mode) or at.st_size > _RECORD_MAX_BYTES:
+                continue
+            if sys.platform != "win32" and at.st_uid != os.geteuid():
+                continue
+            lines = path.read_bytes().decode("ascii").split("\n")
+        except (OSError, ValueError):
+            continue
+        if len(lines) < 4 or lines[0] != name[:-5]:
+            continue
+        if lines[1] == JOB_PURPOSE and lines[2] == parent:
+            found.append(key)
+    return sorted(found)
+
+
+def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
+    """Stop the job *pid* and its tree when it still has *start*. The handle
+    that proved the start is held while taskkill walks the tree, so the pid
+    cannot name another process meanwhile."""
+    import ctypes
+    k32 = _win_k32()
+    ctypes.set_last_error(0)
+    handle = k32.OpenProcess(
+        _WIN_QUERY_LIMITED | _WIN_SYNCHRONIZE | _WIN_TERMINATE, 0, int(pid))
+    if not handle:
+        error = ctypes.get_last_error()
+        if error == 87:
+            return "gone"
+        return f"could not be opened (error {error}) - not signalled"
+    try:
+        live = _win_handle_start(k32, handle)
+        if live is None:
+            return "gone"
+        if live != start:
+            return "another process has this pid now - not signalled"
+        system = os.environ.get("SystemRoot") or os.environ.get("windir")
+        if not system:
+            how = "taskkill not found (no SystemRoot)"
+        else:
+            taskkill = os.path.join(system, "System32", "taskkill.exe")
+            try:
+                done = subprocess.run(
+                    [taskkill, "/F", "/T", "/PID", str(int(pid))],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=15,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+                how = f"taskkill /F /T exited {done.returncode}"
+            except (OSError, subprocess.SubprocessError) as e:
+                how = f"taskkill failed ({type(e).__name__}: {e})"
+        if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
+            k32.TerminateProcess(handle, 1)
+            if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
+                return f"still running after {how} and TerminateProcess"
+            return f"stopped by TerminateProcess after {how}"
+        return f"stopped ({how})"
+    finally:
+        k32.CloseHandle(handle)
+
+
+def _stop_tree_posix(pid: int, start: str, log_path: Optional[Path]) -> str:
+    """Stop the job *pid* and its process group (a coder job is the leader of
+    its own session) when it still has *start*: SIGTERM, then SIGKILL after a
+    grace while the leader still runs with that start."""
+    import signal
+    if process_start_text(pid) != start:
+        return ("gone" if process_start_text(pid) is None
+                else "another process has this pid now - not signalled")
+    try:
+        pgid = os.getpgid(pid)
+    except OSError:
+        return "gone"
+    group = pgid == pid and pgid > 1 and pgid != os.getpgrp()
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        if process_start_text(pid) != start:
+            return "stopped"
+        try:
+            if group:
+                os.killpg(pgid, sig)
+            else:
+                os.kill(pid, sig)
+        except ProcessLookupError:
+            return "stopped"
+        except OSError as e:
+            return f"could not be signalled: {e}"
+        deadline = time.monotonic() + _JOB_STOP_GRACE_S
+        while time.monotonic() < deadline:
+            if process_start_text(pid) != start:
+                return "stopped" if group else "stopped (its own pid only)"
+            time.sleep(0.05)
+    return "still running after SIGKILL"
+
+
+def stop_job_tree(pid: int, start: str, log_path: Optional[Path] = None) -> str:
+    """Stop one recorded job and its process tree, never a process that does
+    not have the recorded start. Returns the outcome text."""
+    if sys.platform == "win32":
+        return _stop_tree_windows(pid, start, log_path)
+    return _stop_tree_posix(pid, start, log_path)
+
+
+def stop_recorded_jobs(procs_dir: Optional[Path], server_pid: int,
+                       server_start: Optional[str],
+                       log_path: Optional[Path] = None) -> int:
+    """Stop every coder job the dead server ``(server_pid, server_start)``
+    recorded that still runs. Returns how many it stopped."""
+    if procs_dir is None or not server_start:
+        _log(log_path, "no process record of the server was given, so the coder "
+                       "jobs it started cannot be found")
+        return 0
+    stopped = 0
+    for pid, start in read_job_records(procs_dir, server_pid, server_start, log_path):
+        outcome = stop_job_tree(pid, start, log_path)
+        if outcome == "gone":
+            continue
+        _log(log_path, f"coder job pid {pid} of the dead server pid {server_pid}: {outcome}")
+        if outcome.startswith("stopped"):
+            stopped += 1
+    return stopped
+
+
+def _record_server(path: Path) -> Optional[tuple]:
+    """``(pid, procs_start)`` from a crash marker or stopping record."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        pid = int(data["pid"])
+        start = (data.get("context") or {}).get("procs_start")
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return (pid, start) if isinstance(start, str) and start else None
+
+
+def stop_leftovers(crash_dir: Path, procs_dir: Path,
+                   log_path: Optional[Path] = None) -> int:
+    """At a server's start: stop the recorded coder jobs of every earlier
+    server of this home that left a crash marker or stopping record and no
+    longer runs. Returns how many it stopped."""
+    stopped = 0
+    try:
+        records = sorted(crash_dir.glob("server-crash.*.marker")) + sorted(
+            crash_dir.glob("server-crash.*.stopping"))
+    except OSError:
+        return 0
+    for record in records:
+        server = _record_server(record)
+        if server is None:
+            continue
+        pid, start = server
+        if process_start_text(pid) == start:
+            continue
+        stopped += stop_recorded_jobs(procs_dir, pid, start, log_path)
+    return stopped
+
+
 def _insecure_ssl_context() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
@@ -336,7 +636,8 @@ def relaunch(argv: list, *, restart_history: list, now_epoch: float,
 def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
        crash_dir: Path, relaunch_argv: list, restart_history: list,
        poll_interval: float, grace_s: float, request_timeout: float,
-       log_path: Optional[Path]) -> int:
+       log_path: Optional[Path], procs_dir: Optional[Path] = None,
+       server_start: Optional[str] = None) -> int:
     """Watch exactly one pid/instance until ONE of the module's conditions holds, then
     return - this watchdog never follows a transition to a new pid. Whatever
     replaces the watched instance (a relaunch this call performs, or an
@@ -359,10 +660,11 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
             pass
 
     marker = marker_path(crash_dir, instance_id)
+    stopping = stopping_path(crash_dir, instance_id)
     try:
         watch_started = time.monotonic()
         while pid_alive(pid):
-            if not marker.exists():
+            if not marker.exists() and not stopping.exists():
                 _log(log_path,
                     f"{marker.name} is gone while pid {pid} is still running - "
                     "the instance restarted in place or is stopping cleanly. "
@@ -388,6 +690,12 @@ def run(*, pid: int, host: str, port: int, scheme: str, instance_id: str,
                 ctypes.windll.kernel32.CloseHandle(proc_handle)
             except Exception:
                 pass
+
+    try:
+        stop_recorded_jobs(procs_dir, pid, server_start, log_path)
+    except Exception as e:
+        _log(log_path, f"stopping the coder jobs of pid {pid} failed: "
+                       f"{type(e).__name__}: {e}")
 
     if not marker.exists():
         _log(log_path,
@@ -492,6 +800,10 @@ def main(argv=None) -> int:
     ap.add_argument("--grace", type=float, default=DEFAULT_GRACE_S)
     ap.add_argument("--request-timeout", type=float, default=DEFAULT_REQUEST_TIMEOUT_S)
     ap.add_argument("--log-file", type=Path, default=None)
+    ap.add_argument("--procs-dir", type=Path, default=None,
+                    help="localm's process record folder (.localm-run).")
+    ap.add_argument("--server-start", default=None,
+                    help="The watched server's start as its process record names it.")
     args = ap.parse_args(argv)
 
     try:
@@ -509,7 +821,8 @@ def main(argv=None) -> int:
               instance_id=args.instance_id, crash_dir=args.crash_dir.resolve(),
               relaunch_argv=relaunch_argv, restart_history=restart_history,
               poll_interval=args.poll_interval, grace_s=args.grace,
-              request_timeout=args.request_timeout, log_path=args.log_file)
+              request_timeout=args.request_timeout, log_path=args.log_file,
+              procs_dir=args.procs_dir, server_start=args.server_start)
 
 
 if __name__ == "__main__":

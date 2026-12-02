@@ -1175,6 +1175,20 @@ class CoderSession:
             self.agent.close()
         except Exception:
             pass
+        # The session's run ends here: its background jobs that the user did
+        # not keep stop now; kept ones run until the server stops.
+        try:
+            from .jobctl import release
+            owner = getattr(self.agent, "job_owner", None)
+            for job_id, outcome in (release(owner) if owner else ()):
+                if outcome.startswith("kill FAILED"):
+                    from localm.debuglog import logger
+                    logger.warning("coder: session %s closed but its job %s could "
+                                   "not be stopped: %s", self.id, job_id, outcome)
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("coder: stopping the jobs of closed session %s failed",
+                           self.id, exc_info=True)
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.

@@ -267,7 +267,8 @@ def test_registry_shutdown_kills_running_jobs(tmp_path, _py):
 
 def test_concurrency_cap_rejects_with_a_clear_error(tmp_path, _py):
     reg = get_registry()
-    assert reg.cap_for("shell") == 4, "default shell cap changed - update this test"
+    assert reg.cap_for("shell") == 12, "default shell cap changed - update this test"
+    assert reg.owner_cap_for("shell") == 4, "default per-run cap changed - update this test"
 
     ids = []
     for _ in range(4):

@@ -1,0 +1,422 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Once a localm server is gone, nothing the coder started for it runs.
+
+A server that dies without a clean stop leaves its background jobs running:
+nothing in it gets to kill them. The crash watchdog
+(``scripts/crash_recovery_watchdog.py``) stops the dead server's recorded
+"coder shell" jobs, by pid and recorded start, before it relaunches; the next
+server start does the same for a dead earlier server of the home whose
+watchdog did not (``portmux._stop_leftover_coder_jobs``).
+
+The server here is a stand-in process that imports localm (so it has a process
+record), starts a real ShellJob whose own child sleeps, and is killed hard by
+the pid it reported. Only processes this test started are ever killed.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import psutil
+import pytest
+
+from localm import procs
+
+REPO = Path(__file__).resolve().parents[1]
+WATCHDOG_SCRIPT = REPO / "scripts" / "crash_recovery_watchdog.py"
+PROCS_DIR = Path(procs.root()) / procs.FOLDER
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+_JOB = """\
+import pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)"],
+                         creationflags=%d)
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+time.sleep(300)
+""" % _NO_WINDOW
+
+_SERVER = """\
+import json, pathlib, sys, time
+from localm import procs
+from localm.plugins.coder import background as bg
+out, job_script = pathlib.Path(sys.argv[1]), sys.argv[2]
+job = bg.ShellJob([sys.executable, job_script, str(out) + ".child"], out.parent,
+                  label="stand-in job", owner="run-1")
+job.disposition = "keep"
+me = procs.current()
+out.write_text(json.dumps({"pid": me.pid, "start": me.start, "job": job.pid}))
+time.sleep(300)
+"""
+
+
+def _load_wd():
+    spec = importlib.util.spec_from_file_location("crash_recovery_watchdog", WATCHDOG_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _wait(predicate, timeout=30.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+def _running(proc: psutil.Process) -> bool:
+    try:
+        return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False
+
+
+class _StandIn:
+    """A stand-in server with one kept coder job and that job's child."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        job_script = tmp_path / "job.py"
+        job_script.write_text(_JOB, encoding="utf-8")
+        server_script = tmp_path / "server.py"
+        server_script.write_text(_SERVER, encoding="utf-8")
+        self.out = tmp_path / "server.json"
+        self.launcher = subprocess.Popen(
+            [sys.executable, str(server_script), str(self.out), str(job_script)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+        self.mine: list[psutil.Process] = []
+        child_file = Path(str(self.out) + ".child")
+        assert _wait(lambda: self.out.exists() and child_file.exists()
+                     and child_file.read_text().strip()), "the stand-in did not start"
+        time.sleep(0.2)
+        info = json.loads(self.out.read_text())
+        self.pid, self.start = info["pid"], info["start"]
+        self.server = psutil.Process(self.pid)
+        self.job = psutil.Process(info["job"])
+        self.child = psutil.Process(int(child_file.read_text()))
+        self.mine = [self.server, self.job, self.child]
+
+    def kill_server_hard(self) -> None:
+        self.server.kill()
+        assert _wait(lambda: not _running(self.server), 10)
+        try:
+            self.launcher.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+
+    def cleanup(self) -> None:
+        for proc in self.mine:
+            if _running(proc):
+                proc.kill()
+        if self.launcher.poll() is None:
+            self.launcher.kill()
+            self.launcher.wait(timeout=10)
+
+
+@pytest.fixture
+def stand_in(tmp_path):
+    made: list[_StandIn] = []
+
+    def _make() -> _StandIn:
+        s = _StandIn(tmp_path)
+        made.append(s)
+        return s
+
+    yield _make
+    for s in made:
+        s.cleanup()
+
+
+def _marker(crash_dir: Path, instance_id: str, pid: int, start: str) -> Path:
+    crash_dir.mkdir(parents=True, exist_ok=True)
+    path = crash_dir / f"server-crash.{instance_id}.marker"
+    path.write_text(json.dumps({"pid": pid, "context": {"procs_start": start},
+                                "diagnostics": False}), encoding="utf-8")
+    return path
+
+
+# --------------------------------------------------------------------------- #
+#  The watchdog                                                               #
+# --------------------------------------------------------------------------- #
+
+def test_a_hard_killed_server_has_its_job_tree_stopped_before_the_relaunch(
+        tmp_path, stand_in, monkeypatch):
+    wd = _load_wd()
+    monkeypatch.setattr(wd, "_MIN_UPTIME_TO_RELAUNCH_S", 0.0)
+    s = stand_in()
+    assert _running(s.job) and _running(s.child)
+    crash_dir = tmp_path / "run"
+    _marker(crash_dir, "inst-a", s.pid, s.start)
+    at_relaunch: dict = {}
+
+    def _relaunch(argv, **_kw):
+        at_relaunch["job"] = _running(s.job)
+        at_relaunch["child"] = _running(s.child)
+        return 4242
+
+    monkeypatch.setattr(wd, "relaunch", _relaunch)
+    result: dict = {}
+    port = _closed_port()
+    watcher = threading.Thread(target=lambda: result.update(code=wd.run(
+        pid=s.pid, host="127.0.0.1", port=port, scheme="http",
+        instance_id="inst-a", crash_dir=crash_dir, relaunch_argv=["unused"],
+        restart_history=[], poll_interval=0.05, grace_s=0.3, request_timeout=0.3,
+        log_path=tmp_path / "wd.log", procs_dir=PROCS_DIR, server_start=s.start)),
+        daemon=True)
+    watcher.start()
+    time.sleep(0.3)
+    s.kill_server_hard()
+    watcher.join(timeout=60)
+    assert not watcher.is_alive()
+    assert result.get("code") == wd.EXIT_OK
+    assert at_relaunch == {"job": False, "child": False}, (
+        f"the dead server's coder job tree still ran when it was relaunched: "
+        f"{at_relaunch}; log: {(tmp_path / 'wd.log').read_text()}")
+
+
+def test_a_clean_stop_record_keeps_the_watchdog_watching_until_the_server_ends(
+        tmp_path, stand_in):
+    """A server killed while stopping (marker turned into its stopping record)
+    also has its jobs stopped; it is not relaunched."""
+    wd = _load_wd()
+    s = stand_in()
+    crash_dir = tmp_path / "run"
+    marker = _marker(crash_dir, "inst-s", s.pid, s.start)
+    marker.rename(crash_dir / "server-crash.inst-s.stopping")
+    result: dict = {}
+    watcher = threading.Thread(target=lambda: result.update(code=wd.run(
+        pid=s.pid, host="127.0.0.1", port=_closed_port(), scheme="http",
+        instance_id="inst-s", crash_dir=crash_dir, relaunch_argv=["unused"],
+        restart_history=[], poll_interval=0.05, grace_s=0.3, request_timeout=0.3,
+        log_path=None, procs_dir=PROCS_DIR, server_start=s.start)), daemon=True)
+    watcher.start()
+    time.sleep(0.5)
+    assert watcher.is_alive(), "the watchdog stopped watching a server still stopping"
+    s.kill_server_hard()
+    watcher.join(timeout=60)
+    assert result.get("code") == wd.EXIT_OK
+    assert _wait(lambda: not _running(s.job) and not _running(s.child), 15)
+
+
+# --------------------------------------------------------------------------- #
+#  The startup sweep                                                          #
+# --------------------------------------------------------------------------- #
+
+def test_a_server_start_stops_the_jobs_a_dead_earlier_server_left(tmp_path, stand_in):
+    """No watchdog ran (killed, or none): the next start stops the leftover."""
+    from localm import portmux
+    s = stand_in()
+    crash_dir = tmp_path / "run"
+    _marker(crash_dir, "inst-b", s.pid, s.start)
+    s.kill_server_hard()
+    assert _running(s.job) and _running(s.child), (
+        "the job died with the server, so this test proves nothing here")
+    assert portmux._stop_leftover_coder_jobs(crash_dir) == 1
+    assert _wait(lambda: not _running(s.job) and not _running(s.child), 15)
+
+
+def test_the_sweep_leaves_the_jobs_of_a_live_server_alone(tmp_path, stand_in):
+    from localm import portmux
+    s = stand_in()
+    crash_dir = tmp_path / "run"
+    _marker(crash_dir, "inst-live", s.pid, s.start)
+    assert portmux._stop_leftover_coder_jobs(crash_dir) == 0
+    time.sleep(0.3)
+    assert _running(s.job) and _running(s.child)
+
+
+def test_run_server_sweeps_before_it_reports_and_arms(monkeypatch):
+    from localm import bugreport, portmux
+    calls: list[str] = []
+    monkeypatch.setattr(portmux, "_stop_leftover_coder_jobs",
+                        lambda crash_dir: calls.append("sweep") or 0)
+    monkeypatch.setattr(bugreport, "check_and_report_prior_crash",
+                        lambda *a, **k: calls.append("report"))
+    seen: dict = {}
+
+    def _arm(context=None, home=None, instance_id=None):
+        calls.append("arm")
+        seen.update(context or {})
+        return True
+
+    monkeypatch.setattr(bugreport, "arm_crash_guard", _arm)
+    monkeypatch.setattr(bugreport, "clear_crash_marker", lambda **k: None)
+    monkeypatch.setattr(portmux, "_spawn_crash_recovery_watchdog", lambda **k: None)
+    monkeypatch.setattr(portmux, "_serve", lambda *a, **k: None)
+    portmux.run_server(object(), "127.0.0.1", 9)
+    assert calls == ["sweep", "report", "arm"]
+    assert seen.get("procs_start") == procs.current().start
+
+
+# --------------------------------------------------------------------------- #
+#  Never a process that is not the recorded one                               #
+# --------------------------------------------------------------------------- #
+
+def _sleeper() -> subprocess.Popen:
+    return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                            stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+
+
+def _record(folder: Path, pid: int, start: str, purpose: str, parent: str) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    name = f"0123456789abcdef-{pid}-{start}"
+    path = folder / f"{name}.proc"
+    path.write_bytes(f"{name}\n{purpose}\n{parent}\n".encode("ascii"))
+    return path
+
+
+@pytest.fixture
+def sleeper():
+    made: list[subprocess.Popen] = []
+
+    def _make() -> subprocess.Popen:
+        p = _sleeper()
+        made.append(p)
+        return p
+
+    yield _make
+    for p in made:
+        if p.poll() is None:
+            p.kill()
+            p.wait(timeout=10)
+
+
+def _real_start(wd, pid: int) -> str:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        start = wd.process_start_text(pid)
+        if start:
+            return start
+        time.sleep(0.05)
+    raise AssertionError(f"no start for pid {pid}")
+
+
+def test_a_pid_reused_by_another_process_is_never_signalled(tmp_path, sleeper):
+    wd = _load_wd()
+    other = sleeper()
+    real = _real_start(wd, other.pid)
+    wrong = str(int(real.rpartition(".")[2]) - 1)
+    if "." in real:
+        wrong = real.rpartition(".")[0] + "." + wrong
+    folder = tmp_path / "rec"
+    _record(folder, other.pid, wrong, "coder shell", "999999-123")
+    assert wd.stop_recorded_jobs(folder, 999999, "123") == 0
+    time.sleep(0.3)
+    assert other.poll() is None, "a process whose start differs from the record was signalled"
+
+
+def test_fires_control_the_recorded_process_itself_is_stopped(tmp_path, sleeper):
+    wd = _load_wd()
+    job = sleeper()
+    folder = tmp_path / "rec"
+    _record(folder, job.pid, _real_start(wd, job.pid), "coder shell", "999999-123")
+    assert wd.stop_recorded_jobs(folder, 999999, "123") == 1
+    assert job.wait(timeout=15) is not None
+
+
+@pytest.mark.parametrize("purpose,parent", [("crash watchdog", "999999-123"),
+                                            ("coder shell", "999999-124"),
+                                            ("coder shell", "")])
+def test_only_coder_jobs_of_that_server_are_stopped(tmp_path, sleeper, purpose, parent):
+    wd = _load_wd()
+    other = sleeper()
+    folder = tmp_path / "rec"
+    _record(folder, other.pid, _real_start(wd, other.pid), purpose, parent)
+    assert wd.stop_recorded_jobs(folder, 999999, "123") == 0
+    time.sleep(0.2)
+    assert other.poll() is None
+
+
+# --------------------------------------------------------------------------- #
+#  The watchdog's copies of localm's formats                                  #
+# --------------------------------------------------------------------------- #
+
+def test_watchdog_start_text_matches_procs(sleeper):
+    wd = _load_wd()
+    assert wd.process_start_text(procs.current().pid) == procs.current().start
+    child = sleeper()
+    row = None
+    deadline = time.monotonic() + 10
+    while (not row or row == procs._UNKNOWN) and time.monotonic() < deadline:
+        row = procs._process(child.pid)
+    assert wd.process_start_text(child.pid) == procs._text(row[1])
+
+
+def test_watchdog_reads_the_record_procs_writes(tmp_path):
+    wd = _load_wd()
+    job = procs.start([sys.executable, "-c", "import time; time.sleep(60)"],
+                      purpose="coder shell", stdin=subprocess.DEVNULL,
+                      creationflags=_NO_WINDOW)
+    try:
+        me = procs.current()
+        start = _real_start(wd, job.pid)
+        assert _wait(lambda: (job.pid, start) in wd.read_job_records(
+            PROCS_DIR, me.pid, me.start), 10)
+    finally:
+        job.kill()
+        job.wait(timeout=10)
+
+
+def test_stopping_path_matches_bugreport(tmp_path):
+    from localm.bugreport import crash_guard
+    wd = _load_wd()
+    assert wd.stopping_path(tmp_path, "abc") == crash_guard._crash_stopping_path(tmp_path, "abc")
+
+
+def test_the_watchdog_is_given_the_server_record(monkeypatch):
+    from localm import portmux
+    seen: dict = {}
+
+    def _start(argv, purpose, **kw):
+        seen["argv"] = argv
+        return None
+
+    monkeypatch.setattr(procs, "start", _start)
+    monkeypatch.delenv("LOCALM_CRASH_WATCHDOG", raising=False)
+    portmux._spawn_crash_recovery_watchdog(host="127.0.0.1", port=9, tls=False,
+                                           instance_id="abc")
+    argv = seen["argv"]
+    assert argv[argv.index("--server-start") + 1] == procs.current().start
+    assert Path(argv[argv.index("--procs-dir") + 1]) == PROCS_DIR
+
+
+# --------------------------------------------------------------------------- #
+#  Every server start gets a watchdog                                         #
+# --------------------------------------------------------------------------- #
+
+_OWN_SERVE_ALLOWED = {
+    "localm/portmux.py",
+    # The update's short-lived probe of the new build's GUI (no coder, no home).
+    "localm/cli/update_steps.py",
+}
+
+
+def test_every_server_localm_serves_goes_through_run_server():
+    """portmux.run_server spawns the crash watchdog. A uvicorn server started
+    anywhere else would run without one."""
+    pattern = re.compile(r"uvicorn\.(Server|run)\(")
+    found = set()
+    for path in (REPO / "localm").rglob("*.py"):
+        if pattern.search(path.read_text(encoding="utf-8", errors="replace")):
+            found.add(path.relative_to(REPO).as_posix())
+    assert found <= _OWN_SERVE_ALLOWED, (
+        f"a server is served outside portmux.run_server: {sorted(found - _OWN_SERVE_ALLOWED)}")
+    advertised = (REPO / "localm" / "inference" / "http_server.py").read_text(encoding="utf-8")
+    assert "portmux.run_server(app" in advertised
+
+
+def _closed_port() -> int:
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port

@@ -1,0 +1,236 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The /api/coder/jobs routes: who may use them, and that the environment a
+start carries reaches the job and never a log.
+
+Permission (maintainer decision): the same as running shell commands in the
+coder, the owner key or a coder:full key; no loopback or Origin rule on top. A
+non-owner key sees and acts on only its own jobs and its own sessions' jobs.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from localm.plugins.coder import background as bg
+from localm.plugins.coder import jobctl
+from localm.plugins.gui.web import attach_gui
+
+OWNER = {"Authorization": "Bearer ownersecret"}
+_SECRET = "envsecret-5d1c"
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry():
+    bg.reset_registry()
+    yield
+    bg.reset_registry()
+
+
+@pytest.fixture
+def app(tmp_path, monkeypatch):
+    home = tmp_path / ".localm"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setenv("LOCALM_API_KEY", "ownersecret")
+    monkeypatch.delenv("LOCALM_REQUIRE_AUTH", raising=False)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
+    import localm.config as _cfg
+    monkeypatch.setattr(_cfg, "HOME_DIR", home)
+    monkeypatch.setattr(_cfg, "MODELS_DIR", home / "models")
+    monkeypatch.setattr(_cfg, "CONFIG_FILE", home / "config.json")
+    monkeypatch.setattr(_cfg, "REGISTRY_FILE", home / "registry.json")
+    from localm.plugins.engine import PluginManager
+    application = FastAPI()
+    manager = PluginManager(application, external_root=tmp_path / "noplugins")
+    manager.install("coder")
+
+    async def switch_model(name):
+        pass
+
+    attach_gui(application, self_url="http://127.0.0.1:9/v1",
+               switch_model=switch_model, active_model=lambda: "m")
+    application.state.root_dir = str(tmp_path)
+    yield application
+    try:
+        manager.uninstall("coder")
+    except Exception:
+        pass
+
+
+def _key(scopes, privileged=False):
+    from localm import auth
+    made = auth.create_key("k", scopes, allow_privileged=privileged)
+    return {"Authorization": f"Bearer {made['key']}"}
+
+
+def _start_body(tmp_path, owner="run-1", code="import time; time.sleep(60)", env=None):
+    return {"argv": [sys.executable, "-c", code], "cwd": str(tmp_path),
+            "owner": owner, "env": env}
+
+
+def _routes(job_id="job_x"):
+    return [("post", "/api/coder/jobs", {"argv": ["x"], "cwd": "/", "owner": "o"}),
+            ("get", "/api/coder/jobs", None),
+            ("get", "/api/coder/jobs/lease?owner=o", None),
+            ("post", "/api/coder/jobs/release", {"owner": "o"}),
+            ("get", f"/api/coder/jobs/{job_id}", None),
+            ("post", f"/api/coder/jobs/{job_id}/disposition", {"disposition": "keep"}),
+            ("post", f"/api/coder/jobs/{job_id}/stop", None)]
+
+
+def test_a_key_that_cannot_run_shell_commands_is_refused_every_job_route(app, tmp_path):
+    with TestClient(app) as client:
+        started = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(tmp_path))
+        assert started.status_code == 200, started.text
+        job_id = started.json()["id"]
+        plain = _key(["coder"])
+        for method, url, body in _routes(job_id):
+            r = getattr(client, method)(url, headers=plain,
+                                        **({"json": body} if body is not None else {}))
+            assert r.status_code == 403, (method, url, r.status_code, r.text)
+        assert bg.get_registry().get(job_id).state == "running"
+
+
+def test_no_key_is_refused(app, tmp_path):
+    with TestClient(app) as client:
+        r = client.post("/api/coder/jobs", json=_start_body(tmp_path))
+        assert r.status_code in (401, 403)
+        assert bg.get_registry().ids() == []
+
+
+def test_the_owner_starts_lists_keeps_and_stops_a_job(app, tmp_path):
+    with TestClient(app) as client:
+        r = client.post("/api/coder/jobs", headers=OWNER,
+                        json={**_start_body(tmp_path), "run_label": "coder CLI run"})
+        assert r.status_code == 200, r.text
+        job = r.json()
+        assert job["owner"] == "run-1" and job["run_label"] == "coder CLI run"
+        assert job["disposition"] == "with_run" and job["state"] == "running"
+        listed = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
+        assert [j["id"] for j in listed] == [job["id"]]
+        kept = client.post(f"/api/coder/jobs/{job['id']}/disposition", headers=OWNER,
+                           json={"disposition": "keep"}).json()
+        assert kept["disposition"] == "keep"
+        released = client.post("/api/coder/jobs/release", headers=OWNER,
+                               json={"owner": "run-1"}).json()
+        assert released == {"stopped": []}
+        stopped = client.post(f"/api/coder/jobs/{job['id']}/stop", headers=OWNER).json()
+        assert stopped["outcome"] == "killed" and stopped["state"] == "killed"
+
+
+def test_a_coder_full_key_sees_only_its_own_jobs(app, tmp_path):
+    full = _key(["coder:full"], privileged=True)
+    with TestClient(app) as client:
+        mine = client.post("/api/coder/jobs", headers=full,
+                           json=_start_body(tmp_path, owner="run-k")).json()
+        owners = client.post("/api/coder/jobs", headers=OWNER,
+                             json=_start_body(tmp_path, owner="run-o")).json()
+        listed = client.get("/api/coder/jobs", headers=full).json()["jobs"]
+        assert [j["id"] for j in listed] == [mine["id"]]
+        for method, url, body in _routes(owners["id"])[4:]:
+            r = getattr(client, method)(url, headers=full,
+                                        **({"json": body} if body is not None else {}))
+            assert r.status_code == 404, (method, url, r.status_code)
+        r = client.post("/api/coder/jobs/release", headers=full, json={"owner": "run-o"})
+        assert r.json() == {"stopped": []}
+        assert bg.get_registry().get(owners["id"]).state == "running"
+        everyone = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
+        assert {j["id"] for j in everyone} == {mine["id"], owners["id"]}
+
+
+def test_the_environment_reaches_the_job_and_no_log(app, tmp_path, caplog):
+    env = {**os.environ, "D5A_SECRET": _SECRET}
+    code = "import os; print('got', os.environ.get('D5A_SECRET'))"
+    caplog.set_level(logging.DEBUG)
+    with TestClient(app) as client:
+        r = client.post("/api/coder/jobs", headers=OWNER,
+                        json=_start_body(tmp_path, code=code, env=env))
+        assert r.status_code == 200, r.text
+        job_id = r.json()["id"]
+        job = bg.get_registry().get(job_id)
+        deadline = time.monotonic() + 20
+        while job.state == "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        detail = client.get(f"/api/coder/jobs/{job_id}?output_chars=500",
+                            headers=OWNER).json()
+    assert f"got {_SECRET}" in detail["stdout"], "the environment never reached the job"
+    assert _SECRET not in caplog.text
+    assert _SECRET not in str({k: v for k, v in detail.items() if k != "stdout"})
+    logs = Path(os.environ["LOCALM_HOME"]) / "logs"
+    for path in (logs.rglob("*") if logs.exists() else ()):
+        if path.is_file():
+            assert _SECRET not in path.read_text(encoding="utf-8", errors="replace")
+
+
+def test_a_start_at_the_run_cap_names_the_running_jobs(app, tmp_path, monkeypatch):
+    monkeypatch.setitem(bg.get_registry().owner_caps, "shell", 1)
+    with TestClient(app) as client:
+        first = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(tmp_path))
+        second = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(tmp_path))
+    assert second.status_code == 409
+    assert first.json()["id"] in second.json()["detail"]
+
+
+def test_a_bad_start_is_refused(app, tmp_path):
+    with TestClient(app) as client:
+        r = client.post("/api/coder/jobs", headers=OWNER,
+                        json={**_start_body(tmp_path), "cwd": str(tmp_path / "nope")})
+        assert r.status_code == 400
+        r = client.post("/api/coder/jobs", headers=OWNER,
+                        json={**_start_body(tmp_path), "cwd": "relative"})
+        assert r.status_code == 400
+        r = client.post("/api/coder/jobs", headers=OWNER,
+                        json={**_start_body(tmp_path), "argv": []})
+        assert r.status_code == 400
+    assert bg.get_registry().ids() == []
+
+
+# --------------------------------------------------------------------------- #
+#  Every surface reaches jobctl.stop                                            #
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def stop_spy(monkeypatch):
+    seen: list[str] = []
+    real = jobctl.stop
+
+    def _spy(job):
+        seen.append(job.id)
+        return real(job)
+
+    monkeypatch.setattr(jobctl, "stop", _spy)
+    return seen
+
+
+def test_the_stop_and_release_routes_reach_jobctl_stop(app, tmp_path, stop_spy):
+    with TestClient(app) as client:
+        a = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(tmp_path)).json()
+        b = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(tmp_path)).json()
+        client.post(f"/api/coder/jobs/{a['id']}/stop", headers=OWNER)
+        client.post("/api/coder/jobs/release", headers=OWNER, json={"owner": "run-1"})
+    assert stop_spy == [a["id"], b["id"]]
+
+
+def test_closing_a_gui_session_reaches_jobctl_stop_and_spares_a_kept_job(
+        app, tmp_path, stop_spy):
+    with TestClient(app) as client:
+        sid = client.post("/api/coder/sessions", headers=OWNER,
+                          json={"cwd": str(tmp_path)}).json()["id"]
+        owner = app.state.coder_sessions.get(sid).agent.job_owner
+        plain = client.post("/api/coder/jobs", headers=OWNER,
+                            json=_start_body(tmp_path, owner=owner)).json()
+        kept = client.post("/api/coder/jobs", headers=OWNER,
+                           json=_start_body(tmp_path, owner=owner)).json()
+        client.post(f"/api/coder/jobs/{kept['id']}/disposition", headers=OWNER,
+                    json={"disposition": "keep"})
+        assert client.delete(f"/api/coder/sessions/{sid}", headers=OWNER).status_code == 200
+    assert stop_spy == [plain["id"]]
+    assert bg.get_registry().get(plain["id"]).state == "killed"
+    assert bg.get_registry().get(kept["id"]).state == "running"
