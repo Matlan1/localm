@@ -774,27 +774,20 @@ def _dedupe_calls(calls: list, *, settled: bool = False) -> tuple[list, int]:
 
 
 def _inline_example(fmt) -> str:
-    """A call skeleton of *fmt* for a sentence: the json one joined onto one
-    line, the native one on its own lines."""
-    from localm.inference.tool_formats import TOOL_FORMAT_JSON
-    text = fmt.placeholder()
-    return text.replace("\n", "") if fmt.name == TOOL_FORMAT_JSON else "\n" + text + "\n"
+    """A call skeleton of *fmt* for a sentence (``ToolFormat.inline_example``)."""
+    return fmt.inline_example()
 
 
 def _likely_fault(fmt) -> str:
-    """What most likely broke an unreadable call written in *fmt*."""
-    from localm.inference.tool_formats import TOOL_FORMAT_JSON
-    if fmt.name == TOOL_FORMAT_JSON:
-        return "the JSON body was likely malformed"
-    return "a tag of the call was likely missing or misspelled"
+    """What most likely broke an unreadable call written in *fmt*
+    (``ToolFormat.likely_fault``)."""
+    return fmt.likely_fault()
 
 
 def _args_phrase(fmt) -> str:
-    """How the arguments of a call in *fmt* are written, for a sentence."""
-    from localm.inference.tool_formats import TOOL_FORMAT_JSON
-    if fmt.name == TOOL_FORMAT_JSON:
-        return "valid JSON args"
-    return "each argument value written as is between its tags"
+    """How the arguments of a call in *fmt* are written, for a sentence
+    (``ToolFormat.args_phrase``)."""
+    return fmt.args_phrase()
 
 def _with_notices(response: str, *notices: str) -> str:
     """*response* as it is kept in the conversation, with the harness's own

@@ -210,6 +210,19 @@ class ToolFormat:
         """Where the arguments of a call go, for "Every argument goes ..."."""
         raise NotImplementedError
 
+    def inline_example(self) -> str:
+        """A call skeleton for a sentence of a format reminder."""
+        raise NotImplementedError
+
+    def likely_fault(self) -> str:
+        """What most likely broke an unreadable call written in this format."""
+        raise NotImplementedError
+
+    def args_phrase(self) -> str:
+        """How the arguments of a call are written, for "Use one of the
+        available tools by its exact name, with ..."."""
+        raise NotImplementedError
+
     def render_call(self, name: str, args: dict) -> str:
         """The call as it is stored in, and sent back as, conversation history."""
         raise NotImplementedError
@@ -347,6 +360,15 @@ class JsonFormat(ToolFormat):
 
     def args_place(self) -> str:
         return 'inside "args"'
+
+    def inline_example(self) -> str:
+        return self.placeholder().replace("\n", "")
+
+    def likely_fault(self) -> str:
+        return "the JSON body was likely malformed"
+
+    def args_phrase(self) -> str:
+        return "valid JSON args"
 
     def value_rule(self) -> str:
         return ('The args must be valid JSON: use a single double-quoted string with '
@@ -509,6 +531,15 @@ class QwenXmlFormat(ToolFormat):
 
     def args_place(self) -> str:
         return "in its own <parameter=NAME> tag"
+
+    def inline_example(self) -> str:
+        return "\n" + self.placeholder() + "\n"
+
+    def likely_fault(self) -> str:
+        return "a tag of the call was likely missing or misspelled"
+
+    def args_phrase(self) -> str:
+        return "each argument value written as is between its tags"
 
     def value_rule(self) -> str:
         return ("Write each value exactly as it is between its <parameter=...> and "
@@ -743,6 +774,15 @@ class HarmonyFormat(ToolFormat):
 
     def args_place(self) -> str:
         return "inside the one JSON object of arguments"
+
+    def inline_example(self) -> str:
+        return self.placeholder()
+
+    def likely_fault(self) -> str:
+        return "its arguments were likely not one valid JSON object"
+
+    def args_phrase(self) -> str:
+        return "its arguments as one valid JSON object"
 
     def value_rule(self) -> str:
         return ('The arguments must be one valid JSON object: write a multi-line '

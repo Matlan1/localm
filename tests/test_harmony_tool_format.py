@@ -244,6 +244,26 @@ class TestTexts:
         short = H.shorten_args(pending)
         assert "characters dropped from the context" in short and len(short) < 400
 
+    @pytest.mark.parametrize("fmt,example,fault,args", [
+        (tf.JSON, '<tool_call>{"name": "TOOL_NAME", "args": {...}}</tool_call>',
+         "the JSON body was likely malformed", "valid JSON args"),
+        (tf.QWEN3_CODER_XML,
+         "\n<tool_call>\n<function=TOOL_NAME>\n<parameter=PARAM>\n...\n</parameter>\n"
+         "</function>\n</tool_call>\n",
+         "a tag of the call was likely missing or misspelled",
+         "each argument value written as is between its tags"),
+        (H, "to=functions.TOOL_NAME {...}",
+         "its arguments were likely not one valid JSON object",
+         "its arguments as one valid JSON object"),
+    ])
+    def test_the_loop_repair_texts_are_each_dialect_s_own(self, fmt, example, fault, args):
+        from localm.plugins.coder.agent.loop import _args_phrase, _inline_example, _likely_fault
+        assert (_inline_example(fmt), _likely_fault(fmt), _args_phrase(fmt)) == (
+            example, fault, args)
+        if fmt is H:
+            for text in (example, fault, args):
+                assert "<" not in text and "tag" not in text
+
     def test_the_bad_args_message_points_into_the_arguments_object(self):
         from localm.plugins.coder.agent import TOOL_REGISTRY
         from localm.plugins.coder.argnorm import bad_args_message
