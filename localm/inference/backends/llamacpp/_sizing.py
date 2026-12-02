@@ -652,7 +652,40 @@ class VramSizingMixin:
         behind: layers are integral, so a device can receive at most one layer
         more than its exact share, and the free reading is a snapshot another
         process can invalidate between the probe and the load."""
-        return self._VRAM_OVERHEAD_BYTES * max(1, int(devices or 1)) + self._moe_cache_charge()
+        per_device = max(int(self._VRAM_OVERHEAD_BYTES), self._compute_floor_bytes())
+        return per_device * max(1, int(devices or 1)) + self._moe_cache_charge()
+
+    # VRAM a context takes beside its logits buffer: the rest of the compute
+    # buffer and the GPU runtime's own allocation.
+    _COMPUTE_RUNTIME_BYTES = 650_000_000
+
+    def _compute_floor_bytes(self) -> int:
+        """Per-device VRAM the context's compute buffer and the runtime take for
+        THIS model: the logits buffer (``logits_buffer_bytes`` over the GGUF
+        vocabulary and ``n_ctx``) plus ``_COMPUTE_RUNTIME_BYTES``. It grows with
+        the vocabulary, so a large-vocabulary model exceeds the flat
+        ``_VRAM_OVERHEAD_BYTES``, which stays the floor of
+        :meth:`_split_overhead_bytes`. 0 when the GGUF header gives no
+        vocabulary. Never raises. Memoised per instance."""
+        cached = getattr(self, "_compute_floor_bytes_cached", None)
+        if cached is not None and cached[0] == self.n_ctx:
+            return cached[1]
+        floor = 0
+        try:
+            from localm.inference.backends.llamacpp._split_fit import logits_buffer_bytes
+            from localm.model_manager.gguf import _gguf_split_layout_meta
+            meta = _gguf_split_layout_meta(Path(self.model_path))
+            if meta and meta[1]:
+                floor = (logits_buffer_bytes(meta[1], self.n_ctx,
+                                             max_batch=self._MAX_BATCH)
+                         + self._COMPUTE_RUNTIME_BYTES)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("compute-buffer probe failed (%s); using the flat "
+                       "overhead", type(exc).__name__)
+            floor = 0
+        self._compute_floor_bytes_cached = (self.n_ctx, floor)
+        return floor
 
     # Largest n_batch/n_ubatch llama.py gives a context: n_batch = min(n_ctx,
     # this), n_ubatch = n_batch.

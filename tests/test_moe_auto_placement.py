@@ -132,6 +132,41 @@ class TestFitMath:
         assert (budget.kv, budget.overhead) == (KV, OVERHEAD)
 
 
+class TestLargeVocabularyOverhead:
+    """The planner charges the logits buffer of a large-vocabulary model, not
+    only the flat overhead, so the expert split leaves the KV cache room."""
+
+    N_VOCAB = 500
+
+    def _vocab_model(self, tmp_path):
+        tensors = [("token_embd.weight", [4], 0, 5_000)]
+        for il, size in enumerate(EXPERT_BYTES):
+            tensors += [(f"blk.{il}.attn_q.weight", [4], 0, 2_000),
+                        (f"blk.{il}.ffn_gate_inp.weight", [4], 0, 300),
+                        (f"blk.{il}.ffn_gate_exps.weight", [4], 0, size // 2),
+                        (f"blk.{il}.ffn_down_exps.weight", [4], 0, size - size // 2)]
+        kv = _kv("testmoe") + [("tokenizer.ggml.tokens", _T_ARRAY,
+                                [f"t{i}" for i in range(self.N_VOCAB)])]
+        return _gguf_with_tensors(tmp_path / "vocab.gguf", kv, tensors)
+
+    def test_expert_split_covers_the_logits_buffer(self, tmp_path):
+        b = _backend(self._vocab_model(tmp_path))
+        logits = self.N_VOCAB * N_CTX * 4
+        with patch.object(GgufBackend, "_COMPUTE_RUNTIME_BYTES", 0):
+            with _Vram(_free_fitting(b, 1)):
+                budget = b._auto_gpu_layers_budget()
+        assert budget.overhead == logits
+        # Freeing the experts of layers 0 and 1 (210_000) does not cover
+        # OVERHEAD -> logits (118_000 more) beyond layer 0 (100_000).
+        assert (budget.layers, budget.moe_cpu_layers) == (99, 3)
+
+    def test_a_small_vocabulary_keeps_the_flat_overhead(self, tmp_path):
+        b = _backend(_moe_model(tmp_path))
+        with _Vram(_free_fitting(b, 1)):
+            budget = b._auto_gpu_layers_budget()
+        assert (budget.overhead, budget.moe_cpu_layers) == (OVERHEAD, 1)
+
+
 class TestAutoChoice:
     def test_picks_the_smallest_n_cpu_moe_with_every_layer_on_the_gpu(self, tmp_path, capsys):
         b = _backend(_moe_model(tmp_path))
