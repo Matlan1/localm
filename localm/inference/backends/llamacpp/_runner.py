@@ -1724,7 +1724,9 @@ class ModelRunner:
                             raise RuntimeError(
                                 f"The model was unloaded while handling '{name}'.") from e
                         detail = self._crash_detail()
-                        clause = _stream_death(self._last_crash_phase, True, 0)[1]
+                        clause = (" It crashed inside the GPU runtime while creating a "
+                                  "new context."
+                                  if self._last_crash_phase == "context" else "")
                         raise RuntimeError(
                             f"The model process crashed (exit code "
                             f"{self._exit_reason()}) while handling '{name}'."

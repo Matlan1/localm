@@ -89,6 +89,23 @@ class TestRealWorkerDeathMidStream:
         assert "died mid-stream during context creation" in logged
         assert "prefill/dispatch" not in logged
 
+    @pytest.mark.parametrize("fault, says", [("abort-in-context", True), ("abort", False)])
+    def test_a_simple_command_names_context_creation_only_for_it(self, monkeypatch,
+                                                                  fault, says):
+        monkeypatch.setenv(runner_mod._FAULT_ENV, fault)
+        monkeypatch.setenv("LOCALM_MODE", "log")
+        r = ModelRunner()
+        r._spawn()
+        try:
+            with pytest.raises(RuntimeError) as ei:
+                r.count_tokens("hi")
+        finally:
+            r.shutdown(grace=0)
+        text = str(ei.value)
+        assert "while handling 'count_tokens'" in text
+        assert ("while creating a new context" in text) is says
+        assert "conversation outgrows" not in text
+
     @pytest.mark.parametrize("mux", [False, True], ids=["single", "slots"])
     def test_abort_elsewhere_stays_a_prefill_death(self, monkeypatch, caplog, mux):
         with caplog.at_level(logging.ERROR, logger="localm"):
