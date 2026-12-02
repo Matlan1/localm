@@ -719,6 +719,44 @@ export function splitFinalNotes(text) {
   return { body, notes };
 }
 
+/** Whether the info text *text* was already shown to the user since the last
+ *  user message. */
+export function infoShown(s, text) {
+  const key = String(text || "").trim();
+  return !!key && !!s.shownInfo && s.shownInfo.has(key);
+}
+
+/** Append one `feed-info` line and remember its text. Returns false, and
+ *  appends nothing, when the same text was already shown since the last user
+ *  message. */
+export function feedInfoOnce(s, text) {
+  const key = String(text || "").trim();
+  if (!key || infoShown(s, key)) return false;
+  (s.shownInfo = s.shownInfo || new Set()).add(key);
+  feedAppend(s, el("div", "feed-info", key));
+  return true;
+}
+
+/** *text* without each already-shown info text that stands as its own lines in
+ *  it (a harness notice the run's final text repeats after it was emitted as an
+ *  info event). */
+export function withoutShownInfo(s, text) {
+  let out = String(text || "");
+  for (const shown of s.shownInfo || []) {
+    let at = 0;
+    for (;;) {
+      const i = out.indexOf(shown, at);
+      if (i < 0) break;
+      const end = i + shown.length;
+      const startOk = i === 0 || out[i - 1] === "\n";
+      const endOk = end === out.length || out[end] === "\n";
+      if (startOk && endOk) { out = out.slice(0, i) + out.slice(end); at = i; }
+      else at = i + 1;
+    }
+  }
+  return out.replace(/\n{3,}/g, "\n\n").trim();
+}
+
 export function flushAssistantBlock(s) {
   // CODER-EMPTY-MODEL: when the assistant turn produced no VISIBLE text (it emitted
   // only a tool call, or its text scrubbed to nothing), drop the empty "Model" row
@@ -968,6 +1006,11 @@ export function handleCoderEvent(s, ev) {
       if (!s.busy) break;
       s.statusText = statusLabel(ev.text || "", ev.code || null, ev.args || null);
       s.statusWarn = isWarnStatus(ev.text || "", ev.code || null);
+      // The pill is transient; a warning stays in the feed once per text.
+      if (s.statusWarn && s.statusText) {
+        flushAssistantBlock(s);
+        feedInfoOnce(s, s.statusText);
+      }
       if (s.info.id === coder.activeId) tickCoderBusyIndicator();
       break;
     }
@@ -1084,13 +1127,14 @@ export function handleCoderEvent(s, ev) {
     case "user": {
       // replayed user message (emitted client-side on send; replay rebuilds it)
       flushAssistantBlock(s);
+      s.shownInfo = new Set();
       addMessageRow(s.feedEl, "user", ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       break;
     }
     case "info": {
       flushAssistantBlock(s);
-      feedAppend(s, el("div", "feed-info", ev.text || ""));
+      if (ev.text) feedInfoOnce(s, ev.text);
       break;
     }
     case "episodes_recalled": {
@@ -1153,11 +1197,15 @@ export function handleCoderEvent(s, ev) {
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
       if (!ev.ok) {
-        const { body: reason, notes } = splitFinalNotes(ev.text);
+        const { body: reason, notes } = splitFinalNotes(withoutShownInfo(s, ev.text));
         if (reason && reason !== (s.lastAssistantText || "").trim()) {
-          feedAppend(s, el("div", "feed-info", reason));
+          feedInfoOnce(s, reason);
         }
-        if (notes.length) feedAppend(s, el("div", "feed-info", notes.join(" · ")));
+        const fresh = notes.filter((n) => !infoShown(s, n));
+        if (fresh.length) {
+          feedInfoOnce(s, fresh.join(" · "));
+          for (const n of fresh) s.shownInfo.add(n);
+        }
       }
       feedAppend(s, el("div", "feed-final", finalLine));
       break;
