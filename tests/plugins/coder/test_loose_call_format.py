@@ -1656,7 +1656,9 @@ def test_a_call_in_the_closing_account_does_not_run(tmp_path):
     backend = _Backend([_xml("read_file", path="a.txt")]
                        + [_xml("write_file", path="late.txt", content="1")])
     agent = _agent(tmp_path, backend, max_turns=1)
-    assert agent.run_task("read a.txt") == "[max_turns=1 reached]"
+    out = agent.run_task("read a.txt")
+    assert out.startswith("[max_turns=1 reached]")
+    assert out.count("[session record:") == 1
     assert not (tmp_path / "late.txt").exists()
 
 
