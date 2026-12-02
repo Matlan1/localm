@@ -174,8 +174,10 @@ class _ScrubState:
     model's arguments; an open think block is closed first. The block is closed
     right after the arguments' JSON object or array ends, or at the next harmony
     boundary marker. A think-close marker after a call header closed the think
-    block is rewritten to a line break. Every output character depends only on
-    the text before it.
+    block is rewritten to a line break, and a harmony final-channel switch with
+    no think block open to a line break (nothing at the start of the text), so
+    no lone close is left. Every output character depends only on the text
+    before it.
 
     A call header is a call only where a harmony message starts: at the start of
     the text, or at a ``<|start|>`` that follows the end marker of the message
@@ -302,6 +304,8 @@ class _ScrubState:
         elif group == _G_THINK_CLOSE and not self.think and self._call_ended_think:
             replacement = "\n"
             self._call_ended_think = False
+        elif group == _G_THINK_CLOSE and not self.think and "final" in source:
+            replacement = "\n" if self._tail else ""
         else:
             replacement = _SCRUB_REPLACEMENTS[group]
         self.see(replacement)
