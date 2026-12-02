@@ -1498,3 +1498,216 @@ def test_real_tree_a_config_key_addition_is_a_targeted_selection(monkeypatch):
     changed = source.replace('"plugins_enabled": [],', '"plugins_enabled": ["chat"],')
     monkeypatch.setattr(mod, "_read", lambda rel: changed if rel == "localm/config.py" else real_read(rel))
     assert len(mod.select(["localm/config.py"], graph)) > 0.25 * len(graph.test_files)
+
+
+# --------------------------------------------------------------------------- #
+#  A settings_schema.py change that only adds SettingField entries            #
+# --------------------------------------------------------------------------- #
+
+_SCHEMA = (
+    '"""Schema."""\n'
+    "from dataclasses import dataclass\n\n"
+    'LEVELS = ["a", "b"]\n\n\n'
+    "@dataclass\n"
+    "class SettingField:\n"
+    "    key: str\n"
+    "    label: str = ''\n"
+    "    options: list | None = None\n\n\n"
+    "CORE_FIELDS: list = [\n"
+    "    # The first entry.\n"
+    '    SettingField("alpha", "Alpha", options=LEVELS),\n'
+    "    SettingField(\n"
+    '        "beta",\n'
+    '        "Beta",\n'
+    "    ),\n"
+    "]\n\n\n"
+    "def fields():\n"
+    "    return list(CORE_FIELDS)\n")
+_SCHEMA_FILES = {
+    "localm/settings_schema.py": _SCHEMA,
+    "localm/uses_schema.py": "from localm import settings_schema\n",
+    "tests/test_imports_schema.py": (
+        "import localm.settings_schema\n\n\ndef test_s():\n    assert localm.settings_schema\n"),
+    "tests/test_names_schema_key.py": "def test_key():\n    assert {'schema_probe_key': 1}\n",
+}
+_ADD_ENTRY = ('    SettingField("alpha", "Alpha", options=LEVELS),\n',
+              '    SettingField("alpha", "Alpha", options=LEVELS),\n    # A new entry.\n'
+              '    SettingField("schema_probe_key", "Probe", options=LEVELS),\n')
+_SCHEMA_LABEL = "localm/settings_schema.py adds SettingField entries only"
+_D5B_KEYS = ("coder_background_servers", "coder_background_jobs_per_run",
+             "coder_background_jobs_per_server")
+
+
+@pytest.fixture
+def schema_repo(config_repo):
+    """The config checkout plus a localm/settings_schema.py with a CORE_FIELDS
+    list, a module importing it, and a test that only imports it and one that
+    names a key."""
+    mod, root = config_repo
+    for rel, src in _SCHEMA_FILES.items():
+        (root / rel).write_text(src, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "schema")
+    return mod, root
+
+
+def _schema_wide(selected):
+    return ("imports localm.settings_schema" in selected.get("tests/test_imports_schema.py", [])
+            and not any(_SCHEMA_LABEL in why for whys in selected.values() for why in whys))
+
+
+def test_a_settings_entry_addition_selects_the_table_readers_and_the_tests_naming_the_key(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    for depth in (0, 1):
+        selected = _select(mod, ["localm/settings_schema.py"], depth=depth)
+        assert set(selected) == _CONFIG_READERS | {"tests/test_names_schema_key.py"}, depth
+    assert selected["tests/test_names_schema_key.py"] == [
+        f"names the new key schema_probe_key: {_SCHEMA_LABEL}"]
+    assert selected["tests/test_config_table.py"] == [f"a config or settings test: {_SCHEMA_LABEL}"]
+    assert "tests/test_imports_schema.py" not in selected
+
+
+def test_a_changed_settings_entry_selects_every_importer(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/settings_schema.py", '"Alpha", options', '"Alpha two", options')
+    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+
+
+def test_a_settings_entry_added_beside_an_added_import_selects_every_importer(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    _edit(root, "localm/settings_schema.py", "from dataclasses import dataclass\n",
+          "import os\nfrom dataclasses import dataclass\n")
+    selected = _select(mod, ["localm/settings_schema.py"], depth=1)
+    assert _schema_wide(selected)
+    assert "tests/test_names_schema_key.py" in selected
+
+
+def test_a_settings_entry_added_beside_a_function_change_selects_every_importer(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    _edit(root, "localm/settings_schema.py", "return list(CORE_FIELDS)", "return CORE_FIELDS")
+    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+
+
+def test_a_removed_settings_entry_selects_every_importer(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/settings_schema.py", '    SettingField("alpha", "Alpha", options=LEVELS),\n', "")
+    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+
+
+def test_an_unparseable_settings_schema_selects_every_importer(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    _edit(root, "localm/settings_schema.py", "return list(CORE_FIELDS)", "return list(CORE_FIELDS")
+    assert _schema_wide(_select(mod, ["localm/settings_schema.py"], depth=1))
+
+
+def test_a_config_key_and_a_settings_entry_addition_together_stay_targeted(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    _edit(root, "localm/settings_schema.py", *_ADD_ENTRY)
+    selected = _select(mod, ["localm/config.py", "localm/settings_schema.py"], depth=1)
+    assert set(selected) == _CONFIG_READERS | {"tests/test_names_new_key.py",
+                                               "tests/test_names_schema_key.py"}
+    assert "tests/test_imports_schema.py" not in selected
+    assert "tests/test_imports_config.py" not in selected
+
+
+def test_a_config_key_addition_beside_a_changed_settings_entry_selects_every_importer(schema_repo):
+    mod, root = schema_repo
+    _edit(root, "localm/config.py", *_ADD_KEY)
+    _edit(root, "localm/settings_schema.py", '"Beta",', '"Beta two",')
+    selected = _select(mod, ["localm/config.py", "localm/settings_schema.py"], depth=1)
+    assert _schema_wide(selected)
+    assert "tests/test_imports_config.py" not in selected
+
+
+def test_the_coder_background_job_settings_shape_is_a_targeted_selection(schema_repo):
+    mod, root = schema_repo
+    (root / "tests/test_names_job_keys.py").write_text(
+        f"def test_k():\n    assert {list(_D5B_KEYS)!r}\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "job keys test")
+    entries = "".join(f'    SettingField("{k}", "Job {i}", options=LEVELS),\n'
+                      for i, k in enumerate(_D5B_KEYS))
+    keys = "".join(f'    "{k}": {i},\n' for i, k in enumerate(_D5B_KEYS))
+    _edit(root, "localm/settings_schema.py", "]\n\n\ndef fields", entries + "]\n\n\ndef fields")
+    _edit(root, "localm/config.py", '    "gamma": "x",\n', '    "gamma": "x",\n' + keys)
+    for depth in (0, 1):
+        selected = _select(mod, ["localm/config.py", "localm/settings_schema.py"], depth=depth)
+        assert set(selected) == _CONFIG_READERS | {"tests/test_names_job_keys.py"}, depth
+    assert len(selected["tests/test_names_job_keys.py"]) == 6
+    assert _SCHEMA_LABEL in "".join(selected["tests/test_names_job_keys.py"])
+
+
+_ADDED_ENTRY_SCHEMA = _SCHEMA.replace(*(_ADD_ENTRY[0], _ADD_ENTRY[1]))
+
+
+@pytest.mark.parametrize(("old", "new", "expected"), [
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA, {"schema_probe_key"}),
+    (_SCHEMA, _SCHEMA.replace("    # The first entry.\n", '    SettingField("zeta", "Z"),\n    # The first entry.\n'),
+     {"zeta"}),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField(key="omega", label="O"),\n]\n\n\ndef'),
+     {"omega"}),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField(\n        "m",\n        "M",\n    ),\n    SettingField("n", "N"),\n]\n\n\ndef'),
+     {"m", "n"}),
+    (_SCHEMA, _SCHEMA, None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA.replace("# The first entry.", "# The first."), None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA.replace('"""Schema."""', '"""Schema module."""'), None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA.replace("LEVELS = [", "OTHER = 1\nLEVELS = ["), None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA.replace('["a", "b"]', '["a", "c"]'), None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA.replace("def fields():", "def fields(x=1):"), None),
+    (_SCHEMA, _SCHEMA.replace('"Beta",', '"Beta two",'), None),
+    (_SCHEMA, _SCHEMA.replace('"Alpha"', '"Alpha two"').replace(
+        "]\n\n\ndef", '    SettingField("n", "N"),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace('    SettingField("alpha", "Alpha", options=LEVELS),\n', ""), None),
+    (_SCHEMA, _SCHEMA.replace('    SettingField("alpha", "Alpha", options=LEVELS),\n', "").replace(
+        "]\n\n\ndef", '    SettingField("alpha", "Alpha", options=LEVELS),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField("alpha", "Again"),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField(KEY, "N"),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    OtherField("n", "N"),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    *MORE,\n    SettingField("n", "N"),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField("n", "N", options=build()),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField("n", "N", options=[x for x in LEVELS]),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField("n", "N", options=lambda: 0),\n]\n\n\ndef'), None),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField("n", "N", options=LEVELS + OTHER),\n]\n\n\ndef'),
+     {"n"}),
+    (_SCHEMA, _SCHEMA.replace("]\n\n\ndef", '    SettingField("n", "N"),\n]\nCORE_FIELDS = []\n\n\ndef'), None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA.replace("CORE_FIELDS: list = [", "CORE_FIELDS: list = list(["
+                                          ).replace("]\n\n\ndef", "])\n\n\ndef"), None),
+    (_SCHEMA, _ADDED_ENTRY_SCHEMA[:-8], None),
+    ("", _ADDED_ENTRY_SCHEMA, None),
+    (_SCHEMA, "", None),
+])
+def test_schema_entry_additions_reports_only_a_pure_entry_addition(old, new, expected):
+    assert _load().schema_entry_additions(old, new) == expected
+
+
+def test_schema_entry_additions_reads_crlf_and_lf_texts_alike():
+    crlf = _ADDED_ENTRY_SCHEMA.replace("\n", "\r\n")
+    assert _load().schema_entry_additions(_SCHEMA, crlf) == {"schema_probe_key"}
+    assert _load().schema_entry_additions(_SCHEMA.replace("\n", "\r\n"), crlf) == {"schema_probe_key"}
+
+
+def test_real_tree_a_settings_entry_addition_is_a_targeted_selection(monkeypatch):
+    mod = _load()
+    real_read, real_read_at = mod._read, mod._read_at
+    source = real_read("localm/settings_schema.py")
+    anchor = "CORE_FIELDS: list = [\n"
+    assert source.count(anchor) == 1
+    entry = '    SettingField("selector_probe_entry", Widget.TOGGLE, "Probe"),\n'
+    added = source.replace(anchor, anchor + entry)
+    monkeypatch.setattr(mod, "_read", lambda rel: added if rel == "localm/settings_schema.py" else real_read(rel))
+    monkeypatch.setattr(mod, "_read_at", lambda ref, rel: real_read_at("HEAD", rel))
+    graph = mod.Graph()
+    selected = mod.select(["localm/settings_schema.py"], graph, depth=1, base_ref="HEAD", max_share=0.25)
+    assert "tests/test_settings_schema.py" in selected
+    assert 0 < len(selected) <= 0.25 * len(graph.test_files)
+    changed = added.replace("MAX_CORS_ORIGINS = 500", "MAX_CORS_ORIGINS = 501")
+    monkeypatch.setattr(mod, "_read",
+                        lambda rel: changed if rel == "localm/settings_schema.py" else real_read(rel))
+    assert len(mod.select(["localm/settings_schema.py"], graph)) > 0.25 * len(graph.test_files)
