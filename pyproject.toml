@@ -429,10 +429,10 @@ torchaudio = [
   { url = "https://repo.amd.com/rocm/whl/gfx103X-all/torchaudio-2.11.0%2Brocm7.13.0-cp312-cp312-win_amd64.whl", marker = "sys_platform == 'win32' and python_version == '3.12'" },
 ]
 rocm = [
-  { index = "rocm-gfx1030", marker = "sys_platform == 'win32'" },
+  { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm-7.13.0.tar.gz", marker = "sys_platform == 'win32'" },
 ]
 rocm-sdk-core = [
-  { index = "rocm-gfx1030", marker = "sys_platform == 'win32'" },
+  { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl", marker = "sys_platform == 'win32'" },
 ]
 rocm-sdk-libraries-gfx103x-all = [
   { index = "rocm-gfx1030", marker = "sys_platform == 'win32'" },

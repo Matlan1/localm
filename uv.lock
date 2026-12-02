@@ -1652,8 +1652,8 @@ requires-dist = [
     { name = "requests", specifier = ">=2.31" },
     { name = "requests", marker = "extra == 'coder'", specifier = ">=2.31" },
     { name = "rich", specifier = ">=15.0.0" },
-    { name = "rocm", marker = "sys_platform == 'win32' and extra == 'gpu'", index = "https://repo.amd.com/rocm/whl/gfx103X-all/" },
-    { name = "rocm-sdk-core", marker = "sys_platform == 'win32' and extra == 'gpu'", index = "https://repo.amd.com/rocm/whl/gfx103X-all/" },
+    { name = "rocm", marker = "sys_platform == 'win32' and extra == 'gpu'", url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm-7.13.0.tar.gz" },
+    { name = "rocm-sdk-core", marker = "sys_platform == 'win32' and extra == 'gpu'", url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl" },
     { name = "rocm-sdk-libraries-gfx103x-all", marker = "sys_platform == 'win32' and extra == 'gpu'", index = "https://repo.amd.com/rocm/whl/gfx103X-all/" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.16.5" },
     { name = "scikit-learn", marker = "extra == 'gpu'", specifier = ">=1.9.1" },
@@ -3028,23 +3028,34 @@ wheels = [
 [[package]]
 name = "rocm"
 version = "7.13.0"
-source = { registry = "https://repo.amd.com/rocm/whl/gfx103X-all/" }
+source = { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm-7.13.0.tar.gz" }
 dependencies = [
     { name = "rocm-sdk-core" },
 ]
-sdist = { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm-7.13.0.tar.gz" }
+sdist = { hash = "sha256:8ed467bd2757f1035ee09cf792b2339ea690b3e2e971c9a8e24b89a9fbb347fc" }
 
 [package.optional-dependencies]
 libraries = [
     { name = "rocm-sdk-libraries-gfx103x-all" },
 ]
 
+[package.metadata]
+requires-dist = [
+    { name = "rocm", specifier = "==7.13.0" },
+    { name = "rocm-profiler", marker = "extra == 'profiler'", specifier = "==7.13.0" },
+    { name = "rocm-sdk-core", specifier = "==7.13.0" },
+    { name = "rocm-sdk-devel", marker = "extra == 'devel'", specifier = "==7.13.0" },
+    { name = "rocm-sdk-device-gfx103x-all", marker = "extra == 'device'", specifier = "==7.13.0" },
+    { name = "rocm-sdk-libraries-gfx103x-all", marker = "extra == 'libraries'", specifier = "==7.13.0" },
+]
+provides-extras = ["libraries", "device", "devel", "profiler"]
+
 [[package]]
 name = "rocm-sdk-core"
 version = "7.13.0"
-source = { registry = "https://repo.amd.com/rocm/whl/gfx103X-all/" }
+source = { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl" }
 wheels = [
-    { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl" },
+    { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl", hash = "sha256:04d934334cca5925ea4e2d399a26f6bacff3e9169ff394a440595161586f09ab" },
 ]
 
 [[package]]

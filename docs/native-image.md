@@ -35,19 +35,24 @@ the chat `/generate-image` command, the coder agent's image tool and the MCP
    localm setup-sdcpp --status
    ```
 
-   `auto` picks Metal on Apple Silicon, CUDA for NVIDIA on Windows, ROCm for AMD when
-   hipBLAS is available (the ROCm PyTorch wheels in localm's venv, or a system ROCm),
-   CPU when no GPU is found, and Vulkan otherwise. A build that does not load on this
-   machine falls back to Vulkan, then CPU, and says so. With only the CPU build
+   `auto` picks Metal on Apple Silicon, CUDA for an NVIDIA card of compute capability
+   6.1 (Pascal) or newer on Windows, ROCm for an AMD card the ROCm build has kernels for
+   when hipBLAS is available (the ROCm PyTorch wheels in localm's venv, or a system
+   ROCm), CPU when no GPU is found, and Vulkan otherwise. A build that does not load on
+   this machine falls back to Vulkan, then CPU, and says so. With only the CPU build
    installed (for example after `--backend cpu`), a generation on `auto` installs the
    recommended GPU build; when that download fails or is refused, it keeps the CPU build
    and says so.
 
-   **Linux with an NVIDIA GPU runs on Vulkan.** The pinned upstream release
-   publishes a CUDA build for Windows only; its Linux archives are
-   CPU, Vulkan and ROCm. So on Linux `auto` picks Vulkan for NVIDIA, and
-   `localm setup-sdcpp --backend cuda` there fails with "stable-diffusion.cpp publishes
-   no 'cuda' build for this platform (available: cpu, vulkan, rocm)".
+   **Where upstream publishes no build for the GPU, it runs on Vulkan and localm says
+   so.** The pinned upstream release publishes CUDA for Windows only, and no SYCL
+   (Intel) build for any platform; its Linux archives are CPU, Vulkan and ROCm. So `auto`
+   installs Vulkan for NVIDIA on Linux, for Intel, for an NVIDIA card older than compute
+   capability 6.1 and for an AMD card the ROCm build has no kernels for (it is built for
+   RX 5000 and newer on Windows, Vega and newer on Linux), and `localm setup-sdcpp` and
+   `localm setup-sdcpp --status` print the reason. `localm setup-sdcpp --backend cuda`
+   on Linux fails with "stable-diffusion.cpp publishes no 'cuda' build for this platform
+   (available: cpu, vulkan, rocm)" and the same reason.
 
 2. **Model.** With no model set, the Images page offers to download the recommended
    one (SD-Turbo, about 2 GB). From the command line:

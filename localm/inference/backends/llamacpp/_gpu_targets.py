@@ -16,40 +16,17 @@ chat, server) shows the same words.
 
 from __future__ import annotations
 
-import mmap
-import re
 import sys
 from pathlib import Path
 from typing import Optional
 
 from localm.debuglog import logger
+from localm.setup_llama.card_family import runtime_kernel_targets
 
 # The command that replaces the installed runtime with the build for the card.
 SETUP_COMMAND = (
     "localm setup-llama --backend amd-rocm --force" if sys.platform == "win32"
     else "localm setup-llama --backend hip --force")
-
-_TARGET_RE = re.compile(rb"gfx[0-9a-f]{3,4}")
-_HIP_LIBRARIES = ("ggml-hip.dll", "libggml-hip.so")
-
-
-def runtime_kernel_targets(binary_dir: Path) -> Optional[set[str]]:
-    """The GPU architecture names the ggml-hip library in *binary_dir* carries
-    device code for, or None when the folder holds no ggml-hip library or it
-    cannot be read."""
-    for name in _HIP_LIBRARIES:
-        lib = Path(binary_dir) / name
-        try:
-            if not lib.is_file():
-                continue
-            with open(lib, "rb") as fh, mmap.mmap(
-                    fh.fileno(), 0, access=mmap.ACCESS_READ) as view:
-                return {m.decode("ascii") for m in _TARGET_RE.findall(view)}
-        except (OSError, ValueError) as e:
-            logger.warning("gpu targets: could not read %s: %s", lib, e)
-            return None
-    return None
-
 
 def _card_archs(binary_dir: Path) -> list[str]:
     """The architecture names of the GPUs the runtime's HIP library reports;
