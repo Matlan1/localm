@@ -529,6 +529,41 @@ def test_a_descendant_that_keeps_spawning_during_the_stop_is_ended_with_its_chil
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_descendants_that_appear_after_a_read_are_found_by_the_next_one(
+        tmp_path, monkeypatch):
+    """The first reads of the tree miss the job's children (as when they start
+    right after a read); the stop reads again until nothing new appears, so
+    they are ended too."""
+    wd = _load_wd()
+    script = tmp_path / "leader.py"
+    script.write_text(_JOB, encoding="utf-8")
+    marker = tmp_path / "child.pid"
+    leader = subprocess.Popen([sys.executable, str(script), str(marker)],
+                              stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
+    child = None
+    try:
+        assert _wait(lambda: marker.exists() and marker.read_text().strip(), 20)
+        child = psutil.Process(int(marker.read_text()))
+        real = wd._win_descendants
+        calls = {"n": 0}
+
+        def _late(pid, start):
+            calls["n"] += 1
+            return {} if calls["n"] == 1 else real(pid, start)
+
+        monkeypatch.setattr(wd, "_win_descendants", _late)
+        outcome = wd.stop_job_tree(leader.pid, _real_start(wd, leader.pid))
+        assert _wait(lambda: not _running(child), 10), (
+            f"a child the first reads missed was left running; {outcome!r}")
+        assert outcome.startswith("stopped"), outcome
+    finally:
+        if child is not None and _running(child):
+            child.kill()
+        if leader.poll() is None:
+            leader.kill()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
 def test_a_tree_that_cannot_be_listed_is_reported_unchecked(monkeypatch):
     wd = _load_wd()
     leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
