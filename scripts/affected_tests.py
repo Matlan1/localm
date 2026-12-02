@@ -28,11 +28,22 @@ A test file is selected when any of these holds:
   - it is listed in _TREE_SCANNERS with a pattern a changed path matches (it
     lists a folder of the checkout instead of importing the changed file);
   - it imports a changed dependency, names it in a string literal, imports a
-    module that imports it (with --depth N, also that module's importers, up
-    to N hops), or sits under the folder of a conftest.py that imports it. A
-    changed dependency is a distribution whose requirement in pyproject.toml
-    or whose entry in uv.lock differs, and every package in uv.lock that
-    depends on one, transitively.
+    module that imports it (a function-local import and a literal
+    import_module() target count; with --depth N, also that module's
+    importers, up to N hops), or sits under the folder of a conftest.py that
+    imports it. A changed dependency is a distribution whose requirement in
+    pyproject.toml or whose entry in uv.lock differs (an added and a removed
+    package included), and every package in uv.lock that depends on one,
+    transitively, on either side of the change;
+  - a changed dependency the project declares outside the dev extra that the
+    rule above reaches no test file from selects the test files reaching a
+    module that uses it another way: one that spells it in a string literal
+    (alone or opening a requirement), or one in a plugin whose plugin.toml
+    requires_extras names an extra that declares it; with --depth N, also
+    that module's importers. When none of those is reached within N hops, the
+    test files importing the nearest importers any test file imports stand
+    in, with the ones naming such a module; when no module uses it, the test
+    files that name pyproject.toml or uv.lock, which read the dependency set.
 
 A version bump selects the tests that read the version instead of every test
 file: the files that spell the project version (VERSION, localm/__init__.py
@@ -59,13 +70,19 @@ A change to tests/conftest.py affects every test file. So does a change to
 pyproject.toml or uv.lock outside the [project] requirement lists, the
 [tool.ruff], [tool.basedpyright], [tool.mutmut] and [tool.uv] tables (a
 change to [tool.mutmut] selects the tests listed in _TOOL_TABLE_READERS), the lock's
-resolution-markers and supported-markers and the locked packages, either file
-missing or unparsable on either side, a listed
-pyproject.toml or uv.lock that does not differ from the base (a committed
-change named with --files), and a changed dependency the project declares
-outside the dev extra that the rules above reach no test file from. A changed
-dependency declared only in the dev extra selects only the test files those
-rules reach, possibly none.
+resolution-markers and supported-markers and the locked packages, a change to
+the project's own locked entry outside its dependency declarations, either
+file missing or unparsable on either side, a listed pyproject.toml or uv.lock
+that does not differ from the base (a committed change named with --files),
+and a changed dependency the project declares outside the dev extra that the
+rules above reach no test file from even through the test files naming
+pyproject.toml or uv.lock (a checkout where none does). A changed dependency
+declared only in the dev extra, or only locked as another package's
+dependency, selects only the test files the import and name rules reach,
+possibly none: such a package reaches the code through a declared package
+that depends on it, which the rules above follow as well. A dependency
+change wider than --max-share names on stderr the distributions that select
+the most test files.
 
 Changes are read from git: the diff from the merge base with --base (default
 origin/master) to HEAD, plus staged, unstaged and untracked work. --files takes
@@ -345,7 +362,19 @@ _ROOT_METADATA_DECLARATIONS = ("requires-dist", "requires-dev", "provides-extras
 _SOURCE_ROOTS = ("localm", "scripts", "tests")
 _TESTS_ROOT = "tests"
 _TEST_FILE = re.compile(r"(^|/)test_[^/]*\.py$")
+# A string literal that is a distribution or import name, alone or opening a
+# requirement (an extras list, a version specifier, a marker, a direct reference).
+_NAME_LITERAL = re.compile(
+    r"\s*([A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*?)\s*"
+    r"(?:\[[^\]]*\]\s*)?(?:$|[<>=!~;@])")
+# A plugin manifest of the package: the modules under its folder use every
+# distribution of each extra its [plugin] requires_extras names.
+_PLUGIN_MANIFEST = re.compile(r"^localm/(?:.+/)?plugin\.toml$")
+# The dependency files a test names when it reads the declared or locked set.
+_DEPENDENCY_SET_NAMES = ("pyproject.toml", "uv.lock")
 _WIDE_EXIT = 3
+# How many of the distributions selecting the most test files a wide selection names.
+_WIDE_DEPENDENCIES = 5
 _NOTHING_AFFECTED = "tests/NO_TEST_FILE_IS_AFFECTED"
 _TOO_WIDE = "tests/SELECTION_TOO_WIDE_FOR_A_TARGETED_RUN_SEE_STDERR"
 _FAILED = "tests/AFFECTED_TESTS_FAILED_SEE_STDERR"
@@ -408,6 +437,35 @@ def _top_levels(names: set[str]) -> set[str]:
     return {n.split(".", 1)[0] for n in names if n}
 
 
+def named_distributions(source: str) -> set[str]:
+    """The normalized names *source* spells as a whole string literal (`"librosa"`,
+    `"open-clip-torch"`) or as the name opening a requirement literal
+    (`"librosa>=0.11"`, `"mir_eval; sys_platform != 'win32'"`, `"uv[extra]"`)."""
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return set()
+    out: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            m = _NAME_LITERAL.match(node.value)
+            if m:
+                out.add(dist_key(m.group(1)))
+    return out
+
+
+def plugin_extras(manifest: str) -> list[str]:
+    """The extras the [plugin] requires_extras list of a plugin.toml text names;
+    empty when the text does not parse or the key is not a list of strings."""
+    try:
+        extras = tomllib.loads(manifest).get("plugin", {}).get("requires_extras", [])
+    except tomllib.TOMLDecodeError:
+        return []
+    if not isinstance(extras, list):
+        return []
+    return [e for e in extras if isinstance(e, str)]
+
+
 def route_prefixes(source: str) -> set[str]:
     """The static prefix of every literal or f-string route path a decorated
     handler in *source* registers. A prefix cut short by a placeholder that
@@ -456,8 +514,13 @@ class Graph:
         self.test_imports: dict[str, set[str]] = {}
         self.source_top: dict[str, set[str]] = {}  # module name -> top-level names it imports
         self.test_top: dict[str, set[str]] = {}    # test file -> top-level names it imports
+        self.source_named: dict[str, set[str]] = {}  # module name -> names its string literals spell
+        self.extra_users: dict[str, set[str]] = {}   # extra -> modules of a plugin that requires it
+        manifests: list[str] = []
         for root in _SOURCE_ROOTS:
             for rel in _tracked(root):
+                if _PLUGIN_MANIFEST.match(rel):
+                    manifests.append(rel)
                 if not rel.endswith(".py"):
                     continue
                 if _TEST_FILE.search(rel):
@@ -470,8 +533,10 @@ class Graph:
                     self.aliases[mod.split(".", 1)[1]] = mod
         self.test_files.sort()
         for mod, rel in self.sources.items():
-            names = imported_names(_read(rel), mod, rel.endswith("__init__.py"))
+            text = _read(rel)
+            names = imported_names(text, mod, rel.endswith("__init__.py"))
             self.source_top[mod] = _top_levels(names)
+            self.source_named[mod] = named_distributions(text)
             for dep in self.resolve(names):
                 if dep != mod:
                     self.reverse.setdefault(dep, set()).add(mod)
@@ -493,6 +558,11 @@ class Graph:
                 inside = dep == facade or dep.startswith(facade + ".")
                 if not inside and any(u.startswith(facade + ".") for u in users):
                     users.add(facade)
+        for rel in manifests:
+            folder = rel.rsplit("/", 1)[0] + "/"
+            inside = {m for m, path in self.sources.items() if path.startswith(folder)}
+            for extra in plugin_extras(_read(rel)):
+                self.extra_users.setdefault(dist_key(extra), set()).update(inside)
 
     def resolve(self, names: set[str]) -> set[str]:
         """The known modules the dotted *names* refer to, by longest prefix."""
@@ -509,8 +579,15 @@ class Graph:
 
     def tests_importing(self, modules: set[str] | dict[str, int]) -> set[str]:
         """The test files that import any of *modules* directly."""
-        wanted = set(modules)
-        return {t for t in self.test_files if self.test_imports[t] & wanted}
+        if not hasattr(self, "_importing"):
+            self._importing: dict[str, set[str]] = {}
+            for t, mods in self.test_imports.items():
+                for m in mods:
+                    self._importing.setdefault(m, set()).add(t)
+        out: set[str] = set()
+        for m in modules:
+            out |= self._importing.get(m, set())
+        return out
 
     def importers(self, modules: set[str], depth: int) -> dict[str, int]:
         """{module: hops} for *modules* (0 hops) and everything that imports
@@ -919,16 +996,122 @@ def _names_in_a_string(names: set[str]) -> re.Pattern[str]:
     return re.compile(r"""["'](?:""" + alternatives + r""")(?=["'.\[<>=!~;\s])""", re.IGNORECASE)
 
 
+def _declared_extras(old_pyproject: str, new_pyproject: str) -> dict[str, set[str]]:
+    """{distribution: the normalized extras that declare it} over both
+    pyproject.toml texts; the main dependency list is no extra."""
+    out: dict[str, set[str]] = {}
+    for text in (old_pyproject, new_pyproject):
+        try:
+            reqs = _requirements(tomllib.loads(text)) or {}
+        except tomllib.TOMLDecodeError:
+            continue
+        for name, pairs in reqs.items():
+            out.setdefault(name, set()).update(dist_key(extra) for extra, _ in pairs if extra)
+    return out
+
+
+def _users(graph: Graph, dist: str, names: set[str], extras: set[str]) -> dict[str, str]:
+    """{module: how it uses *dist*} for the source modules that import one of
+    its import *names* (a function-local import and a literal import_module()
+    target included), spell it or one of *names* in a string literal, or sit in
+    a plugin whose manifest requires one of the *extras* that declare it."""
+    keys = {dist} | {dist_key(n) for n in names}
+    how: dict[str, str] = {}
+    for extra in sorted(extras):
+        for m in graph.extra_users.get(extra, ()):
+            how[m] = f"is in a plugin that requires the {extra} extra, which declares {dist}"
+    for m, named in graph.source_named.items():
+        if named & keys:
+            how[m] = f"names {dist} in a string literal"
+    for m, top in graph.source_top.items():
+        if top & names:
+            how[m] = f"imports {dist}"
+    return how
+
+
+def _reach(graph: Graph, users: set[str], depth: int | None) -> dict[str, tuple[int, str]]:
+    """{module: (hops, the user it was reached from)} for *users* and their
+    importers within *depth* hops. With *depth* None, only the modules of the
+    nearest hop that a test file imports directly; empty when none does."""
+    reached = {m: (0, m) for m in sorted(users)}
+    frontier = sorted(users)
+    hop = 0
+    while frontier:
+        if depth is None:
+            tested = {m: reached[m] for m in frontier if graph.tests_importing({m})}
+            if tested:
+                return tested
+        elif hop == depth:
+            break
+        hop += 1
+        nxt: list[str] = []
+        for m in frontier:
+            for importer in sorted(graph.reverse.get(m, ())):
+                if importer not in reached:
+                    reached[importer] = (hop, reached[m][1])
+                    nxt.append(importer)
+        frontier = nxt
+    return {} if depth is None else reached
+
+
+def _unreached_dependency(graph: Graph, dist: str, names: set[str], extras: set[str], depth: int,
+                          label: str, test_text) -> dict[str, list[str]]:
+    """{test file: reasons} for a distribution *dist* that no test imports or
+    names and no module a test reaches imports: the test files that import,
+    within *depth* hops, a module using it (see _users); when none does, the
+    ones importing the nearest importers of those modules that any test file
+    imports, and the ones naming one of those modules (a localm module by its
+    dotted name, any other by its file name); when no module uses it, the
+    test files that name pyproject.toml or uv.lock, which read the declared or
+    the locked dependency set. Empty when none of those exists."""
+    how = _users(graph, dist, names, extras)
+
+    def via(mod: str, hop: int, origin: str) -> str:
+        if hop == 0:
+            return f"imports {mod}, which {how[mod]}: {label}"
+        return f"imports {mod} ({hop} hop(s) from {origin}, which {how[origin]}): {label}"
+
+    hits: dict[str, list[str]] = {}
+    if how:
+        hops = _reach(graph, set(how), depth)
+        for t in graph.test_files:
+            why = [via(mod, *hops[mod]) for mod in sorted(graph.test_imports[t] & set(hops),
+                                                          key=lambda m: (hops[m][0], m))]
+            if why:
+                hits[t] = why
+    if how and not hits:
+        nearest = _reach(graph, set(how), None)
+        spelled = {m: re.escape(m) + r"\b" if graph.sources[m].startswith("localm/")
+                   else re.escape(Path(graph.sources[m]).name) for m in sorted(how)}
+        anyone = re.compile("|".join(f"(?:{rx})" for rx in spelled.values()))
+        for t in graph.test_files:
+            why = [via(mod, *nearest[mod]) for mod in sorted(graph.test_imports[t] & set(nearest))]
+            if anyone.search(test_text(t)):
+                why += [f"names {m}, which {how[m]}: {label}" for m, rx in spelled.items()
+                        if re.search(rx, test_text(t))]
+            if why:
+                hits[t] = why
+    if not hits:
+        for t in graph.test_files:
+            why = [f"names {name}, which declares or locks {dist}: no module a test reaches "
+                   f"uses {dist}: {label}" for name in _DEPENDENCY_SET_NAMES if name in test_text(t)]
+            if why:
+                hits[t] = why
+    return hits
+
+
 def _dependency_reasons(graph: Graph, base_ref: str, listed: list[str], depth: int,
-                        test_text) -> dict[str, list[str]] | None:
+                        test_text, reach: dict[str, int] | None = None) -> dict[str, list[str]] | None:
     """{test file: reasons} for the test files a change to the *listed*
-    dependency files reaches: a test that imports an affected distribution,
-    names it in a string literal, or imports (within *depth* hops) a module
+    dependency files reaches, per affected distribution: a test that imports
+    it, names it in a string literal, or imports (within *depth* hops) a module
     that imports it, and every test file under the folder of a conftest.py
-    that imports it. None when every test file is affected:
-    dependency_change() returned None, a listed file does not differ from
-    *base_ref*, or an affected distribution the project requires outside the
-    dev extra reaches no test file. *test_text* reads a test file."""
+    that imports it. A distribution the project requires outside the dev extra
+    that none of those reaches selects what _unreached_dependency finds. None
+    when every test file is affected: dependency_change() returned None, a
+    listed file does not differ from *base_ref*, or such a distribution
+    reaches nothing even so. *test_text* reads a test file. *reach*, when
+    passed, gets {distribution: the number of test files it selects}."""
     texts = {rel: (_read_at(base_ref, rel), _read(rel)) for rel in _DEPENDENCY_FILES}
     if any(texts[rel][0] == texts[rel][1] for rel in listed):
         return None
@@ -936,16 +1119,17 @@ def _dependency_reasons(graph: Graph, base_ref: str, listed: list[str], depth: i
     if change is None:
         return None
     changed, affected, runtime = change
+    extras = _declared_extras(*texts["pyproject.toml"])
     reasons: dict[str, list[str]] = {}
     for dist in sorted(affected):
         names = import_names(dist)
-        users = {m for m, top in graph.source_top.items() if top & names}
+        importers = {m for m, top in graph.source_top.items() if top & names}
         named = _names_in_a_string(names | {dist})
-        hops = graph.importers(users, depth)
-        folders = sorted(graph.sources[m].rsplit("/", 1)[0] + "/" for m in users
+        folders = sorted(graph.sources[m].rsplit("/", 1)[0] + "/" for m in importers
                          if graph.sources[m].endswith("/conftest.py"))
         label = f"changed dependency {dist}" if dist in changed else \
             f"dependency {dist} (it depends on a changed package)"
+        hops = graph.importers(importers, depth)
         hits: dict[str, list[str]] = {}
         for t in graph.test_files:
             why = [f"every test file under {folder}: its conftest.py imports {dist}: {label}"
@@ -960,7 +1144,12 @@ def _dependency_reasons(graph: Graph, base_ref: str, listed: list[str], depth: i
             if why:
                 hits[t] = why
         if not hits and dist in runtime:
-            return None
+            hits = _unreached_dependency(graph, dist, names, extras.get(dist, set()), depth,
+                                         label, test_text)
+            if not hits:
+                return None
+        if reach is not None:
+            reach[dist] = len(hits)
         for t, why in hits.items():
             reasons.setdefault(t, []).extend(why)
     return reasons
@@ -1031,12 +1220,14 @@ def follow(graph: Graph, modules: set[str], depth: int, max_share: float | None 
 
 def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HEAD",
            max_share: float | None = None,
-           held: dict[str, float] | None = None) -> dict[str, list[str]]:
+           held: dict[str, float] | None = None,
+           reach: dict[str, int] | None = None) -> dict[str, list[str]]:
     """{test file: reasons} for the test files *changed* affects. With
     *max_share*, the importers of the changed modules that the most test files
     import are left out until the selection fits that share of the test
     files, as `follow` describes; the left-out importers and their shares go
-    into *held* when a dict is passed."""
+    into *held* when a dict is passed, and the number of test files each
+    changed or affected distribution selects into *reach*."""
     reasons: dict[str, list[str]] = {}
 
     def add(test: str, why: str) -> None:
@@ -1047,9 +1238,11 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
     listed = [c for c in changed if c in _DEPENDENCY_FILES]
     dependency_reasons: dict[str, list[str]] = {}
     if listed:
-        found = _dependency_reasons(graph, base_ref, listed, depth, test_text)
+        found = _dependency_reasons(graph, base_ref, listed, depth, test_text, reach)
         if found is None:
             whole += listed
+            if reach is not None:
+                reach.clear()
         else:
             dependency_reasons = found
     if whole:
@@ -1184,8 +1377,9 @@ def _run(args) -> int:
     else:
         changed, base_ref = changed_files(args.base)
     held: dict[str, float] = {}
+    reach: dict[str, int] = {}
     reasons = select(changed, graph, depth=args.depth, base_ref=base_ref,
-                     max_share=args.max_share, held=held)
+                     max_share=args.max_share, held=held, reach=reach)
     selected = sorted(reasons)
     total = len(graph.test_files)
     share = len(selected) / total if total else 0.0
@@ -1204,6 +1398,9 @@ def _run(args) -> int:
         print(f"not followed: {mod}, which {mod_share:.0%} of the test files import, so "
               f"following it would exceed --max-share {args.max_share:.0%}", file=sys.stderr)
     if wide:
+        for dist, count in sorted(reach.items(), key=lambda kv: (-kv[1], kv[0]))[:_WIDE_DEPENDENCIES]:
+            if count:
+                print(f"dependency {dist} selects {count} of {total} test files", file=sys.stderr)
         print(f"WIDE: {share:.0%} of the suite exceeds --max-share {args.max_share:.0%}; "
               "the change touches a module most tests import, so a targeted run "
               "cannot stand in for the suite" + ("" if args.list_wide else
