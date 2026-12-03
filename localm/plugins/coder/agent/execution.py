@@ -1676,7 +1676,7 @@ class _ExecutionMixin:
                              if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)
             return result
-        from ..tools.files import _refusal_advice, _verify_syntax
+        from ..tools.files import syntax_problem
         path = Path(key[0])
         rel = str(call.args.get("path", ""))
         ago = self._turns - earlier[1]
@@ -1688,15 +1688,13 @@ class _ExecutionMixin:
                 text = path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 text = ""
-        warn = _verify_syntax(path, text) if text else None
-        if warn:
-            problem = (f" It still does not parse: {warn}. "
-                       + _refusal_advice(warn, text, "edit"))
+        problem = syntax_problem(path, text) if text else ""
+        if problem:
+            problem = " " + problem
             step = ("fix that line with edit_file, its exact text as `old`, or write "
                     "the whole file again with write_file. Reading it again shows "
                     "nothing new.")
         else:
-            problem = ""
             step = ("make the change you need with edit_file or write_file, or give "
                     "your final answer if nothing is left to do. Reading it again "
                     "shows nothing new.")

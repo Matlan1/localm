@@ -48,6 +48,18 @@ def test_an_unchanged_reread_gets_a_note_with_the_open_syntax_error(tmp_path):
     assert "edit_file" in note
 
 
+def test_the_note_for_an_indentation_error_names_the_line_and_not_an_edit(tmp_path):
+    lines = ["import tkinter as tk", "MARKER_ONLY_IN_THE_FULL_TEXT = 1", "x = 1",
+             "        y = 2", "z = 3", ""]
+    (tmp_path / "tic_tac_toe.py").write_text("\n".join(lines), encoding="utf-8")
+    agent = _agent(tmp_path, *LLAMA, max_turns=10)
+    _run(agent, TASK, [READ, READ, "I will stop here."])
+    note = [u for u in _users(agent) if "<tool_result" in u][1]
+    assert "unexpected indent" in note and "Line 4 reads: `y = 2`" in note
+    assert "indentation against the lines around it" in note
+    assert "`new`" not in note
+
+
 def test_a_reread_after_a_change_or_of_another_range_gets_the_text(tmp_path):
     path = tmp_path / "tic_tac_toe.py"
     path.write_text(_game(), encoding="utf-8")
