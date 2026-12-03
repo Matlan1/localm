@@ -1607,8 +1607,9 @@ class NativeCall:
     hold.
     ``repeated`` is the key of a parameter the call writes again right after a
     value that ended at a loose ``</parameter>``, else "". Such a call is read
-    two ways: ``args`` hold the parameters before the repeat, and
-    ``alternative`` each parameter as last written. Its ``overrun`` is the key
+    two ways: ``args`` hold the call as first read (the parameters before
+    the repeat, or the earliest split of a call whose later split repeats),
+    and ``alternative`` each parameter as last written. Its ``overrun`` is the key
     of the first value it was read with, in either reading or written over,
     that holds such a head, and ``repeat_note`` the sentence that tells the
     model so, else ""."""
@@ -2587,8 +2588,8 @@ def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
                  + ", ".join(covered) + "), which then do not run.")
         return (f"[ambiguous call] Nothing ran. Your {call.name} call writes the "
                 f"{call.repeated} parameter again after a </parameter> not written on a "
-                "line of its own, so it can be read two ways. A is the call with the "
-                f"parameters before that repeat:\n{_params_shown(call.params)}\nB is the "
+                "line of its own, so it can be read two ways. A is the call as first "
+                f"read:\n{_params_shown(call.params)}\nB is the "
                 "call with each parameter as last written:\n"
                 f"{_params_shown(alt.params)}{call.repeat_note}{_unreached(call)}{takes}"
                 "\nAnswer with exactly A or B, or write the call (or calls) again.")
@@ -2674,8 +2675,8 @@ def ambiguity_note(call: NativeCall) -> str:
                 f"short. If so, call {call.name} again.")
     if call.repeated:
         return (f"[note] Your {call.name} call wrote the {call.repeated} parameter again "
-                "after a </parameter> not written on a line of its own; it ran with the "
-                f"parameters before that repeat ({', '.join(p.key for p in call.params)}). "
+                "after a </parameter> not written on a line of its own; it ran as first "
+                f"read ({', '.join(p.key for p in call.params)}). "
                 f"If you meant the later ones, call {call.name} again."
                 + call.repeat_note + _unreached(call))
     b = {p.key: p.value for p in alt.params}

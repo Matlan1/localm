@@ -779,7 +779,7 @@ class TestARepeatedParameter:
         msg = tf.choice_message(nc)
         assert msg.startswith("[ambiguous call] Nothing ran. Your edit_file call writes the "
                               "path parameter again")
-        assert "A is the call with the parameters before that repeat:\npath" in msg
+        assert "A is the call as first read:\npath" in msg
         assert "B is the call with each parameter as last written:\npath" in msg
         assert "new (5 characters): x = 2" in msg
         assert tf.needs_choice(nc, ["read_file"])
@@ -816,8 +816,11 @@ class TestARepeatedParameter:
         assert nc.alternative is not None and nc.repeated == "path"
         assert nc.alternative.args["path"] == "b.txt"
         assert nc.alternative.args["content"].endswith("more\nhello")
+        msg = tf.choice_message(nc)
+        assert "A is the call as first read:\npath (5 characters): a.txt" in msg
         assert "B is the call with each parameter as last written:\npath (5 characters): " \
-            "b.txt" in tf.choice_message(nc)
+            "b.txt" in msg
+        assert "it ran as first read (path, content)" in tf.ambiguity_note(nc)
         assert tf.apply_choice([nc], 0, "B")[0].args["path"] == "b.txt"
 
     def test_a_read_only_call_runs_its_first_reading_with_a_note(self):
