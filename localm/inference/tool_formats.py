@@ -324,9 +324,11 @@ class ToolFormat:
         each at most 48 characters."""
         raise NotImplementedError
 
-    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
         """*text* with every call argument string longer than *limit* cut to its
-        first *keep* characters and a note of how many were dropped."""
+        first *keep* characters and a note of how many were dropped; *schemas*
+        types the values of a native call."""
         raise NotImplementedError
 
 
@@ -458,7 +460,8 @@ class JsonFormat(ToolFormat):
     def targets(self, text: str) -> list[str]:
         return _JSON_TARGET_PROGRESS_RE.findall(text)
 
-    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
         pattern = re.compile(
             r'("[A-Za-z_][A-Za-z0-9_]{0,63}"\s*:\s*")((?:[^"\\]|\\.){%d,})"' % (limit + 1))
         return pattern.sub(
@@ -653,9 +656,10 @@ class QwenXmlFormat(ToolFormat):
     def targets(self, text: str) -> list[str]:
         return _NATIVE_TARGET_PROGRESS_RE.findall(text)
 
-    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
         cuts: list[tuple[int, int, str]] = []
-        for call in parse_native_calls(text).calls:
+        for call in parse_native_calls(text, None, schemas).calls:
             for p in call.params:
                 if len(p.value) > limit:
                     cuts.append((p.start, p.end, p.value[:keep] + _drop_note(len(p.value))))
@@ -931,7 +935,8 @@ class HarmonyFormat(ToolFormat):
     def targets(self, text: str) -> list[str]:
         return JsonFormat.targets(JSON, text)
 
-    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
         return JsonFormat.shorten_args(JSON, text, limit, keep)
 
 
@@ -1154,7 +1159,8 @@ class Llama3JsonFormat(ToolFormat):
     def targets(self, text: str) -> list[str]:
         return JsonFormat.targets(JSON, text)
 
-    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
         return JsonFormat.shorten_args(JSON, text, limit, keep)
 
 
@@ -1469,7 +1475,8 @@ class KimiFormat(ToolFormat):
     def targets(self, text: str) -> list[str]:
         return JsonFormat.targets(JSON, text)
 
-    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120, *,
+                     schemas: Optional[dict] = None) -> str:
         return JsonFormat.shorten_args(JSON, text, limit, keep)
 
 

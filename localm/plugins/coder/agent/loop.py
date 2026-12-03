@@ -1731,7 +1731,8 @@ class _LoopMixin:
         if not isinstance(reply, str):
             reply = ""
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
-        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names)
+        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names,
+                                                    schemas=self._call_schemas())
         text = text.strip()
         if not text or looks_like_tool_attempt(text, tool_names):
             if str(self._messages[-1].get("content", "")).startswith("[run ending]"):

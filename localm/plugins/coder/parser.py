@@ -1238,12 +1238,14 @@ def _standing_call(body: str) -> Optional[tuple[str, dict]]:
     return obj["name"], {**beside, **args}
 
 
-def calls_standing_in(text: str, tool_names: set) -> tuple[list[ToolCall], set]:
+def calls_standing_in(text: str, tool_names: set,
+                      schemas: Optional[dict] = None) -> tuple[list[ToolCall], set]:
     """``(calls, unread)``: every call of one of *tool_names* that stands in
     *text*, however it is written there: in every notation
-    :func:`parse_tool_calls` reads, and nested in other JSON, numbered line by
-    line or escaped. *unread* holds the tools named in a part of *text* that was
-    not read to its end: more calls, markers or braces than are looked at."""
+    :func:`parse_tool_calls` reads (with the tools' *schemas*), and nested in
+    other JSON, numbered line by line or escaped. *unread* holds the tools named
+    in a part of *text* that was not read to its end: more calls, markers or
+    braces than are looked at."""
     found: list[ToolCall] = []
     unread: set = set()
     if not isinstance(text, str) or not text or not tool_names:
@@ -1259,7 +1261,7 @@ def calls_standing_in(text: str, tool_names: set) -> tuple[list[ToolCall], set]:
             plain = _unescaped(reading)
             unread |= {name for name in tool_names if name in plain}
             continue
-        found += [c for c in parse_tool_calls(reading, tool_names=tool_names)
+        found += [c for c in parse_tool_calls(reading, tool_names=tool_names, schemas=schemas)
                   if c.name in tool_names]
         last_close = reading.rfind("}")
         for m, name in names:
@@ -1475,13 +1477,15 @@ def _open_at_end(text: str, start: int) -> bool:
     return True
 
 
-def strip_tool_calls(text: str, tool_names: Optional[set] = None) -> tuple[list[ToolCall], str, int]:
+def strip_tool_calls(text: str, tool_names: Optional[set] = None,
+                     schemas: Optional[dict] = None) -> tuple[list[ToolCall], str, int]:
     """Split *text* into every tool call parse_tool_calls recognises (all 5
     shapes) and the prose around them, plus a count of malformed leftovers.
 
     Returns ``(calls, clean_text, malformed_count)``. ``calls`` is exactly what
     :func:`parse_tool_calls` returns, so passing *tool_names* opts into the same
-    name-gated fenced/bare-JSON forms it does; ``clean_text`` is *text* with every
+    name-gated fenced/bare-JSON forms it does, and *schemas* types the values of
+    a native call as it does there; ``clean_text`` is *text* with every
     one of those spans removed via :func:`split_response`.
 
     ``malformed_count`` counts ``<tool_call>...</tool_call>`` blocks whose JSON
@@ -1495,7 +1499,7 @@ def strip_tool_calls(text: str, tool_names: Optional[set] = None) -> tuple[list[
     (``<|tool_call>...``) or a malformed explicit fence is NOT cleaned up here and
     still surfaces raw.
     """
-    calls = parse_tool_calls(text, tool_names=tool_names)
+    calls = parse_tool_calls(text, tool_names=tool_names, schemas=schemas)
     clean = "".join(s for s in split_response(text, calls) if isinstance(s, str))
     leftover, clean = strip_xml_tool_calls(clean)
     return calls, clean, len(leftover)

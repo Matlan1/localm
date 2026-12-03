@@ -126,12 +126,13 @@ def _call_targets(text: str) -> list[str]:
     return [t for _at, t in sorted(found, key=lambda x: x[0])]
 
 
-def _shorten_call_args(text: str) -> str:
+def _shorten_call_args(text: str, schemas: Optional[dict] = None) -> str:
     """*text*, an old assistant message, with every call argument value longer
-    than ``_MAX_KEPT_ARG_CHARS`` cut, in json and in the native format."""
+    than ``_MAX_KEPT_ARG_CHARS`` cut, in json and in the native format (its
+    values typed by *schemas*)."""
     from localm.inference import tool_formats as tf
     for fmt in (tf.QWEN3_CODER_XML, tf.JSON):
-        text = fmt.shorten_args(text, _MAX_KEPT_ARG_CHARS)
+        text = fmt.shorten_args(text, _MAX_KEPT_ARG_CHARS, schemas=schemas)
     return text
 
 # Requests from the user carried verbatim into every summary: the newest kept,
@@ -1025,11 +1026,12 @@ class _ContextMixin:
             msgs[i] = {**m, "content": "\n\n".join(stubs)}
             dropped += 1
         if cutoff is not None:
+            schemas = self._call_schemas()
             for i in range(cutoff):
                 m = msgs[i]
                 content = m.get("content", "")
                 if m.get("role") == "assistant" and isinstance(content, str):
-                    shortened = _shorten_call_args(content)
+                    shortened = _shorten_call_args(content, schemas)
                     if shortened != content:
                         msgs[i] = {**m, "content": shortened}
         if dropped:
@@ -2592,7 +2594,7 @@ ws     ::= [ \t\n\r]*
         from ..parser import calls_standing_in
         calls, unread = calls_standing_in(
             _without_tool_docs(str(text or "")),
-            set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+            set(_agent.TOOL_REGISTRY) - self.disabled_tools, self._call_schemas())
         self._foreign_unread |= unread
         for call in calls:
             known = self._foreign_calls.setdefault(call.name, [])
@@ -2648,15 +2650,16 @@ ws     ::= [ \t\n\r]*
         own tools nor the example localm writes for a foreign tool says."""
         from ..parser import calls_standing_in
         from .execution import _QUOTED, _UNREAD
+        schemas = self._call_schemas()
         calls, unread = calls_standing_in(
-            _without_tool_docs(str(self._system_prompt)), {call.name})
+            _without_tool_docs(str(self._system_prompt)), {call.name}, schemas)
         same = [c for c in calls if same_call(call, c)]
         if not same:
             return _UNREAD if unread else ""
         from ..prompts import build_system_prompt
         own, _unread = calls_standing_in(str(build_system_prompt(
             self.cwd, agent_name=self.name,
-            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name})
+            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name}, schemas)
         documented = [_comparable_args(c) for c in own]
         if any(_comparable_args(c) not in documented for c in same):
             return _QUOTED
@@ -2676,8 +2679,9 @@ ws     ::= [ \t\n\r]*
                 return _QUOTED
             if call.name in agent._foreign_unread:
                 reason = _UNREAD
+            schemas = agent._call_schemas()
             for text in agent._prompt_texts():
-                calls, unread = calls_standing_in(text, {call.name})
+                calls, unread = calls_standing_in(text, {call.name}, schemas)
                 if any(same_call(call, c) for c in calls):
                     return _QUOTED
                 if unread:

@@ -851,3 +851,39 @@ class TestATypedValueIsReadByItsJson:
         msg = agent._in_session_format({"role": "assistant", "content": reply}, J)
         assert json.loads(msg["content"].split("<tool_call>")[1].split("</tool_call>")[0])[
             "args"] == {"edits": edits}
+
+    @staticmethod
+    def _edit_files_reply(new: str) -> str:
+        edits = [{"path": "a.py", "old": "x = 1", "new": new}]
+        return ("<tool_call>\n<function=edit_files>\n<parameter=edits>\n" + json.dumps(edits)
+                + "\n</parameter>\n</function>\n</tool_call>")
+
+    def test_the_transcript_and_the_resume_recap_read_it(self, tmp_path):
+        from localm.plugins.coder.sessions import recap_rows
+        agent = _make_agent(tmp_path)
+        agent._messages = [{"role": "user", "content": "edit a.py"},
+                           {"role": "assistant",
+                            "content": self._edit_files_reply("x = '</parameter></function>'")}]
+        md = agent._write_session_markdown(tmp_path / "out.md").read_text(encoding="utf-8")
+        assert "  - `edit_files`" in md and "(tool call)" not in md
+        rows = recap_rows(agent._messages, {"edit_files"}, agent._call_schemas())
+        assert [r["text"] for r in rows] == ["edit a.py", "(ran edit_files, no other output)"]
+
+    def test_compaction_shortens_its_long_value(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        long_new = "x = '</parameter></function>'" + "z" * 3000
+        result = '<tool_result name="edit_files" status="ok">\nedited a.py\n</tool_result>'
+        agent._messages = [{"role": "user", "content": "go"},
+                           {"role": "assistant", "content": self._edit_files_reply(long_new)},
+                           {"role": "user", "content": result},
+                           {"role": "assistant", "content": self._edit_files_reply(long_new)},
+                           {"role": "user", "content": result}]
+        agent._drop_old_tool_output(0)
+        assert "characters dropped from the context" in agent._messages[1]["content"]
+        assert long_new in agent._messages[3]["content"]
+
+    def test_a_call_standing_in_a_tool_result_is_noticed(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._note_foreign_text(self._edit_files_reply("x = '</parameter></function>'"))
+        assert [c.args["edits"][0]["new"] for c in agent._foreign_calls.get("edit_files", [])] == [
+            "x = '</parameter></function>'"]

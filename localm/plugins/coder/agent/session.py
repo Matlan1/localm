@@ -80,6 +80,8 @@ class _SessionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         def _init_tool_hooks(self, cwd: Path) -> None: ...
 
+        def _call_schemas(self) -> dict: ...
+
         @property
         def tool_format(self) -> Any: ...
 
@@ -611,6 +613,7 @@ class _SessionMixin:
         # model called them. Computed once, not per message: neither operand
         # changes while this method runs.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        schemas = self._call_schemas()
 
         # The transcript strips every recognised tool-call shape with the
         # PARSER's own strip_tool_calls, a strict superset of an
@@ -639,7 +642,8 @@ class _SessionMixin:
 
             elif role == "assistant":
                 # Strip tool_call blocks and extract summaries
-                calls, clean, malformed = strip_tool_calls(content, tool_names=tool_names)
+                calls, clean, malformed = strip_tool_calls(content, tool_names=tool_names,
+                                                           schemas=schemas)
                 clean = clean.strip()
 
                 if clean:
