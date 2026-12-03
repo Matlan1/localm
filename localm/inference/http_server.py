@@ -704,6 +704,9 @@ def _load_for_switch(engine, reading: Optional[_FirstPassReading]) -> None:
     from localm.inference import engine as engine_mod
     from localm.inference.backends.gguf import vram_report_after_return
 
+    # The last point before the native load: a stop that began since the
+    # checks on the event loop ends the load here.
+    _refuse_while_stopping()
     with vram_report_after_return():
         if (reading is None or reading.mark is None
                 or not discover.shared_gpu_reading_taken(reading.state)):
@@ -888,14 +891,20 @@ def _release_late_lease(fut) -> None:
     load_lease.release(fut.result())
 
 
+def _stopping() -> bool:
+    """Whether this process is stopping, restarting or ending (see
+    ``_refuse_while_stopping``)."""
+    from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
+    return MEDIA_CLOSING.is_set() or PROCESS_ENDING.is_set()
+
+
 def _refuse_while_stopping() -> None:
     """Raise a 503 when this process is stopping or restarting (``MEDIA_CLOSING``,
     set first by ``held.end_private_runs`` in the stop and restart sequences).
     From then on no model load, reload, context growth or placement upgrade
     starts: the sequence unloads every engine, and a load it did not ask for
     would take the VRAM the unload just freed and hold the exit up."""
-    from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
-    if MEDIA_CLOSING.is_set() or PROCESS_ENDING.is_set():
+    if _stopping():
         raise HTTPException(503, "localm is stopping; no model is loaded.")
 
 
@@ -1110,6 +1119,11 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                              reading=reading)
             if interrupted is not None:
                 return interrupted
+            if _stopping():
+                # A stop began while this load ran: the stop's unload loop may
+                # have passed before this engine was registered, so free it here.
+                await loop.run_in_executor(None, new_engine.unload)
+                raise HTTPException(503, "localm is stopping; no model is loaded.")
 
             if healing is not None:
                 healing.unloading = False
@@ -2664,7 +2678,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
         return {"status": "cancelled", "model": name, "reason": str(e)}
-    except LoadBusyError:
+    except (LoadBusyError, HTTPException):
         raise
     except RuntimeError as exc:
         _routing_latch.record_failure(name, exc, fingerprint=fingerprint)
@@ -5968,6 +5982,9 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     falls back to the legacy shared marker name rather than silently skipping
     the clear. The registry entry advertise() wrote for *instance_id* is removed
     first, so the stopping instance is no longer listed or attached to."""
+    # Loads are refused from here on, before anything else of the stop runs.
+    from localm.vram import MEDIA_CLOSING
+    MEDIA_CLOSING.set()
     try:
         from localm import instances
         instances.unregister_own(instance_id)

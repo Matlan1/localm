@@ -180,3 +180,92 @@ def test_a_run_that_outlasts_the_wait_is_reported(tmp_path, monkeypatch, caplog)
         release.set()
 
     assert any("still going" in r.getMessage() for r in caplog.records)
+
+
+# ---- the interleavings the stop checks must close ----
+
+from tests.test_eviction_victim_race import GatedEngine  # noqa: E402
+from tests.test_switch_engine_off_loop import _fresh_switch_state  # noqa: E402,F401
+from tests.test_switch_engine_transition_matrix import _install  # noqa: E402
+
+
+def test_a_load_is_refused_at_the_last_point_before_the_native_load():
+    engine = GatedEngine("model-x")
+
+    MEDIA_CLOSING.set()  # the stop began after the checks on the event loop
+    with pytest.raises(HTTPException) as err:
+        hs._load_for_switch(engine, None)
+
+    assert err.value.status_code == 503
+    assert not engine.loaded, "the native load ran although the stop had begun"
+
+
+class _LoadsWhileTheStopBegins(GatedEngine):
+    def load(self):
+        MEDIA_CLOSING.set()  # the stop's unload loop already passed: no such engine yet
+        super().load()
+
+
+def test_a_load_that_finishes_after_the_stop_began_is_freed_not_kept(monkeypatch):
+    b = _LoadsWhileTheStopBegins("model-b")
+    env = _install(monkeypatch, {"model-b": b})
+
+    with pytest.raises(HTTPException) as err:
+        asyncio.run(hs.switch_engine("model-b", env.factory, preempt=False))
+
+    assert err.value.status_code == 503
+    assert b.unload_calls == 1 and not b.loaded, "the engine was left loaded"
+    assert "model-b" not in hs._engines
+
+
+def test_the_teardown_refuses_loads_before_it_unregisters_the_instance(monkeypatch):
+    seen = []
+    monkeypatch.setattr("localm.instances.unregister_own",
+                        lambda _id: seen.append(_refused()))
+    monkeypatch.setattr(hs, "_engines", {})
+    monkeypatch.setattr(hs, "_engine", None)
+
+    hs._shutdown_teardown()
+
+    assert seen == [True]
+
+
+def test_a_follow_up_run_started_as_the_first_ends_is_waited_on_too(
+        tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    app, home = _coder_app(tmp_path, monkeypatch)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    monkeypatch.setattr(hs, "_engine", None)
+
+    with TestClient(app) as client:
+        sess = _open_session(client, app, proj)
+        checkpoint_id = sess.checkpoint_id
+        agent = sess.agent
+        stopped = threading.Event()
+
+        def _follow_up():
+            while not stopped.is_set():
+                time.sleep(0.01)
+            time.sleep(0.3)
+            agent._audit.notice("follow-up", "written by the second run")
+
+        def _first():
+            while not agent._stop_requested:
+                time.sleep(0.01)
+            # the queued message's run starts as this one ends, after close() read
+            # the thread it joins
+            sess._thread = threading.Thread(target=_follow_up, daemon=True)
+            sess._thread.start()
+            stopped.set()
+
+        sess._thread = threading.Thread(target=_first, daemon=True)
+        sess._thread.start()
+
+        sess.close()
+
+        records = _audit_records(home, checkpoint_id)
+        late = [r for r in records if '"follow-up"' in r]
+        assert late, "the follow-up run's record was lost"
+        assert '"session ended"' in records[-1]

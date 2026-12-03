@@ -1246,15 +1246,22 @@ class CoderSession:
         before the audit file closes. A run still going after that is logged at
         WARNING: its later records are lost. Never waits on the calling
         thread itself."""
-        thread = self._thread
-        if thread is None or thread is threading.current_thread():
-            return
-        thread.join(_RUN_END_WAIT_S)
-        if thread.is_alive():
-            from localm.debuglog import logger
-            logger.warning("coder: the run of session %s was still going %.1fs "
-                           "after its stop; the audit records it writes from "
-                           "now on are lost", self.id, _RUN_END_WAIT_S)
+        deadline = time.monotonic() + _RUN_END_WAIT_S
+        seen: Optional[threading.Thread] = None
+        # A run that ends can have started a follow-up run (its queued
+        # message) just before ``closed`` was set; that one is waited on too.
+        while True:
+            thread = self._thread
+            if thread is None or thread is threading.current_thread() or thread is seen:
+                return
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                from localm.debuglog import logger
+                logger.warning("coder: the run of session %s was still going %.1fs "
+                               "after its stop; the audit records it writes from "
+                               "now on are lost", self.id, _RUN_END_WAIT_S)
+                return
+            seen = thread
 
     def close(self) -> None:
         """Terminate the session: stop the agent and poison the event queue,
