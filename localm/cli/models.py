@@ -2531,6 +2531,10 @@ def stop_cmd(instance_id, stop_all, timeout):
     an ID or ID prefix (as shown by `localm ps`) to stop a specific instance,
     or --all to stop every running one.
 
+    An ID or ID prefix also finds a server started with `--isolated`, which
+    `localm ps`, no argument and --all never list or stop; its ID is printed
+    when it starts.
+
     Requests the same clean shutdown the GUI's Settings page uses (model
     unloaded, then the process exits), with the API key when one is set and
     otherwise the instance's own local token. If the server refuses the
@@ -2565,6 +2569,11 @@ def stop_cmd(instance_id, stop_all, timeout):
     elif instance_id:
         targets = [e for e in entries
                    if str(e.get("instance_id", "")).startswith(instance_id)]
+        targets += [
+            {**m, "_path": str(instances.hold_marker_path(home, m["instance_id"])),
+             "root_dir": m.get("root_dir") or "isolated server"}
+            for m in instances.list_hold_markers(home)
+            if str(m.get("instance_id", "")).startswith(instance_id)]
         if not targets:
             console.print(f"[red]No running instance matches[/red] {escape(repr(instance_id))}")
             console.print("[dim]See[/dim] localm ps [dim]for the running instances.[/dim]")

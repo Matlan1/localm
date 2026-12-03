@@ -1432,7 +1432,8 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
 @click.option("--isolated", is_flag=True,
               help="Start a private server that is invisible to discovery - "
                    "nothing attaches to it and it attaches to nothing (test "
-                   "safety). Implies --new.")
+                   "safety). Implies --new. Prints its id; 'localm stop <id>' "
+                   "stops it.")
 @click.option("--api-mode", is_flag=True,
               help="Run as an API server only (do not mount the Web GUI).")
 @click.option("--context-reserve", "context_reserve", default=None,
