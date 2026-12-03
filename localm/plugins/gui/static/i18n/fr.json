@@ -2292,7 +2292,7 @@
   "settings.field.coderReviewerModel.label": "Nom du modèle relecteur",
   "settings.field.coderToolGrammar.help": "Dès que le modèle commence un <tool_call>, impose un JSON d'appel d'outil valide (backends locaux compatibles grammaire uniquement). Si le modèle continue de répondre sans appel, une nouvelle tentative n'autorise que la réflexion et un appel.",
   "settings.field.coderToolGrammar.label": "Contraindre les appels d'outils du Coder par grammaire",
-  "settings.field.coderToolFormat.help": "auto : écrit les appels d'outils dans le format propre au modèle pour les modèles où localm l'utilise (gpt-oss : messages harmony), sinon JSON. json : toujours JSON.",
+  "settings.field.coderToolFormat.help": "auto : appels d'outils dans le format propre au modèle là où localm l'utilise (gpt-oss : messages harmony ; Llama 3 : un objet JSON), sinon JSON. json : toujours JSON.",
   "settings.field.coderToolFormat.label": "Format des appels d'outils du Coder",
   "settings.field.coderUnattendedNetwork.help": "Accès réseau sur ask : les exécutions du Coder sans surveillance (tâche, MCP run_coder_task, tâche planifiée) peuvent-elles utiliser web, navigateur et git_push sans demander ? Sur off : non.",
   "settings.field.coderUnattendedNetwork.label": "Outils réseau dans les exécutions du Coder sans surveillance",

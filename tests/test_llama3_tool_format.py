@@ -106,8 +106,34 @@ class TestDetection:
     def test_other_llamas_are_not_the_family(self, model):
         assert tf.native_family(model) is None
 
-    def test_until_it_passes_auto_runs_json_and_says_why(self):
-        assert "llama3" not in tf.NATIVE_PASSED_FAMILIES
+    def test_llama3_has_passed_so_auto_runs_llama3_json_from_the_template(self):
+        assert tf.NATIVE_PASSED_FAMILIES["llama3"] == tf.BATCH_EDIT_FILES
+        r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_LLAMA3_JSON, model=MODEL)
+        assert (r.name, r.source, r.note, r.batch) == (
+            "llama3_json", "template", "", tf.BATCH_EDIT_FILES)
+        assert tf.get_format(r.name, r.batch) is L
+
+    def test_a_coder_session_on_auto_runs_llama3_json_and_names_its_source(self, tmp_path):
+        from localm.plugins.coder.agent import Agent
+        backend = MagicMock()
+        backend.model_id = MODEL
+        backend.native_tools = False
+        backend.supports_grammar = True
+        backend.tool_format_signals.return_value = (caps.TOOL_FORMAT_LLAMA3_JSON, False, MODEL)
+        with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+             patch("localm.plugins.coder.agent.make_audit_log"), \
+             patch("localm.plugins.coder.agent.load_memory", return_value=""), \
+             patch("localm.config.load_config", return_value={"coder_tool_format": "auto"}):
+            MockPM.build.return_value.file_count.return_value = 0
+            agent = Agent(backend=backend, cwd=tmp_path, auto_approve=True)
+            agent._refresh_tool_format()
+        assert agent.tool_format is L
+        notes = [c.args[1] for c in agent._audit.notice.call_args_list
+                 if c.args[0] == "tool_format"]
+        assert notes[-1] == f"tool-call format llama3_json for {MODEL} (source: template)"
+
+    def test_without_the_family_auto_runs_json_and_says_why(self, monkeypatch):
+        monkeypatch.delitem(tf.NATIVE_PASSED_FAMILIES, "llama3")
         r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_LLAMA3_JSON, model=MODEL)
         assert (r.name, r.source) == (tf.TOOL_FORMAT_JSON, "family")
         assert "llama3_json" in r.note and "llama3 family" in r.note
@@ -490,6 +516,8 @@ def _agent(tmp_path: Path, monkeypatch, passed: bool = True):
     from localm.plugins.coder.agent import Agent
     if passed:
         monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "llama3", tf.BATCH_EDIT_FILES)
+    else:
+        monkeypatch.delitem(tf.NATIVE_PASSED_FAMILIES, "llama3", raising=False)
     backend = MagicMock()
     backend.model_id = MODEL
     backend.native_tools = False

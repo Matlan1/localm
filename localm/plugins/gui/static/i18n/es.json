@@ -2292,7 +2292,7 @@
   "settings.field.coderReviewerModel.label": "Nombre del modelo revisor",
   "settings.field.coderToolGrammar.help": "Cuando el modelo empieza un <tool_call>, fuerza JSON de llamada a herramienta válido (solo backends locales compatibles con gramáticas). Si el modelo sigue respondiendo sin llamada, un reintento solo permite razonamiento y una llamada.",
   "settings.field.coderToolGrammar.label": "Restringir con gramática las llamadas a herramientas de Coder",
-  "settings.field.coderToolFormat.help": "auto: escribe las llamadas a herramientas en el formato propio del modelo en los modelos para los que localm lo usa (gpt-oss: mensajes harmony); si no, JSON. json: siempre JSON.",
+  "settings.field.coderToolFormat.help": "auto: llamadas a herramientas en el formato propio del modelo donde localm lo usa (gpt-oss: mensajes harmony; Llama 3: un objeto JSON); si no, JSON. json: siempre JSON.",
   "settings.field.coderToolFormat.label": "Formato de llamadas a herramientas de Coder",
   "settings.field.coderUnattendedNetwork.help": "Con el acceso a la red en ask: ¿pueden las ejecuciones de Coder sin supervisión (tarea, MCP run_coder_task, trabajo programado) usar web, navegador y git_push sin preguntar? Con off se rechazan.",
   "settings.field.coderUnattendedNetwork.label": "Herramientas de red en ejecuciones de Coder desatendidas",
