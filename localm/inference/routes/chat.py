@@ -56,7 +56,7 @@ from localm.inference.tool_calling import (
 from localm.inference.protocol import (
     CHECKING_GRAMMAR_STATUS, LOADING_MODEL_STATUS, PROCESSING_PROMPT_STATUS,
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
-    RerankRequest, make_chunk_id,
+    RerankRequest, grammar_field, make_chunk_id,
 )
 from localm.streaming_response import StreamingResponse
 
@@ -336,6 +336,7 @@ def register(app: FastAPI, ctx) -> None:
 
             grammar, grammar_lazy, grammar_triggers = (
                 req.grammar, req.grammar_lazy, req.grammar_triggers)
+            grammar_dropped = False
             from_tools = bool(tools) and choice.kind != "none"
             tool_names = None
             if from_tools:
@@ -438,6 +439,7 @@ def register(app: FastAPI, ctx) -> None:
                     if from_tools and choice.kind == "auto":
                         for key in ("grammar", "grammar_lazy", "grammar_triggers"):
                             gen_kwargs.pop(key, None)
+                        grammar_dropped = True
                         from localm.debuglog import logger as _dbg
                         _dbg.info("tools: %s cannot apply a grammar; tool calls are "
                                   "read from the reply without one", engine.display_name)
@@ -539,7 +541,7 @@ def register(app: FastAPI, ctx) -> None:
             engine=engine, messages=messages, reported_model=reported_model,
             sem=sem, pipeline=pipeline, ctx=ctx, gen_kwargs=gen_kwargs,
             prompt_tokens=prompt_tokens, compact_in_stream=compact_in_stream,
-            compacted_here=compacted_here, route=route,
+            compacted_here=compacted_here, route=route, grammar_dropped=grammar_dropped,
             routed_placement=routed_placement, include_usage=include_usage(req),
             recorder=_caller_recorder(request), show_path=_hs.path_formatter(request))
 
@@ -568,7 +570,7 @@ def register(app: FastAPI, ctx) -> None:
             compact=prepared.compact_in_stream,
             chunk_id=chunk_id, role_sent=chunk_id is not None,
             include_usage=prepared.include_usage, show_path=prepared.show_path,
-            **prepared.gen_kwargs))
+            grammar_dropped=prepared.grammar_dropped, **prepared.gen_kwargs))
 
     async def _respond_complete(prepared, request: Request):
         """The non-streaming reply for *prepared*. Does not release its pin."""
@@ -585,7 +587,8 @@ def register(app: FastAPI, ctx) -> None:
         resp = await _complete(engine, messages, reported_model, sem,
                                audit=prepared.recorder, transcript=None,
                                pipeline=pipeline, ctx=ctx,
-                               request=request, prompt_tokens=prompt_tokens, **gen_kwargs)
+                               request=request, prompt_tokens=prompt_tokens,
+                               grammar_dropped=prepared.grammar_dropped, **gen_kwargs)
         for _hk, _hv in _memory_used_header(ctx).items():
             resp.headers[_hk] = _hv          # same surface, non-streaming
         for _hk, _hv in _capability_route_header(route, prepared.routed_placement).items():
@@ -1176,6 +1179,8 @@ def register(app: FastAPI, ctx) -> None:
                     "completion_tokens": completion_tokens,
                     "total_tokens": prompt_tokens + completion_tokens,
                 },
+                **grammar_field(gen_error is None and bool(
+                    timing.get("outcome", {}).get("grammar_dropped"))),
             }
         finally:
             if not streaming_handoff:

@@ -98,6 +98,18 @@ plus localm request extras:
 | `cache_prompt` | Default `true`. `false` computes the reply with nothing kept from earlier requests: a GGUF model empties its KV cache and processes the whole prompt, and the reply runs on its own, after the replies already running (it streams `waiting` until then). The same request then gets the same reply whatever came before it or runs beside it, unless speculative drafting is on or the model's context window had to grow (or move its cache to system RAM) in between. Only `true` or `false` is accepted (a string or a number is a 422; a 400 on `/v1/messages` and `/v1/responses`). Also accepted by `POST /v1/completions`, `POST /v1/messages` and `POST /v1/responses`. Other backends keep no prompt cache and accept it with no effect. |
 | `chat_template_kwargs` | `{"enable_thinking": false}` asks a reasoning model that uses `<think>` blocks or the harmony format (gpt-oss) to answer without reasoning. Only `enable_thinking` is applied and must be a boolean (otherwise 422); other keys are accepted and ignored. A model with none of these conventions is unaffected. |
 
+A reply generated without the grammar its request asked for carries
+`localm_grammar: "dropped"` at the top level of the response object, or of the
+finish chunk when streamed; its `finish_reason` is the usual one. This happens
+when a GGUF model's grammar sampler fails at the start of a lazy grammar
+(`grammar_lazy`, or `tools` with `tool_choice` `auto`): the reply is generated
+again without the grammar, and later grammar requests to that model are refused
+until localm restarts. It also happens for `tools` with `tool_choice` `auto` on a
+model whose backend cannot apply grammars. A reply whose grammar was applied, or
+that asked for none, has no `localm_grammar` field, so an absent field means the
+grammar held. A forced grammar that fails (`grammar` without `grammar_lazy`,
+`response_format`, `required` or a named function) fails its reply instead.
+
 While a streaming reply is being prepared, localm reports what it is doing in
 chunks whose `delta` carries `status` (English text) and `status_code` (a
 stable id): `waiting` (another request is running on this model), `compacting`
@@ -550,7 +562,8 @@ log and transcript as the session mode says, and chat plugins' `stream` and
 `top_k`, `repeat_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy` and
 `grammar_triggers`) and `cache_prompt`; `tools`, `response_format`,
 `chat_template_kwargs` and the routing fields are chat-only and are ignored
-here. Its usage block is narrower than chat's - see the table above.
+here. A reply generated without its grammar carries `localm_grammar: "dropped"`
+as on chat. Its usage block is narrower than chat's - see the table above.
 `prompt` is one string, or a list holding exactly one string. `echo: true`
 starts the reply text with the prompt, once. `presence_penalty`, `frequency_penalty`,
 `min_p` and `stream_options` work as on chat. `logprobs` (0 to 20) returns the
@@ -633,7 +646,7 @@ tool calling, structured output and the response headers work the same way.
 | `include` | `reasoning.encrypted_content` and the built-in tool entries (`file_search_call.results`, `web_search_call.results`, `web_search_call.action.sources`, `message.input_image.image_url`, `computer_call_output.output.image_url`, `code_interpreter_call.outputs`) are accepted with no effect; a reasoning item carries no encrypted content. `message.output_text.logprobs` returns the log probabilities of the reply's text (see `top_logprobs` below). Any other value is a 400. |
 | `truncation` | `auto` or `disabled`; either way an over-long conversation is compacted as on chat. |
 | `metadata`, `user`, `prompt_cache_key`, `safety_identifier`, `service_tier`, `max_tool_calls` | Accepted; `metadata` is echoed, the rest have no effect. |
-| localm chat fields | `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`. Other unknown fields have no effect and are named in the debug log. |
+| localm chat fields | `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`; a reply generated without its grammar carries `localm_grammar: "dropped"` on the Response object (streamed, on the one in `response.completed` or `response.incomplete`). Other unknown fields have no effect and are named in the debug log. |
 | `top_logprobs` | 0 to 20, anything else is a 400. With `include: ["message.output_text.logprobs"]`, each token of the reply's text comes with that many of the most likely alternatives in the `output_text` part's `logprobs` (and, streamed, in each `response.output_text.delta` event, holding the entries the chat stream sent with that piece of text, so a token split across two deltas comes with the first, and in the `response.output_text.done` event, which carries all of them), in the shape of [Log probabilities](#log-probabilities): `token`, `logprob`, `bytes`, `top_logprobs`. Without the `include` it has no effect and `logprobs` stays `[]`. The rules and limits are the chat route's: a GGUF model reports them, and a model that cannot (or a streamed request while a plugin rewrites the stream) is a 400 naming the model; a reply a chat plugin rewrote comes back with `logprobs: []`. |
 | `background`, `conversation`, `prompt`, `text.verbosity` other than `medium` | A 400 naming the field. |
 

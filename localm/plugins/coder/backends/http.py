@@ -515,11 +515,13 @@ class HTTPBackend(BaseLLMBackend):
         last_reply_compacted: bool
         _last_reasoning: str
         last_finish_reason: str
+        last_grammar_dropped: bool
     else:
         _last_usage = _PerThread({})
         last_reply_compacted = _PerThread(False)
         _last_reasoning = _PerThread("")
         last_finish_reason = _PerThread("")
+        last_grammar_dropped = _PerThread(False)
 
     def __init__(
         self,
@@ -1312,6 +1314,7 @@ class HTTPBackend(BaseLLMBackend):
         self._last_usage = {}
         self._last_reasoning = ""
         self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         self.last_reply_compacted = False
         resp = _post_with_retry(
             self._chat_url(),
@@ -1326,6 +1329,7 @@ class HTTPBackend(BaseLLMBackend):
         self._note_routing(getattr(resp, "headers", None))
         self.last_reply_compacted = (
             _header(getattr(resp, "headers", None), "X-Localm-Context-Compacted") == "1")
+        from localm.inference.protocol import grammar_dropped_in
         from localm.jsonreply import response_json
         data = response_json(resp)
         if self.anthropic:
@@ -1335,6 +1339,7 @@ class HTTPBackend(BaseLLMBackend):
         self._note_answer(data.get("model"), data.get("usage"))
         finish = data["choices"][0].get("finish_reason")
         self.last_finish_reason = finish if isinstance(finish, str) else ""
+        self.last_grammar_dropped = grammar_dropped_in(data)
         message = data["choices"][0]["message"]
         text    = message.get("content") or ""
         # The server splits a thinking model's reasoning into its own
@@ -1365,9 +1370,12 @@ class HTTPBackend(BaseLLMBackend):
             yield from self._anthropic_stream(messages, **kwargs)
             return
         import json as _json
+
+        from localm.inference.protocol import grammar_dropped_in
         self._last_usage = {}
         self._last_reasoning = ""
         self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         self.last_reply_compacted = False
         _reasoning_parts: list[str] = []
         _last_piece = ""
@@ -1422,6 +1430,8 @@ class HTTPBackend(BaseLLMBackend):
                         f"server error: {_last_piece.strip() or 'generation failed'}")
                 if isinstance(finish, str) and finish:
                     self.last_finish_reason = finish
+                if grammar_dropped_in(chunk):
+                    self.last_grammar_dropped = True
                 delta = chunk.get("choices", [{}])[0].get("delta", {})
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
@@ -1484,6 +1494,7 @@ class HTTPBackend(BaseLLMBackend):
         import json as _json
         self._last_usage = {}
         self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         in_tok = 0
         # index -> {"name": str, "arguments": str}
         _tc_buf: dict[int, dict] = {}

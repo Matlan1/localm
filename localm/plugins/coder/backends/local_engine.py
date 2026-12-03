@@ -49,6 +49,12 @@ def _engine_finish(engine) -> str:
     return reason if isinstance(reason, str) else ""
 
 
+def _engine_grammar_dropped(engine) -> bool:
+    """True when *engine*'s most recent generation on this thread was made
+    without its grammar (``Engine.last_grammar_dropped``)."""
+    return getattr(engine, "last_grammar_dropped", False) is True
+
+
 def _exit_marker(gen: dict):
     """The think-split exit marker for these engine kwargs (see
     ``gbnf.think_exit_marker``): a call the lazy tool grammar forced inside an
@@ -122,9 +128,11 @@ class LocalEngineBackend(BaseLLMBackend):
         self._ensure_loaded()
         self._last_reasoning = ""
         self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         gen = self._gen(kwargs)
         text = "".join(self._engine.chat_stream(messages, **gen))
         self.last_finish_reason = _engine_finish(self._engine)
+        self.last_grammar_dropped = _engine_grammar_dropped(self._engine)
         answer, reasoning = split_think(text, exit_marker=_exit_marker(gen))
         self._last_reasoning = reasoning
         return answer
@@ -138,6 +146,7 @@ class LocalEngineBackend(BaseLLMBackend):
         self._ensure_loaded()
         self._last_reasoning = ""
         self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         gen = self._gen(kwargs)
         if on_status is not None:
             gen["on_status"] = engine_status_relay(on_status)
@@ -157,6 +166,7 @@ class LocalEngineBackend(BaseLLMBackend):
                 if content:
                     yield content
             self.last_finish_reason = _engine_finish(self._engine)
+            self.last_grammar_dropped = _engine_grammar_dropped(self._engine)
             content, reasoning = splitter.flush()
             _route(reasoning)
             if content:

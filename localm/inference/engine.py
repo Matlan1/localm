@@ -948,6 +948,15 @@ class Engine:
         return getattr(self._backend, "last_finish_reason", "stop")
 
     @property
+    def last_grammar_dropped(self) -> bool:
+        """True when the most recent generation was made without the grammar
+        it was given (a GGUF model whose grammar sampler faulted, answering a
+        lazy grammar unconstrained); False when the grammar was applied, none
+        was given, or the backend does not say. A GGUF backend answers for the
+        generation that last ran on the calling thread."""
+        return getattr(self._backend, "last_grammar_dropped", False) is True
+
+    @property
     def streams_waiting(self) -> int:
         """Generations queued behind one already running on the model; 0 for a
         backend that does not queue."""

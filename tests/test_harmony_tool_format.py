@@ -58,8 +58,34 @@ class TestDetection:
         assert tf.native_family(MODEL) == "gpt-oss"
         assert tf.native_family("openai/gpt_oss-120b") == "gpt-oss"
 
-    def test_gpt_oss_has_not_passed_so_auto_stays_json(self):
-        assert "gpt-oss" not in tf.NATIVE_PASSED_FAMILIES
+    def test_gpt_oss_has_passed_so_auto_runs_harmony(self):
+        assert tf.NATIVE_PASSED_FAMILIES["gpt-oss"] == tf.BATCH_BOTH
+        r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_HARMONY, model=MODEL)
+        assert (r.name, r.source, r.note, r.batch) == ("harmony", "template", "", "both")
+        assert tf.resolve_tool_format("json", caps.TOOL_FORMAT_HARMONY, model=MODEL).name \
+            == "json"
+
+    def test_a_coder_session_on_auto_runs_harmony_and_names_its_source(self, tmp_path):
+        from localm.plugins.coder.agent import Agent
+        backend = MagicMock()
+        backend.model_id = MODEL
+        backend.native_tools = False
+        backend.supports_grammar = True
+        backend.tool_format_signals.return_value = (caps.TOOL_FORMAT_HARMONY, True, MODEL)
+        with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+             patch("localm.plugins.coder.agent.make_audit_log"), \
+             patch("localm.plugins.coder.agent.load_memory", return_value=""), \
+             patch("localm.config.load_config", return_value={"coder_tool_format": "auto"}):
+            MockPM.build.return_value.file_count.return_value = 0
+            agent = Agent(backend=backend, cwd=tmp_path, auto_approve=True)
+            agent._refresh_tool_format()
+        assert agent.tool_format is H
+        notes = [c.args[1] for c in agent._audit.notice.call_args_list
+                 if c.args[0] == "tool_format"]
+        assert notes[-1] == f"tool-call format harmony for {MODEL} (source: template)"
+
+    def test_without_the_family_auto_stays_json(self, monkeypatch):
+        monkeypatch.delitem(tf.NATIVE_PASSED_FAMILIES, "gpt-oss")
         r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_HARMONY, model=MODEL)
         assert r.name == tf.TOOL_FORMAT_JSON and r.source == "family"
         assert "harmony" in r.note and "gpt-oss" in r.note
