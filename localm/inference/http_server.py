@@ -5853,16 +5853,13 @@ def mount_gui_surface(app) -> bool:
     def active_model() -> str:
         return _engine.display_name if _engine is not None else ""
 
-    def _build_engine(name: str) -> Engine:
-        # The server's one engine factory: it carries the command-line load
-        # options and the model's own mmproj (so a switch does not drop vision).
-        return _engine_factory(name)
-
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
                            keep_others: bool = False, ram_ok: bool = False) -> dict:
         # Preemptive switch: a newer selection aborts an in-flight load rather
         # than waiting for the abandoned model to finish (see switch_engine).
-        return await switch_engine(name, _build_engine, force=force, activate=activate,
+        # None keeps the server's own engine factory: it carries the command-line
+        # load options and the model's mmproj (a switch must not drop vision).
+        return await switch_engine(name, None, force=force, activate=activate,
                                    keep_others=keep_others, ram_ok=ram_ok)
 
     from localm.plugins.gui.web import attach_gui
