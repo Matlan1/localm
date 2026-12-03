@@ -9,6 +9,7 @@ import json
 import logging
 import threading
 import time
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -223,7 +224,8 @@ def test_a_generation_cancelled_by_the_stop_is_not_logged_as_an_error(caplog):
     async def scenario():
         eng = _LockingEngine()
         task = asyncio.ensure_future(
-            _complete(eng, _MSG, "lock-model", asyncio.Semaphore(1), request=None,
+            _complete(cast(Any, eng), _MSG, "lock-model", asyncio.Semaphore(1),
+                      request=None,
                       max_tokens=0))
         deadline = time.monotonic() + 3
         while not eng.inference_lock.locked() and time.monotonic() < deadline:
