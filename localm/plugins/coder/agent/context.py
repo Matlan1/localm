@@ -5,6 +5,7 @@ and message assembly. Mixed into Agent."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -1911,7 +1912,9 @@ ws     ::= [ \t\n\r]*
             without its
             wrapper may still take a ``</tool_call>`` that has not fully
             arrived. The call is read again only when a *closer* arrived since
-            the last read (``native_seen``)."""
+            the last read (``native_seen``). Once the stream has ended
+            (``native_seen["final"]``), the call ends where the whole text
+            reads it to, open JSON or not."""
             if native_seen["tail"] >= 0:
                 end = native_seen["tail"]
                 rest = haystack[end:].lstrip(" \t\r\n")
@@ -1926,7 +1929,7 @@ ws     ::= [ \t\n\r]*
             if not (found.calls and found.calls[0].start == 0):
                 return -1
             call = found.calls[0]
-            if typed_json_open(call, haystack, schemas):
+            if not native_seen["final"] and typed_json_open(call, haystack, schemas):
                 return -1
             if not call.tagged and not call.raw.endswith(_TC_CLOSE):
                 rest = haystack[call.end:].lstrip(" \t\r\n")
@@ -1974,8 +1977,11 @@ ws     ::= [ \t\n\r]*
         names = frozenset(tool_names or ())
         # For the native call being hidden: how much of it _native_end has read,
         # and where it ended while a "</tool_call>" may still follow it.
-        native_seen = {"upto": 0, "tail": -1}
-        for piece in pieces:
+        native_seen = {"upto": 0, "tail": -1, "final": False}
+        for piece in itertools.chain(pieces, (None,)):
+            if piece is None:
+                native_seen.update(upto=0, final=True)
+                piece = ""
             buf += piece
             while True:
                 if not in_call and fence_state is None and bare_state is None:

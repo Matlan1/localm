@@ -1608,7 +1608,10 @@ class NativeCall:
     ``repeated`` is the key of a parameter the call writes again right after a
     value that ended at a loose ``</parameter>``, else "". Such a call is read
     two ways: ``args`` hold the parameters before the repeat, and
-    ``alternative`` the parameters from the repeat to the call's end."""
+    ``alternative`` each parameter as last written. Its ``overrun`` is the key
+    of the first value it was read with, in either reading or written over,
+    that holds such a head, and ``repeat_note`` the sentence that tells the
+    model so, else ""."""
 
     name: str
     args: dict[str, Any]
@@ -1624,6 +1627,7 @@ class NativeCall:
     overrun: str = ""
     loose_ends: tuple[str, ...] = ()
     repeated: str = ""
+    repeat_note: str = ""
 
     @property
     def ambiguous(self) -> bool:
@@ -1664,8 +1668,9 @@ class NativeParse:
 class _Split:
     """One split of a call. ``alt`` holds the second reading of a call that
     writes a parameter again after a value that ended at a loose
-    ``</parameter>`` (``repeated`` is that key): the parameters from the
-    repeat to the call's end; ``params`` are the ones before it."""
+    ``</parameter>`` (``repeated`` is that key): each parameter of the call as
+    last written, and ``lost`` the values written over; ``params`` are the
+    ones before the repeat."""
 
     name: str
     start: int
@@ -1674,6 +1679,19 @@ class _Split:
     params: tuple[tuple[str, int, int], ...]
     alt: Optional[tuple[tuple[str, int, int], ...]] = None
     repeated: str = ""
+    lost: tuple[tuple[str, int, int], ...] = ()
+
+
+def _last_written(params: Sequence[tuple[str, int, int]]
+                  ) -> tuple[tuple[tuple[str, int, int], ...], tuple[tuple[str, int, int], ...]]:
+    """``(kept, lost)`` of *params* (key and value span, in order): each key
+    once, with its last value, in the order the keys first appear; and every
+    value a later one of the same key writes over."""
+    last: dict[str, tuple[str, int, int]] = {}
+    for p in params:
+        last[p[0]] = p
+    kept = tuple(last.values())
+    return kept, tuple(p for p in params if last[p[0]] is not p)
 
 
 class _Frame:
@@ -1868,11 +1886,14 @@ class _Parser:
         value that ended at a loose ``</parameter>`` (``_ended_loose``) is
         followed by a parameter the call already has, each split of the rest
         of the call from that parameter on is a split of this call too, with
-        both readings (``_Split.alt``). With *cont* ``(name, tagged)``, the
-        call starts at the parameter at *start*, with no head of its own, and
-        such a repeat inside it starts that rest again from the repeat: the
-        second reading holds the parameters from the last repeat on."""
+        both readings (``_Split.alt``: each parameter as last written, and
+        ``_Split.lost``: the values a later one writes over). With *cont*
+        ``(name, tagged)``, the call starts at the parameter at *start*, with
+        no head of its own, and such a repeat inside it starts a further part
+        of that rest at the repeat; the split's parameters are those of every
+        part, in order."""
         text = self.text
+        carried: list[tuple[str, int, int]] = []
         if cont is not None:
             name, tagged = cont
             after = start
@@ -1893,7 +1914,7 @@ class _Parser:
                 end = self._finish(at, tagged)
                 if end is not None:
                     yield _Split(name, start, end, tagged,
-                                 tuple((f.key, f.a, f.b) for f in frames))
+                                 (*carried, *((f.key, f.a, f.b) for f in frames)))
             else:
                 m = _PARAM_HEAD_RE.match(text, at)
                 if (m is not None and len(frames) < MAX_PARAMS
@@ -1919,6 +1940,7 @@ class _Parser:
                 if repeat < 0 or not _ended_loose(text, top.b):
                     continue
                 if cont is not None:
+                    carried.extend((f.key, f.a, f.b) for f in frames)
                     frames.clear()
                     pos = repeat
                     break
@@ -1926,8 +1948,9 @@ class _Parser:
                 m = _PARAM_HEAD_RE.match(text, repeat)
                 key = m.group(1) if m else ""
                 for rest in self.call_splits(repeat, (name, tagged)):
+                    alt, lost = _last_written((*before, *rest.params))
                     yield _Split(name, start, rest.end, tagged, before,
-                                 alt=rest.params, repeated=key)
+                                 alt=alt, repeated=key, lost=lost)
 
     def _json_end(self, a: int) -> int:
         """Where the JSON array or object that a value starting at *a* opens
@@ -2212,12 +2235,14 @@ def _json_open_at_end(text: str, i: int) -> bool:
 
 
 def typed_json_open(call: NativeCall, text: str, schemas: Optional[dict]) -> bool:
-    """Whether a value of *call* (read from *text*) that its tool's *schemas*
-    type as JSON opens an array or object that *text* ends inside of: more
-    text may make that JSON whole, and a ``</parameter>`` read as its end then
-    stands inside one of its strings (the stream may not end the call there)."""
+    """Whether a value of *call* in either reading (read from *text*) that its
+    tool's *schemas* type as JSON opens an array or object that *text* ends
+    inside of: more text may make that JSON whole, and a ``</parameter>`` read
+    as its end then stands inside one of its strings (the stream may not end
+    the call there)."""
     props, _req = _param_schemas((schemas or {}).get(call.name))
-    for p in call.params:
+    alt = call.alternative.params if call.alternative is not None else ()
+    for p in (*call.params, *alt):
         types = _schema_types(props.get(p.key))
         if not types or "string" in types:
             continue
@@ -2240,23 +2265,35 @@ def overrun_at(value: str) -> int:
     return m.start() if m else -1
 
 
-def _overrun_value(call: NativeCall) -> tuple[str, str]:
-    """``(reading, value)``: the ``overrun`` value of *call* that holds a head,
-    from its earliest reading ``A`` or else its ``alternative`` ``B``."""
-    alt = call.alternative.params if call.alternative is not None else ()
-    for label, params in (("A", call.params), ("B", alt)):
-        for p in params:
-            if p.key == call.overrun and overrun_at(p.value) >= 0:
-                return label, p.value
-    return "A", ""
-
-
 def _overrun_head(call: NativeCall) -> str:
     """The ``<function=NAME>`` or ``<parameter=NAME>`` head that the
     ``overrun`` value of *call* holds."""
-    value = _overrun_value(call)[1]
+    value = next((p.value for p in call.params if p.key == call.overrun), "")
     at = overrun_at(value)
     return value[at:value.index(">", at) + 1] if at >= 0 else "a tag"
+
+
+def _repeat_overrun(text: str, spans: Sequence[tuple[str, int, int]],
+                    a_end: int) -> tuple[str, str]:
+    """``(key, sentence)`` for a call read two ways by a repeated parameter:
+    the first of the value *spans* it was read with that holds the head of
+    another call or parameter (:func:`overrun_at`), and the sentence that tells
+    the model so, which says whether a call written there runs in neither
+    reading (the head stands before *a_end*, where reading A ends) or only not
+    in B; else ``("", "")``."""
+    for key, a, b in spans:
+        at = overrun_at(text[a:b])
+        if at < 0:
+            continue
+        pos = a + at
+        head = text[pos:text.index(">", pos) + 1]
+        where = ("does NOT run in either reading" if pos < a_end
+                 else "does NOT run with B")
+        return key, (f"\nA {key} value of this call holds {head}, the head of another "
+                     "call or parameter, so a closing tag such as </parameter> may be "
+                     f"missing before it: a call written there {where}. Write it again "
+                     "if it is still needed.")
+    return "", ""
 
 
 _END_SPACE = " \t\r\n"
@@ -2324,12 +2361,16 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
                  if parser.strict else ())
         alt = (None if first.alt is None else _reading(
             text, _Split(first.name, first.start, first.end, first.tagged, first.alt), schemas))
-        overrun = next((p.key for p in (*a.params, *(alt.params if alt else ()))
-                        if overrun_at(p.value) >= 0), "")
+        note = ""
+        if first.alt is None:
+            overrun = next((p.key for p in a.params if overrun_at(p.value) >= 0), "")
+        else:
+            overrun, note = _repeat_overrun(
+                text, (*first.params, *first.alt, *first.lost), first.end)
         out.calls.append(NativeCall(first.name, a.args, a.raw, start, first.end,
                                     first.tagged, a.params, alternative=alt,
                                     overrun=overrun, loose_ends=loose,
-                                    repeated=first.repeated))
+                                    repeated=first.repeated, repeat_note=note))
         pos = first.end
     _mark_ambiguous(parser, schemas, out.calls)
     out.exhausted = parser.budget.exhausted
@@ -2380,8 +2421,8 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
             widened.add(id(call))
             call.alternative = _reading(text, _Split(later.name, later.start, later.end,
                                                      later.tagged, later.alt), schemas)
-            call.overrun = call.overrun or next(
-                (p.key for p in call.alternative.params if overrun_at(p.value) >= 0), "")
+            call.overrun, call.repeat_note = _repeat_overrun(
+                text, (*later.params, *later.alt, *later.lost), call.end)
             return
         call.repeated = ""
         call.alternative = _reading(text, later, schemas)
@@ -2395,6 +2436,8 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
         for cj in calls[:k + 1]:
             if _open(cj):
                 _search(cj, tag)
+            if cj.repeated and id(cj) not in widened:
+                cj.unchecked = True
             if (cj.alternative is None and not cj.unchecked
                     and any(_ended_loose(text, p.end) for p in cj.params)):
                 cj.unchecked = True
@@ -2488,16 +2531,13 @@ def _values_as_read(call: NativeCall) -> str:
     return _params_shown(call.params)
 
 
-def _repeat_overrun(call: NativeCall) -> str:
-    """For a *call* read two ways by a repeated parameter whose reading holds
-    the head of another call or parameter, the sentence that says so, else ""."""
-    if not call.overrun:
+def _unreached(call: NativeCall) -> str:
+    """For an ``unchecked`` *call* read two ways by a repeated parameter, the
+    sentence that says a closing tag follows that neither reading reaches."""
+    if not (call.repeated and call.unchecked):
         return ""
-    label, _value = _overrun_value(call)
-    return (f"\nThe {call.overrun} value of {label} holds {_overrun_head(call)}, the head "
-            "of another call or parameter, so a closing tag such as </parameter> may be "
-            "missing before it: a call written there does NOT run in either reading. "
-            "Write it again if it is still needed.")
+    return ("\nIt is followed by a closing tag such as </parameter> that neither reading "
+            "reaches, so a value may have been read too short.")
 
 
 def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
@@ -2538,12 +2578,14 @@ def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
     a = {p.key: p.value for p in call.params}
     b = {p.key: p.value for p in alt.params}
     if call.repeated:
+        takes = ("" if not covered else "\nB also takes in the call(s) written after it ("
+                 + ", ".join(covered) + "), which then do not run.")
         return (f"[ambiguous call] Nothing ran. Your {call.name} call writes the "
                 f"{call.repeated} parameter again after a </parameter> not written on a "
                 "line of its own, so it can be read two ways. A is the call with the "
                 f"parameters before that repeat:\n{_params_shown(call.params)}\nB is the "
-                "call with the parameters from the last repeat on:\n"
-                f"{_params_shown(alt.params)}{_repeat_overrun(call)}"
+                "call with each parameter as last written:\n"
+                f"{_params_shown(alt.params)}{call.repeat_note}{_unreached(call)}{takes}"
                 "\nAnswer with exactly A or B, or write the call (or calls) again.")
     lines = [
         f"[ambiguous call] Nothing ran. Your {call.name} call can be read two ways: "
@@ -2630,7 +2672,7 @@ def ambiguity_note(call: NativeCall) -> str:
                 "after a </parameter> not written on a line of its own; it ran with the "
                 f"parameters before that repeat ({', '.join(p.key for p in call.params)}). "
                 f"If you meant the later ones, call {call.name} again."
-                + _repeat_overrun(call))
+                + call.repeat_note + _unreached(call))
     b = {p.key: p.value for p in alt.params}
     keys = [p.key for p in call.params if b.get(p.key) != p.value]
     key = keys[0] if keys else (call.params[-1].key if call.params else "")
