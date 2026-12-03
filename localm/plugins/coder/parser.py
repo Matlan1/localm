@@ -806,8 +806,9 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     stands in: in that format a call is the whole message written as the
     template writes it, so a call anywhere else, or written another way, is
     what quoting one looks like. A call object that starts the reply but is
-    not the template's call (other keys, or text after it) owns its text too,
-    and is read as such a call. A
+    not the template's call (other keys, text after it, a name that is not one
+    of *tool_names*), or that the reply's token limit cut right after, owns its
+    text too, and is read as such a call. A
     call opening at the start of the reply that is unfinished or broken (a
     special token cut into it, or an object that does not decode) runs
     nothing: from that opening on, no pass reads a call.
@@ -892,12 +893,14 @@ def _with_llama3_call(text: str, tool_names: Optional[set], **options) -> list[T
     reading = read_llama3_call(text)
     found: list[ToolCall] = []
     rest = text
-    if reading.call:
+    if reading.call and (tool_names is None or reading.name in tool_names):
+        cut = bool(options.get("cut"))
         found.append(ToolCall(name=reading.name, args=dict(reading.args or {}),
                               raw=text[reading.start:reading.end],
-                              start=reading.start, end=reading.end))
+                              start=reading.start, end=reading.end,
+                              lenient=cut, always_ask=cut))
         rest = _blank_spans(text, [(reading.start, reading.end)])
-    elif reading.other:
+    elif reading.call or reading.other:
         body = text[reading.body:reading.end]
         parsed = _try_parse_body(body, None)
         if parsed is not None and (tool_names is None or parsed[0] in tool_names):
@@ -1197,25 +1200,33 @@ _RE_INVENTED_RESULT = re.compile(r"^[ \t]*<tool_res(?:ult|ponse)\b", re.MULTILIN
 
 
 def invented_result_at(text: str, tool_names: Optional[set] = None, *,
-                       strict: bool = False, bare_trigger: bool = False) -> int:
+                       strict: bool = False, bare_trigger: bool = False,
+                       llama3: bool = False) -> int:
     """Where *text*, a model's reply, starts to invent the result of a call it
     makes: the first ``<tool_result`` (or the Qwen template's
     ``<tool_response``) at the start of a line after at least one recognised
     call and outside every call; -1 when there is none. Only the harness writes
     results, so nothing after that point rests on one. *strict* and
     *bare_trigger* read native calls as :func:`parse_tool_calls` does: a reply
-    made under the native grammar has nothing outside its calls."""
+    made under the native grammar has nothing outside its calls. *llama3* reads
+    the reply as a Llama 3 session does: a call object that starts the reply
+    owns its text."""
     first = _RE_INVENTED_RESULT.search(text)
     if first is None:
         return -1
     calls = parse_tool_calls(text, tool_names=tool_names, strict=strict,
-                             bare_trigger=bare_trigger)
+                             bare_trigger=bare_trigger, llama3=llama3)
+    if llama3:
+        from localm.inference.tool_formats import read_llama3_call
+        reading = read_llama3_call(text)
+        if reading.start >= 0 and not reading.other:
+            return -1
     for m in _RE_INVENTED_RESULT.finditer(text):
         at = m.start()
         if any(c.start <= at < c.end for c in calls):
             continue
         before = [c for c in calls if c.end <= at]
-        if before and not unfinished_call(text[:at], tool_names):
+        if before and not unfinished_call(text[:at], tool_names, llama3=llama3):
             return at
         if not before:
             continue

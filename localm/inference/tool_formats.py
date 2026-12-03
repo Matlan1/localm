@@ -963,7 +963,12 @@ _LLAMA3_BODY_START_RE = re.compile(
     r'\s*(?:<\|python_tag\|>\s*)?\{\s*"name"\s*:\s*"[^"\\]*"\s*,\s*"parameters"\s*:')
 # The head of a call object, with the name it gives (empty when not readable).
 _LLAMA3_NAME_HEAD_RE = re.compile(r'\{\s*"name"\s*:\s*(?:"([A-Za-z0-9_.-]{1,64})")?')
-_LLAMA3_DECODER = json.JSONDecoder(strict=False)
+# The head as the lazy grammar's triggers fire on it (gbnf.llama3_call_triggers).
+_LLAMA3_TRIGGER_HEAD_RE = re.compile(
+    r'\{' + gbnf.LLAMA3_HEAD_WS_RE + r'"name"' + gbnf.LLAMA3_HEAD_WS_RE + ":"
+    + gbnf.LLAMA3_HEAD_WS_RE + '"')
+# White space the grammar allows after <|python_tag|> (l3-ws).
+_LLAMA3_TAG_WS = 3
 # Distinct tool sets whose Llama 3 grammars are kept.
 _MAX_LLAMA3_GRAMMARS = 16
 
@@ -1146,8 +1151,10 @@ class Llama3Reading:
     ``broken``      the object holds a special token of the vocabulary (a
                     message boundary, or another call, was cut into it), or it
                     does not decode.
-    ``other``       the object decodes but is not the template's call: it has
-                    other keys, or text follows it."""
+    ``other``       the object decodes but is not the call the grammar writes:
+                    it has other keys or a key twice, text follows it, or its
+                    head is spaced in a way the grammar's triggers do not fire
+                    on."""
 
     start: int = -1
     body: int = -1
@@ -1182,7 +1189,9 @@ def read_llama3_call(text: str) -> Llama3Reading:
     ``unfinished``. One whose object holds a special token of the vocabulary
     (``<|eot_id|>``, a role header, another ``<|python_tag|>``...), or that
     does not decode, is ``broken``: its text is not a call the model wrote
-    whole. One whose object decodes but is not the template's call is
+    whole. One whose object decodes but is not the call the grammar writes
+    (other keys, a key twice, text after it, more than three white space
+    characters after the tag, or a head spaced unlike the grammar's) is
     ``other``. A reply that starts with no opening has no reading."""
     i = _past_ws(text, 0)
     if text.startswith(_LLAMA3_THINK_OPEN, i):
@@ -1191,8 +1200,11 @@ def read_llama3_call(text: str) -> Llama3Reading:
             return Llama3Reading()
         i = _past_ws(text, close + len(_LLAMA3_THINK_CLOSE))
     start = i
+    tag_ws_ok = True
     if text.startswith(_LLAMA3_TAG, i):
-        i = _past_ws(text, i + len(_LLAMA3_TAG))
+        j = i + len(_LLAMA3_TAG)
+        i = _past_ws(text, j)
+        tag_ws_ok = i - j <= _LLAMA3_TAG_WS
     head = _LLAMA3_NAME_HEAD_RE.match(text, i)
     if head is None:
         return Llama3Reading()
@@ -1202,12 +1214,22 @@ def read_llama3_call(text: str) -> Llama3Reading:
         return replace(opening, broken=True)
     if end < 0:
         return replace(opening, unfinished=True)
+    repeated: list[bool] = []
+
+    def _pairs(pairs: list) -> dict:
+        keys = [k for k, _v in pairs]
+        if len(set(keys)) != len(keys):
+            repeated.append(True)
+        return dict(pairs)
+
     try:
-        obj, obj_end = _LLAMA3_DECODER.raw_decode(text, i)
+        obj, obj_end = json.JSONDecoder(strict=False, object_pairs_hook=_pairs).raw_decode(
+            text, i)
     except (ValueError, RecursionError):
         return replace(opening, broken=True)
     if not (_past_ws(text, obj_end) == len(text) and isinstance(obj, dict)
-            and list(obj) == ["name", "parameters"]
+            and list(obj) == ["name", "parameters"] and not repeated
+            and tag_ws_ok and _LLAMA3_TRIGGER_HEAD_RE.match(text, i) is not None
             and isinstance(obj["name"], str) and isinstance(obj["parameters"], dict)):
         return replace(opening, end=obj_end, other=True)
     return replace(opening, end=obj_end, name=obj["name"], args=obj["parameters"])

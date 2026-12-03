@@ -192,6 +192,31 @@ class TestQuotedCallsAreAsked:
         assert [c.name for c in got] == ["run_shell"]
         assert all(c.lenient and c.always_ask for c in got)
 
+    @pytest.mark.parametrize("raw", [
+        '{  "name": "read_file", "parameters": {"path": "a.py"}}',
+        '{\t"name": "read_file", "parameters": {"path": "a.py"}}',
+        '{"name":  "read_file", "parameters": {"path": "a.py"}}',
+        '<|python_tag|>\n\n\n\n{"name": "read_file", "parameters": {"path": "a.py"}}',
+        '{"name": "read_file", "name": "read_file", "parameters": {"path": "a.py"}}',
+        '{"name": "read_file", "parameters": {"path": "a.py", "path": "b.py"}}',
+    ])
+    def test_a_start_object_the_grammar_would_not_write_is_asked(self, raw):
+        [c] = calls_of(raw)
+        assert (c.name, c.lenient, c.always_ask) == ("read_file", True, True)
+
+    def test_a_repeated_name_never_runs_the_last_one_unasked(self):
+        raw = '{"name": "read_file", "name": "run_shell", "parameters": {"command": "ls"}}'
+        [c] = calls_of(raw)
+        assert (c.name, c.lenient, c.always_ask) == ("run_shell", True, True)
+
+    def test_a_start_object_naming_no_tool_is_no_call(self):
+        assert calls_of('{"name": "nope", "parameters": {}}') == []
+        assert calls_of('{"name": "my-package", "parameters": {"version": "1.0"}}') == []
+
+    def test_a_call_the_token_limit_cut_right_after_is_asked(self):
+        [c] = calls_of(call("read_file", {"path": "a.py"}), cut=True)
+        assert (c.lenient, c.always_ask) == (True, True)
+
     def test_a_wrapped_call_after_the_message_call_is_asked(self):
         raw = (call("read_file", {"path": "a.py"})
                + '\n<tool_call>\n{"name": "run_shell", "args": {"command": "ls"}}\n</tool_call>')
@@ -258,6 +283,27 @@ class TestCutAndBrokenCalls:
             raw = (tag + '{"name": "write_file", "parameters": {"path": "doc.md", "content": "'
                    + content + inner + '"}}')
             assert calls_of(raw) == [], raw
+
+    def test_a_result_line_inside_the_call_is_not_an_invented_result(self):
+        from localm.plugins.coder.agent.context import _CallFloodGuard
+        from localm.plugins.coder.parser import invented_result_at
+        content = ("Doc:\n<tool_call>\n<function=read_file>\n<parameter=path>\na.py\n"
+                   "</parameter>\n</function>\n</tool_call>\n<tool_result>ok</tool_result>\nend")
+        raw = ('{"name": "write_file", "parameters": {"path": "t.md", "content": "'
+               + content + '"}}')
+        [c] = calls_of(raw)
+        assert (c.name, c.lenient) == ("write_file", False)
+        assert invented_result_at(raw, NAMES) > 0
+        assert invented_result_at(raw, NAMES, llama3=True) == -1
+        prefix = raw[:raw.index("<tool_result") + 12]
+        assert invented_result_at(prefix, NAMES, llama3=True) == -1
+        after = call("read_file", {"path": "a.py"}) + "\n<tool_result>\nok\n</tool_result>"
+        assert invented_result_at(after, NAMES, llama3=True) > 0
+        many = '{"name": "write_file", "parameters": {"path": "t.md", "content": "' + "".join(
+            f"<tool_call>\n<function=read_file>\n<parameter=path>\nf{i}.py\n</parameter>\n"
+            "</function>\n</tool_call>\n" for i in range(20)) + '"}}'
+        assert _CallFloodGuard(NAMES).feed(many)
+        assert _CallFloodGuard(NAMES, llama3=True).feed(many) == ""
 
     @pytest.mark.parametrize("loop", [" " * 700, "ab" * 700])
     def test_the_runaway_guard_sees_a_looping_message_call(self, loop):
@@ -368,23 +414,41 @@ class TestGrammars:
         named = L.triggers(["read_file", "a.b", "bad name"], reasoning=True)
         assert named == list(gbnf.llama3_call_triggers(["read_file", "a.b"]))
         for triggers in (named, list(gbnf.LLAMA3_CALL_TRIGGERS)):
-            tag, start, after_think = triggers
-            for anchored in (tag, start):
-                assert anchored.startswith("^") and anchored.endswith("$")
-            assert after_think.startswith("</think>")
+            assert len(triggers) == 4
+            for t in triggers:
+                assert t.startswith("^") and t.endswith("$"), t
             assert gbnf.think_exit_marker(True, triggers) is None
             gbnf.validate_trigger_patterns(list(triggers))
-        start = named[1]
-        assert re.match(start, '\n{"name": "read_file"')
-        assert re.match(start, '{\n  "name": "a.b"')
-        assert not re.match(start, '{"name": "my-package", "version": "1.0"}')
-        assert not re.match(start, '{"name": "a_b"')
-        assert not re.match(start, '{  "name": "read_file"')
-        assert not re.match(start, 'Here: {"name": "read_file"')
-        assert re.match(gbnf.LLAMA3_CALL_TRIGGERS[1], '{"name": "my-package"')
+
+        def fires(text):
+            return any(re.match(t, text) for t in named)
+        assert fires('\n{"name": "read_file"')
+        assert fires('{\n  "name": "a.b"')
+        assert fires("<|python_tag|>")
+        assert fires('<think>plan</think>\n{"name": "read_file"')
+        assert fires("<think>plan</think><|python_tag|>")
+        assert not fires('{"name": "my-package", "version": "1.0"}')
+        assert not fires('{"name": "a_b"')
+        assert not fires('{  "name": "read_file"')
+        assert not fires('{\t"name": "read_file"')
+        assert not fires('Here: {"name": "read_file"')
+        assert not fires('I end with </think>\n{"name": "read_file"')
+        assert not fires('Example:\n```\n</think>\n{"name": "read_file"')
+        assert any(re.match(t, '{"name": "my-package"') for t in gbnf.LLAMA3_CALL_TRIGGERS)
         assert gbnf.llama3_call_triggers([]) == gbnf.LLAMA3_CALL_TRIGGERS
-        many = [f"tool_{i:03d}_" + "x" * 50 for i in range(200)]
-        assert gbnf.llama3_call_triggers(many) == gbnf.LLAMA3_CALL_TRIGGERS
+
+    def test_many_tools_are_split_over_patterns_not_dropped(self):
+        import re
+        many = [f"mcp__server__tool_number_{i}" for i in range(400)]
+        triggers = gbnf.llama3_call_triggers(many)
+        assert 4 < len(triggers) <= gbnf.MAX_TRIGGER_PATTERNS
+        assert all(len(t) <= gbnf.MAX_TRIGGER_PATTERN_BYTES for t in triggers)
+        gbnf.validate_trigger_patterns(list(triggers))
+        for name in many:
+            assert any(re.match(t, '{"name": "' + name + '"') for t in triggers), name
+        assert not any(re.match(t, '{"name": "my-package"') for t in triggers)
+        endless = [f"t{i:05d}_" + "x" * 56 for i in range(5000)]
+        assert gbnf.llama3_call_triggers(endless) == gbnf.LLAMA3_CALL_TRIGGERS[:2]
 
     def test_no_tools_or_unusable_schemas_fall_back_to_any_call(self, caplog):
         assert L.lazy_grammar(()) == gbnf.TOOL_CALLS_LLAMA3
@@ -457,7 +521,7 @@ class TestSession:
         grammar, triggers = agent._tool_call_grammar()
         assert triggers == list(gbnf.llama3_call_triggers(
             [t.name for t in agent._callable_tools()]))
-        assert '"(?:' in triggers[1] and "read_file" in triggers[1]
+        assert '"(?:' in triggers[2] and "read_file" in triggers[2]
         assert '"\\"write_file\\"" ws "," ws "\\"parameters\\""' in grammar
         agent._llm_kwargs()
         opts = agent._parse_options()
@@ -475,8 +539,8 @@ class TestSession:
         grammar, triggers = agent._tool_call_grammar()
         assert '"\\"run_shell\\""' not in grammar and '"\\"read_file\\""' in grammar
         import re
-        assert re.match(triggers[1], '{"name": "run_shell", "parameters"') is None
-        assert re.match(triggers[1], '{"name": "read_file", "parameters"')
+        assert re.match(triggers[2], '{"name": "run_shell", "parameters"') is None
+        assert re.match(triggers[2], '{"name": "read_file", "parameters"')
 
     def test_a_call_runs_and_a_quoted_one_does_not(self, tmp_path, monkeypatch):
         agent = _agent(tmp_path, monkeypatch)

@@ -1819,7 +1819,8 @@ class _LoopMixin:
                                                cut=self._reply_cut, **options)
         cut_at = invented_result_at(
             response, tool_names, strict=options["strict"],
-            bare_trigger=options["bare_trigger"]) if isinstance(response, str) else -1
+            bare_trigger=options["bare_trigger"],
+            llama3=options["llama3"]) if isinstance(response, str) else -1
         invented = cut_at >= 0
         if invented:
             response = response[:cut_at]

@@ -427,10 +427,12 @@ class _CallFloodGuard:
     else "". The calls are counted with ``parse_tool_calls`` once
     ``_FLOOD_FIRST_COUNT`` closing tags stand in the reply, and again at each
     later closing tag (at every ``_FLOOD_COUNT_STEP`` after
-    ``_FLOOD_EVERY_TAG`` counts)."""
+    ``_FLOOD_EVERY_TAG`` counts). With *llama3* the calls are counted as a
+    Llama 3 session reads them."""
 
-    def __init__(self, tool_names: set) -> None:
+    def __init__(self, tool_names: set, *, llama3: bool = False) -> None:
         self._tool_names = tool_names
+        self._llama3 = llama3
         self._seen = ""
         self._closers = 0
         self._next_count = _FLOOD_FIRST_COUNT
@@ -448,7 +450,8 @@ class _CallFloodGuard:
             1 if self._counts < _FLOOD_EVERY_TAG else _FLOOD_COUNT_STEP)
         from ..parser import parse_tool_calls
         try:
-            calls = parse_tool_calls(self._seen, tool_names=self._tool_names)
+            calls = parse_tool_calls(self._seen, tool_names=self._tool_names,
+                                     llama3=self._llama3)
         except Exception:
             _log.debug("call flood guard: the count failed", exc_info=True)
             return ""
@@ -2298,7 +2301,7 @@ ws     ::= [ \t\n\r]*
         closed = (bool(grammar) and grammar[0] == TOOL_FORMAT_JSON
                   and not getattr(self, "_reply_cut", False))
         return {"schemas": self._call_schemas(), **self._reply_reading(),
-                "grammar_closed": closed, "llama3": self._llama3_session()}
+                "grammar_closed": closed}
 
     def _llama3_session(self) -> bool:
         """Whether this session writes calls in the Llama 3 format."""
@@ -2322,14 +2325,15 @@ ws     ::= [ \t\n\r]*
                            "grammar; its calls are read as written without one")
 
     def _reply_reading(self) -> dict:
-        """``{"strict", "bare_trigger"}`` for the reply just made: the strict
-        native reading when it was made under a native grammar
-        (``_reply_grammar``), with the bare opener when its trigger was
-        armed."""
+        """``{"strict", "bare_trigger", "llama3"}`` for the reply just made: the
+        strict native reading when it was made under a native grammar
+        (``_reply_grammar``), with the bare opener when its trigger was armed,
+        and the Llama 3 reading when the session writes calls in that format."""
         from localm.inference.tool_formats import TOOL_FORMAT_QWEN3_CODER_XML
         grammar = getattr(self, "_reply_grammar", None)
         native = bool(grammar) and grammar[0] == TOOL_FORMAT_QWEN3_CODER_XML
-        return {"strict": native, "bare_trigger": native and bool(grammar and grammar[1])}
+        return {"strict": native, "bare_trigger": native and bool(grammar and grammar[1]),
+                "llama3": self._llama3_session()}
 
     def _ask_if_calls_meant(self, calls: list, response: str = "",
                             parsed=()) -> dict:
@@ -2796,7 +2800,7 @@ ws     ::= [ \t\n\r]*
             nonlocal stopped_early
             raw_seen = ""
             guard = _RunawayGuard(tool_names, llama3=self._llama3_session())
-            flood = _CallFloodGuard(tool_names)
+            flood = _CallFloodGuard(tool_names, llama3=self._llama3_session())
             reading = self._reply_reading()
             for chunk in raw_stream:
                 raw_seen += chunk

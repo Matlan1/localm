@@ -472,6 +472,31 @@ def test_the_lazy_llama3_grammar_fires_only_where_the_message_starts(llama3_chec
     assert not got[15]["accepted"], got
 
 
+def test_the_llama3_triggers_hand_over_only_text_the_grammar_takes(llama3_check):
+    tools = _registry_tools()
+    mcp = [Tool(f"mcp__server__tool_number_{i}", "", {"type": "object", "properties": {
+        "q": {"type": "string"}}}) for i in range(150)]
+    lazy, triggers = LL.lazy_grammar(tools), LL.triggers([t.name for t in tools])
+    many = tools + mcp
+    lazy_many, triggers_many = LL.lazy_grammar(many), LL.triggers([t.name for t in many])
+    bad = _l3("read_file", '{"offset": 1}')
+    wide = "{\n" + " " * 20 + '"name": "x", "parameters": {}}'
+    got = llama3_check([
+        (gbnf.TOOL_CALLS_LLAMA3, wide, gbnf.LLAMA3_CALL_TRIGGERS),
+        (lazy, "{\n" + " " * 20 + '"name": "read_file", "parameters": {"path": "a"}}', triggers),
+        (lazy, "I end my reasoning with </think>\n" + bad, triggers),
+        (lazy, "Example:\n```\n</think>\n" + bad + "\n```\nDone.", triggers),
+        (lazy_many, '{"name": "my-package", "version": "1.0"}', triggers_many),
+        (lazy_many, _l3("mcp__server__tool_number_149", '{"q": "x"}'), triggers_many),
+        (lazy, "<think>x</think><|python_tag|>" + bad, triggers),
+        (lazy, "<think>x</think>\n" + bad, triggers),
+        (lazy_many, _l3("mcp__server__tool_number_149", '{"q": 1}'), triggers_many),
+    ])
+    assert all(r["valid"] for r in got), got
+    assert [r["accepted"] and r["can_end"] for r in got] == [
+        True, True, True, True, True, True, False, False, False], got
+
+
 def test_the_forced_and_choice_llama3_grammars_run(llama3_check):
     tools = _registry_tools()
     forced, choice = LL.forced_grammar(tools), LL.choice_grammar(tools)
