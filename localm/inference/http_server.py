@@ -5857,9 +5857,11 @@ def mount_gui_surface(app) -> bool:
                            keep_others: bool = False, ram_ok: bool = False) -> dict:
         # Preemptive switch: a newer selection aborts an in-flight load rather
         # than waiting for the abandoned model to finish (see switch_engine).
-        # None keeps the server's own engine factory: it carries the command-line
-        # load options and the model's mmproj (a switch must not drop vision).
-        return await switch_engine(name, None, force=force, activate=activate,
+        # The factory the launcher gave this app (command-line load options and
+        # the model's mmproj, so a switch does not drop vision); the default one
+        # for an app that was not launched through `localm gui` / `serve`.
+        factory = getattr(app.state, "engine_factory", None) or _default_engine_factory
+        return await switch_engine(name, factory, force=force, activate=activate,
                                    keep_others=keep_others, ram_ok=ram_ok)
 
     from localm.plugins.gui.web import attach_gui

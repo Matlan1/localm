@@ -74,33 +74,77 @@ def test_request_time_load_carries_ctx_and_gpu_layers(registry, monkeypatch):
     assert (captured["device"], captured["n_ctx"], captured["n_gpu_layers"]) == ("cpu", 2048, 7)
 
 
-def test_mounted_gui_switch_uses_the_server_factory(registry, monkeypatch):
-    """mount_gui_surface's switch_model builds with the server's factory too."""
-    import asyncio
-    from localm.inference import http_server as hs
-    seen = []
-
-    class _Stop(Exception):
-        pass
-
-    def _factory(name):
-        seen.append(name)
-        raise _Stop
-
-    monkeypatch.setattr(hs, "_engine_factory", _factory)
+def _mounted_app(hs):
     app = hs.create_app(None)
     for k, v in dict(instance_id="i", instance_token="t", instance_mode="api",
                      instance_port=8642, instance_scheme="http",
                      bind_host="127.0.0.1").items():
         setattr(app.state, k, v)
     assert hs.mount_gui_surface(app) is True
+    return app
+
+
+def _switch(app, name):
+    import asyncio
     loop = asyncio.new_event_loop()
     try:
         with contextlib.suppress(Exception):   # the stub factory stops the load
-            loop.run_until_complete(app.state.switch_model("tiny-hf"))
+            loop.run_until_complete(app.state.switch_model(name))
     finally:
         loop.close()
-    assert "tiny-hf" in seen
+
+
+def test_mounted_gui_switch_uses_the_apps_launcher_factory(registry, monkeypatch):
+    """A mounted GUI's switch builds with the factory the launcher gave the app,
+    whatever stub another test left in the process-global factory."""
+    from localm.inference import http_server as hs
+    seen = []
+
+    def _stub_global(name):
+        raise AssertionError("the process-global factory must not be used")
+
+    def _launcher(name):
+        seen.append(name)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(hs, "_engine_factory", _stub_global)
+    app = hs.create_app(None)
+    app.state.engine_factory = _launcher
+    for k, v in dict(instance_id="i", instance_token="t", instance_mode="api",
+                     instance_port=8642, instance_scheme="http",
+                     bind_host="127.0.0.1").items():
+        setattr(app.state, k, v)
+    assert hs.mount_gui_surface(app) is True
+    _switch(app, "tiny-hf")
+    assert seen == ["tiny-hf"]
+
+
+def test_mounted_gui_switch_without_a_launcher_uses_the_default_factory(registry, monkeypatch):
+    from localm.inference import http_server as hs
+    seen = []
+
+    def _stub_global(name):
+        raise AssertionError("the process-global factory must not be used")
+
+    monkeypatch.setattr(hs, "_engine_factory", _stub_global)
+    monkeypatch.setattr(hs, "_default_engine_factory",
+                        lambda n: seen.append(n) or (_ for _ in ()).throw(RuntimeError("stop")))
+    _switch(_mounted_app(hs), "tiny-hf")
+    assert seen == ["tiny-hf"]
+
+
+def test_build_app_gives_the_app_the_launcher_factory(registry, monkeypatch):
+    from localm.inference import http_server as hs
+    from localm.plugins.gui import cli as guicli
+    monkeypatch.setattr(hs, "_engine_factory", hs._engine_factory)
+
+    def make(name):
+        return None
+
+    plan = guicli._BindPlan(host="127.0.0.1", from_config=False)
+    plan.port, plan.self_host = 8642, "127.0.0.1"
+    app = guicli._build_app(None, make, plan, api_mode=True)
+    assert app.state.engine_factory is make and hs._engine_factory is make
 
 
 class TestGgufDeviceCpu:

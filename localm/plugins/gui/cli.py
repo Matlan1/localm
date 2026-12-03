@@ -1055,6 +1055,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     from .web import attach_gui
     hs.set_engine_factory(make_engine)
     app = hs.create_app(engine, api_landing=api_mode)
+    app.state.engine_factory = make_engine
 
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
                            keep_others: bool = False, ram_ok: bool = False) -> dict:
