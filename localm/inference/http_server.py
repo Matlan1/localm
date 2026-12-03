@@ -888,6 +888,17 @@ def _release_late_lease(fut) -> None:
     load_lease.release(fut.result())
 
 
+def _refuse_while_stopping() -> None:
+    """Raise a 503 when this process is stopping or restarting (``MEDIA_CLOSING``,
+    set first by ``held.end_private_runs`` in the stop and restart sequences).
+    From then on no model load, reload, context growth or placement upgrade
+    starts: the sequence unloads every engine, and a load it did not ask for
+    would take the VRAM the unload just freed and hold the exit up."""
+    from localm.vram import MEDIA_CLOSING
+    if MEDIA_CLOSING.is_set():
+        raise HTTPException(503, "localm is stopping; no model is loaded.")
+
+
 async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 on_active=None, preempt: bool = True,
                                 force: bool = False, activate: bool = True,
@@ -900,6 +911,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
     global _engine_factory, _switch_desired
 
+    _refuse_while_stopping()
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
     if preempt:
@@ -917,6 +929,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
 
     loop = asyncio.get_running_loop()
     async with exclusively(sem):
+        _refuse_while_stopping()
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
         if preempt or claim:
@@ -990,6 +1003,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
                 fits = (heal_probe.probe_ok and heal_probe.measurable
+                        and _is_reusable(resident)
                         and await _placement_recheck_fits(
                             loop, name, resident, heal_probe, heal_budget.needed_bytes))
                 if not fits:
@@ -1091,6 +1105,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     _dbg.info("capability routing: not loading %s: %s", name,
                               fit.ask_reason())
                     raise RouteRefused(name, fit)
+            _refuse_while_stopping()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
                                              reading=reading)
             if interrupted is not None:
@@ -2795,6 +2810,10 @@ async def _placement_recheck_fits(loop, name: str, engine,
     heal = getattr(engine, "placement_heal", None)
     if not (isinstance(heal, PlacementHeal) and heal.recheck):
         return True
+    if not _is_reusable(engine):
+        # Unloaded since the probe: the free VRAM already counts what its load
+        # held, so adding it again would call the same bytes free twice.
+        return False
     from localm.debuglog import logger as _dbg
     held = 0
     if not probe.process_scoped and isinstance(probe.free, int):
@@ -6101,7 +6120,15 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     from localm.debuglog import flush_log_handlers
     flush_log_handlers()
     import os
-    os._exit(0)
+
+    from localm.vram import MEDIA_CLOSING
+    # The teardown lets loads run again when it does not end the process; this
+    # one does, so nothing may start one between its end and the exit.
+    MEDIA_CLOSING.set()
+    try:
+        os._exit(0)
+    finally:
+        MEDIA_CLOSING.clear()  # reached only when a test stubs the exit
 
 
 def _request_shutdown(delay: float = 0.25, *,
