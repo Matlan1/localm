@@ -325,6 +325,8 @@ class CoderSession:
         self.history: list = []
         self.busy = False
         self.closed = False
+        self._close_claim_lock = threading.Lock()
+        self._close_claimed = False
         # Tools the user marked "always allow" on an approval card - those
         # skip the confirmation flow for the rest of this session.
         self.allowed_tools: set[str] = set()
@@ -1272,7 +1274,12 @@ class CoderSession:
 
     def close(self) -> None:
         """Terminate the session: stop the agent and poison the event queue,
-        and stop its background jobs that the user did not keep."""
+        and stop its background jobs that the user did not keep. Runs once: a
+        session closed directly and swept again by a stop is not closed twice."""
+        with self._close_claim_lock:
+            if self._close_claimed:
+                return
+            self._close_claimed = True
         # Save the conversation first so "Continue last session" works after a
         # graceful close or a server shutdown. Best-effort.
         try:
@@ -1289,6 +1296,12 @@ class CoderSession:
                 self.agent.close()
             except Exception:
                 pass
+        except BaseException:
+            # A step before the agent's close raised: the audit file is still
+            # open, so a later close (the stop's sweep) must still run.
+            with self._close_claim_lock:
+                self._close_claimed = False
+            raise
         finally:
             # The session's run ends here, also when a step above raised: its
             # background jobs that the user did not keep stop now; kept ones
