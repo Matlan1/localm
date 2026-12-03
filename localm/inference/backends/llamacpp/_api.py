@@ -1069,6 +1069,33 @@ def llama_sampler_accept(sampler: ctypes.c_void_p, token: int) -> None:
     _bind("llama_sampler_accept", None, LlamaSampler, llama_token)(sampler, token)
 
 
+_REJECTION_SAMPLING_SYMBOLS = ("llama_sampler_apply", "llama_sampler_clone",
+                               "llama_sampler_chain_remove")
+
+
+def has_rejection_sampling() -> bool:
+    """True when this llama.dll exports every call a grammar sampler kept
+    outside its chain needs (``llama.py``'s ``_GrammarSampler``). False on a
+    build without them."""
+    lib = load_lib()
+    return all(hasattr(lib, fn) for fn in _REJECTION_SAMPLING_SYMBOLS)
+
+
+def llama_sampler_clone(sampler: ctypes.c_void_p) -> ctypes.c_void_p:
+    """A new sampler with *sampler*'s parameters and state (a chain clones each
+    of its samplers). The caller owns and frees it. Only call after
+    has_rejection_sampling()."""
+    return _bind("llama_sampler_clone", LlamaSampler, LlamaSampler)(sampler)
+
+
+def llama_sampler_chain_remove(chain: ctypes.c_void_p, i: int) -> ctypes.c_void_p:
+    """Detach and return the *i*-th sampler of *chain* (NULL for an index out of
+    range). The chain no longer owns it, so freeing the chain leaves it alive.
+    Only call after has_rejection_sampling()."""
+    return _bind("llama_sampler_chain_remove", LlamaSampler, LlamaSampler,
+                 ctypes.c_int32)(chain, i)
+
+
 def llama_sampler_apply(sampler: ctypes.c_void_p, cur_p) -> None:
     """Run *sampler* over the candidate array *cur_p* (a
     ``LlamaTokenDataArray`` or a pointer to one) in place: it may reorder,

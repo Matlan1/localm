@@ -12,6 +12,7 @@ The unit tests pin the no-double-accept contract with the DLL never loaded;
 the @integration test proves grammar-constrained generation end to end on a
 real model (skipped unless the native runtime + network are available)."""
 
+import re
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -72,19 +73,195 @@ def test_build_sampler_rejects_invalid_lazy_grammar():
 
 
 def test_build_sampler_accepts_valid_grammar():
-    """A valid grammar (non-NULL init) is added to the chain, no raise, no free."""
+    """A valid grammar (non-NULL init) is kept beside the chain, never inside
+    it: a grammar stage in the chain masks every vocabulary entry at every
+    step. No raise, no free."""
     from localm.inference.backends.llamacpp import llama as L
 
     mock_api = MagicMock()
     mock_api.llama_sampler_chain_init.return_value = 500
     mock_api.llama_sampler_init_grammar.return_value = 777  # non-NULL == parsed
     mock_api.has_penalties_sampler.return_value = False
+    mock_api.has_rejection_sampling.return_value = True
 
     with patch.object(L, "api", mock_api):
-        L._build_sampler(vocab=1, grammar='root ::= "x"', temperature=0.0)
+        built = L._build_sampler(vocab=1, grammar='root ::= "x"', temperature=0.0)
 
+    assert isinstance(built, L._GrammarSampler)
+    assert (built.chain, built.grammar) == (500, 777)
     added = [c.args for c in mock_api.llama_sampler_chain_add.call_args_list]
-    assert (500, 777) in added, "the valid grammar sampler must be added to the chain"
+    assert all(777 not in a for a in added), added
+    mock_api.llama_sampler_free.assert_not_called()
+
+
+def test_build_sampler_lazy_grammar_is_kept_beside_the_chain():
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = MagicMock()
+    mock_api.llama_sampler_chain_init.return_value = 500
+    mock_api.has_lazy_grammar.return_value = True
+    mock_api.llama_sampler_init_grammar_lazy_patterns.return_value = 778
+    mock_api.has_rejection_sampling.return_value = True
+
+    with patch.object(L, "api", mock_api):
+        built = L._build_sampler(vocab=1, grammar='root ::= "x"', grammar_lazy=True,
+                                 grammar_triggers=["(<t>[\\s\\S]*)"], temperature=0.8,
+                                 repeat_penalty=1.1)
+
+    assert isinstance(built, L._GrammarSampler)
+    assert built.grammar == 778
+    added = [c.args for c in mock_api.llama_sampler_chain_add.call_args_list]
+    assert all(778 not in a for a in added), added
+
+
+def test_build_sampler_without_the_exports_puts_the_grammar_first_in_the_chain():
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = MagicMock()
+    mock_api.llama_sampler_chain_init.return_value = 500
+    mock_api.llama_sampler_init_grammar.return_value = 777
+    mock_api.has_penalties_sampler.return_value = False
+    mock_api.has_rejection_sampling.return_value = False
+    mock_api._REJECTION_SAMPLING_SYMBOLS = ("llama_sampler_clone",)
+
+    with patch.object(L, "api", mock_api):
+        built = L._build_sampler(vocab=1, grammar='root ::= "x"', temperature=0.0)
+
+    assert built == 500
+    assert mock_api.llama_sampler_chain_add.call_args_list[0].args == (500, 777)
+
+
+def test_build_sampler_without_grammar_returns_the_bare_chain():
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = MagicMock()
+    mock_api.llama_sampler_chain_init.return_value = 500
+    with patch.object(L, "api", mock_api):
+        built = L._build_sampler(vocab=1, temperature=0.8, repeat_penalty=1.1)
+    assert built == 500
+    mock_api.has_rejection_sampling.assert_not_called()
+
+
+def test_a_penalties_refusal_frees_the_grammar_kept_beside_the_chain():
+    from localm.inference.backends.base import UnsupportedInputError
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = MagicMock()
+    mock_api.llama_sampler_chain_init.return_value = 500
+    mock_api.llama_sampler_init_grammar.return_value = 777
+    mock_api.has_rejection_sampling.return_value = True
+    mock_api.has_penalties_sampler.return_value = False
+
+    with patch.object(L, "api", mock_api):
+        with pytest.raises(UnsupportedInputError):
+            L._build_sampler(vocab=1, grammar='root ::= "x"', temperature=0.8,
+                             penalty_present=0.5)
+
+    freed = sorted(c.args[0] for c in mock_api.llama_sampler_free.call_args_list)
+    assert freed == [500, 777]
+
+
+def _grammar_api(refuse: set):
+    """A mock api whose grammar sampler refuses the token ids in *refuse*."""
+    mock_api = MagicMock()
+
+    def apply(smpl, arr_ref):
+        arr = arr_ref._obj
+        if arr.data[0].id in refuse:
+            arr.data[0].logit = float("-inf")
+
+    mock_api.llama_sampler_apply.side_effect = apply
+    mock_api.llama_sampler_clone.return_value = 601
+    mock_api.llama_sampler_chain_init.return_value = 700
+    return mock_api
+
+
+def test_a_token_the_grammar_admits_is_sampled_without_the_full_mask():
+    """The chain picks from the unmasked logits and the grammar checks that one
+    token: no masked chain is built, the grammar accepts the token once, and
+    the chain's clone is freed."""
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = _grammar_api(refuse=set())
+    mock_api.llama_sampler_sample.side_effect = [5]
+    with patch.object(L, "api", mock_api):
+        gs = L._GrammarSampler(500, 777)
+        assert L._sample_token(gs, 222, -1) == 5
+
+    mock_api.llama_sampler_sample.assert_called_once_with(500, 222, -1)
+    mock_api.llama_sampler_accept.assert_called_once_with(777, 5)
+    mock_api.llama_sampler_chain_init.assert_not_called()
+    mock_api.llama_sampler_free.assert_called_once_with(601)
+    assert gs.chain == 500
+
+
+def test_a_token_the_grammar_refuses_is_resampled_under_the_grammar_mask():
+    """A refused pick is dropped: the grammar masks the same logits row ahead
+    of the chain's state from before the pick, that masked chain samples (and
+    accepts) the token, both samplers are detached before the temporary chain
+    is freed, and the chain that accepted the refused pick is freed."""
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = _grammar_api(refuse={5})
+    mock_api.llama_sampler_sample.side_effect = [5, 7]
+    with patch.object(L, "api", mock_api):
+        gs = L._GrammarSampler(500, 777)
+        assert L._sample_token(gs, 222, 3) == 7
+
+    assert [c.args for c in mock_api.llama_sampler_sample.call_args_list] == [
+        (500, 222, 3), (700, 222, 3)]
+    assert [c.args for c in mock_api.llama_sampler_chain_add.call_args_list] == [
+        (700, 777), (700, 601)]
+    assert [c.args for c in mock_api.llama_sampler_chain_remove.call_args_list] == [
+        (700, 1), (700, 0)]
+    mock_api.llama_sampler_accept.assert_not_called()
+    assert sorted(c.args[0] for c in mock_api.llama_sampler_free.call_args_list) == [500, 700]
+    assert gs.chain == 601
+
+
+def test_a_native_fault_in_the_masked_pick_detaches_both_and_keeps_the_chain():
+    """A fault while the grammar-masked chain samples propagates, and both
+    samplers are detached before that temporary chain is freed: the grammar and
+    the request's chain stay owned by the sampler, and the clone is freed once."""
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = _grammar_api(refuse={5})
+    mock_api.llama_sampler_sample.side_effect = [5, OSError("native fault")]
+    with patch.object(L, "api", mock_api):
+        gs = L._GrammarSampler(500, 777)
+        with pytest.raises(OSError):
+            L._sample_token(gs, 222, -1)
+
+    assert [c.args for c in mock_api.llama_sampler_chain_remove.call_args_list] == [
+        (700, 1), (700, 0)]
+    assert sorted(c.args[0] for c in mock_api.llama_sampler_free.call_args_list) == [601, 700]
+    assert (gs.chain, gs.grammar) == (500, 777)
+
+
+def test_freeing_a_grammar_sampler_frees_chain_and_grammar():
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = MagicMock()
+    with patch.object(L, "api", mock_api):
+        L._free_sampler(L._GrammarSampler(500, 777))
+        L._free_sampler(501)
+    assert [c.args[0] for c in mock_api.llama_sampler_free.call_args_list] == [500, 777, 501]
+
+
+def test_every_request_sampler_is_sampled_and_freed_through_the_helpers():
+    """A request's sampler can be a _GrammarSampler, which the native calls do
+    not take: the generation loops and the slot scheduler sample and free it
+    only through _sample_token and _free_sampler."""
+    from pathlib import Path
+
+    from localm.inference.backends.llamacpp import _slots, llama
+    llama_src = Path(llama.__file__).read_text(encoding="utf-8")
+    slots_src = Path(_slots.__file__).read_text(encoding="utf-8")
+    assert llama_src.count("api.llama_sampler_sample(sampler,") == 1
+    assert llama_src.count("api.llama_sampler_free(sampler)") == 1
+    assert "llama_sampler_sample(" not in slots_src
+    assert "llama_sampler_free(" not in slots_src
+    assert "_sample_token(" in slots_src and "_free_sampler(" in slots_src
 
 
 def test_route_rejects_invalid_grammar_with_400_not_silent_200():
@@ -344,6 +521,62 @@ def test_grammar_constrains_real_generation():
         assert not getattr(backend, "_grammar_unsupported", False)
     finally:
         backend.unload()
+
+
+@pytest.mark.integration
+@pytest.mark.real_gguf
+def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
+    """On a real model and greedy sampling, a grammar kept beside the chain
+    yields exactly the tokens a grammar-first chain yields, for a strict
+    grammar the model's own picks keep violating (so the refused-pick path
+    runs) and for a lazy grammar that triggers on the reply's first word and
+    then refuses the model's usual continuation."""
+    require_native_runtime()
+    from localm.inference.backends.llamacpp import _api as api
+    if not api.has_rejection_sampling():
+        pytest.skip("this llama build lacks the calls a grammar beside the chain needs")
+    path = fetch_gguf(_REPO, _FILE)
+
+    from localm.inference.backends.llamacpp import llama as L
+    llm = L.LlamaCpp(path, n_ctx=1024, n_gpu_layers=0, verbose=False)
+    cases = [
+        ("<|im_start|>user\nIs water wet? Answer in one full sentence.<|im_end|>\n"
+         "<|im_start|>assistant\n", dict(grammar='root ::= "yes" | "no"')),
+        ("<|im_start|>user\nHow do I run the read_file tool on main.py?<|im_end|>\n"
+         "<|im_start|>assistant\n",
+         dict(grammar='root ::= "To" [a-z ]{1,80} "."', grammar_lazy=True,
+              grammar_triggers=["(To[\\s\\S]*)"])),
+    ]
+    refused: list[int] = []
+    texts = []
+    real_allows = L._GrammarSampler.allows
+
+    def counting_allows(self, token):
+        ok = real_allows(self, token)
+        if not ok:
+            refused.append(token)
+        return ok
+
+    try:
+        for prompt, kw in cases:
+            refused.clear()
+            toks = llm._tokenizer.encode(prompt)
+
+            def run(toks=toks, kw=kw):
+                return list(llm._generate(toks, max_new_tokens=60, temperature=0.0,
+                                          top_k=40, top_p=0.95, repeat_penalty=1.1,
+                                          cache_prompt=False, **kw))
+            with patch.object(L._GrammarSampler, "allows", counting_allows):
+                beside = run()
+            with patch.object(L.api, "has_rejection_sampling", lambda: False):
+                first = run()
+            assert beside == first, (prompt, beside, first)
+            assert refused, f"the refused-pick path never ran: {prompt!r}"
+            texts.append("".join(llm._tokenizer.token_to_piece(t) for t in beside))
+        assert texts[0] in ("yes", "no"), texts[0]
+        assert re.fullmatch(r"To[a-z ]+\.", texts[1]), texts[1]
+    finally:
+        llm.close()
 
 
 @pytest.mark.integration
