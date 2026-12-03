@@ -146,7 +146,8 @@ def resolve_tool_format(setting: Any, detected: Optional[str],
         note = (f"coder_tool_format is {setting!r}, which is not one of "
                 f"{', '.join(SETTING_VALUES)}; it is read as {SETTING_AUTO!r}")
     if detected in TOOL_FORMATS:
-        family = native_family(model) if model is not None else None
+        family = (native_family(model)
+                  if model is not None and detected != TOOL_FORMAT_JSON else None)
         batch = NATIVE_FAMILIES[family][1] if family else BATCH_BOTH
         return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note, batch)
     return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_UNKNOWN, note)
@@ -235,6 +236,13 @@ class ToolFormat:
     def render_call(self, name: str, args: dict) -> str:
         """The call as it is stored in, and sent back as, conversation history."""
         raise NotImplementedError
+
+    def join_calls(self, first: str, then: str) -> Optional[str]:
+        """*first* and *then*, two calls rendered by :meth:`render_call` with
+        only white space between them, as the one text the template writes for
+        both; None when the format writes them apart (the white space between
+        them stays)."""
+        return None
 
     def owns(self, raw: str) -> bool:
         """Whether the call text *raw* is already written in this format."""
@@ -1255,6 +1263,8 @@ _KIMI_SECTION_END = "<|tool_calls_section_end|>"
 _KIMI_CALL_BEGIN = "<|tool_call_begin|>"
 _KIMI_ARGS_BEGIN = "<|tool_call_argument_begin|>"
 _KIMI_CALL_END = "<|tool_call_end|>"
+# The id of the call that starts a rendered section, up to its index.
+_KIMI_CALL_INDEX_RE = re.compile(r"^(<\|tool_call_begin\|>functions\.[A-Za-z0-9_.-]{1,64}):\d+")
 
 
 class KimiFormat(ToolFormat):
@@ -1327,6 +1337,18 @@ class KimiFormat(ToolFormat):
 
     def owns(self, raw: str) -> bool:
         return raw.startswith(_KIMI_SECTION_BEGIN)
+
+    def join_calls(self, first: str, then: str) -> Optional[str]:
+        """One section holding the calls of the sections *first* and *then*,
+        each call numbered in it from 0."""
+        if not (first.endswith(_KIMI_SECTION_END) and then.startswith(_KIMI_SECTION_BEGIN)
+                and then.endswith(_KIMI_SECTION_END)):
+            return None
+        index = first.count(_KIMI_CALL_BEGIN)
+        inner = _KIMI_CALL_INDEX_RE.sub(rf"\g<1>:{index}",
+                                        then[len(_KIMI_SECTION_BEGIN):-len(_KIMI_SECTION_END)],
+                                        count=1)
+        return first[:-len(_KIMI_SECTION_END)] + inner + _KIMI_SECTION_END
 
     def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
         """The grammar from a section or call opening on
@@ -2255,14 +2277,27 @@ def atomic_edit_groups(calls: Sequence[Any], *, tool: str = "edit_file",
 def rerender_calls(text: str, calls: Sequence[tuple[int, int, str, dict]],
                    fmt: ToolFormat) -> str:
     """*text* with each call ``(start, end, name, args)`` that *fmt* does not
-    own replaced by ``fmt.render_call(name, args)``. A call already written in
-    *fmt* stays byte-identical. Spans must not overlap."""
+    own replaced by ``fmt.render_call(name, args)``; two such calls with only
+    white space between them become ``fmt.join_calls`` of both when the format
+    joins them. A call already written in *fmt* stays byte-identical. Spans
+    must not overlap."""
     out: list[str] = []
     pos = 0
+    last = -1       # out index of the last call rendered here, -1 when owned
     for start, end, name, args in sorted(calls, key=lambda c: c[0]):
         raw = text[start:end]
-        out.append(text[pos:start])
-        out.append(raw if fmt.owns(raw) else fmt.render_call(name, args))
+        gap = text[pos:start]
         pos = end
+        if fmt.owns(raw):
+            out += [gap, raw]
+            last = -1
+            continue
+        new = fmt.render_call(name, args)
+        joined = fmt.join_calls(out[last], new) if last >= 0 and not gap.strip() else None
+        if joined is not None:
+            out[last] = joined
+            continue
+        out += [gap, new]
+        last = len(out) - 1
     out.append(text[pos:])
     return "".join(out)

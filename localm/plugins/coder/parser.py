@@ -807,7 +807,7 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     after and between them, run as they are: that is where the template
     writes its section. Every other call is lenient and ``always_ask``: one
     with text after it, one written without its section (a bare call object),
-    one in a fence or another wrapper.
+    one in a fence (also one left open) or another wrapper.
 
     With *llama3* (the session writes calls in the Llama 3 format), the call
     that starts the reply as that template writes one
@@ -912,7 +912,8 @@ def _kimi_section_calls(text: str, calls: list[ToolCall]) -> list[ToolCall]:
     tail = len(text)
     for c in sorted(calls, key=lambda c: c.start, reverse=True):
         if (c.lenient or c.native is not None or c.end > tail or text[c.end:tail].strip()
-                or _RE_WRAPPED_CALL.match(text, c.start) is None):
+                or _RE_WRAPPED_CALL.match(text, c.start) is None
+                or _in_open_code(text, c.start)):
             break
         section.add(id(c))
         tail = c.start
@@ -1124,9 +1125,15 @@ _MAX_STANDING_SCAN = 1_000_000
 
 
 def _readings_of(text: str) -> list[str]:
-    """*text* as it is and as it reads without line prefixes, string escapes and
-    HTML escapes."""
+    """*text* as it is and as it reads without line prefixes, string escapes,
+    HTML escapes and a model's own call markers (Kimi and harmony call
+    headers written as call objects, ``textnorm.call_headers_as_objects``)."""
     readings = [text]
+    if "<|" in text:
+        from localm.textnorm import call_headers_as_objects
+        objects = call_headers_as_objects(text)
+        if objects != text:
+            readings.append(objects)
     plain = _RE_LINE_PREFIX.sub("", text)
     if plain != text:
         readings.append(plain)

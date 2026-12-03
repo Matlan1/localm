@@ -94,9 +94,10 @@ class TestAutoIsNative:
             assert tf.resolve_tool_format("auto", fmt, model="m").name == fmt
 
     @pytest.mark.parametrize("detected", [None, "json", "some_other_format"])
-    def test_a_template_with_no_native_format_runs_json(self, detected):
-        r = tf.resolve_tool_format("auto", detected, model=CODER_MODEL)
-        assert r.name == "json"
+    @pytest.mark.parametrize("model", [CODER_MODEL, "Meta-Llama-3.1-8B-Instruct"])
+    def test_a_template_with_no_native_format_runs_json(self, detected, model):
+        r = tf.resolve_tool_format("auto", detected, model=model)
+        assert (r.name, r.batch) == ("json", tf.BATCH_BOTH)
 
     def test_a_family_s_batch_shape_comes_from_its_entry(self, monkeypatch):
         monkeypatch.setitem(tf.NATIVE_FAMILIES, "qwen3.5",

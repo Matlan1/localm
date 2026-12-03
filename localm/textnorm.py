@@ -83,6 +83,8 @@ _KIMI_SECTION_BEGIN = "<|tool_calls_section_begin|>"
 _KIMI_SECTION_END = "<|tool_calls_section_end|>"
 _KIMI_CALL_END = "<|tool_call_end|>"
 _KIMI_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,24}\|>")
+# The end of a Kimi role header: inside an open Kimi call, a message boundary.
+_KIMI_ROLE_END = "<|im_middle|>"
 
 # Turn openers (any role) that this module removes wherever they stand, in the
 # first marker pass or, before an inert marker, a later one. A backend that drops
@@ -96,7 +98,7 @@ TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
 _TURN_RE = re.compile(
     "|".join(re.escape(m) for m in TURN_OPENERS)
     + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>"
-    + r"|<\|im_(?:user|assistant|system|middle)\|>")
+    + r"|<\|im_(?:user|assistant|system)\|>")
 # A turn opener, or a harmony message start, that the first marker pass leaves
 # in the text (an inert marker follows it) for a later pass to remove.
 _DEFERRED_TURN_RE = re.compile("|".join(re.escape(m) for m in (*TURN_OPENERS, "<|start|>")))
@@ -217,6 +219,22 @@ _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
 
 
+def call_headers_as_objects(text: str) -> str:
+    """*text* with every Kimi and harmony call header written as the opening of
+    a call object ``{"name": NAME, "arguments": `` and the marker that ends
+    such a call as the object's close; other Kimi section markers removed. For
+    a reader that looks for calls written anywhere in a text (quoted in a file
+    or a tool result), whatever the notation; the scrub rules do not apply."""
+    def head(m: re.Match[str], name_rx: re.Pattern[str], group: int) -> str:
+        found = name_rx.search(m.group())
+        return '{"name": "' + (found.group(group) if found else "") + '", "arguments": '
+
+    text = _KIMI_CALL_RE.sub(lambda m: head(m, _KIMI_CALL_NAME_RE, 1), text)
+    text = _HARMONY_CALL_RE.sub(lambda m: head(m, _HARMONY_CALL_NAME_RE, 2), text)
+    text = text.replace("<|tool_call_end|>", "}").replace("<|call|>", "}")
+    return _KIMI_MARK_RE.sub("", text)
+
+
 def _kimi_header_text(source: str) -> str:
     """A Kimi call header kept as text: its markers removed."""
     return " ".join(_KIMI_SPECIAL_RE.sub(" ", source).split()) + " "
@@ -224,10 +242,10 @@ def _kimi_header_text(source: str) -> str:
 
 def _inert_replacement(m: re.Match[str]) -> str:
     """The replacement for scrub match *m* in a pass that rewrites no call: a
-    Kimi call header is kept as text and a section marker removed."""
+    Kimi call header or section marker stays as it is."""
     group = str(m.lastgroup)
-    if group == _G_KIMI_CALL:
-        return _kimi_header_text(m.group())
+    if group in (_G_KIMI_CALL, _G_KIMI_MARK):
+        return m.group()
     return _SCRUB_REPLACEMENTS.get(group, "")
 
 
@@ -272,20 +290,23 @@ class _ScrubState:
     ``<|tool_calls_section_begin|>``, or after the ``<|tool_call_end|>`` of
     the call before it, with only white space between. A section opens at a
     ``<|tool_calls_section_begin|>`` that stands outside code (a code fence or
-    an inline code span of the text written so far, ``_CodeState``) and
-    outside a call the model writes itself; like a harmony call header, it
-    closes an open think block. A header anywhere else outside code, reasoning
-    and the calls the model writes itself (a call written without its
-    section) becomes a bare call object ``{"name": NAME, "arguments": {...}}``
-    with no wrapper, which is read as a lenient call; a header in code,
-    reasoning or such a call is kept as text, its markers removed. A section
-    marker inside an open call's arguments leaves that call unfinished, and no
-    later header of that section is a call."""
+    an inline code span of the answer text written so far, reasoning left
+    out) and outside a call the model writes itself; like a harmony call
+    header, it closes an open think block. Once text, or a header that is not
+    at a call start, stands in a section, no later header of it is at a call
+    start. A header anywhere else outside code and reasoning (a call written
+    without its section) becomes a bare call object ``{"name": NAME,
+    "arguments": {...}}`` with no wrapper, which is read as a lenient call; a
+    header in code or reasoning is kept as text, its markers removed. Inside a
+    call the model writes itself, Kimi markers stay as they are: they are text
+    of that call's values. A section marker inside an open call's arguments
+    leaves that call unfinished, and no later header of that section is a
+    call."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
                  "_stopped", "_xml", "_otail", "dead", "_section", "_sect_start",
-                 "_sect_dead", "_kimi", "_bare", "_code")
+                 "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split")
 
     def __init__(self) -> None:
         self.think = False
@@ -306,21 +327,26 @@ class _ScrubState:
         self._section = False    # a Kimi tool-call section is open
         self._sect_start = False  # a call of the open section may start here
         self._sect_dead = False  # a marker stood inside a call of the open section
+        self._sect_ok = False    # the open section holds only calls so far
         self._kimi = False       # the open call is a Kimi call
         self._bare = False       # the open Kimi call was written without its section
-        self._code = _CodeState()  # code spans of the text written outside calls
+        # The text written outside calls, split into reasoning and answer, for
+        # the code spans of the answer (ThinkSplitter._code).
+        self._split = ThinkSplitter()
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
         for slot in self.__slots__:
             setattr(other, slot, getattr(self, slot))
-        other._code = self._code.copy()
+        other._split = self._split.copy()
         return other
 
     def see(self, out: str) -> None:
         """Note *out*, the next text written."""
         if not out:
             return
+        if not self.call:
+            self._split.feed(out)
         window = self._tail + out
         opened, closed = window.rfind(_THINK_OPEN), window.rfind(_THINK_CLOSE)
         if opened > closed:
@@ -343,10 +369,10 @@ class _ScrubState:
             end = self._written(seg)
         noted = seg if end < 0 else seg[:end]
         self.see(noted)
-        if not in_call:
-            self._code.advance(noted)
         if not noted.isspace() and noted:
             self._msg_start = self._ended = self._sect_start = False
+            if not in_call:
+                self._sect_ok = False
         return end
 
     def _written(self, seg: str) -> int:
@@ -460,6 +486,7 @@ class _ScrubState:
         turn = _TURN_RE.match(m.group()) is not None
         kimi = group in (_G_KIMI_CALL, _G_KIMI_MARK)
         ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE) or kimi
+                     or (self._kimi and m.group() == _KIMI_ROLE_END)
                      or _HARMONY_BOUNDARY_RE.match(m.group()) is not None)
         if self.call:
             if (ends_call or turn) and self._scan and (self._quote or self._depth > 0):
@@ -494,6 +521,7 @@ class _ScrubState:
             replacement = " ".join(_HARMONY_SPECIAL_RE.sub(" ", source).split()) + " "
         elif group == _G_CALL:
             replacement = "\n" + _THINK_CLOSE if self.think else ""
+            self._split.feed(replacement)
             self._call_ended_think = self.think
             replacement += '<tool_call>\n{"name": "' + name + '", "arguments": '
             self.call = self._scan = True
@@ -523,14 +551,16 @@ class _ScrubState:
         """The replacement for the Kimi section marker or call header *source*
         (scrub group *group*), with no call open; *quoted* when it stands inside
         a call the model writes itself."""
+        if quoted:
+            return source
         if group == _G_KIMI_CALL:
-            if (quoted or self.think or self._code.in_code()
-                    or (self._section and self._sect_dead)):
+            if self.think or self._split.in_code() or (self._section and self._sect_dead):
                 return _kimi_header_text(source)
             name_match = _KIMI_CALL_NAME_RE.match(source)
             name = name_match.group(1) if name_match else ""
             wrapped = self._section and self._sect_start
             self._sect_start = False
+            self._sect_ok = wrapped
             self.call = self._scan = self._kimi = True
             self._bare = not wrapped
             self._xml = False
@@ -538,20 +568,18 @@ class _ScrubState:
             self._quote = self._escape = False
             head = '{"name": "' + name + '", "arguments": '
             return "<tool_call>\n" + head if wrapped else head
-        if quoted:
-            return ""
         if source == _KIMI_SECTION_BEGIN:
-            if self._code.in_code():
+            if self._split.in_code():
                 return ""
             replacement = "\n" + _THINK_CLOSE if self.think else ""
             self._call_ended_think = self.think
-            self._section = self._sect_start = True
+            self._section = self._sect_start = self._sect_ok = True
             self._sect_dead = False
             return replacement
         if source == _KIMI_SECTION_END:
             self._section = self._sect_start = False
         elif source == _KIMI_CALL_END:
-            self._sect_start = self._section and not self._sect_dead
+            self._sect_start = self._section and self._sect_ok and not self._sect_dead
         else:
             self._sect_start = False
         return ""
@@ -591,7 +619,7 @@ _MAX_SCRUB_PASSES = 32
 
 def _scrub_once(text: str) -> str:
     """One marker pass after the first. A harmony call header is scrubbed like
-    one addressed to a built-in tool, and a Kimi call header is kept as text."""
+    one addressed to a built-in tool, and Kimi markers stay as they are."""
     return _SCRUB_NO_CALL_RE.sub(_inert_replacement, text)
 
 
@@ -995,6 +1023,18 @@ class ThinkSplitter:
         self._scan = 0           # where the next </think> search in a held stretch starts
         self._code = _CodeState()
         self.spans: list[tuple[int, int]] = []
+
+    def copy(self) -> ThinkSplitter:
+        other = ThinkSplitter(self._exit_marker)
+        other._buf, other._pos, other._in_think = self._buf, self._pos, self._in_think
+        other._marked, other._scan = self._marked, self._scan
+        other._code = self._code.copy()
+        return other
+
+    def in_code(self) -> bool:
+        """True when the next character of the answer text fed so far, which is
+        not a backtick, stands in code; False inside a reasoning block."""
+        return not self._in_think and self._code.in_code()
 
     def _skip(self, n: int) -> None:
         self._buf = self._buf[n:]

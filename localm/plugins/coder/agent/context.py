@@ -3100,7 +3100,8 @@ ws     ::= [ \t\n\r]*
             settled = self.__dict__.get("_settled_calls", {}).get(content)
             if settled is None:
                 from ..parser import parse_tool_calls
-                calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY))
+                calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY),
+                                         kimi=fmt.name == tf.TOOL_FORMAT_KIMI_K2)
                 if any(c.native is not None and c.native.open_reading for c in calls):
                     calls = []
             else:
