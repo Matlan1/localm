@@ -146,7 +146,7 @@ def test_an_id_matching_a_registry_entry_and_a_marker_stops_neither(server):
     twin = server.instance_id[:8] + "0" * (len(server.instance_id) - 8)
     path = instances.register_instance(
         server.home, instance_id=twin, port=_free_port(), host="127.0.0.1",
-        root_dir=str(REPO), mode="api", token="t")
+        root_dir=str(server.home), mode="api", token="t")
     entry = json.loads(Path(path).read_text(encoding="utf-8"))
     entry["pid"] = server.proc.pid
     Path(path).write_text(json.dumps(entry), encoding="utf-8")
@@ -180,6 +180,7 @@ def _marker(home, iid, pid, *, identity="match"):
              "host": "127.0.0.1", "scheme": "http", "token": "t",
              "pid_space": instances.pid_space_id()}
     real = instances.process_start_identity(pid)
+    assert real is not None
     if identity == "match":
         entry["start_identity"] = real
     else:
