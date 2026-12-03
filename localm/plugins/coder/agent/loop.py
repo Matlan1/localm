@@ -19,7 +19,8 @@ from ..display import (
     print_tool_result, print_turn_divider, safe_markup,
 )
 from ..parser import (
-    ends_in_call_opener, invented_result_at, invented_result_without_call, looks_like_tool_attempt,
+    call_head_fragment, call_head_fragment_start, ends_in_call_opener, invented_result_at,
+    invented_result_without_call, looks_like_tool_attempt,
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
@@ -790,6 +791,16 @@ def _args_phrase(fmt) -> str:
     return fmt.args_phrase()
 
 
+def _without_head_fragments(segments: list) -> list:
+    """*segments* (``split_response``) with a call head that has not reached
+    the tool's name cut off the end of each text part."""
+    shown = []
+    for seg in segments:
+        at = call_head_fragment_start(seg) if isinstance(seg, str) else -1
+        shown.append(seg if at < 0 else seg[:at])
+    return shown
+
+
 def _call_rule(fmt) -> str:
     """How a call in *fmt* is written so that it runs without the check a call
     written as plain JSON gets (``ToolFormat.call_rule``)."""
@@ -1382,20 +1393,7 @@ class _LoopMixin:
 
                 # Show the non-tool-call text parts when not already streamed
                 segments = split_response(response, parsed_calls)
-                if interactive and not getattr(self, "_streamed_to_terminal", False):
-                    for seg in segments:
-                        if isinstance(seg, str) and seg.strip():
-                            console.print(safe_markup(strip_provenance_tags(seg.strip())))
-
-                # The event-sink (GUI) surface streamed the RAW response live,
-                # before parse_tool_calls could know which spans were real calls,
-                # and its live hider (context.py) only recognises the
-                # <tool_call>/<|tool_call> wrappers. `calls`/`segments` above are
-                # the source of truth for what was consumed as a call, so re-send
-                # the real leftover text and the GUI replaces what it streamed,
-                # for every call shape. A no-op when nothing leaked.
-                self._emit("assistant_text", text=strip_provenance_tags(
-                    "".join(seg for seg in segments if isinstance(seg, str))))
+                self._show_prose_segments(segments, interactive)
 
                 # A native call that can be read two ways waits for the model's
                 # choice; several native edit_file calls become one change.
@@ -1832,12 +1830,32 @@ class _LoopMixin:
             _mark_last_call_stopped(parsed_calls)
         return response, parsed_calls, invented
 
+    def _show_prose_segments(self, segments: list, interactive: bool) -> None:
+        """Show the text parts of a reply that held calls, a call head that has
+        not reached the tool's name left off.
+
+        The event-sink (GUI) surface streamed the RAW response live, before
+        parse_tool_calls could know which spans were real calls, and its live
+        hider (context.py) only recognises the <tool_call>/<|tool_call>
+        wrappers. `segments` is the source of truth for what was consumed as a
+        call, so the real leftover text is re-sent and the GUI replaces what it
+        streamed, for every call shape. A no-op when nothing leaked."""
+        shown = _without_head_fragments(segments)
+        if interactive and not getattr(self, "_streamed_to_terminal", False):
+            for seg in shown:
+                if isinstance(seg, str) and seg.strip():
+                    console.print(safe_markup(strip_provenance_tags(seg.strip())))
+        self._emit("assistant_text", text=strip_provenance_tags(
+            "".join(seg for seg in shown if isinstance(seg, str))))
+
     def _unfinished_call(self, text: str, tool_names: set) -> str:
         """The tool whose call *text*, the reply just read, ends in the middle
         of, or "" (``parser.unfinished_call`` with the reply's ``cut`` and the
-        session's format)."""
-        return unfinished_call(text, tool_names, cut=self._reply_cut,
-                               llama3=self._llama3_session())
+        session's format). A reply that ends in a call head that has not
+        reached the tool's name is a call to "tool"."""
+        return (unfinished_call(text, tool_names, cut=self._reply_cut,
+                                llama3=self._llama3_session())
+                or ("tool" if call_head_fragment(text) else ""))
 
     def _raise_reply_limit(self) -> int:
         """Double this run's reply limit, once, when the limit in force was
@@ -1873,6 +1891,21 @@ class _LoopMixin:
                     "that is really needed. For a long file, write the first "
                     "part with write_file, then add each next part with "
                     "edit_file.")
+        if getattr(self, "_reply_finish", "") not in ("", "length"):
+            self._audit.notice("call_ended_early",
+                               f"the reply stopped by itself in the middle of a {name} call")
+            self._emit("info", text=(
+                f"the reply stopped in the middle of a {name} call, so it was not run"))
+            if interactive:
+                _agent.print_warning(
+                    f"  The reply stopped in the middle of a {name} call, so it "
+                    "was not run. The model was told.")
+            return ("[tool-call format] Your reply stopped by itself in the middle "
+                    f"of the {name} call, before it was complete (a turn marker or "
+                    "an end-of-turn token came inside it, not the length limit), so "
+                    "that call was NOT run. The reply limit is unchanged. Write the "
+                    "call whole, with no turn marker or role name inside it, and "
+                    "end the reply right after it.")
         before = self._reply_limit or self.gen_kwargs.get("max_tokens")
         now = self._raise_reply_limit()
         limit = (f" One reply can be at most {before} tokens long."

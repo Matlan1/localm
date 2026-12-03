@@ -19,7 +19,8 @@ from ..display import (
     print_streaming_token, print_thinking, spinner_available,
 )
 from ..parser import (
-    _EXPLICIT_FENCE_LANGS, _try_parse_body, invented_result_at, unfinished_call)
+    _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, invented_result_at,
+    unfinished_call)
 from .constants import (
     _COMPACT_AUTO_RATIO, _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
@@ -2145,7 +2146,8 @@ ws     ::= [ \t\n\r]*
             # Unclosed at stream end: a <tool_call>-family marker, a bare native
             # call or an explicit fence keeps whatever hidden state it was in,
             # while an unclosed name-gated fence or bare object is released.
-            yield _out(buf, in_call or (fence_state == "explicit"))
+            yield _out(buf, in_call or (fence_state == "explicit")
+                       or call_head_fragment(buf))
 
     @property
     def tool_format(self):
