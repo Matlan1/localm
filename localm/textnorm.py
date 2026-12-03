@@ -818,6 +818,8 @@ def _could_become_marker(text: str) -> bool:
 
 
 _CODE_TOKEN_RE = re.compile(r"`+|\n[ \t]*\n")
+# A line break with only blanks after it at the end of the text.
+_OPEN_LINE_RE = re.compile(r"\n[ \t]*\Z")
 
 
 class _CodeState:
@@ -828,19 +830,22 @@ class _CodeState:
     A run of three or more backticks opens a fence that a run at least as long
     closes; a shorter run opens an inline span that a run of the same length
     closes, and a blank line ends an unclosed span. A backtick run at the end of
-    the text fed is held until the next character settles it, so the state does
-    not depend on how the text is cut into pieces."""
+    the text fed, and a line break with only blanks after it, are held until the
+    next text settles them, so the state does not depend on how the text is cut
+    into pieces."""
 
-    __slots__ = ("fence", "span", "run")
+    __slots__ = ("fence", "span", "run", "line")
 
     def __init__(self) -> None:
         self.fence = 0
         self.span = 0
         self.run = 0
+        self.line = False       # the text fed ends in a line break and blanks
 
     def copy(self) -> _CodeState:
         other = _CodeState()
-        other.fence, other.span, other.run = self.fence, self.span, self.run
+        other.fence, other.span, other.run, other.line = (
+            self.fence, self.span, self.run, self.line)
         return other
 
     def _settle(self, n: int) -> None:
@@ -859,8 +864,9 @@ class _CodeState:
         """Note *text*, the next visible text."""
         if not text:
             return
-        data = "`" * self.run + text
+        data = ("\n" if self.line else "") + "`" * self.run + text
         self.run = 0
+        self.line = _OPEN_LINE_RE.search(data) is not None
         for m in _CODE_TOKEN_RE.finditer(data):
             tok = m.group()
             if tok[0] != "`":

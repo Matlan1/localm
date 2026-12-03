@@ -214,6 +214,11 @@ class TestQuotedCallsNeverRun:
         raw = "It looks like `" + self.QUOTED + "` in Kimi."
         assert "<tool_call>" not in scrubbed(raw) and calls_of(raw) == []
 
+    def test_a_section_begun_in_code_opens_none(self):
+        raw = "Like `" + SB + "\n\n" + one("run_shell", {"command": "x"}) + SE
+        [c] = calls_of(raw)
+        assert c.always_ask and "<tool_call>" not in content_of(raw)
+
     def test_a_section_after_a_closed_fence_runs(self):
         raw = "```py\nx = 1\n```\nNow I read it." + section(one("read_file", {"path": "a"}))
         assert ran(calls_of(raw)) == [("read_file", {"path": "a"})]

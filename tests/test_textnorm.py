@@ -101,6 +101,14 @@ class TestThinkTagInCode:
         text = "It costs 5` today.\n\n<think>why</think>Done."
         assert split_think(text) == ("It costs 5` today.\n\nDone.", "why")
 
+    def test_a_blank_line_split_across_pieces_still_ends_the_span(self):
+        text = "It costs 5` today.\n \t\n<think>why</think>Done."
+        want = ("It costs 5` today.\n \t\nDone.", "why")
+        assert split_think(text) == want
+        for k in range(len(text) + 1):
+            assert _stream_split([text[:k], text[k:]]) == want, k
+        assert _stream_split(list(text)) == want
+
     def test_open_block_streams_as_reasoning(self):
         assert _stream_split(["<think>half `of", " it"]) == ("", "half `of it")
 
