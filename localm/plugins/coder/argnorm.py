@@ -16,6 +16,10 @@ _ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+# The keys a call object holds its arguments under.
+_ENVELOPES = ("args", "arguments", "parameters")
+
+
 def _params(tool_def) -> dict:
     params = getattr(tool_def, "params", None)
     return params if isinstance(params, dict) else {}
@@ -30,9 +34,23 @@ def normalize_args(tool_def, args: dict,
     declare the alias itself, and the call does not already carry the canonical
     name. *beside* holds keys the call object carried next to its args; each one
     the tool declares (directly or through an alias) and the args lack is added,
-    and the rest are dropped. Neither input is modified."""
+    and the rest are dropped. Neither input is modified.
+
+    An ``args``, ``arguments`` or ``parameters`` object the tool does not
+    declare, written among the arguments instead of around them (a call
+    object nested one level too deep), gives its keys to the arguments, when
+    none of them is also written beside it: no key is lost or overwritten. A
+    key written in both stays as sent, so the call is reported as not fitting
+    rather than run with one of the two values."""
     params = _params(tool_def)
     out = dict(args)
+    for envelope in _ENVELOPES:
+        inner = out.get(envelope)
+        if (envelope in params or not isinstance(inner, dict)
+                or any(k in out for k in inner)):
+            continue
+        del out[envelope]
+        out.update(inner)
     for key, value in (beside or {}).items():
         canonical = key if key in params else next(
             (c for c, aliases in _ALIASES.items()

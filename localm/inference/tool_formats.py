@@ -338,19 +338,6 @@ def _drop_note(count: int) -> str:
 
 #  The json format
 
-_JSON_TOOL_BLOCK_GEMMA = f"""\
-{_HEAD}Call a tool by writing EXACTLY one of these formats - nothing else:
-
-Preferred (XML):
-<tool_call>
-{{"name": "TOOL_NAME", "args": {{...}}}}
-</tool_call>
-
-Also accepted (native Gemma format):
-<|tool_call>call:TOOL_NAME{{"key": "value"}}<tool_call|>
-
-{_RESULT_LINES}"""
-
 _JSON_TOOL_BLOCK_SMALL = f"""\
 {_HEAD}Call a tool using this EXACT format:
 
@@ -379,16 +366,40 @@ _JSON_BODY_START_RE = re.compile(r"<tool_call>\s*\{")
 _JSON_OBJECT_START_RE = re.compile(r"<tool_call>\s*(\{)\s*\"")
 
 
+# The model's own call openings and closings the coder reads as call markers
+# where they stand (parser._RE_TOOL_MARKER), so a held call may keep them.
+_READ_MARKER_RE = re.compile(r"<\|?/?tool_call\|?>|\[/?tool_call\]", re.IGNORECASE)
+
+
 class JsonFormat(ToolFormat):
-    """``<tool_call>\\n{"name": ..., "args": {...}}\\n</tool_call>``."""
+    """``<tool_call>\\n{"name": ..., "args": {...}}\\n</tool_call>``.
+
+    :meth:`holding` gives the format of a model whose template teaches a call
+    syntax localm does not read: its lazy grammar also starts at each of the
+    model's own call openings and holds what follows to a json call."""
 
     name = TOOL_FORMAT_JSON
     openers = ("<tool_call>",)
     closers = ("</tool_call>",)
+    # The model's own call openings and closings this format holds to json.
+    own_openers: tuple[str, ...] = ()
+    own_closers: tuple[str, ...] = ()
+
+    def holding(self, openers: Sequence[str], closers: Sequence[str] = ()) -> JsonFormat:
+        """This format, holding a call the model starts with one of its own
+        *openers* to a json call (:meth:`lazy_grammar`, :meth:`triggers`).
+        Where the coder reads the opening as a call marker (``<|tool_call>``),
+        the held call is the json object after it, closed by one of the
+        model's own *closers* or ``</tool_call>``; after any other opening it
+        is a whole ``<tool_call>`` block. Itself when *openers* is empty."""
+        if not openers:
+            return self
+        held = JsonFormat()
+        held.own_openers = tuple(openers)
+        held.own_closers = tuple(closers)
+        return held
 
     def prompt_block(self, family: str) -> str:
-        if family == "gemma":
-            return _JSON_TOOL_BLOCK_GEMMA
         if family == "small":
             return _JSON_TOOL_BLOCK_SMALL
         return _JSON_TOOL_BLOCK
@@ -427,7 +438,31 @@ class JsonFormat(ToolFormat):
         return _JSON_BODY_START_RE.match(raw) is not None
 
     def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
-        return gbnf.TOOL_CALLS_ONLY
+        if not self.own_openers:
+            return gbnf.TOOL_CALLS_ONLY
+        read = [o for o in self.own_openers if _READ_MARKER_RE.fullmatch(o)]
+        wrapped = [o for o in self.own_openers if o not in read]
+        held: list[str] = []
+        rules: list[str] = []
+        if read:
+            closes = [c for c in self.own_closers if _READ_MARKER_RE.fullmatch(c)]
+            rules.append("own-block ::= (" + " | ".join(literal(o) for o in read)
+                         + ") opt-ws json-obj opt-ws ("
+                         + " | ".join(literal(c) for c in (*closes, "</tool_call>"))
+                         + ") opt-ws")
+            held.append("own-block")
+        if wrapped:
+            rules.append("own-wrapped ::= (" + " | ".join(literal(o) for o in wrapped)
+                         + ") opt-ws tool-block")
+            held.append("own-wrapped")
+        _root, _, rest = gbnf.TOOL_CALLS_ONLY.partition("\n")
+        return (f"root       ::= opt-ws (tool-block | {' | '.join(held)})* "
+                f"(last-block | {' | '.join(held)})\n" + rest + "\n" + "\n".join(rules))
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        return [gbnf.TOOL_CALL_TRIGGER,
+                *(f"({re.escape(o)}[\\s\\S]*)" for o in self.own_openers)]
 
     def forced_grammar(self, tools: Sequence[Tool]) -> str:
         from localm.inference.backends.base import InvalidGrammarError

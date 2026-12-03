@@ -2215,6 +2215,26 @@ ws     ::= [ \t\n\r]*
                 reasoning if isinstance(reasoning, bool) else None,
                 name if isinstance(name, str) and name else model)
 
+    def _call_markers(self) -> tuple:
+        """``(openers, closers)``: the model's own tool-call openings and
+        closings the backend reports (``backend.tool_call_markers``);
+        ``((), ())`` for a backend that reports none."""
+        get = getattr(self.backend, "tool_call_markers", None)
+        if not callable(get):
+            return (), ()
+        try:
+            got = get()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the backend could not report the "
+                         "model's call markers (%s: %s); none are held",
+                         type(e).__name__, e)
+            return (), ()
+        if not (isinstance(got, tuple) and len(got) == 2):
+            return (), ()
+        return tuple(t for t in got[0] if isinstance(t, str) and t), \
+            tuple(t for t in got[1] if isinstance(t, str) and t)
+
     def _refresh_tool_format(self) -> bool:
         """Resolve the session's tool format for the backend's current model from
         the ``coder_tool_format`` setting, the model's template and the family
@@ -2234,16 +2254,26 @@ ws     ::= [ \t\n\r]*
         resolved = tf.resolve_tool_format(setting, detected, model=model)
         self._template_reasoning = reasoning
         fmt = tf.get_format(resolved.name, resolved.batch)
-        key = (resolved.name, resolved.batch)
+        openers: tuple = ()
+        if resolved.name == tf.TOOL_FORMAT_JSON:
+            openers, closers = self._call_markers()
+            fmt = tf.JSON.holding(openers, closers)
+        key = (resolved.name, resolved.batch, openers)
         if self.__dict__.get("_tool_format_key") == key:
             return False
         first = "_tool_format_key" not in self.__dict__
         self._tool_format_key = key
         self._tool_format = fmt
         self._tool_format_resolved = resolved
+        held = ""
+        if resolved.name == tf.TOOL_FORMAT_JSON:
+            held = ("; a call the model opens with its own "
+                    + " or ".join(openers) + " is held to json" if openers else
+                    "; the model's template names no call opening of its own, so "
+                    "only <tool_call> starts the call grammar")
         what = (f"tool-call format {resolved.name} for {model or 'the model'} "
                 f"(source: {resolved.source}"
-                + (f"; {resolved.note}" if resolved.note else "") + ")")
+                + (f"; {resolved.note}" if resolved.note else "") + held + ")")
         logger.info("coder: %s", what)
         self._audit.notice("tool_format", what)
         if not (first and resolved.name == tf.TOOL_FORMAT_JSON):

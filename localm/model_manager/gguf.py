@@ -3289,6 +3289,72 @@ def _gguf_capability_probe(path: Path) -> dict:
             "complete": complete, "architecture": architecture}
 
 
+# llama.cpp's token types (``llama_token_type``) of the tokens a tokenizer keeps
+# whole: CONTROL and USER_DEFINED.
+_GGUF_SPECIAL_TOKEN_TYPES = (3, 4)
+_GGUF_TOKENS_KEY = "tokenizer.ggml.tokens"
+_GGUF_TOKEN_TYPE_KEY = "tokenizer.ggml.token_type"
+
+
+def gguf_special_tokens(path: Path, keep: Callable[[str], bool]) -> Optional[frozenset]:
+    """The texts of the special tokens (CONTROL or USER_DEFINED) of the GGUF
+    model at *path* for which *keep* is true, read from the same bounded header
+    prefix as :func:`_gguf_capability_probe`. None when the vocabulary or its
+    token types cannot be read there. Never raises."""
+    try:
+        with open(path, "rb") as f:
+            buf = f.read(_GGUF_CAPABILITY_PROBE_BYTES)
+    except OSError:
+        return None
+    kept: dict[int, str] = {}
+    types: Optional[tuple] = None
+    have_tokens = False
+    try:
+        if buf[:4] != b"GGUF":
+            return None
+        (version,) = struct.unpack_from("<I", buf, 4)
+        if not gguf_version_supported(version):
+            return None
+        _tensor_count, kv_count = struct.unpack_from("<QQ", buf, 8)
+        off = 24
+        for _ in range(kv_count):
+            key, off = _gguf_read_string(buf, off)
+            (vtype,) = struct.unpack_from("<I", buf, off)
+            off += 4
+            if key in (_GGUF_TOKENS_KEY, _GGUF_TOKEN_TYPE_KEY) and vtype == _GGUF_TYPE_ARRAY:
+                (elem_type, count) = struct.unpack_from("<IQ", buf, off)
+                start = off + 12
+                if key == _GGUF_TOKENS_KEY and elem_type == _GGUF_TYPE_STRING:
+                    pos = start
+                    for i in range(count):
+                        (n,) = struct.unpack_from("<Q", buf, pos)
+                        raw = buf[pos + 8:pos + 8 + n]
+                        if len(raw) != n:
+                            raise struct.error("gguf token runs past the end of the buffer")
+                        text = raw.decode("utf-8", errors="replace")
+                        if keep(text):
+                            kept[i] = text
+                        pos += 8 + n
+                    have_tokens = True
+                    off = pos
+                    continue
+                if key == _GGUF_TOKEN_TYPE_KEY and elem_type in _GGUF_INT32_TYPES:
+                    if 4 * count > len(buf) - start:
+                        raise struct.error("gguf array runs past the end of the buffer")
+                    types = struct.unpack_from(f"<{count}i", buf, start)
+                    off = start + 4 * count
+                    continue
+            off = _gguf_skip_value(buf, off, vtype)
+            if have_tokens and types is not None:
+                break
+    except (struct.error, IndexError, UnicodeDecodeError, MemoryError):
+        return None
+    if not have_tokens or types is None:
+        return None
+    return frozenset(text for i, text in kept.items()
+                     if i < len(types) and types[i] in _GGUF_SPECIAL_TOKEN_TYPES)
+
+
 def gguf_tool_use_signal(path: Path, meta: Optional[dict] = None) -> Optional[bool]:
     """Whether a GGUF model is known to support STRUCTURED tool calls, read from
     its own baked-in chat template - a TRI-STATE.

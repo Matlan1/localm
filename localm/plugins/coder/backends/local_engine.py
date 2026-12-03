@@ -113,6 +113,24 @@ class LocalEngineBackend(BaseLLMBackend):
             return None, None, self._model_id
         return fmt, reasoning, self._model_id
 
+    def tool_call_markers(self) -> tuple:
+        """``(openers, closers)``: the engine's model's own tool-call openings
+        and closings (``capabilities.path_call_markers``); ``((), ())`` when
+        they cannot be read."""
+        from pathlib import Path
+
+        from localm.model_manager.capabilities import path_call_markers
+        path = getattr(self._engine, "model_path", None)
+        if not isinstance(path, str) or not path:
+            return (), ()
+        try:
+            return path_call_markers(Path(path))
+        except (OSError, ValueError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the call markers of %s could not be read "
+                         "(%s: %s)", path, type(e).__name__, e)
+            return (), ()
+
     def _ensure_loaded(self) -> None:
         if not self._loaded:
             self._engine.load()
