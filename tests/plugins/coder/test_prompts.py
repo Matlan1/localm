@@ -76,11 +76,11 @@ def test_default_prompt_full_tool_list():
         assert tool in p, f"Tool '{tool}' missing from default prompt"
 
 
-def test_gemma_prompt_mentions_native_format():
+def test_gemma_prompt_teaches_only_the_json_call():
     p = _prompt("gemma4-12b")
-    assert "<|tool_call>" in p or "native" in p.lower() or "gemma" in p.lower()
-    # XML should still be mentioned as primary
     assert "<tool_call>" in p
+    assert "<|tool_call>" not in p
+    assert "native gemma format" not in p.lower()
 
 
 def test_gemma_prompt_has_full_tool_list():

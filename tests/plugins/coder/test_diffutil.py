@@ -3,7 +3,8 @@
 used by agent/execution.py and sessions.py."""
 
 from localm.plugins.coder.diffutil import (
-    compute_tool_diff, read_old_content, resolve_new_content,
+    compute_multifile_diff, compute_tool_diff, read_old_content,
+    resolve_new_content,
 )
 
 
@@ -125,3 +126,48 @@ class TestUnreadableOldContentIsNotANewFile:
         content, readable = read_old_content_checked(tmp_path, "ok.py")
         assert readable is True
         assert content == "x = 1\n"
+
+
+class TestNoNewlineAtEndOfFile:
+    """A file whose last line has no newline must not glue its last "-" line to
+    the next "+" line on the approval card."""
+
+    OLD = "def greet(name):\n    return f'Hello, {name}!'"
+    NEW = "def greet(name):\n    return f'Hi, {name}!'\n"
+
+    def test_old_without_trailing_newline(self):
+        diff = compute_tool_diff(
+            "write_file", {"path": "g.py", "content": self.NEW}, self.OLD)
+        assert diff is not None
+        assert ("-    return f'Hello, {name}!'\n"
+                "\\ No newline at end of file\n"
+                "+    return f'Hi, {name}!'\n") in diff
+        assert all(ln.endswith("\n") for ln in diff.splitlines(keepends=True))
+
+    def test_new_without_trailing_newline(self):
+        diff = compute_tool_diff(
+            "write_file", {"path": "g.py", "content": self.NEW.rstrip("\n")},
+            self.NEW)
+        assert diff is not None
+        assert ("+    return f'Hi, {name}!'\n"
+                "\\ No newline at end of file\n") in diff
+        assert diff.endswith("\n")
+
+    def test_multifile_diff(self, tmp_path):
+        (tmp_path / "a.py").write_text(self.OLD)
+        diff = compute_multifile_diff(tmp_path, [
+            {"path": "a.py", "old": "Hello", "new": "Hi"}])
+        assert diff is not None
+        assert "!'\n\\ No newline at end of file\n+" in diff
+        assert "!'+" not in diff
+
+    def test_trailing_newline_files_get_no_marker(self):
+        diff = compute_tool_diff(
+            "write_file", {"path": "g.py", "content": "b\n"}, "a\n")
+        assert diff is not None and "No newline" not in diff
+
+    def test_unified_diff_lines_helper(self):
+        from localm.plugins.coder.diffutil import unified_diff_lines
+        lines = unified_diff_lines("a", "b", "a/x", "b/x")
+        assert "".join(lines).count("\\ No newline at end of file\n") == 2
+        assert all(ln.endswith("\n") for ln in lines)

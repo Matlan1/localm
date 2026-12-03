@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import difflib
 import re
 import threading
 import time
@@ -577,12 +576,8 @@ def print_diff_preview(
     from_label = f"a/{path_label}" if path_label else "a/current"
     to_label   = f"b/{path_label}" if path_label else "b/proposed"
 
-    diff_lines = list(difflib.unified_diff(
-        old_text.splitlines(keepends=True),
-        new_text.splitlines(keepends=True),
-        fromfile=from_label,
-        tofile=to_label,
-    ))
+    from .diffutil import unified_diff_lines
+    diff_lines = unified_diff_lines(old_text, new_text, from_label, to_label)
 
     if not diff_lines:
         _last_diff_preview = None
