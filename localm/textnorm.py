@@ -866,7 +866,9 @@ class _CodeState:
     opener.
 
     A run of three or more backticks opens a fence that a run at least as long
-    closes; a shorter run opens an inline span that a run of the same length
+    closes, unless a word follows that run (an info string, as in a fence
+    opened with ``python``, closes none: ``_fence_close``); a shorter run
+    opens an inline span that a run of the same length
     closes, and a blank line ends an unclosed span. A backtick run at the end of
     the text fed, and a line break with only blanks after it, are held until the
     next text settles them, so the state does not depend on how the text is cut
@@ -886,9 +888,9 @@ class _CodeState:
             self.fence, self.span, self.run, self.line)
         return other
 
-    def _settle(self, n: int) -> None:
+    def _settle(self, n: int, word: bool = False) -> None:
         if self.fence:
-            if n >= self.fence:
+            if n >= self.fence and not word:
                 self.fence = 0
         elif self.span:
             if n == self.span:
@@ -912,7 +914,8 @@ class _CodeState:
             elif m.end() == len(data):
                 self.run = len(tok)
             else:
-                self._settle(len(tok))
+                after = data[m.end()]
+                self._settle(len(tok), after.isascii() and (after.isalnum() or after == "_"))
 
     def in_code(self) -> bool:
         """True when the next character, which is not a backtick, is in code."""
@@ -922,27 +925,61 @@ class _CodeState:
         return bool(self.fence or self.span)
 
 
-def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]:
+@functools.lru_cache(maxsize=16)
+def _fence_close_re(fence: int) -> re.Pattern:
+    return re.compile(r"(?<!`)`{%d,}(?![`\w])" % fence, re.ASCII)
+
+
+def _fence_close(text: str, start: int, fence: int) -> Optional[re.Match]:
+    """The first run of at least *fence* backticks after *start* in *text* that
+    closes a fence open at *start* (``_CodeState``'s rule), or None. A run a
+    word follows (an info string, as in a fence opened with ``python``) closes
+    none."""
+    return _fence_close_re(fence).search(text, start)
+
+
+def _exit_markers(exit_marker) -> tuple[str, ...]:
+    """*exit_marker* (a text, several texts, or None) as a tuple of texts."""
+    if isinstance(exit_marker, str):
+        return (exit_marker,) if exit_marker else ()
+    return tuple(m for m in (exit_marker or ()) if isinstance(m, str) and m)
+
+
+def _find_exit(text: str, markers: tuple[str, ...], start: int = 0) -> int:
+    """Where the first of *markers* in *text* from *start* begins, or -1."""
+    found = [i for i in (text.find(m, start) for m in markers) if i != -1]
+    return min(found) if found else -1
+
+
+def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     """Split *text* (already scrubbed to canonical ``<think>...</think>``) into
     ``(content, reasoning)``: the visible answer with the think block(s) removed,
     and the concatenated reasoning with the tags removed. An unclosed ``<think>``
-    runs to the end, except that with *exit_marker* set, an unclosed block that
-    contains the marker ends where the marker begins and the rest is content
-    (see ``gbnf.think_exit_marker``). Multiple blocks are concatenated.
+    runs to the end, except that with *exit_marker* set (a text or several), an
+    unclosed block that contains a marker ends where the first one begins and
+    the rest is content (see ``gbnf.think_exit_marker``). Multiple blocks are
+    concatenated. A ``<think>`` in a code span, or in a fence that a later
+    run of backticks closes (``_fence_close``), is text of that code;
+    in a fence nothing closes it opens a block: a model that left its fence
+    open writes its reasoning there.
 
     Linear single pass: scans with ``str.find`` and slices each segment exactly
-    once, so it stays O(n) even on pathologically interleaved tags.
+    once, and looks for the close of an open fence once per fence, so it stays
+    O(n) even on pathologically interleaved tags.
     ThinkSplitter, which re-slices its whole buffer per tag, is used for the
     streaming path, where each piece is small."""
     content: list[str] = []
     reasoning: list[str] = []
     i, n, in_think = 0, len(text), False
     code = _CodeState()
+    markers = _exit_markers(exit_marker)
+    close_at = -1         # where the run that closes the open fence starts
+    never = False         # nothing after it closes the open fence
     while i < n:
         if in_think:
             j = text.find(_THINK_CLOSE, i)
             if j == -1:
-                m = text.find(exit_marker, i) if exit_marker else -1
+                m = _find_exit(text, markers, i)
                 if m != -1:
                     reasoning.append(text[i:m])
                     content.append(text[m:])
@@ -958,14 +995,99 @@ def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]
                 content.append(text[i:])
                 break
             code.advance(text[i:j])
-            if code.in_code():
+            opens = not code.in_code()
+            if code.fence and not never and close_at < j + len(_THINK_OPEN):
+                found = _fence_close(text, j + len(_THINK_OPEN), code.fence)
+                close_at = found.start() if found else -1
+                never = found is None
+            if code.fence and never:
+                opens = True
+            if not opens:
                 content.append(text[i:j + len(_THINK_OPEN)])
+                code.advance(_THINK_OPEN)
                 i = j + len(_THINK_OPEN)
                 continue
             content.append(text[i:j])
             i = j + len(_THINK_OPEN)
             in_think = True
     return "".join(content), "".join(reasoning)
+
+
+_THINK_TAG_RE = re.compile(r"</?think>")
+
+
+class LoneThinkClose:
+    """Finds, in an answer text streamed piece by piece (its think blocks
+    already split off), each ``</think>`` that no ``<think>`` opened, that
+    starts its line and that stands outside code: a model whose template opens
+    its reasoning for it, or that left its opening marker out, ends its
+    reasoning with such a close (Gemma 4's ``<channel|>`` scrubs to one on a
+    line of its own), so the answer text before it is reasoning. A close
+    written within a line of text is a mention of the tag.
+
+    :meth:`feed` returns the piece as ``(text, lone)`` parts in order: text
+    parts with ``lone`` False, and each lone close as its tag with ``lone``
+    True. A tail that may begin a tag is held until the next piece settles it;
+    :meth:`flush` releases it at the end. The parts do not depend on how the
+    text is cut into pieces."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._code = _CodeState()
+        self._open = False
+        self._line_start = True   # only blanks since the last line break
+
+    def _text(self, text: str, out: list[tuple[str, bool]]) -> None:
+        if text:
+            out.append((text, False))
+            self._code.advance(text)
+            rest = text.rstrip(" \t")
+            if rest:
+                self._line_start = rest.endswith("\n")
+
+    def feed(self, piece: str) -> list[tuple[str, bool]]:
+        self._buf += piece
+        out: list[tuple[str, bool]] = []
+        while True:
+            m = _THINK_TAG_RE.search(self._buf)
+            if m is None:
+                hold = max(_held_tag_suffix(self._buf, _THINK_OPEN),
+                           _held_tag_suffix(self._buf, _THINK_CLOSE))
+                self._text(self._buf[:len(self._buf) - hold], out)
+                self._buf = self._buf[len(self._buf) - hold:]
+                return out
+            self._text(self._buf[:m.start()], out)
+            tag, self._buf = m.group(), self._buf[m.end():]
+            if self._code.in_code():
+                self._text(tag, out)
+            elif tag == _THINK_OPEN:
+                self._open = True
+                self._text(tag, out)
+            elif self._open or not self._line_start:
+                self._open = False
+                self._text(tag, out)
+            else:
+                out.append((tag, True))
+                self._line_start = False
+
+    def flush(self) -> list[tuple[str, bool]]:
+        out: list[tuple[str, bool]] = []
+        self._text(self._buf, out)
+        self._buf = ""
+        return out
+
+
+def lone_think_end(text: str) -> int:
+    """Where the answer starts in *text*, an answer text with its think blocks
+    already split off: the end of its last lone ``</think>``
+    (:class:`LoneThinkClose`), or 0 when it has none."""
+    finder = LoneThinkClose()
+    end = pos = 0
+    for part, lone in finder.feed(text) + finder.flush():
+        pos += len(part)
+        if lone:
+            end = pos
+    return end
 
 
 ASR_MARKER = "<asr_text>"
@@ -1014,38 +1136,72 @@ class ThinkSplitter:
     tail until the next piece arrives; call :meth:`flush` at end of stream to
     release any held tail (an unterminated think block flushes as reasoning).
 
-    With *exit_marker* set, the marker inside a think block starts a held
-    stretch: if the block then closes, the stretch was reasoning; if the stream
+    With *exit_marker* set (a text or several), a marker inside a think block
+    starts a held stretch: if the block then closes, the stretch was reasoning; if the stream
     ends with the block still open, it flushes as content. The result always
-    equals ``split_think(text, exit_marker)`` over the whole stream.
+    equals ``split_think(text, exit_marker)`` over the whole stream: a
+    ``<think>`` in an open fence is held, with all that follows it, until the
+    fence closes (it was text of the code) or the stream ends (it opened a
+    block).
 
     After each :meth:`feed` or :meth:`flush`, ``spans`` holds the
     ``(start, end)`` offsets, in the whole stream fed so far, of the slices that
     call's content was cut from, in order.
     """
 
-    def __init__(self, exit_marker: Optional[str] = None) -> None:
+    def __init__(self, exit_marker=None) -> None:
         self._buf = ""
         self._pos = 0            # stream offset of _buf[0]
         self._in_think = False
         self._exit_marker = exit_marker or None
+        self._exits = _exit_markers(exit_marker)
         self._marked = False     # holding from exit_marker until </think> or the end
         self._scan = 0           # where the next </think> search in a held stretch starts
         self._code = _CodeState()
+        self._fence_scan = 0     # where the search for the close of a held fence resumes
+        self._close_at = -1      # stream offset where the run that closes the open fence starts
+        self._never = False      # nothing after it closes the open fence
+        self._final = False      # the stream has ended: nothing more can close a fence
         self.spans: list[tuple[int, int]] = []
 
     def copy(self) -> ThinkSplitter:
         other = ThinkSplitter(self._exit_marker)
         other._buf, other._pos, other._in_think = self._buf, self._pos, self._in_think
         other._marked, other._scan = self._marked, self._scan
+        other._fence_scan, other._final = self._fence_scan, self._final
+        other._close_at, other._never = self._close_at, self._never
         other._code = self._code.copy()
         return other
 
     def in_code(self) -> bool:
         """True when the next character of the answer text fed so far, which is
         not a backtick, stands in code. Reasoning is no answer text, so it
-        never opens code."""
+        never opens code. Text held from a ``<think>`` in an open fence counts
+        as the code it is while that fence may still close."""
+        if self._fence_scan:
+            code = self._code.copy()
+            code.advance(self._buf)
+            return code.in_code()
         return self._code.in_code()
+
+    def _fence_opens(self) -> Optional[bool]:
+        """Whether the ``<think>`` the buffer starts with, in an open fence,
+        opens a block: False when a later run closes the fence, True when the
+        stream ended with none, None while that is not settled."""
+        start = self._pos + len(_THINK_OPEN)
+        if self._never:
+            return True
+        if self._close_at >= start:
+            return False
+        found = _fence_close(self._buf, max(len(_THINK_OPEN), self._fence_scan),
+                             self._code.fence)
+        if found is not None and (found.end() < len(self._buf) or self._final):
+            self._close_at = self._pos + found.start()
+            return False
+        if self._final:
+            self._never = True
+            return True
+        return None
 
     def _skip(self, n: int) -> None:
         self._buf = self._buf[n:]
@@ -1076,7 +1232,7 @@ class ThinkSplitter:
                 self._scan = 0
             elif self._in_think:
                 i = self._buf.find(_THINK_CLOSE)
-                m = self._buf.find(self._exit_marker) if self._exit_marker else -1
+                m = _find_exit(self._buf, self._exits)
                 if m != -1 and (i == -1 or m < i):
                     self._take(m, out_r, False)
                     self._marked = True
@@ -1084,8 +1240,8 @@ class ThinkSplitter:
                     continue
                 if i == -1:
                     hold = _held_tag_suffix(self._buf, _THINK_CLOSE)
-                    if self._exit_marker:
-                        hold = max(hold, _held_tag_suffix(self._buf, self._exit_marker))
+                    for marker in self._exits:
+                        hold = max(hold, _held_tag_suffix(self._buf, marker))
                     self._take(len(self._buf) - hold, out_r, False)
                     break
                 self._take(i, out_r, False)
@@ -1098,7 +1254,14 @@ class ThinkSplitter:
                     self._take(len(self._buf) - hold, out_c, True)
                     break
                 self._take(i, out_c, True)
-                if self._code.in_code():
+                opens: Optional[bool] = not self._code.in_code()
+                if self._code.fence:
+                    opens = self._fence_opens()
+                if opens is None:
+                    self._fence_scan = max(len(_THINK_OPEN), len(self._buf.rstrip("`")))
+                    break
+                self._fence_scan = 0
+                if not opens:
                     self._take(len(_THINK_OPEN), out_c, True)
                     continue
                 self._skip(len(_THINK_OPEN))
@@ -1108,14 +1271,16 @@ class ThinkSplitter:
     def flush(self) -> tuple[str, str]:
         """Release the held tail at end of stream. A still-open think block
         flushes its remainder as reasoning, unless it is held from the exit
-        marker; otherwise as content."""
-        self.spans = []
+        marker; otherwise as content. A ``<think>`` held in a fence that never
+        closed opens a block."""
+        self._final = True
+        content, reasoning = self.feed("")
         out: list[str] = []
         if self._in_think and not self._marked:
             self._take(len(self._buf), out, False)
-            return "", "".join(out)
+            return content, reasoning + "".join(out)
         self._take(len(self._buf), out, True)
-        return "".join(out), ""
+        return content + "".join(out), reasoning
 
 
 # How many ``[TOOL_CALLS]`` tokens one reply may emit before the stream is cut.
