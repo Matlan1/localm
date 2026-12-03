@@ -239,7 +239,7 @@ def test_json_a_turn_marker_inside_a_string_leaves_the_call_unfinished(marker):
 
 def test_json_a_turn_marker_before_the_object_closes_leaves_the_call_unfinished():
     raw = ('<tool_call>{"name": "run_shell", "arguments": {"command": "ls"}<|im_start|>user\n'
-           'hi}</tool_call>')
+           ', "note": "made up"}</tool_call>')
     text = _scrubbed(raw)
     assert parse_tool_calls(text, NAMES) == []
 
