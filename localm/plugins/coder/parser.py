@@ -144,7 +144,8 @@ _RE_ARGS_KEY = re.compile(r"""["'](?:args|arguments|parameters)["']\s*:""")
 
 _RE_HEAD_FRAGMENT = re.compile(
     r'\{\s*"(?:n(?:a(?:m(?:e(?:"\s*(?::\s*(?:"[A-Za-z0-9_.-]{0,64})?)?)?)?)?)?)?\Z'
-    r"|<function=[A-Za-z0-9_.-]{0,64}\Z")
+    r"|<function=[A-Za-z0-9_.-]{0,64}\Z"
+    r"|(?:(?<=\n)|^)functions\.[A-Za-z0-9_.-]{0,64}(?::\d{0,4})?\Z")
 
 
 def call_head_fragment_start(text: str) -> int:

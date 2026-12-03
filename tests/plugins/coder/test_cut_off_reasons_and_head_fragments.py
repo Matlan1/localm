@@ -16,6 +16,8 @@ import pytest
 
 from localm.inference import tool_formats as tf
 from localm.plugins.coder.agent.context import _ContextMixin
+from tests import test_harmony_tool_format as H
+from tests import test_kimi_tool_format as K
 
 NAMES = {"write_file", "read_file", "edit_file", "run_shell"}
 FRAGMENTS = ['{"nam', '{"', '{"name": "wri', '<function=wri', '{']
@@ -23,7 +25,16 @@ SESSIONS = [
     (tf.TOOL_FORMAT_JSON, "stub-model"),
     (tf.TOOL_FORMAT_QWEN3_CODER_XML, "Qwen3-Coder-30B-A3B-Instruct-Q6_K"),
     (tf.TOOL_FORMAT_LLAMA3_JSON, "Llama-3.3-8B-Instruct"),
+    (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct"),
+    (tf.TOOL_FORMAT_HARMONY, "gpt-oss-20b-MXFP4"),
 ]
+_BODY = '{"path": "big.py", "content": "x = 1\\ny'
+_KIMI_CALL = K.CB + "functions.write_file:0" + K.AB
+_HARMONY_CALL = "<|channel|>commentary to=functions.write_file <|constrain|>json<|message|>"
+KIMI_HEADS = [K.content_of(K.SB + K.CB + "functions.wri"),
+              K.content_of(K.SB + K.CB + "functions.write_file:0")]
+FRAGMENT_CASES = [(fmt, model, frag) for fmt, model in SESSIONS for frag in FRAGMENTS] + [
+    (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct", frag) for frag in KIMI_HEADS]
 HALF_CALLS = {
     tf.TOOL_FORMAT_JSON: '<tool_call>\n{"name": "write_file", "args": {"path": "big.py", '
                          '"content": "x = 1\\ny',
@@ -32,6 +43,8 @@ HALF_CALLS = {
                                     "<parameter=content>\nx = 1\ny",
     tf.TOOL_FORMAT_LLAMA3_JSON: '{"name": "write_file", "parameters": {"path": "big.py", '
                                 '"content": "x = 1\\ny',
+    tf.TOOL_FORMAT_KIMI_K2: K.content_of(K.SB + _KIMI_CALL + _BODY),
+    tf.TOOL_FORMAT_HARMONY: H.content_of(H.ANALYSIS + H.NEXT + _HARMONY_CALL + _BODY),
 }
 
 
@@ -138,8 +151,7 @@ def test_a_runaway_call_keeps_its_own_note_whatever_the_finish_reason(tmp_path):
 
 # A call head that has not reached the tool's name.
 
-@pytest.mark.parametrize("fmt,model", SESSIONS)
-@pytest.mark.parametrize("fragment", FRAGMENTS)
+@pytest.mark.parametrize("fmt,model,fragment", FRAGMENT_CASES)
 def test_a_call_head_fragment_is_never_the_answer(tmp_path, fmt, model, fragment):
     agent = _agent(tmp_path, fmt, model)
     result = _run(agent, "hello, how are you", [(fragment, "stop"), "Hello, I am fine."])
@@ -214,3 +226,31 @@ def test_the_stream_is_a_generator_of_the_same_text_the_loop_reads():
     pieces = itertools.chain(['{"n'], ['ame": "wri'])
     out = _stream(list(pieces))
     assert "".join(p for p, _h in out) == '{"name": "wri'
+
+
+def test_the_kimi_head_shapes_are_what_the_reader_leaves():
+    assert KIMI_HEADS == ["functions.wri", "functions.write_file:0"]
+
+
+# The run the one-shot surfaces (the MCP tool, the CLI) report: its final text.
+
+def test_a_trailing_fragment_never_reaches_the_final_text_a_one_shot_run_returns(tmp_path):
+    from localm.plugins.coder import runner
+    from localm.plugins.coder.audit import SessionMode
+    from tests.plugins.coder.test_runner import _Scripted
+    (tmp_path / "proj").mkdir()
+    with patch("localm.plugins.coder.hook_trust.project_trusted", lambda cwd: True), \
+         patch("localm.plugins.coder.agent.ProjectMap") as pm, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        pm.build.return_value.file_count.return_value = 0
+        for replies in (['{"nam', "All fine."], ['{"nam']):
+            agent = runner.build_agent(
+                _Scripted(replies), tmp_path / "proj", task="say hello", max_turns=6,
+                auto_approve=True, always_confirm=(), session_mode=SessionMode.LOG)
+            try:
+                result = runner.run_single_task(agent, "say hello")
+            finally:
+                runner.finish_agent(agent)
+            assert '{"nam' not in result.response
+            assert result.as_dict()["response"] == result.response
