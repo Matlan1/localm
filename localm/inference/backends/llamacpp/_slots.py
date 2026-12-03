@@ -1308,8 +1308,8 @@ class LlamaSlotOps:
             api.llama_batch_free(batch)
 
     def sample(self, sampler: Any, row: int) -> int:
-        from . import _api as api
-        return int(api.llama_sampler_sample(sampler, self._llm._ctx_ptr, row))
+        from .llama import _sample_token
+        return int(_sample_token(sampler, self._llm._ctx_ptr, row))
 
     def score(self, scorer: Any, row: int, token: int) -> int:
         return scorer.score(self._llm._ctx_ptr, row, token)
@@ -1367,8 +1367,8 @@ class LlamaSlotOps:
             api.llama_memory_clear(api.llama_get_memory(llm._ctx_ptr), True)
 
     def free_sampler(self, sampler: Any) -> None:
-        from . import _api as api
-        api.llama_sampler_free(sampler)
+        from .llama import _free_sampler
+        _free_sampler(sampler)
 
     def stderr_scope(self):
         from .llama import _stderr_ctx_for_generate

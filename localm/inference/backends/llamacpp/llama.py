@@ -1049,13 +1049,17 @@ def _build_sampler(
     grammar_triggers: Optional[list[str]] = None,
     penalty_freq: float = 0.0,
     penalty_present: float = 0.0,
-) -> ctypes.c_void_p:
+) -> Any:
     """
     Construct a sampler chain:
-        [grammar] → [penalties] → top_k → top_p → min_p → temperature → dist
+        [penalties] → top_k → top_p → min_p → temperature → dist
 
-    The optional grammar sampler sits first so it masks invalid tokens before
-    any scoring or sampling stage sees them.  The penalties stage is added when
+    With *grammar* the result is a :class:`_GrammarSampler` holding that chain
+    and the grammar sampler beside it; without one it is the bare chain. Sample
+    either with :func:`_sample_token` and free it with :func:`_free_sampler`.
+    On a runtime without :func:`_api.has_rejection_sampling` the grammar sampler
+    is the chain's first stage instead and the bare chain is returned.
+    The penalties stage is added when
     ``repeat_penalty != 1.0`` or *penalty_freq* / *penalty_present* is non-zero
     and the DLL exports it - without it models prone to looping repeat the same
     marker lines until max_tokens. All three penalties look at the last 64
@@ -1112,7 +1116,6 @@ def _build_sampler(
             if gsampler is None:
                 api.llama_sampler_free(chain)
                 raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
-            api.llama_sampler_chain_add(chain, gsampler)
         else:
             # REFUSE, do not drop. Dropping the grammar here would answer the
             # request with a normal 200 of unconstrained text that the caller had
@@ -1149,7 +1152,21 @@ def _build_sampler(
         if gsampler is None:
             api.llama_sampler_free(chain)
             raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
+    else:
+        gsampler = None
+    beside = gsampler is not None and api.has_rejection_sampling()
+    if gsampler is not None and not beside:
+        from localm.debuglog import logger
+        logger.info("sampler: this llama build lacks %s; the grammar masks every "
+                    "candidate token at each step",
+                    ", ".join(api._REJECTION_SAMPLING_SYMBOLS))
         api.llama_sampler_chain_add(chain, gsampler)
+
+    def _refuse(exc: Exception) -> Exception:
+        api.llama_sampler_free(chain)
+        if beside:
+            api.llama_sampler_free(gsampler)
+        return exc
 
     # Repetition penalty applies to greedy and stochastic sampling alike.
     # Newer builds take the vocabulary size as a leading argument; _api dispatches
@@ -1159,14 +1176,12 @@ def _build_sampler(
     openai_active = penalty_freq != 0.0 or penalty_present != 0.0
     if (repeat_active or openai_active) and not api.has_penalties_sampler():
         if openai_active:
-            api.llama_sampler_free(chain)
-            raise UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG)
+            raise _refuse(UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG))
     elif repeat_active or openai_active:
         n_vocab = api.llama_vocab_n_tokens(vocab) if vocab else 0
         if not n_vocab and api.penalties_needs_n_vocab():
             if openai_active:
-                api.llama_sampler_free(chain)
-                raise UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG)
+                raise _refuse(UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG))
             from localm.debuglog import logger
             logger.warning(
                 "skipping the repetition-penalty sampler: this llama build "
@@ -1188,7 +1203,85 @@ def _build_sampler(
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(temperature))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_dist(seed))
 
+    if beside:
+        return _GrammarSampler(chain, gsampler)
     return chain
+
+
+class _GrammarSampler:
+    """A sampler chain with a grammar sampler kept beside it, sampled the way
+    llama.cpp's own server samples a grammar request: the chain picks a token
+    from the unmasked logits, the grammar checks that one token, and only a
+    token the grammar refuses makes the grammar mask the whole vocabulary
+    before the chain picks again from the same logits row.
+
+    A lazy grammar that has not triggered accepts every token, as it does as a
+    chain stage. Every returned token was accepted once by the chain and once
+    by the grammar; a refused token reaches neither (the chain resumes from a
+    clone taken before the pick). Owns both native samplers; free with
+    :meth:`free`. Not thread-safe."""
+
+    __slots__ = ("chain", "grammar", "_one", "_arr")
+
+    def __init__(self, chain: Any, grammar: Any) -> None:
+        from ._structs import LlamaTokenData, LlamaTokenDataArray
+        self.chain = chain
+        self.grammar = grammar
+        self._one = LlamaTokenData()
+        self._arr = LlamaTokenDataArray()
+
+    def allows(self, token: int) -> bool:
+        """Whether the grammar, in its current state, admits *token* next."""
+        one, arr = self._one, self._arr
+        one.id, one.logit, one.p = token, 1.0, 0.0
+        arr.data = ctypes.pointer(one)
+        arr.size, arr.selected, arr.sorted = 1, -1, False
+        api.llama_sampler_apply(self.grammar, ctypes.byref(arr))
+        return one.logit != float("-inf")
+
+    def sample(self, ctx: Any, idx: int) -> int:
+        """Sample and accept the next token from logits row *idx* of *ctx*.
+        Raises what the native calls raise (OSError for a native fault)."""
+        before = api.llama_sampler_clone(self.chain)
+        try:
+            token = api.llama_sampler_sample(self.chain, ctx, idx)
+            if self.allows(token):
+                api.llama_sampler_accept(self.grammar, token)
+                return token
+            params = api.llama_sampler_chain_default_params()
+            params.no_perf = True
+            masked = api.llama_sampler_chain_init(params)
+            api.llama_sampler_chain_add(masked, self.grammar)
+            api.llama_sampler_chain_add(masked, before)
+            try:
+                token = api.llama_sampler_sample(masked, ctx, idx)
+            finally:
+                api.llama_sampler_chain_remove(masked, 1)
+                api.llama_sampler_chain_remove(masked, 0)
+                api.llama_sampler_free(masked)
+            self.chain, before = before, self.chain
+            return token
+        finally:
+            api.llama_sampler_free(before)
+
+    def free(self) -> None:
+        api.llama_sampler_free(self.chain)
+        api.llama_sampler_free(self.grammar)
+
+
+def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
+    """Sample and accept the next token with a :func:`_build_sampler` result."""
+    if isinstance(sampler, _GrammarSampler):
+        return sampler.sample(ctx, idx)
+    return api.llama_sampler_sample(sampler, ctx, idx)
+
+
+def _free_sampler(sampler: Any) -> None:
+    """Free a :func:`_build_sampler` result."""
+    if isinstance(sampler, _GrammarSampler):
+        sampler.free()
+    else:
+        api.llama_sampler_free(sampler)
 
 
 # The exact, user-facing text for each way _apply_cpu_moe can decline to
@@ -2300,7 +2393,7 @@ class LlamaCpp:
                 self._tokenizer._vocab, grammar.encode(), b"root")
         if sampler is None:
             raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
-        api.llama_sampler_free(sampler)
+        _free_sampler(sampler)
 
     def _create_batch(self, tokens: list[int], start_pos: int, logits_at_last_only: bool = True) -> LlamaBatch:
         n = len(tokens)
@@ -2557,7 +2650,7 @@ class LlamaCpp:
                                 token, pending_token = pending_token, None
                                 emit, pending_emit = pending_emit, None
                             else:
-                                token = api.llama_sampler_sample(sampler, self._ctx_ptr, -1)
+                                token = _sample_token(sampler, self._ctx_ptr, -1)
                                 emit = None
                             eog = self._tokenizer.is_eog(token)
                             if emit is None:
@@ -2675,7 +2768,7 @@ class LlamaCpp:
                                         replacement = None
                                         verify_s = 0.0
                                         for i, draft in enumerate(drafts):
-                                            verified = api.llama_sampler_sample(sampler, self._ctx_ptr, i)
+                                            verified = _sample_token(sampler, self._ctx_ptr, i)
                                             if i == 0:
                                                 verify_s = clock() - verify_t0
                                             emits.append(
@@ -2838,7 +2931,7 @@ class LlamaCpp:
                             self._note_decode_rate(rate_steps, rate_s,
                                                    rate_depth / rate_steps)
                 if sampler is not None:
-                    api.llama_sampler_free(sampler)
+                    _free_sampler(sampler)
                 if scorer is not None:
                     scorer.close()
                 if source is not None:
@@ -3037,7 +3130,7 @@ class LlamaCpp:
                                 self.last_finish_reason = "error"
                                 break
                             pos += 1
-                            token = api.llama_sampler_sample(sampler, self._ctx_ptr, -1)
+                            token = _sample_token(sampler, self._ctx_ptr, -1)
                             eog = tokenizer.is_eog(token)
                             emit = (token if scorer is None or eog
                                     else scorer.score(self._ctx_ptr, -1, token))
@@ -3068,7 +3161,7 @@ class LlamaCpp:
                 raise
             finally:
                 if sampler is not None:
-                    api.llama_sampler_free(sampler)
+                    _free_sampler(sampler)
                 if scorer is not None:
                     scorer.close()
 
@@ -3461,7 +3554,7 @@ class LlamaCpp:
                             break
                         # No explicit accept: llama_sampler_sample() accepts
                         # internally (see the note in _generate).
-                        token = api.llama_sampler_sample(sampler, self._ctx_ptr, -1)
+                        token = _sample_token(sampler, self._ctx_ptr, -1)
                         eog = self._tokenizer.is_eog(token)
                         emit = (token if scorer is None or eog
                                 else scorer.score(self._ctx_ptr, -1, token))
@@ -3511,7 +3604,7 @@ class LlamaCpp:
                 raise
             finally:
                 if sampler is not None:
-                    api.llama_sampler_free(sampler)
+                    _free_sampler(sampler)
                 if scorer is not None:
                     scorer.close()
 
@@ -4108,7 +4201,7 @@ class LlamaCpp:
         try:
             scorer = self._logprob_scorer(logprobs)
         except BaseException:
-            api.llama_sampler_free(sampler)
+            _free_sampler(sampler)
             raise
         from localm.debuglog import logger
         from localm.inference.backends.base import stream_stop_requested
@@ -4120,7 +4213,7 @@ class LlamaCpp:
                                         scorer=scorer,
                                         timed=grammar is None and logprobs is None)
         except BaseException:
-            api.llama_sampler_free(sampler)
+            _free_sampler(sampler)
             if scorer is not None:
                 scorer.close()
             raise
