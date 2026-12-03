@@ -1821,7 +1821,7 @@ ws     ::= [ \t\n\r]*
         Yields (token, is_hidden) pairs where is_hidden=True means the token
         belongs to a tool-call block and should not be displayed.
         """
-        from localm.inference.tool_formats import parse_native_calls
+        from localm.inference.tool_formats import parse_native_calls, typed_json_open
         from ..parser import _object_end_from
         def _find_first(haystack, needles, offset=0):
             best = -1
@@ -1906,7 +1906,9 @@ ws     ::= [ \t\n\r]*
         def _native_end(haystack, closer):
             """Where the native call at the start of *haystack* ends: its end,
             or -1 while no valid reading of it has arrived (a closing tag inside
-            a value being written does not end it), or while a call without its
+            a value being written, or inside the JSON array or object a typed
+            value opened and has not closed, does not end it), or while a call
+            without its
             wrapper may still take a ``</tool_call>`` that has not fully
             arrived. The call is read again only when a *closer* arrived since
             the last read (``native_seen``)."""
@@ -1924,6 +1926,8 @@ ws     ::= [ \t\n\r]*
             if not (found.calls and found.calls[0].start == 0):
                 return -1
             call = found.calls[0]
+            if typed_json_open(call, haystack, schemas):
+                return -1
             if not call.tagged and not call.raw.endswith(_TC_CLOSE):
                 rest = haystack[call.end:].lstrip(" \t\r\n")
                 if _TC_CLOSE.startswith(rest):

@@ -399,6 +399,15 @@ class _ExecutionMixin:
             asked += 1
             answer, rewritten = self._ask_call_choice(nc, reply,
                                                       [c.name for c in covered])
+            again_repeated = [c for c in rewritten
+                              if getattr(getattr(c, "native", None), "repeated", "")]
+            rewritten = [c for c in rewritten if all(c is not r for r in again_repeated)]
+            not_again = "".join(
+                f" Your {c.name} call written again writes the "
+                f"{getattr(c.native, 'repeated', '')} "
+                "parameter again after a </parameter> not written on a line of its "
+                "own, so it did NOT run; write it again with each parameter once."
+                for c in again_repeated)
             gone = {id(c) for c in covered}
             dropped = ""
             if covered and answer != "A":
@@ -428,8 +437,13 @@ class _ExecutionMixin:
                 out = [*out[:i + len(rewritten)],
                        *(c for c in out[i + len(rewritten):] if id(c) not in gone)]
                 notes.append(f"[ambiguous call] You wrote the {call.name} call again: "
-                             "that call ran in its place." + dropped)
+                             "that call ran in its place." + dropped + not_again)
                 i += len(rewritten)
+            elif again_repeated:
+                del out[i]
+                out = [*out[:i], *(c for c in out[i:] if id(c) not in gone)]
+                notes.append(f"[ambiguous call] Your {call.name} call did NOT run."
+                             + not_again + dropped)
             else:
                 del out[i]
                 out = [*out[:i], *(c for c in out[i:] if id(c) not in gone)]

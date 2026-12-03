@@ -696,7 +696,53 @@ class TestARepeatedParameter:
     def test_a_repeat_in_a_reply_a_closing_tag_follows_is_still_asked_about(self):
         text = _REPEATED.rstrip("\n") + "\nB\n</parameter>\n</function>\n</tool_call>"
         calls = parse_tool_calls(text, NAMES)
-        assert len(calls) == 1 and _nc(calls[0]).alternative is not None
+        assert len(calls) == 1
+        nc = _nc(calls[0])
+        assert nc.args == {"path": "a.py"} and nc.repeated == "path"
+        assert nc.alternative is not None and nc.alternative.end == len(text)
+        assert nc.alternative.args == {
+            "path": "b.py", "content": "x = 1\n</parameter>\n</function>\n</tool_call>\nB"}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_long_run_of_repeats_never_raises_and_the_next_call_is_read(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n"
+                + "<parameter=path>\na</parameter>\n" * 3000
+                + "<parameter=content>\nZ\n</parameter>\n</function>\n</tool_call>\n" + _AFTER)
+        t0 = time.perf_counter()
+        found = tf.parse_native_calls(text, NAMES, strict=strict)
+        assert [(c.name, c.args) for c in found.calls] == [
+            ("write_file", {"path": "a"}), ("write_file", {"path": "c.py", "content": "y = 2"})]
+        alt = found.calls[0].alternative
+        assert alt is not None and alt.args == {"path": "a", "content": "Z"}
+        assert len(parse_tool_calls(text, NAMES, strict=strict)) == 2
+        assert unfinished_call(text, NAMES) == ""
+        Q.shorten_args(text)
+        assert time.perf_counter() - t0 < 10.0
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_further_repeats_give_b_from_the_last_repeat_on(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\nb.py</parameter>\n<parameter=path>\nc.py\n</parameter>\n"
+                "<parameter=content>\nZ\n</parameter>\n</function>\n</tool_call>\n" + _AFTER)
+        first, second = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert first.args == {"path": "a.py"}
+        assert first.alternative is not None
+        assert first.alternative.args == {"path": "c.py", "content": "Z"}
+        assert ("B is the call with the parameters from the last repeat on:\npath (4 "
+                "characters): c.py\ncontent") in tf.choice_message(first)
+        assert second.args == {"path": "c.py", "content": "y = 2"}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_call_the_second_reading_runs_over_is_named(self, strict):
+        text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\nb.py\n<tool_call>\n<function=write_file>\n<parameter=path>\n"
+                "c.py\n</parameter>\n<parameter=content>\nX\n</parameter>\n</function>\n</tool_call>")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert (nc.args, nc.repeated, nc.overrun) == ({"path": "a.py"}, "path", "path")
+        said = ("The path value of B holds <function=write_file>, the head of another call "
+                "or parameter")
+        assert said in tf.ambiguity_note(nc) and said in tf.choice_message(nc)
+        assert "does NOT run in either reading" in tf.ambiguity_note(nc)
 
     @pytest.mark.parametrize("strict", [True, False])
     def test_after_the_template_end_a_repeated_parameter_is_still_asked_about(self, strict):
@@ -712,12 +758,12 @@ class TestARepeatedParameter:
         assert msg.startswith("[ambiguous call] Nothing ran. Your edit_file call writes the "
                               "path parameter again")
         assert "A is the call with the parameters before that repeat:\npath" in msg
-        assert "B is the call with the parameters from the repeat on:\npath" in msg
+        assert "B is the call with the parameters from the last repeat on:\npath" in msg
         assert "new (5 characters): x = 2" in msg
         assert tf.needs_choice(nc, ["read_file"])
         b = tf.apply_choice([nc], 0, "B")[0]
         assert b.args == {"path": "a.py", "old": "x = 1", "new": "x = 2"}
-        assert b.end == nc.end and not b.open_reading
+        assert b.end == nc.end and not b.open_reading and b.repeated == ""
 
     def test_a_read_only_call_runs_its_first_reading_with_a_note(self):
         text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
@@ -756,6 +802,19 @@ class TestARepeatedParameter:
         assert not (tmp_path / "a.py").exists() and not (tmp_path / "b.py").exists()
         assert (tmp_path / "c.py").read_text() == "y = 2"
         assert any("did NOT run" in s for s in _sent(agent))
+
+    def test_an_answer_that_repeats_again_does_not_run_and_the_model_is_told(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._refresh_tool_format()
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>\nz.py\n</parameter>\n"
+            "<parameter=content>\nBAD</parameter>\n<parameter=content>\nGOOD\n</parameter>\n"
+            "</function>\n</tool_call>")
+        _run_strict(agent, [_STUTTER, "Done."])
+        assert not (tmp_path / "z.py").exists() and not (tmp_path / "a.py").exists()
+        assert any("Your edit_file call did NOT run. Your write_file call written again "
+                   "writes the content parameter again" in s for s in _sent(agent))
 
     def test_history_keeps_an_open_reply_as_written(self, tmp_path):
         agent = _make_agent(tmp_path)
@@ -825,14 +884,23 @@ class TestATypedValueIsReadByItsJson:
         big = json.dumps(["x" * 100 + "</parameter></function>"] * 2000)
         text = ("<tool_call>\n<function=t>\n<parameter=items>\n" + big
                 + "\n</parameter>\n</function>\n</tool_call>")
-        t0 = time.perf_counter()
-        calls = tf.parse_native_calls(text, None, _ARRAY, strict=True).calls
-        assert len(calls) == 1 and len(calls[0].args["items"]) == 2000
-        assert time.perf_counter() - t0 < 2.0
+        decoded = []
+        real = tf._JSON_DECODER.raw_decode
 
-    def test_the_live_display_hides_it(self):
-        text = "Noting.\n" + _NOTE_CALL + "\nDone."
-        pieces = [text[i:i + 5] for i in range(0, len(text), 5)]
+        def counting(s, idx=0):
+            decoded.append(idx)
+            return real(s, idx)
+        with patch.object(tf._JSON_DECODER, "raw_decode", side_effect=counting):
+            calls = tf.parse_native_calls(text, None, _ARRAY, strict=True).calls
+        assert len(calls) == 1 and len(calls[0].args["items"]) == 2000
+        assert len(decoded) == 1
+
+    @pytest.mark.parametrize("step", [1, 2, 5])
+    def test_the_live_display_hides_it(self, step):
+        call = _NOTE_CALL.replace(json.dumps(_NOTE_ITEMS), json.dumps(
+            ["a</parameter></function></tool_call>b", *_NOTE_ITEMS]))
+        text = "Noting.\n" + call + "\nDone."
+        pieces = [text[i:i + step] for i in range(0, len(text), step)]
         shown = "".join(t for t, hidden in _ContextMixin._stream_hiding_tool_calls(
             iter(pieces), tool_names={"note"}, schemas={"note": _NOTE.parameters})
             if not hidden)
