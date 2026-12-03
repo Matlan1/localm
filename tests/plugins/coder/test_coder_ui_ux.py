@@ -518,12 +518,15 @@ class TestReviewFindings:
         prompts = []
         monkeypatch.setattr(display.console, "input",
                             lambda prompt="": prompts.append(str(prompt)) or "n")
-        call = ToolCall(name="patch_file", args={"path": "b.py", "diff": "--- a\n+++ b\n"},
+        (tmp_path / "b.py").write_text("x = 1\n", encoding="utf-8")
+        diff = "--- a/b.py\n+++ b/b.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+        call = ToolCall(name="patch_file", args={"path": "b.py", "diff": diff},
                         raw="", start=0, end=0)
         with patch.object(display.console, "print"):
             agent._execute_tool(call, interactive=True)
         assert prompts and "f=full diff" not in prompts[0]
         assert display._last_diff_preview is None
+        assert (tmp_path / "b.py").read_text(encoding="utf-8") == "x = 1\n"
 
     def test_rejection_event_summary_is_the_literal_the_gui_matches(self, tmp_path, monkeypatch):
         agent = _make_agent(tmp_path, auto_approve=False)

@@ -303,12 +303,13 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
     )
 
 
-def tool_write_file(cwd: Path, path: str, content: str,
-                    _restricted: bool = True) -> ToolResult:
+def _plan_write(cwd: Path, path: str, content: str):
+    """``(p, existed, before, rel)`` for a ``write_file`` call, or the error it
+    answers with. Writes nothing."""
     try:
         p = _confine(cwd, path)
     except PermissionError as e:
-        return ToolResult.error(str(e))
+        return str(e)
     existed = p.exists()
     before = ""
     if existed:
@@ -316,10 +317,30 @@ def tool_write_file(cwd: Path, path: str, content: str,
             before = p.read_text(encoding="utf-8", errors="replace")
         except Exception:
             before = ""
-    rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
-        return ToolResult.error(_write_refusal(rel, existed, broken))
+        return _write_refusal(rel, existed, broken)
+    return p, existed, before, rel
+
+
+def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
+    """Why a ``write_file`` call is certain to be refused, in the words the
+    tool itself would answer with, or None when it can run. Writes nothing
+    (``edit_call_refusal``)."""
+    path, content = args.get("path"), args.get("content")
+    if not isinstance(path, str) or not isinstance(content, str):
+        return None
+    plan = _plan_write(cwd, path, content)
+    return plan if isinstance(plan, str) else None
+
+
+def tool_write_file(cwd: Path, path: str, content: str,
+                    _restricted: bool = True) -> ToolResult:
+    plan = _plan_write(cwd, path, content)
+    if isinstance(plan, str):
+        return ToolResult.error(plan)
+    p, existed, before, rel = plan
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -1033,6 +1054,51 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
+def _plan_patch(cwd: Path, path: str, diff: str):
+    """``(p, raw, original, patched)`` for a ``patch_file`` call, or the
+    error it answers with. Writes nothing."""
+    from .._patch import apply_diff, PatchError
+
+    try:
+        p = _confine(cwd, path)
+    except PermissionError as e:
+        return str(e)
+    if not p.exists():
+        return f"File not found: {p}"
+    if not p.is_file():
+        return f"Not a file: {p}"
+    try:
+        raw = _read_raw(p)
+    except Exception as e:
+        return str(e)
+    original = _EOL_RE.sub("\n", raw)
+    try:
+        patched = apply_diff(original, diff)
+    except PatchError as e:
+        return str(e)
+    except Exception as e:
+        return f"Unexpected patch error: {e}"
+    broken = _broken_by_edit(p, original, patched)
+    if broken:
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+        return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
+                f"{broken}. Check the indentation of the added lines, and that every "
+                "bracket, brace and string they open is closed.")
+    return p, raw, original, patched
+
+
+def patch_call_refusal(cwd: Path, args: dict) -> Optional[str]:
+    """Why a ``patch_file`` call is certain to be refused, in the words the
+    tool itself would answer with, or None when it can run. Writes nothing;
+    the check made before anyone is asked to approve the call
+    (``edit_call_refusal``)."""
+    path, diff = args.get("path"), args.get("diff")
+    if not isinstance(path, str) or not isinstance(diff, str):
+        return None
+    plan = _plan_patch(cwd, path, diff)
+    return plan if isinstance(plan, str) else None
+
+
 def tool_patch_file(cwd: Path, path: str, diff: str,
                     _restricted: bool = True) -> ToolResult:
     """
@@ -1052,37 +1118,10 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     Line numbers in ``@@`` headers are used as hints only - minor off-by-one
     errors are tolerated.  Always read the file before generating the diff.
     """
-    from .._patch import apply_diff, PatchError
-
-    try:
-        p = _confine(cwd, path)
-    except PermissionError as e:
-        return ToolResult.error(str(e))
-    if not p.exists():
-        return ToolResult.error(f"File not found: {p}")
-    if not p.is_file():
-        return ToolResult.error(f"Not a file: {p}")
-
-    try:
-        raw = _read_raw(p)
-    except Exception as e:
-        return ToolResult.error(str(e))
-    original = _EOL_RE.sub("\n", raw)
-
-    try:
-        patched = apply_diff(original, diff)
-    except PatchError as e:
-        return ToolResult.error(str(e))
-    except Exception as e:
-        return ToolResult.error(f"Unexpected patch error: {e}")
-
-    broken = _broken_by_edit(p, original, patched)
-    if broken:
-        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-        return ToolResult.error(
-            f"Patch NOT applied - {rel} is unchanged: the result would have a "
-            f"{broken}. Check the indentation of the added lines, and that every "
-            "bracket, brace and string they open is closed.")
+    plan = _plan_patch(cwd, path, diff)
+    if isinstance(plan, str):
+        return ToolResult.error(plan)
+    p, raw, original, patched = plan
 
     try:
         _write_keeping_eol(p, raw, patched)

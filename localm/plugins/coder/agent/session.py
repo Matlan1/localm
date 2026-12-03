@@ -41,6 +41,7 @@ class _Reflection:
 _reflections: list[_Reflection] = []
 _reflections_lock = threading.Lock()
 _abandoning = threading.Event()
+_close_claim_lock = threading.Lock()
 
 
 def _live_reflections() -> list[_Reflection]:
@@ -368,8 +369,14 @@ class _SessionMixin:
           ``full`` mode, except for a restricted session.
 
         Returns the path of the Markdown file, or None.
-        Called automatically by the CLI's ``finally`` block.
+        Called automatically by the CLI's ``finally`` block. Runs once: a
+        later call returns None, so a session closed twice starts no second
+        reflection and writes nothing to the closed audit file.
         """
+        with _close_claim_lock:
+            if getattr(self, "_close_claimed", False):
+                return None
+            self._close_claimed = True
         try:
             self._maybe_store_episode()
         finally:

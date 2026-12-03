@@ -499,6 +499,8 @@ marked.setOptions({ breaks: true });
  *  Handles a still-open block during streaming. */
 export function splitThink(text) {
   const src = text || "";
+  const lone = splitLoneClose(src);
+  if (lone) return { think: lone.think.trim(), open: false, rest: lone.rest };
   const b = findThinkBlock(src, 0);
   if (!b) return { think: null, open: false, rest: src };
   return {
@@ -514,6 +516,11 @@ export function splitThink(text) {
  *  and "Thoughts" once it answers. `ended` closes the block for a turn that is
  *  over without having answered. */
 export function liveThinkText(reasoning, content, ended = false) {
+  const lone = splitLoneClose(content || "");
+  if (lone) {
+    reasoning = [reasoning, lone.think.trim()].filter(Boolean).join("\n");
+    content = lone.rest.replace(/^\s+/, "");
+  }
   if (!reasoning) return content;
   const open = "<think>\n" + reasoning;
   return content || ended ? open + "\n</think>\n" + (content || "") : open;
@@ -551,10 +558,34 @@ function findThinkBlock(src, from) {
   return null;
 }
 
+/** A reply whose reasoning the model ended with a `</think>` it never opened
+ *  (its template opens the reasoning for it, or it left the opening marker out):
+ *  {think, rest} split at the last such close that starts its line and stands
+ *  outside code, before any `<think>`; null when there is none. A close within
+ *  a line of text is a mention. The rule of textnorm.LoneThinkClose, with
+ *  maskCode's code spans: an inline span here needs its closing backticks,
+ *  where the server, reading a stream, holds an unclosed one open until a
+ *  blank line. */
+export function splitLoneClose(src) {
+  const masked = maskCode(src);
+  const opener = masked.indexOf("<think>");
+  const head = opener < 0 ? masked : masked.slice(0, opener);
+  const closes = [];
+  for (let i = head.indexOf("</think>"); i >= 0; i = head.indexOf("</think>", i + 8)) {
+    if (/^[ \t]*$/.test(src.slice(src.lastIndexOf("\n", i - 1) + 1, i))) closes.push(i);
+  }
+  if (!closes.length) return null;
+  let think = "";
+  let last = 0;
+  for (const i of closes) { think += src.slice(last, i); last = i + 8; }
+  return { think, rest: src.slice(last) };
+}
+
 /** Reply text with reasoning blocks removed - what gets sent back to the
  *  model on later turns. */
 export function stripThink(text) {
-  const src = text || "";
+  const lone = splitLoneClose(text || "");
+  const src = lone ? lone.rest : (text || "");
   let out = "";
   let last = 0;
   for (let b = findThinkBlock(src, 0); b; b = findThinkBlock(src, last)) {

@@ -553,6 +553,8 @@ class AuditLog:
         self._path = _sessions_dir() / filename
         self._turn = 0
         self._warned_write_fail = False  # warn once, not per line, on write failure
+        self._close_lock = threading.Lock()
+        self._close_started = False
         self._fh = open(self._path, "a", encoding="utf-8")  # noqa: SIM115
         self._write("system", {"msg": "session started"})
 
@@ -605,6 +607,14 @@ class AuditLog:
             for e in (episodes or [])]})
 
     def close(self) -> None:
+        """Write the "session ended" record and close the file, once. A second
+        close does nothing: the file is already closed, and writing to it would
+        log a failed write for a trail that is complete. A write that fails
+        for another reason still warns (``_write``)."""
+        with self._close_lock:
+            if self._close_started:
+                return
+            self._close_started = True
         try:
             self._write("system", {"msg": "session ended"})
             self._fh.close()
