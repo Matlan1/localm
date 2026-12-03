@@ -944,6 +944,8 @@ class _LoopMixin:
 
         def _add_assistant(self, content) -> None: ...
 
+        def _without_lone_reasoning(self, text: str) -> str: ...
+
         def _emit(self, event_type: str, **data) -> None: ...
 
         def _record_typed_request(self, text: str) -> None: ...
@@ -1629,7 +1631,7 @@ class _LoopMixin:
             if not self._last_run_ok and not self._user_stopped:
                 self._had_any_failure = True
 
-        return strip_provenance_tags(final_response)
+        return strip_provenance_tags(self._without_lone_reasoning(final_response))
 
     def _arm_forced_call(self, but_not=()) -> bool:
         """Hold the next turn of this task to a tool call, to none of *but_not*.

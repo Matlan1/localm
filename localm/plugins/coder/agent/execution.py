@@ -237,6 +237,22 @@ _UNREAD = (" and its tool is named in text that did not come from the user and "
            "holds more calls than are read")
 _FOREIGN = (_QUOTED, _UNREAD)
 _IN_REASONING = " and stands only in the reasoning of the reply"
+# A value that only stands for one: an ellipsis.
+_PLACEHOLDER_RE = re.compile(r"\s*(?:\.{3,}|…+)\s*")
+
+
+def _placeholder_args(call) -> list[str]:
+    """The arguments of *call*, a loosely written call or one in the reply's
+    reasoning, whose value is only an ellipsis: such a call describes the shape
+    of a call, it is none. A call written in the session's tool-call format
+    keeps a value of ``...`` (a Python stub body is one)."""
+    if not isinstance(call, ToolCall) or not (call.lenient or call.in_reasoning):
+        return []
+    args = call.args if isinstance(call.args, dict) else {}
+    return [k for k, v in args.items()
+            if isinstance(v, str) and _PLACEHOLDER_RE.fullmatch(v)]
+
+
 # The most lines of one tool's output a --verbose run prints.
 _PROGRESS_OUTPUT_LINES = 40
 
@@ -1623,9 +1639,20 @@ class _ExecutionMixin:
         """Why *call* is certain to be refused whatever the user answers, in the
         words the tool itself would answer with, or None. Checked before anyone
         is asked to approve the call."""
+        held = _placeholder_args(call)
+        if held:
+            return (f"{call.name} was not run: {', '.join(held)} holds only '...', "
+                    "which stands for a value and is none. Write the call with the "
+                    "real values.")
         if call.name in ("edit_file", "edit_files"):
             from ..tools.files import edit_call_refusal
             return edit_call_refusal(self.cwd, call.name, call.args)
+        if call.name == "patch_file":
+            from ..tools.files import patch_call_refusal
+            return patch_call_refusal(self.cwd, call.args)
+        if call.name == "write_file":
+            from ..tools.files import write_call_refusal
+            return write_call_refusal(self.cwd, call.args)
         if call.name == "spawn_agent_background":
             from ..tools.agents import background_terminal_refusal
             return background_terminal_refusal(self)
@@ -1652,7 +1679,8 @@ class _ExecutionMixin:
         found = []
         for call in calls:
             tool_def = _agent.TOOL_REGISTRY.get(call.name)
-            if not isinstance(call, ToolCall) or not call.lenient or tool_def is None:
+            if (not isinstance(call, ToolCall) or not call.lenient or tool_def is None
+                    or _placeholder_args(call)):
                 continue
             runs_code = getattr(tool_def, "executes_project_code", False) is True
             if self.patch_mode and call.name in _PATCH_MODE_ELIGIBLE_TOOLS:

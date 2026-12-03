@@ -968,6 +968,76 @@ def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]
     return "".join(content), "".join(reasoning)
 
 
+_THINK_TAG_RE = re.compile(r"</?think>")
+
+
+class LoneThinkClose:
+    """Finds, in an answer text streamed piece by piece (its think blocks
+    already split off), each ``</think>`` that no ``<think>`` opened and that
+    stands outside code: a model whose template opens its reasoning for it, or
+    that left its opening marker out, ends its reasoning with such a close, so
+    the answer text before it is reasoning.
+
+    :meth:`feed` returns the piece as ``(text, lone)`` parts in order: text
+    parts with ``lone`` False, and each lone close as its tag with ``lone``
+    True. A tail that may begin a tag is held until the next piece settles it;
+    :meth:`flush` releases it at the end. The parts do not depend on how the
+    text is cut into pieces."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._code = _CodeState()
+        self._open = False
+
+    def _text(self, text: str, out: list[tuple[str, bool]]) -> None:
+        if text:
+            out.append((text, False))
+            self._code.advance(text)
+
+    def feed(self, piece: str) -> list[tuple[str, bool]]:
+        self._buf += piece
+        out: list[tuple[str, bool]] = []
+        while True:
+            m = _THINK_TAG_RE.search(self._buf)
+            if m is None:
+                hold = max(_held_tag_suffix(self._buf, _THINK_OPEN),
+                           _held_tag_suffix(self._buf, _THINK_CLOSE))
+                self._text(self._buf[:len(self._buf) - hold], out)
+                self._buf = self._buf[len(self._buf) - hold:]
+                return out
+            self._text(self._buf[:m.start()], out)
+            tag, self._buf = m.group(), self._buf[m.end():]
+            if self._code.in_code():
+                self._text(tag, out)
+            elif tag == _THINK_OPEN:
+                self._open = True
+                self._text(tag, out)
+            elif self._open:
+                self._open = False
+                self._text(tag, out)
+            else:
+                out.append((tag, True))
+
+    def flush(self) -> list[tuple[str, bool]]:
+        out: list[tuple[str, bool]] = []
+        self._text(self._buf, out)
+        self._buf = ""
+        return out
+
+
+def lone_think_end(text: str) -> int:
+    """Where the answer starts in *text*, an answer text with its think blocks
+    already split off: the end of its last lone ``</think>``
+    (:class:`LoneThinkClose`), or 0 when it has none."""
+    finder = LoneThinkClose()
+    end = pos = 0
+    for part, lone in finder.feed(text) + finder.flush():
+        pos += len(part)
+        if lone:
+            end = pos
+    return end
+
+
 ASR_MARKER = "<asr_text>"
 _ASR_LANGUAGE_RE = re.compile(r"language [^<\n]{0,40}" + re.escape(ASR_MARKER))
 

@@ -288,6 +288,17 @@ class _TerminalReply:
             self._at_line_start = self._reasoning_ended_nl
         print_reasoning_token(piece)
 
+    def reasoning_end(self) -> None:
+        """The model ended its reasoning with a close it never opened
+        (``textnorm.LoneThinkClose``): the text shown since the label was
+        reasoning, and the answer follows."""
+        self._spinner.stop()
+        self._label()
+        if not self._at_line_start:
+            console.print()
+        print_reasoning_token("(the text above was reasoning)\n")
+        self._at_line_start = True
+
     def tool_progress(self, label: str, detail: str = "") -> None:
         if not self._at_line_start:
             console.print()
@@ -2830,11 +2841,18 @@ ws     ::= [ \t\n\r]*
 
     def _stream_and_record(self, messages: list[dict], *, on_token, on_reasoning,
                            on_interrupt=None, on_status=None,
-                           on_tool_progress=None) -> str:
+                           on_tool_progress=None, on_reasoning_end=None) -> str:
         """
         Consume backend.chat_stream, hiding tool-call blocks from *on_token*,
         routing reasoning deltas to *on_reasoning*, honouring a mid-stream stop
         request, then recording usage/audit.
+
+        *on_reasoning_end*, when given, is called in place of passing a lone
+        ``</think>`` of the shown text to *on_token* (``textnorm.LoneThinkClose``),
+        for a surface that cannot take back the text it already showed. Without
+        it the tag is passed on, for a surface that re-reads the whole text.
+        Either way the reasoning before it is kept out of the history
+        (``_without_lone_reasoning``).
 
         Shared by ``_call_llm``'s event-sink and interactive branches, so the
         tool-call hiding applies to the terminal and the GUI alike.
@@ -2917,7 +2935,23 @@ ws     ::= [ \t\n\r]*
                         on_tool_progress(*progress)
 
         from localm.textguard import ProvenanceTagScrubber
+        from localm.textnorm import LoneThinkClose
         shown = ProvenanceTagScrubber()
+        closes = LoneThinkClose() if on_reasoning_end is not None else None
+        self._lone_reasoning = ""
+        read: list[tuple[str, bool]] = []
+
+        def _show(parts: list[tuple[str, bool]]) -> None:
+            for part, lone in parts:
+                if lone:
+                    on_reasoning_end()
+                elif part:
+                    on_token(part)
+
+        def _visible(text: str) -> None:
+            if text:
+                _show([(text, False)] if closes is None else closes.feed(text))
+
         try:
             # _llm_kwargs, not raw gen_kwargs: every dispatch branch gets the lazy
             # tool-call grammar through this shared helper.
@@ -2927,15 +2961,14 @@ ws     ::= [ \t\n\r]*
                 schemas=schemas,
             ):
                 full += piece
+                read.append((piece, hidden))
                 if not hidden:
-                    visible = shown.feed(piece)
-                    if visible:
-                        on_token(visible)
+                    _visible(shown.feed(piece))
                 if self.stop_pending:
                     break
-            rest = shown.finish()
-            if rest:
-                on_token(rest)
+            _visible(shown.finish())
+            if closes is not None:
+                _show(closes.flush())
         except KeyboardInterrupt:
             if on_interrupt is None:
                 raise
@@ -2946,6 +2979,7 @@ ws     ::= [ \t\n\r]*
                 close()
             self._reply_finish = "" if stopped_early else _finish_reason(self.backend)
             self._note_dropped_grammar()
+            self._note_lone_reasoning(read)
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -3006,6 +3040,7 @@ ws     ::= [ \t\n\r]*
                             on_interrupt=_on_interrupt,
                             on_status=terminal.status,
                             on_tool_progress=terminal.tool_progress,
+                            on_reasoning_end=terminal.reasoning_end,
                         )
                     finally:
                         terminal.finish()
@@ -3036,6 +3071,10 @@ ws     ::= [ \t\n\r]*
                     result = self.backend.chat(messages, **self._llm_kwargs())
                     self._reply_finish = _finish_reason(self.backend)
                     self._note_dropped_grammar()
+                    self._note_lone_reasoning(list(self._stream_hiding_tool_calls(
+                        iter([result]),
+                        tool_names=set(_agent.TOOL_REGISTRY) - self.disabled_tools,
+                        schemas=self._call_schemas())))
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     reasoning = getattr(self.backend, "last_reasoning", "") or ""
@@ -3205,7 +3244,26 @@ ws     ::= [ \t\n\r]*
         if not content.startswith("<tool_result"):
             self._audit.user(content)
 
+    def _note_lone_reasoning(self, read: list[tuple[str, bool]]) -> None:
+        """Keep the start of the reply just read that is reasoning, ended by a
+        lone ``</think>`` (``textnorm.lone_think_end``), from its ``(piece,
+        hidden)`` parts (``_stream_hiding_tool_calls``): a tag inside a call is
+        text of that call, never a close."""
+        from localm.textnorm import lone_think_end
+        shown = "".join(" " * len(piece) if hidden else piece for piece, hidden in read)
+        self._lone_reasoning = "".join(piece for piece, _ in read)[:lone_think_end(shown)]
+
+    def _without_lone_reasoning(self, text: str) -> str:
+        """*text* without the reasoning the reply just read starts with
+        (``_note_lone_reasoning``), when it starts with it: what the history and
+        the run's answer keep, as for reasoning in a think block."""
+        lone = getattr(self, "_lone_reasoning", "")
+        if lone and isinstance(text, str) and text.startswith(lone):
+            return text[len(lone):].lstrip()
+        return text
+
     def _add_assistant(self, content: str) -> None:
+        content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
 
     def context_chars(self) -> int:
