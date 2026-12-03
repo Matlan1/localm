@@ -142,6 +142,31 @@ _RE_NAME_KEY = re.compile(r"""["']name["']\s*:""")
 _RE_ARGS_KEY = re.compile(r"""["'](?:args|arguments|parameters)["']\s*:""")
 
 
+_RE_HEAD_FRAGMENT = re.compile(
+    r'\{\s*"(?:n(?:a(?:m(?:e(?:"\s*(?::\s*(?:"[A-Za-z0-9_.-]{0,64})?)?)?)?)?)?)?\Z'
+    r"|<function=[A-Za-z0-9_.-]{0,64}\Z")
+
+
+def call_head_fragment_start(text: str) -> int:
+    """Where *text* ends in the first part of a tool call's head that has not
+    reached the tool's name (``{"nam``, ``{"name": "wri``, ``<function=wr``, or
+    a reply that is only ``{``), else -1. Outside code, so a call shown in an
+    answer is not one."""
+    stripped = (text or "").rstrip()
+    if stripped.lstrip() == "{":
+        return stripped.index("{")
+    m = _RE_HEAD_FRAGMENT.search(stripped)
+    if m is None or _in_spans(_code_spans(stripped), m.start()):
+        return -1
+    return m.start()
+
+
+def call_head_fragment(text: str) -> bool:
+    """Whether *text* ends in a call head that has not reached the tool's name
+    (:func:`call_head_fragment_start`)."""
+    return call_head_fragment_start(text) >= 0
+
+
 def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool:
     """True when *text* looks like a botched tool call - a tool-call marker or
     fence, or a JSON object carrying both a name and an args field - even
@@ -166,6 +191,8 @@ def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool
     if "<function=" in text and native_attempt(text, tool_names, _code_spans(text)):
         return True
     if _RE_NAME_KEY.search(text) and _RE_ARGS_KEY.search(text):
+        return True
+    if call_head_fragment(text):
         return True
     if tool_names:
         names = "|".join(re.escape(n) for n in tool_names)
