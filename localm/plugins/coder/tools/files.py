@@ -320,7 +320,7 @@ def _plan_write(cwd: Path, path: str, content: str):
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
-        return _write_refusal(rel, existed, broken)
+        return _write_refusal(rel, existed, broken, content)
     return p, existed, before, rel
 
 
@@ -683,16 +683,82 @@ def _with_cut_notes(result: ToolResult, changes: list) -> ToolResult:
                               changes=result.changes)
 
 
-def _write_refusal(rel, existed: bool, reason: str) -> str:
+_INDENT_ERROR_MARKERS = ("unexpected indent", "expected an indented block",
+                         "unindent does not match", "inconsistent use of tabs",
+                         "indentationerror", "taberror")
+
+# What to do about a parser message whose cure is certain, by a lower-case piece
+# of the message.
+_KNOWN_FIXES = (
+    ("parameter without a default follows parameter with a default",
+     "Put the parameters without a default before those with one, "
+     "e.g. `def f(a, b=1)`."),
+    ("non-default argument follows default argument",
+     "Put the parameters without a default before those with one, "
+     "e.g. `def f(a, b=1)`."),
+    ("positional argument follows keyword argument",
+     "Put the positional arguments before the keyword arguments, "
+     "e.g. `f(1, x=2)`."),
+)
+
+_ERROR_LINE_RE = re.compile(r"\bline (\d+)")
+
+# The words each refusing site uses for the text it asks the model to correct.
+_ADVICE_SUBJECTS = {"edit": "`new`", "edits": "each `new`",
+                    "patch": "the added lines", "write": "the content"}
+
+
+def _refusal_advice(reason: str, text: str, site: str) -> str:
+    """What to tell the model to fix after a change was refused, chosen by the
+    error in *reason* (a :func:`_refusal_reason` text) and not by a fixed
+    guess. *text* is the file as the change would have left it, *site* one of
+    ``edit``, ``edits``, ``patch`` or ``write``.
+
+    An indentation error gets the indentation advice, an unclosed bracket or
+    string the closing advice (for ``write`` with the JSON escaping of the
+    ``content`` string), any other error the line it is on and, where the cure
+    is certain, the cure. Nothing is said about indentation or brackets for an
+    error that is about neither."""
+    low = reason.lower()
+    subject = _ADVICE_SUBJECTS[site]
+    tip = (" Make a change that spans several lines (a new block and its body) "
+           "in one edit." if site == "edit" else "")
+    resend = " Send the whole file again." if site == "write" else ""
+    if low.startswith("cut-off ending") or any(m in low for m in _END_OF_INPUT_MARKERS):
+        if site == "write":
+            return (
+                "The content stopped early: inside the JSON `content` string a "
+                'double quote must be written as \\" and a backslash as \\\\, '
+                "because an unescaped quote ends the string there. Send the whole "
+                "file again, complete, with every bracket, brace and string closed.")
+        return ("Check that every bracket, brace and string you open is closed."
+                + tip)
+    if any(m in low for m in _INDENT_ERROR_MARKERS):
+        return (f"Check the indentation of {subject} against the lines around it."
+                + tip + resend)
+    parts = []
+    m = _ERROR_LINE_RE.search(reason)
+    if m:
+        number = int(m.group(1))
+        lines = text.split("\n")
+        if 1 <= number <= len(lines):
+            parts.append(f"The error is on line {number}: `{lines[number - 1].strip()}`.")
+    for marker, fix in _KNOWN_FIXES:
+        if marker in low:
+            parts.append(fix)
+            break
+    else:
+        parts.append("Correct that error in the text you send.")
+    return " ".join(parts) + resend
+
+
+def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
     """The error for a write_file call refused because the new content would
     end cut off or break the file's syntax."""
     state = "is unchanged" if existed else "was not created"
     return (
         f"write_file NOT applied - {rel} {state}: the content would have a "
-        f"{reason}. The content stopped early: inside the JSON `content` string "
-        'a double quote must be written as \\" and a backslash as \\\\, because '
-        "an unescaped quote ends the string there. Send the whole file again, "
-        "complete, with every bracket, brace and string closed.")
+        f"{reason}. " + _refusal_advice(reason, content, "write"))
 
 
 def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
@@ -702,10 +768,8 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     span = new.count("\n")
     return (
         f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
-        "Check the indentation of `new` against the lines around it, that every "
-        "bracket, brace and string it opens is closed, and make a "
-        "change that spans several lines (a new block and its body) in one edit. "
-        "The edited region would have read:\n"
+        + _refusal_advice(warn, after, "edit")
+        + " The edited region would have read:\n"
         + _numbered_region(after, line - 2, line + span + 2)
     )
 
@@ -975,9 +1039,7 @@ def plan_edit_files(cwd: Path, edits: object,
         if broken:
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             return (f"Edits NOT applied - no file was changed: {rel} would have a "
-                    f"{broken}. Check the indentation of each `new` against the lines "
-                    "around it, and that every bracket, brace and string it opens is "
-                    "closed.")
+                    f"{broken}. " + _refusal_advice(broken, current[p], "edits"))
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
 
 
@@ -1082,8 +1144,7 @@ def _plan_patch(cwd: Path, path: str, diff: str):
     if broken:
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
-                f"{broken}. Check the indentation of the added lines, and that every "
-                "bracket, brace and string they open is closed.")
+                f"{broken}. " + _refusal_advice(broken, patched, "patch"))
     return p, raw, original, patched
 
 
