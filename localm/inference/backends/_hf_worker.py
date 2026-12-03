@@ -1343,6 +1343,31 @@ def _reply_stops(tokenizer, processor, eos_ids: set) -> tuple[frozenset, frozens
                               _chat_template_text(tokenizer, processor))
 
 
+def _decode_drops(tokenizer) -> Optional[frozenset]:
+    """The special token ids a reply's text leaves out: every special token of
+    the vocabulary but the turn openers (``textnorm.TURN_OPENERS``), which stay
+    in the text for textnorm, as the GGUF backend's text keeps them. None when
+    the tokenizer's special tokens cannot be read (logged); the reply then
+    leaves every special token out."""
+    from localm.textnorm import TURN_OPENERS
+    try:
+        special = {int(i) for i in (getattr(tokenizer, "all_special_ids", None) or [])}
+        for i, token in dict(getattr(tokenizer, "added_tokens_decoder", None) or {}).items():
+            if getattr(token, "special", False):
+                special.add(int(i))
+        keep = set()
+        for marker in TURN_OPENERS:
+            ids = list(tokenizer.encode(marker, add_special_tokens=False))
+            if len(ids) == 1 and int(ids[0]) in special:
+                keep.add(int(ids[0]))
+    except Exception as exc:
+        logger.warning("hf chat: the tokenizer's special tokens could not be read (%s: %s); "
+                       "the reply text leaves every special token out, turn openers included",
+                       type(exc).__name__, exc)
+        return None
+    return frozenset(special - keep)
+
+
 class _StopTokenCriteria:
     """Duck-typed transformers StoppingCriteria (see :class:`_CancelCriteria`)
     that ends generation once the newest token is one of *stop_ids*."""
@@ -1360,11 +1385,13 @@ class _StopTokenCriteria:
 class _StopTokenStreamer:
     """The streamer generate() writes to: passes the prompt (its first
     ``put``) to *inner* whole, then every generated token up to, not including,
-    the first of *stop_ids*, and nothing after it."""
+    the first of *stop_ids*, and nothing after it, leaving out the tokens in
+    *drop_ids*."""
 
-    def __init__(self, inner, stop_ids: frozenset) -> None:
+    def __init__(self, inner, stop_ids: frozenset, drop_ids: frozenset = frozenset()) -> None:
         self._inner = inner
         self._stop_ids = stop_ids
+        self._drop_ids = drop_ids
         self._prompt = True
         self._stopped = False
 
@@ -1376,13 +1403,18 @@ class _StopTokenStreamer:
         if self._stopped:
             return
         flat = value[0] if len(value.shape) > 1 else value
-        for i, token in enumerate(flat.tolist()):
-            if int(token) in self._stop_ids:
+        tokens = [int(t) for t in flat.tolist()]
+        kept: list[int] = []
+        for token in tokens:
+            if token in self._stop_ids:
                 self._stopped = True
-                if i:
-                    self._inner.put(flat[:i])
-                return
-        self._inner.put(value)
+                break
+            if token not in self._drop_ids:
+                kept.append(token)
+        if kept == tokens:
+            self._inner.put(value)
+        elif kept:
+            self._inner.put(flat.new_tensor(kept))
 
     def end(self) -> None:
         self._inner.end()
@@ -1962,8 +1994,9 @@ class HFWorker:
         self._model = None
         self._processor = None     # AutoProcessor (multimodal)
         self._tokenizer = None     # AutoTokenizer fallback
-        # (stop_token_ids, text_stops) of the loaded model, read on its first reply.
-        self._stops: Optional[tuple[frozenset, frozenset]] = None
+        # (stop_token_ids, text_stops, special ids the reply text leaves out) of
+        # the loaded model, read on its first reply.
+        self._stops: Optional[tuple[frozenset, frozenset, Optional[frozenset]]] = None
         self._is_multimodal = False
         self._supports_image = False
         self._supports_audio = False
@@ -2887,9 +2920,18 @@ class HFWorker:
         effective_max_new_tokens = _resolve_max_new_tokens(
             max_tokens, self.context_capacity, n_prompt)
 
+        eos_ids = _eos_token_ids(model, tokenizer)
+        stops = getattr(self, "_stops", None)
+        if stops is None:
+            stops = self._stops = (*_reply_stops(tokenizer, self._processor, eos_ids),
+                                   _decode_drops(tokenizer))
+        stop_ids, text_stops, drop_ids = stops
+
         # --- Streaming generation ---
+        # With drop_ids the streamer decodes special tokens and the stop streamer
+        # below leaves out all but the turn openers.
         streamer = TextIteratorStreamer(
-            tokenizer, skip_special_tokens=True, skip_prompt=True
+            tokenizer, skip_special_tokens=drop_ids is None, skip_prompt=True
         )
 
         if seed is not None:
@@ -2898,11 +2940,6 @@ class HFWorker:
 
         self.last_finish_reason = "stop"
         self.grammar_dropped = False
-        eos_ids = _eos_token_ids(model, tokenizer)
-        stops = getattr(self, "_stops", None)
-        if stops is None:
-            stops = self._stops = _reply_stops(tokenizer, self._processor, eos_ids)
-        stop_ids, text_stops = stops
         finish_observer = _FinishReasonObserver(eos_ids | stop_ids)
         criteria = StoppingCriteriaList([finish_observer])
         if stop_ids:
@@ -2914,7 +2951,7 @@ class HFWorker:
 
         gen_kwargs: dict = {
             **inputs,
-            "streamer": _StopTokenStreamer(streamer, stop_ids) if stop_ids else streamer,
+            "streamer": _StopTokenStreamer(streamer, stop_ids, drop_ids or frozenset()),
             "max_new_tokens": effective_max_new_tokens,
             "repetition_penalty": repeat_penalty,
             "stopping_criteria": criteria,

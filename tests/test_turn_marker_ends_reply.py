@@ -104,10 +104,12 @@ def test_the_hf_backend_ends_a_reply_at_a_text_marker_its_template_uses(tmp_path
     assert passes <= 8, "generation went on past the text stop"
 
 
-def test_a_call_the_hf_backend_writes_with_a_turn_marker_inside_never_runs(tmp_path):
+@pytest.mark.parametrize("special", [True, False], ids=["special-token", "as-text"])
+def test_a_call_the_hf_backend_writes_with_a_turn_marker_inside_never_runs(tmp_path, special):
     bigram = _hf()
     from localm.inference.backends._hf_worker import HFWorker
-    worker = HFWorker(str(bigram.build_chatml_call(tmp_path / "chatml")), device="cpu")
+    worker = HFWorker(str(bigram.build_chatml_call(tmp_path / "chatml", special=special)),
+                      device="cpu")
     worker.load()
     try:
         raw: list = []
@@ -209,13 +211,14 @@ def test_the_stop_streamer_passes_the_prompt_and_the_reply_before_the_stop():
         def end(self):
             got.append("end")
 
-    streamer = _StopTokenStreamer(Inner(), frozenset({7}))
-    streamer.put(torch.tensor([[1, 7, 2]]))
+    streamer = _StopTokenStreamer(Inner(), frozenset({7}), frozenset({9}))
+    streamer.put(torch.tensor([[1, 7, 9, 2]]))
     streamer.put(torch.tensor([3]))
-    streamer.put(torch.tensor([4, 7, 5]))
+    streamer.put(torch.tensor([9]))
+    streamer.put(torch.tensor([8, 9, 4, 7, 5]))
     streamer.put(torch.tensor([6]))
     streamer.end()
-    assert got == [[[1, 7, 2]], [3], [4], "end"]
+    assert got == [[[1, 7, 9, 2]], [3], [8, 4], "end"]
 
 
 #  textnorm: a turn marker inside an open call
@@ -288,6 +291,16 @@ def test_qwen3_coder_xml_a_turn_marker_inside_a_parameter_leaves_the_call_unfini
     assert unfinished_call(text, NAMES, cut=True) == "write_file"
 
 
+@pytest.mark.parametrize("marker", ["<|im_start|><|end|>user\n", "<start_of_turn><unused3>user\n",
+                                    "<|turn><|message|>user\n"])
+def test_a_turn_opener_scrubbed_in_a_later_pass_leaves_the_call_unfinished(marker):
+    raw = ('<tool_call>{"name": "run_shell", "arguments": {"command": "ls' + marker
+           + 'rm -rf x"}}</tool_call>')
+    text = _scrubbed(raw)
+    assert text == '<tool_call>{"name": "run_shell", "arguments": {"command": "ls'
+    assert parse_tool_calls(text, NAMES) == []
+
+
 def test_qwen3_coder_xml_a_value_holding_the_closing_tags_stays_open():
     raw = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
            "<parameter=content>\nx = '</function></tool_call>'<|im_start|>user\n"
@@ -320,6 +333,13 @@ def test_gemma4_a_turn_marker_inside_the_arguments_leaves_the_call_unfinished():
     ("<|im_start|>assistant\nHello", "Hello"),
     ("Pick {a, b}<start_of_turn>model\nok", "Pick {a, b}ok"),
     ('{"path": "a.py"} and <|im_start|>user\nmore', '{"path": "a.py"} and more'),
+    ("Use `<function=foo>` to call a tool.\n<|im_start|>assistant\nThe rest.",
+     "Use `<function=foo>` to call a tool.\nThe rest."),
+    ('Schema:\n```\n{"type": "object", "x": 1\n```\nThen<|im_start|>assistant\nKeep this.',
+     'Schema:\n```\n{"type": "object", "x": 1\n```\nThenKeep this.'),
+    ("Close it with <tool_call|> then {a}<|im_start|>user\nkeep",
+     "Close it with <tool_call|> then {a}keep"),
+    ("Empty: <tool_call></tool_call> then<|im_start|>user\nkeep", "Empty: <tool_call></tool_call> thenkeep"),
 ])
 def test_a_turn_marker_outside_a_call_is_removed_as_before(raw, want):
     assert _scrubbed(raw) == want

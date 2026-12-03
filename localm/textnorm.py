@@ -64,25 +64,30 @@ _HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
 _HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
 
+# Turn openers (any role) that this module removes wherever they stand, in the
+# first marker pass or, before an inert marker, a later one. A backend that drops
+# its special tokens from the reply text keeps these, so they reach this module.
+TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
+
 # Scrubbed markers that end the model's turn in some chat format: a role header
 # or a turn opener (any role), a turn close, a harmony message from another
 # role, the end of a harmony reply. One inside an open call's arguments leaves
 # that call unfinished (_ScrubState).
 _TURN_RE = re.compile(
-    r"<\|start_header_id\|>|<\|im_start\|>|<start_of_turn>|<\|turn>|<turn\|>"
-    r"|<\|start\|>(?:user|system)|<\|return\|>")
+    "|".join(re.escape(m) for m in TURN_OPENERS)
+    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?:user|system)|<\|return\|>")
+_TURN_OPENER_RE = re.compile("|".join(re.escape(m) for m in TURN_OPENERS))
 
 # The opening of a call the model writes itself, matched where it ends: a call
-# wrapper tag (then the arguments' object), the Llama 3 tag, an object whose
-# first key is a call key, a Gemma 4 "call:NAME{", or a native <function=NAME>
-# (whose values may hold its closing tags, so it is open to the end of the text).
+# wrapper tag (then the arguments' object, or a native <function=NAME> call,
+# whose values may hold its closing tags, so it is open to the end of the text),
+# the Llama 3 tag, an object whose first key is a call key, or a Gemma 4
+# "call:NAME{".
 _OPENER_RE = re.compile(
-    r"(?:(?P<wrap><\|?(?i:tool_call)(?:\s{1,8}name=['\"][^'\"<>]{1,64}['\"])?\|?>"
+    r"(?:(?P<wrap><\|(?i:tool_call)\|?>|<(?i:tool_call)(?:\s{1,8}name=['\"][^'\"<>]{1,64}['\"])?>"
     r"|\[(?i:tool_call)\]|<\|python_tag\|>)"
-    r"|(?P<obj>\{\s{0,32}[\"'](?:name|args|arguments|parameters|function|tool|type|id)"
-    r"[\"']\s{0,32}:)"
-    r"|(?P<gemma>call:[A-Za-z0-9_.-]{1,64}\s{0,8}\{)"
-    r"|(?P<fn><function=[^>\s]{1,64}>))\Z")
+    r"|(?P<obj>\{\s{0,32}[\"'](?:name|args|arguments|parameters)[\"']\s{0,32}:)"
+    r"|(?P<gemma>call:[A-Za-z0-9_.-]{1,64}\s{0,8}\{))\Z")
 _OPENER_END_RE = re.compile(r"[>\]:{]")
 _OPENER_HOLD = _sre_parser.parse(_OPENER_RE.pattern).getwidth()[1]
 
@@ -211,12 +216,13 @@ class _ScrubState:
 
     Calls the model writes itself are followed too: from an opening
     (``_OPENER_RE``) to the end of its object; a native ``<function=NAME>``
-    call to the end of the text, as its values may hold its closing tags. A
-    turn marker (``_TURN_RE``) ends every call: one inside such a call's
-    arguments (in a string, before the object closes, or between the wrapper
-    tag and the object) leaves that call unfinished. As the model writes that
-    call's close itself, the text ends at the marker: it and everything after
-    it are removed (``dead``)."""
+    call after a wrapper tag to the end of the text, as its values may hold its
+    closing tags. A turn marker (``_TURN_RE``, or a turn opener this pass leaves
+    for a later one) ends every call: one inside such a call's arguments (in a
+    string, before the object closes, or between the wrapper tag and the
+    object) leaves that call unfinished. As the model writes that call's close
+    itself, the text ends at the marker: it and everything after it are
+    removed (``dead``)."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
@@ -267,35 +273,46 @@ class _ScrubState:
         if self.call:
             end = self._args_end(seg) if self._scan else -1
         elif not self.dead:
-            self._written(seg)
+            end = self._written(seg)
         noted = seg if end < 0 else seg[:end]
         self.see(noted)
         if not noted.isspace() and noted:
             self._msg_start = self._ended = False
         return end
 
-    def _written(self, seg: str) -> None:
+    def _written(self, seg: str) -> int:
         """Follow the calls the model writes itself through *seg*, the next
-        text written outside a harmony call."""
+        text written outside a harmony call. Returns where a turn opener left in
+        the text for a later pass (``TURN_OPENERS``) cuts *seg* inside an open
+        call (the state is then :attr:`dead`), or -1."""
         pos, n = 0, len(seg)
-        while pos < n and not self._xml:
-            if self._scan:
-                self._stopped = -1
-                end = self._args_end(seg, pos)
-                if end < 0 and self._scan:
-                    return
-                if end < 0:
-                    end = self._stopped
-            else:
-                end, kind = self._ending(seg, pos, _OPENER_RE, _OPENER_END_RE, _OPENER_HOLD)
-                if end < 0:
-                    return
-                self._xml = kind == "fn"
-                self._scan = not self._xml
-                self._depth = 0 if kind == "wrap" else 1
-                self._quote = self._escape = False
+        while pos < n:
+            if self._scan or self._xml:
+                turn = _TURN_OPENER_RE.search(seg, pos)
+                if self._scan:
+                    self._stopped = -1
+                    end = self._args_end(seg, pos, n if turn is None else turn.start())
+                    if end < 0 and not self._scan:
+                        end = self._stopped
+                        self._xml = (seg[end] == "<"
+                                     and seg[end + 1:end + 2] not in ("", "/"))
+                    if end >= 0:
+                        self._otail = ""
+                        pos = end
+                        continue
+                if turn is None:
+                    return -1
+                self.dead = True
+                return turn.start()
+            end, kind = self._ending(seg, pos, _OPENER_RE, _OPENER_END_RE, _OPENER_HOLD)
+            if end < 0:
+                return -1
+            self._scan = True
+            self._depth = 0 if kind == "wrap" else 1
+            self._quote = self._escape = False
             self._otail = ""
             pos = end
+        return -1
 
     def _ending(self, seg: str, pos: int, rx: re.Pattern[str], end_rx: re.Pattern[str],
                 hold: int) -> tuple[int, Optional[str]]:
@@ -319,8 +336,8 @@ class _ScrubState:
         self._otail = (tail + rest)[-hold:]
         return -1, None
 
-    def _args_end(self, seg: str, start: int = 0) -> int:
-        for i in range(start, len(seg)):
+    def _args_end(self, seg: str, start: int = 0, stop: Optional[int] = None) -> int:
+        for i in range(start, len(seg) if stop is None else stop):
             ch = seg[i]
             if self._quote:
                 if self._escape:
@@ -349,7 +366,9 @@ class _ScrubState:
 
     def close(self) -> str:
         """The close of the open call, noted as written; nothing for a call
-        whose arguments held a marker."""
+        whose arguments held a marker, and after :attr:`dead`."""
+        if self.dead:
+            return ""
         self.call = self._scan = False
         self._otail = ""
         if self._tainted:
@@ -522,10 +541,10 @@ class ScrubMap:
 
         def copied(s0: int, s1: int) -> int:
             o = out
-            if state.dead and s0 < s1:
-                tail.append(((s0, s1, o, o, ""), state.copy(), state.copy()))
-                return o
             while s0 < s1:
+                if state.dead:
+                    tail.append(((s0, s1, o, o, ""), state.copy(), state.copy()))
+                    break
                 before = state.copy()
                 k = state.text(text[s0:s1])
                 stop = s1 if k < 0 else s0 + k
