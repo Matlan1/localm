@@ -78,7 +78,7 @@ def test_psutil_reads_the_jobs_listening_port_as_proven(http_job, events):
     assert ("127.0.0.1", port) in found
     ports.sample_now(job)
     ports.sample_now(job)
-    assert {"port": port, "host": "127.0.0.1", "url": f"http://localhost:{port}",
+    assert {"port": port, "host": "127.0.0.1", "url": f"http://127.0.0.1:{port}",
             "proven": True} in job.ports
     opened = [e for e in events if e["job_id"] == job.id and e["open"]]
     assert [e["port"] for e in opened] == [port]
@@ -94,7 +94,7 @@ def test_without_psutil_the_port_comes_from_the_output_and_is_not_proven(
     ports.sample_now(job)
     ports.sample_now(job)
     assert [p for p in job.ports if p["port"] == port] == [
-        {"port": port, "host": "127.0.0.1", "url": f"http://localhost:{port}",
+        {"port": port, "host": "127.0.0.1", "url": f"http://127.0.0.1:{port}",
          "proven": False}]
 
 
@@ -212,3 +212,56 @@ def test_every_printed_port_is_reached_over_the_samples(monkeypatch):
 ])
 def test_ports_in_output(text, expected):
     assert ports.ports_in_output(text) == expected
+
+
+@pytest.mark.parametrize("bound,url", [
+    ("127.0.0.1", "http://127.0.0.1:4000"),
+    ("0.0.0.0", "http://127.0.0.1:4000"),
+    ("::1", "http://[::1]:4000"),
+    ("::", "http://[::1]:4000"),
+    ("localhost", "http://127.0.0.1:4000"),
+    ("", "http://127.0.0.1:4000"),
+    ("192.0.2.7", "http://192.0.2.7:4000"),
+    ("2001:db8::7", "http://[2001:db8::7]:4000"),
+])
+def test_a_job_url_names_the_address_the_server_is_bound_to(bound, url):
+    assert ports.url_for(bound, 4000) == url
+    assert "localhost" not in url
+
+
+def test_a_printed_localhost_is_named_by_the_loopback_address_that_answers(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(ports, "psutil_listening", lambda pid: set())
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    s.listen(4)
+    port = s.getsockname()[1]
+    try:
+        job = SimpleNamespace(pid=0, output=lambda: (f"Local: http://localhost:{port}/", "", 0))
+        seen = ports.observe(job, {})
+        assert seen == {port: ("127.0.0.1", False)}
+        assert ports.url_for(seen[port][0], port) == f"http://127.0.0.1:{port}"
+        again = ports.observe(job, {port: ("127.0.0.1", time.monotonic())})
+        assert again == seen, "a remembered answer lost its host"
+    finally:
+        s.close()
+
+
+def test_a_job_listening_on_ipv6_loopback_is_named_with_it(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.setattr(ports, "psutil_listening", lambda pid: set())
+    try:
+        s = socket.socket(socket.AF_INET6)
+        s.bind(("::1", 0))
+    except OSError:
+        pytest.skip("this box has no IPv6 loopback")
+    s.listen(4)
+    port = s.getsockname()[1]
+    try:
+        assert ports.loopback_answers(port) == "::1"
+        job = SimpleNamespace(pid=0, output=lambda: (f"Local: http://[::1]:{port}/", "", 0))
+        seen = ports.observe(job, {})
+        assert seen == {port: ("::1", False)}
+        assert ports.url_for("::1", port) == f"http://[::1]:{port}"
+    finally:
+        s.close()

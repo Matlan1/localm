@@ -2260,6 +2260,13 @@ class StartJobRequest(BaseModel):
 
 class JobDispositionRequest(BaseModel):
     disposition: Literal["with_run", "keep"]
+    # How far the answer reaches: this job, the rest of the session that holds
+    # the job (its later jobs), or every later job in the job's project.
+    scope: Literal["job", "session", "project"] = "job"
+
+
+class JobStopRequest(BaseModel):
+    scope: Literal["job", "session", "project"] = "job"
 
 
 class ReleaseJobsRequest(BaseModel):
@@ -2421,6 +2428,52 @@ async def coder_job_get(job_id: str, request: Request, output_chars: int = 0):
             "ports_stale": stale}
 
 
+def _session_of_job(job):
+    """The live GUI session whose agent started *job*, or None."""
+    from localm.plugins.coder import sessions as _sessions_mod
+    owner = getattr(job, "owner", None)
+    if not owner:
+        return None
+    with _sessions_mod._live_managers_lock:
+        managers = list(_sessions_mod._live_managers)
+    for manager in managers:
+        for session in manager.snapshot():
+            if getattr(session.agent, "job_owner", None) == owner:
+                return session
+    return None
+
+
+def _remember_answer(job, setting: str, scope: str) -> dict:
+    """Remember the user's answer (*setting* ``keep`` or ``stop``) beyond *job*
+    for *scope*, and close the job's card. Returns ``{"scope", "remembered",
+    "note"}``; *note* says why an answer could not be remembered (no live
+    session holds the job, or the project's store could not be written)."""
+    from localm.plugins.coder import jobs_run
+    session = _session_of_job(job)
+    if session is not None:
+        session.job_card_answered(job.id)
+    out: dict = {"scope": scope, "remembered": False, "note": ""}
+    if scope == "job":
+        return out
+    if scope == "session" and session is None:
+        out["note"] = ("No live coder session holds this job, so the answer was "
+                       "not remembered.")
+        return out
+    out["remembered"], words = jobs_run.remember(
+        session.agent if session is not None else None,
+        getattr(job, "cwd", None), setting, scope)
+    out["note"] = "" if out["remembered"] else words.strip()
+    return out
+
+
+def _tell_session(job, line: str) -> None:
+    """Tell the model, at its next turn, what the user answered about *job*."""
+    session = _session_of_job(job)
+    if session is not None:
+        session.agent.__dict__.setdefault("_job_answer_notes", []).append(line)
+        session.agent.__dict__.setdefault("_jobs_asked", set()).add(job.id)
+
+
 @_jobs_router.post("/api/coder/jobs/{job_id}/disposition")
 async def coder_job_disposition(job_id: str, req: JobDispositionRequest,
                                 request: Request):
@@ -2430,11 +2483,28 @@ async def coder_job_disposition(job_id: str, req: JobDispositionRequest,
         jobctl.set_disposition(job.id, req.disposition)
     except (KeyError, ValueError) as e:
         raise HTTPException(400, str(e)) from e
-    return jobctl.describe(job)
+    setting = "keep" if req.disposition == "keep" else "stop"
+    remembered = _remember_answer(job, setting, req.scope)
+    if req.disposition == "keep":
+        from localm.plugins.coder.tools.shell import kept_stop_hint
+        line = f"{job.id} kept running; {kept_stop_hint(job.id)}."
+    else:
+        line = f"{job.id} stops when this run ends."
+    if remembered["remembered"]:
+        line += f" From now on this {req.scope} {_REMEMBERED_WORDS[setting]}."
+    _tell_session(job, line)
+    return {**jobctl.describe(job), "answer": remembered}
+
+
+_REMEMBERED_WORDS = {
+    "keep": "keeps its background jobs running until the localm server stops",
+    "stop": "stops its background jobs with the run",
+}
 
 
 @_jobs_router.post("/api/coder/jobs/{job_id}/stop")
-async def coder_job_stop(job_id: str, request: Request):
+async def coder_job_stop(job_id: str, request: Request,
+                         req: Optional[JobStopRequest] = None):
     from localm.inference._threadpool_timeout import (
         ThreadCallTimeout, run_in_threadpool_bounded,
     )
@@ -2444,7 +2514,12 @@ async def coder_job_stop(job_id: str, request: Request):
         outcome = await run_in_threadpool_bounded(jobctl.stop, job, timeout=30.0)
     except ThreadCallTimeout as e:
         raise HTTPException(504, f"Stopping the job timed out: {e}") from e
-    return {**jobctl.describe(job), "outcome": outcome}
+    remembered = _remember_answer(job, "stop", req.scope if req else "job")
+    line = f"{job.id} stopped by the user: {outcome}."
+    if remembered["remembered"]:
+        line += f" From now on this {remembered['scope']} {_REMEMBERED_WORDS['stop']}."
+    _tell_session(job, line)
+    return {**jobctl.describe(job), "outcome": outcome, "answer": remembered}
 
 
 def _stamp_session_key(job) -> None:
@@ -2475,17 +2550,39 @@ def _end_jobs_of_revoked_key(key_hash) -> None:
 
 
 def _push_job_port(job, event: dict) -> None:
-    """Send a job_port event to the live GUI session that owns *job*."""
-    from localm.plugins.coder import sessions as _sessions_mod
-    owner = getattr(job, "owner", None)
-    if not owner:
+    """Send a job_port event to the live GUI session that owns *job*. A job
+    that opens a port is decided by the session's or the project's remembered
+    choice when there is one (``keep`` keeps it; the event says so in
+    ``decided`` and ``level``); otherwise its card waits for an answer and
+    holds the session open meanwhile."""
+    from localm.debuglog import logger
+    from localm.plugins.coder import jobctl
+    from localm.plugins.coder.job_choices import choice_for
+    session = _session_of_job(job)
+    if session is None:
         return
-    with _sessions_mod._live_managers_lock:
-        managers = list(_sessions_mod._live_managers)
-    for manager in managers:
-        for session in manager.snapshot():
-            if getattr(session.agent, "job_owner", None) == owner:
-                session._push(dict(event))
+    event = dict(event)
+    if event.get("open"):
+        try:
+            choice, level = choice_for(
+                getattr(job, "cwd", None) or session.agent.cwd,
+                getattr(session.agent, "job_choice", None))
+        except Exception:                                   # noqa: BLE001
+            logger.warning("coder: the remembered choice for job %s could not be "
+                           "read; its card asks", job.id, exc_info=True)
+            choice, level = "ask", "setting"
+        if choice == "keep" and getattr(job, "disposition", "") != "keep":
+            try:
+                jobctl.set_disposition(job.id, "keep")
+            except Exception:                               # noqa: BLE001
+                logger.warning("coder: job %s could not be kept by the %s choice",
+                               job.id, level, exc_info=True)
+                choice = "ask"
+        if choice == "ask" and getattr(job, "disposition", "") != "keep":
+            session.hold_for_job_card(job.id)
+        event["decided"] = None if choice == "ask" else choice
+        event["level"] = level
+    session._push(event)
 
 
 def _follow_model_rename(old_name: str, new_name: str) -> None:

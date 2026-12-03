@@ -179,6 +179,23 @@ def _host_keeps(agent, host) -> bool:
     return host is not None and host_of(agent) is host and getattr(host, "keeps", True)
 
 
+def remember(agent, cwd, setting: str, scope: str) -> tuple[bool, str]:
+    """Remember the answer *setting* (``keep`` or ``stop``) beyond one job:
+    for *scope* ``session`` as the run's own choice, for ``project`` in the
+    project's store. Returns ``(remembered, words)``; *words* is empty for
+    scope ``job`` and says why when the project's choice could not be saved."""
+    if scope == "session":
+        agent.job_choice = setting
+        return True, f" From now on this session {_setting_words(setting)}."
+    if scope == "project":
+        try:
+            set_project_choice(cwd, setting)
+        except (OSError, ValueError) as e:
+            return False, f" The choice for this project could not be saved: {e}."
+        return True, f" From now on this project {_setting_words(setting)}."
+    return False, ""
+
+
 def answer(agent, rec: dict, choice: str, scope: str = "job") -> str:
     """Apply the user's *choice* for the job *rec*: ``keep`` (until the localm
     server stops), ``with_run`` (stop when the run ends) or ``stop`` (now).
@@ -193,16 +210,7 @@ def answer(agent, rec: dict, choice: str, scope: str = "job") -> str:
     agent.__dict__.setdefault("_jobs_asked", set()).add(rec.get("id"))
     host = rec["_host"]
     setting = "keep" if choice == "keep" else "stop"
-    done = ""
-    if scope == "session":
-        agent.job_choice = setting
-        done = f" From now on this session {_setting_words(setting)}."
-    elif scope == "project":
-        try:
-            set_project_choice(rec.get("cwd") or agent.cwd, setting)
-            done = f" From now on this project {_setting_words(setting)}."
-        except (OSError, ValueError) as e:
-            done = f" The choice for this project could not be saved: {e}."
+    done = remember(agent, rec.get("cwd") or agent.cwd, setting, scope)[1]
     if choice == "stop":
         job = host.get(rec["id"])
         outcome = host.stop(job) if job is not None else "already gone"

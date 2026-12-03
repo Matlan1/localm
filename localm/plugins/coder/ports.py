@@ -130,20 +130,27 @@ def ports_in_output(text: str) -> set:
     return found
 
 
-def loopback_answers(port: int, timeout: float = _CONNECT_TIMEOUT_S) -> bool:
-    """Whether a TCP connect to *port* on 127.0.0.1 or ::1 succeeds."""
+def loopback_answers(port: int, timeout: float = _CONNECT_TIMEOUT_S) -> str:
+    """The loopback address a TCP connect to *port* succeeds on (``127.0.0.1``
+    or ``::1``, tried in that order), or ``""`` when neither answers."""
     for host in ("127.0.0.1", "::1"):
         try:
             with socket.create_connection((host, port), timeout=timeout):
-                return True
+                return host
         except OSError:
             continue
-    return False
+    return ""
 
 
 def url_for(host: str, port: int) -> str:
+    """The address of a server bound to *host*: the loopback address it is
+    bound to, never the name ``localhost``, which Windows may resolve to ``::1``
+    first. A wildcard bind (``0.0.0.0``, ``::``) and an unknown host are
+    reached on loopback: ``127.0.0.1`` for the IPv4 ones, ``[::1]`` for ``::``."""
+    if host in ("::1", "::"):
+        return f"http://[::1]:{port}"
     if host in _LOOPBACK:
-        return f"http://localhost:{port}"
+        return f"http://127.0.0.1:{port}"
     if ":" in host:
         return f"http://[{host}]:{port}"
     return f"http://{host}:{port}"
@@ -153,7 +160,7 @@ def observe(job: Any, memo: Optional[dict] = None) -> dict:
     """One sample of *job*: ``{port: (host, proven)}``.
 
     At most :data:`MAX_PROBES` printed ports are probed per sample, within
-    :data:`PROBE_BUDGET_S` seconds. *memo* (``{port: (answered, when)}``, kept
+    :data:`PROBE_BUDGET_S` seconds. *memo* (``{port: (answering loopback host or "", when)}``, kept
     by the caller between samples) holds the probe results: a port that did
     not answer is not probed again for :data:`CLOSED_TTL_S` seconds, and one
     that answered counts without a probe for :data:`ANSWERED_TTL_S` seconds,
@@ -177,7 +184,8 @@ def observe(job: Any, memo: Optional[dict] = None) -> dict:
             answered, when = memo.get(port, (False, None))
             if when is not None:
                 if answered and now - when < ANSWERED_TTL_S:
-                    seen[port] = (host or "127.0.0.1", False)
+                    seen[port] = (answered if isinstance(answered, str) else "127.0.0.1",
+                                  False)
                     continue
                 if not answered and now - when < CLOSED_TTL_S:
                     continue
@@ -187,7 +195,7 @@ def observe(job: Any, memo: Optional[dict] = None) -> dict:
             answered = loopback_answers(port)
             memo[port] = (answered, time.monotonic())
             if answered:
-                seen[port] = (host or "127.0.0.1", False)
+                seen[port] = (answered, False)
     return dict(list(seen.items())[:_MAX_PORTS])
 
 
@@ -200,7 +208,7 @@ class _Track:
         self.streak: dict[int, int] = {}
         self.misses: dict[int, int] = {}
         self.counted: dict[int, dict] = {}
-        self.memo: dict[int, tuple[bool, float]] = {}
+        self.memo: dict[int, tuple[str, float]] = {}
         self.next_index = 0
 
     def due_at(self) -> float:

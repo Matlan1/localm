@@ -534,3 +534,206 @@ def test_closing_a_gui_session_reaches_jobctl_stop_and_spares_a_kept_job(
     assert stop_spy == [plain["id"]]
     assert bg.get_registry().get(plain["id"]).state == "killed"
     assert bg.get_registry().get(kept["id"]).state == "running"
+
+
+# --- the port card: scopes of the answer, and the session held open for it ---
+
+def _gui_session(client, tmp_path):
+    sid = client.post("/api/coder/sessions", headers=OWNER,
+                      json={"cwd": str(tmp_path)}).json()["id"]
+    return sid, client.app.state.coder_sessions.get(sid)
+
+
+def _job_in(client, session, tmp_path):
+    job = client.post("/api/coder/jobs", headers=OWNER, json=_start_body(
+        tmp_path, owner=session.agent.job_owner)).json()
+    return job["id"]
+
+
+def _opens_a_port(job_id, session=None):
+    """A job_port event the way the sampler emits it; the events the session
+    receives are collected when *session* is given."""
+    from localm.plugins.coder import ports
+    seen: list = []
+    if session is not None:
+        session._push = seen.append
+    ports._emit(bg.get_registry().get(job_id),
+                {"type": "job_port", "job_id": job_id, "open": True, "port": 5173,
+                 "host": "127.0.0.1", "url": "http://127.0.0.1:5173", "proven": True})
+    return [e for e in seen if e.get("type") == "job_port"]
+
+
+def _reap(app):
+    return app.state.coder_sessions.reap_idle(max_idle_s=0, now=time.time() + 60)
+
+
+@pytest.mark.parametrize("answer", ["keep", "with_run", "stop"])
+def test_an_unanswered_port_card_holds_its_session_open_until_answered(
+        app, tmp_path, answer):
+    with TestClient(app) as client:
+        sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        events = _opens_a_port(job_id, session)
+        assert [e["decided"] for e in events] == [None]
+        assert session.holds_job_card()
+        assert _reap(app) == [], "an idle reap closed a session with an open card"
+        if answer == "stop":
+            assert client.post(f"/api/coder/jobs/{job_id}/stop", headers=OWNER).status_code == 200
+        else:
+            assert client.post(f"/api/coder/jobs/{job_id}/disposition", headers=OWNER,
+                               json={"disposition": answer}).status_code == 200
+        assert not session.holds_job_card()
+        assert _reap(app) == [sid]
+    state = _wait_state(bg.get_registry().get(job_id))
+    assert state == ("running" if answer == "keep" else "killed")
+
+
+def test_a_card_answered_from_the_cli_or_a_job_that_ended_no_longer_holds(app, tmp_path):
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        kept = _job_in(client, session, tmp_path)
+        gone = _job_in(client, session, tmp_path)
+        _opens_a_port(kept)
+        _opens_a_port(gone)
+        assert session.holds_job_card()
+        jobctl.set_disposition(kept, "keep")
+        assert session.holds_job_card(), "the second job's card was dropped with the first"
+        jobctl.stop(bg.get_registry().get(gone))
+        assert not session.holds_job_card()
+
+
+def test_a_card_nobody_answers_stops_holding_when_the_hold_runs_out(
+        app, tmp_path, monkeypatch):
+    from localm.plugins.coder import sessions as sessions_mod
+    monkeypatch.setattr(sessions_mod, "_JOB_CARD_HOLD_S", 0.3)
+    with TestClient(app) as client:
+        sid, session = _gui_session(client, tmp_path)
+        _opens_a_port(_job_in(client, session, tmp_path))
+        assert _reap(app) == []
+        time.sleep(0.5)
+        assert not session.holds_job_card()
+        assert _reap(app) == [sid]
+
+
+def test_closing_the_session_with_a_card_open_ends_the_card_and_the_job(app, tmp_path):
+    with TestClient(app) as client:
+        sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        _opens_a_port(job_id)
+        assert client.delete(f"/api/coder/sessions/{sid}", headers=OWNER).status_code == 200
+        assert not session.holds_job_card()
+        late = client.post(f"/api/coder/jobs/{job_id}/disposition", headers=OWNER,
+                           json={"disposition": "keep", "scope": "session"})
+        assert late.status_code == 200
+        assert late.json()["answer"]["remembered"] is False
+        assert "No live coder session" in late.json()["answer"]["note"]
+    assert _wait_state(bg.get_registry().get(job_id)) == "killed"
+
+
+def test_a_session_answer_is_remembered_for_the_later_jobs_of_that_session_only(
+        app, tmp_path):
+    from localm.plugins.coder import job_choices
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        _other_sid, other = _gui_session(client, tmp_path)
+        first = _job_in(client, session, tmp_path)
+        _opens_a_port(first)
+        r = client.post(f"/api/coder/jobs/{first}/disposition", headers=OWNER,
+                        json={"disposition": "keep", "scope": "session"})
+        assert r.status_code == 200 and r.json()["answer"]["remembered"] is True, r.text
+        assert session.agent.job_choice == "keep"
+        assert other.agent.job_choice is None
+        assert job_choices.project_choice(tmp_path) is None
+        later = _job_in(client, session, tmp_path)
+        events = _opens_a_port(later, session)
+        assert [(e["decided"], e["level"]) for e in events] == [("keep", "session")]
+        assert bg.get_registry().get(later).disposition == "keep"
+        assert not session.holds_job_card(), "a decided job still asked"
+        elsewhere = _job_in(client, other, tmp_path)
+        asked = _opens_a_port(elsewhere, other)
+        assert [e["decided"] for e in asked] == [None]
+        assert bg.get_registry().get(elsewhere).disposition == "with_run"
+        assert any("kept running" in n for n in session.agent._job_answer_notes)
+        assert any("this session keeps" in n for n in session.agent._job_answer_notes)
+
+
+def test_fires_control_a_job_scope_answer_is_remembered_for_nothing(app, tmp_path):
+    from localm.plugins.coder import job_choices
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        first = _job_in(client, session, tmp_path)
+        r = client.post(f"/api/coder/jobs/{first}/disposition", headers=OWNER,
+                        json={"disposition": "keep"})
+        assert r.json()["answer"] == {"scope": "job", "remembered": False, "note": ""}
+        assert session.agent.job_choice is None
+        assert job_choices.project_choice(tmp_path) is None
+        events = _opens_a_port(_job_in(client, session, tmp_path), session)
+        assert [e["decided"] for e in events] == [None]
+
+
+@pytest.mark.parametrize("verb,stored", [("keep", "keep"), ("stop", "stop")])
+def test_a_project_answer_is_stored_and_decides_later_jobs_in_the_project(
+        app, tmp_path, verb, stored):
+    from localm.plugins.coder import job_choices
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        first = _job_in(client, session, tmp_path)
+        if verb == "keep":
+            r = client.post(f"/api/coder/jobs/{first}/disposition", headers=OWNER,
+                            json={"disposition": "keep", "scope": "project"})
+        else:
+            r = client.post(f"/api/coder/jobs/{first}/stop", headers=OWNER,
+                            json={"scope": "project"})
+        assert r.status_code == 200 and r.json()["answer"]["remembered"] is True, r.text
+        assert job_choices.project_choice(tmp_path) == stored
+        assert session.agent.job_choice is None, "a project answer set the session's"
+        _sid2, fresh = _gui_session(client, tmp_path)
+        events = _opens_a_port(_job_in(client, fresh, tmp_path), fresh)
+        assert [(e["decided"], e["level"]) for e in events] == [(stored, "project")]
+        assert not fresh.holds_job_card()
+
+
+def test_a_corrupt_choices_file_is_left_alone_and_the_answer_still_applies(
+        app, tmp_path, caplog):
+    from localm.plugins.coder import job_choices
+    store = job_choices._store()
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{ this is not json", encoding="utf-8")
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        first = _job_in(client, session, tmp_path)
+        r = client.post(f"/api/coder/jobs/{first}/disposition", headers=OWNER,
+                        json={"disposition": "keep", "scope": "project"})
+        assert r.status_code == 200, r.text
+        answer = r.json()["answer"]
+        assert answer["remembered"] is False and "could not be saved" in answer["note"]
+        assert bg.get_registry().get(first).disposition == "keep"
+        assert store.read_text(encoding="utf-8") == "{ this is not json"
+        events = _opens_a_port(_job_in(client, session, tmp_path), session)
+        assert [e["decided"] for e in events] == [None], "an unreadable store decided a job"
+        assert session.holds_job_card()
+
+
+def test_a_key_without_coder_full_cannot_give_a_scoped_answer(app, tmp_path):
+    from localm.plugins.coder import job_choices
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        plain = _key(["coder"])
+        for url, body in ((f"/api/coder/jobs/{job_id}/disposition",
+                           {"disposition": "keep", "scope": "project"}),
+                          (f"/api/coder/jobs/{job_id}/stop", {"scope": "session"})):
+            assert client.post(url, headers=plain, json=body).status_code == 403
+        assert job_choices.project_choice(tmp_path) is None
+        assert session.agent.job_choice is None
+        assert bg.get_registry().get(job_id).state == "running"
+
+
+def test_a_scope_that_is_not_one_is_refused(app, tmp_path):
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        r = client.post(f"/api/coder/jobs/{job_id}/disposition", headers=OWNER,
+                        json={"disposition": "keep", "scope": "forever"})
+        assert r.status_code == 422
+        assert bg.get_registry().get(job_id).disposition == "with_run"

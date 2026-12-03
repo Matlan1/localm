@@ -1210,6 +1210,8 @@ pre:hover .canvas-btn { opacity: 1; }
 .coder-job .job-addresses { font-family: var(--mono); }
 .coder-job .job-addresses a { color: var(--accent); }
 .coder-job .job-addresses a:hover { text-decoration: underline; }
+.job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
+.job-port-card .job-scope select { margin-left: 4px; }
 .confirm-card pre.diff {
   background: var(--code-bg);
   border: 1px solid var(--border);

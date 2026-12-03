@@ -79,6 +79,17 @@ def _put_dropping_oldest(q: queue.Queue, event: dict) -> None:
 # timeout: any event resets the clock.
 _IDLE_REAP_SECONDS = 24 * 3600
 
+# How long an unanswered "keep this server running?" card holds its session
+# open, in seconds; None holds it until the card is answered, the job ends or
+# the session is closed. None is the CLI question's own default (it waits for
+# the answer however long it takes).
+_JOB_CARD_HOLD_S: Optional[float] = None
+
+
+def job_card_hold_s() -> Optional[float]:
+    """Seconds an unanswered job card holds its session (see _JOB_CARD_HOLD_S)."""
+    return _JOB_CARD_HOLD_S
+
 # Seconds between two checks that the keystore key behind each key-created
 # session is still live.
 _KEY_WATCH_SECONDS = 5.0
@@ -311,6 +322,11 @@ class CoderSession:
         # flight. A single slot would let the second call's _confirm() clobber
         # the first's and orphan it until timeout.
         self._pending: dict[str, _PendingConfirm] = {}
+        # Jobs of this session whose "keep it running?" card waits for an
+        # answer, each with the time the hold ends (None: no end). While one
+        # does, the idle reaper leaves the session open.
+        self._job_cards: dict[str, Optional[float]] = {}
+        self._job_cards_lock = threading.Lock()
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 
@@ -1165,6 +1181,43 @@ class CoderSession:
             pending.approved = False
             pending.answered.set()
 
+    def hold_for_job_card(self, job_id: str) -> None:
+        """Keep this session open for the card that asks what to do with the
+        running job *job_id*, until it is answered (:meth:`job_card_answered`),
+        the job ends or is kept, the hold runs out, or the session is closed."""
+        hold = job_card_hold_s()
+        with self._job_cards_lock:
+            self._job_cards.setdefault(
+                job_id, None if hold is None else time.monotonic() + hold)
+
+    def job_card_answered(self, job_id: str) -> None:
+        with self._job_cards_lock:
+            self._job_cards.pop(job_id, None)
+
+    def holds_job_card(self) -> bool:
+        """Whether a job card of this session still waits for an answer. A card
+        whose job ended, was kept (here or from the CLI) or is no longer known,
+        or whose hold ran out, no longer counts."""
+        from .jobctl import get as _get_job
+        now = time.monotonic()
+        with self._job_cards_lock:
+            ids = list(self._job_cards.items())
+        live = False
+        for job_id, deadline in ids:
+            gone = deadline is not None and now >= deadline
+            if not gone:
+                try:
+                    job = _get_job(job_id)
+                    gone = (job is None or getattr(job, "state", "") != "running"
+                            or getattr(job, "disposition", "") == "keep")
+                except Exception:               # noqa: BLE001 - the card then holds
+                    gone = False
+            if gone:
+                self.job_card_answered(job_id)
+            else:
+                live = True
+        return live
+
     def _release_jobs(self) -> None:
         """Stop this session's background jobs that the user did not keep
         (``jobctl.release``). Never raises; each job stopped is logged at INFO,
@@ -1187,6 +1240,8 @@ class CoderSession:
         try:
             self.persist_checkpoint()
             self.closed = True
+            with self._job_cards_lock:
+                self._job_cards.clear()
             self.stop()
             self._push({"type": "closed"})
             try:
@@ -1391,7 +1446,8 @@ class SessionManager:
         now = time.time() if now is None else now
         with self._lock:
             return [s.id for s in self._sessions.values()
-                    if not s.busy and (now - s.last_activity_at) > max_idle_s]
+                    if not s.busy and (now - s.last_activity_at) > max_idle_s
+                    and not s.holds_job_card()]
 
     def reap_idle(self, *, max_idle_s: float = _IDLE_REAP_SECONDS,
                  now: Optional[float] = None) -> list[str]:
@@ -1415,7 +1471,8 @@ class SessionManager:
             with self._lock:
                 session = self._sessions.get(session_id)
                 if (session is None or session.busy
-                        or (now - session.last_activity_at) <= max_idle_s):
+                        or (now - session.last_activity_at) <= max_idle_s
+                        or session.holds_job_card()):
                     continue
                 del self._sessions[session_id]
             session.close()
