@@ -718,13 +718,14 @@ def test_a_corrupt_choices_file_is_left_alone_and_the_answer_still_applies(
                                    ValueError("value detail 7f3a")])
 def test_an_unwritable_store_gives_a_fixed_note_with_no_exception_text(
         app, tmp_path, monkeypatch, caplog, error):
-    from localm.plugins.coder import job_choices
+    from localm.plugins.coder import jobs_run
 
     def _boom(cwd, value):
         raise error
 
-    monkeypatch.setattr(job_choices, "set_project_choice", _boom)
-    with TestClient(app) as client, caplog.at_level(logging.WARNING):
+    monkeypatch.setattr(jobs_run, "set_project_choice", _boom)
+    caplog.set_level(logging.WARNING, logger="localm")
+    with TestClient(app) as client:
         _sid, session = _gui_session(client, tmp_path)
         job_id = _job_in(client, session, tmp_path)
         for url, body in ((f"/api/coder/jobs/{job_id}/disposition",
