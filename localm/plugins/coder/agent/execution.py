@@ -352,6 +352,10 @@ class _ExecutionMixin:
         _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool
+        _abort_write_loop: tuple | None
+        _write_window: Any
+        _messages: list
+        _turns: int
         _stop_requested: bool
         detached: bool
         parent: Any

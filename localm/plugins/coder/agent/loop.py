@@ -877,6 +877,10 @@ class _LoopMixin:
         turn_budget: int
         _messages: list
         job_owner: Any
+        _abort_write_loop: tuple | None
+        _breakers_nudged: set
+        _reads_seen: dict
+        _write_window: Any
 
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
@@ -1374,30 +1378,14 @@ class _LoopMixin:
                     history.append((fp, sig))
                     del history[:-_REPEAT_HISTORY_MAX]
                     self._last_response_fp = fp
-                repeat_nudge = ""
-                if self._repeat_response_count >= _REPEAT_RESPONSE_ABORT - 1:
-                    times = self._repeat_response_count + 1
-                    stops, text = self._breaker_trip(
-                        "repeat", nudge=_repeat_nudge(times, calls),
-                        stop=("[circuit breaker: the model repeated essentially the "
-                              f"same response {times} times with no progress, also "
-                              "after a note that asked it to change its approach - "
-                              "stopping so you can adjust the approach instead of "
-                              "burning more turns. The conversation is intact.]"))
-                    if stops:
-                        final_response = text
-                        self._add_assistant(_with_notices(
-                            self._without_lone_reasoning(response), final_response))
-                        break
-                    repeat_nudge = text
+                stops, repeat_nudge = self._repeat_breaker(response, calls)
+                if stops:
+                    final_response = repeat_nudge
+                    break
 
-                if not calls and repeat_nudge:
-                    self._add_assistant(self._without_lone_reasoning(response))
-                    self._add_user(repeat_nudge)
-                    continue
                 if not calls:
                     should_break, fr = self._handle_no_tool_calls(
-                        response, interactive, st)
+                        response, interactive, st, nudge=repeat_nudge)
                     if should_break:
                         final_response = fr
                         break
@@ -1473,21 +1461,7 @@ class _LoopMixin:
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
-                unknown = sorted({c.name for c in calls if c.name not in TOOL_REGISTRY})
-                if unknown:
-                    self._audit.notice("unknown_tool", "the reply called a tool that does "
-                                       f"not exist: {', '.join(unknown)[:200]}")
-                    if ((self._change_still_owed(request, st)
-                         or self._tool_demanded(request, st) or demands_action(request))
-                            and self._arm_forced_call()):
-                        result_blocks.append(
-                            "[tool-call format] Your next reply is constrained: it must "
-                            "be a call of one of the available tools, written as\n"
-                            + self.tool_format.placeholder(filled=True))
-                    else:
-                        result_blocks.append(
-                            "[tool-call format] If you did NOT mean to call a tool, give "
-                            "your final answer as plain text.")
+                result_blocks.extend(self._unknown_tool_notes(calls, request, st))
                 from .execution import _FOREIGN, _call_key
                 quoted = bool(calls) and all(id(c) in self._loose_refused
                              and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)
@@ -1625,9 +1599,7 @@ class _LoopMixin:
                 # A breaker that trips for the first time nudges: its note goes
                 # in with the results and the run goes on.
                 breaker_msg = self._check_post_batch_breakers()
-                if repeat_nudge:
-                    result_blocks.append(repeat_nudge)
-                result_blocks.extend(self._take_breaker_nudges())
+                result_blocks.extend(self._take_breaker_nudges(repeat_nudge))
 
                 # Feed all results back as a user message, compressing large
                 # outputs when the context is filling up
@@ -2008,7 +1980,7 @@ class _LoopMixin:
         return self._turns - self._task_start_turns < self.max_turns
 
     def _handle_no_tool_calls(self, response, interactive, st,
-                              examples: bool = False) -> tuple[bool, str]:
+                              examples: bool = False, nudge: str = "") -> tuple[bool, str]:
         """Handle a turn that produced no tool calls (split out of _loop).
 
         Runs, in order: the harness-run exit-code oracle (when a verify command is
@@ -2018,7 +1990,9 @@ class _LoopMixin:
         final answer. ``st`` carries the per-task one-shot flags (verify_nudged,
         repair_count, review_done, verify_retries/verify_settled) so they persist
         across turns. With *examples* every call in the response is an example, so
-        none of it is read as a broken attempt at a call.
+        none of it is read as a broken attempt at a call. A *nudge* from a
+        breaker (``_repeat_breaker``) is the answer to the reply, before any of
+        them.
 
         Returns ``(should_break, final_response)``: ``(False, "")`` to continue the
         loop, ``(True, text)`` to end it with that final response."""
@@ -2026,6 +2000,10 @@ class _LoopMixin:
         # disabled_tools can differ per agent.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
         response = self._without_lone_reasoning(response)
+        if nudge:
+            self._add_assistant(response)
+            self._add_user(nudge)
+            return (False, "")
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight
@@ -3062,11 +3040,51 @@ class _LoopMixin:
         self._last_run_ok = False
         return True, stop
 
-    def _take_breaker_nudges(self) -> list[str]:
-        """The nudges ``_check_post_batch_breakers`` gave, removed."""
-        nudges = list(self.__dict__.get("_breaker_nudges", ()))
+    def _take_breaker_nudges(self, first: str = "") -> list[str]:
+        """*first* (when given) and the nudges ``_check_post_batch_breakers``
+        gave, which are removed."""
+        nudges = [first] if first else []
+        nudges += self.__dict__.get("_breaker_nudges", ())
         self.__dict__["_breaker_nudges"] = []
         return nudges
+
+    def _repeat_breaker(self, response: str, calls: list) -> tuple[bool, str]:
+        """``(stops, text)`` of the repeated-response breaker for the reply
+        *response* with *calls*: ``(False, "")`` while the replies are not
+        repeating, else ``_breaker_trip``'s answer. A stop keeps the reply in
+        the conversation with the stop in front of it."""
+        if self._repeat_response_count < _REPEAT_RESPONSE_ABORT - 1:
+            return False, ""
+        times = self._repeat_response_count + 1
+        stops, text = self._breaker_trip(
+            "repeat", nudge=_repeat_nudge(times, calls),
+            stop=("[circuit breaker: the model repeated essentially the "
+                  f"same response {times} times with no progress, also "
+                  "after a note that asked it to change its approach - "
+                  "stopping so you can adjust the approach instead of "
+                  "burning more turns. The conversation is intact.]"))
+        if stops:
+            self._add_assistant(_with_notices(self._without_lone_reasoning(response), text))
+        return stops, text
+
+    def _unknown_tool_notes(self, calls: list, request: str, st) -> list[str]:
+        """The notes for a batch whose *calls* name a tool that does not exist
+        (execution answered each as an unknown tool): when *request* asks for
+        something to be done, the next turn is held to a tool call; otherwise
+        the model is told it may answer in plain text. [] when every call names
+        a tool."""
+        unknown = sorted({c.name for c in calls if c.name not in _agent.TOOL_REGISTRY})
+        if not unknown:
+            return []
+        self._audit.notice("unknown_tool", "the reply called a tool that does not exist: "
+                           f"{', '.join(unknown)[:200]}")
+        if ((self._change_still_owed(request, st) or self._tool_demanded(request, st)
+             or demands_action(request)) and self._arm_forced_call()):
+            return ["[tool-call format] Your next reply is constrained: it must be a call "
+                    "of one of the available tools, written as\n"
+                    + self.tool_format.placeholder(filled=True)]
+        return ["[tool-call format] If you did NOT mean to call a tool, give your final "
+                "answer as plain text."]
 
     def _check_post_batch_breakers(self) -> str | None:
         """After a tool batch, return a circuit-breaker message (and mark the run
