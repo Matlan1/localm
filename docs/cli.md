@@ -1344,7 +1344,7 @@ localm status --project D:\path\to\dir   # check that directory instead of the c
 localm ps                                # list running localm servers (per-directory instances)
 localm cancel <id>                       # cancel one operation that server is running (id from `status`)
 localm stop                              # stop the server serving this directory
-localm stop <id>                         # stop one instance by id (or an id prefix, as shown by `ps`, or printed by an --isolated server)
+localm stop <id>                         # stop one instance by id (or an id prefix, as shown by `ps`, or printed by an isolated server when it starts)
 localm stop --all                        # stop every running localm instance
 ```
 
