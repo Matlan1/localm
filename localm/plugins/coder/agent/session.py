@@ -500,17 +500,20 @@ class _SessionMixin:
                         max_tokens=1024) or ""
 
                 if abandoned is not None:
+                    from localm.vram import MEDIA_CLOSING
                     if abandoned.is_set():
                         raise ReflectionAbandoned()
                     try:
                         text = _call()
                     except Exception:
-                        if abandoned.is_set():
+                        if abandoned.is_set() or MEDIA_CLOSING.is_set():
                             raise ReflectionAbandoned() from None
                         raise
-                    if abandoned.is_set():
+                    answer = strip_think(text)
+                    if abandoned.is_set() or (MEDIA_CLOSING.is_set()
+                                              and not answer.strip()):
                         raise ReflectionAbandoned()
-                    return strip_think(text)
+                    return answer
                 if deadline is None:
                     return strip_think(_call())
                 # Bounded: run the blocking HTTP/inference call off-thread and cap

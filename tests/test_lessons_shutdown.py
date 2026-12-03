@@ -147,6 +147,35 @@ def test_a_reply_that_fails_after_the_skip_is_a_skip_not_a_warning(
         assert any("was not written" in r.getMessage() for r in caplog.records)
 
 
+def test_a_model_already_gone_at_the_stop_is_a_named_skip_not_a_warning(
+        tmp_path, monkeypatch, caplog, capsys):
+    app, _home = _coder_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(hs, "_engine", None)
+    for backend in (_Backend(fail=True), _EmptyBackend()):
+        with TestClient(app) as client:
+            sess, store = _session(client, app, tmp_path, backend)
+            MEDIA_CLOSING.set()
+            try:
+                caplog.clear()
+                with caplog.at_level(logging.INFO):
+                    coder_sessions.close_all_for_exit(lesson_timeout_s=2)
+            finally:
+                MEDIA_CLOSING.clear()
+
+            assert _lessons(store) == [], type(backend).__name__
+            assert any("was not written" in r.getMessage() and r.levelno == logging.INFO
+                       for r in caplog.records), type(backend).__name__
+            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+            assert "reflection skipped" not in capsys.readouterr().out
+            _ = sess
+
+
+class _EmptyBackend(_Backend):
+    def chat(self, messages, **_kw):
+        self.calls += 1
+        return ""
+
+
 def test_privacy_mode_writes_no_lesson_and_starts_no_reflection(tmp_path, monkeypatch):
     app, _home = _coder_app(tmp_path, monkeypatch)
     monkeypatch.setattr(hs, "_engine", None)
