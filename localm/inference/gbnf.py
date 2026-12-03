@@ -305,6 +305,27 @@ def avoiding_rules(patterns, *, prefix: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def literal_free_string_rules(text: str, *, name: str = "string", prefix: str = "QJ") -> str:
+    """The rules of a JSON string (entry rule *name*, quotes included) whose
+    characters never spell *text*, which starts with ``<`` and holds no other
+    ``<``. An escape (``\\u003c`` included) counts as another character, so
+    the same text stays writable escaped. One rule per prefix of *text*."""
+    if not text.startswith("<") or "<" in text[1:] or len(text) < 2:
+        raise ValueError(f"the text must start with its only '<': {text!r}")
+    base = _STRING_CLASS_EXCLUDED + "<"
+    esc = f"{prefix}-esc"
+    lines = [f'{name} ::= "\\"" {prefix}-0', f"{esc} ::= {_STRING_ESCAPE}"]
+    for i in range(len(text)):
+        nxt = text[i]
+        alts = ['"\\""', f"{esc} {prefix}-0", f'"<" {prefix}-1']
+        if i > 0 and i + 1 < len(text):
+            alts.append(f"{_quoted_char(nxt)} {prefix}-{i + 1}")
+        skip = "" if i == 0 else _class_char(nxt)
+        alts.append(f"[^{base}{skip}] {prefix}-0")
+        lines.append(f"{prefix}-{i} ::= " + " | ".join(alts))
+    return "\n".join(lines) + "\n"
+
+
 def _literal_atoms(text: str) -> list[tuple[str, bool, str]]:
     return [(c, False, "1") for c in text]
 

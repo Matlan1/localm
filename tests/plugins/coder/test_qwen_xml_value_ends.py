@@ -168,6 +168,15 @@ class TestALooseEndIsNeverCrossed:
         assert _read(parse_tool_calls(reply, NAMES, strict=strict)) == [
             ("read_file", {"path": "a.py"}), ("write_file", {"path": "w.py", "content": "x = 1"})]
 
+    def test_an_earlier_call_cut_at_a_loose_end_is_asked_about_too(self):
+        write = ("<tool_call>\n<function=write_file>\n<parameter=path>\nw.py\n</parameter>\n"
+                 "<parameter=content>\nA</parameter>\n</function>\n</tool_call>\n")
+        read = Q.render_call("read_file", {"path": "r.py"})
+        calls = parse_tool_calls(write + read + "\nB\n</parameter>\n</function>\n</tool_call>",
+                                 NAMES)
+        assert _read(calls)[0] == ("write_file", {"path": "w.py", "content": "A"})
+        assert _nc(calls[0]).unchecked and tf.needs_choice(_nc(calls[0]), ["read_file"])
+
     def test_a_closing_tag_left_behind_a_loose_end_is_asked_about(self):
         reply = ("<tool_call>\n<function=write_file>\n<parameter=path>\nfixture.txt\n"
                  "</parameter>\n<parameter=content>\nx</parameter>\n</function>\n</tool_call>\n"
@@ -267,9 +276,20 @@ class TestOverrun:
     @pytest.mark.parametrize("value", [
         "<function=read_file>\n<parameter=path>", "<function=read_file></function>",
         "<function=f>  \n  </function>", "x\n<parameter=new>\ny",
+        "</function>\n</tool_call>\n<tool_call>\n<function=run_shell>\n\n<parameter=command>ls",
     ])
     def test_the_head_of_a_call_or_parameter_is_one(self, value):
         assert tf.overrun_at(value) >= 0
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_call_swallowed_after_a_blank_line_is_never_run_silently(self, strict):
+        reply = ("<tool_call>\n<function=write_file>\n<parameter=path>\nw.py\n</parameter>\n"
+                 "<parameter=content>\nx = 1\n</function>\n</tool_call>\n<tool_call>\n"
+                 "<function=run_shell>\n\n<parameter=command>ls\n</parameter>\n</function>\n"
+                 "</tool_call>")
+        calls = parse_tool_calls(reply, NAMES, strict=strict)
+        assert [c.name for c in calls] == ["write_file"]
+        assert _nc(calls[0]).overrun == "content" and _nc(calls[0]).open_reading
 
     def test_the_overrun_search_is_linear(self):
         for value in ("<function=f>" + " " * 200_000 + "x",
@@ -348,6 +368,49 @@ class TestTheValueRule:
     ])
     def test_other_text_stays_writable(self, value):
         assert _value_grammar().accepts(value)
+
+
+class TestJsonStringsInTypedValues:
+    """A typed value is JSON; its strings never spell </parameter> in the
+    forced grammar, so no typed value holds a loose value end."""
+
+    def _grammar(self) -> Grammar:
+        return Grammar("root ::= string\n" + gbnf.literal_free_string_rules("</parameter>"))
+
+    def test_the_string_rule_refuses_exactly_the_text(self):
+        grammar = self._grammar()
+        rng = random.Random(3371)
+        pieces = ["</parameter>", "</parameter", "<", "/", "p", "a", ">", "x", " ", "\\n",
+                  '\\"', "\\u003c", "é", "</", "<<"]
+        seen = {True: 0, False: 0}
+        for _ in range(3000):
+            body = "".join(rng.choice(pieces) for _ in range(rng.randint(0, 6)))
+            holds = "</parameter>" in body
+            assert grammar.accepts('"' + body + '"') is not holds, repr(body)
+            seen[holds] += 1
+        assert seen[True] > 300 and seen[False] > 300
+        assert not grammar.accepts('"a"b"') and not grammar.accepts('"a\nb"')
+
+    @pytest.mark.parametrize("which", ["forced", "choice"])
+    def test_a_typed_value_cannot_hold_the_closing_tag(self, which):
+        grammar = GRAMMARS[which]()
+        head = "<tool_call>\n<function=set_todos>\n<parameter=items>\n"
+        tail = "\n</parameter>\n</function>\n</tool_call>"
+        assert not _accepts(grammar, head + '["a</parameter></function>b"]' + tail)
+        assert _accepts(grammar, head + '["a\\u003c/parameter></function>b"]' + tail)
+
+    def test_the_escaped_text_reads_back_whole(self):
+        schemas = {t.name: t.parameters for t in _registry_tools()}
+        reply = ("<tool_call>\n<function=set_todos>\n<parameter=items>\n"
+                 '["a\\u003c/parameter></function>b"]\n</parameter>\n</function>\n</tool_call>')
+        calls = tf.parse_native_calls(reply, None, schemas, strict=True).calls
+        assert [(c.name, c.args) for c in calls] == [
+            ("set_todos", {"items": ["a</parameter></function>b"]})]
+
+    def test_the_text_must_start_with_its_only_angle_bracket(self):
+        for bad in ("x</p>", "<a<b>", "<"):
+            with pytest.raises(ValueError):
+                gbnf.literal_free_string_rules(bad)
 
 
 def _registry_tools() -> list[Tool]:

@@ -46,6 +46,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Optional, Sequence
 
 from localm.inference import gbnf
+from localm.inference.json_schema_grammar import _PRIMITIVES as _JSON_PRIMITIVES
 from localm.inference.json_schema_grammar import (
     SchemaGrammarError, _Compiler, literal, loosen_schema,
 )
@@ -689,7 +690,9 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
     """The forced native grammar for *tools* (each name an identifier). String
     parameters take any text without a loose value end
     (``gbnf.QWEN_LOOSE_VALUE_ENDS``); other parameters take their schema's JSON
-    value. Every value ends as ``gbnf.QWEN_VALUE_RULES`` ends one.
+    value, whose unbounded strings never spell ``</parameter>``
+    (``gbnf.literal_free_string_rules``; it stays writable escaped). Every
+    value ends as ``gbnf.QWEN_VALUE_RULES`` ends one.
     Up to three required parameters in any order, more in any order and number;
     the optional ones after them, each at most once, in declared order; with
     more than three required, every declared parameter in any order and number
@@ -751,6 +754,9 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
     ]
     rendered = comp.render("opt-think tc-ws x-block+")
     root, _, rest = rendered.partition("\n")
+    plain = f"string ::= {_JSON_PRIMITIVES['string']}"
+    rest = "\n".join(gbnf.literal_free_string_rules(_PARAM_CLOSE).rstrip("\n") if line == plain
+                     else line for line in rest.split("\n"))
     return root + "\n" + "\n".join(top) + "\n" + gbnf.OPT_THINK_RULES + rest
 
 
@@ -2085,14 +2091,14 @@ def _json_object_end(text: str, i: int) -> int:
 
 
 _OVERRUN_RE = re.compile(
-    rf"<function={_IDENT}>[ \t]*(?:\n[ \t]*)?(?:<parameter=|</function>)"
+    rf"<function={_IDENT}>[ \t\r\n]*(?:<parameter=|</function>)"
     rf"|<parameter={_IDENT}>\n")
 
 
 def overrun_at(value: str) -> int:
     """Where *value* holds the head of a native call (``<function=NAME>`` that
-    a ``<parameter=`` or ``</function>`` follows, past spaces, tabs and one
-    newline) or of a parameter (``<parameter=NAME>`` and a newline), else -1."""
+    a ``<parameter=`` or ``</function>`` follows past white space) or of a
+    parameter (``<parameter=NAME>`` and a newline), else -1."""
     m = _OVERRUN_RE.search(value)
     return m.start() if m else -1
 
@@ -2190,8 +2196,8 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
     was read as a call is never taken into an earlier call's alternative by
     this second pass: a reply of several clean calls runs as written.
     A call whose search the retry budget cut short is ``unchecked``, and so is
-    a call followed by such a tag that has no later split and a value that
-    ended at a ``</parameter>`` spelt other than as the template writes it
+    a call up to and including such a tag that has no later split and a value
+    that ended at a ``</parameter>`` spelt other than as the template writes it
     (``_ended_loose``): no reading runs that value across that end, so the tag
     may be where the value was meant to end. A call inside an alternative's
     span is ``contingent_on`` the first call whose alternative covers it."""
@@ -2220,9 +2226,9 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
         for cj in calls[:k + 1]:
             if cj.alternative is None and not cj.unchecked:
                 _search(cj, tag)
-        if (call.alternative is None and not call.unchecked
-                and any(_ended_loose(text, p.end) for p in call.params)):
-            call.unchecked = True
+            if (cj.alternative is None and not cj.unchecked
+                    and any(_ended_loose(text, p.end) for p in cj.params)):
+                cj.unchecked = True
     for k, call in enumerate(calls):
         native_next = calls[k + 1].start if k + 1 < len(calls) else -1
         owned_next = parser.next_owned(call.end)

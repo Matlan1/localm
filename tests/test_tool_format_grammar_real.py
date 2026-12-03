@@ -241,6 +241,12 @@ def test_a_value_ends_at_a_loose_close_and_never_runs_across_it(check):
     assert ok_forced["accepted"] and ok_forced["can_end"]
     assert not merged_lazy["accepted"] and not merged_forced["accepted"]
     assert not blank_lazy["accepted"] and not blank_forced["accepted"]
+    head = "<tool_call>\n<function=set_todos>\n<parameter=items>\n"
+    tail = "\n</parameter>\n</function>\n</tool_call>"
+    raw_tag, escaped = check([(forced, head + '["a</parameter></function>b"]' + tail),
+                              (forced, head + '["a\\u003c/parameter></function>b"]' + tail)])
+    assert raw_tag["valid"] and not raw_tag["accepted"]
+    assert escaped["accepted"] and escaped["can_end"]
     for r in each:
         assert r["accepted"] and r["can_end"], got
 
