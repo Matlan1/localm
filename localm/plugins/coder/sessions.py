@@ -1210,7 +1210,10 @@ class CoderSession:
                     job = _get_job(job_id)
                     gone = (job is None or getattr(job, "state", "") != "running"
                             or getattr(job, "disposition", "") == "keep")
-                except Exception:               # noqa: BLE001 - the card then holds
+                except Exception:               # noqa: BLE001
+                    from localm.debuglog import logger
+                    logger.warning("coder: the job behind card %s could not be "
+                                   "read; its session stays open", job_id, exc_info=True)
                     gone = False
             if gone:
                 self.job_card_answered(job_id)

@@ -39,7 +39,7 @@ Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   GET    /api/coder/jobs/lease                  - hold a run open (SSE); lapses after a grace
   POST   /api/coder/jobs/release                - a run ended: stop its jobs that are not kept
   GET    /api/coder/jobs/{id}                   - one job, its ports and output tail
-  POST   /api/coder/jobs/{id}/disposition       - keep until the server stops, or stop with the run
+  POST   /api/coder/jobs/{id}/disposition       - keep until the server stops, or stop with the run (scope: job, session, project)
   POST   /api/coder/jobs/{id}/stop              - stop a job and its process tree
 
 The REPL's own session controls have a web form here for the same reason
