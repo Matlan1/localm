@@ -894,8 +894,8 @@ def _refuse_while_stopping() -> None:
     From then on no model load, reload, context growth or placement upgrade
     starts: the sequence unloads every engine, and a load it did not ask for
     would take the VRAM the unload just freed and hold the exit up."""
-    from localm.vram import MEDIA_CLOSING
-    if MEDIA_CLOSING.is_set():
+    from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
+    if MEDIA_CLOSING.is_set() or PROCESS_ENDING.is_set():
         raise HTTPException(503, "localm is stopping; no model is loaded.")
 
 
@@ -6116,19 +6116,19 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     """The full stop: _shutdown_teardown, then exit the process. Used by the
     GUI/tray Stop button and the shutdown route. Separated from the route so it
     can be tested without exiting."""
-    _shutdown_teardown(instance_id=instance_id)
-    from localm.debuglog import flush_log_handlers
-    flush_log_handlers()
     import os
 
-    from localm.vram import MEDIA_CLOSING
+    from localm.debuglog import flush_log_handlers
+    from localm.vram import PROCESS_ENDING
     # The teardown lets loads run again when it does not end the process; this
-    # one does, so nothing may start one between its end and the exit.
-    MEDIA_CLOSING.set()
+    # one does, so nothing may start one from before the teardown to the exit.
+    PROCESS_ENDING.set()
     try:
+        _shutdown_teardown(instance_id=instance_id)
+        flush_log_handlers()
         os._exit(0)
     finally:
-        MEDIA_CLOSING.clear()  # reached only when a test stubs the exit
+        PROCESS_ENDING.clear()  # reached only when a test stubs the exit
 
 
 def _request_shutdown(delay: float = 0.25, *,

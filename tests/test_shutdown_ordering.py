@@ -14,7 +14,7 @@ import pytest
 from fastapi import HTTPException
 
 from localm.inference import http_server as hs, switch_admission
-from localm.vram import MEDIA_CLOSING
+from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
 from tests.test_coder_sessions_closed_on_exit import (_audit_records, _coder_app,
                                                       _open_session)
 
@@ -22,8 +22,10 @@ from tests.test_coder_sessions_closed_on_exit import (_audit_records, _coder_app
 @pytest.fixture(autouse=True)
 def _loads_allowed():
     MEDIA_CLOSING.clear()
+    PROCESS_ENDING.clear()
     yield
     MEDIA_CLOSING.clear()
+    PROCESS_ENDING.clear()
 
 
 def test_no_load_starts_while_the_process_is_stopping():
@@ -42,15 +44,59 @@ def test_no_load_starts_while_the_process_is_stopping():
     assert built == []
 
 
-def test_the_exit_leaves_loads_refused_until_the_process_ends(monkeypatch):
-    seen = []
-    monkeypatch.setattr(hs, "_shutdown_teardown", lambda **_kw: MEDIA_CLOSING.clear())
-    monkeypatch.setattr(os, "_exit", lambda _code: seen.append(MEDIA_CLOSING.is_set()))
+def test_loads_stay_refused_from_before_the_teardown_to_the_exit(monkeypatch):
+    seen = {}
+
+    def teardown(**_kw):
+        seen["teardown"] = _refused()
+        MEDIA_CLOSING.clear()  # what the decorator does when a teardown returns
+
+    def flush():
+        seen["flush"] = _refused()
+
+    monkeypatch.setattr(hs, "_shutdown_teardown", teardown)
+    monkeypatch.setattr("localm.debuglog.flush_log_handlers", flush)
+    monkeypatch.setattr(os, "_exit", lambda _code: seen.setdefault("exit", _refused()))
 
     hs._do_shutdown()
 
-    assert seen == [True], "loads were allowed again between the teardown and the exit"
-    assert not MEDIA_CLOSING.is_set(), "a stubbed exit left the stop flag set"
+    assert seen == {"teardown": True, "flush": True, "exit": True}
+    assert not PROCESS_ENDING.is_set(), "a stubbed exit left the stop flag set"
+
+
+def _refused() -> bool:
+    try:
+        hs._refuse_while_stopping()
+    except HTTPException:
+        return True
+    return False
+
+
+def test_every_session_is_told_to_stop_before_the_first_is_waited_on(monkeypatch):
+    from localm.plugins.coder import sessions as coder_sessions
+
+    order = []
+
+    class _S:
+        def __init__(self, n):
+            self.id = n
+
+        def stop(self):
+            order.append(("stop", self.id))
+
+        def close(self):
+            order.append(("close", self.id))
+
+    manager = coder_sessions.SessionManager()
+    sessions: Any = manager._sessions
+    sessions.update({"a": _S("a"), "b": _S("b"), "c": _S("c")})
+
+    coder_sessions.close_all_for_exit(timeout_s=10)
+
+    stops = [i for i, e in enumerate(order) if e[0] == "stop"]
+    closes = [i for i, e in enumerate(order) if e[0] == "close"]
+    assert len(stops) == 3 and len(closes) == 3
+    assert max(stops) < min(closes), order
 
 
 class _Engine:

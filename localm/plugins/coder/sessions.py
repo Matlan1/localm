@@ -1623,6 +1623,17 @@ def close_all_for_exit(timeout_s: Optional[float] = None) -> int:
         with _live_managers_lock:
             managers = list(_live_managers)
 
+        # Every session is told to stop before the first one is waited on, so
+        # the runs wind down together inside the budget, not one after another.
+        for manager in managers:
+            for s in manager.snapshot():
+                try:
+                    s.stop()
+                except Exception:
+                    from localm.debuglog import logger
+                    logger.warning("coder: stopping session %s at exit failed",
+                                   getattr(s, "id", "?"), exc_info=True)
+
         def _close_managers() -> None:
             for manager in managers:
                 try:
