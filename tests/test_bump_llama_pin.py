@@ -305,6 +305,31 @@ def test_the_confirm_scripts_receipt_is_what_the_bump_script_reads(bump, tmp_pat
         bump.load_receipt(p, "b200", ("cpu", "vulkan"))
 
 
+def test_an_also_measured_pass_counts_as_measured(bump, tmp_path):
+    """The pin pipeline measures hip with --also-measure; a PASS there is a
+    measurement the confirmation table may claim, while NOT MEASURED, FAIL and a
+    CUDA line that did not pass are not."""
+    confirm = _load(_CONFIRM, "confirm_llama_runtime")
+    summary = {"tag": "b200",
+               "results": {"cpu": {"verdict": "PASS", "why": "loaded and generated"},
+                           "vulkan": {"verdict": "PASS", "why": "generated on the GPU"}},
+               "also": {"hip": {"verdict": "PASS", "why": "generated on the GPU"},
+                        "sycl": {"verdict": "NOT MEASURED", "why": "no Intel GPU"},
+                        "metal": {"verdict": "FAIL", "why": "no library"},
+                        "cuda-12": {"verdict": "PASS", "why": "generated on the GPU"},
+                        "cuda-13": {"verdict": "NOT MEASURED", "why": "no device"}},
+               "lib_sha256": {"cpu": "0" * 64}}
+    p = tmp_path / "r.json"
+    confirm._write_receipt(p, summary, ["cpu", "vulkan"], 0)
+    assert bump.load_receipt(p, "b200", ("cpu", "vulkan")) == {"cpu", "vulkan", "hip"}
+    with pytest.raises(bump.Refused, match="hip"):
+        bump.load_receipt(p, "b200", ("cpu", "hip"))
+
+    summary["also"]["cuda-13"] = {"verdict": "PASS", "why": "generated on the GPU"}
+    confirm._write_receipt(p, summary, ["cpu", "vulkan"], 0)
+    assert bump.load_receipt(p, "b200", ("cpu",)) == {"cpu", "vulkan", "hip", "cuda"}
+
+
 def test_measured_backends_reads_the_confirmation_table(bump):
     assert bump.measured_backends(SETUP_FIXTURE) == {"cpu", "vulkan"}
     assert bump.measured_backends(SETUP_FIXTURE.replace(
