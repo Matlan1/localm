@@ -62,14 +62,15 @@ def harmony_grammars(tokens: bool) -> dict[str, str]:
 class TestTokenRoute:
     def test_kimi_names_its_marker_tokens_and_writes_no_marker_text(self, which):
         grammar = kimi_grammars(True)[which]
-        assert quoted_markers(grammar) == []
+        assert set(quoted_markers(grammar)) <= {'"<|tool_call_begin|>"',
+                                                '"<|tool_calls_section_begin|>"'}
         assert bare_tokens(grammar) >= {m for m in KIMI_CALL_MARKERS}
         assert {f"<|{n}|>" for n in _KIMI_ROLE_NAMES} <= bare_tokens(grammar)
         gbnf.check_grammar_structure(grammar)
 
     def test_harmony_names_its_marker_tokens_and_writes_no_marker_text(self, which):
         grammar = harmony_grammars(True)[which]
-        assert quoted_markers(grammar) == []
+        assert set(quoted_markers(grammar)) <= {'"<|channel|>"', '"<|start|>"'}
         assert {f"<|{n}|>" for n in _HARMONY_TOKEN_NAMES} <= bare_tokens(grammar)
         gbnf.check_grammar_structure(grammar)
 
@@ -118,6 +119,10 @@ def test_the_marker_tokens_the_grammars_name_are_the_ones_textnorm_reserves():
     assert set(KIMI_CALL_MARKERS) <= bare_tokens(kimi_grammars(True)["lazy"])
 
 
+class _Calls(list):
+    stops: list
+
+
 class TestTheCapabilityAnswer:
     @pytest.fixture(autouse=True)
     def fresh(self, monkeypatch):
@@ -126,15 +131,20 @@ class TestTheCapabilityAnswer:
 
     def _ask(self, monkeypatch, replies):
         from localm.inference.backends.llamacpp import _loader
-        calls = []
+        calls = _Calls()
+        stops = []
 
         def fake():
             calls.append(1)
             reply = replies[min(len(calls), len(replies)) - 1]
             if isinstance(reply, Exception):
                 raise reply
-            return reply
+            if isinstance(reply, tuple) or reply is None:
+                return reply
+            return reply, grammar_route._runtime_key()
         monkeypatch.setattr(_loader, "grammar_opaque_tokens_isolated", fake)
+        monkeypatch.setattr(_loader, "stop_probe_daemon", lambda *a, **k: stops.append(1))
+        calls.stops = stops
         return calls
 
     def test_the_runtime_is_asked_once_per_runtime(self, monkeypatch):
@@ -154,6 +164,20 @@ class TestTheCapabilityAnswer:
         self._ask(monkeypatch, [reply])
         assert grammar_route.opaque_marker_tokens() is False
         assert any("text route" in w for w in warnings), warnings
+
+    def test_an_answer_for_another_runtime_is_never_used(self, monkeypatch):
+        calls = self._ask(monkeypatch, [(True, "other-runtime"), (True, "runtime-1")])
+        assert grammar_route.opaque_marker_tokens() is True
+        assert len(calls) == 2 and len(calls.stops) == 1
+
+    def test_a_daemon_that_keeps_answering_for_another_runtime_is_the_text_route(self, monkeypatch):
+        warnings = []
+        monkeypatch.setattr(grammar_route.logger, "warning",
+                            lambda message, *args: warnings.append(message % args))
+        calls = self._ask(monkeypatch, [(True, "other-runtime")])
+        assert grammar_route.opaque_marker_tokens() is False
+        assert len(calls) == 2
+        assert any("another runtime" in w for w in warnings), warnings
 
     def test_the_route_taken_is_logged_once(self, monkeypatch):
         lines = []

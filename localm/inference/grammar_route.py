@@ -7,15 +7,14 @@ control marker (``<|tool_call_end|>``) inside a string and end its call. A newer
 llama.cpp keeps every token named in a token rule out of every character rule;
 on such a runtime the grammars name their marker tokens and need no text rule
 for them. An older one does not, and its grammars refuse the markers' spelling
-instead. Which one is loaded is asked of the runtime itself (one probe, in the
-runtime's own probe process), never read from a version tag.
+instead. Which one is loaded is asked of the runtime itself: one probe, in the
+runtime's own probe process, per runtime.
 """
 
 from __future__ import annotations
 
 import contextlib
 import threading
-from pathlib import Path
 from typing import Iterator, Optional
 
 from localm.debuglog import logger
@@ -30,13 +29,28 @@ def _runtime_key() -> str:
     asked again."""
     try:
         from localm.inference.backends.llamacpp import _loader
-        binary_dir = _loader.runtime_binary_dir()
-        if binary_dir is None:
-            return "none"
-        lib = Path(binary_dir) / _loader.lib_filename()
-        return f"{lib}|{lib.stat().st_mtime_ns}"
-    except (ImportError, OSError, RuntimeError):
+        return _loader.runtime_identity()
+    except ImportError:
         return "unknown"
+
+
+def _ask(key: str) -> Optional[bool]:
+    """The probe daemon's answer for the runtime *key*, or None. A daemon that
+    loaded another runtime than *key* (the runtime changed under it) is stopped
+    and asked once more; an answer for another runtime is never used."""
+    from localm.inference.backends.llamacpp import _loader
+    for attempt in (1, 2):
+        answer = _loader.grammar_opaque_tokens_isolated()
+        if answer is None:
+            return None
+        verdict, identity = answer
+        if identity == key:
+            return verdict
+        if attempt == 1:
+            _loader.stop_probe_daemon()
+    logger.warning("tool-call grammars: the runtime probe answered for another runtime "
+                   "(%s) than the one in use (%s)", identity, key)
+    return None
 
 
 def opaque_marker_tokens() -> bool:
@@ -52,8 +66,7 @@ def opaque_marker_tokens() -> bool:
         if key in _ANSWERS:
             return bool(_ANSWERS[key])
         try:
-            from localm.inference.backends.llamacpp import _loader
-            answer = _loader.grammar_opaque_tokens_isolated()
+            answer = _ask(key)
         except Exception as e:
             logger.warning("tool-call grammars: the llama.cpp runtime could not be asked "
                            "about token rules (%s); the text route is used", e)

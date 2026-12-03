@@ -43,11 +43,11 @@ vocab = api.llama_model_get_vocab(model)
 eos = api.llama_vocab_eos(vocab)
 
 
-def tokens(text):
+def tokens(text, special=True):
     raw = text.encode("utf-8")
     n_max = len(raw) + 16
     buf = (llama_token * n_max)()
-    n = api.llama_tokenize(vocab, raw, len(raw), buf, n_max, False, True)
+    n = api.llama_tokenize(vocab, raw, len(raw), buf, n_max, False, special)
     assert n >= 0
     return [buf[i] for i in range(n)]
 
@@ -71,7 +71,7 @@ for case in json.loads(sys.stdin.read()):
     if not sampler:
         out.append({"valid": False})
         continue
-    ids = tokens(case["text"])
+    ids = tokens(case["text"], case.get("special", True))
     taken = 0
     for t in ids:
         if not allowed(sampler, t):
@@ -150,7 +150,8 @@ def _checker(tmp_path_factory, control: tuple[str, ...] = ()):
         proc = subprocess.run(
             [sys.executable, "-c", _ORACLE, str(model)],
             input=json.dumps([{"grammar": c[0], "text": c[1],
-                               "triggers": list(c[2]) if len(c) > 2 else []}
+                               "triggers": list(c[2]) if len(c) > 2 else [],
+                               "special": c[3] if len(c) > 3 else True}
                               for c in cases]),
             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
             timeout=300, creationflags=flags)
@@ -643,7 +644,9 @@ def test_the_runtime_answers_the_route_check(tmp_path):
     from localm.inference.backends.llamacpp import _loader
     from tests._real_gguf import require_native_runtime
     require_native_runtime()
-    assert _loader.grammar_opaque_tokens_isolated() in (True, False)
+    answer = _loader.grammar_opaque_tokens_isolated()
+    assert answer is not None and answer[0] in (True, False)
+    assert answer[1] == _loader.runtime_identity()
 
 
 def test_the_route_the_runtime_takes_keeps_markers_out_of_kimi_strings(kimi_check):
@@ -697,3 +700,14 @@ def test_the_route_the_runtime_takes_keeps_markers_out_of_harmony_text(harmony_c
         assert r["accepted"] and r["can_end"], (route, r, got)
     for r in got[3:]:
         assert r["taken"] < r["of"], (route, r, got)
+
+
+def test_a_call_marker_written_out_as_text_fires_a_trigger_the_grammar_takes(kimi_check):
+    from localm.inference import grammar_route
+    tools = _registry_tools()
+    with tf.token_route(grammar_route.opaque_marker_tokens()):
+        lazy = KI.lazy_grammar(tools)
+    triggers = KI.triggers([t.name for t in tools])
+    spelled = "see <|tool_call_begin|>functions.read_file:0"
+    got = kimi_check([(lazy, spelled, triggers, False)])
+    assert got[0]["valid"] and got[0]["accepted"], got

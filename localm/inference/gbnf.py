@@ -357,9 +357,11 @@ TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY
 # The same grammars on a runtime that keeps the tokens named in a token rule out
 # of every character rule (see ``localm.inference.grammar_route``): the five
 # harmony markers a message holds are written as token rules, so no string and no
-# reasoning text can hold one, and the reasoning text is plain characters.
-HARMONY_TOKEN_HEAD_C = r'<|channel|> ("commentary" | "analysis") h-sp "to=functions."'
-HARMONY_TOKEN_HEAD_R = r'<|start|> "assistant" h-sp "to=functions."'
+# reasoning text can hold one, and the reasoning text is plain characters. The
+# first marker a trigger can fire on also takes its spelled-out text, because a
+# trigger fires on text and the runtime then replays the pieces it matched.
+HARMONY_TOKEN_HEAD_C = r'(<|channel|> | "<|channel|>") ("commentary" | "analysis") h-sp "to=functions."'
+HARMONY_TOKEN_HEAD_R = r'(<|start|> | "<|start|>") "assistant" h-sp "to=functions."'
 HARMONY_TOKEN_TAIL_C = r'h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
 HARMONY_TOKEN_TAIL_R = r'<|channel|> "commentary" h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
 HARMONY_TOKEN_RULES = r"""h-sp ::= [ \t]{0,4}
@@ -511,10 +513,10 @@ ws     ::= ([ \t\n\r])*
 # The Kimi grammars on a runtime that keeps the tokens named in a token rule out
 # of every character rule: the call markers are token rules, and the role markers
 # are named in a rule nothing reaches, so no string can hold the text of one.
-KIMI_TOKEN_HEAD = r'<|tool_call_begin|> "functions."'
+KIMI_TOKEN_HEAD = r'(<|tool_call_begin|> | "<|tool_call_begin|>") "functions."'
 KIMI_TOKEN_ARGS = r'":" k-idx <|tool_call_argument_begin|>'
 KIMI_TOKEN_TAIL = r'<|tool_call_end|>'
-KIMI_TOKEN_RULES = r"""k-section ::= <|tool_calls_section_begin|> k-ws k-call (k-ws k-call)* k-ws <|tool_calls_section_end|> k-ws
+KIMI_TOKEN_RULES = r"""k-section ::= (<|tool_calls_section_begin|> | "<|tool_calls_section_begin|>") k-ws k-call (k-ws k-call)* k-ws <|tool_calls_section_end|> k-ws
 k-bare ::= k-call (k-ws k-call)* k-ws (<|tool_calls_section_end|> k-ws)?
 k-idx ::= [0-9]{1,4}
 k-ws ::= [ \t\r\n]{0,3}

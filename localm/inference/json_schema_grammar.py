@@ -147,10 +147,8 @@ def _repeat(lo: int, hi: int | None) -> str:
 class _Compiler:
     """Compiles schemas to rules. With *markers* (special-token texts), every
     string the grammar writes refuses their text (``marker_string_rules``),
-    except a string with a length bound: that one is the plain bounded string
-    (the check that refuses a marker reads several characters per step, a
-    length bound counts one), and the bound keywords of such strings are in
-    ``unrefused``."""
+    except a string with a length bound: that one is the plain bounded string,
+    and the bound keywords of such strings are in ``unrefused``."""
 
     def __init__(self, root: Any, markers: tuple[str, ...] = ()) -> None:
         self.root = root

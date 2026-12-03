@@ -64,6 +64,8 @@ def _opaque_tokens() -> Optional[bool]:
         api.llama_backend_init()
         params = api.llama_model_default_params()
         params.vocab_only = True
+        no_devices = (ctypes.c_void_p * 1)(None)
+        params.devices = ctypes.cast(no_devices, ctypes.c_void_p).value
         model = api.llama_model_load_from_file(str(model_path), params)
         if not model:
             return None
@@ -113,8 +115,10 @@ def main() -> int:
     # startup failure is remembered and carried in the ERR reply on a SINGLE
     # line - the protocol is one line per reply.
     load_err = ""
+    loaded_identity = ""
     try:
         _loader.load_lib()
+        loaded_identity = _loader.runtime_identity()
     except Exception as e:
         load_err = " ".join(f"load_lib failed: {e!r}"[:300].split())
 
@@ -125,9 +129,14 @@ def main() -> int:
         if line.strip() == "opaque":
             try:
                 verdict = None if load_err else _opaque_tokens()
-            except Exception:
+                cause = "the check could not tell"
+            except Exception as e:
                 verdict = None
-            print(_err_reply() if verdict is None else ("1" if verdict else "0"), flush=True)
+                cause = " ".join(f"opaque check failed: {e!r}"[:300].split())
+            if verdict is None:
+                print(_err_reply() if load_err else f"ERR {cause}", flush=True)
+            else:
+                print(f"{'1' if verdict else '0'} {loaded_identity}", flush=True)
             continue
         if line.strip() == "devices":
             # Native device inventory: the vulkan build's selectors need the
