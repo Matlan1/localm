@@ -1411,7 +1411,7 @@ class _LoopMixin:
                         and len(loose) == len(calls)):
                     self._loose_answers = {}
                     self._show_examples(response, parsed_calls, interactive)
-                    self._send_example_back(interactive)
+                    self._send_example_back(interactive, repeat_nudge)
                     continue
                 if shown and (st.example_replies > 1 or not turns_left):
                     # Shown again after the model was told that nothing ran, or
@@ -1423,7 +1423,7 @@ class _LoopMixin:
                     st.example_open = self._ask_if_request_open()
                     self._messages.pop()
                     should_break, fr = self._handle_no_tool_calls(
-                        response, interactive, st, examples=True)
+                        response, interactive, st, examples=True, nudge=repeat_nudge)
                     if should_break:
                         final_response = fr
                         break
@@ -1480,7 +1480,7 @@ class _LoopMixin:
                                         "a quotation: nothing was run")
                     self._messages.pop()
                     should_break, fr = self._handle_no_tool_calls(
-                        response, interactive, st, examples=True)
+                        response, interactive, st, examples=True, nudge=repeat_nudge)
                     if should_break:
                         final_response = fr
                         break
@@ -1702,16 +1702,17 @@ class _LoopMixin:
                 console.print(safe_markup(strip_provenance_tags(part)))
             print_info(f"({note})")
 
-    def _send_example_back(self, interactive: bool) -> None:
+    def _send_example_back(self, interactive: bool, nudge: str = "") -> None:
         """Tell the model, once per task, that the calls it called examples did
-        not run, and leave it to make them or to answer."""
+        not run, and leave it to make them or to answer; a breaker's *nudge*
+        for the same reply goes with it."""
         self._add_user(
             "[nothing ran] You said the tool call in your reply was an example, so "
             "nothing ran and nothing changed. If any part of the user's request "
             "asks for something to be done, do it now with a call, exactly as\n"
             + self.tool_format.placeholder(filled=True)
             + "\nIf the request only asks to be shown or told something, "
-            "give your answer again.")
+            "give your answer again." + (f"\n\n{nudge}" if nudge else ""))
         note = "the model called its tool call an example, so nothing ran - asking once more"
         if interactive:
             print_info(f"({note})")

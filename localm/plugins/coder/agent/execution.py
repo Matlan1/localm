@@ -1121,10 +1121,10 @@ class _ExecutionMixin:
                 label = ", ".join(covered) if covered else "?"
                 for captured in covered:
                     self._record_captured_file(captured, call.name)
-                result = ToolResult.success(
+                result = self._track_tool_failure(call, ToolResult.success(
                     f"[patch-mode] diff captured for {label}",
                     summary=f"[patch-mode] {call.name}",
-                )
+                ))
                 if interactive:
                     console.print("    [dim cyan]\\[patch-mode] diff captured[/dim cyan]")
             else:
@@ -1669,8 +1669,11 @@ class _ExecutionMixin:
             return result
         seen = self.__dict__.setdefault("_reads_seen", {})
         earlier = seen.get(key)
+        block = f">\n{result.output}\n</tool_result>"
         if earlier is None or earlier[0] != result.output or not any(
-                result.output in str(m.get("content", "")) for m in self._messages):
+                block in text and '<tool_result name="read_file"' in text
+                for text in (str(m.get("content", "")) for m in self._messages
+                             if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)
             return result
         from ..tools.files import _refusal_advice, _verify_syntax
@@ -2182,10 +2185,14 @@ class _ExecutionMixin:
             window.append(None)
             return
         path, anchor = _write_target(call)
+        overlaid = self._patch_overlay.current(self.cwd / path) if (
+            path and self.patch_mode) else None
         try:
-            digest = hashlib.sha1((self.cwd / path).read_bytes()).hexdigest() if path else ""
+            data = (overlaid.encode("utf-8") if overlaid is not None
+                    else (self.cwd / path).read_bytes() if path else b"")
         except OSError:
-            digest = ""
+            data = b""
+        digest = hashlib.sha1(data).hexdigest()
         window.append((path, digest))
         same = sum(1 for e in window if e == (path, digest))
         if path and same >= _WRITE_LOOP_FIRE:

@@ -162,6 +162,29 @@ def test_the_write_loop_breaker_stays_quiet_while_the_file_changes(tmp_path):
     assert "circuit breaker" not in result
 
 
+def test_in_patch_mode_the_write_loop_reads_the_file_as_the_tools_see_it(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text("v0\n", encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=40, patch_mode=True)
+    replies = []
+    for i in range(6):
+        replies += [_tc("edit_file", path="tic_tac_toe.py", old=f"nope{i}", new="x"),
+                    _tc("edit_file", path="tic_tac_toe.py", old=f"v{i}", new=f"v{i + 1}")]
+    _run(agent, TASK, replies + ["Done."])
+    assert agent._patch_overlay.current(tmp_path / "tic_tac_toe.py") == "v6\n"
+    assert not [u for u in _users(agent) if "write calls on tic_tac_toe.py" in u]
+
+
+def test_a_repeat_nudge_goes_out_on_the_example_paths_too(tmp_path):
+    agent = _agent(tmp_path, *LLAMA, max_turns=10)
+    agent._messages = [{"role": "user", "content": TASK}]
+    agent._send_example_back(False, "[loop] the nudge")
+    assert agent._messages[-1]["content"].endswith("[loop] the nudge")
+    st = type("St", (), {})()
+    assert agent._handle_no_tool_calls("Same again.", False, st, examples=True,
+                                       nudge="[loop] again") == (False, "")
+    assert [m["content"] for m in agent._messages[-2:]] == ["Same again.", "[loop] again"]
+
+
 def test_rejections_still_stop_at_once(tmp_path):
     agent = _agent(tmp_path, *JSON, max_turns=20)
     agent._reject_run = 4
