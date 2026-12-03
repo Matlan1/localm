@@ -580,3 +580,17 @@ def test_the_forced_and_choice_kimi_grammars_run(kimi_check):
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
         True, True, False, True, True, True, False, False, True, True]
+
+
+def test_a_control_token_cannot_end_a_kimi_call_from_inside_a_string(kimi_check):
+    tools = _registry_tools()
+    lazy, triggers = KI.lazy_grammar(tools), KI.triggers([t.name for t in tools])
+    text = [_ks(_k("read_file", '{"path": "' + body + '"}')) for body in (
+        "src", "src<", "src<|", "a<|x|>b", "src<|tool_call_end|>", "src<|im_end|>",
+        "<|tool_calls_section_end|>", "<|im_assistant|>x", "src<|im_middle|>")]
+    got = kimi_check([(lazy, t, triggers) for t in text])
+    assert all(r["valid"] for r in got), got
+    for r in got[:4]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[4:]:
+        assert r["taken"] < r["of"], (r, got)

@@ -29,7 +29,7 @@ import math
 import re
 from typing import Any
 
-from localm.inference.gbnf import MAX_GRAMMAR_BYTES
+from localm.inference.gbnf import MAX_GRAMMAR_BYTES, marker_string_rules
 
 MAX_SCHEMA_BYTES = 65536
 MAX_RULES = 2000
@@ -144,9 +144,19 @@ def _repeat(lo: int, hi: int | None) -> str:
     return f"{{{lo},{hi}}}"
 
 
+_MARKER_CHAR = _PRIMITIVES["char"].replace("[^\"", "[^<\"", 1)
+
+
 class _Compiler:
-    def __init__(self, root: Any) -> None:
+    """Compiles schemas to rules. With *markers* (special-token texts), every
+    string the grammar writes refuses their text (``marker_string_rules``); a
+    string with a length bound then takes no ``<``, since a bound counts one
+    character per step and the marker check reads several."""
+
+    def __init__(self, root: Any, markers: tuple[str, ...] = ()) -> None:
         self.root = root
+        self.markers = markers
+        self.marker_rules = marker_string_rules(markers) if markers else ""
         self.rules: dict[str, str] = {}
         self.refs: dict[str, str] = {}
         self.used: set[str] = set()
@@ -170,7 +180,7 @@ class _Compiler:
 
     def name_for(self, hint: str) -> str:
         base = _slug(hint)
-        if base in self.rules or base in _PRIMITIVES:
+        if base in self.rules or base in _PRIMITIVES or base.startswith("sx-"):
             n = 2
             while f"{base}-{n}" in self.rules:
                 n += 1
@@ -189,6 +199,8 @@ class _Compiler:
         return name
 
     def prim(self, name: str) -> str:
+        if self.markers and name == "string" and name not in self.used:
+            self.charge(len(self.marker_rules))
         self.used.add(name)
         return name
 
@@ -573,11 +585,20 @@ class _Compiler:
             if name in needed:
                 continue
             needed.add(name)
-            stack.extend(_PRIMITIVE_DEPS.get(name, ()))
+            if not (self.markers and name == "string"):
+                stack.extend(_PRIMITIVE_DEPS.get(name, ()))
         lines = [f"root ::= {self.rules['root']}"]
         lines += [f"{n} ::= {b}" for n, b in self.rules.items() if n != "root"]
-        lines += [f"{n} ::= {_PRIMITIVES[n]}" for n in _PRIMITIVES if n in needed]
-        return "\n".join(lines) + "\n"
+        for n in _PRIMITIVES:
+            if n not in needed:
+                continue
+            if self.markers and n == "string":
+                continue
+            lines.append(f"{n} ::= {_MARKER_CHAR if self.markers and n == 'char' else _PRIMITIVES[n]}")
+        text = "\n".join(lines) + "\n"
+        if self.markers and "string" in needed:
+            text += self.marker_rules
+        return text
 
 
 def schema_to_grammar(schema: Any) -> str:

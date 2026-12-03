@@ -48,6 +48,7 @@ from localm.inference.json_schema_grammar import (
     SchemaGrammarError, _Compiler, literal, loosen_schema,
 )
 from localm.inference.tool_calling import Tool
+from localm.textnorm import HARMONY_RESERVED_MARKERS, KIMI_RESERVED_MARKERS
 from localm.model_manager.capabilities import (
     TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_KIMI_K2, TOOL_FORMAT_LLAMA3_JSON,
     TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
@@ -891,7 +892,7 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
     the header in either form; forced: an optional analysis message, then the
     header on the commentary channel. Raises SchemaGrammarError when the
     compiled schemas pass the grammar size limit."""
-    comp = _Compiler(None)
+    comp = _Compiler(None, HARMONY_RESERVED_MARKERS)
     alts_c: list[str] = []
     alts_r: list[str] = []
     notes: list[str] = []
@@ -902,7 +903,7 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
             loosened, dropped, error = loosen_schema(params)
             if loosened is not None:
                 try:
-                    _Compiler(None).visit(loosened, "h-try")
+                    _Compiler(None, HARMONY_RESERVED_MARKERS).visit(loosened, "h-try")
                 except SchemaGrammarError as exc:
                     loosened, error = None, exc
             if loosened is None:
@@ -1413,7 +1414,7 @@ def _kimi_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
     Lazy (*forced* False): from the trigger on; forced: an optional reasoning
     block, then a section. Raises SchemaGrammarError when the compiled
     schemas pass the grammar size limit."""
-    comp = _Compiler(None)
+    comp = _Compiler(None, KIMI_RESERVED_MARKERS)
     alts: list[str] = []
     notes: list[str] = []
     for i, tool in enumerate(tools):
@@ -1423,7 +1424,7 @@ def _kimi_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
             loosened, dropped, error = loosen_schema(params)
             if loosened is not None:
                 try:
-                    _Compiler(None).visit(loosened, "k-try")
+                    _Compiler(None, KIMI_RESERVED_MARKERS).visit(loosened, "k-try")
                 except SchemaGrammarError as exc:
                     loosened, error = None, exc
             if loosened is None:

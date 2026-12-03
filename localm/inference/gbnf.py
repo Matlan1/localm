@@ -20,6 +20,60 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from localm.textnorm import HARMONY_RESERVED_MARKERS, KIMI_RESERVED_MARKERS
+
+#  JSON strings that refuse a marker's text
+
+_STRING_CLASS_EXCLUDED = r'"\\\x7F\x00-\x1F'
+_STRING_ESCAPE = r'"\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])'
+
+
+def _class_char(ch: str) -> str:
+    return "\\" + ch if ch in "\\]^-" else ch
+
+
+def _quoted_char(ch: str) -> str:
+    return '"\\""' if ch == '"' else '"\\\\"' if ch == "\\" else f'"{ch}"'
+
+
+def marker_string_rules(markers, *, name: str = "string", prefix: str = "sx") -> str:
+    """The rules of a JSON string (entry rule *name*, quotes included) whose
+    text never contains one of *markers*, each a special-token text starting
+    ``<|``: a grammar that accepts any character accepts the text of a control
+    token too, so the model could end a call from inside a string. A ``<`` or
+    ``<|`` that does not begin a marker, and one that ends the string, stay
+    allowed. One rule per prefix of a marker, named ``<prefix>-N`` (a prefix
+    is a state of the match); ``<prefix>-0`` is the state after any character
+    and ``<prefix>-lt`` the state after ``<``."""
+    texts = sorted({m for m in markers if isinstance(m, str)})
+    for text in texts:
+        if not text.startswith("<|") or len(text) < 3:
+            raise ValueError(f"a marker must start with '<|': {text!r}")
+    prefixes: dict[str, int] = {}
+    for text in texts:
+        for n in range(2, len(text)):
+            prefixes.setdefault(text[:n], len(prefixes) + 1)
+    esc, zero, lt = f"{prefix}-esc", f"{prefix}-0", f"{prefix}-lt"
+    tail = f'"\\"" | {esc} {zero}'
+    base = _STRING_CLASS_EXCLUDED + "<"
+    lt_alts = [tail, f'"<" {lt}']
+    if "<|" in prefixes:
+        lt_alts.append(f'"|" {prefix}-{prefixes["<|"]}')
+    lt_alts.append(f"[^{base}|] {zero}")
+    lines = [f'{name} ::= "\\"" {zero}',
+             f"{esc} ::= {_STRING_ESCAPE}",
+             f'{zero} ::= {tail} | "<" {lt} | [^{base}] {zero}',
+             f"{lt} ::= " + " | ".join(lt_alts)]
+    for pre, index in prefixes.items():
+        children = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) > len(pre) + 1})
+        ending = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) == len(pre) + 1})
+        alts = [tail, f'"<" {lt}']
+        alts += [f"{_quoted_char(ch)} {prefix}-{prefixes[pre + ch]}" for ch in children]
+        skip = "".join(_class_char(c) for c in sorted({*children, *ending}))
+        alts.append(f"[^{base}{skip}] {zero}")
+        lines.append(f"{prefix}-{index} ::= " + " | ".join(alts))
+    return "\n".join(lines) + "\n"
+
 #  JSON grammars
 
 # Any valid JSON value at the root. Nothing follows the root value in these three.
@@ -248,10 +302,9 @@ object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member     ::= string ws ":" ws value
 value      ::= object | array | string | number | "true" | "false" | "null"
 array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
-string     ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
 number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
 ws         ::= ([ \t\n\r])*
-""".strip() + "\n" + HARMONY_RULES
+""".strip() + "\n" + HARMONY_RULES + marker_string_rules(HARMONY_RESERVED_MARKERS)
 
 TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
 
@@ -376,10 +429,9 @@ object ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member ::= string ws ":" ws value
 value  ::= object | array | string | number | "true" | "false" | "null"
 array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
-string ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
 number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
 ws     ::= ([ \t\n\r])*
-""".strip() + "\n" + KIMI_RULES
+""".strip() + "\n" + KIMI_RULES + marker_string_rules(KIMI_RESERVED_MARKERS)
 
 # The lazy Kimi grammar when the tools' schemas give no usable grammar: calls
 # of any name whose arguments are any JSON object.
