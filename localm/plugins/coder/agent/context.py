@@ -20,8 +20,8 @@ from ..display import (
     print_streaming_token, print_thinking, spinner_available,
 )
 from ..parser import (
-    _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, invented_result_at,
-    unfinished_call)
+    _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
+    invented_result_at, unfinished_call)
 from .constants import (
     _COMPACT_AUTO_RATIO, _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
@@ -1968,6 +1968,7 @@ ws     ::= [ \t\n\r]*
 
         buf = ""
         in_call = False        # inside a <tool_call>-family block (always hidden)
+        trail = False          # a call just ended: its remnant is hidden too
         # None | "explicit" (unconditional fence) | "gating" (incremental
         # name-key scan in progress) | "confirmed" (name matched; buffering
         # to the fence close for the real decision) | "buffer_to_close"
@@ -1995,6 +1996,17 @@ ws     ::= [ \t\n\r]*
                 piece = ""
             buf += piece
             while True:
+                if trail:
+                    # What follows a call and is still the call's (call_remnant_end):
+                    # a further closing tag, the closing quote and braces of its object.
+                    end, more = call_remnant_end(buf, 0, final=native_seen["final"])
+                    if end:
+                        yield _out(buf[:end], True)
+                        buf = buf[end:]
+                    if more:
+                        break
+                    trail = False
+                    continue
                 if not in_call and fence_state is None and bare_state is None:
                     tc_start, _ = _find_first(buf, cls._TC_OPENERS)
                     fence_start = buf.find(_FENCE)
@@ -2125,7 +2137,7 @@ ws     ::= [ \t\n\r]*
                         break
                     yield _out(buf[:end], True)
                     buf = buf[end:]
-                    in_call, call_mode = False, None
+                    in_call, call_mode, trail = False, None, True
                     native_seen.update(upto=0, tail=-1)
                     continue
 
@@ -2138,7 +2150,7 @@ ws     ::= [ \t\n\r]*
                     end += end_len
                     yield _out(buf[:end], True)
                     buf = buf[end:]
-                    in_call, call_mode = False, None
+                    in_call, call_mode, trail = False, None, True
                     continue
 
                 if fence_state == "gating":
