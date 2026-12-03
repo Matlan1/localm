@@ -541,7 +541,7 @@ def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
         for prompt, kw in cases:
             toks = llm._tokenizer.encode(prompt)
 
-            def run():
+            def run(toks=toks, kw=kw):
                 return list(llm._generate(toks, max_new_tokens=60, temperature=0.0,
                                           top_k=40, top_p=0.95, repeat_penalty=1.1,
                                           cache_prompt=False, **kw))

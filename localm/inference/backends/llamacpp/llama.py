@@ -1164,7 +1164,7 @@ def _build_sampler(
 
     def _refuse(exc: Exception) -> Exception:
         api.llama_sampler_free(chain)
-        if beside:
+        if beside and gsampler is not None:
             api.llama_sampler_free(gsampler)
         return exc
 
