@@ -99,13 +99,71 @@ class TestKimiStrings:
         assert _accepts(grammar, kimi('{"x": ["a", {"y": "<|im"}]}', "any"))
 
 
-def test_a_string_with_a_length_bound_takes_no_opener():
-    grammar = tf.KIMI_K2.lazy_grammar(TOOLS)
-    assert _accepts(grammar, kimi('{"cmd": "ls -la"}', "run"))
+def _bounded(lo, hi=None):
+    schema = {"type": "string", "minLength": lo}
+    if hi is not None:
+        schema["maxLength"] = hi
+    tool = Tool("run", "", {"type": "object", "properties": {"cmd": schema},
+                            "required": ["cmd"]})
+    return tf.KIMI_K2.lazy_grammar([tool])
+
+
+@pytest.mark.parametrize("lo,hi", [(1, 40), (0, 5), (3, 3), (2, None), (0, 1), (5, 37)])
+def test_a_bounded_string_keeps_its_length_and_its_openers(lo, hi):
+    grammar = _bounded(lo, hi)
+    top = (hi if hi is not None else lo + 6)
+    for n in range(0, top + 3):
+        for body in ("a" * n, "<" * n, "<|" * (n // 2) + "x" * (n % 2), "|" * n,
+                     "a" * (n - 1) + "|" if n else ""):
+            want = n >= lo and (hi is None or n <= hi)
+            text = kimi('{"cmd": "' + body + '"}', "run")
+            assert _accepts(grammar, text) == want, (lo, hi, body)
+        escaped = "\\u003c" * n
+        assert _accepts(grammar, kimi('{"cmd": "' + escaped + '"}', "run")) == (
+            n >= lo and (hi is None or n <= hi)), (lo, hi, n)
+
+
+def test_a_bounded_string_takes_a_lone_opener_and_refuses_a_marker():
+    grammar = _bounded(1, 40)
+    for body in ("a < b", "x<|y", "<", "<|", "<|tool_call_end", "<|tool_call_end|", "a|b", "<<|"):
+        assert _accepts(grammar, kimi('{"cmd": "' + body + '"}', "run")), body
+    for marker in (*KIMI_RESERVED_MARKERS, "<|x|>"):
+        assert not _accepts(grammar, kimi('{"cmd": "a' + marker + 'b"}', "run")), marker
     assert not _accepts(grammar, kimi('{"cmd": ""}', "run"))
     assert not _accepts(grammar, kimi('{"cmd": "' + "a" * 41 + '"}', "run"))
-    assert not _accepts(grammar, kimi('{"cmd": "<|tool_call_end|>"}', "run"))
-    assert not _accepts(grammar, kimi('{"cmd": "a<b"}', "run"))
+    assert _accepts(grammar, kimi('{"cmd": "' + "a" * 40 + '"}', "run"))
+    open_ended = _bounded(2)
+    assert _accepts(open_ended, kimi('{"cmd": "' + "a<" * 40 + '"}', "run"))
+    assert not _accepts(open_ended, kimi('{"cmd": "a"}', "run"))
+    assert not _accepts(open_ended, kimi('{"cmd": "ab<|im_end|>"}', "run"))
+
+
+def test_the_analysis_body_of_a_harmony_reply_refuses_every_marker():
+    grammar = gbnf.TOOL_CALLS_HARMONY_AFTER_ANALYSIS
+    tail = "<|end|><|start|>assistant" + harmony("{}", "f")
+    head = "<|channel|>analysis<|message|>"
+    assert _accepts(grammar, head + "reasoning" + tail)
+    assert _accepts(grammar, head + "" + tail)
+    for body in ("a<b", "x<|y", "<", "<|", "<|ca", "<|call", "<|call|", "a|b", "<<|"):
+        assert _accepts(grammar, head + body + tail), body
+    for marker in HARMONY_RESERVED_MARKERS:
+        assert not _accepts(grammar, head + "x" + marker + "y" + tail), marker
+    assert _accepts(grammar, head + "a" * 1900 + tail)
+    assert not _accepts(grammar, head + "a" * 1901 + tail)
+    forced = tf.HARMONY.forced_grammar(TOOLS)
+    real_tail = "<|end|><|start|>assistant" + harmony('{"path": "a"}')
+    assert _accepts(forced, head + "thinking" + real_tail)
+    assert _accepts(forced, head + "a|b <|x" + real_tail)
+    assert not _accepts(forced, head + "<|call|>" + real_tail)
+    assert not _accepts(forced, head + "a|" * 3 + ">" + real_tail)
+
+
+def test_a_bound_too_large_for_the_grammar_budget_is_refused_not_loosened():
+    comp = _Compiler(None, KIMI_RESERVED_MARKERS)
+    with pytest.raises(SchemaGrammarError):
+        comp.visit({"type": "string", "minLength": 1, "maxLength": 1000}, "big")
+    assert _Compiler(None, KIMI_RESERVED_MARKERS).visit(
+        {"type": "string", "maxLength": 300}, "ok")
 
 
 @pytest.mark.parametrize("which", HARMONY_GRAMMARS)

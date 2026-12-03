@@ -36,6 +36,31 @@ def _quoted_char(ch: str) -> str:
     return '"\\""' if ch == '"' else '"\\\\"' if ch == "\\" else f'"{ch}"'
 
 
+def bounded_bar_gt_rules(prefix: str, lo: int, hi: Optional[int], plain: str,
+                         plain_no_gt: str) -> tuple[str, list[tuple[str, str]]]:
+    """A run of *lo* to *hi* characters (no upper bound when *hi* is None), each
+    one *plain* (a GBNF expression for any character but ``|``), ``|``, or, after
+    a ``|``, *plain_no_gt* (the same without ``>``): no raw ``|>``, which every
+    reserved marker ends with. The count is exact: one rule per position and per
+    state (after a ``|`` or not), a chain the native parser follows with one
+    parse stack. Returns the body of an entry rule and the ``(name, body)``
+    pairs it uses, named ``<prefix>-<position>-<state>``, ``<prefix>-x0``,
+    ``<prefix>-x1`` and ``<prefix>-bar``."""
+    last = lo if hi is None else hi
+    x0, x1, bar = f"{prefix}-x0", f"{prefix}-x1", f"{prefix}-bar"
+    rules = [(x0, plain), (x1, plain_no_gt), (bar, '"|"')]
+    for i in range(last + 1):
+        for state in (0, 1):
+            if i == last and hi is not None:
+                body = '""'
+            else:
+                nxt = i + 1 if i < last else last
+                body = (f'{(x0, x1)[state]} {prefix}-{nxt}-0 | {bar} {prefix}-{nxt}-1'
+                        + (' | ""' if i >= lo else ""))
+            rules.append((f"{prefix}-{i}-{state}", body))
+    return f"{prefix}-0-0", rules
+
+
 def marker_string_rules(markers, *, name: str = "string", prefix: str = "sx") -> str:
     """The rules of a JSON string (entry rule *name*, quotes included) whose
     text never contains one of *markers*, each a special-token text starting
@@ -288,8 +313,9 @@ HARMONY_TAIL_C = r'h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
 HARMONY_TAIL_R = r'"<|channel|>commentary" h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
 HARMONY_RULES = r"""h-sp ::= [ \t]{0,4}
 h-analysis ::= "<|channel|>analysis<|message|>" h-body "<|end|><|start|>assistant"
-h-body ::= h-char{0,1900}
-h-char ::= [^<] | "<" [^|] | "<|" [^e]
+h-body ::= h-unit{0,1900} h-bars
+h-unit ::= [^|] | "|"{1,16} [^|>]
+h-bars ::= "|"{0,16}
 """
 
 # The lazy harmony grammar when the tools' schemas give no usable grammar: a
