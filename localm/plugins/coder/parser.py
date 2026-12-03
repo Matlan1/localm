@@ -1216,11 +1216,6 @@ def invented_result_at(text: str, tool_names: Optional[set] = None, *,
         return -1
     calls = parse_tool_calls(text, tool_names=tool_names, strict=strict,
                              bare_trigger=bare_trigger, llama3=llama3)
-    if llama3:
-        from localm.inference.tool_formats import read_llama3_call
-        reading = read_llama3_call(text)
-        if reading.start >= 0 and not reading.other:
-            return -1
     for m in _RE_INVENTED_RESULT.finditer(text):
         at = m.start()
         if any(c.start <= at < c.end for c in calls):
