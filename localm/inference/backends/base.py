@@ -315,6 +315,112 @@ def stream_stop_requested() -> bool:
         return False
 
 
+# Text that ends a reply on every backend, beside the model's own
+# end-of-generation tokens: some models do not register their end-of-turn token
+# as one. A role header or a turn marker inside a reply starts another message,
+# so the reply ends there. Each backend splits them per model with
+# split_stop_strings.
+STOP_STRINGS: frozenset = frozenset({
+    "<|im_end|>",       # ChatML  (Mistral, Qwen, etc.)
+    "<end_of_turn>",    # Gemma 1-3
+    "<turn|>",          # Gemma 4
+    "<|eot_id|>",       # Llama 3
+    "<|eom_id|>",
+    "<|start_header_id|>",
+    "<|end_header_id|>",
+    "</s>",             # LLaMA 1/2
+    "<|endoftext|>",    # GPT-2 / StarCoder
+    "[/INST]",          # Mistral v1 instruct
+    "<|end|>",          # Phi
+    "<|role_end|>",     # Ling / LLaDA-MoE
+})
+
+# A harmony (gpt-oss) vocabulary ends a reply with these end-of-generation
+# tokens; "<|end|>" there ends one message of a reply, not the reply.
+HARMONY_EOG_TEXTS = ("<|return|>", "<|call|>")
+
+MAX_STOP_LEN: int = max(len(s) for s in STOP_STRINGS)
+
+
+def model_stop_strings(tokenizer) -> frozenset:
+    """The stop strings for the model behind *tokenizer* (``encode(text,
+    add_bos=False)`` and ``is_eog(token)``): ``STOP_STRINGS`` without "<|end|>"
+    when every ``HARMONY_EOG_TEXTS`` entry tokenizes to a single
+    end-of-generation token. Never raises; a tokenizer error keeps
+    ``STOP_STRINGS`` and is logged."""
+    try:
+        for text in HARMONY_EOG_TEXTS:
+            ids = tokenizer.encode(text, add_bos=False)
+            if len(ids) != 1 or not tokenizer.is_eog(ids[0]):
+                return STOP_STRINGS
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.warning("stop strings: the tokenizer could not encode the harmony "
+                       "end markers (%s: %s); keeping every stop string",
+                       type(exc).__name__, exc)
+        return STOP_STRINGS
+    return STOP_STRINGS - {"<|end|>"}
+
+
+def split_stop_strings(tokenizer, stops: frozenset,
+                       template: Optional[str]) -> tuple[frozenset, frozenset]:
+    """``(stop_token_ids, text_stops)`` for a model: each entry of *stops*
+    that tokenises (control tokens parsed) to exactly one token is matched as
+    that token id; one that does not stays a text stop only when *template*
+    (the model's chat template) contains it, or when *template* is None.
+    Never raises; a tokenizer error keeps every entry of *stops* as text and is
+    logged.
+    See test_a_marker_written_as_prose_does_not_end_the_reply."""
+    ids: set = set()
+    text: set = set()
+    try:
+        for s in stops:
+            enc = tokenizer.encode(s, add_bos=False)
+            if len(enc) == 1:
+                ids.add(enc[0])
+            elif template is None or s in template:
+                text.add(s)
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.warning("stop strings: the tokenizer could not encode them (%s: %s); "
+                       "every stop string is matched as text", type(exc).__name__, exc)
+        return frozenset(), frozenset(stops)
+    return frozenset(ids), frozenset(text)
+
+
+def filtered_stream(pieces: Iterator[str], stops: frozenset = STOP_STRINGS,
+                    on_stop: Optional[Callable[[], None]] = None) -> Iterator[str]:
+    """*pieces* passed through up to the first entry of *stops* in the
+    accumulated text; that entry and everything after it are dropped, and
+    *on_stop* (when given) is called.
+
+    The last ``MAX_STOP_LEN - 1`` characters are held back, because a stop
+    string may straddle two pieces (an end-of-turn marker like <|im_end|> is
+    often several tokens); they are released once no stop string can start in
+    them, or at the end of the stream."""
+    buf = ""
+    hold = MAX_STOP_LEN - 1
+    for piece in pieces:
+        buf += piece
+        stop_idx = -1
+        for stop in stops:
+            idx = buf.find(stop)
+            if idx != -1 and (stop_idx == -1 or idx < stop_idx):
+                stop_idx = idx
+        if stop_idx != -1:
+            if stop_idx > 0:
+                yield buf[:stop_idx]
+            if on_stop is not None:
+                on_stop()
+            return
+        safe = max(0, len(buf) - hold)
+        if safe > 0:
+            yield buf[:safe]
+            buf = buf[safe:]
+    if buf:
+        yield buf
+
+
 class RerankInputError(ValueError):
     """Raised when a rerank request cannot be scored as given (a query that
     alone fills the model's context window).

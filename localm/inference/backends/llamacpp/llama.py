@@ -31,6 +31,10 @@ from localm.native_stdio import CapturedNativeStdio as _CapturedStdio  # noqa: F
 from localm.native_stdio import capture_native_stdio as _capture_stdio  # noqa: F401
 from localm.inference import pretokenizer_guard
 from localm.inference.backends.base import PerThread
+# Stop strings supplement llama_vocab_is_eog(); one definition for every backend.
+from localm.inference.backends.base import STOP_STRINGS as _STOP_STRINGS
+from localm.inference.backends.base import filtered_stream as _filtered_stream
+from localm.inference.backends.base import model_stop_strings, split_stop_strings
 from localm.kv_cache import (
     apply_kv_cache_type, context_refused_note, ggml_type_id, kv_bytes_for_type,
     refusal_status,
@@ -516,67 +520,6 @@ class _Tokenizer:
         return api.llama_vocab_is_eog(self._vocab, token)
 
 
-# Stop strings supplement llama_vocab_is_eog(): some models don't register their
-# end-of-turn token in the vocab EOG list, so we also check each token's text.
-_STOP_STRINGS: frozenset = frozenset({
-    "<|im_end|>",       # ChatML  (Mistral, Qwen, etc.)
-    "<end_of_turn>",    # Gemma 1-3
-    "<turn|>",          # Gemma 4
-    "<|eot_id|>",       # Llama 3
-    # Llama 3: a role header or a message end inside a reply starts another
-    # message, so the reply ends there.
-    "<|eom_id|>",
-    "<|start_header_id|>",
-    "<|end_header_id|>",
-    "</s>",             # LLaMA 1/2
-    "<|endoftext|>",    # GPT-2 / StarCoder
-    "[/INST]",          # Mistral v1 instruct
-    "<|end|>",          # Phi
-    "<|role_end|>",     # Ling / LLaDA-MoE
-})
-
-# A harmony (gpt-oss) vocabulary ends a reply with these end-of-generation
-# tokens; "<|end|>" there ends one message of a reply, not the reply.
-_HARMONY_EOG_TEXTS = ("<|return|>", "<|call|>")
-
-
-def model_stop_strings(tokenizer) -> frozenset:
-    """The stop strings for the model behind *tokenizer*: ``_STOP_STRINGS``
-    without "<|end|>" when every ``_HARMONY_EOG_TEXTS`` entry tokenizes to a
-    single end-of-generation token. Never raises; a tokenizer error keeps
-    ``_STOP_STRINGS``."""
-    try:
-        for text in _HARMONY_EOG_TEXTS:
-            ids = tokenizer.encode(text, add_bos=False)
-            if len(ids) != 1 or not tokenizer.is_eog(ids[0]):
-                return _STOP_STRINGS
-    except Exception:
-        return _STOP_STRINGS
-    return _STOP_STRINGS - {"<|end|>"}
-
-
-def split_stop_strings(tokenizer, stops: frozenset,
-                       template: Optional[str]) -> tuple[frozenset, frozenset]:
-    """``(stop_token_ids, text_stops)`` for a model: each entry of *stops*
-    that tokenises (control tokens parsed) to exactly one token is matched as
-    that token id; one that does not stays a text stop only when *template*
-    (the model's chat template) contains it, or when *template* is None.
-    Never raises; a tokenizer error keeps every entry of *stops* as text.
-    See test_a_marker_written_as_prose_does_not_end_the_reply."""
-    ids: set = set()
-    text: set = set()
-    try:
-        for s in stops:
-            enc = tokenizer.encode(s, add_bos=False)
-            if len(enc) == 1:
-                ids.add(enc[0])
-            elif template is None or s in template:
-                text.add(s)
-    except Exception:
-        return frozenset(), frozenset(stops)
-    return frozenset(ids), frozenset(text)
-
-
 def _until_stop_token(tokens: Iterator[int], stop_ids: frozenset) -> Iterator[int]:
     """*tokens* up to, not including, the first id in *stop_ids*."""
     for t in tokens:
@@ -853,52 +796,6 @@ def _utf8_pieces(token_bytes: Iterator[bytes]) -> Iterator[str]:
     tail = dec.decode(b"", final=True)
     if tail:
         yield tail
-
-
-# Streaming stop-string filter: an end-of-turn marker like <|im_end|> is often
-# spread across multiple tokens ('<','|','im','_','end','|>'), so a per-token
-# check can never catch it; we filter the accumulated text stream instead.
-
-_MAX_STOP_LEN: int = max(len(s) for s in _STOP_STRINGS)
-
-
-def _filtered_stream(pieces: Iterator[str],
-                     stops: frozenset = _STOP_STRINGS) -> Iterator[str]:
-    """
-    Pass text pieces through, halting the stream the moment any entry of
-    *stops* (default ``_STOP_STRINGS``) appears in the accumulated output.
-
-    We buffer the last ``_MAX_STOP_LEN - 1`` characters because a stop string
-    may straddle two consecutive pieces.  The safe prefix is yielded immediately;
-    the buffer is held back and only flushed if no stop string materialises.
-    """
-    buf = ""
-    hold = _MAX_STOP_LEN - 1   # max chars that could be a partial stop prefix
-
-    for piece in pieces:
-        buf += piece
-
-        # Check for any complete stop string in the buffer
-        stop_idx = -1
-        for stop in stops:
-            idx = buf.find(stop)
-            if idx != -1 and (stop_idx == -1 or idx < stop_idx):
-                stop_idx = idx
-
-        if stop_idx != -1:
-            if stop_idx > 0:
-                yield buf[:stop_idx]
-            return  # discard the stop string and everything after
-
-        # Yield the part of the buffer that can't be a stop-string prefix
-        safe = max(0, len(buf) - hold)
-        if safe > 0:
-            yield buf[:safe]
-            buf = buf[safe:]
-
-    # Stream ended without a stop string - flush remaining buffer
-    if buf:
-        yield buf
 
 
 # Internal-marker scrubbing: some finetunes emit training-format control markers

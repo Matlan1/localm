@@ -64,6 +64,35 @@ _HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
 _HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
 
+# Turn openers (any role) that this module removes wherever they stand, in the
+# first marker pass or, before an inert marker, a later one. A backend that drops
+# its special tokens from the reply text keeps these, so they reach this module.
+TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
+
+# Scrubbed markers that end the model's turn in some chat format: a role header
+# or a turn opener (any role), a turn close, a harmony message start that does
+# not name the assistant, the end of a harmony reply. One inside an open call's arguments leaves
+# that call unfinished (_ScrubState).
+_TURN_RE = re.compile(
+    "|".join(re.escape(m) for m in TURN_OPENERS)
+    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>")
+# A turn opener, or a harmony message start, that the first marker pass leaves
+# in the text (an inert marker follows it) for a later pass to remove.
+_DEFERRED_TURN_RE = re.compile("|".join(re.escape(m) for m in (*TURN_OPENERS, "<|start|>")))
+
+# The opening of a call the model writes itself, matched where it ends: a call
+# wrapper tag (then the arguments' object, or a native <function=NAME> call,
+# whose values may hold its closing tags, so it is open to the end of the text),
+# the Llama 3 tag, an object whose first key is a call key, or a Gemma 4
+# "call:NAME{".
+_OPENER_RE = re.compile(
+    r"(?:(?P<wrap><\|(?i:tool_call)\|?>|<(?i:tool_call)(?:\s{1,8}name=['\"][^'\"<>]{1,64}['\"])?>"
+    r"|\[(?i:tool_call)\]|<\|python_tag\|>)"
+    r"|(?P<obj>\{\s{0,32}[\"'](?:name|args|arguments|parameters)[\"']\s{0,32}:)"
+    r"|(?P<gemma>call:[A-Za-z0-9_.-]{1,64}\s{0,8}\{))\Z")
+_OPENER_END_RE = re.compile(r"[>\]:{]")
+_OPENER_HOLD = _sre_parser.parse(_OPENER_RE.pattern).getwidth()[1]
+
 # Native reasoning tags emitted without the harmony/Gemma channel wrapper.
 # "think" alone is excluded so canonical <think>/</think> tags pass through
 # untouched and the transform stays idempotent.
@@ -185,10 +214,21 @@ class _ScrubState:
     analysis text) is kept as text, its special markers removed, and is no
     call. A marker that ends a call, standing inside the arguments of an open
     call (in a string, or before the object closes), is removed and the call is
-    never closed, so it never runs."""
+    never closed, so it never runs.
+
+    Calls the model writes itself are followed too: from an opening
+    (``_OPENER_RE``) to the end of its object; a native ``<function=NAME>``
+    call after a wrapper tag to the end of the text, as its values may hold its
+    closing tags. A turn marker (``_TURN_RE``, or a turn opener this pass leaves
+    for a later one) ends every call: one inside such a call's arguments (in a
+    string, before the object closes, or between the wrapper tag and the
+    object) leaves that call unfinished. As the model writes that call's close
+    itself, the text ends at the marker: it and everything after it are
+    removed (``dead``)."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
-                 "_call_ended_think", "_msg_start", "_ended", "_tainted")
+                 "_call_ended_think", "_msg_start", "_ended", "_tainted",
+                 "_stopped", "_xml", "_otail", "dead")
 
     def __init__(self) -> None:
         self.think = False
@@ -202,6 +242,10 @@ class _ScrubState:
         self._msg_start = True   # a harmony message may start here
         self._ended = False      # a message end marker, then only white space
         self._tainted = False    # a marker stood inside the open call's arguments
+        self._stopped = -1       # where _args_end found no arguments' object
+        self._xml = False        # reading a <function=NAME> call the model writes
+        self._otail = ""         # text written since the last call, for an opening
+        self.dead = False        # a turn marker stood inside a call the model writes
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
@@ -224,17 +268,81 @@ class _ScrubState:
 
     def text(self, seg: str) -> int:
         """Note *seg*, the next text copied unchanged, up to the end of an open
-        call's arguments. Returns how many characters that is (call
-        :meth:`close` next) or -1 when all of *seg* was noted."""
-        end = self._args_end(seg) if self._scan else -1
+        harmony call's arguments. Returns how many characters that is (call
+        :meth:`close` next) or -1 when all of *seg* was noted. Once
+        :attr:`dead`, the text is removed instead of copied."""
+        end = -1
+        if self.call:
+            end = self._args_end(seg) if self._scan else -1
+        elif not self.dead:
+            end = self._written(seg)
         noted = seg if end < 0 else seg[:end]
         self.see(noted)
         if not noted.isspace() and noted:
             self._msg_start = self._ended = False
         return end
 
-    def _args_end(self, seg: str) -> int:
-        for i, ch in enumerate(seg):
+    def _written(self, seg: str) -> int:
+        """Follow the calls the model writes itself through *seg*, the next
+        text written outside a harmony call. Returns where a turn opener left in
+        the text for a later pass (``_DEFERRED_TURN_RE``) cuts *seg* inside an
+        open call (the state is then :attr:`dead`), or -1. Reads one character
+        past a ``<``: a caller cutting the text in pieces never cuts after a
+        ``<`` it could still read on from (see :meth:`ScrubMap.spans`)."""
+        pos, n = 0, len(seg)
+        while pos < n:
+            if self._scan or self._xml:
+                turn = _DEFERRED_TURN_RE.search(seg, pos)
+                if self._scan:
+                    self._stopped = -1
+                    end = self._args_end(seg, pos, n if turn is None else turn.start())
+                    if end < 0 and not self._scan:
+                        end = self._stopped
+                        self._xml = (seg[end] == "<"
+                                     and seg[end + 1:end + 2] not in ("", "/"))
+                    if end >= 0:
+                        self._otail = ""
+                        pos = end
+                        continue
+                if turn is None:
+                    return -1
+                self.dead = True
+                return turn.start()
+            end, kind = self._ending(seg, pos, _OPENER_RE, _OPENER_END_RE, _OPENER_HOLD)
+            if end < 0:
+                return -1
+            self._scan = True
+            self._depth = 0 if kind == "wrap" else 1
+            self._quote = self._escape = False
+            self._otail = ""
+            pos = end
+        return -1
+
+    def _ending(self, seg: str, pos: int, rx: re.Pattern[str], end_rx: re.Pattern[str],
+                hold: int) -> tuple[int, Optional[str]]:
+        """``(end, group)`` of the first match of *rx* (anchored at its end by
+        ``\\Z``, at most *hold* characters long) that ends in ``seg[pos:]`` and
+        starts at or after *pos*, or in the text written before *seg* since the
+        last call (``_otail``, only when *pos* is 0); *group* is the match's
+        last named group. ``(-1, None)`` when there is none, and the end of the
+        text is kept in ``_otail`` for the next segment."""
+        tail = self._otail if pos == 0 else ""
+        for m in end_rx.finditer(seg, pos):
+            e = m.end()
+            if tail and e < hold:
+                window = tail + seg[:e]
+                found = rx.search(window, max(0, len(window) - hold), len(window))
+            else:
+                found = rx.search(seg, max(pos, e - hold), e)
+            if found is not None:
+                return e, found.lastgroup
+        rest = seg[max(pos, len(seg) - hold):]
+        self._otail = (tail + rest)[-hold:]
+        return -1, None
+
+    def _args_end(self, seg: str, start: int = 0, stop: Optional[int] = None) -> int:
+        for i in range(start, len(seg) if stop is None else stop):
+            ch = seg[i]
             if self._quote:
                 if self._escape:
                     self._escape = False
@@ -247,6 +355,7 @@ class _ScrubState:
                     self._depth = 1
                 elif not ch.isspace():
                     self._scan = False
+                    self._stopped = i
                     return -1
             elif ch == '"':
                 self._quote = True
@@ -261,8 +370,11 @@ class _ScrubState:
 
     def close(self) -> str:
         """The close of the open call, noted as written; nothing for a call
-        whose arguments held a marker."""
+        whose arguments held a marker, and after :attr:`dead`."""
+        if self.dead:
+            return ""
         self.call = self._scan = False
+        self._otail = ""
         if self._tainted:
             self._tainted = False
             return ""
@@ -273,11 +385,18 @@ class _ScrubState:
         """The replacement for scrub match *m*, noted as written. A marker that
         ends a call, inside the arguments of an open call, is removed, and that
         call is never closed (:meth:`close`): its arguments are unfinished."""
+        if self.dead:
+            return ""
         group = str(m.lastgroup)
+        turn = _TURN_RE.match(m.group()) is not None
         ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
                      or _HARMONY_BOUNDARY_RE.match(m.group()) is not None)
-        if ends_call and self._scan and (self._quote or self._depth > 0):
-            self._tainted = True
+        if self.call:
+            if (ends_call or turn) and self._scan and (self._quote or self._depth > 0):
+                self._tainted = True
+                return ""
+        elif turn and (self._scan or self._xml):
+            self.dead = True
             return ""
         out = ""
         if self.call and ends_call:
@@ -298,6 +417,7 @@ class _ScrubState:
             self._call_ended_think = self.think
             replacement += '<tool_call>\n{"name": "' + name + '", "arguments": '
             self.call = self._scan = True
+            self._xml = False
             self._depth = 0
             self._quote = self._escape = False
         elif group == _G_THINK_CLOSE and not self.think and self._call_ended_think:
@@ -308,6 +428,8 @@ class _ScrubState:
             replacement = ""
         else:
             replacement = _SCRUB_REPLACEMENTS[group]
+        if not self.call:
+            self._written(replacement)
         self.see(replacement)
         if _HARMONY_END_RE.fullmatch(source):
             self._msg_start, self._ended = False, True
@@ -324,7 +446,7 @@ def _scrub_part(text: str, state: _ScrubState, rx: re.Pattern[str] = _SCRUB_RE) 
     out: list[str] = []
 
     def copied(seg: str) -> None:
-        while seg:
+        while seg and not state.dead:
             k = state.text(seg)
             if k < 0:
                 out.append(seg)
@@ -424,6 +546,9 @@ class ScrubMap:
         def copied(s0: int, s1: int) -> int:
             o = out
             while s0 < s1:
+                if state.dead:
+                    tail.append(((s0, s1, o, o, ""), state.copy(), state.copy()))
+                    break
                 before = state.copy()
                 k = state.text(text[s0:s1])
                 stop = s1 if k < 0 else s0 + k
@@ -455,12 +580,12 @@ class ScrubMap:
                     else (s0 <= settled) if s0 == s1 else (s0 < settled)):
                 _join_span(self._final, span)
                 self._state = after
-            elif replacement is None and s0 < settled:
-                cut = settled - s0
-                _join_span(self._final, (s0, settled, o0, o0 + cut, None))
-                before.text(text[s0:settled])
+            elif replacement is None and s0 < (split := _split_point(text, s0, settled)):
+                cut = split - s0
+                _join_span(self._final, (s0, split, o0, o0 + cut, None))
+                before.text(text[s0:split])
                 self._state = before
-                rest = [(settled, s1, o0 + cut, o1, None)] + [t[0] for t in tail[i + 1:]]
+                rest = [(split, s1, o0 + cut, o1, None)] + [t[0] for t in tail[i + 1:]]
                 break
             else:
                 rest = [t[0] for t in tail[i:]]
@@ -473,6 +598,23 @@ class ScrubMap:
         self._spans = spans
         self._seen = n
         return self._spans
+
+
+_DEFERRED_TURN_HOLD = _sre_parser.parse(_DEFERRED_TURN_RE.pattern).getwidth()[1]
+
+
+def _split_point(text: str, s0: int, settled: int) -> int:
+    """Where copied text ``text[s0:]`` can be cut at or before *settled* so
+    that the piece before the cut is read as it is read inside the whole
+    text: before a ``<`` that a deferred turn opener or the character after it
+    could still follow (:meth:`_ScrubState._written`)."""
+    if settled <= s0:
+        return settled
+    lt = text.find("<", max(s0, settled - _DEFERRED_TURN_HOLD), settled)
+    cut = settled if lt < 0 else lt
+    while cut > s0 and text[cut - 1] == "<":
+        cut -= 1
+    return cut
 
 
 def _join_span(spans: list, span: tuple[int, int, int, int, Optional[str]]) -> None:

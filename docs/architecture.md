@@ -320,6 +320,11 @@ macOS; no llama-cpp-python). Key behaviour:
 without a `.gguf` file, including multimodal checkpoints such as
 Gemma4UnifiedForConditionalGeneration (text + image + audio). GPU use goes
 through `torch.cuda`, which maps to ROCm on AMD systems running PyTorch+ROCm.
+A reply ends at the model's own role and turn markers by the GGUF backend's
+rule (`backends/base.py`): as a token where the marker is one token of the
+vocabulary, as text only where the chat template contains it. The reply text
+leaves out the model's special tokens except its turn openers, which
+`textnorm` reads: one inside an open tool call leaves that call unfinished.
 
 `localm/inference/backends/awq.py` registers a native AWQ (Activation-aware
 Weight Quantization) quantizer into `transformers`' own
