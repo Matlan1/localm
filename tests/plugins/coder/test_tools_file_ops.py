@@ -287,6 +287,74 @@ class TestEditFileWhitespaceTolerant:
         assert content == "gap =  1\ngap = 42\n"   # only the exact match changed
 
 
+class TestTolerantEditKeepsIndentation:
+    """A tolerant match replaces the lines the model meant, indentation
+    included, so the replacement's own indentation is not stacked on the
+    file's."""
+
+    def test_trailing_space_in_old_does_not_double_indent(self, tmp_path):
+        f = tmp_path / "greet.py"
+        f.write_text("def greet(name):\n    return 'Hello, ' + name + '!'\n")
+        r = tool_edit_file(
+            tmp_path, "greet.py",
+            old="    return 'Hello, ' + name + '!' ",
+            new="    return greeting + ', ' + name + '!'",
+        )
+        assert r.ok
+        assert "ignoring whitespace" in r.output.lower()
+        assert f.read_text() == (
+            "def greet(name):\n    return greeting + ', ' + name + '!'\n")
+
+    def test_tab_indented_file(self, tmp_path):
+        f = tmp_path / "t.py"
+        f.write_text("def f():\n\treturn 1\n")
+        r = tool_edit_file(tmp_path, "t.py", old="    return 1 ", new="\treturn 2")
+        assert r.ok
+        assert f.read_text() == "def f():\n\treturn 2\n"
+
+    def test_old_starting_mid_line_keeps_the_text_before_it(self, tmp_path):
+        f = tmp_path / "m.py"
+        f.write_text("x = foo   bar\n")
+        r = tool_edit_file(tmp_path, "m.py", old="foo bar", new="foo baz")
+        assert r.ok
+        assert f.read_text() == "x = foo baz\n"
+
+    def test_crlf_file(self, tmp_path):
+        f = tmp_path / "c.py"
+        f.write_bytes(b"def greet(name):\r\n    return 'Hello'\r\n")
+        r = tool_edit_file(
+            tmp_path, "c.py", old="    return 'Hello' ", new="    return 'Hi'")
+        assert r.ok
+        text = f.read_bytes().decode().replace("\r\n", "\n")
+        assert text == "def greet(name):\n    return 'Hi'\n"
+
+    def test_old_ending_with_a_line_break_does_not_add_a_blank_line(self, tmp_path):
+        f = tmp_path / "n.txt"
+        f.write_text("a = 1\nb  =  2\nc = 3\n")
+        r = tool_edit_file(tmp_path, "n.txt", old="b = 2\n", new="b = 5\n")
+        assert r.ok
+        assert f.read_text() == "a = 1\nb = 5\nc = 3\n"
+
+    def test_old_starting_with_a_line_break(self, tmp_path):
+        f = tmp_path / "l.txt"
+        f.write_text("a = 1\n    b  =  2\nc = 3\n")
+        r = tool_edit_file(tmp_path, "l.txt", old="\n    b = 2", new="\n    b = 5")
+        assert r.ok
+        assert f.read_text() == "a = 1\n    b = 5\nc = 3\n"
+
+    def test_edit_files_batch_uses_the_same_span(self, tmp_path):
+        from localm.plugins.coder.tools.files import plan_edit_files
+        (tmp_path / "g.py").write_text("def greet(name):\n    return 1\n")
+        plan = plan_edit_files(tmp_path, [
+            {"path": "g.py", "old": "    return 1 ", "new": "    return 2"}])
+        assert not isinstance(plan, str)
+        assert plan.after[plan.targets[0]] == "def greet(name):\n    return 2\n"
+
+    def test_exact_match_span_is_unchanged(self):
+        from localm.plugins.coder.tools.files import _resolve_edit
+        assert _resolve_edit("a\n    b\n", "b") == (6, 7, 1, False)
+
+
 # ---------------------------------------------------------------------------
 #  tool_list_dir
 # ---------------------------------------------------------------------------

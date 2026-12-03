@@ -28,6 +28,7 @@ from .base import (
 # classify files the same way.
 from .. import data_guard as _data_guard
 from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
+from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
 
@@ -67,30 +68,6 @@ def _line_count(text: str) -> int:
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
     return max(1, len(text.splitlines()))
-
-
-def _closest_snippet(text: str, old: str, min_score: float = 0.55) -> str:
-    """
-    Find the file region most similar to a failed `old` string and return a
-    short line-numbered snippet of it, so the model can see exactly how the
-    real text differs (usually whitespace or a changed identifier).
-    Returns "" when nothing is similar enough to help.
-    """
-    text_lines = text.splitlines()
-    old_lines = [l for l in old.splitlines() if l.strip()]
-    if not text_lines or not old_lines:
-        return ""
-    probe = old_lines[0].strip()
-    best_i, best_score = -1, 0.0
-    for i, line in enumerate(text_lines):
-        score = difflib.SequenceMatcher(None, probe, line.strip()).ratio()
-        if score > best_score:
-            best_i, best_score = i, score
-    if best_i < 0 or best_score < min_score:
-        return ""
-    start = max(0, best_i - 1)
-    end = min(len(text_lines), best_i + len(old_lines) + 1)
-    return "\n".join(f"{n + 1:4d}: {text_lines[n]}" for n in range(start, end))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -148,6 +125,29 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
         except Exception as e:
             return f"TOML syntax error: {e}"
     return None
+
+
+def _syntax_warning(path: Path, before: Optional[str], after: str,
+                    change: str) -> Optional[str]:
+    """The syntax warning for *path* holding *after* (``_verify_syntax``), or
+    None. *before* is the text it held before the *change* (an ``edit``, a
+    ``patch`` or a ``write``; None for a new file). When *before* already had
+    this error, the warning says so and where it is now, so the model fixes the
+    old fault and not the lines it just wrote."""
+    warn = _verify_syntax(path, after)
+    if not warn or before is None or not before.strip():
+        return warn
+    old = _verify_syntax(path, before)
+    if not old or re.sub(r"\d+", "N", old) != re.sub(r"\d+", "N", warn):
+        return warn
+    where = ""
+    m = _ERROR_LINE_RE.search(warn)
+    lines = after.split("\n")
+    if m and 1 <= int(m.group(1)) <= len(lines):
+        number = int(m.group(1))
+        where = f", at line {number}: `{lines[number - 1].strip()}`"
+    return (f"{warn}\n(This error was already in the file before your {change}"
+            f"{where}; fix it there. Your {change} did not cause it.)")
 
 
 _TEST_FILE_RE = re.compile(r"(^test_.+\.py$)|(^.+_test\.py$)|(^tests?\.py$)", re.IGNORECASE)
@@ -303,12 +303,13 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
     )
 
 
-def tool_write_file(cwd: Path, path: str, content: str,
-                    _restricted: bool = True) -> ToolResult:
+def _plan_write(cwd: Path, path: str, content: str):
+    """``(p, existed, before, rel)`` for a ``write_file`` call, or the error it
+    answers with. Writes nothing."""
     try:
         p = _confine(cwd, path)
     except PermissionError as e:
-        return ToolResult.error(str(e))
+        return str(e)
     existed = p.exists()
     before = ""
     if existed:
@@ -316,10 +317,30 @@ def tool_write_file(cwd: Path, path: str, content: str,
             before = p.read_text(encoding="utf-8", errors="replace")
         except Exception:
             before = ""
-    rel  = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
-        return ToolResult.error(_write_refusal(rel, existed, broken))
+        return _write_refusal(rel, existed, broken, content)
+    return p, existed, before, rel
+
+
+def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
+    """Why a ``write_file`` call is certain to be refused, in the words the
+    tool itself would answer with, or None when it can run. Writes nothing
+    (``edit_call_refusal``)."""
+    path, content = args.get("path"), args.get("content")
+    if not isinstance(path, str) or not isinstance(content, str):
+        return None
+    plan = _plan_write(cwd, path, content)
+    return plan if isinstance(plan, str) else None
+
+
+def tool_write_file(cwd: Path, path: str, content: str,
+                    _restricted: bool = True) -> ToolResult:
+    plan = _plan_write(cwd, path, content)
+    if isinstance(plan, str):
+        return ToolResult.error(plan)
+    p, existed, before, rel = plan
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
@@ -331,7 +352,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
         f"{verb} {rel} ({lines} lines)",
         summary=f"{verb} {rel} ({lines} lines)",
     )
-    warn = _verify_syntax(p, content)
+    warn = _syntax_warning(p, before if existed else None, content, "write")
     if warn:
         result = ToolResult.success(
             f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
@@ -485,8 +506,41 @@ def _resolve_edit(text: str, old: str):
     pattern = r"\s+".join(re.escape(tok) for tok in tokens)
     matches = list(re.finditer(pattern, text))
     if len(matches) == 1:
-        return matches[0].start(), matches[0].end(), 1, True
+        start, end = _widen_tolerant_span(text, old, matches[0].start(), matches[0].end())
+        return start, end, 1, True
     return None
+
+
+def _widen_tolerant_span(text: str, old: str, start: int, end: int) -> tuple[int, int]:
+    """The span a whitespace-tolerant match means, given the tokens' span.
+
+    The match covers only the tokens, but *old* also carried the whitespace
+    around them and the replacement carries its own. When *old* began with
+    indentation (spaces or tabs after a line start), the span starts at the
+    line start, so the replacement's indentation replaces the file's instead of
+    stacking on it. When *old* began with a line break, the span takes in the
+    file's whitespace back to that break. When *old* ended with a line break,
+    the span takes in the file's trailing blanks and that one line break. A
+    snippet that began or ended mid-line keeps the tokens' span."""
+    lead = old[:len(old) - len(old.lstrip())]
+    if lead:
+        line_start = text.rfind("\n", 0, start) + 1
+        indent = text[line_start:start]
+        if indent.strip(" \t") == "":
+            if "\n" in lead:
+                # old began with a line break: back up to the break before it.
+                if line_start > 0:
+                    start = line_start - 1
+                else:
+                    start = line_start
+            else:
+                start = line_start
+    trail = old[len(old.rstrip()):]
+    if "\n" in trail:
+        nl = text.find("\n", end)
+        if nl != -1 and text[end:nl].strip(" \t") == "":
+            end = nl + 1
+    return start, end
 
 
 _EOL_RE = re.compile(r"\r\n|\r|\n")
@@ -629,16 +683,123 @@ def _with_cut_notes(result: ToolResult, changes: list) -> ToolResult:
                               changes=result.changes)
 
 
-def _write_refusal(rel, existed: bool, reason: str) -> str:
+_INDENT_ERROR_MARKERS = ("unexpected indent", "expected an indented block",
+                         "unindent does not match", "inconsistent use of tabs",
+                         "indentationerror", "taberror")
+
+# What to do about a parser message whose cure is certain, by a lower-case piece
+# of the message.
+_KNOWN_FIXES = (
+    ("parameter without a default follows parameter with a default",
+     "Put the parameters without a default before those with one, "
+     "e.g. `def f(a, b=1)`."),
+    ("non-default argument follows default argument",
+     "Put the parameters without a default before those with one, "
+     "e.g. `def f(a, b=1)`."),
+    ("positional argument follows keyword argument",
+     "Put the positional arguments before the keyword arguments, "
+     "e.g. `f(1, x=2)`."),
+)
+
+_ERROR_LINE_RE = re.compile(r"\bline (\d+)")
+
+# The words each refusing site uses for the text it asks the model to correct.
+_ADVICE_SUBJECTS = {"edit": "`new`", "edits": "each `new`",
+                    "patch": "the added lines", "write": "the content"}
+
+
+# Pieces of a tool call that a model writes into the text it is sending: a
+# call tag, a channel tag, or a JSON string's closing quote and braces.
+_CALL_MARKUP_RE = re.compile(
+    r"<\|?/?(?:tool_call|tool_response|tool_result)\|?>|<tool_call\|>|\[/?tool_call\]"
+    r"|<channel\|>|<\|channel>")
+_JSON_CLOSE_END_RE = re.compile(r'\\?"\s*\}{1,3}\s*$')
+
+
+def _shorten_tail(line: str, width: int = 160) -> str:
+    """*line* cut to its last *width* characters, marked with ``...``."""
+    return line if len(line) <= width else "..." + line[-width:]
+
+
+def _call_markup_tail(text: str) -> str:
+    """The last line of *text* when it shows the model's tool call ending in
+    the text (a call tag within its last three lines, or a closing quote and
+    braces that close no string of that line), else ``""``. It is the last
+    line, shortened, that is returned."""
+    lines = [ln.strip() for ln in text.rstrip().split("\n")[-3:] if ln.strip()]
+    if not lines:
+        return ""
+    last = lines[-1]
+    if any(_CALL_MARKUP_RE.search(ln) for ln in lines):
+        return _shorten_tail(last)
+    if _JSON_CLOSE_END_RE.search(last) and last.count('"') % 2 == 1:
+        return _shorten_tail(last)
+    return ""
+
+
+def _refusal_advice(reason: str, text: str, site: str) -> str:
+    """What to tell the model to fix after a change was refused, chosen by the
+    error in *reason* (a :func:`_refusal_reason` text) and not by a fixed
+    guess. *text* is the file as the change would have left it, *site* one of
+    ``edit``, ``edits``, ``patch`` or ``write``.
+
+    An indentation error gets the indentation advice, an unclosed bracket or
+    string the closing advice (for ``write`` with the JSON escaping of the
+    ``content`` string), any other error the line it is on and, where the cure
+    is certain, the cure. Nothing is said about indentation or brackets for an
+    error that is about neither."""
+    low = reason.lower()
+    subject = _ADVICE_SUBJECTS[site]
+    tip = (" Make a change that spans several lines (a new block and its body) "
+           "in one edit." if site == "edit" else "")
+    resend = " Send the whole file again." if site == "write" else ""
+    if low.startswith("cut-off ending") or any(m in low for m in _END_OF_INPUT_MARKERS):
+        if site == "write":
+            leaked = _call_markup_tail(text)
+            if leaked:
+                return (
+                    f"The end of your content contains `{leaked}`, which is not "
+                    "part of the file: it is the end of your tool call (a closing "
+                    "tag, quote or braces) written into the content, so the "
+                    "`content` string did not end where you meant it to. Send the "
+                    "whole file again, ending at its real last line without it, and "
+                    'close the `content` string with a plain `"` after that line.')
+            last = next((ln.strip() for ln in reversed(text.split("\n")) if ln.strip()), "")
+            where = f" Your content ends with `{_shorten_tail(last)}`." if last else ""
+            return (
+                "The content stopped early: inside the JSON `content` string a "
+                'double quote must be written as \\" and a backslash as \\\\, '
+                "because an unescaped quote ends the string there." + where
+                + " Send the whole file again, complete, with every bracket, "
+                "brace and string closed.")
+        return ("Check that every bracket, brace and string you open is closed."
+                + tip)
+    if any(m in low for m in _INDENT_ERROR_MARKERS):
+        return (f"Check the indentation of {subject} against the lines around it."
+                + tip + resend)
+    parts = []
+    m = _ERROR_LINE_RE.search(reason)
+    if m:
+        number = int(m.group(1))
+        lines = text.split("\n")
+        if 1 <= number <= len(lines):
+            parts.append(f"The error is on line {number}: `{lines[number - 1].strip()}`.")
+    for marker, fix in _KNOWN_FIXES:
+        if marker in low:
+            parts.append(fix)
+            break
+    else:
+        parts.append("Correct that error in the text you send.")
+    return " ".join(parts) + resend
+
+
+def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
     """The error for a write_file call refused because the new content would
     end cut off or break the file's syntax."""
     state = "is unchanged" if existed else "was not created"
     return (
         f"write_file NOT applied - {rel} {state}: the content would have a "
-        f"{reason}. The content stopped early: inside the JSON `content` string "
-        'a double quote must be written as \\" and a backslash as \\\\, because '
-        "an unescaped quote ends the string there. Send the whole file again, "
-        "complete, with every bracket, brace and string closed.")
+        f"{reason}. " + _refusal_advice(reason, content, "write"))
 
 
 def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
@@ -648,10 +809,8 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     span = new.count("\n")
     return (
         f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
-        "Check the indentation of `new` against the lines around it, that every "
-        "bracket, brace and string it opens is closed, and make a "
-        "change that spans several lines (a new block and its body) in one edit. "
-        "The edited region would have read:\n"
+        + _refusal_advice(warn, after, "edit")
+        + " The edited region would have read:\n"
         + _numbered_region(after, line - 2, line + span + 2)
     )
 
@@ -739,7 +898,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         f"Replaced 1 occurrence in {rel}{note}{tnote}{inote}",
         summary=f"edited {rel}{note}",
     )
-    warn = _verify_syntax(p, new_text)
+    warn = _syntax_warning(p, text, new_text, "edit")
     if warn:
         result = ToolResult.success(
             result.output + f"\n\n[syntax check] {warn}",
@@ -921,9 +1080,7 @@ def plan_edit_files(cwd: Path, edits: object,
         if broken:
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             return (f"Edits NOT applied - no file was changed: {rel} would have a "
-                    f"{broken}. Check the indentation of each `new` against the lines "
-                    "around it, and that every bracket, brace and string it opens is "
-                    "closed.")
+                    f"{broken}. " + _refusal_advice(broken, current[p], "edits"))
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
 
 
@@ -976,7 +1133,8 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     warnings: list[str] = []
     syntax_ok: list[Path] = []
     for p in targets:
-        warn = _verify_syntax(p, current[p])
+        warn = _syntax_warning(p, snapshots[p].decode("utf-8", "replace"),
+                               current[p], "edit")
         if warn:
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             warnings.append(f"{rel}: {warn}")
@@ -1000,6 +1158,50 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
+def _plan_patch(cwd: Path, path: str, diff: str):
+    """``(p, raw, original, patched)`` for a ``patch_file`` call, or the
+    error it answers with. Writes nothing."""
+    from .._patch import apply_diff, PatchError
+
+    try:
+        p = _confine(cwd, path)
+    except PermissionError as e:
+        return str(e)
+    if not p.exists():
+        return f"File not found: {p}"
+    if not p.is_file():
+        return f"Not a file: {p}"
+    try:
+        raw = _read_raw(p)
+    except Exception as e:
+        return str(e)
+    original = _EOL_RE.sub("\n", raw)
+    try:
+        patched = apply_diff(original, diff)
+    except PatchError as e:
+        return str(e)
+    except Exception as e:
+        return f"Unexpected patch error: {e}"
+    broken = _broken_by_edit(p, original, patched)
+    if broken:
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+        return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
+                f"{broken}. " + _refusal_advice(broken, patched, "patch"))
+    return p, raw, original, patched
+
+
+def patch_call_refusal(cwd: Path, args: dict) -> Optional[str]:
+    """Why a ``patch_file`` call is certain to be refused, in the words the
+    tool itself would answer with, or None when it can run. Writes nothing;
+    the check made before anyone is asked to approve the call
+    (``edit_call_refusal``)."""
+    path, diff = args.get("path"), args.get("diff")
+    if not isinstance(path, str) or not isinstance(diff, str):
+        return None
+    plan = _plan_patch(cwd, path, diff)
+    return plan if isinstance(plan, str) else None
+
+
 def tool_patch_file(cwd: Path, path: str, diff: str,
                     _restricted: bool = True) -> ToolResult:
     """
@@ -1019,37 +1221,10 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     Line numbers in ``@@`` headers are used as hints only - minor off-by-one
     errors are tolerated.  Always read the file before generating the diff.
     """
-    from .._patch import apply_diff, PatchError
-
-    try:
-        p = _confine(cwd, path)
-    except PermissionError as e:
-        return ToolResult.error(str(e))
-    if not p.exists():
-        return ToolResult.error(f"File not found: {p}")
-    if not p.is_file():
-        return ToolResult.error(f"Not a file: {p}")
-
-    try:
-        raw = _read_raw(p)
-    except Exception as e:
-        return ToolResult.error(str(e))
-    original = _EOL_RE.sub("\n", raw)
-
-    try:
-        patched = apply_diff(original, diff)
-    except PatchError as e:
-        return ToolResult.error(str(e))
-    except Exception as e:
-        return ToolResult.error(f"Unexpected patch error: {e}")
-
-    broken = _broken_by_edit(p, original, patched)
-    if broken:
-        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-        return ToolResult.error(
-            f"Patch NOT applied - {rel} is unchanged: the result would have a "
-            f"{broken}. Check the indentation of the added lines, and that every "
-            "bracket, brace and string they open is closed.")
+    plan = _plan_patch(cwd, path, diff)
+    if isinstance(plan, str):
+        return ToolResult.error(plan)
+    p, raw, original, patched = plan
 
     try:
         _write_keeping_eol(p, raw, patched)
@@ -1066,7 +1241,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         f"Patched {rel} (+{added} / -{removed} lines)",
         summary=f"patched {rel} (+{added} / -{removed})",
     )
-    warn = _verify_syntax(p, patched)
+    warn = _syntax_warning(p, original, patched, "patch")
     if warn:
         result = ToolResult.success(
             result.output + f"\n\n[syntax check] {warn}",

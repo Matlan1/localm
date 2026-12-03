@@ -24,6 +24,7 @@ apply_diff(original_text, diff_text) -> str
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -188,6 +189,118 @@ def _find_hunk_position(
 
 
 # ---------------------------------------------------------------------------
+#  What a hunk that does not match tells the model
+# ---------------------------------------------------------------------------
+
+_SHOWN_EXPECTED = 8
+_SHOWN_FILE = 8
+
+
+def _closest_index(text: str, old: str, min_score: float = 0.55) -> int:
+    """The 0-based line of *text* most like the first non-blank line of *old*
+    (what a failed ``old`` string was probably meant to match), or -1 when no
+    line is similar enough to help."""
+    text_lines = text.splitlines()
+    old_lines = [l for l in old.splitlines() if l.strip()]
+    if not text_lines or not old_lines:
+        return -1
+    probe = old_lines[0].strip()
+    best_i, best_score = -1, 0.0
+    for i, line in enumerate(text_lines):
+        score = difflib.SequenceMatcher(None, probe, line.strip()).ratio()
+        if score > best_score:
+            best_i, best_score = i, score
+    return best_i if best_i >= 0 and best_score >= min_score else -1
+
+
+def closest_snippet(text: str, old: str, min_score: float = 0.55) -> str:
+    """
+    Find the file region most similar to a failed `old` string and return a
+    short line-numbered snippet of it, so the model can see exactly how the
+    real text differs (usually whitespace or a changed identifier).
+    Returns "" when nothing is similar enough to help.
+    """
+    best_i = _closest_index(text, old, min_score)
+    if best_i < 0:
+        return ""
+    text_lines = text.splitlines()
+    old_lines = [l for l in old.splitlines() if l.strip()]
+    start = max(0, best_i - 1)
+    end = min(len(text_lines), best_i + len(old_lines) + 1)
+    return "\n".join(f"{n + 1:4d}: {text_lines[n]}" for n in range(start, end))
+
+
+def _first_difference(expected: list[str], lines: list[str], base: int) -> str:
+    """One sentence on how the first of *expected* that differs from the file
+    line it faces (*lines* from the 0-based *base* on) differs from it; "" when
+    they all match."""
+    for k, want in enumerate(expected):
+        at = base + k
+        if at < 0:
+            continue
+        if at >= len(lines):
+            return f"The file ends at line {len(lines)}, before the diff's line {k + 1}."
+        have = lines[at]
+        if have == want:
+            continue
+        number = at + 1
+        if have.rstrip() == want.rstrip():
+            if have != have.rstrip():
+                return (f"Line {number} of the file ends in whitespace the diff "
+                        f"line does not have ({have[len(have.rstrip()):]!r}).")
+            return (f"The diff line {k + 1} ends in whitespace line {number} of "
+                    f"the file does not have ({want[len(want.rstrip()):]!r}).")
+        if have.strip() == want.strip():
+            return (f"Line {number} of the file is indented by "
+                    f"{have[:len(have) - len(have.lstrip())]!r} where the diff "
+                    f"has {want[:len(want) - len(want.lstrip())]!r}.")
+        if have.split() == want.split():
+            return (f"Line {number} of the file has other spacing inside the line "
+                    f"than the diff: {have.strip()!r} against {want.strip()!r}.")
+        return (f"Line {number} of the file reads {have.strip()!r} where the "
+                f"diff has {want.strip()!r}.")
+    return ""
+
+
+def _hunk_miss(number: int, hunk: _Hunk, start: int, lines: list[str]) -> str:
+    """The error for hunk *number* whose old side was found nowhere near line
+    *start* (1-based) of *lines*: the lines the diff expects, the file's own
+    lines at that place, and the closest match elsewhere, so the model can copy
+    the real text. The closest line is found as an ``edit_file`` miss finds it
+    (:func:`closest_snippet`)."""
+    expected = _old_side(hunk)
+    count = len(expected)
+    shown = expected[:_SHOWN_EXPECTED]
+    more = f"\n  ... and {count - len(shown)} more" if count > len(shown) else ""
+    out = [f"Hunk {number} (near line {hunk.old_start}) could not be applied - "
+           "the file does not hold the lines the diff expects there.",
+           f"The diff expects these {count} line(s):",
+           "\n".join(f"  | {l}" for l in shown) + more]
+    first = max(1, min(start, max(len(lines), 1)))
+    last = min(len(lines), first + max(count, 1) - 1, first + _SHOWN_FILE - 1)
+    if last >= first:
+        out.append(f"The file at lines {first}-{last} reads:")
+        out.append("\n".join(f"{n:4d}: {lines[n - 1]}" for n in range(first, last + 1)))
+    else:
+        out.append(f"The file has only {len(lines)} line(s).")
+    text = "\n".join(lines)
+    wanted = "\n".join(expected)
+    near = _closest_index(text, wanted)
+    lead = next((k for k, l in enumerate(expected) if l.strip()), 0)
+    base = first - 1
+    if near >= 0:
+        if not first - 1 <= near - lead < first - 1 + max(count, 1):
+            out.append("Closest match in the file:\n" + closest_snippet(text, wanted))
+        base = near - lead
+    diff = _first_difference(expected, lines, base)
+    if diff:
+        out.append(diff)
+    out.append("Copy the file's lines exactly into the diff (context lines included), "
+               "or use edit_file for a small change.")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------------------
 #  Applier
 # ---------------------------------------------------------------------------
 
@@ -217,13 +330,7 @@ def apply_diff(original_text: str, diff_text: str) -> str:
         )
         pos = _find_hunk_position(result, adjusted_hunk)
         if pos is None:
-            old_ctx = "\n".join(_old_side(hunk)[:6])
-            raise PatchError(
-                f"Hunk {idx + 1} (near line {hunk.old_start}) could not be applied - "
-                f"context does not match the file.\n"
-                f"Expected:\n{old_ctx}\n"
-                "Hint: re-read the file and regenerate the diff."
-            )
+            raise PatchError(_hunk_miss(idx + 1, hunk, adjusted_hunk.old_start, result))
 
         old_count = len([l for l in hunk.lines if l.startswith((" ", "-"))])
         new_lines = [l[1:] for l in hunk.lines if l.startswith((" ", "+"))]

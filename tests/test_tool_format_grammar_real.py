@@ -766,3 +766,36 @@ def test_the_oracle_child_loads_the_runtime_this_process_selected():
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr[-2000:]
     assert proc.stdout.strip().splitlines()[-1] == _loader.runtime_identity()
+
+
+_GEMMA_CONTROL = ("<|tool_call>", "<tool_call|>", '<|"|>')
+
+
+@pytest.fixture(scope="module")
+def gemma_check(tmp_path_factory):
+    return _checker(tmp_path_factory, _GEMMA_CONTROL)
+
+
+def test_a_call_opened_with_the_model_s_own_marker_is_held_to_json(gemma_check):
+    """A json session of a model whose template writes its own call opening
+    (Gemma 4: ``<|tool_call>``) starts the call grammar there too, and only a
+    json call may follow it. Without the hold, the model's own syntax runs free."""
+    held = tf.JSON.holding(("<|tool_call>",), ("<tool_call|>",))
+    lazy, triggers = held.lazy_grammar(), held.triggers()
+    json_call = ('Patching it now.\n<|tool_call>{"name": "patch_file", "args": '
+                 '{"path": "a.py", "diff": "--- a/a.py\\n+++ b/a.py\\n"}}<tool_call|>')
+    native = 'Patching it now.\n<|tool_call>call:patch_file{path:<|"|>a.py<|"|>}<tool_call|>'
+    tagged = '<tool_call>\n{"name": "read_file", "args": {"path": "a.py"}}\n</tool_call>'
+    both = json_call + "\n" + tagged
+    got = gemma_check([(lazy, json_call, triggers), (lazy, native, triggers),
+                       (lazy, tagged, triggers), (lazy, "Just an answer.", triggers),
+                       (lazy, both, triggers),
+                       (gbnf.TOOL_CALLS_ONLY, native, [gbnf.TOOL_CALL_TRIGGER])])
+    assert all(r["valid"] for r in got), got
+    held_json, held_native, held_tagged, prose, two, unheld_native = got
+    assert held_json["accepted"] and held_json["can_end"], got
+    assert not held_native["accepted"], got
+    assert held_tagged["accepted"] and held_tagged["can_end"], got
+    assert prose["accepted"] and prose["can_end"], got
+    assert two["accepted"] and two["can_end"], got
+    assert unheld_native["accepted"] and unheld_native["can_end"], got

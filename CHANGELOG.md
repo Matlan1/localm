@@ -90,6 +90,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - The coder no longer shows the start of a cut-off tool call as its answer, and no longer tells the model it hit the token limit (or raises the limit) when the reply stopped by itself inside a call.
 - Stopping localm with open coder sessions no longer logs an error; the sessions' lessons are written before the model unloads, or skipped when they cannot finish in time.
 - Tool calls and other grammar-constrained replies from GGUF models are generated as fast as ordinary replies. Before, every token generated under a grammar was several times slower on models with a large vocabulary such as Qwen3.5, which slowed the coder down whenever it wrote a tool call.
+- Coder: models with their own tool-call format, such as Gemma 4 finetunes, now write calls localm reads, so long `patch_file` calls are no longer refused as having wrong arguments. Their reasoning no longer appears in answers with a stray `</think>`, and a call sketched in the reasoning with `...` for its values is never offered for approval.
+- The coder's whitespace-tolerant edit no longer doubles a line's indentation, and the diff on an approval card no longer glues lines together when a file has no trailing newline.
+- The coder's refusal of an edit that would break Python now names what to fix instead of always suggesting indentation and brackets.
+- Coder: a refused `write_file` names call markup that ended up in the content, a `patch_file` that does not match shows the file's real lines and what differs, a call's leftover closing tag no longer shows in the reply, and a syntax warning says when the error was already in the file.
 ## [0.3.4] - 2026-11-26
 
 ### Added

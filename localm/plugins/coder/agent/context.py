@@ -20,8 +20,8 @@ from ..display import (
     print_streaming_token, print_thinking, spinner_available,
 )
 from ..parser import (
-    _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, invented_result_at,
-    unfinished_call)
+    _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
+    invented_result_at, unfinished_call)
 from .constants import (
     _COMPACT_AUTO_RATIO, _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
@@ -287,6 +287,17 @@ class _TerminalReply:
             self._reasoning_ended_nl = piece.endswith("\n")
             self._at_line_start = self._reasoning_ended_nl
         print_reasoning_token(piece)
+
+    def reasoning_end(self) -> None:
+        """The model ended its reasoning with a close it never opened
+        (``textnorm.LoneThinkClose``): the text shown since the label was
+        reasoning, and the answer follows."""
+        self._spinner.stop()
+        self._label()
+        if not self._at_line_start:
+            console.print()
+        print_reasoning_token("(the text above was reasoning)\n")
+        self._at_line_start = True
 
     def tool_progress(self, label: str, detail: str = "") -> None:
         if not self._at_line_start:
@@ -1957,6 +1968,7 @@ ws     ::= [ \t\n\r]*
 
         buf = ""
         in_call = False        # inside a <tool_call>-family block (always hidden)
+        trail = False          # a call just ended: its remnant is hidden too
         # None | "explicit" (unconditional fence) | "gating" (incremental
         # name-key scan in progress) | "confirmed" (name matched; buffering
         # to the fence close for the real decision) | "buffer_to_close"
@@ -1984,6 +1996,17 @@ ws     ::= [ \t\n\r]*
                 piece = ""
             buf += piece
             while True:
+                if trail:
+                    # What follows a call and is still the call's (call_remnant_end):
+                    # a further closing tag, the closing quote and braces of its object.
+                    end, more = call_remnant_end(buf, 0, final=native_seen["final"])
+                    if end:
+                        yield _out(buf[:end], True)
+                        buf = buf[end:]
+                    if more:
+                        break
+                    trail = False
+                    continue
                 if not in_call and fence_state is None and bare_state is None:
                     tc_start, _ = _find_first(buf, cls._TC_OPENERS)
                     fence_start = buf.find(_FENCE)
@@ -2114,7 +2137,7 @@ ws     ::= [ \t\n\r]*
                         break
                     yield _out(buf[:end], True)
                     buf = buf[end:]
-                    in_call, call_mode = False, None
+                    in_call, call_mode, trail = False, None, True
                     native_seen.update(upto=0, tail=-1)
                     continue
 
@@ -2127,7 +2150,7 @@ ws     ::= [ \t\n\r]*
                     end += end_len
                     yield _out(buf[:end], True)
                     buf = buf[end:]
-                    in_call, call_mode = False, None
+                    in_call, call_mode, trail = False, None, True
                     continue
 
                 if fence_state == "gating":
@@ -2215,6 +2238,26 @@ ws     ::= [ \t\n\r]*
                 reasoning if isinstance(reasoning, bool) else None,
                 name if isinstance(name, str) and name else model)
 
+    def _call_markers(self) -> tuple:
+        """``(openers, closers)``: the model's own tool-call openings and
+        closings the backend reports (``backend.tool_call_markers``);
+        ``((), ())`` for a backend that reports none."""
+        get = getattr(self.backend, "tool_call_markers", None)
+        if not callable(get):
+            return (), ()
+        try:
+            got = get()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the backend could not report the "
+                         "model's call markers (%s: %s); none are held",
+                         type(e).__name__, e)
+            return (), ()
+        if not (isinstance(got, tuple) and len(got) == 2):
+            return (), ()
+        return tuple(t for t in got[0] if isinstance(t, str) and t), \
+            tuple(t for t in got[1] if isinstance(t, str) and t)
+
     def _refresh_tool_format(self) -> bool:
         """Resolve the session's tool format for the backend's current model from
         the ``coder_tool_format`` setting, the model's template and the family
@@ -2234,16 +2277,27 @@ ws     ::= [ \t\n\r]*
         resolved = tf.resolve_tool_format(setting, detected, model=model)
         self._template_reasoning = reasoning
         fmt = tf.get_format(resolved.name, resolved.batch)
-        key = (resolved.name, resolved.batch)
+        openers: tuple = ()
+        closers: tuple = ()
+        if resolved.name == tf.TOOL_FORMAT_JSON:
+            openers, closers = self._call_markers()
+            fmt = tf.JSON.holding(openers, closers)
+        key = (resolved.name, resolved.batch, openers, closers)
         if self.__dict__.get("_tool_format_key") == key:
             return False
         first = "_tool_format_key" not in self.__dict__
         self._tool_format_key = key
         self._tool_format = fmt
         self._tool_format_resolved = resolved
+        held = ""
+        if resolved.name == tf.TOOL_FORMAT_JSON:
+            held = ("; a call the model opens with its own "
+                    + " or ".join(openers) + " is held to json" if openers else
+                    "; the model's template names no call opening of its own, so "
+                    "only <tool_call> starts the call grammar")
         what = (f"tool-call format {resolved.name} for {model or 'the model'} "
                 f"(source: {resolved.source}"
-                + (f"; {resolved.note}" if resolved.note else "") + ")")
+                + (f"; {resolved.note}" if resolved.note else "") + held + ")")
         logger.info("coder: %s", what)
         self._audit.notice("tool_format", what)
         if not (first and resolved.name == tf.TOOL_FORMAT_JSON):
@@ -2800,11 +2854,18 @@ ws     ::= [ \t\n\r]*
 
     def _stream_and_record(self, messages: list[dict], *, on_token, on_reasoning,
                            on_interrupt=None, on_status=None,
-                           on_tool_progress=None) -> str:
+                           on_tool_progress=None, on_reasoning_end=None) -> str:
         """
         Consume backend.chat_stream, hiding tool-call blocks from *on_token*,
         routing reasoning deltas to *on_reasoning*, honouring a mid-stream stop
         request, then recording usage/audit.
+
+        *on_reasoning_end*, when given, is called in place of passing a lone
+        ``</think>`` of the shown text to *on_token* (``textnorm.LoneThinkClose``),
+        for a surface that cannot take back the text it already showed. Without
+        it the tag is passed on, for a surface that re-reads the whole text.
+        Either way the reasoning before it is kept out of the history
+        (``_without_lone_reasoning``).
 
         Shared by ``_call_llm``'s event-sink and interactive branches, so the
         tool-call hiding applies to the terminal and the GUI alike.
@@ -2887,7 +2948,23 @@ ws     ::= [ \t\n\r]*
                         on_tool_progress(*progress)
 
         from localm.textguard import ProvenanceTagScrubber
+        from localm.textnorm import LoneThinkClose
         shown = ProvenanceTagScrubber()
+        closes = LoneThinkClose() if on_reasoning_end is not None else None
+        self._lone_reasoning = ""
+        read: list[tuple[str, bool]] = []
+
+        def _show(parts: list[tuple[str, bool]]) -> None:
+            for part, lone in parts:
+                if lone and on_reasoning_end is not None:
+                    on_reasoning_end()
+                elif part:
+                    on_token(part)
+
+        def _visible(text: str) -> None:
+            if text:
+                _show([(text, False)] if closes is None else closes.feed(text))
+
         try:
             # _llm_kwargs, not raw gen_kwargs: every dispatch branch gets the lazy
             # tool-call grammar through this shared helper.
@@ -2897,15 +2974,14 @@ ws     ::= [ \t\n\r]*
                 schemas=schemas,
             ):
                 full += piece
+                read.append((piece, hidden))
                 if not hidden:
-                    visible = shown.feed(piece)
-                    if visible:
-                        on_token(visible)
+                    _visible(shown.feed(piece))
                 if self.stop_pending:
                     break
-            rest = shown.finish()
-            if rest:
-                on_token(rest)
+            _visible(shown.finish())
+            if closes is not None:
+                _show(closes.flush())
         except KeyboardInterrupt:
             if on_interrupt is None:
                 raise
@@ -2916,6 +2992,7 @@ ws     ::= [ \t\n\r]*
                 close()
             self._reply_finish = "" if stopped_early else _finish_reason(self.backend)
             self._note_dropped_grammar()
+            self._note_lone_reasoning(read)
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -2976,6 +3053,7 @@ ws     ::= [ \t\n\r]*
                             on_interrupt=_on_interrupt,
                             on_status=terminal.status,
                             on_tool_progress=terminal.tool_progress,
+                            on_reasoning_end=terminal.reasoning_end,
                         )
                     finally:
                         terminal.finish()
@@ -3006,6 +3084,10 @@ ws     ::= [ \t\n\r]*
                     result = self.backend.chat(messages, **self._llm_kwargs())
                     self._reply_finish = _finish_reason(self.backend)
                     self._note_dropped_grammar()
+                    self._note_lone_reasoning(list(self._stream_hiding_tool_calls(
+                        iter([result]),
+                        tool_names=set(_agent.TOOL_REGISTRY) - self.disabled_tools,
+                        schemas=self._call_schemas())))
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     reasoning = getattr(self.backend, "last_reasoning", "") or ""
@@ -3175,7 +3257,26 @@ ws     ::= [ \t\n\r]*
         if not content.startswith("<tool_result"):
             self._audit.user(content)
 
+    def _note_lone_reasoning(self, read: list[tuple[str, bool]]) -> None:
+        """Keep the start of the reply just read that is reasoning, ended by a
+        lone ``</think>`` (``textnorm.lone_think_end``), from its ``(piece,
+        hidden)`` parts (``_stream_hiding_tool_calls``): a tag inside a call is
+        text of that call, never a close."""
+        from localm.textnorm import lone_think_end
+        shown = "".join(" " * len(piece) if hidden else piece for piece, hidden in read)
+        self._lone_reasoning = "".join(piece for piece, _ in read)[:lone_think_end(shown)]
+
+    def _without_lone_reasoning(self, text: str) -> str:
+        """*text* without the reasoning the reply just read starts with
+        (``_note_lone_reasoning``), when it starts with it: what the history and
+        the run's answer keep, as for reasoning in a think block."""
+        lone = getattr(self, "_lone_reasoning", "")
+        if lone and isinstance(text, str) and text.startswith(lone):
+            return text[len(lone):].lstrip()
+        return text
+
     def _add_assistant(self, content: str) -> None:
+        content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
 
     def context_chars(self) -> int:
