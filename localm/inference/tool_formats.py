@@ -2395,8 +2395,11 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
     may be where the value was meant to end. A call inside an alternative's
     span is ``contingent_on`` the first call whose alternative covers it.
     A call read two ways by a ``repeated`` parameter is searched the same way
-    once: its second reading becomes the second reading of the first later
-    split that ends past the tag or opening."""
+    once. When the first later split that ends past the tag or opening is read
+    two ways by a repeated parameter, the call takes that split's second
+    reading (each parameter as last written) and its ``repeated`` key; a
+    ``repeated`` call that no later split reaches past the tag is
+    ``unchecked``."""
     text = parser.text
     searches = 0
     widened: set[int] = set()
@@ -2417,12 +2420,14 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
             if parser.budget.exhausted:
                 call.unchecked = True
             return
-        if call.repeated and later.alt is not None:
+        if later.alt is not None:
             widened.add(id(call))
+            call.repeated = later.repeated
             call.alternative = _reading(text, _Split(later.name, later.start, later.end,
                                                      later.tagged, later.alt), schemas)
             call.overrun, call.repeat_note = _repeat_overrun(
-                text, (*later.params, *later.alt, *later.lost), call.end)
+                text, (*((p.key, p.start, p.end) for p in call.params), *later.params,
+                       *later.alt, *later.lost), call.end)
             return
         call.repeated = ""
         call.alternative = _reading(text, later, schemas)
@@ -2533,11 +2538,11 @@ def _values_as_read(call: NativeCall) -> str:
 
 def _unreached(call: NativeCall) -> str:
     """For an ``unchecked`` *call* read two ways by a repeated parameter, the
-    sentence that says a closing tag follows that neither reading reaches."""
+    sentence that says a closing tag follows that neither reading may reach."""
     if not (call.repeated and call.unchecked):
         return ""
     return ("\nIt is followed by a closing tag such as </parameter> that neither reading "
-            "reaches, so a value may have been read too short.")
+            "may reach, so a value may have been read too short.")
 
 
 def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:

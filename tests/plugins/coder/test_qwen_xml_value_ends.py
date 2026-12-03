@@ -804,7 +804,21 @@ class TestARepeatedParameter:
         (nc,) = tf.parse_native_calls(text, NAMES, strict=False).calls
         assert nc.repeated == "path" and nc.unchecked
         assert ("It is followed by a closing tag such as </parameter> that neither reading "
-                "reaches") in tf.ambiguity_note(nc)
+                "may reach") in tf.ambiguity_note(nc)
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_plain_call_whose_longer_reading_repeats_offers_b_as_last_written(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n"
+                "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\nmore\n"
+                "hello</parameter>\n<parameter=path>\nb.txt\n</parameter>\n</function>\n"
+                "</tool_call>\n")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert nc.alternative is not None and nc.repeated == "path"
+        assert nc.alternative.args["path"] == "b.txt"
+        assert nc.alternative.args["content"].endswith("more\nhello")
+        assert "B is the call with each parameter as last written:\npath (5 characters): " \
+            "b.txt" in tf.choice_message(nc)
+        assert tf.apply_choice([nc], 0, "B")[0].args["path"] == "b.txt"
 
     def test_a_read_only_call_runs_its_first_reading_with_a_note(self):
         text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
