@@ -29,10 +29,7 @@ import math
 import re
 from typing import Any
 
-from localm.inference.gbnf import (
-    _STRING_CLASS_EXCLUDED as _STRING_PLAIN, _STRING_ESCAPE, MAX_GRAMMAR_BYTES,
-    bounded_bar_gt_rules, marker_string_rules,
-)
+from localm.inference.gbnf import MAX_GRAMMAR_BYTES, marker_string_rules
 
 MAX_SCHEMA_BYTES = 65536
 MAX_RULES = 2000
@@ -149,15 +146,16 @@ def _repeat(lo: int, hi: int | None) -> str:
 
 class _Compiler:
     """Compiles schemas to rules. With *markers* (special-token texts), every
-    string the grammar writes refuses their text (``marker_string_rules``); a
-    string with a length bound refuses a raw ``|>``, which every marker ends
-    with, so that its length stays exact (``bounded_bar_gt_rules``)."""
+    string the grammar writes refuses their text (``marker_string_rules``). A
+    string's length bound is then not enforced (the check that refuses a marker
+    reads several characters per step, a length bound counts one); the keywords
+    left out are in ``unenforced``."""
 
     def __init__(self, root: Any, markers: tuple[str, ...] = ()) -> None:
         self.root = root
         self.markers = markers
         self.marker_rules = marker_string_rules(markers) if markers else ""
-        self.bounded = 0
+        self.unenforced: list[str] = []
         self.rules: dict[str, str] = {}
         self.refs: dict[str, str] = {}
         self.used: set[str] = set()
@@ -181,8 +179,7 @@ class _Compiler:
 
     def name_for(self, hint: str) -> str:
         base = _slug(hint)
-        if self.markers and (base == "sx" or base.startswith("sx-")
-                             or re.match(r"bs\d", base)):
+        if self.markers and (base == "sx" or base.startswith("sx-")):
             base = "r-" + base
         if base in self.rules or base in _PRIMITIVES:
             n = 2
@@ -488,23 +485,13 @@ class _Compiler:
         if lo == 0 and hi is None:
             return self.prim("string")
         if self.markers:
-            return self._bounded_marker_string(lo, hi, hint)
+            for key, left_out in (("minLength", lo > 0), ("maxLength", hi is not None)):
+                if left_out and key not in self.unenforced:
+                    self.unenforced.append(key)
+            return self.prim("string")
         self.prim("char")
         count = f"{{{lo},}}" if hi is None else f"{{{lo},{hi}}}"
         return self.add(hint, f'"\\"" char{count} "\\""')
-
-    def _bounded_marker_string(self, lo: int, hi: int | None, hint: str) -> str:
-        name = self.name_for(hint)
-        base = _STRING_PLAIN
-        self.bounded += 1
-        body, rules = bounded_bar_gt_rules(
-            f"bs{self.bounded}", lo, hi, f"[^{base}|] | {_STRING_ESCAPE}", f"[^{base}|>] | {_STRING_ESCAPE}")
-        for rule_name, rule_body in rules:
-            self.charge(len(rule_name) + len(rule_body) + len(" ::= \n"))
-            self.rules[rule_name] = rule_body
-        self.charge(len(body))
-        self.rules[name] = f'"\\"" ({body}) "\\""'
-        return name
 
     # ------------------------------------------------------------ array
 

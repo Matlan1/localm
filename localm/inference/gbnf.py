@@ -36,31 +36,6 @@ def _quoted_char(ch: str) -> str:
     return '"\\""' if ch == '"' else '"\\\\"' if ch == "\\" else f'"{ch}"'
 
 
-def bounded_bar_gt_rules(prefix: str, lo: int, hi: Optional[int], plain: str,
-                         plain_no_gt: str) -> tuple[str, list[tuple[str, str]]]:
-    """A run of *lo* to *hi* characters (no upper bound when *hi* is None), each
-    one *plain* (a GBNF expression for any character but ``|``), ``|``, or, after
-    a ``|``, *plain_no_gt* (the same without ``>``): no raw ``|>``, which every
-    reserved marker ends with. The count is exact: one rule per position and per
-    state (after a ``|`` or not), a chain the native parser follows with one
-    parse stack. Returns the body of an entry rule and the ``(name, body)``
-    pairs it uses, named ``<prefix>-<position>-<state>``, ``<prefix>-x0``,
-    ``<prefix>-x1`` and ``<prefix>-bar``."""
-    last = lo if hi is None else hi
-    x0, x1, bar = f"{prefix}-x0", f"{prefix}-x1", f"{prefix}-bar"
-    rules = [(x0, plain), (x1, plain_no_gt), (bar, '"|"')]
-    for i in range(last + 1):
-        for state in (0, 1):
-            if i == last and hi is not None:
-                body = '""'
-            else:
-                nxt = i + 1 if i < last else last
-                body = (f'{(x0, x1)[state]} {prefix}-{nxt}-0 | {bar} {prefix}-{nxt}-1'
-                        + (' | ""' if i >= lo else ""))
-            rules.append((f"{prefix}-{i}-{state}", body))
-    return f"{prefix}-0-0", rules
-
-
 def marker_string_rules(markers, *, name: str = "string", prefix: str = "sx") -> str:
     """The rules of a JSON string (entry rule *name*, quotes included) whose
     text never contains one of *markers*, each a special-token text starting
@@ -98,6 +73,49 @@ def marker_string_rules(markers, *, name: str = "string", prefix: str = "sx") ->
         alts.append(f"[^{base}{skip}] {zero}")
         lines.append(f"{prefix}-{index} ::= " + " | ".join(alts))
     return "\n".join(lines) + "\n"
+
+def marker_unit_rules(markers, *, prefix: str = "h-u", steps: int = 1900, depth: int = 3) -> str:
+    """The rules of a run of at most *steps* units of free text (entry rule
+    ``<prefix>-body``) that never holds the text of one of *markers*, each a
+    special-token text starting ``<|``. A unit is one character, or a ``<``
+    with what follows it up to the first character that leaves every marker
+    prefix, so the count of units is the count of characters except around a
+    ``<``. A ``<`` or ``<|`` that does not begin a marker stays allowed, and so
+    does a partial marker at the end of the run. A run of ``<`` takes at most 16,
+    and a partial marker that restarts on a ``<`` takes *depth* restarts in a
+    row."""
+    texts = sorted({m for m in markers if isinstance(m, str)})
+    prefixes: dict[str, int] = {}
+    for text in texts:
+        if not text.startswith("<|") or len(text) < 3:
+            raise ValueError(f"a marker must start with '<|': {text!r}")
+        for n in range(2, len(text)):
+            prefixes.setdefault(text[:n], len(prefixes) + 1)
+
+    def split(pre: str) -> tuple[list[str], list[str]]:
+        children = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) > len(pre) + 1})
+        ending = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) == len(pre) + 1})
+        return children, ending
+
+    lines = [f"{prefix}-body ::= {prefix}-unit{{0,{steps}}} {prefix}-tail",
+             f'{prefix}-unit ::= [^<] | "<" {prefix}0-lt']
+    for level in range(depth):
+        lines.append(f'{prefix}{level}-lt ::= "<"{{0,15}} ([^<|] | "|" {prefix}{level}-{prefixes["<|"]})')
+        for pre, index in prefixes.items():
+            children, ending = split(pre)
+            alts = [f"{_quoted_char(ch)} {prefix}{level}-{prefixes[pre + ch]}" for ch in children]
+            if level + 1 < depth:
+                alts.append(f'"<" {prefix}{level + 1}-lt')
+            skip = "".join(_class_char(c) for c in sorted({*children, *ending}))
+            alts.append(f"[^<{skip}]")
+            lines.append(f"{prefix}{level}-{index} ::= " + " | ".join(alts))
+    lines.append(f'{prefix}-tail ::= "<"{{0,16}} ("|" {prefix}t-{prefixes["<|"]})?')
+    for pre, index in prefixes.items():
+        children, _ = split(pre)
+        alts = [f"{_quoted_char(ch)} {prefix}t-{prefixes[pre + ch]}" for ch in children]
+        lines.append(f"{prefix}t-{index} ::= " + (f"({' | '.join(alts)})?" if alts else '""'))
+    return "\n".join(lines) + "\n"
+
 
 #  JSON grammars
 
@@ -311,12 +329,10 @@ HARMONY_HEAD_C = r'"<|channel|>" ("commentary" | "analysis") h-sp "to=functions.
 HARMONY_HEAD_R = r'"<|start|>assistant" h-sp "to=functions."'
 HARMONY_TAIL_C = r'h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
 HARMONY_TAIL_R = r'"<|channel|>commentary" h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
-HARMONY_RULES = r"""h-sp ::= [ \t]{0,4}
-h-analysis ::= "<|channel|>analysis<|message|>" h-body "<|end|><|start|>assistant"
-h-body ::= h-unit{0,1900} h-bars
-h-unit ::= [^|] | "|"{1,16} [^|>]
-h-bars ::= "|"{0,16}
-"""
+HARMONY_RULES = (
+    'h-sp ::= [ \\t]{0,4}\n'
+    'h-analysis ::= "<|channel|>analysis<|message|>" h-u-body "<|end|><|start|>assistant"\n'
+    + marker_unit_rules(HARMONY_RESERVED_MARKERS))
 
 # The lazy harmony grammar when the tools' schemas give no usable grammar: a
 # call of any name whose arguments are any JSON object.

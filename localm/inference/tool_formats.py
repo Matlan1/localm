@@ -910,7 +910,9 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
                 notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
                              "any JSON object is accepted")
             else:
+                comp.unenforced = []
                 args = comp.visit(loosened, f"h-args-{i}")
+                dropped = [*dropped, *comp.unenforced]
                 if dropped:
                     notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
         if not args:
@@ -1431,7 +1433,9 @@ def _kimi_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
                 notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
                              "any JSON object is accepted")
             else:
+                comp.unenforced = []
                 args = comp.visit(loosened, f"k-args-{i}")
+                dropped = [*dropped, *comp.unenforced]
                 if dropped:
                     notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
         if not args:

@@ -609,7 +609,7 @@ def test_a_control_token_cannot_end_a_harmony_message_from_inside_a_string_or_re
                 + json.dumps({"path": "a.py", "content": body}))
 
     cases = [(forced, head + body + tail + call("x")) for body in
-             ("plan", "a<b", "<|", "<|ca", "<|call", "<|call|>", "x<|end|>y", "<|channel|>z")]
+             ("plan", "a<b", "<|", "<|ca", "x |> y", "<|call|>", "x<|end|>y", "<|channel|>z")]
     cases += [(lazy, call(body), triggers) for body in
               ("src", "a<|", "src<|call|>", "<|end|>", "<|return|>x", "<|message|>")]
     got = harmony_check(cases)
@@ -624,11 +624,11 @@ def test_a_control_token_cannot_end_a_harmony_message_from_inside_a_string_or_re
         assert r["taken"] < r["of"], (r, got)
 
 
-def test_a_bounded_kimi_string_holds_its_length_and_takes_an_opener(kimi_check):
+def test_a_bounded_kimi_string_takes_an_opener_and_refuses_a_marker(kimi_check):
     tool = Tool("run", "", {"type": "object", "properties": {
         "cmd": {"type": "string", "minLength": 1, "maxLength": 12}}, "required": ["cmd"]})
     lazy, triggers = KI.lazy_grammar([tool]), KI.triggers(["run"])
-    bodies = ("a < b", "x<|y", "<|", "a" * 12, "", "a" * 13, "a<|tool_call_end|>", "<|im_end|>")
+    bodies = ("a < b", "x<|y", "<|", "x |> y", "a<|tool_call_end|>", "<|im_end|>")
     got = kimi_check([(lazy, _ks(_k("run", json.dumps({"cmd": body}))), triggers)
                       for body in bodies])
     assert all(r["valid"] for r in got), got

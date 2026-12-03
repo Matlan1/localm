@@ -108,34 +108,27 @@ def _bounded(lo, hi=None):
     return tf.KIMI_K2.lazy_grammar([tool])
 
 
-@pytest.mark.parametrize("lo,hi", [(1, 40), (0, 5), (3, 3), (2, None), (0, 1), (5, 37)])
-def test_a_bounded_string_keeps_its_length_and_its_openers(lo, hi):
+@pytest.mark.parametrize("lo,hi", [(1, 40), (0, 5), (2, None), (5, 100000)])
+def test_a_bounded_string_takes_every_opener_and_pipe_and_refuses_a_marker(lo, hi):
     grammar = _bounded(lo, hi)
-    top = (hi if hi is not None else lo + 6)
-    for n in range(0, top + 3):
-        for body in ("a" * n, "<" * n, "<|" * (n // 2) + "x" * (n % 2), "|" * n,
-                     "a" * (n - 1) + "|" if n else ""):
-            want = n >= lo and (hi is None or n <= hi)
-            text = kimi('{"cmd": "' + body + '"}', "run")
-            assert _accepts(grammar, text) == want, (lo, hi, body)
-        escaped = "\\u003c" * n
-        assert _accepts(grammar, kimi('{"cmd": "' + escaped + '"}', "run")) == (
-            n >= lo and (hi is None or n <= hi)), (lo, hi, n)
-
-
-def test_a_bounded_string_takes_a_lone_opener_and_refuses_a_marker():
-    grammar = _bounded(1, 40)
-    for body in ("a < b", "x<|y", "<", "<|", "<|tool_call_end", "<|tool_call_end|", "a|b", "<<|"):
+    for body in ("a < b", "x<|y", "<", "<|", "a|b", "x |> y", "f <| x", "<|>", "<|tool_call_end",
+                 "<|tool_call_end|", "if a<b|c: pass"):
         assert _accepts(grammar, kimi('{"cmd": "' + body + '"}', "run")), body
-    for marker in (*KIMI_RESERVED_MARKERS, "<|x|>"):
+    for marker in (*KIMI_RESERVED_MARKERS, *KIMI_CALL_MARKERS):
         assert not _accepts(grammar, kimi('{"cmd": "a' + marker + 'b"}', "run")), marker
-    assert not _accepts(grammar, kimi('{"cmd": ""}', "run"))
-    assert not _accepts(grammar, kimi('{"cmd": "' + "a" * 41 + '"}', "run"))
-    assert _accepts(grammar, kimi('{"cmd": "' + "a" * 40 + '"}', "run"))
-    open_ended = _bounded(2)
-    assert _accepts(open_ended, kimi('{"cmd": "' + "a<" * 40 + '"}', "run"))
-    assert not _accepts(open_ended, kimi('{"cmd": "a"}', "run"))
-    assert not _accepts(open_ended, kimi('{"cmd": "ab<|im_end|>"}', "run"))
+
+
+def test_a_length_bound_left_out_of_a_marker_aware_string_is_logged(monkeypatch):
+    notes: list[str] = []
+    monkeypatch.setattr(tf, "_log_info", lambda message, *args: notes.append(message % args))
+    _bounded(2, 9)
+    assert any("run: not enforced: minLength, maxLength" in n for n in notes), notes
+    comp = _Compiler(None, KIMI_RESERVED_MARKERS)
+    comp.visit({"type": "string", "maxLength": 0}, "z")
+    assert comp.unenforced == ["maxLength"]
+    plain = _Compiler(None)
+    plain.visit({"type": "string", "minLength": 1, "maxLength": 3}, "z")
+    assert plain.unenforced == [] and "char{1,3}" in plain.render("z")
 
 
 def test_the_analysis_body_of_a_harmony_reply_refuses_every_marker():
@@ -144,26 +137,20 @@ def test_the_analysis_body_of_a_harmony_reply_refuses_every_marker():
     head = "<|channel|>analysis<|message|>"
     assert _accepts(grammar, head + "reasoning" + tail)
     assert _accepts(grammar, head + "" + tail)
-    for body in ("a<b", "x<|y", "<", "<|", "<|ca", "<|call", "<|call|", "a|b", "<<|"):
+    for body in ("a<b", "x<|y", "<", "<|", "<|ca", "<|call", "<|call|", "a|b", "<<|",
+                 "x |> y", "f <| x", "a<|>b", "data |> map", "<|ca<|ca<x"):
         assert _accepts(grammar, head + body + tail), body
     for marker in HARMONY_RESERVED_MARKERS:
         assert not _accepts(grammar, head + "x" + marker + "y" + tail), marker
+        assert not _accepts(grammar, head + "<<" + marker + tail), marker
+        assert not _accepts(grammar, head + "<|ca" + marker + tail), marker
     assert _accepts(grammar, head + "a" * 1900 + tail)
     assert not _accepts(grammar, head + "a" * 1901 + tail)
     forced = tf.HARMONY.forced_grammar(TOOLS)
     real_tail = "<|end|><|start|>assistant" + harmony('{"path": "a"}')
     assert _accepts(forced, head + "thinking" + real_tail)
-    assert _accepts(forced, head + "a|b <|x" + real_tail)
+    assert _accepts(forced, head + "a|b |> <|x" + real_tail)
     assert not _accepts(forced, head + "<|call|>" + real_tail)
-    assert not _accepts(forced, head + "a|" * 3 + ">" + real_tail)
-
-
-def test_a_bound_too_large_for_the_grammar_budget_is_refused_not_loosened():
-    comp = _Compiler(None, KIMI_RESERVED_MARKERS)
-    with pytest.raises(SchemaGrammarError):
-        comp.visit({"type": "string", "minLength": 1, "maxLength": 1000}, "big")
-    assert _Compiler(None, KIMI_RESERVED_MARKERS).visit(
-        {"type": "string", "maxLength": 300}, "ok")
 
 
 @pytest.mark.parametrize("which", HARMONY_GRAMMARS)
