@@ -485,8 +485,41 @@ def _resolve_edit(text: str, old: str):
     pattern = r"\s+".join(re.escape(tok) for tok in tokens)
     matches = list(re.finditer(pattern, text))
     if len(matches) == 1:
-        return matches[0].start(), matches[0].end(), 1, True
+        start, end = _widen_tolerant_span(text, old, matches[0].start(), matches[0].end())
+        return start, end, 1, True
     return None
+
+
+def _widen_tolerant_span(text: str, old: str, start: int, end: int) -> tuple[int, int]:
+    """The span a whitespace-tolerant match means, given the tokens' span.
+
+    The match covers only the tokens, but *old* also carried the whitespace
+    around them and the replacement carries its own. When *old* began with
+    indentation (spaces or tabs after a line start), the span starts at the
+    line start, so the replacement's indentation replaces the file's instead of
+    stacking on it. When *old* began with a line break, the span takes in the
+    file's whitespace back to that break. When *old* ended with a line break,
+    the span takes in the file's trailing blanks and that one line break. A
+    snippet that began or ended mid-line keeps the tokens' span."""
+    lead = old[:len(old) - len(old.lstrip())]
+    if lead:
+        line_start = text.rfind("\n", 0, start) + 1
+        indent = text[line_start:start]
+        if indent.strip(" \t") == "":
+            if "\n" in lead:
+                # old began with a line break: back up to the break before it.
+                if line_start > 0:
+                    start = line_start - 1
+                else:
+                    start = line_start
+            else:
+                start = line_start
+    trail = old[len(old.rstrip()):]
+    if "\n" in trail:
+        nl = text.find("\n", end)
+        if nl != -1 and text[end:nl].strip(" \t") == "":
+            end = nl + 1
+    return start, end
 
 
 _EOL_RE = re.compile(r"\r\n|\r|\n")

@@ -7,7 +7,6 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 from __future__ import annotations
 
 import itertools
-import difflib
 import json
 import os
 import re
@@ -27,7 +26,7 @@ from ..display import (
     tool_call_text,
 )
 from ..diffutil import (
-    compute_multifile_diff,
+    compute_multifile_diff, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
 from ..confirm import consume_unanswered, invoke_confirm
@@ -2149,9 +2148,8 @@ class _ExecutionMixin:
             current = overlay.read(path_arg)
             if current == new_text:
                 continue
-            chunks.append("".join(difflib.unified_diff(
-                current.splitlines(keepends=True), new_text.splitlines(keepends=True),
-                fromfile=f"a/{path_arg}", tofile=f"b/{path_arg}")))
+            chunks.append("".join(unified_diff_lines(
+                current, new_text, f"a/{path_arg}", f"b/{path_arg}")))
             overlay.record(path_arg, new_text)
         return "".join(chunks) or None
 
