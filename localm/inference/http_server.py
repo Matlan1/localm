@@ -288,6 +288,16 @@ def _default_engine_factory(name: str) -> Engine:
 _engine_factory = _default_engine_factory
 
 
+def set_engine_factory(factory) -> None:
+    """Make *factory* (``name -> Engine``) build every engine this server loads
+    from now on, request-time loads included. The launcher installs its own
+    before the first request so the command-line --ctx, --gpu-layers, --mmproj
+    and --device apply to a model loaded later over the API too; until then the
+    default factory carries none of them."""
+    global _engine_factory
+    _engine_factory = factory
+
+
 def _model_file_size(name: str) -> Optional[int]:
     """Best-effort on-disk size for registered model *name*, or None when not
     resolvable (e.g. under pytest with no registry). Mirrors switch_engine's
@@ -5843,29 +5853,15 @@ def mount_gui_surface(app) -> bool:
     def active_model() -> str:
         return _engine.display_name if _engine is not None else ""
 
-    def _build_engine(name: str) -> Engine:
-        from localm.config import load_registry
-        from localm.model_manager import get_model_info, get_model_mmproj
-        info = get_model_info(name)
-        if info is None:
-            raise ValueError(f"Model not found: {name}")
-        m_path, m_hint = info
-        # A GUI/registry switch must not drop vision. Carry the model's
-        # mmproj (registry-recorded, else a sibling projector next to the GGUF)
-        # into the new Engine like the CLI --mmproj flag, else switching silently
-        # loses image support.
-        mmproj = get_model_mmproj(name)
-        return Engine(
-            str(m_path),
-            display_name=name if name in load_registry() else m_hint,
-            mmproj_path=mmproj,
-        )
-
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
                            keep_others: bool = False, ram_ok: bool = False) -> dict:
         # Preemptive switch: a newer selection aborts an in-flight load rather
         # than waiting for the abandoned model to finish (see switch_engine).
-        return await switch_engine(name, _build_engine, force=force, activate=activate,
+        # The factory the launcher gave this app (command-line load options and
+        # the model's mmproj, so a switch does not drop vision); the default one
+        # for an app that was not launched through `localm gui` / `serve`.
+        factory = getattr(app.state, "engine_factory", None) or _default_engine_factory
+        return await switch_engine(name, factory, force=force, activate=activate,
                                    keep_others=keep_others, ram_ok=ram_ok)
 
     from localm.plugins.gui.web import attach_gui

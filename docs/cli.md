@@ -42,7 +42,7 @@ localm run mymodel --debug                # write debug log
 localm run mymodel --mode privacy         # privacy/log/full persistence mode
 localm run mymodel --pin-model            # always answer with mymodel
 localm run mymodel --mmproj mmproj-model-f16.gguf --image photo.jpg   # explicit vision projector (GGUF)
-localm run hf-model --device cpu          # HuggingFace models: device override (cuda / cpu)
+localm run hf-model --device cpu          # device override (cuda / cpu); on a GGUF, cpu means no GPU offload
 localm run mymodel --no-server            # load the model in this process
 ```
 
