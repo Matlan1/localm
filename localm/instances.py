@@ -243,9 +243,10 @@ def hold_marker_path(home: Path, instance_id: str) -> Path:
 
 
 def register_hold_marker(home: Path, *, instance_id: str, port: int,
-                         host: str, token: str, scheme: str = "http") -> Path:
-    """Write the hold-check-only marker of an ``--isolated`` server. It lets a
-    CLI sharing this home ask the server which model files it holds, and is
+                         host: str, token: str, scheme: str = "http",
+                         root_dir: str = "") -> Path:
+    """Write the marker of an ``--isolated`` server. It lets a CLI sharing this
+    home ask the server which model files it holds and stop it by id, and is
     invisible to discovery: it is not a ``.json`` registry entry, so
     ``list_entries``, ``snapshot`` and attach never see it."""
     d = run_dir(home)
@@ -257,7 +258,11 @@ def register_hold_marker(home: Path, *, instance_id: str, port: int,
         "host": host,
         "scheme": scheme,
         "token": token,
+        "pid_space": pid_space_id(),
+        "start_identity": process_start_identity(os.getpid()),
     }
+    if root_dir:
+        entry["root_dir"] = root_dir
     path = hold_marker_path(home, instance_id)
     _write_entry(path, entry)
     return path
@@ -1001,7 +1006,7 @@ def advertise(app, home: Path, *, host: str, port: int, mode: str,
     else:
         path = register_hold_marker(
             home, instance_id=instance_id, port=port, host=host,
-            token=token, scheme=scheme)
+            token=token, scheme=scheme, root_dir=root_dir)
         _OWN_PATHS[instance_id] = path
     try:
         yield {"instance_id": instance_id, "root_dir": root_dir, "port": port,

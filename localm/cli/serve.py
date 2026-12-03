@@ -48,7 +48,7 @@ from ._core import (
                    "project (by default 'serve' reports the running one).")
 @click.option("--isolated", is_flag=True,
               help="Start a private server invisible to discovery (test safety). "
-                   "Implies --new.")
+                   "Implies --new. Prints its id; 'localm stop <id>' stops it.")
 @click.option("--debug", is_flag=True,
               help="Write a debug log (<data dir>/logs/), capture native llama.cpp "
                    "stderr, and log requests.")

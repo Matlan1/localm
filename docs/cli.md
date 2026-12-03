@@ -81,7 +81,7 @@ localm gui --mode log            # privacy | log | full for every surface of thi
 localm gui --keep-diagnostics    # keep diagnostics (hang trace, debug log) even in privacy mode
 localm gui --project D:\path\to\project   # project root that keys this instance
 localm gui --new                 # start a fresh server instead of attaching to the running one
-localm gui --isolated            # private server invisible to discovery (implies --new)
+localm gui --isolated            # private server invisible to discovery (implies --new); stop it with `localm stop <id>`, the id it prints at startup
 localm gui --api-mode            # API only, no Web GUI; "/" redirects to the API docs at /docs
 localm gui --mmproj mmproj.gguf --device cuda:0   # projector file, explicit device
 ```
@@ -1344,7 +1344,7 @@ localm status --project D:\path\to\dir   # check that directory instead of the c
 localm ps                                # list running localm servers (per-directory instances)
 localm cancel <id>                       # cancel one operation that server is running (id from `status`)
 localm stop                              # stop the server serving this directory
-localm stop <id>                         # stop one instance by id (or an id prefix, as shown by `ps`)
+localm stop <id>                         # stop one instance by id (or an id prefix, as shown by `ps`, or printed by an isolated server when it starts)
 localm stop --all                        # stop every running localm instance
 ```
 

@@ -6124,6 +6124,20 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
                      "trail may lack its end record", level="warning")
 
 
+def _announce_isolated(instance_id: Optional[str]) -> None:
+    """Print the id that `localm stop <id>` takes to stop this isolated server.
+
+    Best-effort: a console that cannot be written to never blocks serving."""
+    if not instance_id:
+        return
+    try:
+        from localm.console import console
+        console.print(f"  [dim]Isolated instance:[/dim] {instance_id[:8]}  "
+                      f"[dim](stop it with[/dim] localm stop {instance_id[:8]}[dim])[/dim]")
+    except Exception:
+        pass
+
+
 def _announce_stopping() -> None:
     """Print the line that tells a console user the stop has begun.
 
@@ -9958,7 +9972,9 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     # A model added through this server never asks a question on its console.
     with prompts_disabled(), instances.advertise(
             app, home_dir(), host=host, port=port, mode=mode,
-            scheme=scheme, project=project, isolated=isolated):
+            scheme=scheme, project=project, isolated=isolated) as advertised:
+        if isolated:
+            _announce_isolated(advertised.get("instance_id"))
         try:
             if remount_gui:
                 _remount_gui(app)
