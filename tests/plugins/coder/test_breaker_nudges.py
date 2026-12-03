@@ -197,6 +197,17 @@ def test_a_repeat_nudge_goes_out_on_the_example_paths_too(tmp_path):
     assert [m["content"] for m in agent._messages[-2:]] == ["Same again.", "[loop] again"]
 
 
+def test_a_path_loop_nudge_points_at_the_project_root(tmp_path):
+    # Run 3 of the Llama model: list_dir on a folder that is not there, again and again.
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    lists = [json.dumps({"name": "list_dir", "parameters": {"path": p}})
+             for p in ("proj3/", "proj3", "proj3/.", "proj3/x")]
+    _run(agent, TASK, lists + ["I cannot find the folder."])
+    nudge = [u for u in _users(agent) if "[loop] list_dir has now failed 4 times" in u]
+    assert nudge and 'list the root with list_dir and path "."' in nudge[0]
+    assert "check the path with list_dir" not in nudge[0]
+
+
 def test_rejections_still_stop_at_once(tmp_path):
     agent = _agent(tmp_path, *JSON, max_turns=20)
     agent._reject_run = 4

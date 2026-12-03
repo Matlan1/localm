@@ -828,8 +828,11 @@ def _other_method(tool: str) -> str:
     if tool in ("run_tests", "run_shell", "run_shell_background"):
         return ("change the code the failure points at before you run it again, or run "
                 "a different command that shows why it fails")
-    if tool in ("read_file", "list_dir", "tree", "grep", "search_files"):
-        return "check the path with list_dir, or search for what you need with grep"
+    if tool in ("read_file", "list_dir", "tree"):
+        return ("paths are relative to the project root: list the root with list_dir and "
+                'path ".", then use a path it shows, or find the file with search_files')
+    if tool in ("grep", "search_files"):
+        return 'search from the project root (path ".") with a simpler pattern'
     return "use a different tool, or other arguments that the errors above point to"
 
 
