@@ -341,6 +341,8 @@ def create_backend(
     if _is_gguf(model_path):
         from localm.inference.backends.gguf import GgufBackend
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
+        if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
+            n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
         return GgufBackend(
             model_path,
             mmproj_path=mmproj_path,

@@ -1053,6 +1053,7 @@ def _build_app(engine, make_engine, plan: _BindPlan, *, api_mode: bool):
     Returns the app."""
     from localm.inference import http_server as hs
     from .web import attach_gui
+    hs.set_engine_factory(make_engine)
     app = hs.create_app(engine, api_landing=api_mode)
 
     async def switch_model(name: str, *, force: bool = False, activate: bool = True,
@@ -1441,7 +1442,7 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
 @click.option("--mmproj", default=None,
               help="Path to multimodal projector file (for LLaVA).")
 @click.option("--device", default=None,
-              help="Explicit device (e.g., cuda:0, metal).")
+              help="Device for every model this server loads, models loaded later over the API included: auto, cpu, cuda, cuda:N, xpu or mps (HF models). On a GGUF, cpu means no GPU offload.")
 def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, debug,
          mode, keep_diagnostics, insecure, no_tls, tls_cert, tls_key, show_qr,
          project, force_new, isolated, api_mode, context_reserve, mmproj, device):
