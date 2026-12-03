@@ -13,6 +13,7 @@ import localm.plugins.coder.agent as _agent
 from localm.textguard import compose_join
 from ..backends.base import ModelSwitchUnsupported
 from ..display import print_info
+from ..episodes import ReflectionAbandoned
 from ..memory import cap_user_instructions, forget, remember
 from ..parser import strip_tool_calls
 from ..prompts import build_subagent_system_prompt, build_system_prompt
@@ -25,6 +26,45 @@ from ..tools.git import ensure_private_state_ignored
 # outcome as any other backend failure. GUI/web sessions background the call
 # (on_event is not None below), so this cap does not apply to them.
 _CLI_REFLECTION_DEADLINE_S = 30.0
+
+
+class _Reflection:
+    """One background close-time reflection that is still running."""
+
+    def __init__(self, thread: threading.Thread, session_id: str) -> None:
+        self.thread = thread
+        self.session_id = session_id
+        self.abandoned = threading.Event()
+
+
+_reflections: list[_Reflection] = []
+_reflections_lock = threading.Lock()
+
+
+def _live_reflections() -> list[_Reflection]:
+    with _reflections_lock:
+        _reflections[:] = [r for r in _reflections if r.thread.is_alive()]
+        return list(_reflections)
+
+
+def wait_for_reflections(deadline: float) -> list[str]:
+    """Wait until the monotonic time *deadline* for the background reflections
+    running now. Returns the checkpoint ids of those still running after it."""
+    import time as _time
+    live = _live_reflections()
+    for r in live:
+        r.thread.join(max(0.0, deadline - _time.monotonic()))
+    return [r.session_id for r in live if r.thread.is_alive()]
+
+
+def abandon_reflections() -> list[str]:
+    """Tell every reflection still running that its lesson is skipped: its model
+    call, when it returns or fails, ends in ``ReflectionAbandoned`` instead of a
+    stored lesson. Returns their checkpoint ids."""
+    live = _live_reflections()
+    for r in live:
+        r.abandoned.set()
+    return [r.session_id for r in live]
 
 
 class _SessionMixin:
@@ -389,9 +429,16 @@ class _SessionMixin:
         if in_background is None:
             in_background = self.on_event is not None
         if in_background:
-            threading.Thread(
+            abandoned = threading.Event()
+            thread = threading.Thread(
                 target=self._reflect_into_episode, args=(changed,),
-                kwargs={"diff_override": diff_override}, daemon=True).start()
+                kwargs={"diff_override": diff_override, "abandoned": abandoned},
+                daemon=True)
+            record = _Reflection(thread, self._checkpoint_id)
+            record.abandoned = abandoned
+            with _reflections_lock:
+                _reflections.append(record)
+            thread.start()
         else:
             # The process is about to exit, so this runs SYNCHRONOUSLY; the wait
             # is announced and capped rather than silent and unbounded.
@@ -401,7 +448,8 @@ class _SessionMixin:
                 deadline=_CLI_REFLECTION_DEADLINE_S)
 
     def _reflect_into_episode(self, changed: list, diff_override=None,
-                              deadline: float | None = None) -> None:
+                              deadline: float | None = None,
+                              abandoned: threading.Event | None = None) -> None:
         """Build and store one episode for this session (best-effort).
 
         *diff_override* supplies the work-log diff when the changes were detected
@@ -409,7 +457,8 @@ class _SessionMixin:
         use the tracker's cumulative session_diff(). *deadline* bounds the model
         call itself (seconds); None means unbounded, which is correct for the
         GUI/web path, since it already runs this off a daemon thread with nobody
-        waiting on it. The CLI caller always passes one."""
+        waiting on it. The CLI caller always passes one. *abandoned*, set while
+        the model call runs, ends the reflection with a logged skip."""
         print_warning = _agent.print_warning  # live: honour a patched agent.print_warning
         try:
             import time as _time
@@ -441,6 +490,18 @@ class _SessionMixin:
                         [{"role": "user", "content": prompt}],
                         max_tokens=1024) or ""
 
+                if abandoned is not None:
+                    if abandoned.is_set():
+                        raise ReflectionAbandoned()
+                    try:
+                        text = _call()
+                    except Exception:
+                        if abandoned.is_set():
+                            raise ReflectionAbandoned() from None
+                        raise
+                    if abandoned.is_set():
+                        raise ReflectionAbandoned()
+                    return strip_think(text)
                 if deadline is None:
                     return strip_think(_call())
                 # Bounded: run the blocking HTTP/inference call off-thread and cap
@@ -476,6 +537,11 @@ class _SessionMixin:
                 self._episode_store, task=task, diff=diff,
                 outcome=outcome, files=files, turns=self.turns,
                 errors=errors, complete=_complete, ts=_time.time())
+        except ReflectionAbandoned:
+            from localm.debuglog import logger
+            logger.info("episodic memory: the lesson of session %s was not written; "
+                        "the server stopped before its reflection finished",
+                        self._checkpoint_id)
         except Exception as e:
             print_warning("episodic memory: reflection skipped (%s)" % e)
 
