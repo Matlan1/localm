@@ -31,8 +31,10 @@ _SECRET = "envsecret-5d1c"
 @pytest.fixture(autouse=True)
 def _clean_registry():
     bg.reset_registry()
+    jobctl.local_jobs.noted = False   # the once-per-process "cannot be kept" note
     yield
     bg.reset_registry()
+    jobctl.local_jobs.noted = False
 
 
 @pytest.fixture
