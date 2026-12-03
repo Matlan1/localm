@@ -553,7 +553,8 @@ def _grammar_ended_block(text: str):
         i = k
 
 
-def strip_xml_tool_calls(text: str) -> tuple[list[tuple[Optional[str], str]], str]:
+def strip_xml_tool_calls(text: str, remnants: bool = False
+                         ) -> tuple[list[tuple[Optional[str], str]], str]:
     """Split *text* into its ``<tool_call>`` calls and the text around them.
 
     Returns ``([(name_attr, body), ...], text_without_the_blocks)``. The coder's
@@ -572,7 +573,7 @@ def strip_xml_tool_calls(text: str) -> tuple[list[tuple[Optional[str], str]], st
         calls.append((opener.group("name_attr"),
                       text[opener.end():closer.start()].strip()))
         kept.append(text[pos:opener.start()])
-        pos = call_remnant_end(text, closer.end())[0]
+        pos = call_remnant_end(text, closer.end())[0] if remnants else closer.end()
     kept.append(text[pos:])
     return calls, "".join(kept)
 
@@ -1550,5 +1551,5 @@ def strip_tool_calls(text: str, tool_names: Optional[set] = None,
     """
     calls = parse_tool_calls(text, tool_names=tool_names, schemas=schemas)
     clean = "".join(s for s in split_response(text, calls) if isinstance(s, str))
-    leftover, clean = strip_xml_tool_calls(clean)
+    leftover, clean = strip_xml_tool_calls(clean, remnants=True)
     return calls, clean, len(leftover)
