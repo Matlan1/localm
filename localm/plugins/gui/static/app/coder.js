@@ -3174,15 +3174,20 @@ export async function openCoderMemoryModal(s = activeSession()) {
 /* ---- Coder background shell jobs: keep, let go, stop (/api/coder/jobs) ---- */
 
 /** POST one action on the background shell job `id`: "stop", "keep" (until
- *  localm stops) or "unkeep" (stop with its run). Resolves to the route's
- *  answer; throws an Error carrying the route's detail and `status`. */
-export async function coderJobAction(id, action) {
+ *  localm stops) or "unkeep" (stop with its run). `scope` is how far the answer
+ *  reaches: "job" (default), "session" (its later jobs) or "project" (always in
+ *  this project). Resolves to the route's answer; throws an Error carrying the
+ *  route's detail and `status`. */
+export async function coderJobAction(id, action, scope = "job") {
   const base = `/api/coder/jobs/${encodeURIComponent(id)}`;
   const opts = { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }) };
+  const reach = scope === "session" || scope === "project" ? { scope } : {};
   let url = `${base}/stop`;
   if (action !== "stop") {
     url = `${base}/disposition`;
-    opts.body = JSON.stringify({ disposition: action === "keep" ? "keep" : "with_run" });
+    opts.body = JSON.stringify({ disposition: action === "keep" ? "keep" : "with_run", ...reach });
+  } else if (reach.scope) {
+    opts.body = JSON.stringify(reach);
   }
   const r = await fetch(url, opts);
   let data = {};
@@ -3217,8 +3222,9 @@ function jobAddresses(job) {
 
 /** One running shell job's row: command, id, state pill, addresses, and the
  *  Stop / Keep running / Let it stop with its run buttons. `onDone` runs after
- *  an action took effect. */
-export function buildCoderJobRow(job, onDone) {
+ *  an action took effect. `getScope`, when given, answers the scope ("job",
+ *  "session" or "project") the next action applies to. */
+export function buildCoderJobRow(job, onDone, getScope) {
   const card = el("div", "card coder-job");
   card.dataset.jobId = job.id;
   card.appendChild(el("div", "row", job.label || job.id));
@@ -3241,7 +3247,7 @@ export function buildCoderJobRow(job, onDone) {
   const act = async (action, btn) => {
     for (const b of buttons.querySelectorAll("button")) b.disabled = true;
     try {
-      const res = await coderJobAction(job.id, action);
+      const res = await coderJobAction(job.id, action, getScope ? getScope() : "job");
       const outcome = res && typeof res.outcome === "string" ? res.outcome : "";
       if (action === "stop" && /^(kill FAILED|killed; )/.test(outcome)) {
         toast(t("coder.jobs.stopFailed", { id: job.id, outcome }), true);
@@ -3297,9 +3303,11 @@ export async function renderKeptJobs(box, exclude, onDone) {
 }
 
 /** The card shown when a background job of this session opened a port: what
- *  listens where, and Keep running / Stop now. It never blocks the run; left
- *  unanswered, the job follows the session's choice and stops when the session
- *  ends. */
+ *  listens where, and Keep running / Stop now, for this job, for this session's
+ *  later jobs or always in this project. It never blocks the run, but the
+ *  server keeps the session open while it waits; unanswered, the job stops when
+ *  the session ends. A job already decided by the session's or the project's
+ *  remembered choice says so and offers no scope. */
 export function buildJobPortCard(s, ev) {
   const card = el("div", "confirm-card job-port-card");
   const inner = el("div", "inner");
@@ -3310,18 +3318,54 @@ export function buildJobPortCard(s, ev) {
   const job = { id: ev.job_id, label: "", state: "running", disposition: "with_run",
                 ports: ev.url ? [{ url: ev.url }] : [] };
   const body = el("div", "job-port-body");
-  const done = (action) => {
+  let scopeBox = null;
+  let scopeSelect = null;
+  const getScope = () => (scopeSelect ? scopeSelect.value : "job");
+  const dropScope = () => { if (scopeBox) scopeBox.remove(); scopeBox = null; scopeSelect = null; };
+  const done = (action, res) => {
     card.classList.add("answered");
+    dropScope();
     body.textContent = "";
     body.appendChild(el("div", "sub", action === "keep" ? t("coder.jobs.keptNote")
       : action === "stop" ? t("coder.jobs.stopped", { id: ev.job_id })
       : t("coder.jobs.withRunNote")));
+    const ans = res && res.answer;
+    if (ans && ans.remembered) {
+      body.appendChild(el("div", "sub job-remembered", t(ans.scope === "project"
+        ? "coder.jobs.rememberedProject" : "coder.jobs.rememberedSession")));
+    } else if (ans && ans.note) {
+      toast(t("coder.jobs.notRemembered", { note: ans.note }), true);
+    }
   };
-  body.appendChild(buildCoderJobRow(job, done));
+  body.appendChild(buildCoderJobRow(job, done, getScope));
   inner.appendChild(body);
+  if (ev.decided === "keep" || ev.decided === "stop") {
+    const level = t("coder.jobs.level." + (ev.level === "session" || ev.level === "project"
+      ? ev.level : "settings"));
+    inner.appendChild(el("div", "sub job-decided", t(ev.decided === "keep"
+      ? "coder.jobs.decidedKeep" : "coder.jobs.decidedStop", { level })));
+  } else {
+    scopeBox = el("div", "job-scope");
+    const id = `job-scope-${ev.job_id}`;
+    const label = el("label", "", t("coder.jobs.scopeLabel") + " ");
+    label.htmlFor = id;
+    scopeSelect = el("select", "job-scope-select");
+    scopeSelect.id = id;
+    for (const [value, key] of [["job", "coder.jobs.scopeJob"],
+                                ["session", "coder.jobs.scopeSession"],
+                                ["project", "coder.jobs.scopeProject"]]) {
+      const o = el("option", "", t(key));
+      o.value = value;
+      scopeSelect.appendChild(o);
+    }
+    scopeBox.appendChild(label);
+    scopeBox.appendChild(scopeSelect);
+    inner.appendChild(scopeBox);
+  }
   card.appendChild(inner);
   // The job's own record, when it can be read, replaces the event's view: it
-  // may be kept already (the session's or project's choice) or have ended.
+  // may be kept already (the session's or project's choice) or have ended. A
+  // key that may not use background jobs gets the banner and no buttons.
   (async () => {
     try {
       const r = await fetch(`/api/coder/jobs/${encodeURIComponent(ev.job_id)}`,
@@ -3329,15 +3373,20 @@ export function buildJobPortCard(s, ev) {
       if (!r.ok) {
         if (r.status === 404) {
           card.classList.add("answered");
+          dropScope();
           body.textContent = "";
           body.appendChild(el("div", "sub", t("coder.jobs.gone", { id: ev.job_id })));
+        } else if (r.status === 403) {
+          dropScope();
+          body.textContent = "";
+          body.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
         }
         return;
       }
       const rec = await r.json();
       if (s.closed || !rec || rec.id !== ev.job_id) return;
       body.textContent = "";
-      body.appendChild(buildCoderJobRow(rec, done));
+      body.appendChild(buildCoderJobRow(rec, done, getScope));
     } catch { /* the event's view stays; its buttons still work */ }
   })();
   return card;

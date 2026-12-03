@@ -188,7 +188,7 @@ def test_check_shell_job_shows_the_port_and_the_lifetime(tmp_path):
     job_id = _job_id(res)
     _wait_ports(job_id)
     checked = tool_check_shell_job(tmp_path, job_id, _owner="run-a")
-    assert f"http://localhost:{port}" in checked.output
+    assert f"http://127.0.0.1:{port}" in checked.output
     assert "<lifetime>stops when this run ends" in checked.output
     jobctl.set_disposition(job_id, "keep")
     kept = tool_check_shell_job(tmp_path, job_id, _owner="run-a")
@@ -213,7 +213,7 @@ def test_the_model_hears_of_a_port_once_and_again_when_it_is_kept(tmp_path):
     res = tool_run_shell_background(tmp_path, _server(port), _owner="run-a")
     _wait_ports(_job_id(res))
     notes = jobs_run.port_notes(agent)
-    assert len(notes) == 1 and f"http://localhost:{port}" in notes[0]
+    assert len(notes) == 1 and f"http://127.0.0.1:{port}" in notes[0]
     assert "do not start a second copy" in notes[0]
     assert "stops when this run ends" in notes[0]
     assert jobs_run.port_notes(agent) == []
@@ -229,7 +229,7 @@ def test_the_record_names_the_url_and_lifetime(tmp_path):
     _wait_ports(_job_id(res))
     entries = jobs_run.record_entries(agent)
     assert len(entries) == 1
-    assert _job_id(res) in entries[0] and f"http://localhost:{port}" in entries[0]
+    assert _job_id(res) in entries[0] and f"http://127.0.0.1:{port}" in entries[0]
     assert "stops when this run ends" in entries[0]
 
 

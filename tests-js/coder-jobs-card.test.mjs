@@ -160,3 +160,93 @@ test("a job that opened a port gets one card in the session with Keep and Stop",
   window.handleCoderEvent(s, { ...ev, job_id: "job_q", open: false });
   assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 1);
 });
+
+function portCard(window, s, extra = {}) {
+  s.feedEl = window.document.createElement("div");
+  s.pendingCards = [];
+  s.eventLog = [];
+  window.handleCoderEvent(s, { type: "job_port", job_id: "job_p", open: true, port: 5173,
+                               url: "http://127.0.0.1:5173", proven: true, ...extra });
+  return s.feedEl.querySelector(".job-port-card");
+}
+
+const running = { "/api/coder/jobs/job_p": { body: {
+  id: "job_p", label: "npm run dev", state: "running", disposition: "with_run",
+  ports: [{ url: "http://127.0.0.1:5173" }] } } };
+
+test("the port card offers this job, this session and always in this project", async () => {
+  const { fetchImpl } = recorder(running);
+  const { window } = loadApp({ fetchImpl });
+  const card = portCard(window, session());
+  await tick();
+  const select = card.querySelector("select.job-scope-select");
+  assert.ok(select, "no scope choice on the card");
+  assert.deepEqual([...select.options].map((o) => o.value), ["job", "session", "project"]);
+  assert.equal(select.value, "job", "the narrowest scope is the default");
+  assert.deepEqual([...select.options].map((o) => o.textContent),
+                   ["This job", "This session", "Always in this project"]);
+});
+
+test("Keep running with the session scope and Stop with the project scope send their scope", async () => {
+  const kept = recorder({ "/disposition": { body: {
+    id: "job_p", answer: { scope: "session", remembered: true, note: "" } } } });
+  const a = loadApp({ fetchImpl: kept.fetchImpl });
+  const cardA = portCard(a.window, session());
+  await tick();
+  const selA = cardA.querySelector("select.job-scope-select");
+  selA.value = "session";
+  cardA.querySelector("button[data-action=keep]").click();
+  await tick();
+  const disp = kept.calls.find((c) => c.url.endsWith("/job_p/disposition"));
+  assert.deepEqual(JSON.parse(disp.body), { disposition: "keep", scope: "session" });
+  assert.ok(cardA.classList.contains("answered"));
+  assert.match(cardA.querySelector(".job-remembered").textContent, /later jobs of this session/);
+  assert.equal(cardA.querySelector("select"), null, "the scope choice stayed after the answer");
+
+  const stopped = recorder({ "/stop": { body: {
+    id: "job_p", outcome: "killed", answer: { scope: "project", remembered: true, note: "" } } } });
+  const b = loadApp({ fetchImpl: stopped.fetchImpl });
+  const cardB = portCard(b.window, session());
+  await tick();
+  cardB.querySelector("select.job-scope-select").value = "project";
+  cardB.querySelector("button[data-action=stop]").click();
+  await tick();
+  const stop = stopped.calls.find((c) => c.url.endsWith("/job_p/stop"));
+  assert.deepEqual(JSON.parse(stop.body), { scope: "project" });
+  assert.match(cardB.querySelector(".job-remembered").textContent, /every later job in this project/);
+});
+
+test("FIRES-CONTROL: the default scope sends no scope at all", async () => {
+  const { calls, fetchImpl } = recorder({ ...running, "/disposition": { body: {} } });
+  const { window } = loadApp({ fetchImpl });
+  const card = portCard(window, session());
+  await tick();
+  card.querySelector("button[data-action=keep]").click();
+  await tick();
+  const disp = calls.find((c) => c.url.endsWith("/job_p/disposition"));
+  assert.deepEqual(JSON.parse(disp.body), { disposition: "keep" });
+  assert.equal(card.querySelector(".job-remembered"), null);
+});
+
+test("a job the session's or project's choice already decided says so and asks no scope", async () => {
+  const { fetchImpl } = recorder({ "/api/coder/jobs/job_p": { body: {
+    id: "job_p", label: "x", state: "running", disposition: "keep",
+    ports: [{ url: "http://127.0.0.1:5173" }] } } });
+  const { window } = loadApp({ fetchImpl });
+  const card = portCard(window, session(), { decided: "keep", level: "project" });
+  await tick();
+  assert.equal(card.querySelector("select"), null);
+  assert.match(card.querySelector(".job-decided").textContent, /Kept by your project choice/);
+  assert.ok(card.querySelector("button[data-action=unkeep]"), "the choice cannot be overridden");
+});
+
+test("a key without coder:full gets the banner on the port card, no buttons and no scope", async () => {
+  const { fetchImpl } = recorder({ "/api/coder/jobs/job_p": { status: 403, body: { detail: "no" } } });
+  const { window } = loadApp({ fetchImpl });
+  const card = portCard(window, session());
+  await tick();
+  assert.ok(card.querySelector(".coder-jobs-banner"), "no banner");
+  assert.match(card.textContent, /owner key or a key with coder:full/);
+  assert.equal(card.querySelector("button"), null);
+  assert.equal(card.querySelector("select"), null, "an always-answer was offered to a key that cannot");
+});

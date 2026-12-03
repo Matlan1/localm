@@ -1547,8 +1547,8 @@ program may hold.
 | `GET /api/coder/jobs/lease?owner=<run>` | An event stream that holds the run open, with a keepalive comment every 15 s. When the last stream of a run closes and none opens within 10 s, the run's jobs that are not kept stop. |
 | `POST /api/coder/jobs/release` | The run ended. Body `{"owner"}`. Stops its jobs that are not kept and returns `{"stopped": [{"id", "outcome"}]}`. |
 | `GET /api/coder/jobs/{id}` | One job, its ports sampled now (for at most 5 s; past that the last sample's ports, with `"ports_stale": true`). `?output_chars=N` adds the last N characters of `stdout` and `stderr`. |
-| `POST /api/coder/jobs/{id}/disposition` | Body `{"disposition": "keep"}` keeps the job until the server stops; `"with_run"` lets it stop with its run. |
-| `POST /api/coder/jobs/{id}/stop` | Stop the job and its process tree. Returns the record plus `outcome`. |
+| `POST /api/coder/jobs/{id}/disposition` | Body `{"disposition": "keep"}` keeps the job until the server stops; `"with_run"` lets it stop with its run. An optional `"scope"` (`"job"`, the default; `"session"`, for the later jobs of the coder session that holds the job; `"project"`, for every later job in the job's folder, stored in `coder-job-choices.json`) says how far the answer reaches. The answer carries `answer: {scope, remembered, note}`; `note` says why a session or project answer was not remembered, and the job itself is answered either way. |
+| `POST /api/coder/jobs/{id}/stop` | Stop the job and its process tree. Returns the record plus `outcome` and `answer`. An optional body `{"scope": "session" or "project"}` remembers the stop for the later jobs of the session or project, as on the disposition route. |
 
 ## Client example
 
