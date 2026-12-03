@@ -223,11 +223,26 @@ def check_pretokenizer_names(tag: str) -> None:
 #  Evidence                                                                    #
 # --------------------------------------------------------------------------- #
 
+def _also_passed(also: object) -> set:
+    """The backends the receipt's ``also`` (``--also-measure``) results report
+    PASS for. ``cuda`` is measured once per CUDA line (``cuda-12``,
+    ``cuda-13``) and counts only when every line it measured is PASS."""
+    if not isinstance(also, dict):
+        return set()
+    verdicts: dict = {}
+    for key, r in also.items():
+        backend = "cuda" if str(key).startswith("cuda-") else str(key)
+        verdicts.setdefault(backend, []).append(
+            isinstance(r, dict) and r.get("verdict") == "PASS")
+    return {b for b, oks in verdicts.items() if oks and all(oks)}
+
+
 def load_receipt(path: Path, tag: str, require: tuple[str, ...]) -> set:
-    """The set of backends the receipt reports PASS for *tag*.
+    """The set of backends the receipt reports PASS for *tag*: the ``--backend``
+    results under ``backends`` and the ``--also-measure`` ones under ``also``.
 
     Raises Refused when the receipt is unreadable, names another tag, or any
-    ``require`` backend is not PASS."""
+    ``require`` backend is not PASS under ``backends``."""
     try:
         receipt = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -245,7 +260,7 @@ def load_receipt(path: Path, tag: str, require: tuple[str, ...]) -> set:
             f"({backends.get(b, {}).get('why', '')})" for b in missing)
         raise Refused(f"the receipt does not confirm {tag} on {', '.join(missing)}: "
                       f"{reasons}")
-    return passed
+    return passed | _also_passed(receipt.get("also"))
 
 
 def measured_backends(setup_text: str) -> set:
