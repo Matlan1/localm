@@ -219,6 +219,25 @@ def test_a_token_the_grammar_refuses_is_resampled_under_the_grammar_mask():
     assert gs.chain == 601
 
 
+def test_a_native_fault_in_the_masked_pick_detaches_both_and_keeps_the_chain():
+    """A fault while the grammar-masked chain samples propagates, and both
+    samplers are detached before that temporary chain is freed: the grammar and
+    the request's chain stay owned by the sampler, and the clone is freed once."""
+    from localm.inference.backends.llamacpp import llama as L
+
+    mock_api = _grammar_api(refuse={5})
+    mock_api.llama_sampler_sample.side_effect = [5, OSError("native fault")]
+    with patch.object(L, "api", mock_api):
+        gs = L._GrammarSampler(500, 777)
+        with pytest.raises(OSError):
+            L._sample_token(gs, 222, -1)
+
+    assert [c.args for c in mock_api.llama_sampler_chain_remove.call_args_list] == [
+        (700, 1), (700, 0)]
+    assert sorted(c.args[0] for c in mock_api.llama_sampler_free.call_args_list) == [601, 700]
+    assert (gs.chain, gs.grammar) == (500, 777)
+
+
 def test_freeing_a_grammar_sampler_frees_chain_and_grammar():
     from localm.inference.backends.llamacpp import llama as L
 

@@ -1251,11 +1251,12 @@ class _GrammarSampler:
             params = api.llama_sampler_chain_default_params()
             params.no_perf = True
             masked = api.llama_sampler_chain_init(params)
-            api.llama_sampler_chain_add(masked, self.grammar)
-            api.llama_sampler_chain_add(masked, before)
             try:
+                api.llama_sampler_chain_add(masked, self.grammar)
+                api.llama_sampler_chain_add(masked, before)
                 token = api.llama_sampler_sample(masked, ctx, idx)
             finally:
+                # Detach both before the free; an index the chain does not hold returns NULL.
                 api.llama_sampler_chain_remove(masked, 1)
                 api.llama_sampler_chain_remove(masked, 0)
                 api.llama_sampler_free(masked)
@@ -1265,8 +1266,10 @@ class _GrammarSampler:
             api.llama_sampler_free(before)
 
     def free(self) -> None:
-        api.llama_sampler_free(self.chain)
-        api.llama_sampler_free(self.grammar)
+        try:
+            api.llama_sampler_free(self.chain)
+        finally:
+            api.llama_sampler_free(self.grammar)
 
 
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
