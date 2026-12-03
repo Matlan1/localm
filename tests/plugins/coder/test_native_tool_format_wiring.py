@@ -568,7 +568,7 @@ class TestEditGroup:
         agent = _make_agent(tmp_path, signals=None)
         agent.backend.chat.return_value = "A"
         _run(agent, "edit both", [self._edits(), "Done."])
-        assert agent.backend.chat.call_count == 1
+        agent.backend.chat.assert_not_called()
         assert (tmp_path / "a.py").read_text() == "a = 2\n"
         assert (tmp_path / "b.py").read_text() == "b = 2\n"
         assert any("[edit group] Your 2 edit_file calls were applied" in s
@@ -1028,7 +1028,7 @@ class TestDuplicatesAfterTheChoice:
         agent.backend.supports_grammar = True
         agent.backend.chat.return_value = "B"
         shell = Q.render_call("run_shell", {"command": "echo hi"})
-        reply = _write("x", "w.py") + "\n" + shell + "\n" + shell
+        reply = _write("x", "w.py") + "\n" + shell + _LEFT_BEHIND + "\n" + shell
         ran: list = []
 
         def execute(calls, interactive=False):
@@ -1038,7 +1038,7 @@ class TestDuplicatesAfterTheChoice:
             _run(agent, "write and run", [reply, "Done."])
         assert [name for name, _args in ran] == ["write_file", "run_shell"]
         assert ran[1][1] == {"command": "echo hi"}
-        assert ran[0][1]["content"].endswith("echo hi")
+        assert "echo hi" in ran[0][1]["content"] and ran[0][1]["content"].endswith("\nrest")
 
     def test_after_choice_a_the_two_copies_run_once(self, tmp_path):
         agent = _make_agent(tmp_path, signals=None)
@@ -1300,12 +1300,20 @@ class TestChoiceLimit:
         agent = _make_agent(tmp_path, signals=None)
         agent.backend.supports_grammar = True
         agent.backend.chat.return_value = "A"
-        reply = "\n".join(_write(f"x = {i}\n", f"f{i}.py") for i in range(12))
+        reply = "\n".join(_write(f"x = {i}\n" + _TAIL, f"f{i}.py") for i in range(12))
         _run(agent, "write them", [reply, "Done."])
         assert agent.backend.chat.call_count == 8
         assert [p.name for p in sorted(tmp_path.glob("f*.py"))] == [
             f"f{i}.py" for i in range(8)]
         assert any("4 call(s) of this reply did NOT run" in s for s in _sent(agent))
+
+    def test_twelve_clean_writes_run_with_no_question(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        reply = "\n".join(_write(f"x = {i}\n", f"f{i}.py") for i in range(12))
+        _run(agent, "write them", [reply, "Done."])
+        agent.backend.chat.assert_not_called()
+        assert len(list(tmp_path.glob("f*.py"))) == 12
 
 
 class TestHistoryOfAnOpenReply:
