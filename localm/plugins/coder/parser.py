@@ -935,8 +935,6 @@ def _kimi_text_calls(text: str, tool_names: Optional[set],
             args, end = decoder.raw_decode(text, m.end())
         except (ValueError, RecursionError):
             continue
-        if not isinstance(args, dict):
-            continue
         if text.startswith(">", end):
             end += 1
         found.append(ToolCall(name=m.group(1), args=args, raw=text[m.start():end],

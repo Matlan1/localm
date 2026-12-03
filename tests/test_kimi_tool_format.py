@@ -343,6 +343,13 @@ class TestCutAndBrokenCalls:
         assert text.count("<tool_call>") == 1 and "</tool_call>" not in text
         assert unfinished_call(text, NAMES, cut=True) == "run_shell"
 
+    def test_no_later_call_is_even_asked_after_a_tainted_call_that_closed(self):
+        raw = section(one("run_shell", '{"command": "a' + CE + 'b"}'),
+                      one("run_shell", {"command": "echo later"}, 1))
+        text = content_of(raw)
+        assert calls_of(raw) == [] and "echo later" in text and "functions." not in text
+        assert text.count('"name"') == 1
+
     def test_a_call_with_no_arguments_object_is_no_call(self):
         raw = section(f"{CB}functions.run_shell:0{AB}{CE}", one("read_file", {"path": "a"}, 1))
         got = calls_of(raw)
