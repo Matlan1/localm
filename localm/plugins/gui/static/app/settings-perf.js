@@ -1927,6 +1927,7 @@ export async function loadClientPlugins(plugins) {
   for (const p of plugins) {
     if (!p.active || !p.client_entry) continue;
     await _loadClientPlugin(p, ctx);
+    _clientPluginsSettled.add(p.name);
   }
 }
 
@@ -1971,14 +1972,56 @@ export function bumpPluginsRev() {
 }
 window.bumpPluginsRev = bumpPluginsRev;
 
+// Delays (ms) before each retry of a failed /api/capabilities read.
+export const PLUGIN_REFRESH_RETRY_MS = [400, 1200, 3000];
+
+// Names of the client-entry plugins whose module load has settled in this page.
+const _clientPluginsSettled = new Set();
+
+/** True while *p* ships a client module that has not finished loading, so its
+ *  view does not exist yet and its nav entry must wait for it. */
+function _clientViewPending(p) {
+  return !!p.client_entry && !_clientPluginsSettled.has(p.name);
+}
+
+/** Run one post-fetch step; a throw is reported on the console and does not stop
+ *  the steps after it. */
+function _step(label, fn) {
+  try { return fn(); }
+  catch (e) { console.error(`plugin list: ${label} failed`, e); }
+}
+
+/** Read /api/capabilities, retrying a failed or non-ok answer. Returns the parsed
+ *  body, or null once every attempt failed (each failure is logged). */
+async function _fetchCapabilities() {
+  const attempts = PLUGIN_REFRESH_RETRY_MS.length + 1;
+  for (let i = 0; i < attempts; i++) {
+    let why;
+    try {
+      const r = await fetch("/api/capabilities", { headers: authHeaders() });
+      if (r.ok) return await r.json();
+      why = `HTTP ${r.status}`;
+      if (r.status === 401) { console.warn(`plugin list: /api/capabilities answered ${why}`); return null; }
+    } catch (e) {
+      why = String((e && e.message) || e);
+    }
+    const last = i === attempts - 1;
+    (last ? console.error : console.warn)(
+      `plugin list: /api/capabilities failed (${why})` + (last ? "; the sidebar may be missing plugin tabs until a reload"
+        : `; retrying in ${PLUGIN_REFRESH_RETRY_MS[i]} ms`));
+    if (last) return null;
+    await new Promise((resolve) => setTimeout(resolve, PLUGIN_REFRESH_RETRY_MS[i]));
+  }
+  return null;
+}
+
 export async function refreshPluginCommands() {
   try {
     // /api/capabilities returns ONLY what THIS key may use (scope-filtered) and
     // the core-tab flags, so the nav shows just the usable tabs without needing
     // plugins:read. The Plugins management page still uses /api/plugins.
-    const r = await fetch("/api/capabilities", { headers: authHeaders() });
-    if (!r.ok) return;
-    const data = await r.json();
+    const data = await _fetchCapabilities();
+    if (!data) return;
     const map = {};
     for (const p of data.plugins || []) {
       for (const c of p.commands || []) {
@@ -1995,45 +2038,54 @@ export async function refreshPluginCommands() {
     caps.fsAccess = data.fs_access || "none";
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
+    // The rail comes first, from the plugins whose tab needs no client module, so
+    // nothing below can keep an entry such as Coder from appearing.
+    _step("render the sidebar", renderNav);
     // Server decides who is offered the artifact canvas; re-walk already
     // rendered blocks so a cold-load render picks the button up or loses it.
-    setPreviewAllowed(data.preview !== false);
-    setCanvasNavigationAllowed(data.canvas_navigation === true);
-    refreshPreviewButtons();
-    if (data.core) applyCoreTabVisibility(data.core);
+    _step("canvas settings", () => {
+      setPreviewAllowed(data.preview !== false);
+      setCanvasNavigationAllowed(data.canvas_navigation === true);
+      refreshPreviewButtons();
+    });
+    _step("core tab visibility", () => { if (data.core) applyCoreTabVisibility(data.core); });
     // Reveal the bug-report "Send to maintainer" button only when an upload
     // endpoint is configured (otherwise the report is saved-to-file + emailed).
-    const bugUp = $("bug-upload");
-    if (bugUp) bugUp.hidden = !data.bugreport_upload;
-    // The Feedback and Suggestion cards offer sending, or saving when there is no
-    // endpoint.
-    window.__localmFeedbackUpload = !!data.bugreport_upload;
-    if (typeof window.setFeedbackUpload === "function") window.setFeedbackUpload(window.__localmFeedbackUpload);
+    _step("feedback controls", () => {
+      const bugUp = $("bug-upload");
+      if (bugUp) bugUp.hidden = !data.bugreport_upload;
+      // The Feedback and Suggestion cards offer sending, or saving when there is no
+      // endpoint.
+      window.__localmFeedbackUpload = !!data.bugreport_upload;
+      if (typeof window.setFeedbackUpload === "function") window.setFeedbackUpload(window.__localmFeedbackUpload);
+    });
     // Reveal the app-update sub-block (inside the merged "Updates" card, and
     // holding the update-behavior toggles) and the Issues card only when their
     // proxy surfaces are configured. The Updates card itself is never hidden
     // here - the runtime-update block it also holds stays visible regardless. On
     // startup, a single throttled, quiet update check surfaces a banner - it
     // NEVER applies anything (apply is always an explicit click).
-    const upBlock = $("app-update-block");
-    if (upBlock) {
-      upBlock.hidden = !data.update_available;
-      if (data.update_available) maybeAutoUpdateCheck();
-    }
-    // The rollback sub-block is probed UNCONDITIONALLY, not under update_available:
-    // a backup left by an earlier update outlives the proxy configuration that
-    // block is gated on, and the probe is a read-only local check that reveals
-    // nothing when there is no backup (the overwhelmingly common case).
-    if (typeof window.__localmRollbackCheck === "function") window.__localmRollbackCheck();
-    if (typeof window.__localmOldBackupCheck === "function") window.__localmOldBackupCheck();
-    if (typeof window.__localmPartsCheck === "function") window.__localmPartsCheck();
-    if (typeof window.__localmIntegrityCheck === "function") window.__localmIntegrityCheck();
-    const isSec = $("sec-issues");
-    if (isSec) isSec.hidden = !data.issues_available;
+    _step("update controls", () => {
+      const upBlock = $("app-update-block");
+      if (upBlock) {
+        upBlock.hidden = !data.update_available;
+        if (data.update_available) maybeAutoUpdateCheck();
+      }
+      // The rollback sub-block is probed UNCONDITIONALLY, not under update_available:
+      // a backup left by an earlier update outlives the proxy configuration that
+      // block is gated on, and the probe is a read-only local check that reveals
+      // nothing when there is no backup (the overwhelmingly common case).
+      if (typeof window.__localmRollbackCheck === "function") window.__localmRollbackCheck();
+      if (typeof window.__localmOldBackupCheck === "function") window.__localmOldBackupCheck();
+      if (typeof window.__localmPartsCheck === "function") window.__localmPartsCheck();
+      if (typeof window.__localmIntegrityCheck === "function") window.__localmIntegrityCheck();
+      const isSec = $("sec-issues");
+      if (isSec) isSec.hidden = !data.issues_available;
+    });
     await loadClientPlugins(pluginState);
-    renderNav();
+    _step("render the sidebar", renderNav);
     if (activeChanged) window.dispatchEvent(new CustomEvent("localm:plugins-changed"));
-  } catch { /* server unreachable; fall back to plain unknown-command */ }
+  } catch (e) { console.error("plugin list: refresh failed", e); }
   finally { _markCapsReady(); }   // see capsReady: must settle on EVERY exit path
 }
 
@@ -2130,7 +2182,7 @@ export function renderNav() {
   // chat owns a tab but is the static kernel anchor; never render it (or any
   // plugin claiming a kernel view) as a dynamic tab.
   const active = pluginState.filter(
-    (p) => p.active && p.tab && !CORE_VIEWS.includes(p.tab));
+    (p) => p.active && p.tab && !CORE_VIEWS.includes(p.tab) && !_clientViewPending(p));
   const flat = active.filter((p) => !NAV_GROUPS[p.group]);
   const byTab = {};
   for (const p of flat) byTab[p.tab] = p;
@@ -2203,7 +2255,7 @@ export function renderNavGroup(slot, groupKey, members) {
 
 export function rebuildViews() {
   const tabs = pluginState
-    .filter((p) => p.active && p.tab && !CORE_VIEWS.includes(p.tab))
+    .filter((p) => p.active && p.tab && !CORE_VIEWS.includes(p.tab) && !_clientViewPending(p))
     .map((p) => p.tab);
   // MUTATE the shared VIEWS array in place - do NOT reassign it. VIEWS is an ES
   // module IMPORT from tabs.js (a read-only binding), so `VIEWS = [...]` throws
