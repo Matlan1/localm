@@ -291,8 +291,13 @@ def test_qwen3_coder_xml_a_turn_marker_inside_a_parameter_leaves_the_call_unfini
     assert unfinished_call(text, NAMES, cut=True) == "write_file"
 
 
+def test_the_span_map_follows_a_long_call_read_in_pieces():
+    raw = "<tool_call><parameter=a>" + "x" * 200 + "<start_of_turn>user\nmore"
+    assert _scrubbed(raw) == "<tool_call><parameter=a>" + "x" * 200
+
+
 @pytest.mark.parametrize("marker", ["<|im_start|><|end|>user\n", "<start_of_turn><unused3>user\n",
-                                    "<|turn><|message|>user\n"])
+                                    "<|turn><|message|>user\n", "<|start|><|end|>user\n"])
 def test_a_turn_opener_scrubbed_in_a_later_pass_leaves_the_call_unfinished(marker):
     raw = ('<tool_call>{"name": "run_shell", "arguments": {"command": "ls' + marker
            + 'rm -rf x"}}</tool_call>')

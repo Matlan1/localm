@@ -70,13 +70,15 @@ _CALL_CLOSE = "}\n</tool_call>"
 TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
 
 # Scrubbed markers that end the model's turn in some chat format: a role header
-# or a turn opener (any role), a turn close, a harmony message from another
-# role, the end of a harmony reply. One inside an open call's arguments leaves
+# or a turn opener (any role), a turn close, a harmony message start that does
+# not name the assistant, the end of a harmony reply. One inside an open call's arguments leaves
 # that call unfinished (_ScrubState).
 _TURN_RE = re.compile(
     "|".join(re.escape(m) for m in TURN_OPENERS)
-    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?:user|system)|<\|return\|>")
-_TURN_OPENER_RE = re.compile("|".join(re.escape(m) for m in TURN_OPENERS))
+    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>")
+# A turn opener, or a harmony message start, that the first marker pass leaves
+# in the text (an inert marker follows it) for a later pass to remove.
+_DEFERRED_TURN_RE = re.compile("|".join(re.escape(m) for m in (*TURN_OPENERS, "<|start|>")))
 
 # The opening of a call the model writes itself, matched where it ends: a call
 # wrapper tag (then the arguments' object, or a native <function=NAME> call,
@@ -283,12 +285,14 @@ class _ScrubState:
     def _written(self, seg: str) -> int:
         """Follow the calls the model writes itself through *seg*, the next
         text written outside a harmony call. Returns where a turn opener left in
-        the text for a later pass (``TURN_OPENERS``) cuts *seg* inside an open
-        call (the state is then :attr:`dead`), or -1."""
+        the text for a later pass (``_DEFERRED_TURN_RE``) cuts *seg* inside an
+        open call (the state is then :attr:`dead`), or -1. Reads one character
+        past a ``<``: a caller cutting the text in pieces never cuts after a
+        ``<`` it could still read on from (see :meth:`ScrubMap.spans`)."""
         pos, n = 0, len(seg)
         while pos < n:
             if self._scan or self._xml:
-                turn = _TURN_OPENER_RE.search(seg, pos)
+                turn = _DEFERRED_TURN_RE.search(seg, pos)
                 if self._scan:
                     self._stopped = -1
                     end = self._args_end(seg, pos, n if turn is None else turn.start())
@@ -576,12 +580,12 @@ class ScrubMap:
                     else (s0 <= settled) if s0 == s1 else (s0 < settled)):
                 _join_span(self._final, span)
                 self._state = after
-            elif replacement is None and s0 < settled:
-                cut = settled - s0
-                _join_span(self._final, (s0, settled, o0, o0 + cut, None))
-                before.text(text[s0:settled])
+            elif replacement is None and s0 < (split := _split_point(text, s0, settled)):
+                cut = split - s0
+                _join_span(self._final, (s0, split, o0, o0 + cut, None))
+                before.text(text[s0:split])
                 self._state = before
-                rest = [(settled, s1, o0 + cut, o1, None)] + [t[0] for t in tail[i + 1:]]
+                rest = [(split, s1, o0 + cut, o1, None)] + [t[0] for t in tail[i + 1:]]
                 break
             else:
                 rest = [t[0] for t in tail[i:]]
@@ -594,6 +598,23 @@ class ScrubMap:
         self._spans = spans
         self._seen = n
         return self._spans
+
+
+_DEFERRED_TURN_HOLD = _sre_parser.parse(_DEFERRED_TURN_RE.pattern).getwidth()[1]
+
+
+def _split_point(text: str, s0: int, settled: int) -> int:
+    """Where copied text ``text[s0:]`` can be cut at or before *settled* so
+    that the piece before the cut is read as it is read inside the whole
+    text: before a ``<`` that a deferred turn opener or the character after it
+    could still follow (:meth:`_ScrubState._written`)."""
+    if settled <= s0:
+        return settled
+    lt = text.find("<", max(s0, settled - _DEFERRED_TURN_HOLD), settled)
+    cut = settled if lt < 0 else lt
+    while cut > s0 and text[cut - 1] == "<":
+        cut -= 1
+    return cut
 
 
 def _join_span(spans: list, span: tuple[int, int, int, int, Optional[str]]) -> None:
