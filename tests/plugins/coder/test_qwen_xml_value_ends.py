@@ -323,20 +323,27 @@ def _value_grammar() -> Grammar:
 
 def _accepts(grammar: str, text: str) -> bool:
     """``Grammar(grammar).accepts(text)`` on a thread with a deep stack: the
-    matcher recurses once per character of a value."""
+    matcher recurses once per character of a value. The process-wide
+    recursion limit and thread stack size are restored before it returns."""
     out: list = []
-    old = threading.stack_size(192 * 1024 * 1024)
+    old_stack = threading.stack_size(192 * 1024 * 1024)
+    old_limit = sys.getrecursionlimit()
     try:
-        def run():
-            sys.setrecursionlimit(200_000)
-            out.append(Grammar(grammar).accepts(text))
-        worker = threading.Thread(target=run)
+        sys.setrecursionlimit(200_000)
+        worker = threading.Thread(target=lambda: out.append(Grammar(grammar).accepts(text)))
         worker.start()
         worker.join()
     finally:
-        threading.stack_size(old)
+        sys.setrecursionlimit(old_limit)
+        threading.stack_size(old_stack)
     assert out, "the matcher failed"
     return out[0]
+
+
+def test_the_matcher_helper_leaves_the_recursion_limit_as_it_was():
+    before = sys.getrecursionlimit()
+    assert _accepts(gbnf.TOOL_CALLS_QWEN_XML, Q.render_call("read_file", {"path": "a"}))
+    assert sys.getrecursionlimit() == before
 
 
 class TestTheValueRule:
