@@ -796,8 +796,22 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
 def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                      schemas: Optional[dict] = None, strict: bool = False,
                      bare_trigger: bool = False, cut: bool = False,
-                     grammar_closed: bool = False) -> list[ToolCall]:
+                     grammar_closed: bool = False, llama3: bool = False) -> list[ToolCall]:
     """Extract all tool calls from a model response string.
+
+    With *llama3* (the session writes calls in the Llama 3 format), the call
+    that starts the reply as that template writes one
+    (``tool_formats.read_llama3_call``) is read first and owns its text, and
+    every other call is lenient and ``always_ask``, whatever wrapper or fence it
+    stands in: in that format a call is the whole message written as the
+    template writes it, so a call anywhere else, or written another way, is
+    what quoting one looks like. A call object that starts the reply but is
+    not the template's call (other keys, text after it, a name that is not one
+    of *tool_names*), or that the reply's token limit cut right after, owns its
+    text too, and is read as such a call. A
+    call opening at the start of the reply that is unfinished or broken (a
+    special token cut into it, or an object that does not decode) runs
+    nothing: from that opening on, no pass reads a call.
 
     With *grammar_closed* (the reply was written under the JSON call grammar,
     ``gbnf.TOOL_CALLS_ONLY``, and was not cut), a last ``<tool_call>`` block
@@ -848,6 +862,10 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     Prose, a heading, a wrapper tag or a thinking block anywhere in the
     response keeps every name-gated call lenient.
     """
+    if llama3:
+        return _with_llama3_call(text, tool_names, schemas=schemas, strict=strict,
+                                 bare_trigger=bare_trigger, cut=cut,
+                                 grammar_closed=grammar_closed)
     from localm.inference.gbnf import NATIVE_OPENER
     outer = _parse_passes(text, tool_names, [], grammar_closed=grammar_closed)
     if NATIVE_OPENER not in text:
@@ -867,6 +885,39 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
             if c.start >= broken:
                 c.lenient = c.always_ask = True
     return calls
+
+
+def _with_llama3_call(text: str, tool_names: Optional[set], **options) -> list[ToolCall]:
+    """:func:`parse_tool_calls` with *llama3* (see there)."""
+    from localm.inference.tool_formats import read_llama3_call
+    reading = read_llama3_call(text)
+    found: list[ToolCall] = []
+    rest = text
+    if reading.call and (tool_names is None or reading.name in tool_names):
+        cut = bool(options.get("cut"))
+        found.append(ToolCall(name=reading.name, args=dict(reading.args or {}),
+                              raw=text[reading.start:reading.end],
+                              start=reading.start, end=reading.end,
+                              lenient=cut, always_ask=cut))
+        rest = _blank_spans(text, [(reading.start, reading.end)])
+    elif reading.call or reading.other:
+        body = text[reading.body:reading.end]
+        parsed = _try_parse_body(body, None)
+        if parsed is not None and (tool_names is None or parsed[0] in tool_names):
+            found.append(ToolCall(name=parsed[0], args=parsed[1], raw=body, start=reading.body,
+                                  end=reading.end, lenient=True, always_ask=True,
+                                  beside=_beside_args(body)))
+        rest = _blank_spans(text, [(reading.start, reading.end)])
+    elif reading.start >= 0:
+        rest = _blank_spans(text, [(reading.start, len(text))])
+    calls = parse_tool_calls(rest, tool_names, **options) if rest.strip() else []
+    for c in calls:
+        c.lenient = c.always_ask = True
+    if reading.other and found:
+        spans = [(c.start, c.end) for c in found + calls]
+        found[0].in_reasoning = any(s <= reading.body < e
+                                    for s, e in reasoning_spans(text, spans))
+    return sorted(found + calls, key=lambda c: c.start)
 
 
 def _in_open_code(text: str, i: int) -> bool:
@@ -1149,25 +1200,28 @@ _RE_INVENTED_RESULT = re.compile(r"^[ \t]*<tool_res(?:ult|ponse)\b", re.MULTILIN
 
 
 def invented_result_at(text: str, tool_names: Optional[set] = None, *,
-                       strict: bool = False, bare_trigger: bool = False) -> int:
+                       strict: bool = False, bare_trigger: bool = False,
+                       llama3: bool = False) -> int:
     """Where *text*, a model's reply, starts to invent the result of a call it
     makes: the first ``<tool_result`` (or the Qwen template's
     ``<tool_response``) at the start of a line after at least one recognised
     call and outside every call; -1 when there is none. Only the harness writes
     results, so nothing after that point rests on one. *strict* and
     *bare_trigger* read native calls as :func:`parse_tool_calls` does: a reply
-    made under the native grammar has nothing outside its calls."""
+    made under the native grammar has nothing outside its calls. *llama3* reads
+    the reply as a Llama 3 session does: a call object that starts the reply
+    owns its text."""
     first = _RE_INVENTED_RESULT.search(text)
     if first is None:
         return -1
     calls = parse_tool_calls(text, tool_names=tool_names, strict=strict,
-                             bare_trigger=bare_trigger)
+                             bare_trigger=bare_trigger, llama3=llama3)
     for m in _RE_INVENTED_RESULT.finditer(text):
         at = m.start()
         if any(c.start <= at < c.end for c in calls):
             continue
         before = [c for c in calls if c.end <= at]
-        if before and not unfinished_call(text[:at], tool_names):
+        if before and not unfinished_call(text[:at], tool_names, llama3=llama3):
             return at
         if not before:
             continue
@@ -1228,7 +1282,7 @@ _RE_NATIVE_HEAD = re.compile(r"(?:<tool_call>\s*)?<function=([A-Za-z0-9_.-]{1,64
 
 
 def unfinished_call(text: str, tool_names: Optional[set] = None, *,
-                    cut: bool = False) -> str:
+                    cut: bool = False, llama3: bool = False) -> str:
     """The name of the tool whose call *text* ends in the middle of, or "".
 
     That is a call opener (a ``<tool_call>`` tag or a code fence) followed by the start of one JSON object that names a tool
@@ -1245,9 +1299,19 @@ def unfinished_call(text: str, tool_names: Optional[set] = None, *,
     limit), a last native call that text follows is unfinished too
     (``parse_native_calls`` with ``cut``). A native opening inside a call that
     :func:`parse_tool_calls` reads in another format, such as a JSON string
-    value, is text of that call, not a call."""
+    value, is text of that call, not a call.
+
+    With *llama3*, a Llama 3 call object that starts the reply
+    (``tool_formats.read_llama3_call``) and is still open where the text ends
+    is unfinished too."""
     scans = 0
     text = text or ""
+    if llama3:
+        from localm.inference.tool_formats import read_llama3_call
+        reading = read_llama3_call(text)
+        if reading.unfinished and reading.name and (
+                tool_names is None or reading.name in tool_names):
+            return reading.name
     native = _unfinished_native(text, tool_names, cut)
     if native and (tool_names is None or native in tool_names):
         return native

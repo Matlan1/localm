@@ -13,6 +13,9 @@
                      <|constrain|>json<|message|>{...}``, the format gpt-oss
                      templates teach, read as the engine writes it into the
                      reply (a ``<tool_call>`` block with ``"arguments"``).
+``llama3_json``      ``{"name": ..., "parameters": {...}}`` as the whole reply,
+                     optionally after ``<|python_tag|>``, the format Llama 3.1,
+                     3.2 and 3.3 templates teach.
 
 Each format supplies the tool-use prompt block, example calls, the lazy and
 forced grammars, the rendering of a call for history, the progress labels and
@@ -40,14 +43,16 @@ from localm.inference.json_schema_grammar import (
 )
 from localm.inference.tool_calling import Tool
 from localm.model_manager.capabilities import (
-    TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
+    TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_LLAMA3_JSON, TOOL_FORMAT_QWEN3_CODER_XML,
+    TOOL_FORMATS,
 )
 
 __all__ = [
-    "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMAT_HARMONY", "TOOL_FORMATS",
+    "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMAT_HARMONY",
+    "TOOL_FORMAT_LLAMA3_JSON", "TOOL_FORMATS",
     "SETTING_AUTO", "SETTING_VALUES", "ResolvedFormat", "resolve_tool_format",
-    "ToolFormat", "JsonFormat", "QwenXmlFormat", "HarmonyFormat", "JSON", "QWEN3_CODER_XML",
-    "HARMONY",
+    "ToolFormat", "JsonFormat", "QwenXmlFormat", "HarmonyFormat", "Llama3JsonFormat", "JSON",
+    "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "Llama3Reading", "read_llama3_call",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
     "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
     "read_choice", "apply_choice", "ambiguity_note", "atomic_edit_groups",
@@ -72,6 +77,7 @@ NATIVE_FAMILY_MARKERS: dict[str, tuple[str, ...]] = {
     "qwen3.5": ("qwen3.5", "qwen3_5", "qwen35"),
     "nanbeige": ("nanbeige",),
     "gpt-oss": ("gpt-oss", "gpt_oss", "gptoss"),
+    "llama3": ("llama-3", "llama3", "llama_3"),
 }
 # The families whose native format passed the measurement in
 # dev-notes, mapped to how the native prompt asks for several edits in one
@@ -921,10 +927,320 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
     return root + "\n" + "\n".join(top) + "\n" + gbnf.HARMONY_RULES + rest
 
 
+#  The llama3_json format
+
+_LLAMA3_TOOL_BLOCK = f"""\
+{_HEAD}To call a tool, reply with one JSON object and nothing else:
+
+{{"name": "TOOL_NAME", "parameters": {{...}}}}
+
+The object is your whole reply: no text, heading, tag or code fence before or
+after it. One call per reply; to change several places at once, use one
+edit_files call. Only such a reply is a call: an object written after other
+text, in a code block or in your reasoning does not run without an extra check.
+
+{_RESULT_LINES}"""
+
+_LLAMA3_TOOL_BLOCK_SMALL = f"""\
+{_HEAD}To call a tool, reply with only this JSON object:
+
+{{"name": "TOOL_NAME", "parameters": {{...}}}}
+
+Result arrives in <tool_result>, then continue."""
+
+# Every special token of the Llama 3 vocabularies that ends or starts a message,
+# and the tag of a call: one of them inside a call's object means a message
+# boundary or another call cut into it.
+_LLAMA3_SPECIAL_RE = re.compile(
+    r"<\|(?:start_header_id|end_header_id|eot_id|eom_id|python_tag|begin_of_text"
+    r"|end_of_text|finetune_right_pad_id|reserved_special_token_\d{1,3})\|>")
+_LLAMA3_TAG_TOKEN = "<|python_tag|>"
+_LLAMA3_THINK_OPEN = "<think>"
+_LLAMA3_THINK_CLOSE = "</think>"
+# The opening of a call as the model writes it: the optional tag, then an
+# object whose first key is "name" and second "parameters".
+_LLAMA3_BODY_START_RE = re.compile(
+    r'\s*(?:<\|python_tag\|>\s*)?\{\s*"name"\s*:\s*"[^"\\]*"\s*,\s*"parameters"\s*:')
+# The head of a call object, with the name it gives (empty when not readable).
+_LLAMA3_NAME_HEAD_RE = re.compile(r'\{\s*"name"\s*:\s*(?:"([A-Za-z0-9_.-]{1,64})")?')
+# The head as the lazy grammar's triggers fire on it (gbnf.llama3_call_triggers).
+_LLAMA3_TRIGGER_HEAD_RE = re.compile(
+    r'\{' + gbnf.LLAMA3_HEAD_WS_RE + r'"name"' + gbnf.LLAMA3_HEAD_WS_RE + ":"
+    + gbnf.LLAMA3_HEAD_WS_RE + '"')
+# White space the grammar allows after <|python_tag|> (l3-ws).
+_LLAMA3_TAG_WS = 3
+# Distinct tool sets whose Llama 3 grammars are kept.
+_MAX_LLAMA3_GRAMMARS = 16
+
+
+class Llama3JsonFormat(ToolFormat):
+    """Llama 3.1, 3.2 and 3.3: a call is the whole assistant message, one JSON
+    object ``{"name": NAME, "parameters": {...}}``, optionally after the
+    ``<|python_tag|>`` token, and the turn ends after it. One call per reply.
+
+    :func:`read_llama3_call` reads such a call where the reply starts; a call
+    object anywhere else in the reply is read by the json passes of
+    ``parser.parse_tool_calls`` and asked about every time."""
+
+    name = TOOL_FORMAT_LLAMA3_JSON
+    openers = (_LLAMA3_TAG_TOKEN, "{")
+    closers = ("}",)
+    lazy_reads_tools = True
+
+    def __init__(self) -> None:
+        self._grammars: dict[tuple, str] = {}
+
+    def prompt_block(self, family: str) -> str:
+        if family == "small":
+            return _LLAMA3_TOOL_BLOCK_SMALL
+        return _LLAMA3_TOOL_BLOCK
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        return json.dumps({"name": name, "parameters": args}, ensure_ascii=False)
+
+    def example(self, name: str, args: dict) -> str:
+        return self.catalogue_example(name, args)
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        args = '{"PARAM": "VALUE"}' if filled else "{...}"
+        return f'{{"name": "{name}", "parameters": {args}}}'
+
+    def args_place(self) -> str:
+        return 'inside "parameters"'
+
+    def inline_example(self) -> str:
+        return self.placeholder()
+
+    def likely_fault(self) -> str:
+        return "the JSON object was likely malformed"
+
+    def args_phrase(self) -> str:
+        return 'valid JSON "parameters"'
+
+    def call_rule(self) -> str:
+        return ("Write every call as your whole reply, one JSON object "
+                + self.inline_example()
+                + " and nothing else: a call written after other text or in a code "
+                "block is only run after an extra check, and its quotes are not "
+                "enforced.")
+
+    def value_rule(self) -> str:
+        return ('The "parameters" must be valid JSON: use a single double-quoted '
+                'string with \\n escapes for multi-line "content" - NOT a Python '
+                'triple-quoted string.')
+
+    def render_call(self, name: str, args: dict) -> str:
+        return json.dumps({"name": name, "parameters": args})
+
+    def owns(self, raw: str) -> bool:
+        return _LLAMA3_BODY_START_RE.match(raw) is not None
+
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
+        """The grammar from a call opening on (:meth:`triggers`): the
+        optional ``<|python_tag|>``, then the object of a call of one of *tools*
+        whose parameters are held to that tool's schema, then the end of the
+        reply. ``gbnf.TOOL_CALLS_LLAMA3`` (any name, any object) when *tools*
+        is empty or their schemas give no usable grammar (logged)."""
+        return self._grammar(tools, forced=False)
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        """``gbnf.llama3_call_triggers(tool_names)``: *tool_names* must be the
+        names :meth:`lazy_grammar` was given, so a call the triggers hand over
+        names a tool the grammar holds."""
+        return list(gbnf.llama3_call_triggers(tool_names))
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        return self._grammar(tools, forced=True)
+
+    def _grammar(self, tools: Sequence[Tool], *, forced: bool) -> str:
+        from localm.inference.backends.base import InvalidGrammarError
+        usable = [t for t in tools if _IDENT_RE.match(t.name)]
+        fallback = gbnf.TOOL_CALLS_LLAMA3_AFTER_THINK if forced else gbnf.TOOL_CALLS_LLAMA3
+        if not usable:
+            return fallback
+        try:
+            key = (forced, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
+                                                     default=str)) for t in usable))
+        except (TypeError, ValueError, RecursionError):
+            key = None
+        kept = self._grammars.get(key) if key is not None else None
+        if kept is not None:
+            return kept
+        try:
+            grammar = _llama3_grammar(usable, forced=forced)
+            gbnf.check_grammar_structure(grammar)
+        except (SchemaGrammarError, InvalidGrammarError) as e:
+            _log_info("coder: the tools' schemas gave no usable Llama 3 grammar (%s); "
+                      "a call's parameters are not held to them", e)
+            return fallback
+        if key is not None:
+            if len(self._grammars) >= _MAX_LLAMA3_GRAMMARS:
+                self._grammars.clear()
+            self._grammars[key] = grammar
+        return grammar
+
+    def progress_name(self, pending: str) -> str:
+        return JsonFormat.progress_name(JSON, pending)
+
+    def progress_target(self, pending: str) -> str:
+        return JsonFormat.progress_target(JSON, pending)
+
+    def targets(self, text: str) -> list[str]:
+        return JsonFormat.targets(JSON, text)
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+        return JsonFormat.shorten_args(JSON, text, limit, keep)
+
+
+def _llama3_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
+    """The Llama 3 call grammar for *tools* (each name an identifier): the
+    optional ``<|python_tag|>``, then an object naming one tool whose
+    parameters are held to that tool's schema, loosened of what the compiler
+    cannot enforce, then only white space. A tool whose schema cannot be
+    compiled takes any JSON object (logged). Lazy (*forced* False): from the
+    trigger on; forced: an optional reasoning block first. Raises
+    SchemaGrammarError when the compiled schemas pass the grammar size limit."""
+    comp = _Compiler(None)
+    alts: list[str] = []
+    notes: list[str] = []
+    comp.prim("ws")
+    for i, tool in enumerate(tools):
+        args = ""
+        params = tool.parameters
+        if isinstance(params, dict) and params:
+            loosened, dropped, error = loosen_schema(params)
+            if loosened is not None:
+                try:
+                    _Compiler(None).visit(loosened, "l3-try")
+                except SchemaGrammarError as exc:
+                    loosened, error = None, exc
+            if loosened is None:
+                notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
+                             "any JSON object is accepted")
+            else:
+                args = comp.visit(loosened, f"l3-args-{i}")
+                if dropped:
+                    notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
+        if not args:
+            args = comp.prim("object-any")
+        name = literal(json.dumps(tool.name))
+        alts.append(f"{name} {gbnf.LLAMA3_ARGS} {args}")
+    for note in notes:
+        _log_info("tools: %s", note)
+    top = [f"l3-call ::= {gbnf.LLAMA3_HEAD} ({' | '.join(alts)}) {gbnf.LLAMA3_TAIL}"]
+    rendered = comp.render("opt-think l3-ws l3-tag? l3-call" if forced else "l3-tag? l3-call")
+    root, _, rest = rendered.partition("\n")
+    return (root + "\n" + "\n".join(top) + "\n" + gbnf.LLAMA3_RULES
+            + (gbnf.OPT_THINK_RULES if forced else "") + rest)
+
+
+@dataclass(frozen=True)
+class Llama3Reading:
+    """What :func:`read_llama3_call` found where a reply starts.
+
+    ``start``       where the call opening stands (its ``<|python_tag|>`` or its
+                    brace), -1 when the reply starts with none.
+    ``body``        where the opening's object starts (its brace), else -1.
+    ``end``         just past the opening's object when it is complete and
+                    decodes, else -1.
+    ``name``        the tool the opening names ("" when that is not readable).
+    ``args``        the call's parameters; None when the opening is not the call
+                    the template writes.
+    ``unfinished``  the object is still open where the text ends.
+    ``broken``      the object holds a special token of the vocabulary (a
+                    message boundary, or another call, was cut into it), or it
+                    does not decode.
+    ``other``       the object decodes but is not the call the grammar writes:
+                    it has other keys or a key twice, text follows it, or its
+                    head is spaced in a way the grammar's triggers do not fire
+                    on."""
+
+    start: int = -1
+    body: int = -1
+    end: int = -1
+    name: str = ""
+    args: Optional[dict] = None
+    unfinished: bool = False
+    broken: bool = False
+    other: bool = False
+
+    @property
+    def call(self) -> bool:
+        return self.args is not None
+
+
+def _past_ws(text: str, i: int) -> int:
+    while i < len(text) and text[i] in " \t\r\n":
+        i += 1
+    return i
+
+
+def read_llama3_call(text: str) -> Llama3Reading:
+    """The Llama 3 call that starts the reply *text*, as the model's template
+    writes one: after white space (and a complete leading ``<think>`` block,
+    which a server may leave in the text), the optional ``<|python_tag|>`` and
+    one JSON object holding exactly ``"name"`` (a string) and then
+    ``"parameters"`` (an object), with only white space after it to the end of
+    the text.
+
+    An opening is the optional tag and an object whose first key is
+    ``"name"``. One whose object is still open at the end of the text is
+    ``unfinished``. One whose object holds a special token of the vocabulary
+    (``<|eot_id|>``, a role header, another ``<|python_tag|>``...), or that
+    does not decode, is ``broken``: its text is not a call the model wrote
+    whole. One whose object decodes but is not the call the grammar writes
+    (other keys, a key twice, text after it, more than three white space
+    characters after the tag, or a head spaced unlike the grammar's) is
+    ``other``. A reply that starts with no opening has no reading."""
+    i = _past_ws(text, 0)
+    if text.startswith(_LLAMA3_THINK_OPEN, i):
+        close = text.find(_LLAMA3_THINK_CLOSE, i)
+        if close < 0:
+            return Llama3Reading()
+        i = _past_ws(text, close + len(_LLAMA3_THINK_CLOSE))
+    start = i
+    tag_ws_ok = True
+    if text.startswith(_LLAMA3_TAG_TOKEN, i):
+        j = i + len(_LLAMA3_TAG_TOKEN)
+        i = _past_ws(text, j)
+        tag_ws_ok = i - j <= _LLAMA3_TAG_WS
+    head = _LLAMA3_NAME_HEAD_RE.match(text, i)
+    if head is None:
+        return Llama3Reading()
+    opening = Llama3Reading(start=start, body=i, name=head.group(1) or "")
+    end = _json_object_end(text, i)
+    if _LLAMA3_SPECIAL_RE.search(text, i, len(text) if end < 0 else end):
+        return replace(opening, broken=True)
+    if end < 0:
+        return replace(opening, unfinished=True)
+    repeated: list[bool] = []
+
+    def _pairs(pairs: list) -> dict:
+        keys = [k for k, _v in pairs]
+        if len(set(keys)) != len(keys):
+            repeated.append(True)
+        return dict(pairs)
+
+    try:
+        obj, obj_end = json.JSONDecoder(strict=False, object_pairs_hook=_pairs).raw_decode(
+            text, i)
+    except (ValueError, RecursionError):
+        return replace(opening, broken=True)
+    if not (_past_ws(text, obj_end) == len(text) and isinstance(obj, dict)
+            and list(obj) == ["name", "parameters"] and not repeated
+            and tag_ws_ok and _LLAMA3_TRIGGER_HEAD_RE.match(text, i) is not None
+            and isinstance(obj["name"], str) and isinstance(obj["parameters"], dict)):
+        return replace(opening, end=obj_end, other=True)
+    return replace(opening, end=obj_end, name=obj["name"], args=obj["parameters"])
+
+
 JSON = JsonFormat()
 QWEN3_CODER_XML = QwenXmlFormat()
 HARMONY = HarmonyFormat()
-_FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML, HARMONY)}
+LLAMA3_JSON = Llama3JsonFormat()
+_FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML, HARMONY,
+                                                        LLAMA3_JSON)}
 
 
 _NATIVE_BY_BATCH = {b: (QWEN3_CODER_XML if b == BATCH_BOTH else QwenXmlFormat(b))

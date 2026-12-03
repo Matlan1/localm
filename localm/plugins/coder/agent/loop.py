@@ -868,6 +868,8 @@ class _LoopMixin:
 
         def _parse_options(self) -> dict: ...
 
+        def _llama3_session(self) -> bool: ...
+
         def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
 
         _max_tokens_explicit: bool | None
@@ -1469,7 +1471,7 @@ class _LoopMixin:
                 # re-trigger the notice every turn.
                 prose = "".join(seg for seg in segments if isinstance(seg, str))
                 leftover = strip_orphan_closers(prose)
-                cut_off = unfinished_call(prose, tool_names, cut=self._reply_cut)
+                cut_off = self._unfinished_call(prose, tool_names)
                 request = getattr(self, "_last_user_request", "") or ""
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
@@ -1817,7 +1819,8 @@ class _LoopMixin:
                                                cut=self._reply_cut, **options)
         cut_at = invented_result_at(
             response, tool_names, strict=options["strict"],
-            bare_trigger=options["bare_trigger"]) if isinstance(response, str) else -1
+            bare_trigger=options["bare_trigger"],
+            llama3=options["llama3"]) if isinstance(response, str) else -1
         invented = cut_at >= 0
         if invented:
             response = response[:cut_at]
@@ -1828,6 +1831,13 @@ class _LoopMixin:
                 invented and getattr(self, "_invented_stop", False)):
             _mark_last_call_stopped(parsed_calls)
         return response, parsed_calls, invented
+
+    def _unfinished_call(self, text: str, tool_names: set) -> str:
+        """The tool whose call *text*, the reply just read, ends in the middle
+        of, or "" (``parser.unfinished_call`` with the reply's ``cut`` and the
+        session's format)."""
+        return unfinished_call(text, tool_names, cut=self._reply_cut,
+                               llama3=self._llama3_session())
 
     def _raise_reply_limit(self) -> int:
         """Double this run's reply limit, once, when the limit in force was
@@ -1969,8 +1979,7 @@ class _LoopMixin:
         # recover). Re-prompt once with the exact format.
         # A call the reply ends in the middle of has its own count: it needs
         # smaller steps, not another format.
-        cut_off = (unfinished_call(response, tool_names, cut=self._reply_cut)
-                   if attempt else "")
+        cut_off = self._unfinished_call(response, tool_names) if attempt else ""
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
             st.cut_off_count += 1
             self._add_assistant(response)

@@ -523,6 +523,11 @@ _STOP_STRINGS: frozenset = frozenset({
     "<end_of_turn>",    # Gemma 1-3
     "<turn|>",          # Gemma 4
     "<|eot_id|>",       # Llama 3
+    # Llama 3: a role header or a message end inside a reply starts another
+    # message, so the reply ends there.
+    "<|eom_id|>",
+    "<|start_header_id|>",
+    "<|end_header_id|>",
     "</s>",             # LLaMA 1/2
     "<|endoftext|>",    # GPT-2 / StarCoder
     "[/INST]",          # Mistral v1 instruct

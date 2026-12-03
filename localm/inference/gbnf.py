@@ -260,6 +260,93 @@ TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
 TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY_ANY_CALL
 
 
+#  Tool-call grammars (Llama 3.1, 3.2, 3.3)
+
+# A Llama 3 call is the whole assistant message: one JSON object
+# {"name": NAME, "parameters": {...}}, optionally after the <|python_tag|>
+# token, and then the end of the turn. The triggers fire only where the message
+# starts: on <|python_tag|> or on an object that opens with "name" and a tool
+# name, at the start of the reply or after a reasoning block that starts it
+# (every pattern is anchored at both ends, which llama.cpp matches against the
+# whole text so far). An object written after prose or in a code block fires
+# none. The grammar starts at the tag or the brace (capture group 1); after the
+# object only white space and the end of generation are allowed. The white
+# space inside the object's head is the grammar's own (ws), so the text a
+# trigger hands the grammar is text the grammar takes.
+LLAMA3_HEAD_WS_RE = r"(?: |\n[ \t]{0,20})?"
+_LLAMA3_HEAD_RE = r'\{' + LLAMA3_HEAD_WS_RE + r'"name"'
+_LLAMA3_START_RE = r"^[ \t\r\n]*"
+_LLAMA3_AFTER_THINK_RE = r"^[ \t\r\n]*<think>[\s\S]*?</think>[ \t\r\n]*"
+_LLAMA3_TAG_TRIGGERS = (_LLAMA3_START_RE + r"(<\|python_tag\|>[\s\S]*)$",
+                        _LLAMA3_AFTER_THINK_RE + r"(<\|python_tag\|>[\s\S]*)$")
+
+
+def _llama3_object_triggers(head: str) -> tuple[str, str]:
+    obj = "(" + head + r"[\s\S]*)$"
+    return (_LLAMA3_START_RE + obj, _LLAMA3_AFTER_THINK_RE + obj)
+
+
+# Any name: the triggers of a session with no tool, whose grammar takes any name.
+LLAMA3_CALL_TRIGGERS = _LLAMA3_TAG_TRIGGERS + _llama3_object_triggers(_LLAMA3_HEAD_RE)
+
+
+def llama3_call_triggers(tool_names) -> tuple[str, ...]:
+    """The Llama 3 triggers for a session whose lazy grammar names exactly
+    *tool_names*: an object fires only once it names one of them, so a JSON
+    answer whose first key is "name" stays free text. The names are split over
+    as many patterns as MAX_TRIGGER_PATTERN_BYTES needs. LLAMA3_CALL_TRIGGERS
+    when no name is usable (each must match ``[A-Za-z0-9_.-]{1,64}``); only the
+    ``<|python_tag|>`` triggers when the names need more patterns than
+    MAX_TRIGGER_PATTERNS allows, so no object is forced into a call it does
+    not name."""
+    names = sorted({n for n in tool_names if isinstance(n, str) and _TOOL_NAME_RE.match(n)})
+    if not names:
+        return LLAMA3_CALL_TRIGGERS
+    head = (_LLAMA3_HEAD_RE + LLAMA3_HEAD_WS_RE + ":" + LLAMA3_HEAD_WS_RE + '"(?:')
+    fixed = len(_llama3_object_triggers(head + ')"')[1])
+    out: list[str] = list(_LLAMA3_TAG_TRIGGERS)
+    chunk: list[str] = []
+    for name in names + [""]:
+        piece = name.replace(".", r"\.")
+        if name and fixed + len("|".join(chunk + [piece])) <= MAX_TRIGGER_PATTERN_BYTES:
+            chunk.append(piece)
+            continue
+        if chunk:
+            out.extend(_llama3_object_triggers(head + "|".join(chunk) + ')"'))
+        chunk = [piece]
+    if len(out) > MAX_TRIGGER_PATTERNS:
+        return _LLAMA3_TAG_TRIGGERS
+    return tuple(out)
+
+
+# The parts of a Llama 3 call around one tool's name and arguments.
+LLAMA3_RULES = r"""l3-tag ::= "<|python_tag|>" l3-ws
+l3-ws ::= [ \t\r\n]{0,3}
+"""
+LLAMA3_HEAD = r'"{" ws "\"name\"" ws ":" ws'
+LLAMA3_ARGS = r'ws "," ws "\"parameters\"" ws ":" ws'
+LLAMA3_TAIL = r'ws "}" l3-ws'
+
+_LLAMA3_ANY_CALL = r"""
+l3-call ::= """ + LLAMA3_HEAD + r""" string """ + LLAMA3_ARGS + r""" object """ + LLAMA3_TAIL + "\n" + r"""object  ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member  ::= string ws ":" ws value
+value   ::= object | array | string | number | "true" | "false" | "null"
+array   ::= "[" ws (value ws ("," ws value ws)*)? "]"
+string  ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
+number  ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws      ::= | " " | "\n" [ \t]{0,20}
+""".strip() + "\n" + LLAMA3_RULES
+
+# The lazy Llama 3 grammar when the tools' schemas give no usable grammar: a
+# call of any name whose parameters are any JSON object.
+TOOL_CALLS_LLAMA3 = "root ::= l3-tag? l3-call\n" + _LLAMA3_ANY_CALL
+
+# TOOL_CALLS_LLAMA3 used alone (no trigger): an optional reasoning block, then
+# one call. The fallback of a forced Llama 3 call.
+TOOL_CALLS_LLAMA3_AFTER_THINK = ("root ::= opt-think l3-ws l3-tag? l3-call\n"
+                                 + _LLAMA3_ANY_CALL + OPT_THINK_RULES)
+
+
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is
