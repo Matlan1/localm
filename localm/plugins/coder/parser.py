@@ -910,10 +910,11 @@ def _kimi_section_calls(text: str, calls: list[ToolCall]) -> list[ToolCall]:
     (:func:`parse_tool_calls` with *kimi*)."""
     section: set[int] = set()
     tail = len(text)
+    prose = _blank_spans(text, sorted((c.start, c.end) for c in calls if c.end > c.start))
     for c in sorted(calls, key=lambda c: c.start, reverse=True):
         if (c.lenient or c.native is not None or c.end > tail or text[c.end:tail].strip()
                 or _RE_WRAPPED_CALL.match(text, c.start) is None
-                or _in_open_code(text, c.start)):
+                or _in_open_code(prose, c.start)):
             break
         section.add(id(c))
         tail = c.start
