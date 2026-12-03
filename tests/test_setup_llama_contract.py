@@ -380,9 +380,11 @@ def _rocm_cpu_overlay(world, *, scores=None, digest_ok=True, files=None):
 def _upstream_win_vulkan(world, tag=PIN, digest="ok", body=None):
     body = _zip(WIN_VULKAN) if body is None else body
     name = f"llama-{tag}-bin-win-vulkan-x64.zip"
+    cpu = f"llama-{tag}-bin-win-cpu-x64.zip"
+    served = world.routes.get(f"https://github.com/{UPSTREAM}/releases/download/{tag}/{cpu}")
     urls = world.release(UPSTREAM, tag, [
         ("cudart-llama-bin-win-cuda-12.4-x64.zip", _zip(WIN_CUDART, 9), "ok"),
-        (f"llama-{tag}-bin-win-cpu-x64.zip", _zip(WIN_CPU, 3), "ok"),
+        (cpu, served[0], None) if served else (cpu, _zip(WIN_CPU, 3), "ok"),
         (name, body, digest),
     ])
     return urls[name], body
@@ -431,11 +433,12 @@ Options:
                                   Which prebuilt to fetch. 'auto' detects your GPU and picks the
                                   best-performing backend it can run out of the box: cuda for NVIDIA
                                   on both Windows and Linux (self-contained, falls back to vulkan if
-                                  the driver is too old); the self-contained ROCm build for AMD RX
-                                  6000 on Windows; hip for AMD elsewhere when a system ROCm/HIP
-                                  toolkit is detected; sycl for Intel on Windows (self-contained);
-                                  vulkan for Intel on Linux and for AMD with no toolkit detected;
-                                  cpu if no GPU.
+                                  the driver is too old); the self-contained ROCm build for AMD on
+                                  Windows (RX 6000, 7000, 9000 and the other families it is built
+                                  for); hip for AMD elsewhere when a system ROCm/HIP toolkit is
+                                  detected; sycl for Intel on Windows (self-contained); vulkan for
+                                  Intel on Linux and for AMD with no toolkit detected; cpu if no
+                                  GPU.
   --url TEXT                      Override with an explicit prebuilt archive URL.
   --sha256 TEXT                   Expected sha256 of the downloaded archive. When given, the
                                   download is refused unless its digest matches (opt-in integrity
@@ -821,11 +824,12 @@ def test_amd_rocm_build_that_does_not_load_gets_no_cpu_overlay(world):
 def test_amd_rocm_cpu_overlay_download_failure_keeps_the_build(world):
     _amd_rocm_release(world)
     r = world.invoke("--backend", "amd-rocm")
+    cpu = sl._ROCM_CPU_TAG
     _assert_kept_the_amd_rocm_cpu_backend(world, r, "ArtifactError: the server has no file at "
                                                     "https://github.com/ggml-org/llama.cpp/"
-                                                    "releases/download/b12617/llama-b12617-bin-"
+                                                    f"releases/download/{cpu}/llama-{cpu}-bin-"
                                                     "win-cpu-x64.zip (HTTP 404: Not Found): "
-                                                    "b12617 is a release localm pins")
+                                                    f"{cpu} is a release localm pins")
     assert world.probe_calls == 2
 
 

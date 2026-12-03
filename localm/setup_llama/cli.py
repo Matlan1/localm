@@ -50,7 +50,8 @@ BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
                    "the best-performing backend it can run out of the box: cuda "
                    "for NVIDIA on both Windows and Linux (self-contained, falls "
                    "back to vulkan if the driver is too old); the self-contained "
-                   "ROCm build for AMD RX 6000 on Windows; hip for AMD elsewhere "
+                   "ROCm build for AMD on Windows (RX 6000, 7000, 9000 and the other "
+                   "families it is built for); hip for AMD elsewhere "
                    "when a system ROCm/HIP toolkit is detected; sycl for Intel on "
                    "Windows (self-contained); vulkan for Intel on Linux and for "
                    "AMD with no toolkit detected; cpu if no GPU.")

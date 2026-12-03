@@ -16,6 +16,7 @@ round up. These tests cover that on real data shapes:
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib
 import json
@@ -100,16 +101,30 @@ def test_write_receipt_is_atomic_and_creates_parents(tmp_path):
 # --------------------------------------------------------------------------- #
 
 HW_OK = {"vendors": ["amd"], "gpu_names": "amd radeon rx 6900 xt", "amd_gfx_family": "gfx103x",
-         "probe_ok": True}
+         "amd_rocm_asset_tag": "gfx103X", "probe_ok": True}
+HW_RDNA4 = {**HW_OK, "gpu_names": "amd radeon rx 9070 xt", "amd_gfx_family": "gfx120x",
+            "amd_rocm_asset_tag": "gfx120X"}
 
 
-def test_hardware_passes_only_on_an_amd_gfx103x_gpu():
-    assert confirm.evaluate_hardware(HW_OK)[0] == PASS
+def test_hardware_passes_on_an_amd_gpu_of_a_family_with_an_amd_rocm_build():
+    for report in (HW_OK, HW_RDNA4):
+        status, detail = confirm.evaluate_hardware(report)
+        assert status == PASS and report["amd_rocm_asset_tag"] in detail
     for report in ({**HW_OK, "vendors": ["nvidia"]}, {**HW_OK, "vendors": []},
-                   {**HW_OK, "amd_gfx_family": "gfx110x"}, {**HW_OK, "amd_gfx_family": ""},
+                   {**HW_OK, "amd_gfx_family": "", "amd_rocm_asset_tag": ""},
+                   {**HW_OK, "amd_gfx_family": "gfx1153", "amd_rocm_asset_tag": ""},
                    {**HW_OK, "probe_ok": False, "probe_error": "wmi"}):
         status, detail = confirm.evaluate_hardware(report)
         assert status == SKIP and detail
+
+
+def test_the_hw_stage_names_the_amd_rocm_asset_of_every_family_it_can_report():
+    """The asset tag the hw stage reports is the one the installer resolves
+    (setup_llama.pins._AMD_ROCM_ASSET_TAG), for every family."""
+    from localm import hwdetect
+    from localm.setup_llama.pins import _AMD_ROCM_ASSET_TAG
+    for family, fam in hwdetect.AMD_ROCM_FAMILIES.items():
+        assert _AMD_ROCM_ASSET_TAG[family] == fam.tag
 
 
 @pytest.mark.parametrize("log, kind", [
@@ -130,14 +145,25 @@ URL = "https://github.com/lemonade-sdk/llamacpp-rocm/releases/download/b1342/lla
 
 def test_resolve_compares_the_installers_url_and_digest_with_the_release():
     ok = {"url": URL, "sha256": "2" * 64}
-    assert confirm.evaluate_resolve(ok, True, CAND)[0] == PASS
-    status, detail = confirm.evaluate_resolve(ok, False, CAND)
+    assert confirm.evaluate_resolve(ok, True, CAND, "gfx103X")[0] == PASS
+    status, detail = confirm.evaluate_resolve(ok, False, CAND, "gfx103X")
     assert status == PASS and "pinned fallback" in detail, "a rate limited listing still proves the fallback pair"
-    assert confirm.evaluate_resolve({**ok, "sha256": "9" * 64}, False, CAND)[0] == FAIL
-    assert confirm.evaluate_resolve({"url": None, "sha256": None}, False, CAND)[0] == FAIL
-    assert confirm.evaluate_resolve({**ok, "sha256": None}, True, CAND)[0] == FAIL
-    assert confirm.evaluate_resolve({**ok, "sha256": "9" * 64}, True, CAND)[0] == FAIL
-    assert confirm.evaluate_resolve({**ok, "url": URL.replace("b1342", "b1307")}, True, CAND)[0] == FAIL
+    assert confirm.evaluate_resolve({**ok, "sha256": "9" * 64}, False, CAND, "gfx103X")[0] == FAIL
+    assert confirm.evaluate_resolve({"url": None, "sha256": None}, False, CAND, "gfx103X")[0] == FAIL
+    assert confirm.evaluate_resolve({**ok, "sha256": None}, True, CAND, "gfx103X")[0] == FAIL
+    assert confirm.evaluate_resolve({**ok, "sha256": "9" * 64}, True, CAND, "gfx103X")[0] == FAIL
+    assert confirm.evaluate_resolve({**ok, "url": URL.replace("b1342", "b1307")}, True, CAND, "gfx103X")[0] == FAIL
+
+
+def test_resolve_expects_the_asset_of_the_measured_family():
+    rdna4 = URL.replace("gfx103X", "gfx120X")
+    cand = dataclasses.replace(CAND, rocm_assets={
+        **CAND.rocm_assets, "llama-b1342-windows-rocm-gfx120X-x64.zip": "5" * 64})
+    assert confirm.evaluate_resolve({"url": rdna4, "sha256": "5" * 64}, True, cand, "gfx120X")[0] == PASS
+    status, detail = confirm.evaluate_resolve({"url": URL, "sha256": "2" * 64}, True, cand, "gfx120X")
+    assert status == FAIL and "gfx120X" in detail, "the gfx103X asset is not what a gfx120X card installs"
+    status, detail = confirm.evaluate_resolve({"url": rdna4, "sha256": "5" * 64}, True, CAND, "gfx120X")
+    assert status == FAIL and "no llama-b1342-windows-rocm-gfx120X-x64.zip asset" in detail
 
 
 INSTALL_OK = {"exit_code": None, "exception": None, "marker": {"backend": "amd-rocm", "build": "b1342-cpu-b11513"},
@@ -832,7 +858,7 @@ def test_an_exception_after_a_failed_check_keeps_the_fail(world):
     assert code == 1 and r["verdict"] == "FAIL" and "late" in r["uncaught"]
 
 
-def test_a_box_without_an_amd_gfx103x_gpu_is_inconclusive_and_spends_nothing(world):
+def test_a_box_without_an_amd_rocm_capable_gpu_is_inconclusive_and_spends_nothing(world):
     stages = Stages(world.work, world.cand)
     stages.over["hw"] = confirm.ChildResult(0, {
         **stages.hw(world.work), "vendors": ["nvidia"], "gpu_names": "nvidia rtx", "amd_gfx_family": ""}, "")
