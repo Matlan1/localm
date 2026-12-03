@@ -1812,9 +1812,8 @@ ws     ::= [ \t\n\r]*
         A ``<tool_call>`` whose body opens with ``<function=`` (the native
         format) ends where ``tool_formats.parse_native_calls`` reads the call
         to end (with *schemas*, typed values read by their JSON), so a
-        ``</tool_call>`` inside one of its values does not end the hidden part;
-        a call read from a repeated parameter (``NativeCall.repeated``) right
-        after it is hidden with it. loop.py's post-parse "assistant_text" correction stays
+        ``</tool_call>`` inside one of its values does not end the hidden part.
+        loop.py's post-parse "assistant_text" correction stays
         the GUI backstop for any shape this misses.
 
         Yields (token, is_hidden) pairs where is_hidden=True means the token
@@ -1923,12 +1922,6 @@ ws     ::= [ \t\n\r]*
             if not (found.calls and found.calls[0].start == 0):
                 return -1
             call = found.calls[0]
-            for later in found.calls[1:]:
-                if not (later.repeated and later.start == call.end):
-                    break
-                call = later
-            if call.end in (found.unfinished_at, *found.malformed):
-                return -1
             if not call.tagged and not call.raw.endswith(_TC_CLOSE):
                 rest = haystack[call.end:].lstrip(" \t\r\n")
                 if _TC_CLOSE.startswith(rest):
