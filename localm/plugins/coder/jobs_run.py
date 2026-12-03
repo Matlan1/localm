@@ -190,8 +190,12 @@ def remember(agent, cwd, setting: str, scope: str) -> tuple[bool, str]:
     if scope == "project":
         try:
             set_project_choice(cwd, setting)
-        except (OSError, ValueError) as e:
-            return False, f" The choice for this project could not be saved: {e}."
+        except (OSError, ValueError):
+            from localm.debuglog import logger
+            logger.warning("coder: the background-job choice for project %s could not "
+                           "be saved", cwd, exc_info=True)
+            return False, (" The choice for this project could not be saved; "
+                           "the server's log has the cause.")
         return True, f" From now on this project {_setting_words(setting)}."
     return False, ""
 

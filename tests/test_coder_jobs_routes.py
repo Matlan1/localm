@@ -714,6 +714,33 @@ def test_a_corrupt_choices_file_is_left_alone_and_the_answer_still_applies(
         assert session.holds_job_card()
 
 
+@pytest.mark.parametrize("error", [OSError("disk detail Z:\\secret\\store-7f3a"),
+                                   ValueError("value detail 7f3a")])
+def test_an_unwritable_store_gives_a_fixed_note_with_no_exception_text(
+        app, tmp_path, monkeypatch, caplog, error):
+    from localm.plugins.coder import job_choices
+
+    def _boom(cwd, value):
+        raise error
+
+    monkeypatch.setattr(job_choices, "set_project_choice", _boom)
+    with TestClient(app) as client, caplog.at_level(logging.WARNING):
+        _sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        for url, body in ((f"/api/coder/jobs/{job_id}/disposition",
+                           {"disposition": "keep", "scope": "project"}),
+                          (f"/api/coder/jobs/{job_id}/stop", {"scope": "project"})):
+            r = client.post(url, headers=OWNER, json=body)
+            assert r.status_code == 200, r.text
+            assert "7f3a" not in r.text, "exception text reached the response"
+            answer = r.json()["answer"]
+            assert answer["remembered"] is False
+            assert answer["note"] == ("The choice for this project could not be saved; "
+                                      "the server's log has the cause.")
+    assert any("7f3a" in (rec.exc_text or "") or "7f3a" in rec.getMessage()
+               for rec in caplog.records), "the cause did not reach the log"
+
+
 def test_a_key_without_coder_full_cannot_give_a_scoped_answer(app, tmp_path):
     from localm.plugins.coder import job_choices
     with TestClient(app) as client:
