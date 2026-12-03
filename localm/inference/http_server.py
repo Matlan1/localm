@@ -6116,6 +6116,16 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         # misattribution is discoverable instead of silent.
         _dbg_swallow("could not disarm crash guard on shutdown; next boot may "
                      "misreport this intentional stop as a crash", level="warning")
+    # Last: every record the sessions and jobs above wrote has landed, so the
+    # server's own audit file ends with its "session ended" record. The
+    # exit that follows does not run the server's lifespan shutdown, which
+    # would close it otherwise.
+    try:
+        if _session_recorder is not None:
+            _session_recorder.close()
+    except Exception:
+        _dbg_swallow("audit log close during shutdown failed; the server audit "
+                     "trail may lack its end record", level="warning")
 
 
 def _announce_stopping() -> None:

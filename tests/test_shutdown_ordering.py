@@ -269,3 +269,25 @@ def test_a_follow_up_run_started_as_the_first_ends_is_waited_on_too(
         late = [r for r in records if '"follow-up"' in r]
         assert late, "the follow-up run's record was lost"
         assert '"session ended"' in records[-1]
+
+
+def test_the_server_audit_file_closes_after_the_coder_sessions_and_jobs(monkeypatch):
+    from localm.plugins.coder import background, sessions as coder_sessions
+
+    order = []
+
+    class _Recorder:
+        def close(self):
+            order.append("audit")
+
+    monkeypatch.setattr(hs, "_session_recorder", _Recorder())
+    monkeypatch.setattr(hs, "_engines", {})
+    monkeypatch.setattr(hs, "_engine", None)
+    monkeypatch.setattr(background, "terminate_all_for_exit",
+                        lambda: order.append("jobs") or 0)
+    monkeypatch.setattr(coder_sessions, "close_all_for_exit",
+                        lambda *a, **k: order.append("sessions") or 0)
+
+    hs._shutdown_teardown()
+
+    assert order == ["jobs", "sessions", "audit"]
