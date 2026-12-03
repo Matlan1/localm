@@ -954,7 +954,7 @@ Result arrives in <tool_result>, then continue."""
 _LLAMA3_SPECIAL_RE = re.compile(
     r"<\|(?:start_header_id|end_header_id|eot_id|eom_id|python_tag|begin_of_text"
     r"|end_of_text|finetune_right_pad_id|reserved_special_token_\d{1,3})\|>")
-_LLAMA3_TAG = "<|python_tag|>"
+_LLAMA3_TAG_TOKEN = "<|python_tag|>"
 _LLAMA3_THINK_OPEN = "<think>"
 _LLAMA3_THINK_CLOSE = "</think>"
 # The opening of a call as the model writes it: the optional tag, then an
@@ -983,7 +983,7 @@ class Llama3JsonFormat(ToolFormat):
     ``parser.parse_tool_calls`` and asked about every time."""
 
     name = TOOL_FORMAT_LLAMA3_JSON
-    openers = (_LLAMA3_TAG, "{")
+    openers = (_LLAMA3_TAG_TOKEN, "{")
     closers = ("}",)
     lazy_reads_tools = True
 
@@ -1201,8 +1201,8 @@ def read_llama3_call(text: str) -> Llama3Reading:
         i = _past_ws(text, close + len(_LLAMA3_THINK_CLOSE))
     start = i
     tag_ws_ok = True
-    if text.startswith(_LLAMA3_TAG, i):
-        j = i + len(_LLAMA3_TAG)
+    if text.startswith(_LLAMA3_TAG_TOKEN, i):
+        j = i + len(_LLAMA3_TAG_TOKEN)
         i = _past_ws(text, j)
         tag_ws_ok = i - j <= _LLAMA3_TAG_WS
     head = _LLAMA3_NAME_HEAD_RE.match(text, i)
