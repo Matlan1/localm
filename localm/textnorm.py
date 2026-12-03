@@ -973,10 +973,12 @@ _THINK_TAG_RE = re.compile(r"</?think>")
 
 class LoneThinkClose:
     """Finds, in an answer text streamed piece by piece (its think blocks
-    already split off), each ``</think>`` that no ``<think>`` opened and that
-    stands outside code: a model whose template opens its reasoning for it, or
-    that left its opening marker out, ends its reasoning with such a close, so
-    the answer text before it is reasoning.
+    already split off), each ``</think>`` that no ``<think>`` opened, that
+    starts its line and that stands outside code: a model whose template opens
+    its reasoning for it, or that left its opening marker out, ends its
+    reasoning with such a close (Gemma 4's ``<channel|>`` scrubs to one on a
+    line of its own), so the answer text before it is reasoning. A close
+    written within a line of text is a mention of the tag.
 
     :meth:`feed` returns the piece as ``(text, lone)`` parts in order: text
     parts with ``lone`` False, and each lone close as its tag with ``lone``
@@ -988,11 +990,15 @@ class LoneThinkClose:
         self._buf = ""
         self._code = _CodeState()
         self._open = False
+        self._line_start = True   # only blanks since the last line break
 
     def _text(self, text: str, out: list[tuple[str, bool]]) -> None:
         if text:
             out.append((text, False))
             self._code.advance(text)
+            rest = text.rstrip(" \t")
+            if rest:
+                self._line_start = rest.endswith("\n")
 
     def feed(self, piece: str) -> list[tuple[str, bool]]:
         self._buf += piece
@@ -1012,11 +1018,12 @@ class LoneThinkClose:
             elif tag == _THINK_OPEN:
                 self._open = True
                 self._text(tag, out)
-            elif self._open:
+            elif self._open or not self._line_start:
                 self._open = False
                 self._text(tag, out)
             else:
                 out.append((tag, True))
+                self._line_start = False
 
     def flush(self) -> list[tuple[str, bool]]:
         out: list[tuple[str, bool]] = []

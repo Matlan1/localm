@@ -560,14 +560,17 @@ function findThinkBlock(src, from) {
 
 /** A reply whose reasoning the model ended with a `</think>` it never opened
  *  (its template opens the reasoning for it, or it left the opening marker out):
- *  {think, rest} split at the last such close that stands outside code, before
- *  any `<think>`; null when there is none. Mirrors textnorm.LoneThinkClose. */
+ *  {think, rest} split at the last such close that starts its line and stands
+ *  outside code, before any `<think>`; null when there is none. A close within
+ *  a line of text is a mention. Mirrors textnorm.LoneThinkClose. */
 export function splitLoneClose(src) {
   const masked = maskCode(src);
   const opener = masked.indexOf("<think>");
   const head = opener < 0 ? masked : masked.slice(0, opener);
   const closes = [];
-  for (let i = head.indexOf("</think>"); i >= 0; i = head.indexOf("</think>", i + 8)) closes.push(i);
+  for (let i = head.indexOf("</think>"); i >= 0; i = head.indexOf("</think>", i + 8)) {
+    if (/^[ \t]*$/.test(src.slice(src.lastIndexOf("\n", i - 1) + 1, i))) closes.push(i);
+  }
   if (!closes.length) return null;
   let think = "";
   let last = 0;

@@ -2943,7 +2943,7 @@ ws     ::= [ \t\n\r]*
 
         def _show(parts: list[tuple[str, bool]]) -> None:
             for part, lone in parts:
-                if lone:
+                if lone and on_reasoning_end is not None:
                     on_reasoning_end()
                 elif part:
                     on_token(part)

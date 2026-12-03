@@ -2102,3 +2102,88 @@ def test_a_reset_session_asks_about_a_loose_call_again(tmp_path):
     agent.reset()
     agent.run_task("create a.txt")
     assert len(backend.checks) == 2
+
+
+# --- a call in the reasoning, and a call that cannot succeed ----------------
+
+_PLAN = ('The user wants check_winner. I should call '
+         '`{"name": "patch_file", "args": {"path": "...", "diff": "..."}}` to do it.\n')
+
+
+def test_a_placeholder_call_in_the_reasoning_is_never_offered(tmp_path):
+    """Gemma 4 finetunes end their reasoning with a lone close and describe the
+    call they are about to make there, its values written as '...'."""
+    (tmp_path / "a.py").write_text("x = 1\n")
+    person = _Person()
+    backend = _Backend([_PLAN + "</think>\nI will patch it.", "Not done yet."])
+    agent = _agent(tmp_path, backend, confirm_handler=person, auto_approve=False)
+    agent.run_task("add check_winner to a.py")
+    assert person.asked == []
+    assert backend.checks == []
+    assert (tmp_path / "a.py").read_text() == "x = 1\n"
+    said = "\n".join(_texts(agent, "assistant"))
+    assert "</think>" not in said and "I should call" not in said
+
+
+@pytest.mark.parametrize("value", ["...", " … ", "....."])
+def test_a_placeholder_value_of_a_loose_call_is_answered(tmp_path, value):
+    person = _Person()
+    reply = "Writing.\n" + _loose("write_file", path="a.txt", content=value)
+    backend = _Backend([reply, "Stopped."])
+    agent = _agent(tmp_path, backend, confirm_handler=person, auto_approve=False)
+    agent.run_task("create a.txt")
+    assert person.asked == [] and backend.checks == []
+    assert not (tmp_path / "a.txt").exists()
+    assert any("holds only '...'" in t for t in _texts(agent, "user"))
+
+
+def test_a_call_in_the_reasoning_with_real_values_is_still_asked_about(tmp_path):
+    person = _Person(answer=False)
+    plan = ('I should call `{"name": "write_file", "args": {"path": "a.txt", '
+            '"content": "1"}}` now.\n</think>\nWriting.')
+    agent = _agent(tmp_path, _Backend([plan, "Not written."]), confirm_handler=person,
+                   auto_approve=False)
+    agent.run_task("create a.txt")
+    assert person.asked == [("write_file", True)]
+
+
+def test_a_stub_body_written_as_a_call_keeps_its_ellipsis(tmp_path):
+    (tmp_path / "a.py").write_text("def f():\n    ...\n")
+    reply = _xml("edit_file", path="a.py", old="...", new="return 1")
+    agent = _agent(tmp_path, _Backend([reply, "Done."]))
+    agent.run_task("implement f in a.py")
+    assert (tmp_path / "a.py").read_text() == "def f():\n    return 1\n"
+
+
+DOOMED_WRITES = [
+    ("patch_file", {"path": "a.txt",
+                    "diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-zzz\n+y\n"}),
+    ("patch_file", {"path": "gone.txt", "diff": "--- a/gone.txt\n+++ b/gone.txt\n"}),
+    ("patch_file", {"path": "../outside.txt", "diff": "-a\n+b\n"}),
+    ("write_file", {"path": "../outside.txt", "content": "x"}),
+]
+
+
+@pytest.mark.parametrize("name,args", DOOMED_WRITES)
+def test_a_write_that_cannot_succeed_is_answered_not_asked_about(tmp_path, name, args):
+    from localm.plugins.coder.tools.files import tool_patch_file, tool_write_file
+    (tmp_path / "a.txt").write_text("one\n")
+    person = _Person()
+    agent = _agent(tmp_path, _Backend([_xml(name, **args), "It cannot be done."]),
+                   confirm_handler=person, auto_approve=False)
+    agent.run_task("change the file")
+    own = {"patch_file": tool_patch_file, "write_file": tool_write_file}[name](tmp_path, **args)
+    assert person.asked == []
+    assert own.ok is False and own.output.splitlines()[0] in _texts(agent, "user")[1]
+    assert (tmp_path / "a.txt").read_text() == "one\n"
+
+
+def test_a_patch_that_can_succeed_is_still_asked_about(tmp_path):
+    (tmp_path / "a.txt").write_text("one\n")
+    person = _Person()
+    diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
+    agent = _agent(tmp_path, _Backend([_xml("patch_file", path="a.txt", diff=diff), "Done."]),
+                   confirm_handler=person, auto_approve=False)
+    agent.run_task("change a.txt")
+    assert person.asked == [("patch_file", False)]
+    assert (tmp_path / "a.txt").read_text() == "two\n"
