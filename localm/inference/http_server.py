@@ -5968,6 +5968,21 @@ def _cancel_generations_for_exit() -> None:
                      "(non-fatal); a reply may be cut by the unload", level="warning")
 
 
+def _generation_clear_wait_s() -> float:
+    """The seconds a stop waits for cancelled generations to clear: one clear when
+    a loaded engine has a request in flight, none otherwise."""
+    from localm import instances as _instances
+    busy = any(e.loaded and _has_requests_in_flight(e) for e in list(_engines.values()))
+    return _instances.EXIT_GENERATION_CLEAR_S if busy else 0.0
+
+
+def _register_exit_steps() -> None:
+    from localm import instances as _instances
+    _instances.register_extra_wait("_cancel_generations_for_exit", _generation_clear_wait_s)
+
+
+_register_exit_steps()
+
 def _discard_held_media() -> None:
     """Delete the generated media held for this run, once nothing that writes it is
     left."""

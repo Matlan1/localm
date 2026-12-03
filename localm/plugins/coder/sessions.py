@@ -1623,18 +1623,17 @@ def stop_all_live_sessions() -> int:
 def exit_extra_wait_s() -> float:
     """The seconds a stop needs beyond ``instances.STOP_TIMEOUT_S`` while coder
     sessions are live: their lessons are distilled before the model unloads.
-    0.0 with no live session. Includes the generation clear
-    (``instances.EXIT_GENERATION_CLEAR_S``) that follows."""
+    0.0 with no live session."""
     with _live_managers_lock:
         managers = list(_live_managers)
     if not any(m.snapshot() for m in managers):
         return 0.0
-    return _EXIT_LESSON_BUDGET_S + _instances.EXIT_GENERATION_CLEAR_S
+    return _EXIT_LESSON_BUDGET_S
 
 
 from localm import instances as _instances  # noqa: E402
 
-_instances.register_extra_wait(exit_extra_wait_s)
+_instances.register_extra_wait("close_all_for_exit", exit_extra_wait_s)
 
 
 def close_all_for_exit(timeout_s: Optional[float] = None,

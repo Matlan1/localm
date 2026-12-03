@@ -186,19 +186,73 @@ def test_several_sessions_distil_together_inside_one_budget(tmp_path, monkeypatc
         assert took < 1.4, "the lessons were distilled one after another"
 
 
-def test_the_stop_waits_long_enough_for_every_step_before_the_unload(
+def _live_exit_steps(tmp_path, monkeypatch, client, app):
+    from types import SimpleNamespace
+
+    from localm import jobmanager
+    from localm.media import comfy_client
+    from localm.plugins.coder import background
+
+    child = SimpleNamespace(poll=lambda: None)
+    job = SimpleNamespace(status="running", _proc=child)
+    manager = SimpleNamespace(_lock=threading.RLock(), _jobs={"j": job})
+    monkeypatch.setattr(jobmanager, "_MANAGERS", [manager])
+    monkeypatch.setattr(background, "_registry",
+                        SimpleNamespace(running=lambda: [object()]))
+    monkeypatch.setattr(comfy_client, "_spawned_procs", {"http://x": object()})
+    busy = _Busy("busy-model", [])
+    monkeypatch.setattr(hs, "_engines", {"busy-model": busy})
+    _open_session(client, app, _dir(tmp_path / "p"))
+    residency.unregister_cancel("busy-model", busy.cancelled)
+
+
+def test_the_stop_reply_counts_every_step_that_runs_before_the_unload(
         tmp_path, monkeypatch):
+    from localm import jobmanager
+    from localm.media import comfy_client
+    from localm.plugins.coder import background
+
     app, _home = _coder_app(tmp_path, monkeypatch)
     monkeypatch.setattr(hs, "_engine", None)
     with TestClient(app) as client:
-        _open_session(client, app, _dir(tmp_path / "p"))
-        extra = instances.extra_wait_s()
-        covered = instances.STOP_TIMEOUT_S + extra
+        _live_exit_steps(tmp_path, monkeypatch, client, app)
+        per_step = {
+            "terminate_children_for_exit": jobmanager.exit_budget_s(),
+            "terminate_all_for_exit": background.exit_budget_s(),
+            "close_all_for_exit": coder_sessions.exit_extra_wait_s(),
+            "stop_all_spawned_comfy": comfy_client.exit_budget_s(),
+            "_cancel_generations_for_exit": hs._generation_clear_wait_s(),
+        }
+        assert set(per_step) == set(instances.counted_steps())
+        assert all(v > 0 for v in per_step.values()), per_step
+        assert instances.extra_wait_s() == pytest.approx(sum(per_step.values()))
+        reply = type("R", (), {"json": staticmethod(
+            lambda: {"exit_wait_s": instances.extra_wait_s()})})()
+        waited = instances.shutdown_wait(reply)
 
-    steps = (0.25 + coder_sessions._EXIT_CLOSE_BUDGET_S
-             + coder_sessions._EXIT_LESSON_BUDGET_S
-             + instances.EXIT_GENERATION_CLEAR_S)
-    assert steps < covered
+    in_base = 0.25 + coder_sessions._EXIT_CLOSE_BUDGET_S
+    assert in_base <= instances.STOP_TIMEOUT_S
+    assert waited >= instances.STOP_TIMEOUT_S + sum(per_step.values())
+
+
+def test_a_step_added_to_the_teardown_without_a_counted_wait_fails_here():
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(hs._shutdown_teardown))
+    stop = None
+    for node in ast.walk(tree):
+        if isinstance(node, ast.For) and "_engines" in ast.dump(node.iter):
+            stop = node.lineno
+            break
+    assert stop is not None, "the engine unload loop moved"
+    steps = {alias.name for node in ast.walk(tree)
+             if isinstance(node, ast.ImportFrom) and node.lineno < stop
+             for alias in node.names}
+    free = {"MEDIA_CLOSING", "instances", "logger"}
+    assert steps - free <= set(instances.counted_steps()), (
+        steps - free - set(instances.counted_steps()))
+    assert "_cancel_generations_for_exit" in instances.counted_steps()
 
 
 def test_a_session_closing_after_the_lessons_were_abandoned_starts_none(

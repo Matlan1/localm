@@ -1380,3 +1380,16 @@ def terminate_all_for_exit() -> int:
     with _registry_lock:
         reg = _registry
     return reg.shutdown_all() if reg is not None else 0
+
+
+def exit_budget_s() -> float:
+    """The seconds ending the background jobs running now can take at exit: a
+    graceful wait, then a hard one, per job."""
+    with _registry_lock:
+        reg = _registry
+    return 0.0 if reg is None else len(reg.running()) * 2 * _KILL_GRACE
+
+
+from localm import instances as _instances  # noqa: E402
+
+_instances.register_extra_wait("terminate_all_for_exit", exit_budget_s)

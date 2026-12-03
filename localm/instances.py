@@ -563,37 +563,55 @@ STOP_TIMEOUT_S = 10.0
 #: unloads the model.
 EXIT_GENERATION_CLEAR_S = 1.0
 
-_extra_wait_providers: list = []
+_extra_wait_providers: dict = {}
 
 
-def register_extra_wait(provider) -> None:
-    """Add *provider*, a callable returning the seconds a stop needs beyond
-    ``STOP_TIMEOUT_S`` right now (0.0 for none), to the stop reply's ``wait_s``."""
-    if provider not in _extra_wait_providers:
-        _extra_wait_providers.append(provider)
+def register_extra_wait(step: str, provider) -> None:
+    """Count the exit step *step* in the stop: *provider* returns the seconds that
+    step can take right now beyond ``STOP_TIMEOUT_S`` (0.0 for none). The stop
+    reply's ``wait_s`` is the sum, so ``localm stop`` never ends the process while
+    a step is still inside its own budget."""
+    _extra_wait_providers[step] = provider
+
+
+def counted_steps() -> frozenset:
+    """The names of the exit steps counted by ``extra_wait_s``."""
+    return frozenset(_extra_wait_providers)
 
 
 def extra_wait_s() -> float:
-    """The seconds every registered provider adds to a stop's wait."""
+    """The seconds every counted exit step can take right now."""
     total = 0.0
-    for provider in list(_extra_wait_providers):
+    for step, provider in list(_extra_wait_providers.items()):
         try:
             total += float(provider())
         except Exception:
             from localm.debuglog import logger
-            logger.warning("a stop wait provider failed; its wait is not added",
-                           exc_info=True)
+            logger.warning("the stop wait of %s could not be read; it is not added",
+                           step, exc_info=True)
     return total
+
+
+#: The most a stop waits for the exit steps the server counted (``extra_wait_s``).
+MAX_EXIT_STEPS_WAIT_S = 300.0
+
+
+def _reply_seconds(reply, key: str, cap: float) -> float:
+    try:
+        seconds = float(reply.json()[key])
+    except (AttributeError, ValueError, KeyError, TypeError, RecursionError):
+        return 0.0
+    return min(cap, max(0.0, seconds))
 
 
 def shutdown_wait(reply) -> float:
     """How many seconds to wait for the server whose ``POST /v1/server/shutdown``
-    answered *reply* (a ``requests.Response``): ``STOP_TIMEOUT_S``, and the
-    ``wait_s`` it says it needs for private generations (60 at most)."""
-    try:
-        return STOP_TIMEOUT_S + min(60.0, max(0.0, float(reply.json()["wait_s"])))
-    except (AttributeError, ValueError, KeyError, TypeError, RecursionError):
-        return STOP_TIMEOUT_S
+    answered *reply* (a ``requests.Response``): ``STOP_TIMEOUT_S``, the ``wait_s``
+    it says it needs for private generations (60 at most), and the
+    ``exit_wait_s`` it says its exit steps need (``MAX_EXIT_STEPS_WAIT_S`` at
+    most)."""
+    return (STOP_TIMEOUT_S + _reply_seconds(reply, "wait_s", 60.0)
+            + _reply_seconds(reply, "exit_wait_s", MAX_EXIT_STEPS_WAIT_S))
 
 
 def kill_pid(pid: int, *, timeout: float = STOP_TIMEOUT_S,
