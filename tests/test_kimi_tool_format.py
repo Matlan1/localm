@@ -206,6 +206,13 @@ class TestSectionCalls:
         assert [(c.name, c.always_ask) for c in got] == [
             ("read_file", True), ("run_shell", True), ("run_shell", True)]
 
+    def test_no_call_after_text_before_a_call_end_runs_unasked(self):
+        raw = (SB + CB + "functions.read_file:0" + AB + '{"path": "a"} junk' + CE
+               + one("run_shell", {"command": "ls"}, 1) + SE)
+        got = calls_of(raw)
+        assert [(c.name, c.always_ask) for c in got] == [
+            ("read_file", True), ("run_shell", True)]
+
     def test_a_header_after_text_between_two_calls_is_asked(self):
         raw = SB + one("read_file", {"path": "a.py"}) + " and " + \
             one("run_shell", {"command": "ls"}, 1) + SE
@@ -271,6 +278,13 @@ class TestQuotedCallsNeverRun:
                '{"command": "ls"}}\n</tool_call>')
         [c] = calls_of(raw)
         assert c.always_ask
+
+    def test_a_fence_inside_a_call_s_values_does_not_hide_a_later_section(self):
+        raw = (section(one("write_file", {"path": "a.md", "content": "```py\nx = 1\n"}))
+               + "Now I run it." + section(one("run_shell", {"command": "ls"})))
+        got = calls_of(raw)
+        assert content_of(raw).count("<tool_call>") == 2
+        assert ran(got) == [("run_shell", {"command": "ls"})]
 
     def test_a_backtick_in_the_reasoning_does_not_hide_the_section(self):
         raw = "<think>use `ls</think>" + section(one("run_shell", {"command": "ls"}))

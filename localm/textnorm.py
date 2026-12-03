@@ -1033,8 +1033,9 @@ class ThinkSplitter:
 
     def in_code(self) -> bool:
         """True when the next character of the answer text fed so far, which is
-        not a backtick, stands in code; False inside a reasoning block."""
-        return not self._in_think and self._code.in_code()
+        not a backtick, stands in code. Reasoning is no answer text, so it
+        never opens code."""
+        return self._code.in_code()
 
     def _skip(self, n: int) -> None:
         self._buf = self._buf[n:]
