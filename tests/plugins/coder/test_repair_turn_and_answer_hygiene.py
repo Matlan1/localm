@@ -251,7 +251,6 @@ def test_the_json_and_qwen_reminders_are_unchanged():
 
 def test_a_harmony_session_s_reminder_names_no_tags(tmp_path, monkeypatch):
     from localm.model_manager import capabilities as caps
-    monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "gpt-oss", tf.BATCH_BOTH)
     loose = FENCE + "json\n" + json.dumps(
         {"name": "write_file", "args": {"path": "a.txt", "content": "1"}}) + "\n" + FENCE
     backend = _Backend(["Writing.\n" + loose, "Done."])

@@ -512,3 +512,71 @@ def test_the_forced_and_choice_llama3_grammars_run(llama3_check):
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
         True, True, False, True, True, True, False, False, True, True]
+
+
+#  Kimi (K2, Kimi-Linear): the section and call markers are single control
+#  tokens, as in the Kimi-Linear vocabulary.
+
+KI = tf.KIMI_K2
+_KIMI_CONTROL = ("<|tool_calls_section_begin|>", "<|tool_calls_section_end|>",
+                 "<|tool_call_begin|>", "<|tool_call_argument_begin|>", "<|tool_call_end|>",
+                 "<|im_end|>", "<|im_assistant|>", "<|im_middle|>")
+
+
+@pytest.fixture(scope="module")
+def kimi_check(tmp_path_factory):
+    return _checker(tmp_path_factory, _KIMI_CONTROL)
+
+
+def _k(name: str, args: str, i: int = 0) -> str:
+    return (f"<|tool_call_begin|>functions.{name}:{i}<|tool_call_argument_begin|>{args}"
+            "<|tool_call_end|>")
+
+
+def _ks(*calls: str) -> str:
+    return "<|tool_calls_section_begin|>" + "".join(calls) + "<|tool_calls_section_end|>"
+
+
+def test_the_lazy_kimi_grammar_holds_every_call_of_a_section(kimi_check):
+    tools = _registry_tools()
+    lazy, triggers = KI.lazy_grammar(tools), KI.triggers([t.name for t in tools])
+    assert lazy != gbnf.TOOL_CALLS_KIMI
+    write = json.dumps({"path": "calc/stats.py", "content": 'def mean(v):\n    """M."""\n'})
+    read = _k("read_file", '{"path": "a.py"}')
+    cases = [
+        _ks(read),
+        "I will read it first." + _ks(read),
+        _ks(_k("write_file", write), _k("run_shell", '{"command": "python a.py"}', 1)),
+        "<|tool_calls_section_begin|>\n" + read + "\n<|tool_calls_section_end|>",
+        "Run " + _k("run_shell", '{"command": "ls"}'),
+        "Just an answer.",
+        _ks(_k("rm_rf", '{"path": "a"}')),
+        _ks(_k("read_file", '{"offset": 1}')),
+        _ks('<|tool_call_begin|>read_file:0<|tool_call_argument_begin|>{"path": "a"}'
+            "<|tool_call_end|>"),
+        _ks(read) + " and more",
+    ]
+    got = kimi_check([(lazy, text, triggers) for text in cases])
+    assert all(r["valid"] for r in got), got
+    for r in got[:6]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[6:9]:
+        assert not r["accepted"], (r, got)
+    assert got[9]["taken"] < got[9]["of"], got
+
+
+def test_the_forced_and_choice_kimi_grammars_run(kimi_check):
+    tools = _registry_tools()
+    forced, choice = KI.forced_grammar(tools), KI.choice_grammar(tools)
+    only_a = KI.choice_grammar(tools, with_b=False)
+    read = _ks(_k("read_file", '{"path": "a.py"}'))
+    got = kimi_check([
+        (forced, read), (forced, "<think>x</think>\n" + read), (forced, "Hi"),
+        (choice, "A"), (choice, "<think>x</think>B"), (choice, read), (choice, "C"),
+        (only_a, "B"),
+        (gbnf.TOOL_CALLS_KIMI_AFTER_THINK, _ks(_k("any_name", '{"x": [1]}'))),
+        (gbnf.TOOL_CALLS_KIMI, _ks(_k("any_name", "{}")), gbnf.KIMI_CALL_TRIGGERS),
+    ])
+    assert all(r["valid"] for r in got), got
+    assert [r["accepted"] and r["can_end"] for r in got] == [
+        True, True, False, True, True, True, False, False, True, True]

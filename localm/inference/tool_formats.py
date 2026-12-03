@@ -16,6 +16,12 @@
 ``llama3_json``      ``{"name": ..., "parameters": {...}}`` as the whole reply,
                      optionally after ``<|python_tag|>``, the format Llama 3.1,
                      3.2 and 3.3 templates teach.
+``kimi_k2``          a tool-call section ``<|tool_calls_section_begin|>
+                     <|tool_call_begin|>functions.NAME:0<|tool_call_argument_begin|>
+                     {...}<|tool_call_end|>...<|tool_calls_section_end|>`` ending
+                     the reply, the format Kimi K2 and Kimi-Linear templates
+                     teach, read as the engine writes it into the reply (a
+                     ``<tool_call>`` block with ``"arguments"`` per call).
 
 Each format supplies the tool-use prompt block, example calls, the lazy and
 forced grammars, the rendering of a call for history, the progress labels and
@@ -43,16 +49,16 @@ from localm.inference.json_schema_grammar import (
 )
 from localm.inference.tool_calling import Tool
 from localm.model_manager.capabilities import (
-    TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_LLAMA3_JSON, TOOL_FORMAT_QWEN3_CODER_XML,
-    TOOL_FORMATS,
+    TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_KIMI_K2, TOOL_FORMAT_LLAMA3_JSON,
+    TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
 )
 
 __all__ = [
     "TOOL_FORMAT_JSON", "TOOL_FORMAT_QWEN3_CODER_XML", "TOOL_FORMAT_HARMONY",
-    "TOOL_FORMAT_LLAMA3_JSON", "TOOL_FORMATS",
+    "TOOL_FORMAT_LLAMA3_JSON", "TOOL_FORMAT_KIMI_K2", "TOOL_FORMATS",
     "SETTING_AUTO", "SETTING_VALUES", "ResolvedFormat", "resolve_tool_format",
-    "ToolFormat", "JsonFormat", "QwenXmlFormat", "HarmonyFormat", "Llama3JsonFormat", "JSON",
-    "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "Llama3Reading", "read_llama3_call",
+    "ToolFormat", "JsonFormat", "QwenXmlFormat", "HarmonyFormat", "Llama3JsonFormat", "KimiFormat",
+    "JSON", "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "KIMI_K2", "Llama3Reading", "read_llama3_call",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
     "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
     "read_choice", "apply_choice", "ambiguity_note", "atomic_edit_groups",
@@ -67,31 +73,30 @@ SETTING_VALUES = (SETTING_AUTO, TOOL_FORMAT_JSON)
 SOURCE_OVERRIDE = "override"
 SOURCE_TEMPLATE = "template"
 SOURCE_UNKNOWN = "unknown"
-SOURCE_FAMILY = "family"
 
-# The model families measured with their native format, each by the markers
-# its model names carry (lower case, matched as substrings of
-# ``model_family.family_text``).
-NATIVE_FAMILY_MARKERS: dict[str, tuple[str, ...]] = {
-    "qwen3-coder": ("qwen3-coder", "qwen3_coder", "qwen3coder"),
-    "qwen3.5": ("qwen3.5", "qwen3_5", "qwen35"),
-    "nanbeige": ("nanbeige",),
-    "gpt-oss": ("gpt-oss", "gpt_oss", "gptoss"),
-    "llama3": ("llama-3", "llama3", "llama_3"),
-}
-# The families whose native format passed the measurement in
-# dev-notes, mapped to how the native prompt asks for several edits in one
-# reply: BATCH_EDIT_FILE (several edit_file calls), BATCH_EDIT_FILES (one
-# edit_files call) or BATCH_BOTH. A native template of any other family runs
-# in json under "auto".
+# How a native prompt asks for several edits in one reply: BATCH_EDIT_FILE
+# (several edit_file calls), BATCH_EDIT_FILES (one edit_files call) or
+# BATCH_BOTH.
 BATCH_BOTH = "both"
 BATCH_EDIT_FILE = "edit_file"
 BATCH_EDIT_FILES = "edit_files"
-NATIVE_PASSED_FAMILIES: dict[str, str] = {"gpt-oss": BATCH_BOTH}
+# The model families with a native format, each by the markers its model names
+# carry (lower case, matched as substrings of ``model_family.family_text``),
+# and how its native prompt asks for several edits. A model of no family listed
+# here asks BATCH_BOTH.
+NATIVE_FAMILIES: dict[str, tuple[tuple[str, ...], str]] = {
+    "qwen3-coder": (("qwen3-coder", "qwen3_coder", "qwen3coder"), BATCH_BOTH),
+    "qwen3.5": (("qwen3.5", "qwen3_5", "qwen35"), BATCH_BOTH),
+    "nanbeige": (("nanbeige",), BATCH_BOTH),
+    "gpt-oss": (("gpt-oss", "gpt_oss", "gptoss"), BATCH_BOTH),
+    "llama3": (("llama-3", "llama3", "llama_3"), BATCH_EDIT_FILES),
+    "kimi": (("kimi",), BATCH_BOTH),
+}
 
 
 def native_family(model: str) -> Optional[str]:
-    """The measured family *model* (a model name) belongs to, or None."""
+    """The family of ``NATIVE_FAMILIES`` *model* (a model name) belongs to,
+    or None."""
     from localm.inference.model_family import family_text
     try:
         text = family_text(model).lower()
@@ -101,7 +106,7 @@ def native_family(model: str) -> Optional[str]:
                      "its family is read from the name as given", model,
                      type(e).__name__, e)
         text = (model or "").lower()
-    for family, markers in NATIVE_FAMILY_MARKERS.items():
+    for family, (markers, _batch) in NATIVE_FAMILIES.items():
         if any(m in text for m in markers):
             return family
     return None
@@ -127,15 +132,13 @@ def resolve_tool_format(setting: Any, detected: Optional[str],
     """The format for a session from the ``coder_tool_format`` *setting* and the
     format *detected* from the model's template (``None`` when unknown).
 
-    ``"json"`` always wins. ``"auto"`` takes *detected* when it is one of
-    ``TOOL_FORMATS``, else json. Any other setting value is read as ``"auto"``
-    and named in ``note``.
+    ``"json"`` always wins. ``"auto"`` takes *detected* whenever it is one of
+    ``TOOL_FORMATS``, each a format localm reads natively, else json. Any other
+    setting value is read as ``"auto"`` and named in ``note``.
 
-    With *model* (the model's name), a detected native format is taken only
-    when the model's family (:func:`native_family`) is one of
-    ``NATIVE_PASSED_FAMILIES``; otherwise the result is json with source
-    ``"family"`` and a ``note`` naming why. ``batch`` is then the family's way
-    to ask for several edits."""
+    ``batch`` is the way the native prompt of *model*'s family
+    (:func:`native_family`, ``NATIVE_FAMILIES``) asks for several edits;
+    ``BATCH_BOTH`` for a model of no listed family, or with no *model*."""
     note = ""
     if setting == TOOL_FORMAT_JSON:
         return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_OVERRIDE)
@@ -143,17 +146,9 @@ def resolve_tool_format(setting: Any, detected: Optional[str],
         note = (f"coder_tool_format is {setting!r}, which is not one of "
                 f"{', '.join(SETTING_VALUES)}; it is read as {SETTING_AUTO!r}")
     if detected in TOOL_FORMATS:
-        if model is None or detected == TOOL_FORMAT_JSON:
-            return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note)
-        family = native_family(model)
-        batch = NATIVE_PASSED_FAMILIES.get(family or "")
-        if batch is None:
-            why = (f"the {family} family has not passed the native-format measurement"
-                   if family else "the model belongs to no family measured in the "
-                   "native format")
-            gate = (f"the template teaches {detected}, but {why}, so json is used")
-            return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_FAMILY,
-                                  "; ".join(n for n in (note, gate) if n))
+        family = (native_family(model)
+                  if model is not None and detected != TOOL_FORMAT_JSON else None)
+        batch = NATIVE_FAMILIES[family][1] if family else BATCH_BOTH
         return ResolvedFormat(str(detected), SOURCE_TEMPLATE, note, batch)
     return ResolvedFormat(TOOL_FORMAT_JSON, SOURCE_UNKNOWN, note)
 
@@ -241,6 +236,13 @@ class ToolFormat:
     def render_call(self, name: str, args: dict) -> str:
         """The call as it is stored in, and sent back as, conversation history."""
         raise NotImplementedError
+
+    def join_calls(self, first: str, then: str) -> Optional[str]:
+        """*first* and *then*, two calls rendered by :meth:`render_call` with
+        only white space between them, as the one text the template writes for
+        both; None when the format writes them apart (the white space between
+        them stays)."""
+        return None
 
     def owns(self, raw: str) -> bool:
         """Whether the call text *raw* is already written in this format."""
@@ -1235,12 +1237,221 @@ def read_llama3_call(text: str) -> Llama3Reading:
     return replace(opening, end=obj_end, name=obj["name"], args=obj["parameters"])
 
 
+#  The kimi_k2 format
+
+_KIMI_TOOL_BLOCK = f"""\
+{_HEAD}To call tools, end your reply with your tool-call section. Each call in
+it is functions.TOOL_NAME:INDEX followed by its arguments as one JSON object,
+INDEX counting the calls of the reply from 0. Each tool below shows its call
+that way.
+
+Only calls in that section run. A call written as text in your answer, in a
+code block or in your reasoning does not run without an extra check.
+
+You will receive each result, then continue. You may call several tools in one
+section, and more tools in later turns."""
+
+_KIMI_TOOL_BLOCK_SMALL = f"""\
+{_HEAD}Call tools in the tool-call section at the end of your reply: each call
+is functions.TOOL_NAME:INDEX and its arguments as one JSON object. Result
+arrives in <tool_result>, then continue."""
+
+# Distinct tool sets whose Kimi grammars are kept.
+_MAX_KIMI_GRAMMARS = 16
+_KIMI_SECTION_BEGIN = "<|tool_calls_section_begin|>"
+_KIMI_SECTION_END = "<|tool_calls_section_end|>"
+_KIMI_CALL_BEGIN = "<|tool_call_begin|>"
+_KIMI_ARGS_BEGIN = "<|tool_call_argument_begin|>"
+_KIMI_CALL_END = "<|tool_call_end|>"
+# The id of the call that starts a rendered section, up to its index.
+_KIMI_CALL_INDEX_RE = re.compile(r"^(<\|tool_call_begin\|>functions\.[A-Za-z0-9_.-]{1,64}):\d+")
+
+
+class KimiFormat(ToolFormat):
+    """Kimi K2 and Kimi-Linear: the calls of a reply stand in a tool-call
+    section that ends it, ``<|tool_calls_section_begin|><|tool_call_begin|>
+    functions.NAME:0<|tool_call_argument_begin|>{...}<|tool_call_end|>...
+    <|tool_calls_section_end|>``, after the reply's text.
+
+    The engine rewrites each call of a section into the reply text as
+    ``<tool_call>\\n{"name": NAME, "arguments": {...}}\\n</tool_call>``
+    (``textnorm``), and only one where a call of the section starts; a call
+    written without its section becomes a bare call object. That rewritten
+    form is what this format reads and shortens; history renders each call
+    back as a section, as the template writes it; the grammars hold what the
+    model writes before the rewrite. A session in this format reads replies
+    with ``parse_tool_calls(..., kimi=True)``."""
+
+    name = TOOL_FORMAT_KIMI_K2
+    openers = (_TC_OPEN,)
+    closers = (_TC_CLOSE,)
+    lazy_reads_tools = True
+
+    def __init__(self) -> None:
+        self._grammars: dict[tuple, str] = {}
+
+    def prompt_block(self, family: str) -> str:
+        if family == "small":
+            return _KIMI_TOOL_BLOCK_SMALL
+        return _KIMI_TOOL_BLOCK
+
+    def catalogue_example(self, name: str, args: dict) -> str:
+        return f"functions.{name}:0 {json.dumps(args, ensure_ascii=False)}"
+
+    def example(self, name: str, args: dict) -> str:
+        return self.catalogue_example(name, args)
+
+    def placeholder(self, name: str = "TOOL_NAME", *, filled: bool = False) -> str:
+        args = '{"PARAM": "VALUE"}' if filled else "{...}"
+        return f"functions.{name}:0 {args}"
+
+    def args_place(self) -> str:
+        return "inside the one JSON object of arguments"
+
+    def inline_example(self) -> str:
+        return self.placeholder()
+
+    def likely_fault(self) -> str:
+        return "its arguments were likely not one valid JSON object"
+
+    def args_phrase(self) -> str:
+        return "its arguments as one valid JSON object"
+
+    def call_rule(self) -> str:
+        return ("Write every call in the tool-call section at the end of your reply, as "
+                + self.inline_example()
+                + ": a call written as JSON in your reply text is only run after an "
+                "extra check, and its arguments are not held to the tool's schema.")
+
+    def value_rule(self) -> str:
+        return ('The arguments must be one valid JSON object: write a multi-line '
+                '"content" as a single double-quoted string with \\n escapes.')
+
+    def render_call(self, name: str, args: dict) -> str:
+        """The call as the template writes it, a section of one call: history
+        shows the model its own calls in its own format. A ``<|`` inside the
+        arguments is written ``<\\u007c``, so no value forms a marker."""
+        body = json.dumps(args).replace("<|", "<\\u007c")
+        return (f"{_KIMI_SECTION_BEGIN}{_KIMI_CALL_BEGIN}functions.{name}:0"
+                f"{_KIMI_ARGS_BEGIN}{body}{_KIMI_CALL_END}{_KIMI_SECTION_END}")
+
+    def owns(self, raw: str) -> bool:
+        return raw.startswith(_KIMI_SECTION_BEGIN)
+
+    def join_calls(self, first: str, then: str) -> Optional[str]:
+        """One section holding the calls of the sections *first* and *then*,
+        each call numbered in it from 0."""
+        if not (first.endswith(_KIMI_SECTION_END) and then.startswith(_KIMI_SECTION_BEGIN)
+                and then.endswith(_KIMI_SECTION_END)):
+            return None
+        index = first.count(_KIMI_CALL_BEGIN)
+        inner = _KIMI_CALL_INDEX_RE.sub(rf"\g<1>:{index}",
+                                        then[len(_KIMI_SECTION_BEGIN):-len(_KIMI_SECTION_END)],
+                                        count=1)
+        return first[:-len(_KIMI_SECTION_END)] + inner + _KIMI_SECTION_END
+
+    def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
+        """The grammar from a section or call opening on
+        (``gbnf.KIMI_CALL_TRIGGERS``): calls of *tools*, each one's arguments
+        held to its schema, then the end of the section and of the reply.
+        ``gbnf.TOOL_CALLS_KIMI`` (any name, any JSON object) when *tools* is
+        empty or their schemas give no usable grammar (logged)."""
+        return self._grammar(tools, forced=False)
+
+    def triggers(self, tool_names: Sequence[str] = (), *,
+                 reasoning: Optional[bool] = None) -> list[str]:
+        return list(gbnf.KIMI_CALL_TRIGGERS)
+
+    def forced_grammar(self, tools: Sequence[Tool]) -> str:
+        return self._grammar(tools, forced=True)
+
+    def _grammar(self, tools: Sequence[Tool], *, forced: bool) -> str:
+        from localm.inference.backends.base import InvalidGrammarError
+        usable = [t for t in tools if _IDENT_RE.match(t.name)]
+        fallback = gbnf.TOOL_CALLS_KIMI_AFTER_THINK if forced else gbnf.TOOL_CALLS_KIMI
+        if not usable:
+            return fallback
+        try:
+            key = (forced, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
+                                                     default=str)) for t in usable))
+        except (TypeError, ValueError, RecursionError):
+            key = None
+        kept = self._grammars.get(key) if key is not None else None
+        if kept is not None:
+            return kept
+        try:
+            grammar = _kimi_grammar(usable, forced=forced)
+            gbnf.check_grammar_structure(grammar)
+        except (SchemaGrammarError, InvalidGrammarError) as e:
+            _log_info("coder: the tools' schemas gave no usable Kimi grammar (%s); "
+                      "a call's arguments are not held to them", e)
+            return fallback
+        if key is not None:
+            if len(self._grammars) >= _MAX_KIMI_GRAMMARS:
+                self._grammars.clear()
+            self._grammars[key] = grammar
+        return grammar
+
+    def progress_name(self, pending: str) -> str:
+        return JsonFormat.progress_name(JSON, pending)
+
+    def progress_target(self, pending: str) -> str:
+        return JsonFormat.progress_target(JSON, pending)
+
+    def targets(self, text: str) -> list[str]:
+        return JsonFormat.targets(JSON, text)
+
+    def shorten_args(self, text: str, limit: int = 400, keep: int = 120) -> str:
+        return JsonFormat.shorten_args(JSON, text, limit, keep)
+
+
+def _kimi_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
+    """The Kimi call grammar for *tools* (each name an identifier): calls in a
+    section, or written without one, each naming one tool with its arguments
+    held to that tool's schema, loosened of what the compiler cannot enforce.
+    A tool whose schema cannot be compiled takes any JSON object (logged).
+    Lazy (*forced* False): from the trigger on; forced: an optional reasoning
+    block, then a section. Raises SchemaGrammarError when the compiled
+    schemas pass the grammar size limit."""
+    comp = _Compiler(None)
+    alts: list[str] = []
+    notes: list[str] = []
+    for i, tool in enumerate(tools):
+        args = ""
+        params = tool.parameters
+        if isinstance(params, dict) and params:
+            loosened, dropped, error = loosen_schema(params)
+            if loosened is not None:
+                try:
+                    _Compiler(None).visit(loosened, "k-try")
+                except SchemaGrammarError as exc:
+                    loosened, error = None, exc
+            if loosened is None:
+                notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
+                             "any JSON object is accepted")
+            else:
+                args = comp.visit(loosened, f"k-args-{i}")
+                if dropped:
+                    notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
+        if not args:
+            args = comp.prim("object-any")
+        alts.append(f"{literal(tool.name)} {gbnf.KIMI_ARGS} {args}")
+    for note in notes:
+        _log_info("tools: %s", note)
+    top = [f"k-call ::= {gbnf.KIMI_HEAD} ({' | '.join(alts)}) {gbnf.KIMI_TAIL}"]
+    rendered = comp.render("opt-think k-ws k-section" if forced else "k-section | k-bare")
+    root, _, rest = rendered.partition("\n")
+    return (root + "\n" + "\n".join(top) + "\n" + gbnf.KIMI_RULES
+            + (gbnf.OPT_THINK_RULES if forced else "") + rest)
+
+
 JSON = JsonFormat()
 QWEN3_CODER_XML = QwenXmlFormat()
 HARMONY = HarmonyFormat()
 LLAMA3_JSON = Llama3JsonFormat()
+KIMI_K2 = KimiFormat()
 _FORMATS: dict[str, ToolFormat] = {f.name: f for f in (JSON, QWEN3_CODER_XML, HARMONY,
-                                                        LLAMA3_JSON)}
+                                                        LLAMA3_JSON, KIMI_K2)}
 
 
 _NATIVE_BY_BATCH = {b: (QWEN3_CODER_XML if b == BATCH_BOTH else QwenXmlFormat(b))
@@ -2066,14 +2277,27 @@ def atomic_edit_groups(calls: Sequence[Any], *, tool: str = "edit_file",
 def rerender_calls(text: str, calls: Sequence[tuple[int, int, str, dict]],
                    fmt: ToolFormat) -> str:
     """*text* with each call ``(start, end, name, args)`` that *fmt* does not
-    own replaced by ``fmt.render_call(name, args)``. A call already written in
-    *fmt* stays byte-identical. Spans must not overlap."""
+    own replaced by ``fmt.render_call(name, args)``; two such calls with only
+    white space between them become ``fmt.join_calls`` of both when the format
+    joins them. A call already written in *fmt* stays byte-identical. Spans
+    must not overlap."""
     out: list[str] = []
     pos = 0
+    last = -1       # out index of the last call rendered here, -1 when owned
     for start, end, name, args in sorted(calls, key=lambda c: c[0]):
         raw = text[start:end]
-        out.append(text[pos:start])
-        out.append(raw if fmt.owns(raw) else fmt.render_call(name, args))
+        gap = text[pos:start]
         pos = end
+        if fmt.owns(raw):
+            out += [gap, raw]
+            last = -1
+            continue
+        new = fmt.render_call(name, args)
+        joined = fmt.join_calls(out[last], new) if last >= 0 and not gap.strip() else None
+        if joined is not None:
+            out[last] = joined
+            continue
+        out += [gap, new]
+        last = len(out) - 1
     out.append(text[pos:])
     return "".join(out)

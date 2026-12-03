@@ -2295,18 +2295,24 @@ ws     ::= [ \t\n\r]*
         ``grammar_closed`` when it was made under the JSON call grammar and not
         cut (``_reply_cut``): that grammar may end the reply after the object of
         its last call, without the closing tag. ``llama3`` when the session
-        writes calls in the Llama 3 format."""
+        writes calls in the Llama 3 format, ``kimi`` when it writes them in a
+        Kimi tool-call section."""
         from localm.inference.tool_formats import TOOL_FORMAT_JSON
         grammar = getattr(self, "_reply_grammar", None)
         closed = (bool(grammar) and grammar[0] == TOOL_FORMAT_JSON
                   and not getattr(self, "_reply_cut", False))
         return {"schemas": self._call_schemas(), **self._reply_reading(),
-                "grammar_closed": closed}
+                "grammar_closed": closed, "kimi": self._kimi_session()}
 
     def _llama3_session(self) -> bool:
         """Whether this session writes calls in the Llama 3 format."""
         from localm.inference.tool_formats import TOOL_FORMAT_LLAMA3_JSON
         return self.tool_format.name == TOOL_FORMAT_LLAMA3_JSON
+
+    def _kimi_session(self) -> bool:
+        """Whether this session writes calls in a Kimi tool-call section."""
+        from localm.inference.tool_formats import TOOL_FORMAT_KIMI_K2
+        return self.tool_format.name == TOOL_FORMAT_KIMI_K2
 
     def _note_dropped_grammar(self) -> None:
         """Clear ``_reply_grammar`` when the backend reports that the reply just
@@ -2529,7 +2535,8 @@ ws     ::= [ \t\n\r]*
                   and self.tool_format.name == tf.TOOL_FORMAT_QWEN3_CODER_XML)
         calls = [c for c in parse_tool_calls(said, tool_names=names,
                                              schemas=self._call_schemas(), strict=forced,
-                                             llama3=self._llama3_session())
+                                             llama3=self._llama3_session(),
+                                             kimi=self._kimi_session())
                  if not c.lenient and not c.in_reasoning]
         if not calls or _closer_outside(said, calls):
             return "", []
@@ -3093,7 +3100,8 @@ ws     ::= [ \t\n\r]*
             settled = self.__dict__.get("_settled_calls", {}).get(content)
             if settled is None:
                 from ..parser import parse_tool_calls
-                calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY))
+                calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY),
+                                         kimi=fmt.name == tf.TOOL_FORMAT_KIMI_K2)
                 if any(c.native is not None and c.native.open_reading for c in calls):
                     calls = []
             else:

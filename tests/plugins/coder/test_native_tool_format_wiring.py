@@ -3,8 +3,8 @@
 prompt, the grammars, the parser, the stream hider, the history sent back, an
 ambiguous native call (the model chooses A, B or a rewrite before a write runs)
 and a group of native edit_file calls (applied all or none, one undo step).
-A model of a family that has not passed the native measurement stays on json,
-and the json path stays what it was."""
+On auto a model whose template teaches a format localm reads runs in that
+format; the json setting keeps json, and the json path stays what it was."""
 
 from __future__ import annotations
 
@@ -55,12 +55,6 @@ def _make_agent(tmp_path: Path, signals=(tf.TOOL_FORMAT_QWEN3_CODER_XML, False, 
         return Agent(backend=backend, cwd=tmp_path, **kwargs)
 
 
-@pytest.fixture
-def native_family(monkeypatch):
-    """The Qwen3-Coder family has passed the native measurement."""
-    monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "qwen3-coder", tf.BATCH_BOTH)
-
-
 def _run(agent, task: str, replies: list[str]) -> str:
     it = itertools.chain(replies, itertools.repeat("Done."))
     with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(it)):
@@ -73,14 +67,41 @@ def _sent(agent) -> list[str]:
 
 #  Q1: the format a session runs in
 
-class TestFamilyGate:
-    def test_a_native_template_of_a_family_that_has_not_passed_stays_json(self):
+class TestAutoIsNative:
+    def test_a_native_template_runs_its_format_on_auto(self):
         r = tf.resolve_tool_format("auto", tf.TOOL_FORMAT_QWEN3_CODER_XML, model=CODER_MODEL)
-        assert (r.name, r.source) == ("json", "family")
-        assert "qwen3-coder family has not passed" in r.note
+        assert (r.name, r.source, r.note, r.batch) == (
+            "qwen3_coder_xml", "template", "", tf.BATCH_BOTH)
 
-    def test_a_family_that_passed_runs_native_with_its_batch_shape(self, monkeypatch):
-        monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "qwen3.5", tf.BATCH_EDIT_FILE)
+    @pytest.mark.parametrize("fmt,model,batch", [
+        (tf.TOOL_FORMAT_QWEN3_CODER_XML, "Qwen3.5-9B-Q6_K", tf.BATCH_BOTH),
+        (tf.TOOL_FORMAT_QWEN3_CODER_XML, "Nanbeige4.2-3B-Q4_K_M", tf.BATCH_BOTH),
+        (tf.TOOL_FORMAT_HARMONY, "gpt-oss-20b-MXFP4", tf.BATCH_BOTH),
+        (tf.TOOL_FORMAT_LLAMA3_JSON, "Llama-3.3-8B-Instruct", tf.BATCH_EDIT_FILES),
+        (tf.TOOL_FORMAT_KIMI_K2, "Kimi-Linear-48B-A3B-Instruct", tf.BATCH_BOTH),
+        (tf.TOOL_FORMAT_QWEN3_CODER_XML, "my-model", tf.BATCH_BOTH),
+        (tf.TOOL_FORMAT_KIMI_K2, None, tf.BATCH_BOTH),
+    ])
+    def test_every_format_localm_reads_runs_on_auto(self, fmt, model, batch):
+        r = tf.resolve_tool_format("auto", fmt, model=model)
+        assert (r.name, r.source, r.batch) == (fmt, "template", batch)
+        assert tf.get_format(r.name, r.batch).name == fmt
+
+    def test_every_detected_format_has_a_reader(self):
+        from localm.model_manager import capabilities as caps
+        for fmt in caps.TOOL_FORMATS:
+            assert tf.get_format(fmt).name == fmt
+            assert tf.resolve_tool_format("auto", fmt, model="m").name == fmt
+
+    @pytest.mark.parametrize("detected", [None, "json", "some_other_format"])
+    @pytest.mark.parametrize("model", [CODER_MODEL, "Meta-Llama-3.1-8B-Instruct"])
+    def test_a_template_with_no_native_format_runs_json(self, detected, model):
+        r = tf.resolve_tool_format("auto", detected, model=model)
+        assert (r.name, r.batch) == ("json", tf.BATCH_BOTH)
+
+    def test_a_family_s_batch_shape_comes_from_its_entry(self, monkeypatch):
+        monkeypatch.setitem(tf.NATIVE_FAMILIES, "qwen3.5",
+                            (tf.NATIVE_FAMILIES["qwen3.5"][0], tf.BATCH_EDIT_FILE))
         r = tf.resolve_tool_format("auto", tf.TOOL_FORMAT_QWEN3_CODER_XML,
                                    model="Qwen3.5-9B-Q6_K")
         assert (r.name, r.source, r.batch) == ("qwen3_coder_xml", "template", "edit_file")
@@ -88,12 +109,10 @@ class TestFamilyGate:
             "several edit_file calls") == 1
         assert "edit_files" not in tf.get_format(r.name, r.batch).prompt_block("default")
 
-    def test_a_model_of_no_measured_family_stays_json(self, native_family):
-        r = tf.resolve_tool_format("auto", tf.TOOL_FORMAT_QWEN3_CODER_XML, model="my-model")
-        assert (r.name, r.source) == ("json", "family")
-
-    def test_json_wins_over_a_passed_family(self, native_family):
-        r = tf.resolve_tool_format("json", tf.TOOL_FORMAT_QWEN3_CODER_XML, model=CODER_MODEL)
+    @pytest.mark.parametrize("fmt", [tf.TOOL_FORMAT_QWEN3_CODER_XML, tf.TOOL_FORMAT_HARMONY,
+                                     tf.TOOL_FORMAT_LLAMA3_JSON, tf.TOOL_FORMAT_KIMI_K2])
+    def test_the_json_setting_wins_over_every_native_format(self, fmt):
+        r = tf.resolve_tool_format("json", fmt, model=CODER_MODEL)
         assert (r.name, r.source) == ("json", "override")
 
     def test_families_are_read_from_the_name(self):
@@ -104,8 +123,8 @@ class TestFamilyGate:
 
 
 class TestSessionFormat:
-    def test_a_passed_family_turns_the_session_native_and_rebuilds_the_prompt(
-            self, tmp_path, native_family):
+    def test_a_native_template_turns_the_session_native_and_rebuilds_the_prompt(
+            self, tmp_path):
         agent = _make_agent(tmp_path)
         assert agent.tool_format is J and "<function=" not in agent._system_prompt
         assert agent._refresh_tool_format() is True
@@ -118,18 +137,19 @@ class TestSessionFormat:
             "tool_format", f"tool-call format qwen3_coder_xml for {CODER_MODEL} "
                            "(source: template)")
 
-    def test_without_the_gate_the_session_stays_json_and_the_prompt_untouched(self, tmp_path):
+    def test_the_json_setting_keeps_the_session_json_and_the_prompt_untouched(self, tmp_path):
         agent = _make_agent(tmp_path)
         before = agent._system_prompt
-        agent._refresh_tool_format()
+        with patch("localm.config.load_config", return_value={"coder_tool_format": "json"}):
+            agent._refresh_tool_format()
         assert agent.tool_format is J and agent._system_prompt == before
 
-    def test_a_backend_without_signals_runs_json(self, tmp_path, native_family):
+    def test_a_backend_without_signals_runs_json(self, tmp_path):
         agent = _make_agent(tmp_path, signals=None)
         agent._refresh_tool_format()
         assert agent.tool_format is J
 
-    def test_a_model_switch_to_a_json_model_switches_back(self, tmp_path, native_family):
+    def test_a_model_switch_to_a_json_model_switches_back(self, tmp_path):
         agent = _make_agent(tmp_path)
         agent._refresh_tool_format()
         agent.backend.tool_format_signals.return_value = ("json", True, "Qwen3-8B")
@@ -147,7 +167,7 @@ class TestGrammars:
         agent._refresh_tool_format()
         return agent
 
-    def test_the_lazy_grammar_and_triggers_are_the_format_s(self, tmp_path, native_family):
+    def test_the_lazy_grammar_and_triggers_are_the_format_s(self, tmp_path):
         pair = self._agent(tmp_path, False)._tool_call_grammar()
         assert pair is not None
         grammar, triggers = pair
@@ -155,13 +175,13 @@ class TestGrammars:
         assert triggers[0] == gbnf.TOOL_CALL_TRIGGER and len(triggers) == 2
         assert "write_file" in triggers[1]
 
-    def test_a_reasoning_template_arms_only_the_wrapper_trigger(self, tmp_path, native_family):
+    def test_a_reasoning_template_arms_only_the_wrapper_trigger(self, tmp_path):
         pair = self._agent(tmp_path, True)._tool_call_grammar()
         assert pair is not None
         assert pair[1] == [gbnf.TOOL_CALL_TRIGGER]
 
     def test_the_forced_grammar_is_native_and_the_reply_is_read_strictly(
-            self, tmp_path, native_family):
+            self, tmp_path):
         agent = self._agent(tmp_path, False)
         agent._force_tool_grammar = True
         kw = agent._llm_kwargs()
@@ -305,7 +325,7 @@ class TestHistory:
         assert agent._build_messages()[1] is msg
 
     def test_a_native_session_rewrites_a_json_call_and_keeps_its_own_byte_identical(
-            self, tmp_path, native_family):
+            self, tmp_path):
         agent = _make_agent(tmp_path)
         agent._refresh_tool_format()
         own = "Writing.\n" + _write('q = "\\n"\n')
@@ -896,7 +916,7 @@ class TestStoppedReplies:
                                   strict=True) == -1
 
     def test_a_reply_made_under_the_native_grammar_keeps_its_result_line(
-            self, tmp_path, native_family):
+            self, tmp_path):
         agent, order = self._agent(tmp_path)
         agent._refresh_tool_format()
         value = "head = 1" + _TAIL.replace("rest = 1", "<tool_response>\nok")

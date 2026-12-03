@@ -58,8 +58,7 @@ class TestDetection:
         assert tf.native_family(MODEL) == "gpt-oss"
         assert tf.native_family("openai/gpt_oss-120b") == "gpt-oss"
 
-    def test_gpt_oss_has_passed_so_auto_runs_harmony(self):
-        assert tf.NATIVE_PASSED_FAMILIES["gpt-oss"] == tf.BATCH_BOTH
+    def test_auto_runs_harmony(self):
         r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_HARMONY, model=MODEL)
         assert (r.name, r.source, r.note, r.batch) == ("harmony", "template", "", "both")
         assert tf.resolve_tool_format("json", caps.TOOL_FORMAT_HARMONY, model=MODEL).name \
@@ -84,14 +83,7 @@ class TestDetection:
                  if c.args[0] == "tool_format"]
         assert notes[-1] == f"tool-call format harmony for {MODEL} (source: template)"
 
-    def test_without_the_family_auto_stays_json(self, monkeypatch):
-        monkeypatch.delitem(tf.NATIVE_PASSED_FAMILIES, "gpt-oss")
-        r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_HARMONY, model=MODEL)
-        assert r.name == tf.TOOL_FORMAT_JSON and r.source == "family"
-        assert "harmony" in r.note and "gpt-oss" in r.note
-
-    def test_a_passed_family_runs_harmony(self, monkeypatch):
-        monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "gpt-oss", tf.BATCH_BOTH)
+    def test_any_gpt_oss_model_runs_harmony_and_json_still_wins(self):
         r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_HARMONY, model=MODEL)
         assert (r.name, r.source) == ("harmony", "template")
         assert tf.get_format(r.name, r.batch) is H
@@ -360,7 +352,6 @@ class TestGrammars:
 
 def _agent(tmp_path: Path, monkeypatch):
     from localm.plugins.coder.agent import Agent
-    monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "gpt-oss", tf.BATCH_BOTH)
     backend = MagicMock()
     backend.model_id = MODEL
     backend.native_tools = False

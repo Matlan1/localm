@@ -185,7 +185,7 @@ REAL_MODELS = {
     "Qwen3VL-8B-Instruct-Q4_K_M.gguf": (caps.TOOL_FORMAT_JSON, False),
     "gpt-oss-20b-MXFP4.gguf": (caps.TOOL_FORMAT_HARMONY, True),
     "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q8_K_P.gguf": (caps.TOOL_FORMAT_JSON, True),
-    "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q2_K.gguf": (caps.TOOL_FORMAT_JSON, False),
+    "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q2_K.gguf": (caps.TOOL_FORMAT_KIMI_K2, False),
     "Llama3.3-8B-Instruct-Thinking-Heretic-Uncensored-Claude-4.5-Opus-High-Reasoning.i1-Q6_K.gguf":
         (caps.TOOL_FORMAT_LLAMA3_JSON, False),
     "Mistral-Nemo-Instruct-2407-12B-Thinking-M-Claude-Opus-High-Reasoning.i1-Q6_K.gguf":

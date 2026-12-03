@@ -347,6 +347,50 @@ TOOL_CALLS_LLAMA3_AFTER_THINK = ("root ::= opt-think l3-ws l3-tag? l3-call\n"
                                  + _LLAMA3_ANY_CALL + OPT_THINK_RULES)
 
 
+#  Tool-call grammars (Kimi K2, Kimi-Linear)
+
+# Kimi calls stand in a tool-call section that ends the assistant message:
+# <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
+# <|tool_call_argument_begin|>{...}<|tool_call_end|>...<|tool_calls_section_end|>.
+# The template writes the message's text before the section, so the section
+# trigger fires wherever the section begins; the call trigger takes a call
+# written without its section. From the trigger on (capture group 1), every
+# call names a tool and holds its arguments to that tool's schema, and after
+# the section only the end of generation is allowed.
+KIMI_CALL_TRIGGERS = (r"(<\|tool_calls_section_begin\|>[\s\S]*)",
+                      r"(<\|tool_call_begin\|>[\s\S]*)")
+
+# The parts of a Kimi call around one tool's name and arguments.
+KIMI_HEAD = r'"<|tool_call_begin|>functions."'
+KIMI_ARGS = r'":" k-idx "<|tool_call_argument_begin|>"'
+KIMI_TAIL = r'"<|tool_call_end|>"'
+KIMI_RULES = r"""k-section ::= "<|tool_calls_section_begin|>" k-ws k-call (k-ws k-call)* k-ws "<|tool_calls_section_end|>" k-ws
+k-bare ::= k-call (k-ws k-call)* k-ws ("<|tool_calls_section_end|>" k-ws)?
+k-idx ::= [0-9]{1,4}
+k-ws ::= [ \t\r\n]{0,3}
+"""
+
+_KIMI_ANY_CALL = r"""
+k-call ::= """ + KIMI_HEAD + r""" ident """ + KIMI_ARGS + r""" object """ + KIMI_TAIL + "\n" + r"""ident  ::= [A-Za-z0-9_.-]{1,64}
+object ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member ::= string ws ":" ws value
+value  ::= object | array | string | number | "true" | "false" | "null"
+array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
+string ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
+number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws     ::= ([ \t\n\r])*
+""".strip() + "\n" + KIMI_RULES
+
+# The lazy Kimi grammar when the tools' schemas give no usable grammar: calls
+# of any name whose arguments are any JSON object.
+TOOL_CALLS_KIMI = "root ::= k-section | k-bare\n" + _KIMI_ANY_CALL
+
+# TOOL_CALLS_KIMI used alone (no trigger): an optional reasoning block, then
+# one section. The fallback of a forced Kimi call.
+TOOL_CALLS_KIMI_AFTER_THINK = ("root ::= opt-think k-ws k-section\n"
+                               + _KIMI_ANY_CALL + OPT_THINK_RULES)
+
+
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is
