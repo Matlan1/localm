@@ -879,6 +879,8 @@ class _LoopMixin:
 
         def _parse_options(self) -> dict: ...
 
+        def _call_schemas(self) -> dict: ...
+
         def _llama3_session(self) -> bool: ...
 
         def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
@@ -1729,7 +1731,8 @@ class _LoopMixin:
         if not isinstance(reply, str):
             reply = ""
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
-        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names)
+        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names,
+                                                    schemas=self._call_schemas())
         text = text.strip()
         if not text or looks_like_tool_attempt(text, tool_names):
             if str(self._messages[-1].get("content", "")).startswith("[run ending]"):
@@ -1817,7 +1820,7 @@ class _LoopMixin:
                                                cut=self._reply_cut, **options)
         cut_at = invented_result_at(
             response, tool_names, strict=options["strict"],
-            bare_trigger=options["bare_trigger"],
+            bare_trigger=options["bare_trigger"], schemas=options["schemas"],
             llama3=options["llama3"]) if isinstance(response, str) else -1
         invented = cut_at >= 0
         if invented:
@@ -1854,7 +1857,8 @@ class _LoopMixin:
         session's format). A reply that ends in a call head that has not
         reached the tool's name is a call to "tool"."""
         return (unfinished_call(text, tool_names, cut=self._reply_cut,
-                                llama3=self._llama3_session())
+                                llama3=self._llama3_session(),
+                                schemas=self._call_schemas())
                 or ("tool" if call_head_fragment(text) else ""))
 
     def _raise_reply_limit(self) -> int:

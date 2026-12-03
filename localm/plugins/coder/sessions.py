@@ -192,8 +192,9 @@ def _tool_only_recap(calls: list, malformed: int) -> str:
     return f"({', '.join(parts)}, no other output)" if parts else ""
 
 
-def recap_rows(messages: list, tool_names: set) -> list:
-    """Readable feed rows summarising a saved conversation.
+def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) -> list:
+    """Readable feed rows summarising a saved conversation; *schemas* types the
+    values of a native call as the agent read them.
 
     One row per user/assistant message with surviving prose, tool-call markup
     removed. Tool-result envelopes and steering notes are dropped. A turn whose
@@ -213,7 +214,8 @@ def recap_rows(messages: list, tool_names: set) -> list:
         # wrapper, so a persisted ```json-fenced or bare-JSON call is removed
         # here too rather than surviving into the recap as fence markers or a
         # raw JSON blob.
-        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names)
+        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names,
+                                                  schemas=schemas)
         text = text.strip()
         if text.startswith("<tool_result") or "[user steering note" in text:
             continue
@@ -1061,7 +1063,7 @@ class CoderSession:
         # agent package lazily, at the point of use.
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
-        for row in recap_rows(self.agent._messages, tool_names):
+        for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
             self._push({"type": "history", "role": row["role"], "text": row["text"]})
         return True
 

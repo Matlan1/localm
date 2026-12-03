@@ -5,6 +5,7 @@ and message assembly. Mixed into Agent."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -126,12 +127,13 @@ def _call_targets(text: str) -> list[str]:
     return [t for _at, t in sorted(found, key=lambda x: x[0])]
 
 
-def _shorten_call_args(text: str) -> str:
+def _shorten_call_args(text: str, schemas: Optional[dict] = None) -> str:
     """*text*, an old assistant message, with every call argument value longer
-    than ``_MAX_KEPT_ARG_CHARS`` cut, in json and in the native format."""
+    than ``_MAX_KEPT_ARG_CHARS`` cut, in json and in the native format (its
+    values typed by *schemas*)."""
     from localm.inference import tool_formats as tf
     for fmt in (tf.QWEN3_CODER_XML, tf.JSON):
-        text = fmt.shorten_args(text, _MAX_KEPT_ARG_CHARS)
+        text = fmt.shorten_args(text, _MAX_KEPT_ARG_CHARS, schemas=schemas)
     return text
 
 # Requests from the user carried verbatim into every summary: the newest kept,
@@ -443,11 +445,14 @@ class _CallFloodGuard:
     ``_FLOOD_FIRST_COUNT`` closing tags stand in the reply, and again at each
     later closing tag (at every ``_FLOOD_COUNT_STEP`` after
     ``_FLOOD_EVERY_TAG`` counts). With *llama3* the calls are counted as a
-    Llama 3 session reads them."""
+    Llama 3 session reads them; *schemas* reads typed native values by their
+    JSON."""
 
-    def __init__(self, tool_names: set, *, llama3: bool = False) -> None:
+    def __init__(self, tool_names: set, *, llama3: bool = False,
+                 schemas: Optional[dict] = None) -> None:
         self._tool_names = tool_names
         self._llama3 = llama3
+        self._schemas = schemas
         self._seen = ""
         self._closers = 0
         self._next_count = _FLOOD_FIRST_COUNT
@@ -466,7 +471,7 @@ class _CallFloodGuard:
         from ..parser import parse_tool_calls
         try:
             calls = parse_tool_calls(self._seen, tool_names=self._tool_names,
-                                     llama3=self._llama3)
+                                     llama3=self._llama3, schemas=self._schemas)
         except Exception:
             _log.debug("call flood guard: the count failed", exc_info=True)
             return ""
@@ -506,11 +511,14 @@ class _RunawayGuard:
     """Spots a reply that has fallen into a loop inside an open tool call: a
     long run of blank characters, or one short unit repeated, with the call
     still unfinished. ``feed`` returns a reason once it sees one, else "".
-    With *llama3*, a Llama 3 call object that starts the reply is a call too."""
+    With *llama3*, a Llama 3 call object that starts the reply is a call too;
+    *schemas* reads typed native values by their JSON."""
 
-    def __init__(self, tool_names: set, *, llama3: bool = False) -> None:
+    def __init__(self, tool_names: set, *, llama3: bool = False,
+                 schemas: Optional[dict] = None) -> None:
         self._tool_names = tool_names
         self._llama3 = llama3
+        self._schemas = schemas
         self._blank = 0
         self._escape = False
         self._next_blank_check = _RUNAWAY_BLANK_CHARS
@@ -545,7 +553,8 @@ class _RunawayGuard:
 
     def _in_open_call(self) -> bool:
         try:
-            return bool(unfinished_call(self._seen, self._tool_names, llama3=self._llama3))
+            return bool(unfinished_call(self._seen, self._tool_names, llama3=self._llama3,
+                                        schemas=self._schemas))
         except Exception:
             _log.debug("runaway guard: call check failed", exc_info=True)
             return False
@@ -1018,11 +1027,12 @@ class _ContextMixin:
             msgs[i] = {**m, "content": "\n\n".join(stubs)}
             dropped += 1
         if cutoff is not None:
+            schemas = self._call_schemas()
             for i in range(cutoff):
                 m = msgs[i]
                 content = m.get("content", "")
                 if m.get("role") == "assistant" and isinstance(content, str):
-                    shortened = _shorten_call_args(content)
+                    shortened = _shorten_call_args(content, schemas)
                     if shortened != content:
                         msgs[i] = {**m, "content": shortened}
         if dropped:
@@ -1760,7 +1770,7 @@ ws     ::= [ \t\n\r]*
     _MAX_PENDING_FENCE_BODY = 2_000_000
 
     @classmethod
-    def _stream_hiding_tool_calls(cls, pieces, tool_names=None):
+    def _stream_hiding_tool_calls(cls, pieces, tool_names=None, schemas=None):
         """
         Yield displayable text tokens from a stream, silently buffering
         tool-call blocks so raw call syntax never hits the terminal or the
@@ -1804,14 +1814,15 @@ ws     ::= [ \t\n\r]*
 
         A ``<tool_call>`` whose body opens with ``<function=`` (the native
         format) ends where ``tool_formats.parse_native_calls`` reads the call
-        to end, so a ``</tool_call>`` inside one of its values does not end
-        the hidden part. loop.py's post-parse "assistant_text" correction stays
+        to end (with *schemas*, typed values read by their JSON), so a
+        ``</tool_call>`` inside one of its values does not end the hidden part.
+        loop.py's post-parse "assistant_text" correction stays
         the GUI backstop for any shape this misses.
 
         Yields (token, is_hidden) pairs where is_hidden=True means the token
         belongs to a tool-call block and should not be displayed.
         """
-        from localm.inference.tool_formats import parse_native_calls
+        from localm.inference.tool_formats import parse_native_calls, typed_json_open
         from ..parser import _object_end_from
         def _find_first(haystack, needles, offset=0):
             best = -1
@@ -1896,10 +1907,14 @@ ws     ::= [ \t\n\r]*
         def _native_end(haystack, closer):
             """Where the native call at the start of *haystack* ends: its end,
             or -1 while no valid reading of it has arrived (a closing tag inside
-            a value being written does not end it), or while a call without its
+            a value being written, or inside the JSON array or object a typed
+            value opened and has not closed, does not end it), or while a call
+            without its
             wrapper may still take a ``</tool_call>`` that has not fully
             arrived. The call is read again only when a *closer* arrived since
-            the last read (``native_seen``)."""
+            the last read (``native_seen``). Once the stream has ended
+            (``native_seen["final"]``), the call ends where the whole text
+            reads it to, open JSON or not."""
             if native_seen["tail"] >= 0:
                 end = native_seen["tail"]
                 rest = haystack[end:].lstrip(" \t\r\n")
@@ -1910,10 +1925,12 @@ ws     ::= [ \t\n\r]*
             native_seen["upto"] = len(haystack)
             if haystack.find(closer, fresh) < 0:
                 return -1
-            found = parse_native_calls(haystack, tool_names)
+            found = parse_native_calls(haystack, tool_names, schemas)
             if not (found.calls and found.calls[0].start == 0):
                 return -1
             call = found.calls[0]
+            if not native_seen["final"] and typed_json_open(call, haystack, schemas):
+                return -1
             if not call.tagged and not call.raw.endswith(_TC_CLOSE):
                 rest = haystack[call.end:].lstrip(" \t\r\n")
                 if _TC_CLOSE.startswith(rest):
@@ -1960,8 +1977,11 @@ ws     ::= [ \t\n\r]*
         names = frozenset(tool_names or ())
         # For the native call being hidden: how much of it _native_end has read,
         # and where it ended while a "</tool_call>" may still follow it.
-        native_seen = {"upto": 0, "tail": -1}
-        for piece in pieces:
+        native_seen = {"upto": 0, "tail": -1, "final": False}
+        for piece in itertools.chain(pieces, (None,)):
+            if piece is None:
+                native_seen.update(upto=0, final=True)
+                piece = ""
             buf += piece
             while True:
                 if not in_call and fence_state is None and bare_state is None:
@@ -2584,7 +2604,7 @@ ws     ::= [ \t\n\r]*
         from ..parser import calls_standing_in
         calls, unread = calls_standing_in(
             _without_tool_docs(str(text or "")),
-            set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+            set(_agent.TOOL_REGISTRY) - self.disabled_tools, self._call_schemas())
         self._foreign_unread |= unread
         for call in calls:
             known = self._foreign_calls.setdefault(call.name, [])
@@ -2640,15 +2660,16 @@ ws     ::= [ \t\n\r]*
         own tools nor the example localm writes for a foreign tool says."""
         from ..parser import calls_standing_in
         from .execution import _QUOTED, _UNREAD
+        schemas = self._call_schemas()
         calls, unread = calls_standing_in(
-            _without_tool_docs(str(self._system_prompt)), {call.name})
+            _without_tool_docs(str(self._system_prompt)), {call.name}, schemas)
         same = [c for c in calls if same_call(call, c)]
         if not same:
             return _UNREAD if unread else ""
         from ..prompts import build_system_prompt
         own, _unread = calls_standing_in(str(build_system_prompt(
             self.cwd, agent_name=self.name,
-            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name})
+            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name}, schemas)
         documented = [_comparable_args(c) for c in own]
         if any(_comparable_args(c) not in documented for c in same):
             return _QUOTED
@@ -2668,8 +2689,9 @@ ws     ::= [ \t\n\r]*
                 return _QUOTED
             if call.name in agent._foreign_unread:
                 reason = _UNREAD
+            schemas = agent._call_schemas()
             for text in agent._prompt_texts():
-                calls, unread = calls_standing_in(text, {call.name})
+                calls, unread = calls_standing_in(text, {call.name}, schemas)
                 if any(same_call(call, c) for c in calls):
                     return _QUOTED
                 if unread:
@@ -2818,6 +2840,7 @@ ws     ::= [ \t\n\r]*
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
         # hider hides are exactly the set parse_tool_calls will later execute.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        schemas = self._call_schemas()
 
         raw_stream = self.backend.chat_stream(
             messages, on_reasoning=_capture_reasoning, **status_kw,
@@ -2826,8 +2849,8 @@ ws     ::= [ \t\n\r]*
         def _tapped_stream():
             nonlocal stopped_early
             raw_seen = ""
-            guard = _RunawayGuard(tool_names, llama3=self._llama3_session())
-            flood = _CallFloodGuard(tool_names, llama3=self._llama3_session())
+            guard = _RunawayGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
+            flood = _CallFloodGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
             reading = self._reply_reading()
             for chunk in raw_stream:
                 raw_seen += chunk
@@ -2853,7 +2876,8 @@ ws     ::= [ \t\n\r]*
                     stopped_early = True
                     return
                 if ("<tool_res" in chunk or "<tool_res" in raw_seen[-60:]
-                        ) and invented_result_at(raw_seen, tool_names, **reading) >= 0:
+                        ) and invented_result_at(raw_seen, tool_names, **reading,
+                                                 schemas=schemas) >= 0:
                     self._invented_stop = stopped_early = True
                     return
                 if on_tool_progress is not None and len(raw_seen) - len(full) >= 12:
@@ -2870,6 +2894,7 @@ ws     ::= [ \t\n\r]*
             for piece, hidden in self._stream_hiding_tool_calls(
                 _tapped_stream(),
                 tool_names=tool_names,
+                schemas=schemas,
             ):
                 full += piece
                 if not hidden:
@@ -3121,6 +3146,7 @@ ws     ::= [ \t\n\r]*
             if settled is None:
                 from ..parser import parse_tool_calls
                 calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY),
+                                         schemas=self._call_schemas(),
                                          kimi=fmt.name == tf.TOOL_FORMAT_KIMI_K2)
                 if any(c.native is not None and c.native.open_reading for c in calls):
                     calls = []
