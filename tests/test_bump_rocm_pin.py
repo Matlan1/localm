@@ -17,6 +17,7 @@ Properties that make a scripted bump safe:
 from __future__ import annotations
 
 import copy
+import dataclasses
 import difflib
 import hashlib
 import importlib
@@ -399,6 +400,37 @@ def test_the_llama_bump_still_finds_its_own_block_after_a_rocm_rewrite(cand):
     assert len(list(llama._SHA_BLOCK_RE.finditer(new))) == 1
     assert old_block.group("entries") == new_block.group("entries")
     assert llama._PIN_RE.search(new).group(2) == llama._PIN_RE.search(REAL_PINS).group(2)
+
+
+def _pinned_at(tag: str, cpu_sha: str) -> str:
+    """REAL_PINS with _PINNED_TAG set to *tag* and the upstream block holding
+    that release's Windows CPU archive at *cpu_sha*."""
+    llama = _load("bump_llama_pin")
+    text = llama._PIN_RE.sub(lambda m: m.group(1) + tag + m.group(3), REAL_PINS)
+    m = llama._SHA_BLOCK_RE.search(text)
+    entry = f'{m.group("indent")}"llama-{tag}-bin-win-cpu-x64.zip": "{cpu_sha}",\n'
+    return text[:m.end()] + entry + text[m.end():]
+
+
+def test_a_cpu_tag_equal_to_the_llama_pin_is_held_once_and_handed_back(cand):
+    """When _ROCM_CPU_TAG becomes _PINNED_TAG, the CPU archive entry alone holds
+    that archive (no key is written twice); when the two part again, the
+    upstream block gets it back."""
+    llama = _load("bump_llama_pin")
+    name = f'"llama-{CPU_TAG}-bin-win-cpu-x64.zip"'
+    shared = bump.rewrite_pins(_pinned_at(CPU_TAG, "c" * 64), cand)
+    assert shared.count(name) == 1
+    assert f"llama-{CPU_TAG}-bin-win-cpu-x64.zip" in bump.read_pins(shared).cpu_table
+    assert name not in llama._SHA_BLOCK_RE.search(shared).group("entries")
+
+    later = dataclasses.replace(cand, cpu_tag="b99001", cpu_asset="llama-b99001-bin-win-cpu-x64.zip",
+                                cpu_sha256="d" * 64)
+    parted = bump.rewrite_pins(shared, later)
+    assert f'{name}: "{"c" * 64}",' in llama._SHA_BLOCK_RE.search(parted).group("entries")
+    assert parted.count(name) == 1 and parted.count('"llama-b99001-bin-win-cpu-x64.zip"') == 1
+
+    with pytest.raises(bump.Refused, match="release publishes"):
+        bump.rewrite_pins(_pinned_at(CPU_TAG, "e" * 64), cand)
 
 
 def test_the_currency_gate_reads_the_rewritten_tag(cand, tmp_path):

@@ -98,6 +98,8 @@ _MTP_SET_RE = re.compile(
     r'(?P<head>MTP_GRAPH_ARCHITECTURES = frozenset\(\{\n)'
     r'(?P<entries>(?:[ \t]+"[^"\n]+",\n)*)'
     r'(?P<tail>\}\))')
+_TABLE_RE = re.compile(r"^_PINNED_FALLBACK_SHA256 = \{\n(?P<body>.*?)^\}", re.M | re.S)
+_ENTRY_RE = re.compile(r'"([^"\n]+)": "([0-9a-f]{64})"')
 _MEASURED = "load + generate, measured"
 
 
@@ -279,7 +281,29 @@ def set_pin(setup_text: str, tag: str) -> str:
                          lambda m: m.group(1) + tag + m.group(3), "_PINNED_TAG")
 
 
+def _held_elsewhere(setup_text: str) -> dict:
+    """{asset name: sha256} of the _PINNED_FALLBACK_SHA256 entries outside the
+    upstream block (the ROCm assets and the ROCm CPU archive entry)."""
+    table = _TABLE_RE.search(setup_text)
+    block = _SHA_BLOCK_RE.search(setup_text)
+    if not table or not block:
+        return {}
+    rest = (setup_text[table.start("body"):block.start()]
+            + setup_text[block.end():table.end("body")])
+    return dict(_ENTRY_RE.findall(rest))
+
+
 def set_sha_block(setup_text: str, tag: str, digests: dict) -> str:
+    """*setup_text* with the upstream block holding *digests*, less the assets
+    another block of the table already holds (the ROCm CPU archive when
+    _ROCM_CPU_TAG is *tag*), so no key is written twice."""
+    held = _held_elsewhere(setup_text)
+    clash = sorted(n for n in digests if n in held and held[n] != digests[n])
+    if clash:
+        raise Refused(f"{', '.join(clash)} is pinned elsewhere in _PINNED_FALLBACK_SHA256 "
+                      f"with another sha256 than the {tag} release publishes")
+    digests = {n: sha for n, sha in digests.items() if n not in held}
+
     def repl(m):
         indent = m.group("indent")
         head = f"{indent}# tag {tag} upstream assets (_PINNED_TAG).{m.group('rest')}\n"
