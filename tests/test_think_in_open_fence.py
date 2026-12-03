@@ -87,3 +87,46 @@ class TestTheStream:
         splitter = ThinkSplitter()
         assert splitter.feed("```python\n<think>plan</think>\nx = 1\n") == ("```python\n", "")
         assert splitter.flush() == ("\nx = 1\n", "plan")
+
+
+class TestOneRuleForEveryReader:
+    def test_an_info_string_run_closes_no_fence_for_the_code_state_either(self):
+        text = "```\n<think>a</think>\n```python\n<think>b</think>\n```\n"
+        assert split_think(text) == (text, "")
+        assert _streamed(text, []) == (text, "")
+
+    def test_a_tag_in_a_span_reads_the_same_whole_and_streamed(self):
+        text = "`a\n<think>\n<think>x"
+        assert split_think(text) == _streamed(text, []) == (text, "")
+
+    def test_a_kimi_call_after_a_closed_fence_with_a_tag_is_read(self):
+        from localm.textnorm import scrub_text
+        call = ('<|tool_calls_section_begin|><|tool_call_begin|>functions.read_file:0'
+                '<|tool_call_argument_begin|>{"path": "a"}<|tool_call_end|>'
+                '<|tool_calls_section_end|>')
+        out = scrub_text("```\n<think>x</think>\n```" + call)
+        assert out.endswith('<tool_call>\n{"name": "read_file", "arguments": {"path": "a"}}\n'
+                            '</tool_call>')
+
+    def test_the_close_of_an_open_fence_is_looked_for_once(self, monkeypatch):
+        from localm import textnorm
+        calls = []
+        real = textnorm._fence_close
+
+        def counted(text, start, fence):
+            calls.append(start)
+            return real(text, start, fence)
+
+        monkeypatch.setattr(textnorm, "_fence_close", counted)
+        never = "```\n" + "<think>x</think>" * 200
+        closed = "```\n" + "<think>x</think>" * 200 + "\n```\n"
+        for text in (never, closed):
+            calls.clear()
+            split_think(text)
+            assert len(calls) == 1, text[-10:]
+            calls.clear()
+            _streamed(text, list(range(4, len(text), 4)))
+            assert len(calls) <= len(text) // 4 + 2
+            calls.clear()
+            _streamed(text, [])
+            assert len(calls) <= 2

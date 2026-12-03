@@ -866,7 +866,9 @@ class _CodeState:
     opener.
 
     A run of three or more backticks opens a fence that a run at least as long
-    closes; a shorter run opens an inline span that a run of the same length
+    closes, unless a word follows that run (an info string, as in a fence
+    opened with ``python``, closes none: ``_fence_close``); a shorter run
+    opens an inline span that a run of the same length
     closes, and a blank line ends an unclosed span. A backtick run at the end of
     the text fed, and a line break with only blanks after it, are held until the
     next text settles them, so the state does not depend on how the text is cut
@@ -886,9 +888,9 @@ class _CodeState:
             self.fence, self.span, self.run, self.line)
         return other
 
-    def _settle(self, n: int) -> None:
+    def _settle(self, n: int, word: bool = False) -> None:
         if self.fence:
-            if n >= self.fence:
+            if n >= self.fence and not word:
                 self.fence = 0
         elif self.span:
             if n == self.span:
@@ -912,7 +914,8 @@ class _CodeState:
             elif m.end() == len(data):
                 self.run = len(tok)
             else:
-                self._settle(len(tok))
+                after = data[m.end()]
+                self._settle(len(tok), after.isascii() and (after.isalnum() or after == "_"))
 
     def in_code(self) -> bool:
         """True when the next character, which is not a backtick, is in code."""
@@ -927,12 +930,12 @@ def _fence_close_re(fence: int) -> re.Pattern:
     return re.compile(r"(?<!`)`{%d,}(?![`\w])" % fence, re.ASCII)
 
 
-def _fence_close_at(text: str, start: int, fence: int) -> int:
-    """The end of the first run of at least *fence* backticks after *start* in
-    *text* that closes a fence open at *start*, or -1. A run a word follows
-    (an info string, as in a fence opened with ``python``) closes none."""
-    m = _fence_close_re(fence).search(text, start)
-    return m.end() if m else -1
+def _fence_close(text: str, start: int, fence: int) -> Optional[re.Match]:
+    """The first run of at least *fence* backticks after *start* in *text* that
+    closes a fence open at *start* (``_CodeState``'s rule), or None. A run a
+    word follows (an info string, as in a fence opened with ``python``) closes
+    none."""
+    return _fence_close_re(fence).search(text, start)
 
 
 def _exit_markers(exit_marker) -> tuple[str, ...]:
@@ -956,12 +959,13 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     unclosed block that contains a marker ends where the first one begins and
     the rest is content (see ``gbnf.think_exit_marker``). Multiple blocks are
     concatenated. A ``<think>`` in a code span, or in a fence that a later
-    run of backticks closes (``_fence_close_at``), is text of that code;
+    run of backticks closes (``_fence_close``), is text of that code;
     in a fence nothing closes it opens a block: a model that left its fence
     open writes its reasoning there.
 
     Linear single pass: scans with ``str.find`` and slices each segment exactly
-    once, so it stays O(n) even on pathologically interleaved tags.
+    once, and looks for the close of an open fence once per fence, so it stays
+    O(n) even on pathologically interleaved tags.
     ThinkSplitter, which re-slices its whole buffer per tag, is used for the
     streaming path, where each piece is small."""
     content: list[str] = []
@@ -969,6 +973,8 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     i, n, in_think = 0, len(text), False
     code = _CodeState()
     markers = _exit_markers(exit_marker)
+    close_at = -1         # where the run that closes the open fence starts
+    never = False         # nothing after it closes the open fence
     while i < n:
         if in_think:
             j = text.find(_THINK_CLOSE, i)
@@ -989,9 +995,16 @@ def split_think(text: str, exit_marker=None) -> tuple[str, str]:
                 content.append(text[i:])
                 break
             code.advance(text[i:j])
-            if code.in_code() and (not code.fence or _fence_close_at(
-                    text, j + len(_THINK_OPEN), code.fence) != -1):
+            opens = not code.in_code()
+            if code.fence and not never and close_at < j + len(_THINK_OPEN):
+                found = _fence_close(text, j + len(_THINK_OPEN), code.fence)
+                close_at = found.start() if found else -1
+                never = found is None
+            if code.fence and never:
+                opens = True
+            if not opens:
                 content.append(text[i:j + len(_THINK_OPEN)])
+                code.advance(_THINK_OPEN)
                 i = j + len(_THINK_OPEN)
                 continue
             content.append(text[i:j])
@@ -1146,6 +1159,8 @@ class ThinkSplitter:
         self._scan = 0           # where the next </think> search in a held stretch starts
         self._code = _CodeState()
         self._fence_scan = 0     # where the search for the close of a held fence resumes
+        self._close_at = -1      # stream offset where the run that closes the open fence starts
+        self._never = False      # nothing after it closes the open fence
         self._final = False      # the stream has ended: nothing more can close a fence
         self.spans: list[tuple[int, int]] = []
 
@@ -1154,14 +1169,39 @@ class ThinkSplitter:
         other._buf, other._pos, other._in_think = self._buf, self._pos, self._in_think
         other._marked, other._scan = self._marked, self._scan
         other._fence_scan, other._final = self._fence_scan, self._final
+        other._close_at, other._never = self._close_at, self._never
         other._code = self._code.copy()
         return other
 
     def in_code(self) -> bool:
         """True when the next character of the answer text fed so far, which is
         not a backtick, stands in code. Reasoning is no answer text, so it
-        never opens code."""
+        never opens code. Text held from a ``<think>`` in an open fence counts
+        as the code it is while that fence may still close."""
+        if self._fence_scan:
+            code = self._code.copy()
+            code.advance(self._buf)
+            return code.in_code()
         return self._code.in_code()
+
+    def _fence_opens(self) -> Optional[bool]:
+        """Whether the ``<think>`` the buffer starts with, in an open fence,
+        opens a block: False when a later run closes the fence, True when the
+        stream ended with none, None while that is not settled."""
+        start = self._pos + len(_THINK_OPEN)
+        if self._never:
+            return True
+        if self._close_at >= start:
+            return False
+        found = _fence_close(self._buf, max(len(_THINK_OPEN), self._fence_scan),
+                             self._code.fence)
+        if found is not None and (found.end() < len(self._buf) or self._final):
+            self._close_at = self._pos + found.start()
+            return False
+        if self._final:
+            self._never = True
+            return True
+        return None
 
     def _skip(self, n: int) -> None:
         self._buf = self._buf[n:]
@@ -1214,19 +1254,16 @@ class ThinkSplitter:
                     self._take(len(self._buf) - hold, out_c, True)
                     break
                 self._take(i, out_c, True)
-                code = self._code.in_code()
-                fence = self._code.fence if code else 0
-                end = (_fence_close_at(self._buf, max(len(_THINK_OPEN), self._fence_scan),
-                                       fence) if fence else -1)
-                if code and (not fence or end != -1 and (end < len(self._buf) or self._final)):
-                    self._fence_scan = 0
-                    self._take(len(_THINK_OPEN), out_c, True)
-                    continue
-                if fence and not self._final:
-                    # Undecided until a run closes the fence or the stream ends.
+                opens: Optional[bool] = not self._code.in_code()
+                if self._code.fence:
+                    opens = self._fence_opens()
+                if opens is None:
                     self._fence_scan = max(len(_THINK_OPEN), len(self._buf.rstrip("`")))
                     break
                 self._fence_scan = 0
+                if not opens:
+                    self._take(len(_THINK_OPEN), out_c, True)
+                    continue
                 self._skip(len(_THINK_OPEN))
                 self._in_think = True
         return "".join(out_c), "".join(out_r)
