@@ -853,8 +853,9 @@ class TestATypedValueIsReadByItsJson:
             "args"] == {"edits": edits}
 
     @staticmethod
-    def _edit_files_reply(new: str) -> str:
+    def _edit_files_reply(new: str, more: int = 0) -> str:
         edits = [{"path": "a.py", "old": "x = 1", "new": new}]
+        edits += [{"path": f"m{i}.py", "old": "a", "new": "b"} for i in range(more)]
         return ("<tool_call>\n<function=edit_files>\n<parameter=edits>\n" + json.dumps(edits)
                 + "\n</parameter>\n</function>\n</tool_call>")
 
@@ -871,16 +872,16 @@ class TestATypedValueIsReadByItsJson:
 
     def test_compaction_shortens_its_long_value(self, tmp_path):
         agent = _make_agent(tmp_path)
-        long_new = "x = '</parameter></function>'" + "z" * 3000
+        reply = self._edit_files_reply("x = '</parameter></function>'", more=60)
         result = '<tool_result name="edit_files" status="ok">\nedited a.py\n</tool_result>'
         agent._messages = [{"role": "user", "content": "go"},
-                           {"role": "assistant", "content": self._edit_files_reply(long_new)},
+                           {"role": "assistant", "content": reply},
                            {"role": "user", "content": result},
-                           {"role": "assistant", "content": self._edit_files_reply(long_new)},
+                           {"role": "assistant", "content": reply},
                            {"role": "user", "content": result}]
         agent._drop_old_tool_output(0)
         assert "characters dropped from the context" in agent._messages[1]["content"]
-        assert long_new in agent._messages[3]["content"]
+        assert agent._messages[3]["content"] == reply
 
     def test_a_call_standing_in_a_tool_result_is_noticed(self, tmp_path):
         agent = _make_agent(tmp_path)
