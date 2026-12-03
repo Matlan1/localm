@@ -2175,7 +2175,7 @@ export const I18N_EN = {
   "settings.field.coderToolGrammar.label": "Grammar-constrain coder tool calls",
   "settings.field.coderToolGrammar.help": "Once the model starts a <tool_call>, force valid tool-call JSON (local grammar-capable backends only). If the model keeps answering with no call, one retry allows only thinking and a call.",
   "settings.field.coderToolFormat.label": "Coder tool-call format",
-  "settings.field.coderToolFormat.help": "auto: write tool calls in the model's own format where localm uses it (gpt-oss: harmony messages; Llama 3: one JSON object), else JSON. json: always JSON.",
+  "settings.field.coderToolFormat.help": "auto: write tool calls in the model's own format whenever localm supports it, else JSON. json: always JSON.",
   "settings.field.coderEpisodicMemory.label": "Coder episodic memory",
   "settings.field.coderEpisodicMemory.help": "Recall lessons from past sessions on a project and distil each finished session into a new one (one extra model call if it changed files or failed). Applies to new sessions.",
   "settings.field.coderUntrustedProvenance.label": "Tag untrusted external content",

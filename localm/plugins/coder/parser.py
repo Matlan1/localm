@@ -796,8 +796,18 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
 def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                      schemas: Optional[dict] = None, strict: bool = False,
                      bare_trigger: bool = False, cut: bool = False,
-                     grammar_closed: bool = False, llama3: bool = False) -> list[ToolCall]:
+                     grammar_closed: bool = False, llama3: bool = False,
+                     kimi: bool = False) -> list[ToolCall]:
     """Extract all tool calls from a model response string.
+
+    With *kimi* (the session writes calls in a Kimi tool-call section, which
+    the engine writes into the reply text as ``<tool_call>`` blocks,
+    ``textnorm``), the calls are read as without it, and then only the
+    ``<tool_call>`` blocks that end the reply, with nothing but white space
+    after and between them, run as they are: that is where the template
+    writes its section. Every other call is lenient and ``always_ask``: one
+    with text after it, one written without its section (a bare call object),
+    one in a fence or another wrapper.
 
     With *llama3* (the session writes calls in the Llama 3 format), the call
     that starts the reply as that template writes one
@@ -866,6 +876,10 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
         return _with_llama3_call(text, tool_names, schemas=schemas, strict=strict,
                                  bare_trigger=bare_trigger, cut=cut,
                                  grammar_closed=grammar_closed)
+    if kimi:
+        return _kimi_section_calls(text, parse_tool_calls(
+            text, tool_names, schemas=schemas, strict=strict, bare_trigger=bare_trigger,
+            cut=cut, grammar_closed=grammar_closed))
     from localm.inference.gbnf import NATIVE_OPENER
     outer = _parse_passes(text, tool_names, [], grammar_closed=grammar_closed)
     if NATIVE_OPENER not in text:
@@ -884,6 +898,27 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
         for c in calls:
             if c.start >= broken:
                 c.lenient = c.always_ask = True
+    return calls
+
+
+_RE_WRAPPED_CALL = re.compile(r"<tool_call>\s*\{")
+
+
+def _kimi_section_calls(text: str, calls: list[ToolCall]) -> list[ToolCall]:
+    """*calls*, read in *text*, with every call that is not one of the
+    ``<tool_call>`` blocks ending *text* lenient and ``always_ask``
+    (:func:`parse_tool_calls` with *kimi*)."""
+    section: set[int] = set()
+    tail = len(text)
+    for c in sorted(calls, key=lambda c: c.start, reverse=True):
+        if (c.lenient or c.native is not None or c.end > tail or text[c.end:tail].strip()
+                or _RE_WRAPPED_CALL.match(text, c.start) is None):
+            break
+        section.add(id(c))
+        tail = c.start
+    for c in calls:
+        if id(c) not in section:
+            c.lenient = c.always_ask = True
     return calls
 
 

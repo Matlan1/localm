@@ -1345,18 +1345,19 @@ def _reply_stops(tokenizer, processor, eos_ids: set) -> tuple[frozenset, frozens
 
 def _decode_drops(tokenizer) -> Optional[frozenset]:
     """The special token ids a reply's text leaves out: every special token of
-    the vocabulary but the turn openers (``textnorm.TURN_OPENERS``), which stay
-    in the text for textnorm, as the GGUF backend's text keeps them. None when
+    the vocabulary but the turn openers (``textnorm.TURN_OPENERS``) and the
+    markers of a Kimi tool-call section (``textnorm.KIMI_CALL_MARKERS``), which
+    stay in the text for textnorm, as the GGUF backend's text keeps them. None when
     the tokenizer's special tokens cannot be read (logged); the reply then
     leaves every special token out."""
-    from localm.textnorm import TURN_OPENERS
+    from localm.textnorm import KIMI_CALL_MARKERS, TURN_OPENERS
     try:
         special = {int(i) for i in (getattr(tokenizer, "all_special_ids", None) or [])}
         for i, token in dict(getattr(tokenizer, "added_tokens_decoder", None) or {}).items():
             if getattr(token, "special", False):
                 special.add(int(i))
         keep = set()
-        for marker in TURN_OPENERS:
+        for marker in (*TURN_OPENERS, *KIMI_CALL_MARKERS):
             ids = list(tokenizer.encode(marker, add_special_tokens=False))
             if len(ids) == 1 and int(ids[0]) in special:
                 keep.add(int(ids[0]))

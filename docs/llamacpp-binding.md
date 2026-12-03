@@ -801,7 +801,7 @@ Many models signal end-of-turn with multi-token sequences (e.g. `<|im_end|>` →
 - When a complete stop string appears anywhere in the buffer, yields the text before it and returns
 - Flushes the remaining buffer at end-of-stream
 
-Stop strings checked: `<|im_end|>`, `<end_of_turn>`, `<turn|>`, `<|eot_id|>`, `<|eom_id|>`, `<|start_header_id|>`, `<|end_header_id|>` (a Llama 3 role header in a reply starts another message), `</s>`, `<|endoftext|>`, `[/INST]`, `<|end|>`, `<|role_end|>`. For a harmony (gpt-oss) vocabulary, where `<|return|>` and `<|call|>` each tokenize to a single end-of-generation token, `<|end|>` is dropped from the set (`model_stop_strings`): there it ends one message of a reply, not the reply. The list, `model_stop_strings`, `split_stop_strings` and the filter live in `localm/inference/backends/base.py`, so the Hugging Face backend ends a reply at the same markers by the same rule.
+Stop strings checked: `<|im_end|>`, `<end_of_turn>`, `<turn|>`, `<|eot_id|>`, `<|eom_id|>`, `<|start_header_id|>`, `<|end_header_id|>` (a Llama 3 role header in a reply starts another message), `</s>`, `<|endoftext|>`, `[/INST]`, `<|end|>`, `<|role_end|>`, `<|im_user|>`, `<|im_assistant|>`, `<|im_system|>` (a Kimi role marker in a reply starts another message). For a harmony (gpt-oss) vocabulary, where `<|return|>` and `<|call|>` each tokenize to a single end-of-generation token, `<|end|>` is dropped from the set (`model_stop_strings`): there it ends one message of a reply, not the reply. The list, `model_stop_strings`, `split_stop_strings` and the filter live in `localm/inference/backends/base.py`, so the Hugging Face backend ends a reply at the same markers by the same rule.
 
 ### Sampler chain
 

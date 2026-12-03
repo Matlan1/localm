@@ -333,6 +333,9 @@ STOP_STRINGS: frozenset = frozenset({
     "[/INST]",          # Mistral v1 instruct
     "<|end|>",          # Phi
     "<|role_end|>",     # Ling / LLaDA-MoE
+    "<|im_user|>",      # Kimi: a role marker in a reply starts another message
+    "<|im_assistant|>",
+    "<|im_system|>",
 })
 
 # A harmony (gpt-oss) vocabulary ends a reply with these end-of-generation

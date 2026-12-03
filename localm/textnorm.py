@@ -10,8 +10,8 @@ not content.
 
 Thinking-channel markers are not dropped but normalised to canonical
 ``<think> ... </think>`` so every frontend handles reasoning one way, a harmony
-function call (``to=functions.NAME``) becomes a canonical ``<tool_call>`` block,
-and the rest are removed. This lives in one place and is applied once at the engine boundary
+function call (``to=functions.NAME``) and each call of a Kimi tool-call section
+become a canonical ``<tool_call>`` block, and the rest are removed. This lives in one place and is applied once at the engine boundary
 (:meth:`localm.inference.engine.Engine.chat_stream`) so every backend - GGUF, HF,
 or any future one - inherits it instead of each re-implementing (or forgetting)
 it. The functions are idempotent: a second pass over already-scrubbed text is a
@@ -64,6 +64,26 @@ _HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
 _HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
 
+# The Kimi tool-call section (Kimi K2, Kimi-Linear):
+# <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
+# <|tool_call_argument_begin|>{...}<|tool_call_end|>...<|tool_calls_section_end|>.
+# A backend that drops its special tokens from the reply text keeps these.
+KIMI_CALL_MARKERS = ("<|tool_calls_section_begin|>", "<|tool_calls_section_end|>",
+                     "<|tool_call_begin|>", "<|tool_call_argument_begin|>",
+                     "<|tool_call_end|>")
+# The header of one call of a section, up to its arguments.
+_KIMI_CALL_RE = re.compile(
+    r"<\|tool_call_begin\|>\s{0,4}(?:functions\.)?[A-Za-z0-9_.-]{1,64}(?::\d{1,8})?"
+    r"\s{0,4}<\|tool_call_argument_begin\|>")
+_KIMI_CALL_NAME_RE = re.compile(r"<\|tool_call_begin\|>\s{0,4}(?:functions\.)?([A-Za-z0-9_.-]{1,64})")
+# Every other marker of a section.
+_KIMI_MARK_RE = re.compile(
+    r"<\|tool_calls_section_(?:begin|end)\|>|<\|tool_call_(?:begin|end|argument_begin)\|>")
+_KIMI_SECTION_BEGIN = "<|tool_calls_section_begin|>"
+_KIMI_SECTION_END = "<|tool_calls_section_end|>"
+_KIMI_CALL_END = "<|tool_call_end|>"
+_KIMI_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,24}\|>")
+
 # Turn openers (any role) that this module removes wherever they stand, in the
 # first marker pass or, before an inert marker, a later one. A backend that drops
 # its special tokens from the reply text keeps these, so they reach this module.
@@ -71,11 +91,12 @@ TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
 
 # Scrubbed markers that end the model's turn in some chat format: a role header
 # or a turn opener (any role), a turn close, a harmony message start that does
-# not name the assistant, the end of a harmony reply. One inside an open call's arguments leaves
-# that call unfinished (_ScrubState).
+# not name the assistant, the end of a harmony reply, a Kimi role marker. One
+# inside an open call's arguments leaves that call unfinished (_ScrubState).
 _TURN_RE = re.compile(
     "|".join(re.escape(m) for m in TURN_OPENERS)
-    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>")
+    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>"
+    + r"|<\|im_(?:user|assistant|system|middle)\|>")
 # A turn opener, or a harmony message start, that the first marker pass leaves
 # in the text (an inert marker follows it) for a later pass to remove.
 _DEFERRED_TURN_RE = re.compile("|".join(re.escape(m) for m in (*TURN_OPENERS, "<|start|>")))
@@ -146,6 +167,8 @@ _MARKER_RE = re.compile(
     r"|<\|start_header_id\|>"
     r"(?:user|model|assistant|system|tool|ipython)?"
     r"<\|end_header_id\|>\n?"                                 # Llama 3 role header
+    r"|<\|im_(?:user|assistant|system)\|>(?:[A-Za-z0-9_.-]{0,64}<\|im_middle\|>)?"  # Kimi role
+    r"|<\|im_middle\|>"                                       # Kimi role end
 )
 
 # Longest text a partial marker could span across two stream pieces. Stays at or
@@ -163,6 +186,8 @@ _MARKER_HOLD = 168
 _SCRUB_SUBS = (
     (re.compile(re.escape('<|"|>')), '"'),            # Gemma 4 quote token
     (_HARMONY_CALL_RE, None),                          # harmony function call
+    (_KIMI_CALL_RE, None),                             # Kimi call header
+    (_KIMI_MARK_RE, None),                             # Kimi section markers
     (_THINK_OPEN_RE, "<think>\n"),
     (_THINK_CLOSE_RE, "\n</think>\n"),
     (_THINK_BARE_OPEN_RE, "<think>"),                  # native <reasoning> etc.
@@ -185,11 +210,25 @@ _SCRUB_REPLACEMENTS = {f"s{i}": replacement
 _SCRUB_NO_CALL_RE = re.compile("|".join(
     f"(?P<s{i}>{'(?i:' + rx.pattern + ')' if rx.flags & re.IGNORECASE else rx.pattern})"
     for i, (rx, _replacement) in enumerate(_SCRUB_SUBS) if rx is not _HARMONY_CALL_RE))
-_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE = (
+_G_CALL, _G_KIMI_CALL, _G_KIMI_MARK, _G_THINK_OPEN, _G_THINK_CLOSE = (
     f"s{i}" for i, (rx, _r) in enumerate(_SCRUB_SUBS)
-    if rx in (_HARMONY_CALL_RE, _THINK_OPEN_RE, _THINK_CLOSE_RE))
+    if rx in (_HARMONY_CALL_RE, _KIMI_CALL_RE, _KIMI_MARK_RE, _THINK_OPEN_RE, _THINK_CLOSE_RE))
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
+
+
+def _kimi_header_text(source: str) -> str:
+    """A Kimi call header kept as text: its markers removed."""
+    return " ".join(_KIMI_SPECIAL_RE.sub(" ", source).split()) + " "
+
+
+def _inert_replacement(m: re.Match[str]) -> str:
+    """The replacement for scrub match *m* in a pass that rewrites no call: a
+    Kimi call header is kept as text and a section marker removed."""
+    group = str(m.lastgroup)
+    if group == _G_KIMI_CALL:
+        return _kimi_header_text(m.group())
+    return _SCRUB_REPLACEMENTS.get(group, "")
 
 
 class _ScrubState:
@@ -224,11 +263,29 @@ class _ScrubState:
     string, before the object closes, or between the wrapper tag and the
     object) leaves that call unfinished. As the model writes that call's close
     itself, the text ends at the marker: it and everything after it are
-    removed (``dead``)."""
+    removed (``dead``).
+
+    A Kimi tool-call section is rewritten the same way: each call of the
+    section becomes a ``<tool_call>`` block with ``"arguments"``, closed right
+    after its arguments' object, and the section's markers are removed. A call
+    header is a call only where a call of an open section starts: right after
+    ``<|tool_calls_section_begin|>``, or after the ``<|tool_call_end|>`` of
+    the call before it, with only white space between. A section opens at a
+    ``<|tool_calls_section_begin|>`` that stands outside code (a code fence or
+    an inline code span of the text written so far, ``_CodeState``) and
+    outside a call the model writes itself; like a harmony call header, it
+    closes an open think block. A header anywhere else outside code, reasoning
+    and the calls the model writes itself (a call written without its
+    section) becomes a bare call object ``{"name": NAME, "arguments": {...}}``
+    with no wrapper, which is read as a lenient call; a header in code,
+    reasoning or such a call is kept as text, its markers removed. A section
+    marker inside an open call's arguments leaves that call unfinished, and no
+    later header of that section is a call."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
-                 "_stopped", "_xml", "_otail", "dead")
+                 "_stopped", "_xml", "_otail", "dead", "_section", "_sect_start",
+                 "_sect_dead", "_kimi", "_bare", "_code")
 
     def __init__(self) -> None:
         self.think = False
@@ -246,11 +303,18 @@ class _ScrubState:
         self._xml = False        # reading a <function=NAME> call the model writes
         self._otail = ""         # text written since the last call, for an opening
         self.dead = False        # a turn marker stood inside a call the model writes
+        self._section = False    # a Kimi tool-call section is open
+        self._sect_start = False  # a call of the open section may start here
+        self._sect_dead = False  # a marker stood inside a call of the open section
+        self._kimi = False       # the open call is a Kimi call
+        self._bare = False       # the open Kimi call was written without its section
+        self._code = _CodeState()  # code spans of the text written outside calls
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
         for slot in self.__slots__:
             setattr(other, slot, getattr(self, slot))
+        other._code = self._code.copy()
         return other
 
     def see(self, out: str) -> None:
@@ -272,14 +336,17 @@ class _ScrubState:
         :meth:`close` next) or -1 when all of *seg* was noted. Once
         :attr:`dead`, the text is removed instead of copied."""
         end = -1
+        in_call = self.call
         if self.call:
             end = self._args_end(seg) if self._scan else -1
         elif not self.dead:
             end = self._written(seg)
         noted = seg if end < 0 else seg[:end]
         self.see(noted)
+        if not in_call:
+            self._code.advance(noted)
         if not noted.isspace() and noted:
-            self._msg_start = self._ended = False
+            self._msg_start = self._ended = self._sect_start = False
         return end
 
     def _written(self, seg: str) -> int:
@@ -375,11 +442,13 @@ class _ScrubState:
             return ""
         self.call = self._scan = False
         self._otail = ""
+        bare, self._bare, self._kimi = self._bare, False, False
         if self._tainted:
             self._tainted = False
             return ""
-        self.see(_CALL_CLOSE)
-        return _CALL_CLOSE
+        out = "}" if bare else _CALL_CLOSE
+        self.see(out)
+        return out
 
     def marker(self, m: re.Match[str]) -> str:
         """The replacement for scrub match *m*, noted as written. A marker that
@@ -389,18 +458,29 @@ class _ScrubState:
             return ""
         group = str(m.lastgroup)
         turn = _TURN_RE.match(m.group()) is not None
-        ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
+        kimi = group in (_G_KIMI_CALL, _G_KIMI_MARK)
+        ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE) or kimi
                      or _HARMONY_BOUNDARY_RE.match(m.group()) is not None)
         if self.call:
             if (ends_call or turn) and self._scan and (self._quote or self._depth > 0):
                 self._tainted = True
+                if self._kimi:
+                    self._sect_dead = True
                 return ""
         elif turn and (self._scan or self._xml):
             self.dead = True
             return ""
+        quoted = not self.call and (self._scan or self._xml)
         out = ""
         if self.call and ends_call:
             out = self.close()
+        if kimi:
+            replacement = self._kimi_marker(m.group(), group, quoted)
+            if not self.call:
+                self._written(replacement)
+            self.see(replacement)
+            self._msg_start = self._ended = False
+            return out + replacement
         name_match = _HARMONY_CALL_NAME_RE.search(m.group()) if group == _G_CALL else None
         name = name_match.group(2) if name_match else ""
         builtin = (name_match is not None and not name_match.group(1)
@@ -409,7 +489,7 @@ class _ScrubState:
         opens = self._msg_start or (self._ended and source.startswith("<|start|>"))
         if builtin:
             replacement = _SCRUB_NO_CALL_RE.sub(
-                lambda inner: _SCRUB_REPLACEMENTS[str(inner.lastgroup)], m.group())
+                _inert_replacement, m.group())
         elif group == _G_CALL and not opens:
             replacement = " ".join(_HARMONY_SPECIAL_RE.sub(" ", source).split()) + " "
         elif group == _G_CALL:
@@ -438,6 +518,43 @@ class _ScrubState:
         else:
             self._msg_start = self._ended = False
         return out + replacement
+
+    def _kimi_marker(self, source: str, group: str, quoted: bool) -> str:
+        """The replacement for the Kimi section marker or call header *source*
+        (scrub group *group*), with no call open; *quoted* when it stands inside
+        a call the model writes itself."""
+        if group == _G_KIMI_CALL:
+            if (quoted or self.think or self._code.in_code()
+                    or (self._section and self._sect_dead)):
+                return _kimi_header_text(source)
+            name_match = _KIMI_CALL_NAME_RE.match(source)
+            name = name_match.group(1) if name_match else ""
+            wrapped = self._section and self._sect_start
+            self._sect_start = False
+            self.call = self._scan = self._kimi = True
+            self._bare = not wrapped
+            self._xml = False
+            self._depth = 0
+            self._quote = self._escape = False
+            head = '{"name": "' + name + '", "arguments": '
+            return "<tool_call>\n" + head if wrapped else head
+        if quoted:
+            return ""
+        if source == _KIMI_SECTION_BEGIN:
+            if self._code.in_code():
+                return ""
+            replacement = "\n" + _THINK_CLOSE if self.think else ""
+            self._call_ended_think = self.think
+            self._section = self._sect_start = True
+            self._sect_dead = False
+            return replacement
+        if source == _KIMI_SECTION_END:
+            self._section = self._sect_start = False
+        elif source == _KIMI_CALL_END:
+            self._sect_start = self._section and not self._sect_dead
+        else:
+            self._sect_start = False
+        return ""
 
 
 def _scrub_part(text: str, state: _ScrubState, rx: re.Pattern[str] = _SCRUB_RE) -> str:
@@ -474,8 +591,8 @@ _MAX_SCRUB_PASSES = 32
 
 def _scrub_once(text: str) -> str:
     """One marker pass after the first. A harmony call header is scrubbed like
-    one addressed to a built-in tool."""
-    return _SCRUB_NO_CALL_RE.sub(lambda m: _SCRUB_REPLACEMENTS[str(m.lastgroup)], text)
+    one addressed to a built-in tool, and a Kimi call header is kept as text."""
+    return _SCRUB_NO_CALL_RE.sub(_inert_replacement, text)
 
 
 def _scrub_all(text: str, state: _ScrubState) -> str:
@@ -720,6 +837,11 @@ class _CodeState:
         self.fence = 0
         self.span = 0
         self.run = 0
+
+    def copy(self) -> _CodeState:
+        other = _CodeState()
+        other.fence, other.span, other.run = self.fence, self.span, self.run
+        return other
 
     def _settle(self, n: int) -> None:
         if self.fence:

@@ -106,8 +106,8 @@ class TestDetection:
     def test_other_llamas_are_not_the_family(self, model):
         assert tf.native_family(model) is None
 
-    def test_llama3_has_passed_so_auto_runs_llama3_json_from_the_template(self):
-        assert tf.NATIVE_PASSED_FAMILIES["llama3"] == tf.BATCH_EDIT_FILES
+    def test_auto_runs_llama3_json_from_the_template_one_call_per_reply(self):
+        assert tf.NATIVE_FAMILIES["llama3"][1] == tf.BATCH_EDIT_FILES
         r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_LLAMA3_JSON, model=MODEL)
         assert (r.name, r.source, r.note, r.batch) == (
             "llama3_json", "template", "", tf.BATCH_EDIT_FILES)
@@ -132,14 +132,9 @@ class TestDetection:
                  if c.args[0] == "tool_format"]
         assert notes[-1] == f"tool-call format llama3_json for {MODEL} (source: template)"
 
-    def test_without_the_family_auto_runs_json_and_says_why(self, monkeypatch):
-        monkeypatch.delitem(tf.NATIVE_PASSED_FAMILIES, "llama3")
-        r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_LLAMA3_JSON, model=MODEL)
-        assert (r.name, r.source) == (tf.TOOL_FORMAT_JSON, "family")
-        assert "llama3_json" in r.note and "llama3 family" in r.note
-
-    def test_a_passed_family_runs_llama3_json_and_json_still_wins(self, monkeypatch):
-        monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "llama3", tf.BATCH_EDIT_FILES)
+    def test_another_model_with_the_template_runs_it_too_and_json_still_wins(self):
+        r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_LLAMA3_JSON, model="my-model")
+        assert (r.name, r.source, r.batch) == ("llama3_json", "template", tf.BATCH_BOTH)
         r = tf.resolve_tool_format("auto", caps.TOOL_FORMAT_LLAMA3_JSON, model=MODEL)
         assert (r.name, r.source) == ("llama3_json", "template")
         assert tf.get_format(r.name, r.batch) is L
@@ -512,12 +507,8 @@ class TestGrammars:
 
 #  The session
 
-def _agent(tmp_path: Path, monkeypatch, passed: bool = True):
+def _agent(tmp_path: Path, monkeypatch, setting: str = "auto"):
     from localm.plugins.coder.agent import Agent
-    if passed:
-        monkeypatch.setitem(tf.NATIVE_PASSED_FAMILIES, "llama3", tf.BATCH_EDIT_FILES)
-    else:
-        monkeypatch.delitem(tf.NATIVE_PASSED_FAMILIES, "llama3", raising=False)
     backend = MagicMock()
     backend.model_id = MODEL
     backend.native_tools = False
@@ -528,7 +519,8 @@ def _agent(tmp_path: Path, monkeypatch, passed: bool = True):
          patch("localm.plugins.coder.agent.load_memory", return_value=""):
         MockPM.build.return_value.file_count.return_value = 0
         agent = Agent(backend=backend, cwd=tmp_path, auto_approve=True)
-    agent._refresh_tool_format()
+    with patch("localm.config.load_config", return_value={"coder_tool_format": setting}):
+        agent._refresh_tool_format()
     return agent
 
 
@@ -557,7 +549,7 @@ class TestSession:
         assert opts["grammar_closed"] is False
 
     def test_a_json_session_does_not_read_llama3(self, tmp_path, monkeypatch):
-        agent = _agent(tmp_path, monkeypatch, passed=False)
+        agent = _agent(tmp_path, monkeypatch, setting="json")
         assert agent.tool_format is tf.JSON
         assert agent._parse_options()["llama3"] is False
 

@@ -1047,7 +1047,8 @@ for templates with `<tool_call>`, `<function=` and `<parameter=` calls,
 `harmony` for templates that address a call to its recipient on the commentary
 channel (gpt-oss), `llama3_json` for templates that write a call as the whole
 assistant message, a JSON object with `"parameters"`, and a tool result under
-the `ipython` role (Llama 3.1, 3.2, 3.3), else `json`; `null` when no model is loaded) and `chat_template_reasoning` (whether
+the `ipython` role (Llama 3.1, 3.2, 3.3), `kimi_k2` for templates that write
+the calls of a message in a tool-call section (Kimi K2, Kimi-Linear), else `json`; `null` when no model is loaded) and `chat_template_reasoning` (whether
 that template has a reasoning block; `null` when it cannot tell).
 PATCH ignores those twelve (and `warnings`), so a client can send back what it read, and returns
 the full merged config; a non-owner caller gets neither the owner-only keys nor
