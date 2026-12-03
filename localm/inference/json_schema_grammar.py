@@ -146,16 +146,17 @@ def _repeat(lo: int, hi: int | None) -> str:
 
 class _Compiler:
     """Compiles schemas to rules. With *markers* (special-token texts), every
-    string the grammar writes refuses their text (``marker_string_rules``). A
-    string's length bound is then not enforced (the check that refuses a marker
-    reads several characters per step, a length bound counts one); the keywords
-    left out are in ``unenforced``."""
+    string the grammar writes refuses their text (``marker_string_rules``),
+    except a string with a length bound: that one is the plain bounded string
+    (the check that refuses a marker reads several characters per step, a
+    length bound counts one), and the bound keywords of such strings are in
+    ``unrefused``."""
 
     def __init__(self, root: Any, markers: tuple[str, ...] = ()) -> None:
         self.root = root
         self.markers = markers
         self.marker_rules = marker_string_rules(markers) if markers else ""
-        self.unenforced: list[str] = []
+        self.unrefused: list[str] = []
         self.rules: dict[str, str] = {}
         self.refs: dict[str, str] = {}
         self.used: set[str] = set()
@@ -485,10 +486,9 @@ class _Compiler:
         if lo == 0 and hi is None:
             return self.prim("string")
         if self.markers:
-            for key, left_out in (("minLength", lo > 0), ("maxLength", hi is not None)):
-                if left_out and key not in self.unenforced:
-                    self.unenforced.append(key)
-            return self.prim("string")
+            for key, bound in (("minLength", lo > 0), ("maxLength", hi is not None)):
+                if bound and key not in self.unrefused:
+                    self.unrefused.append(key)
         self.prim("char")
         count = f"{{{lo},}}" if hi is None else f"{{{lo},{hi}}}"
         return self.add(hint, f'"\\"" char{count} "\\""')

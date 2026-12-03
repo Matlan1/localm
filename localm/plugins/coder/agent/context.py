@@ -2256,7 +2256,9 @@ ws     ::= [ \t\n\r]*
             tools = self._callable_tools() if fmt.lazy_reads_tools else ()
             if fmt.lazy_reads_tools:
                 names = [t.name for t in tools]
-            return fmt.lazy_grammar(tools), fmt.triggers(
+            with self._grammar_route():
+                lazy = fmt.lazy_grammar(tools)
+            return lazy, fmt.triggers(
                 names, reasoning=getattr(self, "_template_reasoning", None))
         except Exception:
             return None
@@ -2279,8 +2281,22 @@ ws     ::= [ \t\n\r]*
         ``_force_not``, and carry its arguments. A static grammar that takes any
         name and any arguments when the tools' own schemas give no usable
         grammar."""
-        return self.tool_format.forced_grammar(
-            self._callable_tools(getattr(self, "_force_not", frozenset())))
+        with self._grammar_route():
+            return self.tool_format.forced_grammar(
+                self._callable_tools(getattr(self, "_force_not", frozenset())))
+
+    def _grammar_route(self):
+        """The grammar route of this session's backend: its marker tokens named in
+        token rules when its runtime keeps them out of character rules
+        (``BaseLLMBackend.grammar_marker_tokens``), the text route otherwise."""
+        from localm.inference import tool_formats as tf
+        try:
+            tokens = self.backend.grammar_marker_tokens() is True
+        except Exception as e:
+            _log.warning("coder: the backend's grammar route could not be read "
+                           "(%s: %s); the text route is used", type(e).__name__, e)
+            tokens = False
+        return tf.token_route(tokens)
 
     def _call_schemas(self) -> dict:
         """``{tool name: parameters schema}`` of every built tool definition,
@@ -2500,8 +2516,9 @@ ws     ::= [ \t\n\r]*
         while True:
             kw = dict(self.gen_kwargs)
             if self.can_force_tool_calls():
-                kw["grammar"] = self.tool_format.choice_grammar(
-                    self._callable_tools(), with_b=call.alternative is not None)
+                with self._grammar_route():
+                    kw["grammar"] = self.tool_format.choice_grammar(
+                        self._callable_tools(), with_b=call.alternative is not None)
             kw["temperature"] = 0.0
             try:
                 said = self.backend.chat(messages, **kw)

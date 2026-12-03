@@ -354,6 +354,39 @@ TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
 # one call on the commentary channel. The fallback of a forced harmony call.
 TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY_ANY_CALL
 
+# The same grammars on a runtime that keeps the tokens named in a token rule out
+# of every character rule (see ``localm.inference.grammar_route``): the five
+# harmony markers a message holds are written as token rules, so no string and no
+# reasoning text can hold one, and the reasoning text is plain characters.
+HARMONY_TOKEN_HEAD_C = r'<|channel|> ("commentary" | "analysis") h-sp "to=functions."'
+HARMONY_TOKEN_HEAD_R = r'<|start|> "assistant" h-sp "to=functions."'
+HARMONY_TOKEN_TAIL_C = r'h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
+HARMONY_TOKEN_TAIL_R = r'<|channel|> "commentary" h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
+HARMONY_TOKEN_RULES = r"""h-sp ::= [ \t]{0,4}
+h-analysis ::= <|channel|> "analysis" <|message|> h-body <|end|> <|start|> "assistant"
+h-body ::= h-char{0,1900}
+h-char ::= .
+"""
+HARMONY_TOKEN_FINAL = r'<|channel|> "final" <|message|>'
+
+_PLAIN_JSON_STRING = (r'string ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] '
+                      r'[0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""')
+
+_HARMONY_TOKEN_ANY_CALL = r"""
+h-call-c   ::= """ + HARMONY_TOKEN_HEAD_C + r""" ident """ + HARMONY_TOKEN_TAIL_C + r""" object
+h-call-r   ::= """ + HARMONY_TOKEN_HEAD_R + r""" ident """ + HARMONY_TOKEN_TAIL_R + r""" object
+ident      ::= [A-Za-z0-9_.-]{1,64}
+object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member     ::= string ws ":" ws value
+value      ::= object | array | string | number | "true" | "false" | "null"
+array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws         ::= ([ \t\n\r])*
+""".strip() + "\n" + _PLAIN_JSON_STRING + "\n" + HARMONY_TOKEN_RULES
+
+TOOL_CALLS_HARMONY_TOKENS = "root ::= h-call-c | h-call-r\n" + _HARMONY_TOKEN_ANY_CALL
+TOOL_CALLS_HARMONY_AFTER_ANALYSIS_TOKENS = "root ::= h-analysis? h-call-c\n" + _HARMONY_TOKEN_ANY_CALL
+
 
 #  Tool-call grammars (Llama 3.1, 3.2, 3.3)
 
@@ -475,6 +508,29 @@ number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
 ws     ::= ([ \t\n\r])*
 """.strip() + "\n" + KIMI_RULES + marker_string_rules(KIMI_RESERVED_MARKERS)
 
+# The Kimi grammars on a runtime that keeps the tokens named in a token rule out
+# of every character rule: the call markers are token rules, and the role markers
+# are named in a rule nothing reaches, so no string can hold the text of one.
+KIMI_TOKEN_HEAD = r'<|tool_call_begin|> "functions."'
+KIMI_TOKEN_ARGS = r'":" k-idx <|tool_call_argument_begin|>'
+KIMI_TOKEN_TAIL = r'<|tool_call_end|>'
+KIMI_TOKEN_RULES = r"""k-section ::= <|tool_calls_section_begin|> k-ws k-call (k-ws k-call)* k-ws <|tool_calls_section_end|> k-ws
+k-bare ::= k-call (k-ws k-call)* k-ws (<|tool_calls_section_end|> k-ws)?
+k-idx ::= [0-9]{1,4}
+k-ws ::= [ \t\r\n]{0,3}
+k-reserved ::= <|im_user|> | <|im_assistant|> | <|im_system|> | <|im_middle|>
+"""
+
+_KIMI_TOKEN_ANY_CALL = r"""
+k-call ::= """ + KIMI_TOKEN_HEAD + r""" ident """ + KIMI_TOKEN_ARGS + r""" object """ + KIMI_TOKEN_TAIL + "\n" + r"""ident  ::= [A-Za-z0-9_.-]{1,64}
+object ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member ::= string ws ":" ws value
+value  ::= object | array | string | number | "true" | "false" | "null"
+array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws     ::= ([ \t\n\r])*
+""".strip() + "\n" + _PLAIN_JSON_STRING + "\n" + KIMI_TOKEN_RULES
+
 # The lazy Kimi grammar when the tools' schemas give no usable grammar: calls
 # of any name whose arguments are any JSON object.
 TOOL_CALLS_KIMI = "root ::= k-section | k-bare\n" + _KIMI_ANY_CALL
@@ -483,6 +539,10 @@ TOOL_CALLS_KIMI = "root ::= k-section | k-bare\n" + _KIMI_ANY_CALL
 # one section. The fallback of a forced Kimi call.
 TOOL_CALLS_KIMI_AFTER_THINK = ("root ::= opt-think k-ws k-section\n"
                                + _KIMI_ANY_CALL + OPT_THINK_RULES)
+
+TOOL_CALLS_KIMI_TOKENS = "root ::= k-section | k-bare\n" + _KIMI_TOKEN_ANY_CALL
+TOOL_CALLS_KIMI_AFTER_THINK_TOKENS = ("root ::= opt-think k-ws k-section\n"
+                                      + _KIMI_TOKEN_ANY_CALL + OPT_THINK_RULES)
 
 
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:

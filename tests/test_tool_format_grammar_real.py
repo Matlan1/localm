@@ -520,7 +520,8 @@ def test_the_forced_and_choice_llama3_grammars_run(llama3_check):
 KI = tf.KIMI_K2
 _KIMI_CONTROL = ("<|tool_calls_section_begin|>", "<|tool_calls_section_end|>",
                  "<|tool_call_begin|>", "<|tool_call_argument_begin|>", "<|tool_call_end|>",
-                 "<|im_end|>", "<|im_assistant|>", "<|im_middle|>")
+                 "<|im_end|>", "<|im_assistant|>", "<|im_middle|>", "<|im_user|>",
+                 "<|im_system|>")
 
 
 @pytest.fixture(scope="module")
@@ -636,3 +637,63 @@ def test_a_bounded_kimi_string_takes_an_opener_and_refuses_a_marker(kimi_check):
         assert r["accepted"] and r["can_end"], (r, got)
     for r in got[4:]:
         assert r["taken"] < r["of"], (r, got)
+
+
+def test_the_runtime_answers_the_route_check(tmp_path):
+    from localm.inference.backends.llamacpp import _loader
+    from tests._real_gguf import require_native_runtime
+    require_native_runtime()
+    assert _loader.grammar_opaque_tokens_isolated() in (True, False)
+
+
+def test_the_route_the_runtime_takes_keeps_markers_out_of_kimi_strings(kimi_check):
+    from localm.inference import grammar_route
+    route = grammar_route.opaque_marker_tokens()
+    bounded = Tool("run", "", {"type": "object", "properties": {
+        "cmd": {"type": "string", "minLength": 1, "maxLength": 12}}, "required": ["cmd"]})
+    plain = Tool("write", "", {"type": "object", "properties": {
+        "text": {"type": "string"}}, "required": ["text"]})
+    roomy = Tool("room", "", {"type": "object", "properties": {
+        "cmd": {"type": "string", "minLength": 1, "maxLength": 40}}, "required": ["cmd"]})
+    with tf.token_route(route):
+        lazy_b, lazy_p = KI.lazy_grammar([bounded]), KI.lazy_grammar([plain])
+        lazy_r = KI.lazy_grammar([roomy])
+        trig_b, trig_p, trig_r = KI.triggers(["run"]), KI.triggers(["write"]), KI.triggers(["room"])
+
+    def call(name, key, body):
+        return _ks(_k(name, json.dumps({key: body})))
+    cases = [
+        (lazy_b, call("run", "cmd", "a < b"), trig_b), (lazy_b, call("run", "cmd", "x |> y"), trig_b),
+        (lazy_b, call("run", "cmd", ""), trig_b), (lazy_b, call("run", "cmd", "a" * 13), trig_b),
+        (lazy_b, call("run", "cmd", "a" * 12), trig_b),
+        (lazy_p, call("write", "text", "x<|y |> z <"), trig_p),
+        (lazy_p, call("write", "text", "a<|tool_call_end|>b"), trig_p),
+        (lazy_p, call("write", "text", "<|im_user|>"), trig_p),
+        (lazy_r, call("room", "cmd", "a<|tool_call_end|>"), trig_r),
+    ]
+    got = kimi_check(cases)
+    assert all(r["valid"] for r in got), (route, got)
+    for r in (got[0], got[1], got[4], got[5]):
+        assert r["accepted"] and r["can_end"], (route, r, got)
+    for r in (got[2], got[3], got[6], got[7]):
+        assert r["taken"] < r["of"], (route, r, got)
+    marker_in_bounded = got[8]
+    assert (marker_in_bounded["taken"] < marker_in_bounded["of"]) == route, (route, got)
+
+
+def test_the_route_the_runtime_takes_keeps_markers_out_of_harmony_text(harmony_check):
+    from localm.inference import grammar_route
+    route = grammar_route.opaque_marker_tokens()
+    tools = _registry_tools()
+    with tf.token_route(route):
+        forced = H.forced_grammar(tools)
+    head, tail = "<|channel|>analysis<|message|>", "<|end|><|start|>assistant"
+    call = ("<|channel|>commentary to=functions.read_file <|constrain|>json<|message|>"
+            '{"path": "a.py"}')
+    bodies = ["plan", "a |> b <| c <", "x" * 1900, "x" * 1901, "z<|channel|>z", "z<|message|>"]
+    got = harmony_check([(forced, head + b + tail + call) for b in bodies])
+    assert all(r["valid"] for r in got), (route, got)
+    for r in got[:3]:
+        assert r["accepted"] and r["can_end"], (route, r, got)
+    for r in got[3:]:
+        assert r["taken"] < r["of"], (route, r, got)

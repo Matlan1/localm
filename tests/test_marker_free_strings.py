@@ -108,27 +108,32 @@ def _bounded(lo, hi=None):
     return tf.KIMI_K2.lazy_grammar([tool])
 
 
-@pytest.mark.parametrize("lo,hi", [(1, 40), (0, 5), (2, None), (5, 100000)])
-def test_a_bounded_string_takes_every_opener_and_pipe_and_refuses_a_marker(lo, hi):
+@pytest.mark.parametrize("lo,hi", [(1, 40), (0, 5), (2, None), (3, 3)])
+def test_on_the_text_route_a_bounded_string_is_the_plain_bounded_string(lo, hi):
     grammar = _bounded(lo, hi)
-    for body in ("a < b", "x<|y", "<", "<|", "a|b", "x |> y", "f <| x", "<|>", "<|tool_call_end",
-                 "<|tool_call_end|", "if a<b|c: pass"):
-        assert _accepts(grammar, kimi('{"cmd": "' + body + '"}', "run")), body
-    for marker in (*KIMI_RESERVED_MARKERS, *KIMI_CALL_MARKERS):
-        assert not _accepts(grammar, kimi('{"cmd": "a' + marker + 'b"}', "run")), marker
+    top = hi if hi is not None else lo + 6
+    for n in range(0, top + 3):
+        want = n >= lo and (hi is None or n <= hi)
+        for body in ("a" * n, "<" * n, "|" * n, ">" * n):
+            assert _accepts(grammar, kimi('{"cmd": "' + body + '"}', "run")) == want, (lo, hi, body)
+    for body in ("a < b", "x<|y", "x |> y"):
+        assert _accepts(grammar, kimi('{"cmd": "' + body + '"}', "run")) == (
+            lo <= len(body) and (hi is None or len(body) <= hi)), body
+    assert "char{" in grammar or "char+" in grammar or "char*" in grammar
 
 
-def test_a_length_bound_left_out_of_a_marker_aware_string_is_logged(monkeypatch):
+def test_on_the_text_route_a_length_bound_is_kept_and_the_marker_check_left_out_is_logged(monkeypatch):
     notes: list[str] = []
     monkeypatch.setattr(tf, "_log_info", lambda message, *args: notes.append(message % args))
     _bounded(2, 9)
-    assert any("run: not enforced: minLength, maxLength" in n for n in notes), notes
+    assert any("run: control marker text is not refused in strings with minLength, maxLength"
+               in n for n in notes), notes
     comp = _Compiler(None, KIMI_RESERVED_MARKERS)
     comp.visit({"type": "string", "maxLength": 0}, "z")
-    assert comp.unenforced == ["maxLength"]
+    assert comp.unrefused == ["maxLength"]
     plain = _Compiler(None)
     plain.visit({"type": "string", "minLength": 1, "maxLength": 3}, "z")
-    assert plain.unenforced == [] and "char{1,3}" in plain.render("z")
+    assert plain.unrefused == [] and "char{1,3}" in plain.render("z")
 
 
 def test_the_analysis_body_of_a_harmony_reply_refuses_every_marker():
