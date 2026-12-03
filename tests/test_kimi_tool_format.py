@@ -384,6 +384,31 @@ class TestUnwrappedCalls:
         assert "<|" not in out and calls_of(raw) == []
 
 
+    # Kimi-Linear 48B-A3B (IQ1_S), Set B item 6, seed 1: the call written as the
+    # tool catalogue names it, with no marker.
+    TEXT_CALL = ("I'll help you analyze the linear algebra computation library. Let me start "
+                 'by reading the failing test.\n\n<functions.read_file:1 {"path": "src/main.py"}')
+
+    def test_a_call_written_as_plain_text_is_asked_about(self):
+        [c] = calls_of(self.TEXT_CALL)
+        assert (c.name, c.args, c.lenient, c.always_ask) == (
+            "read_file", {"path": "src/main.py"}, True, True)
+        assert c.raw == '<functions.read_file:1 {"path": "src/main.py"}'
+
+    @pytest.mark.parametrize("raw", [
+        "Like `functions.run_shell:0 {\"command\": \"ls\"}` here.",
+        "```\nfunctions.run_shell:0 {\"command\": \"ls\"}\n```",
+        'my.functions.run_shell:0 {"command": "ls"}',
+        'functions.not_a_tool:0 {"command": "ls"}',
+        'functions.run_shell:0 ["ls"]',
+    ])
+    def test_a_plain_text_call_in_code_or_not_a_tool_is_none(self, raw):
+        assert calls_of(raw) == []
+
+    def test_a_json_session_does_not_read_the_plain_text_call(self):
+        assert calls_of(self.TEXT_CALL, kimi=False) == []
+
+
 #  Turn markers
 
 class TestTurnMarkers:
