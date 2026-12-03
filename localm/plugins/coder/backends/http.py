@@ -831,6 +831,7 @@ class HTTPBackend(BaseLLMBackend):
         kept = self._tool_format_kept
         if kept is not None and kept[0] == self._model and not placeholder:
             return kept[1]
+        self._call_markers_kept = None
         try:
             resp = self._get(f"{self._base_url}/config")
             body = resp.json() if resp.ok else {}

@@ -922,13 +922,27 @@ class _CodeState:
         return bool(self.fence or self.span)
 
 
-def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]:
+def _exit_markers(exit_marker) -> tuple[str, ...]:
+    """*exit_marker* (a text, several texts, or None) as a tuple of texts."""
+    if isinstance(exit_marker, str):
+        return (exit_marker,) if exit_marker else ()
+    return tuple(m for m in (exit_marker or ()) if isinstance(m, str) and m)
+
+
+def _find_exit(text: str, markers: tuple[str, ...], start: int = 0) -> int:
+    """Where the first of *markers* in *text* from *start* begins, or -1."""
+    found = [i for i in (text.find(m, start) for m in markers) if i != -1]
+    return min(found) if found else -1
+
+
+def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     """Split *text* (already scrubbed to canonical ``<think>...</think>``) into
     ``(content, reasoning)``: the visible answer with the think block(s) removed,
     and the concatenated reasoning with the tags removed. An unclosed ``<think>``
-    runs to the end, except that with *exit_marker* set, an unclosed block that
-    contains the marker ends where the marker begins and the rest is content
-    (see ``gbnf.think_exit_marker``). Multiple blocks are concatenated.
+    runs to the end, except that with *exit_marker* set (a text or several), an
+    unclosed block that contains a marker ends where the first one begins and
+    the rest is content (see ``gbnf.think_exit_marker``). Multiple blocks are
+    concatenated.
 
     Linear single pass: scans with ``str.find`` and slices each segment exactly
     once, so it stays O(n) even on pathologically interleaved tags.
@@ -938,11 +952,12 @@ def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]
     reasoning: list[str] = []
     i, n, in_think = 0, len(text), False
     code = _CodeState()
+    markers = _exit_markers(exit_marker)
     while i < n:
         if in_think:
             j = text.find(_THINK_CLOSE, i)
             if j == -1:
-                m = text.find(exit_marker, i) if exit_marker else -1
+                m = _find_exit(text, markers, i)
                 if m != -1:
                     reasoning.append(text[i:m])
                     content.append(text[m:])
@@ -1091,8 +1106,8 @@ class ThinkSplitter:
     tail until the next piece arrives; call :meth:`flush` at end of stream to
     release any held tail (an unterminated think block flushes as reasoning).
 
-    With *exit_marker* set, the marker inside a think block starts a held
-    stretch: if the block then closes, the stretch was reasoning; if the stream
+    With *exit_marker* set (a text or several), a marker inside a think block
+    starts a held stretch: if the block then closes, the stretch was reasoning; if the stream
     ends with the block still open, it flushes as content. The result always
     equals ``split_think(text, exit_marker)`` over the whole stream.
 
@@ -1101,11 +1116,12 @@ class ThinkSplitter:
     call's content was cut from, in order.
     """
 
-    def __init__(self, exit_marker: Optional[str] = None) -> None:
+    def __init__(self, exit_marker=None) -> None:
         self._buf = ""
         self._pos = 0            # stream offset of _buf[0]
         self._in_think = False
         self._exit_marker = exit_marker or None
+        self._exits = _exit_markers(exit_marker)
         self._marked = False     # holding from exit_marker until </think> or the end
         self._scan = 0           # where the next </think> search in a held stretch starts
         self._code = _CodeState()
@@ -1153,7 +1169,7 @@ class ThinkSplitter:
                 self._scan = 0
             elif self._in_think:
                 i = self._buf.find(_THINK_CLOSE)
-                m = self._buf.find(self._exit_marker) if self._exit_marker else -1
+                m = _find_exit(self._buf, self._exits)
                 if m != -1 and (i == -1 or m < i):
                     self._take(m, out_r, False)
                     self._marked = True
@@ -1161,8 +1177,8 @@ class ThinkSplitter:
                     continue
                 if i == -1:
                     hold = _held_tag_suffix(self._buf, _THINK_CLOSE)
-                    if self._exit_marker:
-                        hold = max(hold, _held_tag_suffix(self._buf, self._exit_marker))
+                    for marker in self._exits:
+                        hold = max(hold, _held_tag_suffix(self._buf, marker))
                     self._take(len(self._buf) - hold, out_r, False)
                     break
                 self._take(i, out_r, False)

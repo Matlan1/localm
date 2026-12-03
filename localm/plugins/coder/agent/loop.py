@@ -1345,7 +1345,8 @@ class _LoopMixin:
                         "conversation is intact.]")
                     print_warning(final_response)
                     self._emit("info", text=final_response)
-                    self._add_assistant(_with_notices(response, final_response))
+                    self._add_assistant(_with_notices(
+                        self._without_lone_reasoning(response), final_response))
                     self._last_run_ok = False
                     break
 
@@ -1730,8 +1731,7 @@ class _LoopMixin:
             from localm.debuglog import logger
             logger.warning("closing summary of a run that used its turns failed: %r", e)
             reply = ""
-        if not isinstance(reply, str):
-            reply = ""
+        reply = self._without_lone_reasoning(reply) if isinstance(reply, str) else ""
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
         _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names,
                                                     schemas=self._call_schemas())
@@ -1959,6 +1959,7 @@ class _LoopMixin:
         # Live attribute lookup, so a patched agent.TOOL_REGISTRY is honoured;
         # disabled_tools can differ per agent.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        response = self._without_lone_reasoning(response)
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight

@@ -562,7 +562,10 @@ function findThinkBlock(src, from) {
  *  (its template opens the reasoning for it, or it left the opening marker out):
  *  {think, rest} split at the last such close that starts its line and stands
  *  outside code, before any `<think>`; null when there is none. A close within
- *  a line of text is a mention. Mirrors textnorm.LoneThinkClose. */
+ *  a line of text is a mention. The rule of textnorm.LoneThinkClose, with
+ *  maskCode's code spans: an inline span here needs its closing backticks,
+ *  where the server, reading a stream, holds an unclosed one open until a
+ *  blank line. */
 export function splitLoneClose(src) {
   const masked = maskCode(src);
   const opener = masked.indexOf("<think>");

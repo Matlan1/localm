@@ -2266,10 +2266,11 @@ ws     ::= [ \t\n\r]*
         self._template_reasoning = reasoning
         fmt = tf.get_format(resolved.name, resolved.batch)
         openers: tuple = ()
+        closers: tuple = ()
         if resolved.name == tf.TOOL_FORMAT_JSON:
             openers, closers = self._call_markers()
             fmt = tf.JSON.holding(openers, closers)
-        key = (resolved.name, resolved.batch, openers)
+        key = (resolved.name, resolved.batch, openers, closers)
         if self.__dict__.get("_tool_format_key") == key:
             return False
         first = "_tool_format_key" not in self.__dict__

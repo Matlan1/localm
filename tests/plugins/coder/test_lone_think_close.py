@@ -154,3 +154,44 @@ class TestTheCoder:
         assert answer.startswith("Hello!")
         assert "</think>" not in answer and "greets" not in answer
         assert _assistant(agent) == ["Hello!"]
+
+    def test_a_notice_in_front_of_the_answer_leaves_the_reasoning_out(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        agent = _agent(tmp_path, on_event=lambda e: None)
+        agent.max_turns = 4
+        _stream(agent, ["I should add it to a.py.\n</think>\n"
+                        "I added check_winner() to a.py."])
+        answer = agent.run_task("Add check_winner() to a.py.")
+        said = _assistant(agent)
+        assert any(s.startswith("[tool use not achieved") for s in said)
+        for text in [answer, *said]:
+            assert "</think>" not in text and "I should add" not in text
+
+    @pytest.mark.parametrize("progress", [False, True])
+    def test_a_one_shot_run_prints_only_the_answer(self, tmp_path, progress):
+        agent = _agent(tmp_path)
+        agent.report_progress = progress
+        agent.progress_sink = lambda line: None
+        agent.backend.chat.return_value = "I should greet.\n</think>\nHello!"
+        _stream(agent, ["I should greet.\n</think>\nHello!"])
+        with patch("localm.plugins.coder.agent.loop.print_assistant_response") as printed:
+            agent.run_task("Say hello.")
+        shown = [c.args[0] for c in printed.call_args_list]
+        assert shown and shown[0].startswith("Hello!")
+        assert not any("</think>" in s or "I should greet" in s for s in shown)
+
+    def test_the_summary_of_a_run_out_of_turns_leaves_the_reasoning_out(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        agent = _agent(tmp_path)
+        agent.max_turns = 1
+        call = ('<tool_call>\n{"name": "read_file", "args": {"path": "a.py"}}\n'
+                '</tool_call>')
+        agent.backend.chat.side_effect = [
+            "Reading.\n" + call,
+            "I should sum up.\n</think>\nI read a.py and changed nothing."]
+        with patch("localm.plugins.coder.agent.loop.print_assistant_response") as printed:
+            answer = agent.run_task("Look at a.py.")
+        shown = [c.args[0] for c in printed.call_args_list]
+        assert shown and shown[0].startswith("I read a.py")
+        for text in [answer, *shown]:
+            assert "</think>" not in text and "I should sum up" not in text

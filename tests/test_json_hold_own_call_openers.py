@@ -297,6 +297,17 @@ class TestHttpBackendMarkers:
         b._local_server = False
         assert b.tool_call_markers() == ((), ())
 
+    def test_a_failed_read_after_a_good_one_reports_none(self):
+        """A backend that names no model runs whatever the server loaded, so a
+        later read that fails knows nothing of the model in use."""
+        b = self._backend(model="localm")
+        body = {"effective_ctx_model": "gemma4e4b", "tool_format": "json",
+                "tool_call_markers": {"openers": ["<|tool_call>"], "closers": []}}
+        with patch.object(type(b), "_get", return_value=self._resp(body)):
+            assert b.tool_call_markers() == (("<|tool_call>",), ())
+        with patch.object(type(b), "_get", side_effect=OSError("server gone")):
+            assert b.tool_call_markers() == ((), ())
+
 
 class TestConfigRoute:
     def test_the_loaded_model_s_markers_are_reported(self, tmp_path):
@@ -314,3 +325,50 @@ class TestConfigRoute:
     def test_no_loaded_model_reports_none(self, engine):
         from localm.inference.routes.config import _engine_call_markers
         assert _engine_call_markers(engine) == {"openers": [], "closers": []}
+
+
+#  A held call opened inside a think block reaches the content
+
+_CALL = '<|tool_call>{"name": "read_file", "args": {"path": "a.py"}}<tool_call|>'
+_THOUGHT = "<think>I need the file first. " + _CALL
+
+
+class TestTheHeldOpeningEndsTheReasoning:
+    def test_the_exit_markers_name_the_model_s_own_opening(self):
+        assert gbnf.think_exit_marker(True, HELD.triggers()) == (
+            "<tool_call>", "<|tool_call>")
+        assert gbnf.think_exit_marker(True, tf.JSON.triggers()) == "<tool_call>"
+        assert gbnf.think_exit_marker(False, HELD.triggers()) is None
+
+    @pytest.mark.parametrize("fmt,marker", [
+        (tf.KIMI_K2, None), (tf.HARMONY, None), (tf.LLAMA3_JSON, None),
+        (tf.QWEN3_CODER_XML, "<tool_call>")])
+    def test_other_formats_keep_their_exit(self, fmt, marker):
+        assert gbnf.think_exit_marker(True, fmt.triggers(["read_file"])) == marker
+
+    def test_split_think_gives_the_call_as_content(self):
+        from localm.textnorm import split_think
+        em = gbnf.think_exit_marker(True, HELD.triggers())
+        assert split_think(_THOUGHT, em) == (_CALL, "I need the file first. ")
+        assert split_think("<think>plan</think>" + _CALL, em) == (_CALL, "plan")
+
+    def test_the_stream_splits_it_the_same_however_it_is_cut(self):
+        import random
+
+        from localm.textnorm import ThinkSplitter, split_think
+        em = gbnf.think_exit_marker(True, HELD.triggers())
+        for text in (_THOUGHT, "<think>a <|tool <tool_call|> b</think>c", _THOUGHT[:-3]):
+            want = split_think(text, em)
+            rng = random.Random(3)
+            for _ in range(200):
+                cuts = sorted(rng.sample(range(1, len(text)), rng.randint(1, 10)))
+                splitter = ThinkSplitter(exit_marker=em)
+                content, reasoning = [], []
+                for a, b in zip([0, *cuts], [*cuts, len(text)], strict=True):
+                    c, r = splitter.feed(text[a:b])
+                    content.append(c)
+                    reasoning.append(r)
+                c, r = splitter.flush()
+                content.append(c)
+                reasoning.append(r)
+                assert ("".join(content), "".join(reasoning)) == want, (text, cuts)

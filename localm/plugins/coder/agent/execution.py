@@ -253,6 +253,17 @@ def _placeholder_args(call) -> list[str]:
             if isinstance(v, str) and _PLACEHOLDER_RE.fullmatch(v)]
 
 
+def _placeholder_refusal(call) -> Optional[str]:
+    """The answer to *call* when an argument holds only an ellipsis
+    (``_placeholder_args``), or None."""
+    held = _placeholder_args(call)
+    if not held:
+        return None
+    return (f"{call.name} was not run: {', '.join(held)} holds only '...', "
+            "which stands for a value and is none. Write the call with the "
+            "real values.")
+
+
 # The most lines of one tool's output a --verbose run prints.
 _PROGRESS_OUTPUT_LINES = 40
 
@@ -991,6 +1002,17 @@ class _ExecutionMixin:
                        summary="not run: wrong arguments")
             return result
 
+        # A call whose value only stands for one is answered, whether it would
+        # be asked about or run as it is.
+        placeholder = _placeholder_refusal(call)
+        if placeholder is not None:
+            result = self._track_tool_failure(call, ToolResult.error(placeholder))
+            if interactive:
+                print_tool_error(call.name, result.output)
+            self._emit("tool_result", tool=call.name, ok=False,
+                       summary="not run: the call holds no real values")
+            return result
+
         # A restricted session cannot create or change anything inside a
         # RESTRICTED_UNWRITABLE_DIRS directory, a folder one redirects to, or a
         # file with another hard link. Checked ahead of the patch-mode
@@ -1639,11 +1661,6 @@ class _ExecutionMixin:
         """Why *call* is certain to be refused whatever the user answers, in the
         words the tool itself would answer with, or None. Checked before anyone
         is asked to approve the call."""
-        held = _placeholder_args(call)
-        if held:
-            return (f"{call.name} was not run: {', '.join(held)} holds only '...', "
-                    "which stands for a value and is none. Write the call with the "
-                    "real values.")
         if call.name in ("edit_file", "edit_files"):
             from ..tools.files import edit_call_refusal
             return edit_call_refusal(self.cwd, call.name, call.args)

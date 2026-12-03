@@ -2187,3 +2187,14 @@ def test_a_patch_that_can_succeed_is_still_asked_about(tmp_path):
     agent.run_task("change a.txt")
     assert person.asked == [("patch_file", False)]
     assert (tmp_path / "a.txt").read_text() == "two\n"
+
+
+def test_a_placeholder_call_in_the_reasoning_never_runs_unasked(tmp_path):
+    """Under auto-approve nothing is asked, so the answer to a call that only
+    stands for one is given before it would run, however it is written."""
+    plan = ("I will write it: " + _xml("write_file", path="a.txt", content="...")
+            + "\n</think>\nWriting.")
+    agent = _agent(tmp_path, _Backend([plan, "Not written."]), auto_approve=True)
+    agent.run_task("create a.txt")
+    assert not (tmp_path / "a.txt").exists()
+    assert any("holds only '...'" in t for t in _texts(agent, "user"))
