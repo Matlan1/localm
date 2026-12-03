@@ -807,7 +807,7 @@ def syntax_problem(path: Path, text: str) -> str:
     lines = text.split("\n")
     if m and 1 <= int(m.group(1)) <= len(lines):
         number = int(m.group(1))
-        parts.append("")
+        parts.append(f"Line {number} reads: `{_shorten_tail(lines[number - 1].strip())}`.")
     low = warn.lower()
     if any(marker in low for marker in _INDENT_ERROR_MARKERS):
         parts.append("Check that line's indentation against the lines around it.")
