@@ -180,7 +180,9 @@ class _Compiler:
 
     def name_for(self, hint: str) -> str:
         base = _slug(hint)
-        if base in self.rules or base in _PRIMITIVES or base.startswith("sx-"):
+        if self.markers and (base == "sx" or base.startswith("sx-")):
+            base = "r-" + base
+        if base in self.rules or base in _PRIMITIVES:
             n = 2
             while f"{base}-{n}" in self.rules:
                 n += 1
@@ -269,8 +271,16 @@ class _Compiler:
 
     # ------------------------------------------------------------ composition
 
+    def _refuse_markers(self, text: str) -> None:
+        for marker in self.markers:
+            if marker in text:
+                raise SchemaGrammarError(
+                    f"the schema writes the text of the control marker {marker}")
+
     def _literals(self, values: list, hint: str) -> str:
         texts = [json.dumps(v, ensure_ascii=False, separators=(",", ":")) for v in values]
+        for text in texts:
+            self._refuse_markers(text)
         body = "(" + " | ".join(literal(t) for t in texts) + ")"
         return self.add(hint, body)
 
@@ -533,6 +543,7 @@ class _Compiler:
         members: list[tuple[str, bool, bool]] = []
         for name, sub in props.items():
             value = self.visit(sub, f"{hint}-{name}")
+            self._refuse_markers(name)
             kv = self.add(f"{hint}-{name}-kv", f'{literal(json.dumps(name, ensure_ascii=False))} ws ":" ws {value} ws')
             members.append((kv, name in required, False))
         if extra is True or isinstance(extra, dict) or (extra is None and not props):

@@ -206,3 +206,31 @@ def test_the_other_formats_grammars_are_byte_identical(key):
     else:
         text = getattr(gbnf, head)
     assert _digest(text) == UNCHANGED[key]
+
+
+def test_an_enum_or_property_name_holding_a_marker_is_refused_not_written():
+    comp = _Compiler(None, HARMONY_RESERVED_MARKERS)
+    with pytest.raises(SchemaGrammarError):
+        comp.visit({"type": "object", "properties": {"e": {"enum": ["a", "<|end|>"]}}}, "h")
+    with pytest.raises(SchemaGrammarError):
+        _Compiler(None, KIMI_RESERVED_MARKERS).visit(
+            {"type": "object", "properties": {"<|im_end|>": {"type": "string"}}}, "k")
+    _Compiler(None).visit({"type": "object", "properties": {"e": {"enum": ["<|end|>"]}}}, "p")
+
+
+def test_a_rule_named_sx_never_collides_with_a_marker_state():
+    schema = {"$ref": "#/$defs/sx", "$defs": {"sx": {"type": "boolean"}}}
+    comp = _Compiler(schema, KIMI_RESERVED_MARKERS)
+    comp.rules["root"] = ""
+    comp.refs["#"] = "root"
+    names = [ln.split(" ::=")[0] for ln in comp.render(comp.visit(schema, "b")).splitlines()]
+    assert len(names) == len(set(names))
+
+
+def test_a_compiler_without_markers_keeps_the_names_of_the_schema():
+    schema = {"type": "object", "properties": {"a": {"$ref": "#/$defs/sx-a"}},
+              "$defs": {"sx-a": {"type": "integer"}}}
+    comp = _Compiler(schema)
+    comp.rules["root"] = ""
+    comp.refs["#"] = "root"
+    assert "sx-a ::= integer" in comp.render(comp.visit(schema, "root-body"))
