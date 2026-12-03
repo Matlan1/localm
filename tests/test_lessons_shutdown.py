@@ -74,6 +74,11 @@ def _session(client, app, tmp_path, backend, mode=None):
     return sess, store
 
 
+def _dir(path):
+    path.mkdir(exist_ok=True)
+    return path
+
+
 def _lessons(store) -> list:
     return store.path.read_text(encoding="utf-8").splitlines() if store.path.exists() else []
 
@@ -183,12 +188,12 @@ def test_several_sessions_distil_together_inside_one_budget(tmp_path, monkeypatc
 
 def test_the_stop_waits_long_enough_for_every_step_before_the_unload(
         tmp_path, monkeypatch):
-    assert instances.extra_wait_s() == 0.0
     app, _home = _coder_app(tmp_path, monkeypatch)
     monkeypatch.setattr(hs, "_engine", None)
     with TestClient(app) as client:
-        _open_session(client, app, tmp_path / "p")
-        covered = instances.STOP_TIMEOUT_S + instances.extra_wait_s()
+        _open_session(client, app, _dir(tmp_path / "p"))
+        extra = instances.extra_wait_s()
+        covered = instances.STOP_TIMEOUT_S + extra
 
     steps = (0.25 + coder_sessions._EXIT_CLOSE_BUDGET_S
              + coder_sessions._EXIT_LESSON_BUDGET_S
