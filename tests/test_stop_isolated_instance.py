@@ -144,9 +144,12 @@ def test_stop_with_no_argument_and_all_leave_an_isolated_server_running(server):
 
 def test_an_id_matching_a_registry_entry_and_a_marker_stops_neither(server):
     twin = server.instance_id[:8] + "0" * (len(server.instance_id) - 8)
-    instances.register_instance(
+    path = instances.register_instance(
         server.home, instance_id=twin, port=_free_port(), host="127.0.0.1",
         root_dir=str(REPO), mode="api", token="t")
+    entry = json.loads(Path(path).read_text(encoding="utf-8"))
+    entry["pid"] = server.proc.pid
+    Path(path).write_text(json.dumps(entry), encoding="utf-8")
     res = server.stop_cli(server.instance_id[:8])
     assert res.returncode == 1, res.stdout + res.stderr
     assert "matches 2 instances" in res.stdout
