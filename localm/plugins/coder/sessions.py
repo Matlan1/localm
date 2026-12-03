@@ -97,6 +97,11 @@ _KEY_WATCH_SECONDS = 5.0
 # The longest close_all_for_exit() waits for live sessions to close.
 _EXIT_CLOSE_BUDGET_S = 5.0
 
+# The longest a session's close waits for its stopped run to end before it
+# closes the audit file (below _EXIT_CLOSE_BUDGET_S so one slow run does not
+# use up the whole exit budget).
+_RUN_END_WAIT_S = 3.0
+
 # Every SessionManager created in this process, for close_all_for_exit() and
 # stop_all_live_sessions().
 _live_managers: weakref.WeakSet[SessionManager] = weakref.WeakSet()
@@ -1235,6 +1240,29 @@ class CoderSession:
             logger.warning("coder: stopping the jobs of closed session %s failed",
                            self.id, exc_info=True)
 
+    def _wait_for_run_end(self) -> None:
+        """Wait up to ``_RUN_END_WAIT_S`` for this session's task thread to
+        end after ``stop()``, so every audit record the run still writes lands
+        before the audit file closes. A run still going after that is logged at
+        WARNING: its later records are lost. Never waits on the calling
+        thread itself."""
+        deadline = time.monotonic() + _RUN_END_WAIT_S
+        seen: Optional[threading.Thread] = None
+        # A run that ends can have started a follow-up run (its queued
+        # message) just before ``closed`` was set; that one is waited on too.
+        while True:
+            thread = self._thread
+            if thread is None or thread is threading.current_thread() or thread is seen:
+                return
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                from localm.debuglog import logger
+                logger.warning("coder: the run of session %s was still going %.1fs "
+                               "after its stop; the audit records it writes from "
+                               "now on are lost", self.id, _RUN_END_WAIT_S)
+                return
+            seen = thread
+
     def close(self) -> None:
         """Terminate the session: stop the agent and poison the event queue,
         and stop its background jobs that the user did not keep."""
@@ -1247,6 +1275,9 @@ class CoderSession:
                 self._job_cards.clear()
             self.stop()
             self._push({"type": "closed"})
+            # The task thread writes audit records until it sees the stop;
+            # the agent's audit file closes only after it has ended.
+            self._wait_for_run_end()
             try:
                 self.agent.close()
             except Exception:
@@ -1598,6 +1629,17 @@ def close_all_for_exit(timeout_s: Optional[float] = None) -> int:
     try:
         with _live_managers_lock:
             managers = list(_live_managers)
+
+        # Every session is told to stop before the first one is waited on, so
+        # the runs wind down together inside the budget, not one after another.
+        for manager in managers:
+            for s in manager.snapshot():
+                try:
+                    s.stop()
+                except Exception:
+                    from localm.debuglog import logger
+                    logger.warning("coder: stopping session %s at exit failed",
+                                   getattr(s, "id", "?"), exc_info=True)
 
         def _close_managers() -> None:
             for manager in managers:

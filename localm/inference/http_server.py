@@ -704,6 +704,9 @@ def _load_for_switch(engine, reading: Optional[_FirstPassReading]) -> None:
     from localm.inference import engine as engine_mod
     from localm.inference.backends.gguf import vram_report_after_return
 
+    # The last point before the native load: a stop that began since the
+    # checks on the event loop ends the load here.
+    _refuse_while_stopping()
     with vram_report_after_return():
         if (reading is None or reading.mark is None
                 or not discover.shared_gpu_reading_taken(reading.state)):
@@ -888,6 +891,23 @@ def _release_late_lease(fut) -> None:
     load_lease.release(fut.result())
 
 
+def _stopping() -> bool:
+    """Whether this process is stopping, restarting or ending (see
+    ``_refuse_while_stopping``)."""
+    from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
+    return MEDIA_CLOSING.is_set() or PROCESS_ENDING.is_set()
+
+
+def _refuse_while_stopping() -> None:
+    """Raise a 503 when this process is stopping or restarting (``MEDIA_CLOSING``,
+    set first by ``held.end_private_runs`` in the stop and restart sequences).
+    From then on no model load, reload, context growth or placement upgrade
+    starts: the sequence unloads every engine, and a load it did not ask for
+    would take the VRAM the unload just freed and hold the exit up."""
+    if _stopping():
+        raise HTTPException(503, "localm is stopping; no model is loaded.")
+
+
 async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 on_active=None, preempt: bool = True,
                                 force: bool = False, activate: bool = True,
@@ -900,6 +920,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
     global _engine_factory, _switch_desired
 
+    _refuse_while_stopping()
     await _refuse_non_chat_model(name, allow_embedding=allow_embedding)
 
     if preempt:
@@ -917,6 +938,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
 
     loop = asyncio.get_running_loop()
     async with exclusively(sem):
+        _refuse_while_stopping()
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
         if preempt or claim:
@@ -990,6 +1012,7 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                 heal_budget = await _switch_with_backend_need(loop, heal_budget, resident)
                 heal_probe = await _switch_probe_vram(loop, heal_budget)
                 fits = (heal_probe.probe_ok and heal_probe.measurable
+                        and _is_reusable(resident)
                         and await _placement_recheck_fits(
                             loop, name, resident, heal_probe, heal_budget.needed_bytes))
                 if not fits:
@@ -1091,10 +1114,16 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                     _dbg.info("capability routing: not loading %s: %s", name,
                               fit.ask_reason())
                     raise RouteRefused(name, fit)
+            _refuse_while_stopping()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
                                              reading=reading)
             if interrupted is not None:
                 return interrupted
+            if _stopping():
+                # A stop began while this load ran: the stop's unload loop may
+                # have passed before this engine was registered, so free it here.
+                await loop.run_in_executor(None, new_engine.unload)
+                raise HTTPException(503, "localm is stopping; no model is loaded.")
 
             if healing is not None:
                 healing.unloading = False
@@ -2649,7 +2678,7 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
         return {"status": "cancelled", "model": name, "reason": str(e)}
-    except LoadBusyError:
+    except (LoadBusyError, HTTPException):
         raise
     except RuntimeError as exc:
         _routing_latch.record_failure(name, exc, fingerprint=fingerprint)
@@ -2795,6 +2824,10 @@ async def _placement_recheck_fits(loop, name: str, engine,
     heal = getattr(engine, "placement_heal", None)
     if not (isinstance(heal, PlacementHeal) and heal.recheck):
         return True
+    if not _is_reusable(engine):
+        # Unloaded since the probe: the free VRAM already counts what its load
+        # held, so adding it again would call the same bytes free twice.
+        return False
     from localm.debuglog import logger as _dbg
     held = 0
     if not probe.process_scoped and isinstance(probe.free, int):
@@ -5949,6 +5982,9 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     falls back to the legacy shared marker name rather than silently skipping
     the clear. The registry entry advertise() wrote for *instance_id* is removed
     first, so the stopping instance is no longer listed or attached to."""
+    # Loads are refused from here on, before anything else of the stop runs.
+    from localm.vram import MEDIA_CLOSING
+    MEDIA_CLOSING.set()
     try:
         from localm import instances
         instances.unregister_own(instance_id)
@@ -6080,6 +6116,16 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         # misattribution is discoverable instead of silent.
         _dbg_swallow("could not disarm crash guard on shutdown; next boot may "
                      "misreport this intentional stop as a crash", level="warning")
+    # Last: every record the sessions and jobs above wrote has landed, so the
+    # server's own audit file ends with its "session ended" record. The
+    # exit that follows does not run the server's lifespan shutdown, which
+    # would close it otherwise.
+    try:
+        if _session_recorder is not None:
+            _session_recorder.close()
+    except Exception:
+        _dbg_swallow("audit log close during shutdown failed; the server audit "
+                     "trail may lack its end record", level="warning")
 
 
 def _announce_stopping() -> None:
@@ -6097,11 +6143,19 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     """The full stop: _shutdown_teardown, then exit the process. Used by the
     GUI/tray Stop button and the shutdown route. Separated from the route so it
     can be tested without exiting."""
-    _shutdown_teardown(instance_id=instance_id)
-    from localm.debuglog import flush_log_handlers
-    flush_log_handlers()
     import os
-    os._exit(0)
+
+    from localm.debuglog import flush_log_handlers
+    from localm.vram import PROCESS_ENDING
+    # The teardown lets loads run again when it does not end the process; this
+    # one does, so nothing may start one from before the teardown to the exit.
+    PROCESS_ENDING.set()
+    try:
+        _shutdown_teardown(instance_id=instance_id)
+        flush_log_handlers()
+        os._exit(0)
+    finally:
+        PROCESS_ENDING.clear()  # reached only when a test stubs the exit
 
 
 def _request_shutdown(delay: float = 0.25, *,
