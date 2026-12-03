@@ -11,6 +11,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-03
+
 ### Added
 
 - **Plan mode on the Coder page.** A "plan mode" switch under the composer makes the coder investigate read-only and present a plan on a card before it changes anything. Approve it, approve it and let the task run without asking, or send it back with a note.
