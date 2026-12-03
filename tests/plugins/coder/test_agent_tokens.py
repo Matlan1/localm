@@ -155,10 +155,11 @@ class TestAgentModelFamily(unittest.TestCase):
         import tempfile
         self.tmp = Path(tempfile.mkdtemp())
 
-    def test_gemma_model_gets_native_format_hint(self):
+    def test_gemma_model_is_taught_only_the_json_call(self):
         backend = _make_mock_llm_backend(model_id="gemma4-12b")
         agent = _make_agent(backend, self.tmp)
-        self.assertIn("<|tool_call>", agent._system_prompt)
+        self.assertIn("<tool_call>", agent._system_prompt)
+        self.assertNotIn("<|tool_call>", agent._system_prompt)
 
     def test_thinking_model_gets_reasoning_section(self):
         backend = _make_mock_llm_backend(model_id="deepseek-r1-7b")
