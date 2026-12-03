@@ -12,7 +12,10 @@ The unit tests pin the no-double-accept contract with the DLL never loaded;
 the @integration test proves grammar-constrained generation end to end on a
 real model (skipped unless the native runtime + network are available)."""
 
+import json
 import re
+import subprocess
+import sys
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -583,13 +586,32 @@ def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
 @pytest.mark.real_gguf
 def test_single_tool_call_grammar_ends_generation_after_one_block():
     """TOOL_CALL_SINGLE lets a real model write exactly one <tool_call> block and
-    then end, where TOOL_CALLS_ONLY lets the same model, prompt and sampling go
-    on to further blocks (the control)."""
+    then end. The control is the grammar itself, on the same model's vocabulary
+    and llama.cpp's sampler: after one block, TOOL_CALLS_ONLY takes a second
+    block and TOOL_CALL_SINGLE refuses it. Whether a model goes on to a second
+    block under TOOL_CALLS_ONLY is the model's own choice."""
     require_native_runtime()
     path = fetch_gguf(_REPO, _FILE)
 
     from localm.inference.backends.gguf import GgufBackend
     from localm.inference.gbnf import TOOL_CALL_SINGLE, TOOL_CALLS_ONLY
+    from tests.test_tool_format_grammar_real import _ORACLE, _oracle_env
+
+    block = '<tool_call>{"name": "web_search", "args": {"query": "cats"}}</tool_call>'
+    two = block + '\n<tool_call>{"name": "web_search", "args": {"query": "dogs"}}</tool_call>'
+    proc = subprocess.run(
+        [sys.executable, "-c", _ORACLE, path],
+        input=json.dumps([{"grammar": g, "text": t, "triggers": [], "special": True}
+                          for g, t in ((TOOL_CALLS_ONLY, two), (TOOL_CALL_SINGLE, block),
+                                       (TOOL_CALL_SINGLE, two))]),
+        capture_output=True, text=True, encoding="utf-8", errors="replace",
+        env=_oracle_env(), timeout=300, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    only_two, single_one, single_two = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert only_two["accepted"] and only_two["can_end"], only_two
+    assert single_one["accepted"] and single_one["can_end"], single_one
+    assert single_two["valid"] and not single_two["accepted"], single_two
+
     backend = GgufBackend(path, n_ctx=2048, n_gpu_layers=0)
     backend.load()
     try:
@@ -597,15 +619,9 @@ def test_single_tool_call_grammar_ends_generation_after_one_block():
                  "Emit tool calls in the form <tool_call>{\"name\": \"web_search\", "
                  "\"args\": {\"query\": \"...\"}}</tool_call>. Search the web three "
                  "separate times: for cats, for dogs, and for birds."}]
-
-        def run(grammar):
-            return "".join(backend.chat_stream(msgs, max_tokens=400, temperature=0.0,
-                                               grammar=grammar))
-
-        many = run(TOOL_CALLS_ONLY)
-        one = run(TOOL_CALL_SINGLE)
+        one = "".join(backend.chat_stream(msgs, max_tokens=400, temperature=0.0,
+                                          grammar=TOOL_CALL_SINGLE))
         assert not getattr(backend, "_grammar_unsupported", False)
-        assert many.count("<tool_call>") > 1, f"control did not repeat: {many!r}"
         assert one.count("<tool_call>") == 1, one
         assert one.rstrip().endswith("</tool_call>"), one
     finally:

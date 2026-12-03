@@ -65,7 +65,8 @@ __all__ = [
     "JSON", "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "KIMI_K2", "Llama3Reading", "read_llama3_call",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
     "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
-    "read_choice", "apply_choice", "ambiguity_note", "loose_end_note", "overrun_at",
+    "read_choice", "apply_choice", "ambiguity_note", "loose_end_note", "repeated_note",
+    "overrun_at",
     "atomic_edit_groups", "rerender_calls",
 ]
 
@@ -1597,7 +1598,11 @@ class NativeCall:
     ``loose_ends`` are the keys, under a strict reading, whose text values ended
     at a ``</parameter>`` spelt other than as the template writes it (a newline
     before it, one after it), which the native grammar never lets a value
-    hold."""
+    hold.
+    ``repeated`` is the key that starts this call when it has no head of its
+    own: the call before it ended at a loose ``</parameter>`` that this
+    parameter, one that call already had, follows (a ``cont`` split), else
+    ""."""
 
     name: str
     args: dict[str, Any]
@@ -1612,6 +1617,7 @@ class NativeCall:
     stopped: bool = False
     overrun: str = ""
     loose_ends: tuple[str, ...] = ()
+    repeated: str = ""
 
     @property
     def ambiguous(self) -> bool:
@@ -1650,11 +1656,16 @@ class NativeParse:
 
 @dataclass(frozen=True)
 class _Split:
+    """One split of a call. ``cont`` is True when the call ends where a value
+    that ended at a loose ``</parameter>`` is followed by a parameter the call
+    already has: the next call of the same tool starts there."""
+
     name: str
     start: int
     end: int
     tagged: bool
     params: tuple[tuple[str, int, int], ...]
+    cont: bool = False
 
 
 class _Frame:
@@ -1694,14 +1705,16 @@ def _skip_ws(text: str, i: int) -> int:
 class _Parser:
     def __init__(self, text: str, names: Optional[set], strict: bool,
                  skip: Sequence[tuple[int, int]] = (),
-                 bare_skip: Sequence[tuple[int, int]] = ()) -> None:
+                 bare_skip: Sequence[tuple[int, int]] = (),
+                 schemas: Optional[dict] = None) -> None:
         self.text = text
         self.names = names
         self.strict = strict
+        self.schemas = schemas or {}
         self.skip = sorted((s, e) for s, e in skip if e > s)
         self.bare_skip = sorted((s, e) for s, e in bare_skip if e > s)
         self.budget = _Budget(MAX_SPLIT_RETRIES)
-        self._valid_from: dict[int, bool] = {}
+        self._valid_from: dict[tuple[int, Optional[tuple[str, bool]]], bool] = {}
         self._depth = 0
 
     def owner_end(self, i: int) -> int:
@@ -1800,7 +1813,14 @@ class _Parser:
         j = _skip_ws(text, fe)
         return j + len(_TC_CLOSE) if text.startswith(_TC_CLOSE, j) else None
 
-    def _value_ends(self, vs: int) -> Iterator[tuple[int, int, int]]:
+    def _json_typed(self, name: str, key: str) -> bool:
+        """Whether the schema of tool *name* gives parameter *key* only types
+        other than string, so its value is JSON."""
+        props, _req = _param_schemas(self.schemas.get(name))
+        types = _schema_types(props.get(key))
+        return bool(types) and "string" not in types
+
+    def _value_ends(self, vs: int, typed: bool = False) -> Iterator[tuple[int, int, int]]:
         """``(value start, value end, position after the delimiter)`` for each
         ``</parameter>`` after *vs* that can end the value, nearest first. One
         newline before it, and under *strict* the white space after it, belong
@@ -1808,17 +1828,22 @@ class _Parser:
         follows its head). A ``</parameter>`` that the rest of a call follows
         past white space, spelt other than as the template writes it
         (``_template_end``), is the last end given: a value never runs across
-        one (``gbnf.QWEN_LOOSE_VALUE_ENDS``)."""
+        one (``gbnf.QWEN_LOOSE_VALUE_ENDS``). For a *typed* value (JSON) that
+        opens with ``[`` or ``{``, a ``</parameter>`` inside one of its open
+        JSON strings is text of that string and no end."""
         text = self.text
         if self.strict and not text.startswith("\n", vs):
             return
         a = vs + 1 if text.startswith("\n", vs) else vs
+        json_scan = _JsonStringScan(text, a) if typed else None
         i = vs
         while True:
             d = text.find(_PARAM_CLOSE, i)
             if d < 0:
                 return
             i = d + 1
+            if json_scan is not None and json_scan.inside_at(d):
+                continue
             e = d + len(_PARAM_CLOSE)
             b = d - 1 if text[d - 1] == "\n" and d - 1 >= a else d
             j = _past_end_space(text, e)
@@ -1826,19 +1851,28 @@ class _Parser:
             if text.startswith((_PARAM_OPEN, _FN_CLOSE), j) and not _template_end(text, d, j):
                 return
 
-    def call_splits(self, start: int) -> Iterator[_Split]:
+    def call_splits(self, start: int,
+                    cont: Optional[tuple[str, bool]] = None) -> Iterator[_Split]:
         """Every valid split of the call opening at *start*, earliest value ends
         first. A value end is tried only where the call goes on after it; taking
-        a later end for a value that already had one costs one retry."""
-        head = self.opener_at(start)
-        if head is None:
-            return
-        name, tagged, after = head
+        a later end for a value that already had one costs one retry. A value
+        that ended at a loose ``</parameter>`` (``_ended_loose``) followed by a
+        parameter the call already has ends the call there (a ``cont`` split).
+        With *cont* ``(name, tagged)``, the call is the one such a split leaves:
+        it starts at the repeated parameter at *start*, with no head."""
         text = self.text
-        if self.strict:
-            if not text.startswith("\n", after):
+        if cont is not None:
+            name, tagged = cont
+            after = start
+        else:
+            head = self.opener_at(start)
+            if head is None:
                 return
-            after += 1
+            name, tagged, after = head
+            if self.strict:
+                if not text.startswith("\n", after):
+                    return
+                after += 1
         frames: list[_Frame] = []
         pos = after
         while True:
@@ -1852,7 +1886,8 @@ class _Parser:
                 m = _PARAM_HEAD_RE.match(text, at)
                 if (m is not None and len(frames) < MAX_PARAMS
                         and m.group(1) not in {f.key for f in frames}):
-                    frames.append(_Frame(m.group(1), self._value_ends(m.end())))
+                    frames.append(_Frame(m.group(1), self._value_ends(
+                        m.end(), self._json_typed(name, m.group(1)))))
             while True:
                 if not frames:
                     return
@@ -1862,11 +1897,23 @@ class _Parser:
                     frames.pop()
                     continue
                 top.a, top.b, pos = nxt
-                if self._continues(pos, {f.key for f in frames}):
+                keys = {f.key for f in frames}
+                if self._continues(pos, keys):
                     if top.chosen and not self.budget.spend():
                         return
                     top.chosen = True
                     break
+                repeat = self._repeat_at(pos, keys)
+                if repeat >= 0 and _ended_loose(text, top.b):
+                    yield _Split(name, start, repeat, tagged,
+                                 tuple((f.key, f.a, f.b) for f in frames), cont=True)
+
+    def _repeat_at(self, pos: int, keys: set) -> int:
+        """Where a parameter whose key is one of *keys* opens at *pos* (past the
+        indent the call allows), else -1."""
+        at = self._item_at(pos)
+        m = _PARAM_HEAD_RE.match(self.text, at)
+        return at if m is not None and m.group(1) in keys else -1
 
     def _continues(self, pos: int, keys: set) -> bool:
         """Whether a call goes on at *pos* with a new parameter or its close."""
@@ -1876,36 +1923,76 @@ class _Parser:
         m = _PARAM_HEAD_RE.match(self.text, at)
         return m is not None and m.group(1) not in keys
 
-    def valid_from(self, pos: int) -> bool:
+    def valid_from(self, pos: int, cont: Optional[tuple[str, bool]] = None) -> bool:
         """Strict mode: whether the text from *pos* is white space, or calls
-        with valid splits and white space to the end. Past ``MAX_STRICT_CHAIN``
-        calls in a chain the answer is False and the budget is ``exhausted``;
-        a False that rests on that limit is not kept for a later question."""
-        if pos in self._valid_from:
-            return self._valid_from[pos]
-        j = _skip_ws(self.text, pos)
-        if j >= len(self.text):
+        with valid splits and white space to the end; with *cont*, the call a
+        ``cont`` split leaves starts at *pos*. Past ``MAX_STRICT_CHAIN`` calls
+        in a chain the answer is False and the budget is ``exhausted``; a False
+        that rests on that limit is not kept for a later question."""
+        key = (pos, cont)
+        if key in self._valid_from:
+            return self._valid_from[key]
+        j = pos if cont is not None else _skip_ws(self.text, pos)
+        if cont is None and j >= len(self.text):
             ok = True
         elif self._depth >= MAX_STRICT_CHAIN:
             self.budget.exhausted = True
             return False
-        elif self.opener_at(j) is None:
+        elif cont is None and self.opener_at(j) is None:
             ok = False
         else:
             self._depth += 1
             try:
-                ok = any(self.valid_from(s.end) for s in self.call_splits(j))
+                ok = any(self.valid_from(s.end, _cont_of(s)) for s in self.call_splits(j, cont))
             finally:
                 self._depth -= 1
         if ok or not self.budget.exhausted:
-            self._valid_from[pos] = ok
+            self._valid_from[key] = ok
         return ok
 
-    def readings(self, start: int) -> Iterator[_Split]:
-        """The splits of the call at *start* that a full parse accepts."""
-        for s in self.call_splits(start):
-            if not self.strict or self.valid_from(s.end):
+    def readings(self, start: int, cont: Optional[tuple[str, bool]] = None) -> Iterator[_Split]:
+        """The splits of the call at *start* (with *cont*, the call a ``cont``
+        split leaves) that a full parse accepts."""
+        for s in self.call_splits(start, cont):
+            if not self.strict or self.valid_from(s.end, _cont_of(s)):
                 yield s
+
+
+class _JsonStringScan:
+    """Reads a JSON value forward from its start and tells, for positions
+    asked in increasing order, whether one stands inside an open JSON string.
+    A value that does not open with ``[`` or ``{`` (past white space) is
+    never JSON here, so no position is inside."""
+
+    __slots__ = ("text", "pos", "in_str", "active")
+
+    def __init__(self, text: str, start: int) -> None:
+        self.text = text
+        self.pos = _skip_ws(text, start)
+        self.in_str = False
+        self.active = text.startswith(("[", "{"), self.pos)
+
+    def inside_at(self, d: int) -> bool:
+        if not self.active:
+            return False
+        text = self.text
+        pos = self.pos
+        in_str = self.in_str
+        while pos < d:
+            c = text[pos]
+            if in_str and c == "\\":
+                pos += 2
+                continue
+            if c == '"':
+                in_str = not in_str
+            pos += 1
+        self.pos, self.in_str = pos, in_str
+        return in_str
+
+
+def _cont_of(split: _Split) -> Optional[tuple[str, bool]]:
+    """``(name, tagged)`` of the call a ``cont`` *split* leaves, else None."""
+    return (split.name, split.tagged) if split.cont else None
 
 
 def _typed_value(value: str, schema: Any) -> Any:
@@ -1981,7 +2068,12 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
     ``<function=NAME>`` is a call only when NAME is one of them (any name when
     None) and a parameter or ``</function>`` follows it. *schemas* maps a tool
     name to its JSON-schema ``parameters`` and types the values (see
-    ``_typed_value``); without it every value is text.
+    ``_typed_value``); without it every value is text. A value its schema
+    types as JSON only (no string type) that opens with ``[`` or ``{`` is read
+    by its JSON: a ``</parameter>`` inside one of its open strings does not
+    end it. A value that ends at a loose ``</parameter>`` and is followed by
+    a parameter its call already has ends that call; the next call of the
+    same tool starts at that parameter (``NativeCall.repeated``).
 
     A value ends at a ``</parameter>`` that the rest of the call follows: a new
     parameter or ``</function>`` (and ``</tool_call>`` for a wrapped call). One
@@ -2033,7 +2125,7 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
     Never raises."""
     if not text or gbnf.NATIVE_OPENER not in text:
         return NativeParse()
-    parser = _Parser(text, tool_names, strict, skip, () if strict else bare_skip)
+    parser = _Parser(text, tool_names, strict, skip, () if strict else bare_skip, schemas)
     if not strict:
         return _apply_cut(text, _parse(parser, schemas, 0), cut)
     start = _strict_start(parser, bare_trigger)
@@ -2152,16 +2244,21 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
     text = parser.text
     out = NativeParse()
     n = len(text)
+    cont: Optional[tuple[str, bool]] = None
     while pos < n:
-        m = _OPENER_SCAN_RE.search(text, pos)
-        if m is None:
-            break
-        start = m.start()
-        head = parser.opener_at(start)
-        if head is None:
-            pos = parser.past_other_call(start)
-            continue
-        found = parser.readings(start)
+        if cont is not None:
+            start = pos
+            head: Optional[tuple[str, bool, int]] = (cont[0], cont[1], pos)
+        else:
+            m = _OPENER_SCAN_RE.search(text, pos)
+            if m is None:
+                break
+            start = m.start()
+            head = parser.opener_at(start)
+            if head is None:
+                pos = parser.past_other_call(start)
+                continue
+        found = parser.readings(start, cont)
         first = next(found, None)
         if first is None:
             closer = _TC_CLOSE if head[1] else _FN_CLOSE
@@ -2175,10 +2272,12 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
         loose = (tuple(k for k, _a, b in first.params
                        if _ended_loose(text, b) and isinstance(a.args.get(k), str))
                  if parser.strict else ())
+        repeated = first.params[0][0] if cont is not None and first.params else ""
         out.calls.append(NativeCall(first.name, a.args, a.raw, start, first.end,
                                     first.tagged, a.params, overrun=overrun,
-                                    loose_ends=loose))
+                                    loose_ends=loose, repeated=repeated))
         pos = first.end
+        cont = _cont_of(first)
     _mark_ambiguous(parser, schemas, out.calls)
     out.exhausted = parser.budget.exhausted
     return out
@@ -2440,6 +2539,17 @@ def ambiguity_note(call: NativeCall) -> str:
             f"sequence </parameter> followed by more of a call, so it was read up to "
             f"the first one ({len(value):,} characters). If that cut it short, call "
             f"{call.name} again.")
+
+
+def repeated_note(call: NativeCall) -> str:
+    """The line the result of a *call* read from a ``repeated`` parameter
+    carries, else ""."""
+    if not call.repeated:
+        return ""
+    return (f"[note] Your {call.name} call before this one ended at a </parameter> not "
+            f"written on a line of its own, and the {call.repeated} parameter after it "
+            f"was one that call already had, so a second {call.name} call was read "
+            f"from there. If you meant one call, call {call.name} again.")
 
 
 def loose_end_note(call: NativeCall) -> str:

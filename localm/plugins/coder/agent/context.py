@@ -443,11 +443,14 @@ class _CallFloodGuard:
     ``_FLOOD_FIRST_COUNT`` closing tags stand in the reply, and again at each
     later closing tag (at every ``_FLOOD_COUNT_STEP`` after
     ``_FLOOD_EVERY_TAG`` counts). With *llama3* the calls are counted as a
-    Llama 3 session reads them."""
+    Llama 3 session reads them; *schemas* reads typed native values by their
+    JSON."""
 
-    def __init__(self, tool_names: set, *, llama3: bool = False) -> None:
+    def __init__(self, tool_names: set, *, llama3: bool = False,
+                 schemas: Optional[dict] = None) -> None:
         self._tool_names = tool_names
         self._llama3 = llama3
+        self._schemas = schemas
         self._seen = ""
         self._closers = 0
         self._next_count = _FLOOD_FIRST_COUNT
@@ -466,7 +469,7 @@ class _CallFloodGuard:
         from ..parser import parse_tool_calls
         try:
             calls = parse_tool_calls(self._seen, tool_names=self._tool_names,
-                                     llama3=self._llama3)
+                                     llama3=self._llama3, schemas=self._schemas)
         except Exception:
             _log.debug("call flood guard: the count failed", exc_info=True)
             return ""
@@ -506,11 +509,14 @@ class _RunawayGuard:
     """Spots a reply that has fallen into a loop inside an open tool call: a
     long run of blank characters, or one short unit repeated, with the call
     still unfinished. ``feed`` returns a reason once it sees one, else "".
-    With *llama3*, a Llama 3 call object that starts the reply is a call too."""
+    With *llama3*, a Llama 3 call object that starts the reply is a call too;
+    *schemas* reads typed native values by their JSON."""
 
-    def __init__(self, tool_names: set, *, llama3: bool = False) -> None:
+    def __init__(self, tool_names: set, *, llama3: bool = False,
+                 schemas: Optional[dict] = None) -> None:
         self._tool_names = tool_names
         self._llama3 = llama3
+        self._schemas = schemas
         self._blank = 0
         self._escape = False
         self._next_blank_check = _RUNAWAY_BLANK_CHARS
@@ -545,7 +551,8 @@ class _RunawayGuard:
 
     def _in_open_call(self) -> bool:
         try:
-            return bool(unfinished_call(self._seen, self._tool_names, llama3=self._llama3))
+            return bool(unfinished_call(self._seen, self._tool_names, llama3=self._llama3,
+                                        schemas=self._schemas))
         except Exception:
             _log.debug("runaway guard: call check failed", exc_info=True)
             return False
@@ -1760,7 +1767,7 @@ ws     ::= [ \t\n\r]*
     _MAX_PENDING_FENCE_BODY = 2_000_000
 
     @classmethod
-    def _stream_hiding_tool_calls(cls, pieces, tool_names=None):
+    def _stream_hiding_tool_calls(cls, pieces, tool_names=None, schemas=None):
         """
         Yield displayable text tokens from a stream, silently buffering
         tool-call blocks so raw call syntax never hits the terminal or the
@@ -1804,8 +1811,10 @@ ws     ::= [ \t\n\r]*
 
         A ``<tool_call>`` whose body opens with ``<function=`` (the native
         format) ends where ``tool_formats.parse_native_calls`` reads the call
-        to end, so a ``</tool_call>`` inside one of its values does not end
-        the hidden part. loop.py's post-parse "assistant_text" correction stays
+        to end (with *schemas*, typed values read by their JSON), so a
+        ``</tool_call>`` inside one of its values does not end the hidden part;
+        a call read from a repeated parameter (``NativeCall.repeated``) right
+        after it is hidden with it. loop.py's post-parse "assistant_text" correction stays
         the GUI backstop for any shape this misses.
 
         Yields (token, is_hidden) pairs where is_hidden=True means the token
@@ -1910,10 +1919,16 @@ ws     ::= [ \t\n\r]*
             native_seen["upto"] = len(haystack)
             if haystack.find(closer, fresh) < 0:
                 return -1
-            found = parse_native_calls(haystack, tool_names)
+            found = parse_native_calls(haystack, tool_names, schemas)
             if not (found.calls and found.calls[0].start == 0):
                 return -1
             call = found.calls[0]
+            for later in found.calls[1:]:
+                if not (later.repeated and later.start == call.end):
+                    break
+                call = later
+            if call.end in (found.unfinished_at, *found.malformed):
+                return -1
             if not call.tagged and not call.raw.endswith(_TC_CLOSE):
                 rest = haystack[call.end:].lstrip(" \t\r\n")
                 if _TC_CLOSE.startswith(rest):
@@ -2818,6 +2833,7 @@ ws     ::= [ \t\n\r]*
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
         # hider hides are exactly the set parse_tool_calls will later execute.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        schemas = self._call_schemas()
 
         raw_stream = self.backend.chat_stream(
             messages, on_reasoning=_capture_reasoning, **status_kw,
@@ -2826,8 +2842,8 @@ ws     ::= [ \t\n\r]*
         def _tapped_stream():
             nonlocal stopped_early
             raw_seen = ""
-            guard = _RunawayGuard(tool_names, llama3=self._llama3_session())
-            flood = _CallFloodGuard(tool_names, llama3=self._llama3_session())
+            guard = _RunawayGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
+            flood = _CallFloodGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
             reading = self._reply_reading()
             for chunk in raw_stream:
                 raw_seen += chunk
@@ -2853,7 +2869,8 @@ ws     ::= [ \t\n\r]*
                     stopped_early = True
                     return
                 if ("<tool_res" in chunk or "<tool_res" in raw_seen[-60:]
-                        ) and invented_result_at(raw_seen, tool_names, **reading) >= 0:
+                        ) and invented_result_at(raw_seen, tool_names, **reading,
+                                                 schemas=schemas) >= 0:
                     self._invented_stop = stopped_early = True
                     return
                 if on_tool_progress is not None and len(raw_seen) - len(full) >= 12:
@@ -2870,6 +2887,7 @@ ws     ::= [ \t\n\r]*
             for piece, hidden in self._stream_hiding_tool_calls(
                 _tapped_stream(),
                 tool_names=tool_names,
+                schemas=schemas,
             ):
                 full += piece
                 if not hidden:
@@ -3121,6 +3139,7 @@ ws     ::= [ \t\n\r]*
             if settled is None:
                 from ..parser import parse_tool_calls
                 calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY),
+                                         schemas=self._call_schemas(),
                                          kimi=fmt.name == tf.TOOL_FORMAT_KIMI_K2)
                 if any(c.native is not None and c.native.open_reading for c in calls):
                     calls = []

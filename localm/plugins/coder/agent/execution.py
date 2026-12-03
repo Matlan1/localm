@@ -361,7 +361,9 @@ class _ExecutionMixin:
         history sent back is rewritten from, and the kept rewrites
         (``_rerendered``) are dropped. A call kept whose values ended at a
         loose ``</parameter>`` (``NativeCall.loose_ends``) has
-        ``tool_formats.loose_end_note`` as a note. Then each run of two or more native
+        ``tool_formats.loose_end_note`` as a note, and one read from a repeated
+        parameter (``NativeCall.repeated``) ``tool_formats.repeated_note``.
+        Then each run of two or more native
         edit_file calls next to each other becomes ONE edit_files call (``tool_formats.atomic_edit_groups``),
         applied all or none and undone as one step, with a note."""
         from localm.inference import tool_formats as tf
@@ -451,6 +453,8 @@ class _ExecutionMixin:
             nc = getattr(call, "native", None)
             if nc is not None and nc.loose_ends:
                 notes.append(tf.loose_end_note(nc))
+            if nc is not None and nc.repeated:
+                notes.append(tf.repeated_note(nc))
         return self._group_native_edits(out, notes)
 
     def _group_native_edits(self, calls: list, notes: list[str]) -> tuple[list, list[str]]:

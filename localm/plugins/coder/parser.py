@@ -1311,7 +1311,7 @@ _RE_INVENTED_RESULT = re.compile(r"^[ \t]*<tool_res(?:ult|ponse)\b", re.MULTILIN
 
 def invented_result_at(text: str, tool_names: Optional[set] = None, *,
                        strict: bool = False, bare_trigger: bool = False,
-                       llama3: bool = False) -> int:
+                       llama3: bool = False, schemas: Optional[dict] = None) -> int:
     """Where *text*, a model's reply, starts to invent the result of a call it
     makes: the first ``<tool_result`` (or the Qwen template's
     ``<tool_response``) at the start of a line after at least one recognised
@@ -1320,18 +1320,20 @@ def invented_result_at(text: str, tool_names: Optional[set] = None, *,
     *bare_trigger* read native calls as :func:`parse_tool_calls` does: a reply
     made under the native grammar has nothing outside its calls. *llama3* reads
     the reply as a Llama 3 session does: a call object that starts the reply
-    owns its text."""
+    owns its text. *schemas* reads typed native values by their JSON, as
+    :func:`parse_tool_calls` does."""
     first = _RE_INVENTED_RESULT.search(text)
     if first is None:
         return -1
     calls = parse_tool_calls(text, tool_names=tool_names, strict=strict,
-                             bare_trigger=bare_trigger, llama3=llama3)
+                             bare_trigger=bare_trigger, llama3=llama3, schemas=schemas)
     for m in _RE_INVENTED_RESULT.finditer(text):
         at = m.start()
         if any(c.start <= at < c.end for c in calls):
             continue
         before = [c for c in calls if c.end <= at]
-        if before and not unfinished_call(text[:at], tool_names, llama3=llama3):
+        if before and not unfinished_call(text[:at], tool_names, llama3=llama3,
+                                          schemas=schemas):
             return at
         if not before:
             continue
@@ -1364,7 +1366,8 @@ _RE_CALL_NAME_HEAD = re.compile(r"""(?:(?:#|//)[^\n]*\n\s*)*\{\s*["']name["']\s*
 _MAX_UNFINISHED_SCANS = 32
 
 
-def _unfinished_native(text: str, tool_names: Optional[set], cut: bool) -> str:
+def _unfinished_native(text: str, tool_names: Optional[set], cut: bool,
+                       schemas: Optional[dict] = None) -> str:
     """The name of the native call *text* ends inside of, or "" (see
     :func:`unfinished_call`)."""
     from localm.inference.gbnf import NATIVE_OPENER
@@ -1382,17 +1385,19 @@ def _unfinished_native(text: str, tool_names: Optional[set], cut: bool) -> str:
             return m.group(1) if m else ""
         return ""
 
-    if not _name(parse_native_calls(text, tool_names, cut=cut, bare_skip=code)):
+    if not _name(parse_native_calls(text, tool_names, schemas, cut=cut, bare_skip=code)):
         return ""
     owned = [(c.start, c.end) for c in _parse_passes(text, tool_names, []) if c.end > c.start]
-    return _name(parse_native_calls(text, tool_names, cut=cut, skip=owned, bare_skip=code))
+    return _name(parse_native_calls(text, tool_names, schemas, cut=cut, skip=owned,
+                                    bare_skip=code))
 
 
 _RE_NATIVE_HEAD = re.compile(r"(?:<tool_call>\s*)?<function=([A-Za-z0-9_.-]{1,64})>")
 
 
 def unfinished_call(text: str, tool_names: Optional[set] = None, *,
-                    cut: bool = False, llama3: bool = False) -> str:
+                    cut: bool = False, llama3: bool = False,
+                    schemas: Optional[dict] = None) -> str:
     """The name of the tool whose call *text* ends in the middle of, or "".
 
     That is a call opener (a ``<tool_call>`` tag or a code fence) followed by the start of one JSON object that names a tool
@@ -1413,7 +1418,8 @@ def unfinished_call(text: str, tool_names: Optional[set] = None, *,
 
     With *llama3*, a Llama 3 call object that starts the reply
     (``tool_formats.read_llama3_call``) and is still open where the text ends
-    is unfinished too."""
+    is unfinished too. *schemas* reads typed native values by their JSON, as
+    :func:`parse_tool_calls` does."""
     scans = 0
     text = text or ""
     if llama3:
@@ -1422,7 +1428,7 @@ def unfinished_call(text: str, tool_names: Optional[set] = None, *,
         if reading.unfinished and reading.name and (
                 tool_names is None or reading.name in tool_names):
             return reading.name
-    native = _unfinished_native(text, tool_names, cut)
+    native = _unfinished_native(text, tool_names, cut, schemas)
     if native and (tool_names is None or native in tool_names):
         return native
     for m in _RE_ANY_OPENER.finditer(text):
