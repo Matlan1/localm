@@ -915,12 +915,13 @@ _MAX_KIMI_TEXT_CALLS = 8
 def _kimi_text_calls(text: str, tool_names: Optional[set],
                      calls: list[ToolCall]) -> list[ToolCall]:
     """The Kimi calls *text* writes as plain text (``_RE_KIMI_TEXT_CALL``),
-    outside code and outside every one of *calls*, that name one of
+    outside code, reasoning and every one of *calls*, that name one of
     *tool_names* and carry a JSON object: each lenient and ``always_ask``,
     as a call written without its section."""
     if tool_names is None or "functions." not in text:
         return []
-    taken = [(c.start, c.end) for c in calls] + _code_spans(text)
+    owned = [(c.start, c.end) for c in calls]
+    taken = owned + _code_spans(text) + reasoning_spans(text, owned)
     found: list[ToolCall] = []
     decoder = json.JSONDecoder()
     tries = 0

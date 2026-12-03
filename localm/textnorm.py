@@ -300,8 +300,8 @@ class _ScrubState:
     header in code or reasoning is kept as text, its markers removed. Inside a
     call the model writes itself, Kimi markers stay as they are: they are text
     of that call's values. A section marker inside an open call's arguments
-    leaves that call unfinished, and no later header of that section is a
-    call."""
+    leaves that call unfinished, and every later header of that section is
+    removed: none of them is a call."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
                  "_call_ended_think", "_msg_start", "_ended", "_tainted",
@@ -554,7 +554,9 @@ class _ScrubState:
         if quoted:
             return source
         if group == _G_KIMI_CALL:
-            if self.think or self._split.in_code() or (self._section and self._sect_dead):
+            if self._section and self._sect_dead:
+                return ""
+            if self.think or self._split.in_code():
                 return _kimi_header_text(source)
             name_match = _KIMI_CALL_NAME_RE.match(source)
             name = name_match.group(1) if name_match else ""
