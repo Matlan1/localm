@@ -109,8 +109,7 @@ class TestEveryEndSpelling:
         calls = parse_tool_calls(_two_calls(ENDS[shape]), NAMES, strict=strict)
         assert _read(calls) == [("read_file", {"path": "a.py"}),
                                 ("write_file", {"path": "w.py", "content": "x = 1"})]
-        if shape != "both":
-            assert not any(_nc(c).open_reading for c in calls)
+        assert not any(_nc(c).open_reading for c in calls)
         loose = ("path",) if strict and shape != "both" else ()
         assert _nc(calls[0]).loose_ends == loose
 
@@ -550,6 +549,25 @@ class TestTheAgent:
         assert "hello = 1" in sent
         assert ("[note] In your read_file call, the path value ended at a </parameter> "
                 "not written on a line of its own") in sent
+
+    THREE = "\n\n" + "\n".join(Q.render_call("write_file", {"path": p, "content": c})
+                               for p, c in (("a.txt", "one"), ("b.txt", "two"), ("c.txt", "three")))
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_three_clean_writes_are_three_calls_with_no_other_reading(self, strict):
+        calls = parse_tool_calls(self.THREE, NAMES, strict=strict)
+        assert [c.args["path"] for c in calls] == ["a.txt", "b.txt", "c.txt"]
+        assert not any(_nc(c).open_reading or _nc(c).contingent_on is not None for c in calls)
+
+    def test_three_clean_writes_run_in_one_turn_with_no_question(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._refresh_tool_format()
+        _run_strict(agent, [self.THREE, "Done."])
+        assert [(tmp_path / f).read_text() for f in ("a.txt", "b.txt", "c.txt")] == [
+            "one", "two", "three"]
+        agent.backend.chat.assert_not_called()
+        sent = "\n".join(_sent(agent))
+        assert "[ambiguous call]" not in sent and "[note]" not in sent
 
     def test_an_overrun_write_runs_nothing_before_the_answer(self, tmp_path):
         agent = _make_agent(tmp_path, signals=None)

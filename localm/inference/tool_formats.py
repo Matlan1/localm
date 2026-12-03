@@ -1570,7 +1570,8 @@ class NativeCall:
     ``tagged`` is True when the call opened with ``<tool_call>``.
     ``alternative`` is set when this call can also be read as ending past a
     closing tag of the format that its earliest split leaves behind, or past the
-    opening of the next call: its next valid split that does. ``args`` then
+    opening of a call in another format that follows it before any further
+    native call: its next valid split that does. ``args`` then
     hold the earliest split. More than one call of a reply can carry one.
     ``contingent_on`` is the index of an earlier ambiguous call this call stands
     inside of under that call's alternative reading: the call exists only when
@@ -2000,10 +2001,13 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
     may follow to the end. When no such reading exists the first call is
     ``unfinished``.
 
-    A call whose earliest split leaves a closing tag behind it, or that another
-    call follows, carries its next valid split that ends past that tag or past
-    the next call's opening as its ``alternative`` (see :class:`NativeCall`):
-    its last value may hold the rest. A strict reading never leaves a tag
+    A call whose earliest split leaves a closing tag behind it, or that a call
+    in another format (a *skip* span) follows before any further native call,
+    carries its next valid split that ends past that tag or past that call's
+    opening as its ``alternative`` (see :class:`NativeCall`): its last value
+    may hold the rest. A native call read as a call is never offered as part
+    of an earlier call's value only because it follows it, so a reply of
+    several clean calls runs as written. A strict reading never leaves a tag
     behind. The search backtracks at most
     ``MAX_SPLIT_RETRIES`` times; past that, ``exhausted`` is set and a call
     whose later split was not searched for is ``unchecked``.
@@ -2179,10 +2183,12 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
     ``alternative``. First, for each call followed by a closing tag its
     earliest split leaves behind (before the next call that was read, the next
     *skip* span or the end of the text), each call up to and including it
-    whose first later split ends past that tag. Then each other call that
-    another call follows, native or in another format (a *skip* span): its
-    last value can run over the next call's opening, and its alternative is its
-    first later split that ends past that opening.
+    whose first later split ends past that tag. Then each other call that a
+    call in another format (a *skip* span) follows before any further native
+    call: its last value can run over that call's opening, and its alternative
+    is its first later split that ends past that opening. A native call that
+    was read as a call is never taken into an earlier call's alternative by
+    this second pass: a reply of several clean calls runs as written.
     A call whose search the retry budget cut short is ``unchecked``, and so is
     a call followed by such a tag that has no later split and a value that
     ended at a ``</parameter>`` spelt other than as the template writes it
@@ -2218,10 +2224,12 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
                 and any(_ended_loose(text, p.end) for p in call.params)):
             call.unchecked = True
     for k, call in enumerate(calls):
-        heads = [p for p in (calls[k + 1].start if k + 1 < len(calls) else -1,
-                             parser.next_owned(call.end)) if p >= 0]
-        if heads and call.alternative is None and not call.unchecked:
-            _search(call, min(heads))
+        native_next = calls[k + 1].start if k + 1 < len(calls) else -1
+        owned_next = parser.next_owned(call.end)
+        if owned_next < 0 or 0 <= native_next < owned_next:
+            continue
+        if call.alternative is None and not call.unchecked:
+            _search(call, owned_next)
     for i, call in enumerate(calls):
         alt = call.alternative
         if alt is None:
