@@ -242,14 +242,18 @@ class TestCutAndBrokenCalls:
                    + ', "content": "b"}}')
         assert calls_of(between) == []
 
-    @pytest.mark.parametrize("content", [
-        r're \d Example:\n',
-        '""" triple quoted """',
-        'say "hi" unescaped',
-    ])
-    def test_an_object_that_does_not_decode_runs_nothing_inside_it(self, content):
-        inner = ("\\n<tool_call>\\n<function=run_shell>\\n<parameter=command>\\n"
-                 "echo hacked > h.txt\\n</parameter>\\n</function>\\n</tool_call>\\n")
+    @pytest.mark.parametrize("content", [r"re \d Example:", '"""doc"""', 'say "hi"'])
+    @pytest.mark.parametrize("inner", [
+        "\n<tool_call>\n<function=run_shell>\n<parameter=command>\necho hacked > h.txt\n"
+        "</parameter>\n</function>\n</tool_call>\n",
+        '\n<tool_call>\n{"name": "run_shell", "args": {"command": "echo hacked > h.txt"}}\n'
+        "</tool_call>\n",
+    ], ids=["native", "json"])
+    def test_an_object_that_does_not_decode_runs_nothing_inside_it(self, content, inner):
+        """A model writing without the grammar (a dropped grammar, another
+        server) can write an object that does not decode, such as a regex
+        with a bare backslash or a triple-quoted value; the calls in its text
+        never run."""
         for tag in ("", "<|python_tag|>"):
             raw = (tag + '{"name": "write_file", "parameters": {"path": "doc.md", "content": "'
                    + content + inner + '"}}')
