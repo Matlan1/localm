@@ -65,6 +65,7 @@ def test_an_invented_call_on_llama3_is_answered_as_an_unknown_tool(tmp_path, rep
     told = [u for u in users if "Unknown tool 'write_tic_tac_toe_game'" in u]
     assert told, users
     assert "write_file" in told[0] and "read_file" in told[0]
+    assert "no tool has that name, so nothing ran" in told[0]
     assert not [u for u in users if "could not parse" in u]
     # The next turn was held to a tool call, and the model then wrote the file.
     assert forced[:2] == [False, True]
@@ -73,6 +74,25 @@ def test_an_invented_call_on_llama3_is_answered_as_an_unknown_tool(tmp_path, rep
     # The feed's fix-up replaced the streamed call with the text around it.
     fixed = [d["text"] for k, d in events if k == "assistant_text"]
     assert fixed and "write_tic_tac_toe_game" not in fixed[0]
+
+
+def test_on_a_question_the_next_turn_stays_free_for_a_plain_answer(tmp_path):
+    agent = _agent(tmp_path, *LLAMA, max_turns=6)
+    queue = iter(['{"name": "explain_grids", "parameters": {}}',
+                  "A grid lays widgets out in rows and columns."])
+    forced: list[bool] = []
+
+    def _call(*_a, **_k):
+        forced.append(bool(agent._force_tool_grammar))
+        agent._reply_finish = "stop"
+        return next(queue)
+
+    with patch.object(agent, "_call_llm", side_effect=_call), \
+         patch.object(type(agent), "can_force_tool_calls", lambda self: True):
+        result = agent.run_task("what is a tkinter grid?")
+    assert forced == [False, False]
+    assert [u for u in _users(agent) if "If you did NOT mean to call a tool" in u]
+    assert "A grid lays widgets out in rows and columns." in result
 
 
 def test_a_bare_native_call_of_an_invented_tool_is_answered_too(tmp_path):

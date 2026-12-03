@@ -1484,6 +1484,10 @@ class _LoopMixin:
                             "[tool-call format] Your next reply is constrained: it must "
                             "be a call of one of the available tools, written as\n"
                             + self.tool_format.placeholder(filled=True))
+                    else:
+                        result_blocks.append(
+                            "[tool-call format] If you did NOT mean to call a tool, give "
+                            "your final answer as plain text.")
                 from .execution import _FOREIGN, _call_key
                 quoted = bool(calls) and all(id(c) in self._loose_refused
                              and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)

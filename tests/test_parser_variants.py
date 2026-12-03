@@ -138,9 +138,12 @@ class TestNameGatedLenientFormats:
         assert parse_tool_calls(text) == []
 
     def test_bare_json_unknown_name_ignored(self):
-        # A JSON example whose name is not a real tool is left alone.
+        # A JSON example whose name is not a real tool is left alone after text;
+        # opening the reply, the same object is a call of a tool that does not
+        # exist, so it is answered as one.
         text = '{"name": "my-package", "args": {"version": "1.0"}}'
-        assert parse_tool_calls(text, tool_names=self.TOOLS) == []
+        assert parse_tool_calls("For example:\n" + text, tool_names=self.TOOLS) == []
+        assert [c.invented for c in parse_tool_calls(text, tool_names=self.TOOLS)] == [True]
 
     def test_json_fence(self):
         text = '```json\n{"name": "tree", "args": {}}\n```'
