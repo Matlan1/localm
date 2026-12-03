@@ -400,3 +400,79 @@ def test_a_cancel_that_does_not_clear_is_logged_and_the_stop_goes_on(
     assert engine.cancelled.is_set()
     assert any("stuck-model" in r.getMessage() and r.levelno == logging.INFO
                for r in caplog.records)
+
+
+def _wait_reflections_done(timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while agent_session._live_reflections() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not agent_session._live_reflections()
+
+
+def test_a_session_closed_directly_is_not_closed_again_by_the_stop(
+        tmp_path, monkeypatch, caplog):
+    """A session closed with close() stays in its manager; the stop's sweep
+    must not close it a second time: no second lesson, no write to the closed
+    audit file, no warning."""
+    app, _home = _coder_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(hs, "_engine", None)
+    backend = _Backend()
+    with TestClient(app) as client:
+        sess, store = _session(client, app, tmp_path, backend)
+        log = sess.audit_log_path()
+        assert log is not None
+        sess.close()
+        _wait_reflections_done()
+        assert backend.calls == 1 and len(_lessons(store)) == 1
+
+        MEDIA_CLOSING.set()
+        try:
+            caplog.clear()
+            with caplog.at_level(logging.INFO):
+                coder_sessions.close_all_for_exit(lesson_timeout_s=2)
+        finally:
+            MEDIA_CLOSING.clear()
+            agent_session._abandoning.clear()
+
+        assert backend.calls == 1, "the stop distilled a lesson for a closed session"
+        assert len(_lessons(store)) == 1
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING], [
+            r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+        ended = [ln for ln in log.read_text(encoding="utf-8").splitlines()
+                 if '"session ended"' in ln]
+        assert len(ended) == 1
+
+
+def test_a_second_close_of_a_session_does_nothing(tmp_path, monkeypatch, caplog):
+    app, _home = _coder_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(hs, "_engine", None)
+    backend = _Backend()
+    with TestClient(app) as client:
+        sess, store = _session(client, app, tmp_path, backend)
+        with caplog.at_level(logging.INFO):
+            sess.close()
+            _wait_reflections_done()
+            sess.close()
+            sess.agent.close()
+            _wait_reflections_done()
+        assert backend.calls == 1 and len(_lessons(store)) == 1
+        assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_an_audit_log_closes_once_and_a_real_write_failure_still_warns(
+        tmp_path, monkeypatch, caplog):
+    from localm import audit
+
+    monkeypatch.setattr(audit, "_SESSIONS_DIR", tmp_path / "sessions")
+    log = audit.AuditLog(label="x", session_id="once")
+    with caplog.at_level(logging.INFO):
+        log.close()
+        log.close()
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    lines = log.path.read_text(encoding="utf-8").splitlines()
+    assert sum('"session ended"' in ln for ln in lines) == 1
+
+    # A write after the close is still a failed write and still says so.
+    log.notice("late", "written after the close")
+    assert [r for r in caplog.records if r.levelno == logging.WARNING
+            and "audit log write failed" in r.getMessage()]
