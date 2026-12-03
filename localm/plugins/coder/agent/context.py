@@ -2564,7 +2564,7 @@ ws     ::= [ \t\n\r]*
         for c in calls:
             if c.native is not None and c.native.open_reading:
                 c.native = replace(c.native, alternative=None, contingent_on=None,
-                                   unchecked=False, stopped=False)
+                                   unchecked=False, stopped=False, overrun="")
         return "", calls
 
     def _never_meant(self, call) -> str:

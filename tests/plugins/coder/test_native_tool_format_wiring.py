@@ -61,6 +61,15 @@ def _run(agent, task: str, replies: list[str]) -> str:
         return agent.run_task(task)
 
 
+def _nc(call) -> tf.NativeCall:
+    assert call.native is not None
+    return call.native
+
+
+def _open(call) -> bool:
+    return _nc(call).open_reading
+
+
 def _sent(agent) -> list[str]:
     return [str(m.get("content", "")) for m in agent._messages if m.get("role") == "user"]
 
@@ -467,14 +476,12 @@ class TestUnwrappedCallsWithAClosingTag:
             ("write_file", {"path": "index.html", "content": "<html>\n</html>"}),
             ("run_shell", {"command": "ls -l index.html"})]
 
-    def test_the_first_call_can_also_be_read_as_taking_in_the_second(self):
+    def test_the_first_call_is_never_read_as_taking_in_the_second(self):
         parsed = tf.parse_native_calls(self._REPLY, NAMES)
         first, second = parsed.calls
         assert first.args["content"] == "<html>\n</html>"
-        assert first.alternative is not None
-        assert first.alternative.args["content"].endswith("ls -l index.html")
-        assert first.alternative.end == second.end == len(self._REPLY)
-        assert second.alternative is None and second.contingent_on == 0
+        assert first.alternative is None and not first.open_reading
+        assert second.alternative is None and second.contingent_on is None
 
     def test_a_closing_tag_inside_the_value_still_leaves_two_readings(self):
         reply = ("<function=write_file>\n<parameter=content>\nhead\n</parameter>\n</function>\n"
@@ -561,7 +568,7 @@ class TestEditGroup:
         agent = _make_agent(tmp_path, signals=None)
         agent.backend.chat.return_value = "A"
         _run(agent, "edit both", [self._edits(), "Done."])
-        assert agent.backend.chat.call_count == 1
+        agent.backend.chat.assert_not_called()
         assert (tmp_path / "a.py").read_text() == "a = 2\n"
         assert (tmp_path / "b.py").read_text() == "b = 2\n"
         assert any("[edit group] Your 2 edit_file calls were applied" in s
@@ -751,6 +758,11 @@ def _two_calls(first: str, second: str) -> str:
     return "Doing it.\n" + first + "\n" + second
 
 
+# A closing tag left behind the calls of a reply: the first call's value can
+# run on to it, over the call after it.
+_LEFT_BEHIND = "\nrest\n</parameter>\n</function>\n</tool_call>"
+
+
 class TestOneCallCanTakeInTheNext:
     def _agent(self, tmp_path, answer="A"):
         agent = _make_agent(tmp_path, signals=None)
@@ -758,9 +770,26 @@ class TestOneCallCanTakeInTheNext:
         agent.backend.chat.return_value = answer
         return agent
 
-    def _reply(self):
+    def _clean(self):
         return _two_calls(_write("print(1)\n", "w.py"),
                           Q.render_call("run_shell", {"command": "echo ran > ran.txt"}))
+
+    def _reply(self):
+        return self._clean() + _LEFT_BEHIND
+
+    @pytest.mark.parametrize("strict", [False, True])
+    def test_a_clean_call_is_never_offered_as_part_of_the_one_before_it(self, strict):
+        calls = parse_tool_calls(self._clean(), NAMES, strict=strict)
+        assert [c.name for c in calls] == ["write_file", "run_shell"]
+        assert not any(_open(c) for c in calls)
+
+    def test_a_clean_write_and_command_run_with_no_question(self, tmp_path):
+        agent = self._agent(tmp_path)
+        _run(agent, "write and run", [self._clean(), "Done."])
+        agent.backend.chat.assert_not_called()
+        assert (tmp_path / "w.py").read_text() == "print(1)\n"
+        assert (tmp_path / "ran.txt").exists()
+        assert not any("[ambiguous call]" in s or "[note]" in s for s in _sent(agent))
 
     def test_nothing_runs_before_the_choice_and_a_runs_both(self, tmp_path):
         agent = self._agent(tmp_path)
@@ -768,10 +797,10 @@ class TestOneCallCanTakeInTheNext:
         agent.backend.chat.side_effect = lambda *a, **k: (seen.append(
             ((tmp_path / "w.py").exists(), (tmp_path / "ran.txt").exists())), "A")[1]
         _run(agent, "write and run", [self._reply(), "Done."])
-        assert seen == [(False, False)]
+        assert seen == [(False, False), (False, False)]
         assert (tmp_path / "w.py").read_text() == "print(1)\n"
         assert (tmp_path / "ran.txt").exists()
-        question = agent.backend.chat.call_args.args[0][-1]["content"]
+        question = agent.backend.chat.call_args_list[0].args[0][-1]["content"]
         assert question.startswith("[ambiguous call] Nothing ran. Your write_file call")
         assert "B also takes in the call(s) written after it (run_shell)" in question
 
@@ -780,7 +809,7 @@ class TestOneCallCanTakeInTheNext:
         _run(agent, "write and run", [self._reply(), "Done."])
         content = (tmp_path / "w.py").read_text()
         assert content.startswith("print(1)\n\n</parameter>\n</function>\n</tool_call>\n")
-        assert content.endswith("<parameter=command>\necho ran > ran.txt")
+        assert "<parameter=command>\necho ran > ran.txt" in content and content.endswith("\nrest")
         assert not (tmp_path / "ran.txt").exists()
 
     def test_no_answer_runs_neither_and_says_so(self, tmp_path):
@@ -790,7 +819,7 @@ class TestOneCallCanTakeInTheNext:
         assert any("(run_shell) did NOT run either" in s for s in _sent(agent))
 
     def test_both_calls_written_again_run_as_written(self, tmp_path):
-        agent = self._agent(tmp_path, self._reply().split("\n", 1)[1])
+        agent = self._agent(tmp_path, self._clean().split("\n", 1)[1])
         _run(agent, "write and run", [self._reply(), "Done."])
         assert agent.backend.chat.call_count == 1
         assert (tmp_path / "w.py").read_text() == "print(1)\n"
@@ -809,10 +838,9 @@ class TestOneCallCanTakeInTheNext:
         (tmp_path / "r.py").write_text("x\n")
         reply = _two_calls(Q.render_call("read_file", {"path": "r.py"}),
                            Q.render_call("run_shell", {"command": "echo ran > ran.txt"}))
-        _run(agent, "read and run", [reply, "Done."])
-        assert agent.backend.chat.call_count == 1
+        _run(agent, "read and run", [reply + _LEFT_BEHIND, "Done."])
         assert "Your read_file call can be read two ways" in (
-            agent.backend.chat.call_args.args[0][-1]["content"])
+            agent.backend.chat.call_args_list[0].args[0][-1]["content"])
 
     def test_two_reads_run_with_no_question(self, tmp_path):
         agent = self._agent(tmp_path)
@@ -821,20 +849,28 @@ class TestOneCallCanTakeInTheNext:
                            Q.render_call("read_file", {"path": "r.py", "start_line": 1}))
         _run(agent, "read it", [reply, "Done."])
         agent.backend.chat.assert_not_called()
+        assert not any("[note]" in s for s in _sent(agent))
+        _run(agent, "read it", [reply + _LEFT_BEHIND, "Done."])
+        agent.backend.chat.assert_not_called()
         assert any("[note] The path value of this read_file call" in s for s in _sent(agent))
 
     @pytest.mark.parametrize("strict", [False, True])
-    def test_strict_and_lenient_readings_both_mark_it(self, strict):
-        calls = parse_tool_calls(self._reply(), NAMES, strict=strict)
+    def test_strict_and_lenient_readings_mark_neither_clean_call(self, strict):
+        calls = parse_tool_calls(self._clean(), NAMES, strict=strict)
         assert [c.name for c in calls] == ["write_file", "run_shell"]
-        assert calls[0].native.ambiguous and calls[1].native.contingent_on == 0
+        assert all(_nc(c).alternative is None and _nc(c).contingent_on is None for c in calls)
+
+    def test_a_closing_tag_left_behind_marks_both(self):
+        calls = parse_tool_calls(self._reply(), NAMES)
+        assert [c.name for c in calls] == ["write_file", "run_shell"]
+        assert _nc(calls[0]).ambiguous and _nc(calls[1]).contingent_on == 0
 
     def test_unattended_runs_ask_the_model_the_same_way(self, tmp_path):
         agent = self._agent(tmp_path)
         agent.on_event = None
         agent.report_progress = False
         _run(agent, "write and run", [self._reply(), "Done."])
-        assert agent.backend.chat.call_count == 1
+        assert agent.backend.chat.call_count == 2
         assert (tmp_path / "ran.txt").exists()
 
 
@@ -992,7 +1028,7 @@ class TestDuplicatesAfterTheChoice:
         agent.backend.supports_grammar = True
         agent.backend.chat.return_value = "B"
         shell = Q.render_call("run_shell", {"command": "echo hi"})
-        reply = _write("x", "w.py") + "\n" + shell + "\n" + shell
+        reply = _write("x", "w.py") + "\n" + shell + _LEFT_BEHIND + "\n" + shell
         ran: list = []
 
         def execute(calls, interactive=False):
@@ -1002,7 +1038,7 @@ class TestDuplicatesAfterTheChoice:
             _run(agent, "write and run", [reply, "Done."])
         assert [name for name, _args in ran] == ["write_file", "run_shell"]
         assert ran[1][1] == {"command": "echo hi"}
-        assert ran[0][1]["content"].endswith("echo hi")
+        assert "echo hi" in ran[0][1]["content"] and ran[0][1]["content"].endswith("\nrest")
 
     def test_after_choice_a_the_two_copies_run_once(self, tmp_path):
         agent = _make_agent(tmp_path, signals=None)
@@ -1264,12 +1300,20 @@ class TestChoiceLimit:
         agent = _make_agent(tmp_path, signals=None)
         agent.backend.supports_grammar = True
         agent.backend.chat.return_value = "A"
-        reply = "\n".join(_write(f"x = {i}\n", f"f{i}.py") for i in range(12))
+        reply = "\n".join(_write(f"x = {i}\n" + _TAIL, f"f{i}.py") for i in range(12))
         _run(agent, "write them", [reply, "Done."])
         assert agent.backend.chat.call_count == 8
         assert [p.name for p in sorted(tmp_path.glob("f*.py"))] == [
             f"f{i}.py" for i in range(8)]
         assert any("4 call(s) of this reply did NOT run" in s for s in _sent(agent))
+
+    def test_twelve_clean_writes_run_with_no_question(self, tmp_path):
+        agent = _make_agent(tmp_path, signals=None)
+        agent.backend.supports_grammar = True
+        reply = "\n".join(_write(f"x = {i}\n", f"f{i}.py") for i in range(12))
+        _run(agent, "write them", [reply, "Done."])
+        agent.backend.chat.assert_not_called()
+        assert len(list(tmp_path.glob("f*.py"))) == 12
 
 
 class TestHistoryOfAnOpenReply:
@@ -1285,6 +1329,7 @@ class TestHistoryOfAnOpenReply:
         agent.backend.chat.side_effect = answer
         reply = _two_calls(_write("print(1)\n", "w.py"),
                            Q.render_call("run_shell", {"command": "echo ran > ran.txt"}))
+        reply += _LEFT_BEHIND
         _run(agent, "write and run", [reply, "Done."])
         assert asked_with == [reply]
         sent = [m["content"] for m in agent._build_messages() if m["role"] == "assistant"]

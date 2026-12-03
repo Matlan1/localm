@@ -222,6 +222,42 @@ def test_a_value_that_holds_the_closing_sequence_is_never_forced_shut(check):
         assert r["accepted"] and not r["can_end"], got
 
 
+def test_a_value_ends_at_a_loose_close_and_never_runs_across_it(check):
+    """A </parameter> without the template's newline before it, that the rest
+    of a call follows, ends the value: the second call is a call, and text
+    after the first call is never more of its value."""
+    lazy = gbnf.TOOL_CALLS_QWEN_XML
+    forced = Q.forced_grammar(_registry_tools())
+    two = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
+           "</function>\n</tool_call>\n<tool_call>\n<function=run_shell>\n"
+           "<parameter=command>\nls -l 2>&1\n</parameter>\n<parameter=timeout>\n60\n"
+           "</parameter>\n</function>\n</tool_call>")
+    merged = two.replace("</tool_call>\n<tool_call>\n<function=run_shell>",
+                         "</tool_call>\nmore of the value", 1)
+    ends = [("<tool_call>\n<function=read_file>\n<parameter=path>\na.py" + end
+             + "</function>\n</tool_call>")
+            for end in ("\n</parameter>\n", "</parameter>\n", "\n</parameter>", "</parameter>",
+                        "</parameter> \n", "</parameter>\n\n", "\n</parameter>\r\n")]
+    blank = merged.replace("a.py</parameter>\n</function>", "a.py</parameter>\n\n</function>")
+    got = check([(lazy, two), (forced, two), (lazy, merged), (forced, merged),
+                 (lazy, blank), (forced, blank),
+                 *[(g, e) for e in ends for g in (lazy, forced)]])
+    assert all(r["valid"] for r in got), got
+    ok_lazy, ok_forced, merged_lazy, merged_forced, blank_lazy, blank_forced, *each = got
+    assert ok_lazy["accepted"] and ok_lazy["can_end"]
+    assert ok_forced["accepted"] and ok_forced["can_end"]
+    assert not merged_lazy["accepted"] and not merged_forced["accepted"]
+    assert not blank_lazy["accepted"] and not blank_forced["accepted"]
+    head = "<tool_call>\n<function=set_todos>\n<parameter=items>\n"
+    tail = "\n</parameter>\n</function>\n</tool_call>"
+    raw_tag, escaped = check([(forced, head + '["a</parameter></function>b"]' + tail),
+                              (forced, head + '["a\\u003c/parameter></function>b"]' + tail)])
+    assert raw_tag["valid"] and not raw_tag["accepted"]
+    assert escaped["accepted"] and escaped["can_end"]
+    for r in each:
+        assert r["accepted"] and r["can_end"], got
+
+
 def test_a_parameter_indented_with_a_space_ends_the_value_before_it(check):
     """Qwen3-Coder-30B writes `</parameter>\\n <parameter=content>`: the call can
     end after that parameter, so the space is read as an indent, not as value."""

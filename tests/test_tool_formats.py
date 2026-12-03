@@ -159,7 +159,7 @@ class TestRoundTrip:
             assert call.args["content"] == SEED2_CONTENT
             assert '{"id": 1' in call.args["content"]
 
-    def test_two_calls_in_a_row_are_two_calls_and_the_first_can_take_in_the_second(self):
+    def test_two_calls_in_a_row_are_two_calls_and_neither_takes_in_the_other(self):
         text = _write("one") + "\n" + Q.render_call("read_file", {"path": "b.py"})
         for strict in (False, True):
             calls = tf.parse_native_calls(text, NAMES, SCHEMAS, strict=strict).calls
@@ -167,16 +167,24 @@ class TestRoundTrip:
                 ("write_file", {"path": "a.py", "content": "one"}),
                 ("read_file", {"path": "b.py"})]
             first, second = calls
-            assert first.alternative is not None and first.alternative.end == len(text)
-            assert first.alternative.args["content"].endswith("<parameter=path>\nb.py")
-            assert second.contingent_on == 0 and not second.ambiguous
-            assert tf.covered_by(first, calls[1:]) == [second]
-            assert tf.needs_choice(first, {"read_file"}, ["read_file"])
-            read_first = tf.parse_native_calls(
-                Q.render_call("read_file", {"path": "b.py"}) + "\n" + _write("one"),
-                NAMES, SCHEMAS, strict=strict).calls
-            assert tf.needs_choice(read_first[0], {"read_file"}, ["write_file"])
-            assert not tf.needs_choice(read_first[0], {"read_file"}, ["read_file"])
+            assert not first.open_reading and not second.open_reading
+            assert second.contingent_on is None and tf.covered_by(first, calls[1:]) == []
+
+    def test_a_closing_tag_left_behind_lets_the_first_take_in_the_second(self):
+        left = "\nrest\n</parameter>\n</function>\n</tool_call>"
+        text = _write("one") + "\n" + Q.render_call("read_file", {"path": "b.py"}) + left
+        calls = tf.parse_native_calls(text, NAMES, SCHEMAS).calls
+        first, second = calls
+        assert first.alternative is not None and first.alternative.end == len(text)
+        assert first.alternative.args["content"].endswith("\nrest")
+        assert second.contingent_on == 0
+        assert tf.covered_by(first, calls[1:]) == [second]
+        assert tf.needs_choice(first, {"read_file"}, ["read_file"])
+        read_first = tf.parse_native_calls(
+            Q.render_call("read_file", {"path": "b.py"}) + "\n" + _write("one") + left,
+            NAMES, SCHEMAS).calls
+        assert tf.needs_choice(read_first[0], {"read_file"}, ["write_file"])
+        assert not tf.needs_choice(read_first[0], {"read_file"}, ["read_file"])
 
     def test_a_param_head_inside_a_value_reads_as_a_param_and_the_tool_refuses_it(self):
         value = "a\n</parameter>\n<parameter=other>\nb"
@@ -613,7 +621,9 @@ class TestGrammars:
     def test_static_native_grammars_pass_the_structure_check(self):
         for g in (gbnf.TOOL_CALLS_QWEN_XML, gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK):
             gbnf.check_grammar_structure(g)
-            assert "raw-value  ::= .*" in g
+            assert '"<parameter=" ident ">\\n" QV-0 QV-END' in g
+            assert gbnf.QWEN_VALUE_RULES in g + "\n"
+            assert ".*" not in g
 
     def test_forced_native_grammar_from_the_real_registry(self, capsys):
         tools = self._tools()
@@ -634,9 +644,10 @@ class TestGrammars:
         call = next(line for line in grammar.splitlines() if line.startswith("x-call-0 ::="))
         assert "(x-p-0-0 x-p-0-1 | x-p-0-1 x-p-0-0) x-p-0-2?" in call
         b = next(line for line in grammar.splitlines() if line.startswith("x-p-0-1 ::="))
-        assert "raw-value" not in b
+        assert "QV-0" not in b and b.endswith(" QV-END")
         a = next(line for line in grammar.splitlines() if line.startswith("x-p-0-0 ::="))
-        assert "raw-value" in a
+        assert a.endswith(" QV-0 QV-END")
+        assert gbnf.QWEN_VALUE_RULES in grammar
 
     def test_many_required_parameters_take_any_order(self):
         props = {k: {"type": "string"} for k in "abcd"}
