@@ -64,8 +64,8 @@ __all__ = [
     "JSON", "QWEN3_CODER_XML", "HARMONY", "LLAMA3_JSON", "KIMI_K2", "Llama3Reading", "read_llama3_call",
     "get_format", "NativeParam", "NativeReading", "NativeCall", "NativeParse",
     "parse_native_calls", "native_attempt", "needs_choice", "covered_by", "choice_message",
-    "read_choice", "apply_choice", "ambiguity_note", "atomic_edit_groups",
-    "rerender_calls",
+    "read_choice", "apply_choice", "ambiguity_note", "loose_end_note", "overrun_at",
+    "atomic_edit_groups", "rerender_calls",
 ]
 
 # ``coder_tool_format`` values: "auto" follows the model's template, "json"
@@ -256,6 +256,11 @@ class ToolFormat:
     def render_call(self, name: str, args: dict) -> str:
         """The call as it is stored in, and sent back as, conversation history."""
         raise NotImplementedError
+
+    def renders_faithfully(self, name: str, args: dict) -> bool:
+        """Whether :meth:`render_call` of *name* and *args* reads back as that
+        call with those arguments. True unless the format says otherwise."""
+        return True
 
     def join_calls(self, first: str, then: str) -> Optional[str]:
         """*first* and *then*, two calls rendered by :meth:`render_call` with
@@ -590,6 +595,19 @@ class QwenXmlFormat(ToolFormat):
         parts.append("</function>\n</tool_call>")
         return "".join(parts)
 
+    def renders_faithfully(self, name: str, args: dict) -> bool:
+        """Whether :meth:`render_call` of *name* and *args* reads back as that one
+        call with those values and no other reading (``parse_native_calls``): a
+        value holding the format's own tags may not."""
+        text = self.render_call(name, args)
+        found = parse_native_calls(text).calls
+        if len(found) != 1:
+            return False
+        call = found[0]
+        return (call.name == name and call.end == len(text) and not call.open_reading
+                and {p.key: p.value for p in call.params}
+                == {k: _render_value(v) for k, v in args.items()})
+
     def owns(self, raw: str) -> bool:
         return (_TAGGED_OPENER_RE.match(raw) is not None
                 or _BARE_OPENER_RE.match(raw) is not None)
@@ -669,7 +687,9 @@ def _param_schemas(parameters: Any) -> tuple[dict[str, Any], list[str]]:
 
 def _native_forced_grammar(tools: Sequence[Tool]) -> str:
     """The forced native grammar for *tools* (each name an identifier). String
-    parameters take any text; other parameters take their schema's JSON value.
+    parameters take any text without a loose value end
+    (``gbnf.QWEN_LOOSE_VALUE_ENDS``); other parameters take their schema's JSON
+    value. Every value ends as ``gbnf.QWEN_VALUE_RULES`` ends one.
     Up to three required parameters in any order, more in any order and number;
     the optional ones after them, each at most once, in declared order; with
     more than three required, every declared parameter in any order and number
@@ -687,7 +707,7 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
                 notes.append(f"{tool.name}.{key}: not a name the format can carry")
                 continue
             types = _schema_types(schema)
-            value = "raw-value"
+            value = "QV-0"
             if types and "string" not in types:
                 loosened, dropped, error = loosen_schema(schema)
                 if loosened is None:
@@ -698,12 +718,12 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
                         value = comp.visit(loosened, f"p-{i}-{j}")
                     except SchemaGrammarError as exc:
                         notes.append(f"{tool.name}.{key}: {exc}; any text is accepted")
-                        value = "raw-value"
+                        value = "QV-0"
                     if dropped:
                         notes.append(f"{tool.name}.{key}: not enforced: {', '.join(dropped)}")
             rule = f"x-p-{i}-{j}"
             lines.append(f'{rule} ::= item-ws {literal(f"<parameter={key}>" + chr(10))} '
-                         f'{value} {literal(chr(10) + "</parameter>" + chr(10))}')
+                         f'{value} QV-END')
             rule_of[key] = rule
         req = [rule_of[k] for k in required if k in rule_of]
         opt = [rule_of[k] for k in rule_of if k not in required]
@@ -725,7 +745,7 @@ def _native_forced_grammar(tools: Sequence[Tool]) -> str:
         'x-block ::= "<tool_call>\\n" x-call "\\n</tool_call>" tc-ws',
         "x-call ::= " + " | ".join(calls),
         *lines,
-        "raw-value ::= .*",
+        gbnf.QWEN_VALUE_RULES.rstrip("\n"),
         r"item-ws ::= [ \t]{0,8}",
         r"tc-ws ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?",
     ]
@@ -1556,11 +1576,21 @@ class NativeCall:
     inside of under that call's alternative reading: the call exists only when
     the earlier call is read with its earliest split.
     ``unchecked`` is True when a later split was to be searched for but the
-    retry budget ran out first: the call may have been read too short.
+    retry budget ran out first, or when a closing tag of the format follows the
+    call that no reading of it reaches because a value ended at a
+    ``</parameter>`` spelt other than as the template writes it: the call may
+    have been read too short.
     ``stopped`` is True when the reply was stopped after this call, its last
     native call (by the token limit or by the harness), so its last value may
     go on past where the text ends, over every call after it, and the call may
-    have been read too short."""
+    have been read too short.
+    ``overrun`` is the key of the first value that holds the head of another
+    call or parameter (:func:`overrun_at`), else "": a closing tag may be
+    missing before it, so the value may run on over what was meant to follow.
+    ``loose_ends`` are the keys, under a strict reading, whose text values ended
+    at a ``</parameter>`` spelt other than as the template writes it (a newline
+    before it, one after it), which the native grammar never lets a value
+    hold."""
 
     name: str
     args: dict[str, Any]
@@ -1573,6 +1603,8 @@ class NativeCall:
     contingent_on: Optional[int] = None
     unchecked: bool = False
     stopped: bool = False
+    overrun: str = ""
+    loose_ends: tuple[str, ...] = ()
 
     @property
     def ambiguous(self) -> bool:
@@ -1581,8 +1613,9 @@ class NativeCall:
     @property
     def open_reading(self) -> bool:
         """Whether the call may be read another way: it is ambiguous,
-        ``unchecked`` or ``stopped``."""
-        return self.alternative is not None or self.unchecked or self.stopped
+        ``unchecked``, ``stopped`` or ``overrun``."""
+        return (self.alternative is not None or self.unchecked or self.stopped
+                or bool(self.overrun))
 
 
 @dataclass
@@ -1762,10 +1795,17 @@ class _Parser:
 
     def _value_ends(self, vs: int) -> Iterator[tuple[int, int, int]]:
         """``(value start, value end, position after the delimiter)`` for each
-        ``</parameter>`` after *vs* that can end the value, nearest first."""
+        ``</parameter>`` after *vs* that can end the value, nearest first. One
+        newline before it, and under *strict* the white space after it, belong
+        to the delimiter (under *strict* the value starts after the newline that
+        follows its head). A ``</parameter>`` that the rest of a call follows
+        past white space, spelt other than as the template writes it
+        (``_template_end``), is the last end given: a value never runs across
+        one (``gbnf.QWEN_LOOSE_VALUE_ENDS``)."""
         text = self.text
         if self.strict and not text.startswith("\n", vs):
             return
+        a = vs + 1 if text.startswith("\n", vs) else vs
         i = vs
         while True:
             d = text.find(_PARAM_CLOSE, i)
@@ -1773,13 +1813,11 @@ class _Parser:
                 return
             i = d + 1
             e = d + len(_PARAM_CLOSE)
-            if self.strict:
-                if d - 1 >= vs + 1 and text[d - 1] == "\n" and text.startswith("\n", e):
-                    yield vs + 1, d - 1, e + 1
-                continue
-            a = vs + 1 if text.startswith("\n", vs) else vs
-            b = d - 1 if d - 1 >= a and text[d - 1] == "\n" else d
-            yield a, b, e
+            b = d - 1 if text[d - 1] == "\n" and d - 1 >= a else d
+            j = _past_end_space(text, e)
+            yield a, b, j if self.strict else e
+            if text.startswith((_PARAM_OPEN, _FN_CLOSE), j) and not _template_end(text, d, j):
+                return
 
     def call_splits(self, start: int) -> Iterator[_Split]:
         """Every valid split of the call opening at *start*, earliest value ends
@@ -1940,7 +1978,13 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
 
     A value ends at a ``</parameter>`` that the rest of the call follows: a new
     parameter or ``</function>`` (and ``</tool_call>`` for a wrapped call). One
-    newline on each side of a value is part of the format and removed. A call
+    newline on each side of a value is part of the format and removed. A value
+    never runs across a ``</parameter>`` that a ``<parameter=`` or
+    ``</function>`` follows past white space, spelt other than as the template
+    writes it (``gbnf.QWEN_LOOSE_VALUE_ENDS``); under *strict* the call carries
+    the keys of its text values that ended at one as ``loose_ends``. A call
+    whose value holds the head of another call or parameter is ``overrun``
+    (:func:`overrun_at`). A call
     with no valid split is never returned and nothing after its opening is read
     as a call: it is ``unfinished`` when its closing tag (``</tool_call>``, or
     ``</function>`` without the wrapper) does not follow it, else
@@ -1949,15 +1993,18 @@ def parse_native_calls(text: str, tool_names: Optional[set] = None,
     *strict* is for a reply generated under the lazy native grammar: the calls
     start at the first ``<tool_call>`` (or the first ``<function=NAME>`` when
     *bare_trigger*, the opener trigger, was armed too), text before it is free
-    text, every value end is exactly ``\\n</parameter>\\n``, and from that start
-    only calls and white space may follow to the end. When no such reading
-    exists the first call is ``unfinished``.
+    text, every value starts after the newline that follows its head and ends
+    as the grammar ends one (``gbnf.QWEN_VALUE_RULES``: ``</parameter>``, with
+    or without the newline before it, and any white space before what
+    follows), and from that start only calls and white space
+    may follow to the end. When no such reading exists the first call is
+    ``unfinished``.
 
     A call whose earliest split leaves a closing tag behind it, or that another
     call follows, carries its next valid split that ends past that tag or past
     the next call's opening as its ``alternative`` (see :class:`NativeCall`):
     its last value may hold the rest. A strict reading never leaves a tag
-    behind, but can still swallow a later call. The search backtracks at most
+    behind. The search backtracks at most
     ``MAX_SPLIT_RETRIES`` times; past that, ``exhausted`` is set and a call
     whose later split was not searched for is ``unchecked``.
 
@@ -2033,6 +2080,54 @@ def _json_object_end(text: str, i: int) -> int:
     return -1
 
 
+_OVERRUN_RE = re.compile(
+    rf"<function={_IDENT}>[ \t]*(?:\n[ \t]*)?(?:<parameter=|</function>)"
+    rf"|<parameter={_IDENT}>\n")
+
+
+def overrun_at(value: str) -> int:
+    """Where *value* holds the head of a native call (``<function=NAME>`` that
+    a ``<parameter=`` or ``</function>`` follows, past spaces, tabs and one
+    newline) or of a parameter (``<parameter=NAME>`` and a newline), else -1."""
+    m = _OVERRUN_RE.search(value)
+    return m.start() if m else -1
+
+
+def _overrun_head(call: NativeCall) -> str:
+    """The ``<function=NAME>`` or ``<parameter=NAME>`` head that the
+    ``overrun`` value of *call* holds."""
+    value = next((p.value for p in call.params if p.key == call.overrun), "")
+    at = overrun_at(value)
+    return value[at:value.index(">", at) + 1] if at >= 0 else "a tag"
+
+
+_END_SPACE = " \t\r\n"
+
+
+def _past_end_space(text: str, e: int) -> int:
+    """The position past the spaces, tabs, carriage returns and newlines at *e*."""
+    n = len(text)
+    while e < n and text[e] in _END_SPACE:
+        e += 1
+    return e
+
+
+def _template_end(text: str, d: int, j: int) -> bool:
+    """Whether the ``</parameter>`` at *d*, with the white space after it up to
+    *j*, is spelt as the template writes a value end: a newline before it, and
+    after it one newline and then only spaces or tabs."""
+    e = d + len(_PARAM_CLOSE)
+    return (text[d - 1] == "\n" and text.startswith("\n", e)
+            and all(c in " \t" for c in text[e + 1:j]))
+
+
+def _ended_loose(text: str, b: int) -> bool:
+    """Whether the value that ends at *b* ended at a ``</parameter>`` spelt
+    other than as the template writes it (``_template_end``)."""
+    d = b if text.startswith(_PARAM_CLOSE, b) else b + 1
+    return not _template_end(text, d, _past_end_space(text, d + len(_PARAM_CLOSE)))
+
+
 _CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
 
 
@@ -2066,8 +2161,13 @@ def _parse(parser: _Parser, schemas: Optional[dict], pos: int) -> NativeParse:
                 out.malformed.append(start)
             break
         a = _reading(text, first, schemas)
+        overrun = next((p.key for p in a.params if overrun_at(p.value) >= 0), "")
+        loose = (tuple(k for k, _a, b in first.params
+                       if _ended_loose(text, b) and isinstance(a.args.get(k), str))
+                 if parser.strict else ())
         out.calls.append(NativeCall(first.name, a.args, a.raw, start, first.end,
-                                    first.tagged, a.params))
+                                    first.tagged, a.params, overrun=overrun,
+                                    loose_ends=loose))
         pos = first.end
     _mark_ambiguous(parser, schemas, out.calls)
     out.exhausted = parser.budget.exhausted
@@ -2083,9 +2183,12 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
     another call follows, native or in another format (a *skip* span): its
     last value can run over the next call's opening, and its alternative is its
     first later split that ends past that opening.
-    A call whose search the retry budget cut short is ``unchecked``. A call
-    inside an alternative's span is ``contingent_on`` the first call whose
-    alternative covers it."""
+    A call whose search the retry budget cut short is ``unchecked``, and so is
+    a call followed by such a tag that has no later split and a value that
+    ended at a ``</parameter>`` spelt other than as the template writes it
+    (``_ended_loose``): no reading runs that value across that end, so the tag
+    may be where the value was meant to end. A call inside an alternative's
+    span is ``contingent_on`` the first call whose alternative covers it."""
     text = parser.text
     searches = 0
 
@@ -2111,6 +2214,9 @@ def _mark_ambiguous(parser: _Parser, schemas: Optional[dict], calls: list[Native
         for cj in calls[:k + 1]:
             if cj.alternative is None and not cj.unchecked:
                 _search(cj, tag)
+        if (call.alternative is None and not call.unchecked
+                and any(_ended_loose(text, p.end) for p in call.params)):
+            call.unchecked = True
     for k, call in enumerate(calls):
         heads = [p for p in (calls[k + 1].start if k + 1 < len(calls) else -1,
                              parser.next_owned(call.end)) if p >= 0]
@@ -2201,7 +2307,8 @@ def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
     that differ are shown side by side, each by its length and its end, and the
     names of *covered*, the calls B takes in, are listed. A call
     with one reading that may have been read too short (``unchecked`` or
-    ``stopped``) is shown as read, with ``A`` or the call written again."""
+    ``stopped``) or too long (``overrun``) is shown as read, with ``A`` or the
+    call written again."""
     alt = call.alternative
     if alt is None:
         if call.stopped:
@@ -2213,6 +2320,15 @@ def choice_message(call: NativeCall, covered: Sequence[str] = ()) -> str:
                     "read. As read, its values end:\n" + _values_as_read(call) + after
                     + "\nAnswer with exactly A to run it as read, or write the call "
                     "again.")
+        if call.overrun and not call.unchecked:
+            return (f"[ambiguous call] Nothing ran. The {call.overrun} value of your "
+                    f"{call.name} call holds {_overrun_head(call)}, the head of another "
+                    "call or parameter, so a closing tag such as </parameter> may be "
+                    "missing before it: the value may run on over what you meant to "
+                    "write after it, and a call written there does not run. As read, "
+                    "its values end:\n" + _values_as_read(call)
+                    + "\nAnswer with exactly A to run it as read, or write the call "
+                    "again (and any call after it).")
         if not call.unchecked:
             return ""
         return (f"[ambiguous call] Nothing ran. Your {call.name} call is followed by "
@@ -2258,24 +2374,26 @@ def read_choice(reply: str) -> Optional[str]:
 def apply_choice(calls: list[NativeCall], index: int, choice: str) -> list[NativeCall]:
     """*calls* with the ambiguous call at *index* read as *choice*: ``"A"`` keeps
     its earliest split; ``"B"`` takes its alternative and drops every later
-    call that starts inside the alternative's span. The chosen
-    call carries no alternative and is neither ``unchecked`` nor ``stopped``.
+    call that starts inside the alternative's span. The chosen call carries
+    no alternative and is neither ``unchecked``, ``stopped`` nor ``overrun``.
     Raises ValueError for another *choice*, a call with no such reading
     (``"B"`` needs an alternative), or a call that may not be read another
     way."""
     call = calls[index]
     readable = call.alternative is not None or (
-        (call.unchecked or call.stopped) and choice == "A")
+        (call.unchecked or call.stopped or bool(call.overrun)) and choice == "A")
     if not readable or choice not in ("A", "B"):
         raise ValueError(f"no reading {choice!r} for call {index}")
     if choice == "A":
-        chosen = replace(call, alternative=None, unchecked=False, stopped=False)
+        chosen = replace(call, alternative=None, unchecked=False, stopped=False,
+                         overrun="")
         return [*calls[:index], chosen, *calls[index + 1:]]
     alt = call.alternative
     if alt is None:
         raise ValueError(f"no reading {choice!r} for call {index}")
     chosen = replace(call, args=alt.args, params=alt.params, end=alt.end,
-                     raw=alt.raw, alternative=None, unchecked=False, stopped=False)
+                     raw=alt.raw, alternative=None, unchecked=False, stopped=False,
+                     overrun="", loose_ends=())
     rest = [c for c in calls[index + 1:] if c.start >= alt.end]
     return [*calls[:index], chosen, *rest]
 
@@ -2289,6 +2407,12 @@ def ambiguity_note(call: NativeCall) -> str:
             return (f"[note] Your reply was stopped after this {call.name} call, "
                     "so its last value may have been read too short. If so, call "
                     f"{call.name} again.")
+        if call.overrun and not call.unchecked:
+            return (f"[note] The {call.overrun} value of this {call.name} call holds "
+                    f"{_overrun_head(call)}, the head of another call or parameter, so a "
+                    "closing tag may have been missing before it and the value may have "
+                    "run on too far; a call written there did NOT run. If so, call "
+                    f"{call.name} again, and write that call again.")
         if not call.unchecked:
             return ""
         return (f"[note] This {call.name} call was followed by a closing tag such as "
@@ -2302,6 +2426,19 @@ def ambiguity_note(call: NativeCall) -> str:
             f"sequence </parameter> followed by more of a call, so it was read up to "
             f"the first one ({len(value):,} characters). If that cut it short, call "
             f"{call.name} again.")
+
+
+def loose_end_note(call: NativeCall) -> str:
+    """The line the result of a *call* with ``loose_ends`` carries: which
+    values ended at a ``</parameter>`` not written on a line of its own, else
+    ""."""
+    if not call.loose_ends:
+        return ""
+    keys = ", ".join(call.loose_ends)
+    return (f"[note] In your {call.name} call, the {keys} value ended at a </parameter> "
+            "not written on a line of its own, so it was read as the end of that "
+            "value: a value cannot hold that text. If the value was meant to go on, "
+            f"call {call.name} again.")
 
 
 #  Edit groups and history
@@ -2331,7 +2468,8 @@ def rerender_calls(text: str, calls: Sequence[tuple[int, int, str, dict]],
     """*text* with each call ``(start, end, name, args)`` that *fmt* does not
     own replaced by ``fmt.render_call(name, args)``; two such calls with only
     white space between them become ``fmt.join_calls`` of both when the format
-    joins them. A call already written in *fmt* stays byte-identical. Spans
+    joins them. A call already written in *fmt*, and one that *fmt* does not
+    render faithfully (``fmt.renders_faithfully``), stays byte-identical. Spans
     must not overlap."""
     out: list[str] = []
     pos = 0
@@ -2340,7 +2478,7 @@ def rerender_calls(text: str, calls: Sequence[tuple[int, int, str, dict]],
         raw = text[start:end]
         gap = text[pos:start]
         pos = end
-        if fmt.owns(raw):
+        if fmt.owns(raw) or not fmt.renders_faithfully(name, args):
             out += [gap, raw]
             last = -1
             continue

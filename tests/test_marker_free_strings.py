@@ -229,9 +229,9 @@ UNCHANGED = {
     "JSON.lazy_grammar": "18ec0c0bcb6a1364",
     "JSON.forced_grammar": "a4acac40e87d9b94",
     "JSON.choice_grammar": "f2ec01f534839ec9",
-    "QWEN3_CODER_XML.lazy_grammar": "ad893e79d2dfa4fb",
-    "QWEN3_CODER_XML.forced_grammar": "3d88f4bcbba44a61",
-    "QWEN3_CODER_XML.choice_grammar": "2c01daea0b2cf5a3",
+    "QWEN3_CODER_XML.lazy_grammar": "fac0086e5f1a7455",
+    "QWEN3_CODER_XML.forced_grammar": "e2f142f3137a98dc",
+    "QWEN3_CODER_XML.choice_grammar": "a2dd4abe192aea12",
     "LLAMA3_JSON.lazy_grammar": "4f8de1e9a9c0b4c8",
     "LLAMA3_JSON.forced_grammar": "88d9b1e6cf2dfe73",
     "LLAMA3_JSON.choice_grammar": "f8ed6c6ee555939e",
@@ -239,8 +239,8 @@ UNCHANGED = {
     "TOOL_CALLS_LLAMA3": "d20c02cd55e28644",
     "TOOL_CALLS_LLAMA3_AFTER_THINK": "4bc42846b9b89efc",
     "TOOL_CALLS_ONLY": "18ec0c0bcb6a1364",
-    "TOOL_CALLS_QWEN_XML": "ad893e79d2dfa4fb",
-    "TOOL_CALLS_QWEN_XML_AFTER_THINK": "fcb3f946fcdffd50",
+    "TOOL_CALLS_QWEN_XML": "fac0086e5f1a7455",
+    "TOOL_CALLS_QWEN_XML_AFTER_THINK": "f8d4b89116b76120",
 }
 
 

@@ -613,7 +613,9 @@ class TestGrammars:
     def test_static_native_grammars_pass_the_structure_check(self):
         for g in (gbnf.TOOL_CALLS_QWEN_XML, gbnf.TOOL_CALLS_QWEN_XML_AFTER_THINK):
             gbnf.check_grammar_structure(g)
-            assert "raw-value  ::= .*" in g
+            assert '"<parameter=" ident ">\\n" QV-0 QV-END' in g
+            assert gbnf.QWEN_VALUE_RULES in g + "\n"
+            assert ".*" not in g
 
     def test_forced_native_grammar_from_the_real_registry(self, capsys):
         tools = self._tools()
@@ -634,9 +636,10 @@ class TestGrammars:
         call = next(line for line in grammar.splitlines() if line.startswith("x-call-0 ::="))
         assert "(x-p-0-0 x-p-0-1 | x-p-0-1 x-p-0-0) x-p-0-2?" in call
         b = next(line for line in grammar.splitlines() if line.startswith("x-p-0-1 ::="))
-        assert "raw-value" not in b
+        assert "QV-0" not in b and b.endswith(" QV-END")
         a = next(line for line in grammar.splitlines() if line.startswith("x-p-0-0 ::="))
-        assert "raw-value" in a
+        assert a.endswith(" QV-0 QV-END")
+        assert gbnf.QWEN_VALUE_RULES in grammar
 
     def test_many_required_parameters_take_any_order(self):
         props = {k: {"type": "string"} for k in "abcd"}

@@ -237,24 +237,115 @@ TOOL_CALL_TRIGGER = r"(<tool_call>[\s\S]*)"
 
 #  Tool-call grammars (Qwen3-Coder XML format)
 
-# A parameter value is any text: raw-value matches every character. The value
-# ends at "\n</parameter>\n" only where the next text continues the call (a
-# further <parameter= or the </function> close); llama.cpp keeps every live
-# parse, so a value that contains the closing sequence keeps both readings and
-# is never forced to end there. The root also takes a call written without its
-# <tool_call> wrapper, for the opener trigger of native_opener_trigger, and the
-# </tool_call> a model can write after such a call.
+def _class_text(chars) -> str:
+    return "".join({"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(c, _class_char(c)) for c in chars)
+
+
+def avoiding_rules(patterns, *, prefix: str) -> str:
+    """The rules of a run of free text (entry rule ``<prefix>-0``) that never
+    holds a match of one of *patterns*. A pattern is a sequence of
+    ``(chars, negated, quantifier)`` atoms: one character of *chars* (any other
+    character when *negated*), taken once (``"1"``), at most once (``"?"``) or
+    any number of times (``"*"``). The run may end anywhere, and its start
+    counts as following a newline. One rule per state of the search for a
+    match."""
+    patterns = [tuple(p) for p in patterns]
+    explicit = sorted({c for p in patterns for chars, _neg, _q in p for c in chars})
+    classes: list[Optional[str]] = [*explicit, None]
+
+    def has(atom, cls) -> bool:
+        chars, negated, _q = atom
+        return (cls is not None and cls in chars) != negated
+
+    def closure(states) -> frozenset:
+        out = set(states)
+        stack = list(states)
+        while stack:
+            p, i = stack.pop()
+            if i < len(patterns[p]) and patterns[p][i][2] in "?*" and (p, i + 1) not in out:
+                out.add((p, i + 1))
+                stack.append((p, i + 1))
+        return frozenset(out)
+
+    starts = closure((p, 0) for p in range(len(patterns)))
+
+    def step(state, cls) -> frozenset:
+        moved = set(starts)
+        for p, i in state:
+            if i < len(patterns[p]) and has(patterns[p][i], cls):
+                moved.add((p, i) if patterns[p][i][2] == "*" else (p, i + 1))
+        return closure(moved)
+
+    def matched(state) -> bool:
+        return any(i == len(patterns[p]) for p, i in state)
+
+    first = step(starts, "\n" if "\n" in explicit else None)
+    index = {first: 0}
+    order = [first]
+    lines = []
+    for k, state in enumerate(order):
+        targets: dict[int, list[Optional[str]]] = {}
+        for cls in classes:
+            nxt = step(state, cls)
+            if matched(nxt):
+                continue
+            if nxt not in index:
+                index[nxt] = len(order)
+                order.append(nxt)
+            targets.setdefault(index[nxt], []).append(cls)
+        alts = []
+        for target, group in sorted(targets.items()):
+            if None in group:
+                left = [c for c in explicit if c not in group]
+                cls_text = f"[^{_class_text(left)}]" if left else "."
+            else:
+                cls_text = f"[{_class_text(group)}]"
+            alts.append(f"{cls_text} {prefix}-{target}")
+        lines.append(f"{prefix}-{k} ::= ({' | '.join(alts)})?")
+    return "\n".join(lines) + "\n"
+
+
+def _literal_atoms(text: str) -> list[tuple[str, bool, str]]:
+    return [(c, False, "1") for c in text]
+
+
+# The value ends a qwen3_coder_xml value never holds: a "</parameter>" that the
+# rest of a call follows past white space (a further <parameter= or the
+# </function> close), unless it is spelt as the template writes it: a newline
+# before it, and after it one newline and then only spaces or tabs. That
+# spelling may stand in a value; llama.cpp keeps both readings of it.
+_WS_ANY = (" \t\r\n", False, "*")
+_WS_LINE = (" \t\r", False, "*")
+QWEN_LOOSE_VALUE_ENDS = tuple(
+    head + _literal_atoms("</parameter>") + tail + _literal_atoms(nxt)
+    for head, tail in (
+        ([("\n", True, "1")], [_WS_ANY]),
+        ([], [_WS_LINE]),
+        ([], [(" \t\r", False, "1"), _WS_LINE, ("\n", False, "1"), _WS_ANY]),
+        ([], [("\n", False, "1"), (" \t", False, "*"), ("\r\n", False, "1"), _WS_ANY]))
+    for nxt in ("<parameter=", "</function>"))
+
+# The rules of a parameter value (entry rule QV-0) and of its end (QV-END), with
+# upper-case names; the rules a schema compiles to have lower-case names.
+QWEN_VALUE_RULES = (avoiding_rules(QWEN_LOOSE_VALUE_ENDS, prefix="QV")
+                    + 'QV-END ::= "\\n"? "</parameter>" [ \\t\\r\\n]*\n')
+
+# A parameter value is any text without a loose value end (see
+# QWEN_LOOSE_VALUE_ENDS). The value ends at "</parameter>" only where the next
+# text continues the call (a further <parameter= or the </function> close). The
+# root also takes a call written without its <tool_call> wrapper, for the opener
+# trigger of native_opener_trigger, and the </tool_call> a model can write after
+# such a call.
 TOOL_CALLS_QWEN_XML = r"""
 root       ::= opt-ws (tool-block+ | bare-call+) opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
 bare-call  ::= fn-call ("\n</tool_call>")? opt-ws
 fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
-param      ::= item-ws "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+param      ::= item-ws "<parameter=" ident ">\n" QV-0 QV-END
 item-ws    ::= [ \t]{0,8}
-raw-value  ::= .*
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
-""".strip()
+""".strip() + "\n" + QWEN_VALUE_RULES.rstrip("\n")
 
 # An optional reasoning block, bounded as in TOOL_CALLS_AFTER_THINK.
 OPT_THINK_RULES = r"""opt-think ::= ("<think>" think-body "</think>")?
@@ -269,12 +360,11 @@ TOOL_CALLS_QWEN_XML_AFTER_THINK = (r"""
 root       ::= opt-think opt-ws tool-block+ opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
 fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
-param      ::= item-ws "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
+param      ::= item-ws "<parameter=" ident ">\n" QV-0 QV-END
 item-ws    ::= [ \t]{0,8}
-raw-value  ::= .*
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
-""".strip() + "\n" + OPT_THINK_RULES)
+""".strip() + "\n" + QWEN_VALUE_RULES + OPT_THINK_RULES)
 
 # The opening of a native call written without its <tool_call> wrapper.
 NATIVE_OPENER = "<function="
