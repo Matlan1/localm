@@ -97,6 +97,11 @@ _KEY_WATCH_SECONDS = 5.0
 # The longest close_all_for_exit() waits for live sessions to close.
 _EXIT_CLOSE_BUDGET_S = 5.0
 
+# The longest close_all_for_exit() then waits for the lessons the closed sessions
+# are distilling. The stop's reply adds it to the time `localm stop` waits
+# (exit_extra_wait_s).
+_EXIT_LESSON_BUDGET_S = 3.0
+
 # The longest a session's close waits for its stopped run to end before it
 # closes the audit file (below _EXIT_CLOSE_BUDGET_S so one slow run does not
 # use up the whole exit budget).
@@ -1615,16 +1620,38 @@ def stop_all_live_sessions() -> int:
     return len(sessions)
 
 
-def close_all_for_exit(timeout_s: Optional[float] = None) -> int:
+def exit_extra_wait_s() -> float:
+    """The seconds a stop needs beyond ``instances.STOP_TIMEOUT_S`` while coder
+    sessions are live: their lessons are distilled before the model unloads.
+    0.0 with no live session."""
+    with _live_managers_lock:
+        managers = list(_live_managers)
+    if not any(m.snapshot() for m in managers):
+        return 0.0
+    return _EXIT_LESSON_BUDGET_S
+
+
+from localm import instances as _instances  # noqa: E402
+
+_instances.register_extra_wait("close_all_for_exit", exit_extra_wait_s)
+
+
+def close_all_for_exit(timeout_s: Optional[float] = None,
+                       lesson_timeout_s: Optional[float] = None) -> int:
     """Close the sessions of every SessionManager in this process, from the
     server's ``os._exit``/``os.execv`` exit paths.
 
     The closes run on a daemon thread; this waits at most *timeout_s* seconds
     (default ``_EXIT_CLOSE_BUDGET_S``) for them, and for any closes
     ``stop_all_live_sessions`` still has in flight, and logs at WARNING when
-    they have not finished by then. Returns how many sessions had closed when
-    it returned. Never raises."""
+    they have not finished by then. It then waits at most *lesson_timeout_s*
+    (default ``_EXIT_LESSON_BUDGET_S``) for the lessons the closes started to
+    distil; a lesson still unfinished is skipped and named at INFO, before the
+    caller unloads the model. Returns how many sessions had closed when it
+    returned. Never raises."""
     budget = _EXIT_CLOSE_BUDGET_S if timeout_s is None else timeout_s
+    lesson_budget = (_EXIT_LESSON_BUDGET_S if lesson_timeout_s is None
+                     else lesson_timeout_s)
     closed = [0]
     try:
         with _live_managers_lock:
@@ -1663,6 +1690,15 @@ def close_all_for_exit(timeout_s: Optional[float] = None) -> int:
             from localm.debuglog import logger
             logger.warning("coder: live sessions were still closing after %.1fs "
                            "at exit; the exit goes ahead without them", budget)
+        from .agent.session import abandon_reflections, wait_for_reflections
+        unfinished = wait_for_reflections(time.monotonic() + lesson_budget)
+        abandoned = abandon_reflections()
+        if unfinished:
+            from localm.debuglog import logger
+            logger.info("coder: %d lesson(s) were still being distilled %.1fs after "
+                        "the sessions closed (sessions %s); each is skipped unless "
+                        "it finishes first", len(abandoned), lesson_budget,
+                        ", ".join(unfinished))
     except Exception:
         from localm.debuglog import logger
         logger.warning("coder: closing sessions at exit failed", exc_info=True)

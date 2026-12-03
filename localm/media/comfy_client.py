@@ -945,7 +945,7 @@ def free_comfy_vram(api_url: Optional[str] = None) -> bool:
             f"{url}/free", data=body,
             headers={"Content-Type": "application/json"}, method="POST",
         )
-        with _comfy_urlopen(req, timeout=30):
+        with _comfy_urlopen(req, timeout=_FREE_TIMEOUT_S):
             return True
     except urllib.error.HTTPError as e:
         # Distinguish the documented older-build case (no /free endpoint) from a
@@ -1537,6 +1537,25 @@ def comfy_child_env(cfg: Optional[dict] = None) -> dict:
 # and a stop can race across request threads.
 import threading as _threading
 
+# The longest each request or wait of stopping one ComfyUI can take.
+_INTERRUPT_TIMEOUT_S = 10.0
+_FREE_TIMEOUT_S = 30.0
+_ALIVE_TIMEOUT_S = 2.0
+_TREE_KILL_TIMEOUT_S = 15.0
+_TREE_WAIT_S = 10.0
+
+
+def exit_budget_s() -> float:
+    """The seconds stopping the ComfyUI instances localm launched can take at
+    exit: per instance, the abort requests, the VRAM free, the liveness check and
+    the process-tree kill."""
+    with _spawned_lock:
+        count = len(_spawned_procs)
+    per = (2 * _INTERRUPT_TIMEOUT_S + _FREE_TIMEOUT_S + _ALIVE_TIMEOUT_S
+           + max(_TREE_KILL_TIMEOUT_S, 2 * _TREE_WAIT_S))
+    return count * per
+
+
 _spawned_procs: dict = {}
 _spawned_lock = _threading.Lock()
 
@@ -1953,7 +1972,7 @@ def _kill_process_tree(proc) -> None:
     if _sys.platform == "win32":
         try:
             _sp.run([_sysprog.require("taskkill"), "/F", "/T", "/PID", str(pid)],
-                    capture_output=True, timeout=15)
+                    capture_output=True, timeout=_TREE_KILL_TIMEOUT_S)
         except Exception:
             try:
                 proc.kill()
@@ -1980,7 +1999,7 @@ def _kill_process_tree(proc) -> None:
     except Exception:
         pass
     try:
-        proc.wait(timeout=10)
+        proc.wait(timeout=_TREE_WAIT_S)
         return
     except Exception:
         pass
@@ -2021,7 +2040,7 @@ def stop_comfy(api_url: Optional[str] = None, *,
     freed = free_comfy_vram(api_url)
     proc = _take_spawned(api_url)
     if proc is None:
-        if _comfy_alive(api_url, timeout=2.0):
+        if _comfy_alive(api_url, timeout=_ALIVE_TIMEOUT_S):
             mark_comfy_alive(api_url)   # localm did not launch it and did not stop it
             left = ("localm has no record of launching this ComfyUI, so its process "
                     "was left running - stop it where you started it, or end that "
@@ -3450,7 +3469,7 @@ def interrupt_comfy(api_url: str) -> bool:
     ok = False
     try:
         req = urllib.request.Request(f"{api_url}/interrupt", data=b"", method="POST")
-        with _comfy_urlopen(req, timeout=10):
+        with _comfy_urlopen(req, timeout=_INTERRUPT_TIMEOUT_S):
             ok = True
     except Exception:
         pass
@@ -3459,7 +3478,7 @@ def interrupt_comfy(api_url: str) -> bool:
         req = urllib.request.Request(
             f"{api_url}/queue", data=body,
             headers={"Content-Type": "application/json"}, method="POST")
-        with _comfy_urlopen(req, timeout=10):
+        with _comfy_urlopen(req, timeout=_INTERRUPT_TIMEOUT_S):
             pass
     except Exception:
         pass
@@ -3837,3 +3856,8 @@ def comfy_fetch_output(api_url: str, info: dict, output_path: Path, *,
         data = response.read()
     output_path.write_bytes(data)
     return hashlib.sha256(data).hexdigest()
+
+
+from localm import instances as _instances  # noqa: E402
+
+_instances.register_extra_wait("stop_all_spawned_comfy", exit_budget_s)

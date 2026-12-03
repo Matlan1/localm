@@ -914,6 +914,20 @@ def _live_store_paths() -> set:
 # How long a child gets to exit after a graceful signal before it is killed.
 _CHILD_GRACE_S = 3.0
 
+# The longest taskkill may take to end one child's tree.
+_TASKKILL_TIMEOUT_S = 10.0
+
+
+def exit_budget_s() -> float:
+    """The seconds ending the job children running now can take at exit."""
+    live = 0
+    for manager in list(_MANAGERS):
+        with manager._lock:
+            procs = [j._proc for j in manager._jobs.values()
+                     if j.status == "running" and j._proc is not None]
+        live += sum(1 for p in procs if p.poll() is None)
+    return live * max(_CHILD_GRACE_S, _TASKKILL_TIMEOUT_S)
+
 
 def _terminate_process_tree(proc, *, grace: float = _CHILD_GRACE_S) -> None:
     """Terminate *proc* and, where the platform allows it, its descendants.
@@ -941,7 +955,7 @@ def _terminate_process_tree(proc, *, grace: float = _CHILD_GRACE_S) -> None:
         from localm import sysprog as _sysprog
         try:
             done = subprocess.run([_sysprog.require("taskkill"), "/F", "/T", "/PID", str(pid)],
-                                  capture_output=True, timeout=10)
+                                  capture_output=True, timeout=_TASKKILL_TIMEOUT_S)
             if done.returncode == 0:
                 return
             if logger is not None:
@@ -1034,6 +1048,11 @@ def terminate_children_for_exit(*, grace: float = _CHILD_GRACE_S) -> int:
             except Exception:
                 pass
     return total
+
+
+from localm import instances as _instances  # noqa: E402
+
+_instances.register_extra_wait("terminate_children_for_exit", exit_budget_s)
 
 
 class JobManager:

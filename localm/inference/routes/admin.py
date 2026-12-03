@@ -117,11 +117,16 @@ def register(app: FastAPI, ctx) -> None:
         """Stop this server cleanly (owner / config-write scope). Loaded models
         are unloaded before the process exits. Returns ``{"stopping": true}``, with
         ``wait_s`` when a private generation is running: the seconds the stop waits
-        at most until it ended."""
+        at most until it ended, and ``exit_wait_s`` when exit steps (coder lessons,
+        job and ComfyUI children, cancelled generations) are pending: the seconds
+        they can take."""
         from localm.media import held
         wait = await run_in_threadpool(held.private_run_wait)
+        from localm import instances
+        extra = await run_in_threadpool(instances.extra_wait_s)
         _request_shutdown(instance_id=getattr(app.state, "instance_id", None))
-        return {"stopping": True, **({"wait_s": wait} if wait else {})}
+        return {"stopping": True, **({"wait_s": wait} if wait else {}),
+                **({"exit_wait_s": extra} if extra else {})}
 
     @app.post("/v1/server/restart",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])

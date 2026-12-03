@@ -5938,6 +5938,51 @@ def _media_runs_again():
         MEDIA_CLOSING.clear()
 
 
+
+def _cancel_generations_for_exit() -> None:
+    """Cancel the generations still running on a loaded engine, then wait up to
+    ``instances.EXIT_GENERATION_CLEAR_S`` for them to clear, so the unload that follows
+    never kills a worker in the middle of a reply (a reply cut that way logs an
+    ERROR and drops the model instance). The same cancel an eviction uses."""
+    import time as _t
+
+    from localm import instances as _instances
+    try:
+        busy = {name: e for name, e in list(_engines.items())
+                if e.loaded and _has_requests_in_flight(e)}
+        for name in busy:
+            residency.cancel_all(name)
+        deadline = _t.monotonic() + _instances.EXIT_GENERATION_CLEAR_S
+        while busy and _t.monotonic() < deadline:
+            busy = {n: e for n, e in busy.items()
+                    if e.loaded and _has_requests_in_flight(e)}
+            if busy:
+                _t.sleep(0.02)
+        if busy:
+            from localm.debuglog import logger as _dbg
+            _dbg.info("generation(s) on %s were still running %.1fs after their "
+                      "cancel; the model is unloaded under them",
+                      ", ".join(sorted(busy)), _instances.EXIT_GENERATION_CLEAR_S)
+    except Exception:
+        _dbg_swallow("cancelling running generations before the unload failed "
+                     "(non-fatal); a reply may be cut by the unload", level="warning")
+
+
+def _generation_clear_wait_s() -> float:
+    """The seconds a stop waits for cancelled generations to clear: one clear when
+    a loaded engine has a request in flight, none otherwise."""
+    from localm import instances as _instances
+    busy = any(e.loaded and _has_requests_in_flight(e) for e in list(_engines.values()))
+    return _instances.EXIT_GENERATION_CLEAR_S if busy else 0.0
+
+
+def _register_exit_steps() -> None:
+    from localm import instances as _instances
+    _instances.register_extra_wait("_cancel_generations_for_exit", _generation_clear_wait_s)
+
+
+_register_exit_steps()
+
 def _discard_held_media() -> None:
     """Delete the generated media held for this run, once nothing that writes it is
     left."""
@@ -6056,6 +6101,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     except Exception:
         _dbg_swallow("stopping localm-launched ComfyUI instance(s) during shutdown "
                      "failed (non-fatal); one may be left running")
+    _cancel_generations_for_exit()
     # Unload all engines in the multi-model dictionary
     for engine in list(_engines.values()):
         try:
@@ -6427,6 +6473,7 @@ def _do_restart(*, port: Optional[int] = None,
         except Exception:
             _dbg_swallow("free-VRAM read before restart failed (non-fatal)")
 
+    _cancel_generations_for_exit()
     # Unload all engines in the multi-model dictionary
     for engine in list(_engines.values()):
         try:
@@ -9704,7 +9751,10 @@ async def _complete(
             # error", and CancelledError (client disconnect) must not be
             # swallowed either.
             from localm.debuglog import logger as _dbg
-            _dbg.exception("non-streaming generation failed")
+            if str(e) == residency.SERVER_CANCEL_TEXT:
+                _dbg.info("non-streaming generation cancelled by the server: %s", e)
+            else:
+                _dbg.exception("non-streaming generation failed")
             gen_error = e
             text = inference_error_text(
                 e, path_formatter(request) if request is not None else str)
