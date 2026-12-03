@@ -31,19 +31,22 @@ _CLI_REFLECTION_DEADLINE_S = 30.0
 class _Reflection:
     """One background close-time reflection that is still running."""
 
-    def __init__(self, thread: threading.Thread, session_id: str) -> None:
+    def __init__(self, thread: threading.Thread, session_id: str,
+                 abandoned: threading.Event) -> None:
         self.thread = thread
         self.session_id = session_id
-        self.abandoned = threading.Event()
+        self.abandoned = abandoned
 
 
 _reflections: list[_Reflection] = []
 _reflections_lock = threading.Lock()
+_abandoning = threading.Event()
 
 
 def _live_reflections() -> list[_Reflection]:
     with _reflections_lock:
-        _reflections[:] = [r for r in _reflections if r.thread.is_alive()]
+        _reflections[:] = [r for r in _reflections
+                           if r.thread.ident is None or r.thread.is_alive()]
         return list(_reflections)
 
 
@@ -60,7 +63,9 @@ def wait_for_reflections(deadline: float) -> list[str]:
 def abandon_reflections() -> list[str]:
     """Tell every reflection still running that its lesson is skipped: its model
     call, when it returns or fails, ends in ``ReflectionAbandoned`` instead of a
-    stored lesson. Returns their checkpoint ids."""
+    stored lesson. While the server is stopping, a session that closes later
+    starts no reflection at all. Returns the checkpoint ids of those running."""
+    _abandoning.set()
     live = _live_reflections()
     for r in live:
         r.abandoned.set()
@@ -429,16 +434,20 @@ class _SessionMixin:
         if in_background is None:
             in_background = self.on_event is not None
         if in_background:
+            from localm.vram import MEDIA_CLOSING
+            if _abandoning.is_set() and MEDIA_CLOSING.is_set():
+                from localm.debuglog import logger
+                logger.info("episodic memory: the lesson of session %s was not "
+                            "written; the server is stopping", self._checkpoint_id)
+                return
             abandoned = threading.Event()
             thread = threading.Thread(
                 target=self._reflect_into_episode, args=(changed,),
                 kwargs={"diff_override": diff_override, "abandoned": abandoned},
                 daemon=True)
-            record = _Reflection(thread, self._checkpoint_id)
-            record.abandoned = abandoned
             with _reflections_lock:
-                _reflections.append(record)
-            thread.start()
+                _reflections.append(_Reflection(thread, self._checkpoint_id, abandoned))
+                thread.start()
         else:
             # The process is about to exit, so this runs SYNCHRONOUSLY; the wait
             # is announced and capped rather than silent and unbounded.

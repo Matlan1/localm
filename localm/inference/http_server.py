@@ -5938,29 +5938,34 @@ def _media_runs_again():
         MEDIA_CLOSING.clear()
 
 
-_EXIT_GENERATION_CLEAR_S = 1.0
-
 
 def _cancel_generations_for_exit() -> None:
     """Cancel the generations still running on a loaded engine, then wait up to
-    ``_EXIT_GENERATION_CLEAR_S`` for them to clear, so the unload that follows
+    ``instances.EXIT_GENERATION_CLEAR_S`` for them to clear, so the unload that follows
     never kills a worker in the middle of a reply (a reply cut that way logs an
     ERROR and drops the model instance). The same cancel an eviction uses."""
     import time as _t
-    busy = {name: e for name, e in list(_engines.items())
-            if e.loaded and _has_requests_in_flight(e)}
-    for name in busy:
-        residency.cancel_all(name)
-    deadline = _t.monotonic() + _EXIT_GENERATION_CLEAR_S
-    while busy and _t.monotonic() < deadline:
-        busy = {n: e for n, e in busy.items() if e.loaded and _has_requests_in_flight(e)}
+
+    from localm import instances as _instances
+    try:
+        busy = {name: e for name, e in list(_engines.items())
+                if e.loaded and _has_requests_in_flight(e)}
+        for name in busy:
+            residency.cancel_all(name)
+        deadline = _t.monotonic() + _instances.EXIT_GENERATION_CLEAR_S
+        while busy and _t.monotonic() < deadline:
+            busy = {n: e for n, e in busy.items()
+                    if e.loaded and _has_requests_in_flight(e)}
+            if busy:
+                _t.sleep(0.02)
         if busy:
-            _t.sleep(0.02)
-    if busy:
-        from localm.debuglog import logger as _dbg
-        _dbg.info("generation(s) on %s were still running %.1fs after their cancel; "
-                  "the model is unloaded under them", ", ".join(sorted(busy)),
-                  _EXIT_GENERATION_CLEAR_S)
+            from localm.debuglog import logger as _dbg
+            _dbg.info("generation(s) on %s were still running %.1fs after their "
+                      "cancel; the model is unloaded under them",
+                      ", ".join(sorted(busy)), _instances.EXIT_GENERATION_CLEAR_S)
+    except Exception:
+        _dbg_swallow("cancelling running generations before the unload failed "
+                     "(non-fatal); a reply may be cut by the unload", level="warning")
 
 
 def _discard_held_media() -> None:
@@ -9731,7 +9736,10 @@ async def _complete(
             # error", and CancelledError (client disconnect) must not be
             # swallowed either.
             from localm.debuglog import logger as _dbg
-            _dbg.exception("non-streaming generation failed")
+            if str(e) == residency.SERVER_CANCEL_TEXT:
+                _dbg.info("non-streaming generation cancelled by the server: %s", e)
+            else:
+                _dbg.exception("non-streaming generation failed")
             gen_error = e
             text = inference_error_text(
                 e, path_formatter(request) if request is not None else str)

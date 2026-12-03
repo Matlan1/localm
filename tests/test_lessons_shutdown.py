@@ -4,6 +4,7 @@ distilling before it unloads the model: no model call is cut mid-reply."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import threading
@@ -33,6 +34,7 @@ def _clean():
     MEDIA_CLOSING.clear()
     PROCESS_ENDING.clear()
     agent_session.abandon_reflections()
+    agent_session._abandoning.clear()
 
 
 class _Backend:
@@ -109,7 +111,7 @@ def test_a_lesson_that_cannot_finish_is_skipped_and_named_not_an_error(
 
         assert _lessons(store) == [], "a lesson was written after the stop skipped it"
         skipped = [r for r in caplog.records
-                   if "skipped, not written" in r.getMessage()]
+                   if "each is skipped unless it finishes first" in r.getMessage()]
         assert skipped and skipped[0].levelno == logging.INFO
         assert sess.checkpoint_id in skipped[0].getMessage()
         assert any("was not written" in r.getMessage() and r.levelno == logging.INFO
@@ -178,9 +180,63 @@ def test_several_sessions_distil_together_inside_one_budget(tmp_path, monkeypatc
         assert took < 1.4, "the lessons were distilled one after another"
 
 
-def test_the_stop_budgets_fit_inside_the_stop_timeout():
-    assert (coder_sessions._EXIT_CLOSE_BUDGET_S + coder_sessions._EXIT_LESSON_BUDGET_S
-            + hs._EXIT_GENERATION_CLEAR_S) < instances.STOP_TIMEOUT_S
+def test_the_stop_waits_long_enough_for_every_step_before_the_unload(
+        tmp_path, monkeypatch):
+    assert instances.extra_wait_s() == 0.0
+    app, _home = _coder_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(hs, "_engine", None)
+    with TestClient(app) as client:
+        _open_session(client, app, tmp_path / "p")
+        covered = instances.STOP_TIMEOUT_S + instances.extra_wait_s()
+
+    steps = (0.25 + coder_sessions._EXIT_CLOSE_BUDGET_S
+             + coder_sessions._EXIT_LESSON_BUDGET_S
+             + instances.EXIT_GENERATION_CLEAR_S)
+    assert steps < covered
+
+
+def test_a_session_closing_after_the_lessons_were_abandoned_starts_none(
+        tmp_path, monkeypatch, caplog):
+    app, _home = _coder_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(hs, "_engine", None)
+    backend = _Backend()
+    with TestClient(app) as client:
+        sess, store = _session(client, app, tmp_path, backend)
+        agent_session.abandon_reflections()
+        MEDIA_CLOSING.set()
+        try:
+            with caplog.at_level(logging.INFO):
+                sess.close()
+        finally:
+            MEDIA_CLOSING.clear()
+            agent_session._abandoning.clear()
+
+        assert backend.calls == 0
+        assert _lessons(store) == []
+        assert any("was not written" in r.getMessage() for r in caplog.records)
+
+
+def test_a_generation_cancelled_by_the_stop_is_not_logged_as_an_error(caplog):
+    from localm.inference.http_server import _complete
+    from tests.test_stream_disconnect_cancel import _MSG, _LockingEngine
+
+    async def scenario():
+        eng = _LockingEngine()
+        task = asyncio.ensure_future(
+            _complete(eng, _MSG, "lock-model", asyncio.Semaphore(1), request=None,
+                      max_tokens=0))
+        deadline = time.monotonic() + 3
+        while not eng.inference_lock.locked() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert residency.cancel_all("lock-model") == 1
+        await asyncio.wait_for(task, timeout=5)
+
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(scenario())
+
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR], [
+        r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("cancelled by the server" in r.getMessage() for r in caplog.records)
 
 
 class _Busy:
@@ -244,7 +300,7 @@ def test_a_cancel_that_does_not_clear_is_logged_and_the_stop_goes_on(
     order: list = []
     engine = _Busy("stuck-model", order)
     monkeypatch.setattr(hs, "_engines", {"stuck-model": engine})
-    monkeypatch.setattr(hs, "_EXIT_GENERATION_CLEAR_S", 0.1)
+    monkeypatch.setattr(instances, "EXIT_GENERATION_CLEAR_S", 0.1)
     try:
         with caplog.at_level(logging.INFO):
             hs._cancel_generations_for_exit()

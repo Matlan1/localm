@@ -120,6 +120,10 @@ def register(app: FastAPI, ctx) -> None:
         at most until it ended."""
         from localm.media import held
         wait = await run_in_threadpool(held.private_run_wait)
+        from localm import instances
+        extra = instances.extra_wait_s()
+        if extra:
+            wait = (wait or 0) + extra
         _request_shutdown(instance_id=getattr(app.state, "instance_id", None))
         return {"stopping": True, **({"wait_s": wait} if wait else {})}
 

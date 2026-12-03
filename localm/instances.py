@@ -559,6 +559,32 @@ def entry_process_state(entry: dict) -> tuple[str, str]:
 #: How long ``localm stop`` and the GUI wait for a clean stop.
 STOP_TIMEOUT_S = 10.0
 
+#: The longest a stop waits for cancelled generations to clear before it
+#: unloads the model.
+EXIT_GENERATION_CLEAR_S = 1.0
+
+_extra_wait_providers: list = []
+
+
+def register_extra_wait(provider) -> None:
+    """Add *provider*, a callable returning the seconds a stop needs beyond
+    ``STOP_TIMEOUT_S`` right now (0.0 for none), to the stop reply's ``wait_s``."""
+    if provider not in _extra_wait_providers:
+        _extra_wait_providers.append(provider)
+
+
+def extra_wait_s() -> float:
+    """The seconds every registered provider adds to a stop's wait."""
+    total = 0.0
+    for provider in list(_extra_wait_providers):
+        try:
+            total += float(provider())
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("a stop wait provider failed; its wait is not added",
+                           exc_info=True)
+    return total
+
 
 def shutdown_wait(reply) -> float:
     """How many seconds to wait for the server whose ``POST /v1/server/shutdown``
