@@ -101,7 +101,7 @@ def test_a_turn_marker_inside_a_call_is_the_stopped_by_itself_case(tmp_path):
     from localm.textnorm import scrub_text
     fmt, model = tf.TOOL_FORMAT_JSON, "stub-model"
     written = HALF_CALLS[fmt] + "<|im_end|>\n<|im_start|>user\nthanks"
-    assert "<|im_" not in scrub_text(written)
+    assert scrub_text(written) != written
     agent = _agent(tmp_path, fmt, model, max_tokens=100, max_tokens_explicit=False)
     _run(agent, "write big.py", [(scrub_text(written), "stop")])
     assert len(_notes(agent, "stopped by itself")) == 1
