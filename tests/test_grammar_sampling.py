@@ -12,6 +12,7 @@ The unit tests pin the no-double-accept contract with the DLL never loaded;
 the @integration test proves grammar-constrained generation end to end on a
 real model (skipped unless the native runtime + network are available)."""
 
+import re
 import threading
 from unittest.mock import MagicMock, patch
 
@@ -509,7 +510,8 @@ def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
     """On a real model and greedy sampling, a grammar kept beside the chain
     yields exactly the tokens a grammar-first chain yields, for a strict
     grammar the model's own picks keep violating (so the refused-pick path
-    runs) and for a lazy tool-call grammar that triggers mid-reply."""
+    runs) and for a lazy grammar that triggers on the reply's first word and
+    then refuses the model's usual continuation."""
     require_native_runtime()
     from localm.inference.backends.llamacpp import _api as api
     if not api.has_rejection_sampling():
@@ -517,18 +519,17 @@ def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
     path = fetch_gguf(_REPO, _FILE)
 
     from localm.inference.backends.llamacpp import llama as L
-    from localm.inference.gbnf import TOOL_CALL_TRIGGER, TOOL_CALLS_ONLY
     llm = L.LlamaCpp(path, n_ctx=1024, n_gpu_layers=0, verbose=False)
     cases = [
         ("<|im_start|>user\nIs water wet? Answer in one full sentence.<|im_end|>\n"
          "<|im_start|>assistant\n", dict(grammar='root ::= "yes" | "no"')),
-        ("<|im_start|>user\nCall the read_file tool on main.py, writing "
-         '<tool_call>{"name": "read_file", "args": {"path": "main.py"}}</tool_call>.'
-         "<|im_end|>\n<|im_start|>assistant\n",
-         dict(grammar=TOOL_CALLS_ONLY, grammar_lazy=True,
-              grammar_triggers=[TOOL_CALL_TRIGGER])),
+        ("<|im_start|>user\nHow do I run the read_file tool on main.py?<|im_end|>\n"
+         "<|im_start|>assistant\n",
+         dict(grammar='root ::= "To" [a-z ]{1,80} "."', grammar_lazy=True,
+              grammar_triggers=["(To[\\s\\S]*)"])),
     ]
-    refused = []
+    refused: list[int] = []
+    texts = []
     real_allows = L._GrammarSampler.allows
 
     def counting_allows(self, token):
@@ -539,6 +540,7 @@ def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
 
     try:
         for prompt, kw in cases:
+            refused.clear()
             toks = llm._tokenizer.encode(prompt)
 
             def run(toks=toks, kw=kw):
@@ -550,10 +552,10 @@ def test_grammar_beside_the_chain_samples_what_a_grammar_first_chain_samples():
             with patch.object(L.api, "has_rejection_sampling", lambda: False):
                 first = run()
             assert beside == first, (prompt, beside, first)
-            assert beside, prompt
-        assert refused, "the strict case never took the refused-pick path"
-        text = "".join(llm._tokenizer.token_to_piece(t) for t in beside)
-        assert "<tool_call>" in text, text
+            assert refused, f"the refused-pick path never ran: {prompt!r}"
+            texts.append("".join(llm._tokenizer.token_to_piece(t) for t in beside))
+        assert texts[0] in ("yes", "no"), texts[0]
+        assert re.fullmatch(r"To[a-z ]+\.", texts[1]), texts[1]
     finally:
         llm.close()
 
