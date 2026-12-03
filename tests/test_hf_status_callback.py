@@ -281,6 +281,10 @@ def _make_hf_worker(model, tokenizer, *, processor=None, is_multimodal=False):
     worker._model = model
     worker._tokenizer = tokenizer
     worker.last_finish_reason = "stop"
+    # No turn marker to hold back: these tests are about the status calls and
+    # the chunking the streamer yields, so the stop-string holdback that the
+    # real chat_stream applies (see TestHFReplyStreamsAsTokensArrive) stays out.
+    worker._stops = (frozenset(), frozenset(), None)
     return worker
 
 
