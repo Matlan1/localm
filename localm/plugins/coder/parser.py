@@ -80,6 +80,9 @@ class ToolCall:
     # answered for by an earlier [run]: a native call written without its
     # wrapper, or a call after a native call that is broken off.
     always_ask: bool = False
+    # True when the call was read only because its name is one of the tools: a
+    # ```json or bare ``` fence, or a bare JSON object.
+    name_gated: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -796,8 +799,20 @@ def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
 def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                      schemas: Optional[dict] = None, strict: bool = False,
                      bare_trigger: bool = False, cut: bool = False,
-                     grammar_closed: bool = False) -> list[ToolCall]:
+                     grammar_closed: bool = False, llama3: bool = False) -> list[ToolCall]:
     """Extract all tool calls from a model response string.
+
+    With *llama3* (the session writes calls in the Llama 3 format), the call
+    that starts the reply as that template writes one
+    (``tool_formats.read_llama3_call``) is read first and owns its text, and
+    every other call that is lenient or read only by its name (a fence or a
+    bare object, even an exact one alone in the reply) is lenient and
+    ``always_ask``: in that format a call is the whole message written as the
+    template writes it, so a call object anywhere else, or written another
+    way, is what quoting one looks like. A
+    call opening at the start of the reply that is unfinished or broken (a
+    special token cut into it) runs nothing: from that opening on, no pass
+    reads a call.
 
     With *grammar_closed* (the reply was written under the JSON call grammar,
     ``gbnf.TOOL_CALLS_ONLY``, and was not cut), a last ``<tool_call>`` block
@@ -848,6 +863,10 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
     Prose, a heading, a wrapper tag or a thinking block anywhere in the
     response keeps every name-gated call lenient.
     """
+    if llama3:
+        return _with_llama3_call(text, tool_names, schemas=schemas, strict=strict,
+                                 bare_trigger=bare_trigger, cut=cut,
+                                 grammar_closed=grammar_closed)
     from localm.inference.gbnf import NATIVE_OPENER
     outer = _parse_passes(text, tool_names, [], grammar_closed=grammar_closed)
     if NATIVE_OPENER not in text:
@@ -867,6 +886,26 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
             if c.start >= broken:
                 c.lenient = c.always_ask = True
     return calls
+
+
+def _with_llama3_call(text: str, tool_names: Optional[set], **options) -> list[ToolCall]:
+    """:func:`parse_tool_calls` with *llama3* (see there)."""
+    from localm.inference.tool_formats import read_llama3_call
+    reading = read_llama3_call(text)
+    found: list[ToolCall] = []
+    rest = text
+    if reading.call:
+        found.append(ToolCall(name=reading.name, args=dict(reading.args or {}),
+                              raw=text[reading.start:reading.end],
+                              start=reading.start, end=reading.end))
+        rest = _blank_spans(text, [(reading.start, reading.end)])
+    elif reading.start >= 0:
+        rest = _blank_spans(text, [(reading.start, len(text))])
+    calls = parse_tool_calls(rest, tool_names, **options) if rest.strip() else []
+    for c in calls:
+        if c.lenient or c.name_gated:
+            c.lenient = c.always_ask = True
+    return sorted(found + calls, key=lambda c: c.start)
 
 
 def _in_open_code(text: str, i: int) -> bool:
@@ -925,6 +964,7 @@ def _parse_passes(text: str, tool_names: Optional[set],
             _accept(parsed[0], parsed[1], text[start:end], start, end,
                     lenient=not explicit, body=body)
             if not explicit:
+                calls[-1].name_gated = True
                 gated.append((calls[-1], _exact_call_object(body) is not None))
 
     # The final "}" in the response, computed once and shared by passes 3 and 4:
@@ -965,6 +1005,7 @@ def _parse_passes(text: str, tool_names: Optional[set],
             if parsed is not None and parsed[0] in tool_names:
                 _accept(parsed[0], parsed[1], chunk, start, end, lenient=True,
                         body=chunk)
+                calls[-1].name_gated = True
                 gated.append((calls[-1], _exact_call_object(chunk) is not None))
 
     # A name-gated call is trusted only when every name-gated call in the
@@ -1228,7 +1269,7 @@ _RE_NATIVE_HEAD = re.compile(r"(?:<tool_call>\s*)?<function=([A-Za-z0-9_.-]{1,64
 
 
 def unfinished_call(text: str, tool_names: Optional[set] = None, *,
-                    cut: bool = False) -> str:
+                    cut: bool = False, llama3: bool = False) -> str:
     """The name of the tool whose call *text* ends in the middle of, or "".
 
     That is a call opener (a ``<tool_call>`` tag or a code fence) followed by the start of one JSON object that names a tool
@@ -1245,9 +1286,19 @@ def unfinished_call(text: str, tool_names: Optional[set] = None, *,
     limit), a last native call that text follows is unfinished too
     (``parse_native_calls`` with ``cut``). A native opening inside a call that
     :func:`parse_tool_calls` reads in another format, such as a JSON string
-    value, is text of that call, not a call."""
+    value, is text of that call, not a call.
+
+    With *llama3*, a Llama 3 call object that starts the reply
+    (``tool_formats.read_llama3_call``) and is still open where the text ends
+    is unfinished too."""
     scans = 0
     text = text or ""
+    if llama3:
+        from localm.inference.tool_formats import read_llama3_call
+        reading = read_llama3_call(text)
+        if reading.unfinished and reading.name and (
+                tool_names is None or reading.name in tool_names):
+            return reading.name
     native = _unfinished_native(text, tool_names, cut)
     if native and (tool_names is None or native in tool_names):
         return native

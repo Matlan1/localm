@@ -260,6 +260,52 @@ TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
 TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY_ANY_CALL
 
 
+#  Tool-call grammars (Llama 3.1, 3.2, 3.3)
+
+# A Llama 3 call is the whole assistant message: one JSON object
+# {"name": NAME, "parameters": {...}}, optionally after the <|python_tag|>
+# token, and then the end of the turn. The triggers fire only where the message
+# starts: on <|python_tag|> or on an object that opens with "name" at the start
+# of the reply (patterns anchored at both ends, which llama.cpp matches against
+# the whole text so far), or on such an object right after the close of a
+# reasoning block. An object written after prose or in a code block fires none.
+# The grammar starts at the tag or the brace (capture group 1); after the
+# object only white space and the end of generation are allowed.
+_LLAMA3_OBJECT_RE = r'(\{[ \t\r\n]*"name"[\s\S]*)'
+LLAMA3_CALL_TRIGGERS = (
+    r"^[ \t\r\n]*(<\|python_tag\|>[\s\S]*)$",
+    r"^[ \t\r\n]*" + _LLAMA3_OBJECT_RE + "$",
+    r"</think>[ \t\r\n]*" + _LLAMA3_OBJECT_RE,
+)
+
+# The parts of a Llama 3 call around one tool's name and arguments.
+LLAMA3_RULES = r"""l3-tag ::= "<|python_tag|>" l3-ws
+l3-ws ::= [ \t\r\n]{0,3}
+"""
+LLAMA3_HEAD = r'"{" ws "\"name\"" ws ":" ws'
+LLAMA3_ARGS = r'ws "," ws "\"parameters\"" ws ":" ws'
+LLAMA3_TAIL = r'ws "}" l3-ws'
+
+_LLAMA3_ANY_CALL = r"""
+l3-call ::= """ + LLAMA3_HEAD + r""" string """ + LLAMA3_ARGS + r""" object """ + LLAMA3_TAIL + "\n" + r"""object  ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member  ::= string ws ":" ws value
+value   ::= object | array | string | number | "true" | "false" | "null"
+array   ::= "[" ws (value ws ("," ws value ws)*)? "]"
+string  ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
+number  ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws      ::= [ \t\n\r]{0,20}
+""".strip() + "\n" + LLAMA3_RULES
+
+# The lazy Llama 3 grammar when the tools' schemas give no usable grammar: a
+# call of any name whose parameters are any JSON object.
+TOOL_CALLS_LLAMA3 = "root ::= l3-tag? l3-call\n" + _LLAMA3_ANY_CALL
+
+# TOOL_CALLS_LLAMA3 used alone (no trigger): an optional reasoning block, then
+# one call. The fallback of a forced Llama 3 call.
+TOOL_CALLS_LLAMA3_AFTER_THINK = ("root ::= opt-think l3-ws l3-tag? l3-call\n"
+                                 + _LLAMA3_ANY_CALL + OPT_THINK_RULES)
+
+
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is

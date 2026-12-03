@@ -417,3 +417,68 @@ def test_the_forced_and_choice_harmony_grammars_run(harmony_check):
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
         True, True, False, True, True, True, False, False, True, True]
+
+
+#  Llama 3 (3.1, 3.2, 3.3): the special tokens are single control tokens, as in
+#  the Llama 3 vocabularies.
+
+LL = tf.LLAMA3_JSON
+_LLAMA3_CONTROL = ("<|python_tag|>", "<|eot_id|>", "<|eom_id|>", "<|start_header_id|>",
+                   "<|end_header_id|>")
+
+
+@pytest.fixture(scope="module")
+def llama3_check(tmp_path_factory):
+    return _checker(tmp_path_factory, _LLAMA3_CONTROL)
+
+
+def _l3(name: str, args: str) -> str:
+    return '{"name": "' + name + '", "parameters": ' + args + "}"
+
+
+def test_the_lazy_llama3_grammar_fires_only_where_the_message_starts(llama3_check):
+    tools = _registry_tools()
+    lazy, triggers = LL.lazy_grammar(tools), LL.triggers([t.name for t in tools])
+    assert lazy != gbnf.TOOL_CALLS_LLAMA3
+    write = json.dumps({"path": "calc/stats.py", "content": 'def mean(v):\n    """M."""\n'})
+    read = _l3("read_file", '{"path": "a.py"}')
+    cases = [
+        _l3("write_file", write),
+        "<|python_tag|>" + read,
+        "\n\n" + read,
+        "<think>Read it first.</think>\n" + read,
+        "I will read it.\n" + read + " and more text",
+        "```json\n" + _l3("run_shell", '{"command": "x"}') + "\n```\nok",
+        "The answer is 4.",
+        _l3("rm_rf", "{}"),
+        '{"name": "read_file", "arguments": {"path": "a.py"}}',
+        _l3("read_file", '{"offset": 1}'),
+        "<|python_tag|>print(1)",
+        read + " and more",
+        read + "\n" + read,
+    ]
+    got = llama3_check([(lazy, text, triggers) for text in cases])
+    assert all(r["valid"] for r in got), got
+    for r in got[:7]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[7:11]:
+        assert not r["accepted"], (r, got)
+    for r in got[11:]:
+        assert r["taken"] < r["of"], (r, got)
+
+
+def test_the_forced_and_choice_llama3_grammars_run(llama3_check):
+    tools = _registry_tools()
+    forced, choice = LL.forced_grammar(tools), LL.choice_grammar(tools)
+    only_a = LL.choice_grammar(tools, with_b=False)
+    read = _l3("read_file", '{"path": "a.py"}')
+    got = llama3_check([
+        (forced, read), (forced, "<think>x</think>\n<|python_tag|>" + read), (forced, "Hi"),
+        (choice, "A"), (choice, "<think>x</think>B"), (choice, read), (choice, "C"),
+        (only_a, "B"),
+        (gbnf.TOOL_CALLS_LLAMA3_AFTER_THINK, _l3("any_name", '{"x": [1]}')),
+        (gbnf.TOOL_CALLS_LLAMA3, _l3("any_name", "{}"), gbnf.LLAMA3_CALL_TRIGGERS),
+    ])
+    assert all(r["valid"] for r in got), got
+    assert [r["accepted"] and r["can_end"] for r in got] == [
+        True, True, False, True, True, True, False, False, True, True]

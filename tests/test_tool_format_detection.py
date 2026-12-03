@@ -7,7 +7,9 @@ template that renders tool calls is json.
 The template fixtures are short excerpts of the chat templates shipped in the
 GGUF files named beside each one; each keeps the notice its template carries.
 Set LOCALM_TEST_MODELS_DIR to a folder of GGUF files to also check the full
-templates of the models in it (headers only are read)."""
+templates of the models in it (headers only are read). A template that
+renders a call as a JSON object with "parameters" and a result under the
+ipython role is the Llama 3 format."""
 
 from __future__ import annotations
 
@@ -83,6 +85,18 @@ HARMONY = (
     "'<|channel|>commentary json<|message|>' }}\n"
     "{%- endif %}\n")
 
+# Llama3.3-8B-Instruct-...-Q6_K.gguf (Llama 3.3 Community License): a call is the
+# whole message, a JSON object with "parameters"; a result is an ipython message.
+LLAMA3 = (
+    "{%- for message in messages %}\n"
+    "    {%- if 'tool_calls' in message %}\n"
+    "        {{- '{\"name\": \"' + tool_call.name + '\", ' }}\n"
+    "        {{- '\"parameters\": ' }}\n"
+    "    {%- elif message.role == \"tool\" or message.role == \"ipython\" %}\n"
+    "        {{- \"<|start_header_id|>ipython<|end_header_id|>\\n\\n\" }}\n"
+    "    {%- endif %}\n"
+    "{%- endfor %}\n")
+
 # SmolLM2-135M-Instruct-Q4_K_M.gguf: no tool section.
 PLAIN = ("{% for message in messages %}{{'<|im_start|>' + message['role'] + '\\n' + "
          "message['content'] + '<|im_end|>' + '\\n'}}{% endfor %}")
@@ -94,6 +108,7 @@ TABLE = [
     (HERMES, caps.TOOL_FORMAT_JSON, False),
     (NO_NEWLINE, caps.TOOL_FORMAT_JSON, False),
     (HARMONY, caps.TOOL_FORMAT_HARMONY, False),
+    (LLAMA3, caps.TOOL_FORMAT_LLAMA3_JSON, False),
     (PLAIN, None, False),
 ]
 
@@ -171,6 +186,10 @@ REAL_MODELS = {
     "gpt-oss-20b-MXFP4.gguf": (caps.TOOL_FORMAT_HARMONY, True),
     "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q8_K_P.gguf": (caps.TOOL_FORMAT_JSON, True),
     "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q2_K.gguf": (caps.TOOL_FORMAT_JSON, False),
+    "Llama3.3-8B-Instruct-Thinking-Heretic-Uncensored-Claude-4.5-Opus-High-Reasoning.i1-Q6_K.gguf":
+        (caps.TOOL_FORMAT_LLAMA3_JSON, False),
+    "Mistral-Nemo-Instruct-2407-12B-Thinking-M-Claude-Opus-High-Reasoning.i1-Q6_K.gguf":
+        (None, False),
     "SmolLM2-135M-Instruct-Q4_K_M.gguf": (None, False),
     "LLaDA-8B-Instruct.i1-Q6_K.gguf": (None, False),
 }
