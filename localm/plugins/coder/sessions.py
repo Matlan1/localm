@@ -1296,6 +1296,12 @@ class CoderSession:
                 self.agent.close()
             except Exception:
                 pass
+        except BaseException:
+            # A step before the agent's close raised: the audit file is still
+            # open, so a later close (the stop's sweep) must still run.
+            with self._close_claim_lock:
+                self._close_claimed = False
+            raise
         finally:
             # The session's run ends here, also when a step above raised: its
             # background jobs that the user did not keep stop now; kept ones

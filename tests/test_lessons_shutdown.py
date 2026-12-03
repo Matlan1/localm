@@ -476,3 +476,24 @@ def test_an_audit_log_closes_once_and_a_real_write_failure_still_warns(
     log.notice("late", "written after the close")
     assert [r for r in caplog.records if r.levelno == logging.WARNING
             and "audit log write failed" in r.getMessage()]
+
+
+def test_a_close_that_failed_before_the_audit_closed_is_retried(
+        tmp_path, monkeypatch):
+    app, _home = _coder_app(tmp_path, monkeypatch)
+    monkeypatch.setattr(hs, "_engine", None)
+    with TestClient(app) as client:
+        sess, _store = _session(client, app, tmp_path, _Backend())
+        sess.agent._episodic = False
+        log = sess.audit_log_path()
+        assert log is not None
+        real = sess.persist_checkpoint
+        monkeypatch.setattr(sess, "persist_checkpoint",
+                            lambda: (_ for _ in ()).throw(OSError("disk")))
+        with pytest.raises(OSError):
+            sess.close()
+        assert '"session ended"' not in log.read_text(encoding="utf-8")
+
+        monkeypatch.setattr(sess, "persist_checkpoint", real)
+        sess.close()
+        assert '"session ended"' in log.read_text(encoding="utf-8")
