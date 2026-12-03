@@ -1,0 +1,171 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Every circuit breaker nudges the model first and stops the run only when the
+loop goes on after the nudge; a file read again while unchanged gets a short
+note instead of its whole text. The replies are from two real runs of "write a 2
+player tic tac toe game with gui, players can either be cpu or user controlled":
+a Llama 3.3 8B model re-reading a file with a syntax error until the repeat
+breaker stopped it, and a Gemma 4 E4B model retrying one failing change."""
+
+from __future__ import annotations
+
+import json
+
+from localm.inference import tool_formats as tf
+from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import _agent, _run
+
+LLAMA = (tf.TOOL_FORMAT_LLAMA3_JSON, "Llama3.3-8B-Instruct-Thinking-Heretic.i1-Q6_K")
+JSON = (tf.TOOL_FORMAT_JSON, "Gemma-4-E4B-Uncensored-HauhauCS-Aggressive-Q8_K_P")
+TASK = "write a 2 player tic tac toe game with gui, players can either be cpu or user controlled"
+READ = '{"name": "read_file", "parameters": {"path": "tic_tac_toe.py"}}'
+BROKEN_LINE = "    def check_winner(self)"
+
+
+def _game() -> str:
+    lines = ["import tkinter as tk", "MARKER_ONLY_IN_THE_FULL_TEXT = 1", ""]
+    lines += [f"x{i} = {i}" for i in range(3, 73)]
+    lines += ["class Board:", BROKEN_LINE, "        return None", ""]
+    return "\n".join(lines)
+
+
+def _users(agent) -> list[str]:
+    return [str(m["content"]) for m in agent._messages if m["role"] == "user"]
+
+
+def _tc(name: str, **args) -> str:
+    return "<tool_call>" + json.dumps({"name": name, "args": args}) + "</tool_call>"
+
+
+def test_an_unchanged_reread_gets_a_note_with_the_open_syntax_error(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text(_game(), encoding="utf-8")
+    agent = _agent(tmp_path, *LLAMA, max_turns=10)
+    _run(agent, TASK, [READ, READ, "I will stop here."])
+    results = [u for u in _users(agent) if "<tool_result" in u]
+    assert "MARKER_ONLY_IN_THE_FULL_TEXT" in results[0]
+    note = results[1]
+    assert "MARKER_ONLY_IN_THE_FULL_TEXT" not in note
+    assert "tic_tac_toe.py is unchanged since you read it 1 turn(s) ago" in note
+    assert "line 75" in note and BROKEN_LINE.strip() in note
+    assert "edit_file" in note
+
+
+def test_a_reread_after_a_change_or_of_another_range_gets_the_text(tmp_path):
+    path = tmp_path / "tic_tac_toe.py"
+    path.write_text(_game(), encoding="utf-8")
+    agent = _agent(tmp_path, *LLAMA, max_turns=10)
+    other = '{"name": "read_file", "parameters": {"path": "tic_tac_toe.py", "offset": 1, "limit": 5}}'
+    fix = json.dumps({"name": "edit_file", "parameters": {
+        "path": "tic_tac_toe.py", "old": BROKEN_LINE, "new": BROKEN_LINE + ":"}})
+    _run(agent, TASK, [READ, other, fix, READ, "Fixed."])
+    results = [u for u in _users(agent) if "<tool_result" in u]
+    assert "MARKER_ONLY_IN_THE_FULL_TEXT" in results[1]          # another range
+    assert "MARKER_ONLY_IN_THE_FULL_TEXT" in results[3]          # after the edit
+    assert not [r for r in results if "is unchanged since" in r]
+
+
+def test_a_reread_whose_earlier_text_left_the_conversation_gets_the_text(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text(_game(), encoding="utf-8")
+    agent = _agent(tmp_path, *LLAMA, max_turns=10)
+    real = agent._add_user
+
+    def _forgetful(content):
+        real(content)
+        for m in agent._messages:
+            if "MARKER_ONLY_IN_THE_FULL_TEXT" in str(m.get("content", "")):
+                m["content"] = "[older tool output dropped]"
+
+    agent._add_user = _forgetful
+    _run(agent, TASK, [READ, READ, "Done."])
+    assert not [u for u in _users(agent) if "is unchanged since" in u]
+
+
+def test_the_repeat_breaker_nudges_before_it_stops(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text(_game(), encoding="utf-8")
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    result = _run(agent, TASK, [READ] * 12)
+    users = _users(agent)
+    nudges = [i for i, u in enumerate(users) if "[loop] Your last 5 replies were essentially"
+              " the same (the same read_file call)" in u]
+    assert nudges, users[-3:]
+    assert "The file has not changed since you read it" in users[nudges[0]]
+    assert ("circuit breaker: the model repeated essentially the same response 6 times"
+            in result)
+    assert "also after a note" in result
+    assert agent.turns == 6
+
+
+def test_the_tool_streak_breaker_nudges_and_a_changed_method_finishes_the_run(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=20)
+    fails = [_tc("edit_file", path="tic_tac_toe.py", old=f"def check_winner{i}(self)",
+                 new="def check_winner(self):") for i in range(4)]
+    fixed = _tc("write_file", path="tic_tac_toe.py", content="def f():\n    return 2\n")
+    result = _run(agent, TASK, fails + [fixed, "Done: the file is written."])
+    nudge = [u for u in _users(agent) if "[loop] edit_file has now failed 4 times in a row" in u]
+    assert nudge and "read_file" in nudge[0] and "write_file" in nudge[0]
+    assert "circuit breaker" not in result
+    assert agent.last_run_ok is True
+
+
+def test_the_tool_streak_breaker_stops_when_the_loop_goes_on(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=20)
+    fails = [_tc("edit_file", path="tic_tac_toe.py", old=f"def check_winner{i}(self)",
+                 new="def check_winner(self):") for i in range(8)]
+    result = _run(agent, TASK, fails)
+    assert [u for u in _users(agent) if "[loop] edit_file has now failed 4 times" in u]
+    assert "circuit breaker: edit_file failed 5 times in a row, also after a note" in result
+    assert agent.turns == 5
+
+
+def _write_loop_replies(cycles: int) -> list[str]:
+    old = "    def check_winner(self, board):"
+    diff = f"--- a/tic_tac_toe.py\n+++ b/tic_tac_toe.py\n@@ -1,1 +1,1 @@\n-{old}\n+{old} # x\n"
+    replies = []
+    for i in range(cycles):
+        replies += [
+            _tc("edit_file", path="tic_tac_toe.py", old=old + f"  # try {i}", new=old),
+            _tc("edit_file", path="notes.txt", old=f"a{2 * i}", new=f"b{2 * i}"),
+            _tc("patch_file", path="tic_tac_toe.py", diff=diff),
+            _tc("edit_file", path="notes.txt", old=f"a{2 * i + 1}", new=f"b{2 * i + 1}"),
+        ]
+    return replies
+
+
+def test_the_write_loop_breaker_sees_failures_with_successes_between(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("\n".join(f"a{i}" for i in range(20)), encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=40)
+    result = _run(agent, TASK, _write_loop_replies(5))
+    users = _users(agent)
+    nudge = [i for i, u in enumerate(users)
+             if "[loop] 6 of your last 11 write calls on tic_tac_toe.py" in u]
+    assert nudge, users[-2:]
+    assert "read tic_tac_toe.py" in users[nudge[0]] and "write_file" in users[nudge[0]]
+    # One more failing write after the nudge: the window now holds 12 calls.
+    assert "circuit breaker: 6 of the last 12 write calls on tic_tac_toe.py" in result
+    # After it: one successful edit of notes.txt, then the failing write that stops.
+    assert len(users) - nudge[0] == 3
+    assert "also after a note" in result
+    assert (tmp_path / "tic_tac_toe.py").read_text() == "def f():\n    return 1\n"
+
+
+def test_the_write_loop_breaker_stays_quiet_while_the_file_changes(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("\n".join(f"a{i}" for i in range(20)), encoding="utf-8")
+    agent = _agent(tmp_path, *JSON, max_turns=40)
+    replies = []
+    for cycle in _write_loop_replies(4)[::4]:
+        replies += [cycle, _tc("write_file", path="tic_tac_toe.py",
+                               content=f"def f():\n    return {len(replies)}\n")]
+    result = _run(agent, TASK, replies + ["Done."])
+    assert not [u for u in _users(agent) if "write calls on tic_tac_toe.py" in u]
+    assert "circuit breaker" not in result
+
+
+def test_rejections_still_stop_at_once(tmp_path):
+    agent = _agent(tmp_path, *JSON, max_turns=20)
+    agent._reject_run = 4
+    agent._global_error_streak = 4
+    agent._abort_no_progress = True
+    message = agent._check_post_batch_breakers()
+    assert message is not None and "you rejected the last 4 actions" in message

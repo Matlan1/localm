@@ -815,6 +815,40 @@ def _with_notices(response: str, *notices: str) -> str:
     return "\n\n".join([*said, response]) if said else response
 
 
+def _other_method(tool: str) -> str:
+    """Another way to get done what failing calls of *tool* were for, for a
+    breaker's nudge."""
+    if tool in ("edit_file", "edit_files", "patch_file", "search_replace"):
+        return ("read the lines you want to change again with read_file (offset and "
+                "limit) and copy their exact text into `old`, make one smaller edit, "
+                "or write the whole file again with write_file")
+    if tool == "write_file":
+        return ("write the file in smaller parts: the first part with write_file, then "
+                "each next part with edit_file")
+    if tool in ("run_tests", "run_shell", "run_shell_background"):
+        return ("change the code the failure points at before you run it again, or run "
+                "a different command that shows why it fails")
+    if tool in ("read_file", "list_dir", "tree", "grep", "search_files"):
+        return "check the path with list_dir, or search for what you need with grep"
+    return "use a different tool, or other arguments that the errors above point to"
+
+
+def _repeat_nudge(times: int, calls: list) -> str:
+    """The nudge of the repeated-response breaker after *times* near-identical
+    replies whose calls are *calls*."""
+    names = sorted({c.name for c in calls})
+    what = f" (the same {', '.join(names)} call)" if names else ""
+    if names == ["read_file"]:
+        hint = ("The file has not changed since you read it: act on what it shows, "
+                "for example fix the error it has with edit_file.")
+    else:
+        hint = "Use what the earlier results already told you and take another step."
+    return (f"[loop] Your last {times} replies were essentially the same{what}, and "
+            "nothing changed between them, so the same reply again will not get a "
+            f"different result. {hint} If you cannot go on, give your final answer "
+            "and say what blocks you. One more such reply stops the task.")
+
+
 def response_similarity(a: str, b: str) -> float:
     """difflib ratio of two responses, whitespace-normalised. 1.0 is identical."""
     import difflib
@@ -1136,6 +1170,10 @@ class _LoopMixin:
                                            # its own gate says otherwise
         self._plan_refusals = {}           # per-run: plan-mode refusals per tool
         self._abort_plan_refused = None
+        self._write_window = None          # per-run: see _note_write_call
+        self._abort_write_loop = None
+        self._breakers_nudged = set()      # per-run: see _breaker_trip
+        self._reads_seen = {}              # per-run: see _unchanged_read
         self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
         self._reply_limit = None           # per-run: see _raise_reply_limit
@@ -1336,20 +1374,27 @@ class _LoopMixin:
                     history.append((fp, sig))
                     del history[:-_REPEAT_HISTORY_MAX]
                     self._last_response_fp = fp
+                repeat_nudge = ""
                 if self._repeat_response_count >= _REPEAT_RESPONSE_ABORT - 1:
-                    final_response = (
-                        "[circuit breaker: the model repeated essentially the "
-                        f"same response {self._repeat_response_count + 1} times "
-                        "with no progress - stopping so you can adjust the "
-                        "approach instead of burning more turns. The "
-                        "conversation is intact.]")
-                    print_warning(final_response)
-                    self._emit("info", text=final_response)
-                    self._add_assistant(_with_notices(
-                        self._without_lone_reasoning(response), final_response))
-                    self._last_run_ok = False
-                    break
+                    times = self._repeat_response_count + 1
+                    stops, text = self._breaker_trip(
+                        "repeat", nudge=_repeat_nudge(times, calls),
+                        stop=("[circuit breaker: the model repeated essentially the "
+                              f"same response {times} times with no progress, also "
+                              "after a note that asked it to change its approach - "
+                              "stopping so you can adjust the approach instead of "
+                              "burning more turns. The conversation is intact.]"))
+                    if stops:
+                        final_response = text
+                        self._add_assistant(_with_notices(
+                            self._without_lone_reasoning(response), final_response))
+                        break
+                    repeat_nudge = text
 
+                if not calls and repeat_nudge:
+                    self._add_assistant(self._without_lone_reasoning(response))
+                    self._add_user(repeat_nudge)
+                    continue
                 if not calls:
                     should_break, fr = self._handle_no_tool_calls(
                         response, interactive, st)
@@ -1573,13 +1618,19 @@ class _LoopMixin:
                         "response repeated an earlier call in it with the same "
                         "arguments; each distinct call was run once.")
 
+                # A breaker that trips for the first time nudges: its note goes
+                # in with the results and the run goes on.
+                breaker_msg = self._check_post_batch_breakers()
+                if repeat_nudge:
+                    result_blocks.append(repeat_nudge)
+                result_blocks.extend(self._take_breaker_nudges())
+
                 # Feed all results back as a user message, compressing large
                 # outputs when the context is filling up
                 result_blocks = self._compress_results(result_blocks)
                 combined = compose_join("\n\n", result_blocks)
                 self._add_user(combined)
 
-                breaker_msg = self._check_post_batch_breakers()
                 if breaker_msg is not None:
                     final_response = breaker_msg
                     break
@@ -2980,10 +3031,46 @@ class _LoopMixin:
         return (True, response + notice + self._grounding_footer()
                 + self._sensitive_changes_notice())
 
+    def _breaker_trip(self, kind: str, nudge: str, stop: str) -> tuple[bool, str]:
+        """``(stops, text)`` for the circuit breaker *kind* that just tripped.
+
+        A breaker guards against two things: turns and tokens burnt on a loop that
+        makes no progress, and a user who wants control back from such a loop. A
+        model in a loop is often out of it once it is told, so the first trip of
+        *kind* in a run gives it *nudge* (naming the loop and another method) and
+        the run goes on: ``(False, nudge)``. A later trip of *kind* stops the run
+        with *stop*, which says that the nudge was given: ``(True, stop)``; the run
+        is then marked not ok and the user is told. The user's own stop, a run
+        of their rejections and the turn limit stop at once, as always."""
+        nudged = self._breakers_nudged
+        if kind not in nudged:
+            nudged.add(kind)
+            first = nudge.split("\n", 1)[0]
+            self._audit.notice("breaker_nudge", first[:300])
+            self._emit("info", text=f"loop noticed, the model was asked to change its "
+                       f"approach: {first[:300]}")
+            if getattr(self, "_interactive", False):
+                print_info(f"(loop noticed - asking the model to change its approach: "
+                           f"{first[:200]})")
+            return False, nudge
+        _agent.print_warning(stop)
+        self._emit("info", text=stop)
+        self._last_run_ok = False
+        return True, stop
+
+    def _take_breaker_nudges(self) -> list[str]:
+        """The nudges ``_check_post_batch_breakers`` gave, removed."""
+        nudges = list(self.__dict__.get("_breaker_nudges", ()))
+        self.__dict__["_breaker_nudges"] = []
+        return nudges
+
     def _check_post_batch_breakers(self) -> str | None:
         """After a tool batch, return a circuit-breaker message (and mark the run
-        not-ok + emit it) if a breaker tripped, else None. Split out of _loop."""
+        not-ok + emit it) if a breaker stops the run, else None. A breaker that
+        trips for the first time this run nudges instead (``_breaker_trip``);
+        its nudge is kept for ``_take_breaker_nudges``. Split out of _loop."""
         print_warning = _agent.print_warning  # live: honour a patched agent.print_warning
+        nudges = self.__dict__.setdefault("_breaker_nudges", [])
         # Plan mode refused one tool PLAN_REFUSAL_LIMIT times (planmode.py).
         if self._abort_plan_refused:
             tool = self._abort_plan_refused
@@ -3001,43 +3088,97 @@ class _LoopMixin:
             tool = self._abort_streak_tool
             self._abort_streak_tool = None
             streak = self._consecutive_errors.get(tool, 0)
-            final_response = (
-                f"[circuit breaker: {tool} failed {streak} times in a "
-                "row - stopping so you can take a look instead of "
-                "burning more turns. The conversation is intact; "
-                "adjust the approach and continue.]"
-            )
-            print_warning(final_response)
-            self._emit("info", text=final_response)
-            self._last_run_ok = False
-            return final_response
+            stops, text = self._breaker_trip(
+                f"streak:{tool}",
+                nudge=(f"[loop] {tool} has now failed {streak} times in a row, so the "
+                       f"same call will fail again. Change the method: "
+                       f"{_other_method(tool)}. If you cannot go on, give your final "
+                       f"answer and say what blocks you. One more {tool} failure in a "
+                       "row stops the task."),
+                stop=(f"[circuit breaker: {tool} failed {streak} times in a row, also "
+                      "after a note that asked for a different method - stopping so "
+                      "you can take a look instead of burning more turns. The "
+                      "conversation is intact; adjust the approach and continue.]"))
+            if stops:
+                return text
+            nudges.append(text)
+
+        # Write-loop breaker: one failing change retried with successes between.
+        if self._abort_write_loop:
+            path, anchor, count, size = self._abort_write_loop
+            self._abort_write_loop = None
+            near = f" (the change at `{anchor[:80]}`)" if anchor else ""
+            stops, text = self._breaker_trip(
+                f"write_loop:{path}",
+                nudge=(f"[loop] {count} of your last {size} write calls on {path}{near} "
+                       f"failed, and {path} is still as it was, so the same change "
+                       "will fail again. Change the method: read "
+                       f"{path}{self._lines_around(path, anchor)} again with read_file "
+                       "and copy its exact current text into `old`, make a smaller "
+                       "edit, or write the whole file again with write_file. One more "
+                       "failure like these stops the task."),
+                stop=(f"[circuit breaker: {count} of the last {size} write calls on "
+                      f"{path}{near} failed and the file stayed as it was, also after "
+                      "a note that asked for a different method - stopping so you can "
+                      "take a look instead of burning more turns. The conversation is "
+                      "intact; adjust the approach and continue.]"))
+            if stops:
+                return text
+            nudges.append(text)
 
         # No-progress breaker: many tool calls failed in a row across ANY tools.
         if self._abort_no_progress:
             self._abort_no_progress = False
             rejected = self._reject_run
             all_rejected = rejected > 0 and rejected >= self._global_error_streak
-            self._global_error_streak = 0
-            self._reject_run = 0
             if all_rejected:
+                # The user said no each time: control goes back to them at once.
+                self._global_error_streak = 0
+                self._reject_run = 0
                 final_response = (
                     f"[circuit breaker: you rejected the last {rejected} "
                     "actions - stopping so you can say what you want instead "
                     "of the agent trying more. The conversation is intact; "
                     "tell it what to do and continue.]"
                 )
-            else:
-                final_response = (
-                    "[circuit breaker: many tool calls failed in a row with no "
-                    "progress - stopping so you can take a look instead of burning "
-                    "more turns. The conversation is intact; adjust and continue.]"
-                )
-            print_warning(final_response)
-            self._emit("info", text=final_response)
-            self._last_run_ok = False
-            return final_response
+                print_warning(final_response)
+                self._emit("info", text=final_response)
+                self._last_run_ok = False
+                return final_response
+            failed = self._global_error_streak
+            stops, text = self._breaker_trip(
+                "no_progress",
+                nudge=(f"[loop] The last {failed} tool calls all failed. Stop and change "
+                       "the approach: read the errors above, check the paths and "
+                       "arguments, or take a smaller step. If you cannot go on, give "
+                       "your final answer and say what blocks you. One more failure in "
+                       "a row stops the task."),
+                stop=("[circuit breaker: many tool calls failed in a row with no "
+                      "progress, also after a note that asked for a different "
+                      "approach - stopping so you can take a look instead of burning "
+                      "more turns. The conversation is intact; adjust and continue.]"))
+            if stops:
+                self._global_error_streak = 0
+                self._reject_run = 0
+                return text
+            nudges.append(text)
 
         return None
+
+    def _lines_around(self, path: str, anchor: str) -> str:
+        """`` (lines A-B)`` around the first line of *path* that holds *anchor*,
+        or "" when there is none."""
+        if not anchor:
+            return ""
+        try:
+            lines = (self.cwd / path).read_text(encoding="utf-8",
+                                                errors="replace").split("\n")
+        except OSError:
+            return ""
+        for number, line in enumerate(lines, 1):
+            if anchor in line:
+                return f" (lines {max(1, number - 5)}-{min(len(lines), number + 15)})"
+        return ""
 
     def _result_block(self, call, result) -> str:
         """The <tool_result> XML for a finished tool call, provenance-tagged.
