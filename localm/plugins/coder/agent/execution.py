@@ -63,6 +63,8 @@ REJECTED_SUMMARY = "rejected by user"
 APPROVAL_TIMEOUT_SUMMARY = "approval timed out"
 # User rejections in a row that stop the run (the loop's no-progress breaker).
 _REJECTED_ABORT = 4
+# The most characters of an unknown tool's name its refusal repeats.
+_MAX_SHOWN_NAME = 80
 
 
 # The most characters of a tool's output a tool_result event carries.
@@ -964,9 +966,11 @@ class _ExecutionMixin:
                 return result
 
         if tool_def is None:
+            available = [n for n in TOOL_REGISTRY if n not in self.disabled_tools]
             result = ToolResult.error(
-                f"Unknown tool '{call.name}'. "
-                f"Available: {', '.join(TOOL_REGISTRY)}"
+                f"Unknown tool '{call.name[:_MAX_SHOWN_NAME]}': no tool has that name, "
+                "so nothing ran. Call one of the available tools by its exact name: "
+                f"{', '.join(available)}."
             )
             self._audit_refused(call, result.summary)
             if interactive:

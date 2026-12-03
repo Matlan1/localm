@@ -1428,6 +1428,17 @@ class _LoopMixin:
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
+                unknown = sorted({c.name for c in calls if c.name not in TOOL_REGISTRY})
+                if unknown:
+                    self._audit.notice("unknown_tool", "the reply called a tool that does "
+                                       f"not exist: {', '.join(unknown)[:200]}")
+                    if ((self._change_still_owed(request, st)
+                         or self._tool_demanded(request, st) or demands_action(request))
+                            and self._arm_forced_call()):
+                        result_blocks.append(
+                            "[tool-call format] Your next reply is constrained: it must "
+                            "be a call of one of the available tools, written as\n"
+                            + self.tool_format.placeholder(filled=True))
                 from .execution import _FOREIGN, _call_key
                 quoted = bool(calls) and all(id(c) in self._loose_refused
                              and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)
