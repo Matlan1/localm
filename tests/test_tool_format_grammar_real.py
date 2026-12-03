@@ -137,13 +137,20 @@ def _byte_vocab_gguf(control: tuple[str, ...] = ()) -> bytes:
     return b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs)
 
 
+def _oracle_env() -> dict:
+    """The environment of the oracle child: this process's, with the repo first on
+    the path, so the child loads the runtime this process selected."""
+    repo = Path(__file__).resolve().parent.parent
+    path = os.pathsep.join(p for p in (str(repo), os.environ.get("PYTHONPATH")) if p)
+    return {**os.environ, "PYTHONPATH": path, "PYTHONIOENCODING": "utf-8"}
+
+
 def _checker(tmp_path_factory, control: tuple[str, ...] = ()):
     from tests._real_gguf import require_native_runtime
     require_native_runtime()
     model = tmp_path_factory.mktemp("bytevocab") / "bytes.gguf"
     model.write_bytes(_byte_vocab_gguf(control))
-    repo = Path(__file__).resolve().parent.parent
-    env = {**os.environ, "PYTHONPATH": str(repo), "PYTHONIOENCODING": "utf-8"}
+    env = _oracle_env()
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
     def run(cases: list[tuple]) -> list[dict]:
@@ -711,3 +718,15 @@ def test_a_call_marker_written_out_as_text_fires_a_trigger_the_grammar_takes(kim
     spelled = "see <|tool_call_begin|>functions.read_file:0"
     got = kimi_check([(lazy, spelled, triggers, False)])
     assert got[0]["valid"] and got[0]["accepted"], got
+
+
+def test_the_oracle_child_loads_the_runtime_this_process_selected():
+    from localm.inference.backends.llamacpp import _loader
+    from tests._real_gguf import require_native_runtime
+    require_native_runtime()
+    code = "from localm.inference.backends.llamacpp import _loader; print(_loader.runtime_identity())"
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                          env=_oracle_env(), timeout=120,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.strip().splitlines()[-1] == _loader.runtime_identity()
