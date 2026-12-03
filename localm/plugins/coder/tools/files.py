@@ -28,6 +28,7 @@ from .base import (
 # classify files the same way.
 from .. import data_guard as _data_guard
 from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
+from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
 
@@ -67,30 +68,6 @@ def _line_count(text: str) -> int:
     newline ends the last line instead of starting another. An empty text is
     one empty line."""
     return max(1, len(text.splitlines()))
-
-
-def _closest_snippet(text: str, old: str, min_score: float = 0.55) -> str:
-    """
-    Find the file region most similar to a failed `old` string and return a
-    short line-numbered snippet of it, so the model can see exactly how the
-    real text differs (usually whitespace or a changed identifier).
-    Returns "" when nothing is similar enough to help.
-    """
-    text_lines = text.splitlines()
-    old_lines = [l for l in old.splitlines() if l.strip()]
-    if not text_lines or not old_lines:
-        return ""
-    probe = old_lines[0].strip()
-    best_i, best_score = -1, 0.0
-    for i, line in enumerate(text_lines):
-        score = difflib.SequenceMatcher(None, probe, line.strip()).ratio()
-        if score > best_score:
-            best_i, best_score = i, score
-    if best_i < 0 or best_score < min_score:
-        return ""
-    start = max(0, best_i - 1)
-    end = min(len(text_lines), best_i + len(old_lines) + 1)
-    return "\n".join(f"{n + 1:4d}: {text_lines[n]}" for n in range(start, end))
 
 
 def _brackets_balanced(text: str) -> bool:
@@ -148,6 +125,29 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
         except Exception as e:
             return f"TOML syntax error: {e}"
     return None
+
+
+def _syntax_warning(path: Path, before: Optional[str], after: str,
+                    change: str) -> Optional[str]:
+    """The syntax warning for *path* holding *after* (``_verify_syntax``), or
+    None. *before* is the text it held before the *change* (an ``edit``, a
+    ``patch`` or a ``write``; None for a new file). When *before* already had
+    this error, the warning says so and where it is now, so the model fixes the
+    old fault and not the lines it just wrote."""
+    warn = _verify_syntax(path, after)
+    if not warn or before is None or not before.strip():
+        return warn
+    old = _verify_syntax(path, before)
+    if not old or re.sub(r"\d+", "N", old) != re.sub(r"\d+", "N", warn):
+        return warn
+    where = ""
+    m = _ERROR_LINE_RE.search(warn)
+    lines = after.split("\n")
+    if m and 1 <= int(m.group(1)) <= len(lines):
+        number = int(m.group(1))
+        where = f", at line {number}: `{lines[number - 1].strip()}`"
+    return (f"{warn}\n(This error was already in the file before your {change}"
+            f"{where}; fix it there. Your {change} did not cause it.)")
 
 
 _TEST_FILE_RE = re.compile(r"(^test_.+\.py$)|(^.+_test\.py$)|(^tests?\.py$)", re.IGNORECASE)
@@ -352,7 +352,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
         f"{verb} {rel} ({lines} lines)",
         summary=f"{verb} {rel} ({lines} lines)",
     )
-    warn = _verify_syntax(p, content)
+    warn = _syntax_warning(p, before if existed else None, content, "write")
     if warn:
         result = ToolResult.success(
             f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
@@ -708,6 +708,35 @@ _ADVICE_SUBJECTS = {"edit": "`new`", "edits": "each `new`",
                     "patch": "the added lines", "write": "the content"}
 
 
+# Pieces of a tool call that a model writes into the text it is sending: a
+# call tag, a channel tag, or a JSON string's closing quote and braces.
+_CALL_MARKUP_RE = re.compile(
+    r"<\|?/?(?:tool_call|tool_response|tool_result)\|?>|<tool_call\|>|\[/?tool_call\]"
+    r"|<channel\|>|<\|channel>")
+_JSON_CLOSE_END_RE = re.compile(r'\\?"\s*\}{1,3}\s*$')
+
+
+def _shorten_tail(line: str, width: int = 160) -> str:
+    """*line* cut to its last *width* characters, marked with ``...``."""
+    return line if len(line) <= width else "..." + line[-width:]
+
+
+def _call_markup_tail(text: str) -> str:
+    """The last line of *text* when it shows the model's tool call ending in
+    the text (a call tag within its last three lines, or a closing quote and
+    braces that close no string of that line), else ``""``. It is the last
+    line, shortened, that is returned."""
+    lines = [ln.strip() for ln in text.rstrip().split("\n")[-3:] if ln.strip()]
+    if not lines:
+        return ""
+    last = lines[-1]
+    if any(_CALL_MARKUP_RE.search(ln) for ln in lines):
+        return _shorten_tail(last)
+    if _JSON_CLOSE_END_RE.search(last) and last.count('"') % 2 == 1:
+        return _shorten_tail(last)
+    return ""
+
+
 def _refusal_advice(reason: str, text: str, site: str) -> str:
     """What to tell the model to fix after a change was refused, chosen by the
     error in *reason* (a :func:`_refusal_reason` text) and not by a fixed
@@ -726,11 +755,23 @@ def _refusal_advice(reason: str, text: str, site: str) -> str:
     resend = " Send the whole file again." if site == "write" else ""
     if low.startswith("cut-off ending") or any(m in low for m in _END_OF_INPUT_MARKERS):
         if site == "write":
+            leaked = _call_markup_tail(text)
+            if leaked:
+                return (
+                    f"The end of your content contains `{leaked}`, which is not "
+                    "part of the file: it is the end of your tool call (a closing "
+                    "tag, quote or braces) written into the content, so the "
+                    "`content` string did not end where you meant it to. Send the "
+                    "whole file again, ending at its real last line without it, and "
+                    'close the `content` string with a plain `"` after that line.')
+            last = next((ln.strip() for ln in reversed(text.split("\n")) if ln.strip()), "")
+            where = f" Your content ends with `{_shorten_tail(last)}`." if last else ""
             return (
                 "The content stopped early: inside the JSON `content` string a "
                 'double quote must be written as \\" and a backslash as \\\\, '
-                "because an unescaped quote ends the string there. Send the whole "
-                "file again, complete, with every bracket, brace and string closed.")
+                "because an unescaped quote ends the string there." + where
+                + " Send the whole file again, complete, with every bracket, "
+                "brace and string closed.")
         return ("Check that every bracket, brace and string you open is closed."
                 + tip)
     if any(m in low for m in _INDENT_ERROR_MARKERS):
@@ -857,7 +898,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         f"Replaced 1 occurrence in {rel}{note}{tnote}{inote}",
         summary=f"edited {rel}{note}",
     )
-    warn = _verify_syntax(p, new_text)
+    warn = _syntax_warning(p, text, new_text, "edit")
     if warn:
         result = ToolResult.success(
             result.output + f"\n\n[syntax check] {warn}",
@@ -1092,7 +1133,8 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     warnings: list[str] = []
     syntax_ok: list[Path] = []
     for p in targets:
-        warn = _verify_syntax(p, current[p])
+        warn = _syntax_warning(p, snapshots[p].decode("utf-8", "replace"),
+                               current[p], "edit")
         if warn:
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             warnings.append(f"{rel}: {warn}")
@@ -1199,7 +1241,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         f"Patched {rel} (+{added} / -{removed} lines)",
         summary=f"patched {rel} (+{added} / -{removed})",
     )
-    warn = _verify_syntax(p, patched)
+    warn = _syntax_warning(p, original, patched, "patch")
     if warn:
         result = ToolResult.success(
             result.output + f"\n\n[syntax check] {warn}",

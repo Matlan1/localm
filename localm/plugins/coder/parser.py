@@ -257,6 +257,51 @@ def strip_orphan_closers(text: str) -> str:
     return _RE_CLOSER_LINE.sub("", text)
 
 
+# The closing tags a call's remnant may hold (see ``call_remnant_end``).
+_REMNANT_CLOSERS = ("</tool_call>", "<|/tool_call>", "</tool_call|>",
+                    "<|/tool_call|>", "<tool_call|>", "[/tool_call]")
+# The end of a call object written into the text right after its closing tag:
+# an escaped or plain quote and closing braces, as in ``...main()\\"}}</tool_call>"}``.
+_RE_REMNANT_JSON = re.compile(r"[\\\"']*[}\]][\\\"'}\],]*")
+
+
+def call_remnant_end(text: str, pos: int = 0, *, final: bool = True) -> tuple[int, bool]:
+    """``(end, more)``: where the remnant of a tool call that ended at *pos* in
+    *text* ends. The remnant is what a model writes after a call's last
+    character and is still part of the call and not of the answer: further
+    closing tags (``<tool_call|></tool_call>``), one on a line of its own
+    included, and the closing quote and braces of the call object glued to a
+    closing tag (``</tool_call>"}``). A quote with no brace, or any other text,
+    is prose and ends it. *end* is *pos* when there is none.
+
+    With ``final=False`` (a stream that has not ended) *more* says the text
+    ends in something that may still grow into a remnant, so the caller waits
+    for the next piece; the one shared rule of the live feed
+    (``_stream_hiding_tool_calls``), :func:`split_response` and
+    :func:`strip_xml_tool_calls`."""
+    i, n = pos, len(text)
+    while True:
+        j = i
+        while j < n and text[j] in " \t\r\n":
+            j += 1
+        m = _RE_CLOSER.match(text, j)
+        if m:
+            i = m.end()
+            continue
+        if j == i:
+            m = _RE_REMNANT_JSON.match(text, i)
+            if m:
+                i = m.end()
+                if i == n and not final:
+                    return i, True
+                continue
+        tail = text[j:]
+        if not final and (j == n or any(c.startswith(tail) for c in _REMNANT_CLOSERS)
+                          or (j == i and set(tail) <= set("\\\"'"))):
+            return i, True
+        return i, False
+
+
 def _detriple_quoted(s: str) -> str:
     """Convert Python triple-quoted string VALUES into valid JSON strings.
 
@@ -527,7 +572,7 @@ def strip_xml_tool_calls(text: str) -> tuple[list[tuple[Optional[str], str]], st
         calls.append((opener.group("name_attr"),
                       text[opener.end():closer.start()].strip()))
         kept.append(text[pos:opener.start()])
-        pos = closer.end()
+        pos = call_remnant_end(text, closer.end())[0]
     kept.append(text[pos:])
     return calls, "".join(kept)
 
@@ -1298,11 +1343,15 @@ def split_response(text: str, calls: list[ToolCall]) -> list[str | ToolCall]:
     """
     parts: list[str | ToolCall] = []
     pos = 0
-    for call in calls:
+    for k, call in enumerate(calls):
         if call.start > pos:
             parts.append(text[pos:call.start])
         parts.append(call)
         pos = call.end
+        # What the model wrote after the call and is still the call's (a second
+        # closing tag, the closing quote and braces of its object) is not text.
+        limit = calls[k + 1].start if k + 1 < len(calls) else len(text)
+        pos = max(pos, min(call_remnant_end(text, pos)[0], limit))
     if pos < len(text):
         parts.append(text[pos:])
     return parts
