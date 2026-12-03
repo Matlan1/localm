@@ -380,9 +380,11 @@ def _rocm_cpu_overlay(world, *, scores=None, digest_ok=True, files=None):
 def _upstream_win_vulkan(world, tag=PIN, digest="ok", body=None):
     body = _zip(WIN_VULKAN) if body is None else body
     name = f"llama-{tag}-bin-win-vulkan-x64.zip"
+    cpu = f"llama-{tag}-bin-win-cpu-x64.zip"
+    served = world.routes.get(f"https://github.com/{UPSTREAM}/releases/download/{tag}/{cpu}")
     urls = world.release(UPSTREAM, tag, [
         ("cudart-llama-bin-win-cuda-12.4-x64.zip", _zip(WIN_CUDART, 9), "ok"),
-        (f"llama-{tag}-bin-win-cpu-x64.zip", _zip(WIN_CPU, 3), "ok"),
+        (cpu, served[0], None) if served else (cpu, _zip(WIN_CPU, 3), "ok"),
         (name, body, digest),
     ])
     return urls[name], body
