@@ -91,6 +91,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder: models with their own tool-call format, such as Gemma 4 finetunes, now write calls localm reads, so long `patch_file` calls are no longer refused as having wrong arguments. Their reasoning no longer appears in answers with a stray `</think>`, and a call sketched in the reasoning with `...` for its values is never offered for approval.
 - The coder's whitespace-tolerant edit no longer doubles a line's indentation, and the diff on an approval card no longer glues lines together when a file has no trailing newline.
 - The coder's refusal of an edit that would break Python now names what to fix instead of always suggesting indentation and brackets.
+- Coder: a refused `write_file` names call markup that ended up in the content, a `patch_file` that does not match shows the file's real lines and what differs, a call's leftover closing tag no longer shows in the reply, and a syntax warning says when the error was already in the file.
 ## [0.3.4] - 2026-11-26
 
 ### Added
