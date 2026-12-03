@@ -626,3 +626,44 @@ class TestRealWorkerRelaysStatusEndToEnd:
 
         assert isinstance(first, str)
         assert received == ["Processing prompt...", "Generating response..."], received
+
+
+class TestHFReplyStreamsAsTokensArrive:
+    """A reply is held back only by the length of the longest turn marker (so
+    a marker split across tokens never reaches the user), never until the end."""
+
+    def test_text_reaches_the_caller_while_generation_is_still_running(self, monkeypatch):
+        pytest.importorskip("transformers", exc_type=ImportError)
+        import transformers
+
+        pulled: list[int] = []
+        pieces = ["0123456789"] * 6
+
+        class _SlowStreamer:
+            def __init__(self, *_a, **_k):
+                pass
+
+            def __iter__(self):
+                for i, piece in enumerate(pieces):
+                    pulled.append(i)
+                    yield piece
+
+            def end(self):
+                pass
+
+        monkeypatch.setattr(transformers, "TextIteratorStreamer", _SlowStreamer)
+        monkeypatch.setattr(
+            "localm.inference.backends._hf_worker._grammar_processor",
+            lambda *a, **k: None)
+
+        model, tokenizer = _fake_model_and_tokenizer()
+        worker = _make_hf_worker(model, tokenizer)
+        worker._stops = (frozenset(), frozenset({"<|im_end|>"}), None)
+
+        gen = worker.chat_stream(_MESSAGES)
+        first = next(gen)
+
+        assert first
+        assert len(pulled) <= 2, "the first text came after more than the marker holdback"
+        rest = list(gen)
+        assert first + "".join(rest) == "".join(pieces)
