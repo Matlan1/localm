@@ -270,13 +270,40 @@ TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY
 # the whole text so far), or on such an object right after the close of a
 # reasoning block. An object written after prose or in a code block fires none.
 # The grammar starts at the tag or the brace (capture group 1); after the
-# object only white space and the end of generation are allowed.
-_LLAMA3_OBJECT_RE = r'(\{[ \t\r\n]*"name"[\s\S]*)'
-LLAMA3_CALL_TRIGGERS = (
-    r"^[ \t\r\n]*(<\|python_tag\|>[\s\S]*)$",
-    r"^[ \t\r\n]*" + _LLAMA3_OBJECT_RE + "$",
-    r"</think>[ \t\r\n]*" + _LLAMA3_OBJECT_RE,
-)
+# object only white space and the end of generation are allowed. The white
+# space inside the object's head is the grammar's own (ws), so the text a
+# trigger hands the grammar is text the grammar takes.
+_LLAMA3_WS_RE = r"(?: |\n[ \t]{0,20})?"
+_LLAMA3_HEAD_RE = r'\{' + _LLAMA3_WS_RE + r'"name"'
+
+
+def _llama3_triggers(head: str) -> tuple[str, ...]:
+    obj = "(" + head + r"[\s\S]*)"
+    return (r"^[ \t\r\n]*(<\|python_tag\|>[\s\S]*)$",
+            r"^[ \t\r\n]*" + obj + "$",
+            r"</think>[ \t\r\n]*" + obj)
+
+
+# Any name: the triggers when no tool name gives a usable pattern.
+LLAMA3_CALL_TRIGGERS = _llama3_triggers(_LLAMA3_HEAD_RE)
+
+
+def llama3_call_triggers(tool_names) -> tuple[str, ...]:
+    """The Llama 3 triggers for a session whose lazy grammar names exactly
+    *tool_names*: an object fires only once it names one of them, so a JSON
+    answer whose first key is "name" stays free text. LLAMA3_CALL_TRIGGERS
+    when no name is usable (each must match ``[A-Za-z0-9_.-]{1,64}``) or a
+    pattern would pass MAX_TRIGGER_PATTERN_BYTES."""
+    names = sorted({n for n in tool_names if isinstance(n, str) and _TOOL_NAME_RE.match(n)})
+    if not names:
+        return LLAMA3_CALL_TRIGGERS
+    head = (_LLAMA3_HEAD_RE + _LLAMA3_WS_RE + ":" + _LLAMA3_WS_RE + '"(?:'
+            + "|".join(n.replace(".", r"\.") for n in names) + ')"')
+    out = _llama3_triggers(head)
+    if any(len(t) > MAX_TRIGGER_PATTERN_BYTES for t in out):
+        return LLAMA3_CALL_TRIGGERS
+    return out
+
 
 # The parts of a Llama 3 call around one tool's name and arguments.
 LLAMA3_RULES = r"""l3-tag ::= "<|python_tag|>" l3-ws

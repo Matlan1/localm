@@ -450,21 +450,26 @@ def test_the_lazy_llama3_grammar_fires_only_where_the_message_starts(llama3_chec
         "I will read it.\n" + read + " and more text",
         "```json\n" + _l3("run_shell", '{"command": "x"}') + "\n```\nok",
         "The answer is 4.",
+        '{"name": "my-package", "version": "1.0"}',
         _l3("rm_rf", "{}"),
+        "<|python_tag|>" + _l3("rm_rf", "{}"),
         '{"name": "read_file", "arguments": {"path": "a.py"}}',
         _l3("read_file", '{"offset": 1}'),
         "<|python_tag|>print(1)",
         read + " and more",
         read + "\n" + read,
     ]
-    got = llama3_check([(lazy, text, triggers) for text in cases])
+    got = llama3_check([(lazy, text, triggers) for text in cases]
+                       + [(lazy, '{"name": "my-package", "version": "1.0"}',
+                           gbnf.LLAMA3_CALL_TRIGGERS)])
     assert all(r["valid"] for r in got), got
-    for r in got[:7]:
+    for r in got[:9]:
         assert r["accepted"] and r["can_end"], (r, got)
-    for r in got[7:11]:
+    for r in got[9:13]:
         assert not r["accepted"], (r, got)
-    for r in got[11:]:
+    for r in got[13:15]:
         assert r["taken"] < r["of"], (r, got)
+    assert not got[15]["accepted"], got
 
 
 def test_the_forced_and_choice_llama3_grammars_run(llama3_check):

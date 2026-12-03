@@ -1031,7 +1031,7 @@ class Llama3JsonFormat(ToolFormat):
         return _LLAMA3_BODY_START_RE.match(raw) is not None
 
     def lazy_grammar(self, tools: Sequence[Tool] = ()) -> str:
-        """The grammar from a call opening on (``gbnf.LLAMA3_CALL_TRIGGERS``): the
+        """The grammar from a call opening on (:meth:`triggers`): the
         optional ``<|python_tag|>``, then the object of a call of one of *tools*
         whose parameters are held to that tool's schema, then the end of the
         reply. ``gbnf.TOOL_CALLS_LLAMA3`` (any name, any object) when *tools*
@@ -1040,7 +1040,10 @@ class Llama3JsonFormat(ToolFormat):
 
     def triggers(self, tool_names: Sequence[str] = (), *,
                  reasoning: Optional[bool] = None) -> list[str]:
-        return list(gbnf.LLAMA3_CALL_TRIGGERS)
+        """``gbnf.llama3_call_triggers(tool_names)``: *tool_names* must be the
+        names :meth:`lazy_grammar` was given, so a call the triggers hand over
+        names a tool the grammar holds."""
+        return list(gbnf.llama3_call_triggers(tool_names))
 
     def forced_grammar(self, tools: Sequence[Tool]) -> str:
         return self._grammar(tools, forced=True)
@@ -1133,19 +1136,27 @@ class Llama3Reading:
 
     ``start``       where the call opening stands (its ``<|python_tag|>`` or its
                     brace), -1 when the reply starts with none.
-    ``end``         just past the call's object, -1 when there is no call.
+    ``body``        where the opening's object starts (its brace), else -1.
+    ``end``         just past the opening's object when it is complete and
+                    decodes, else -1.
     ``name``        the tool the opening names ("" when that is not readable).
-    ``args``        the call's parameters; None when there is no call.
+    ``args``        the call's parameters; None when the opening is not the call
+                    the template writes.
     ``unfinished``  the object is still open where the text ends.
-    ``broken``      the object holds a special token of the vocabulary: a message
-                    boundary, or another call, was cut into it."""
+    ``broken``      the object holds a special token of the vocabulary (a
+                    message boundary, or another call, was cut into it), or it
+                    does not decode.
+    ``other``       the object decodes but is not the template's call: it has
+                    other keys, or text follows it."""
 
     start: int = -1
+    body: int = -1
     end: int = -1
     name: str = ""
     args: Optional[dict] = None
     unfinished: bool = False
     broken: bool = False
+    other: bool = False
 
     @property
     def call(self) -> bool:
@@ -1169,11 +1180,10 @@ def read_llama3_call(text: str) -> Llama3Reading:
     An opening is the optional tag and an object whose first key is
     ``"name"``. One whose object is still open at the end of the text is
     ``unfinished``. One whose object holds a special token of the vocabulary
-    (``<|eot_id|>``, a role header, another ``<|python_tag|>``...) is
-    ``broken``: a message boundary or another call was cut into it, so its
-    text is not the call the model wrote. Any other reply has no call here: an
-    object with other keys, one that does not parse, or one followed by text
-    is left to the json passes of ``parser.parse_tool_calls``."""
+    (``<|eot_id|>``, a role header, another ``<|python_tag|>``...), or that
+    does not decode, is ``broken``: its text is not a call the model wrote
+    whole. One whose object decodes but is not the template's call is
+    ``other``. A reply that starts with no opening has no reading."""
     i = _past_ws(text, 0)
     if text.startswith(_LLAMA3_THINK_OPEN, i):
         close = text.find(_LLAMA3_THINK_CLOSE, i)
@@ -1186,22 +1196,21 @@ def read_llama3_call(text: str) -> Llama3Reading:
     head = _LLAMA3_NAME_HEAD_RE.match(text, i)
     if head is None:
         return Llama3Reading()
-    name = head.group(1) or ""
+    opening = Llama3Reading(start=start, body=i, name=head.group(1) or "")
     end = _json_object_end(text, i)
     if _LLAMA3_SPECIAL_RE.search(text, i, len(text) if end < 0 else end):
-        return Llama3Reading(start=start, name=name, broken=True)
+        return replace(opening, broken=True)
     if end < 0:
-        return Llama3Reading(start=start, name=name, unfinished=True)
+        return replace(opening, unfinished=True)
     try:
         obj, obj_end = _LLAMA3_DECODER.raw_decode(text, i)
     except (ValueError, RecursionError):
-        return Llama3Reading()
-    if _past_ws(text, obj_end) != len(text):
-        return Llama3Reading()
-    if not (isinstance(obj, dict) and list(obj) == ["name", "parameters"]
+        return replace(opening, broken=True)
+    if not (_past_ws(text, obj_end) == len(text) and isinstance(obj, dict)
+            and list(obj) == ["name", "parameters"]
             and isinstance(obj["name"], str) and isinstance(obj["parameters"], dict)):
-        return Llama3Reading()
-    return Llama3Reading(start=start, end=obj_end, name=obj["name"], args=obj["parameters"])
+        return replace(opening, end=obj_end, other=True)
+    return replace(opening, end=obj_end, name=obj["name"], args=obj["parameters"])
 
 
 JSON = JsonFormat()

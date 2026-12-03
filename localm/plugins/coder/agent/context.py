@@ -487,10 +487,12 @@ def _finish_reason(backend) -> str:
 class _RunawayGuard:
     """Spots a reply that has fallen into a loop inside an open tool call: a
     long run of blank characters, or one short unit repeated, with the call
-    still unfinished. ``feed`` returns a reason once it sees one, else ""."""
+    still unfinished. ``feed`` returns a reason once it sees one, else "".
+    With *llama3*, a Llama 3 call object that starts the reply is a call too."""
 
-    def __init__(self, tool_names: set) -> None:
+    def __init__(self, tool_names: set, *, llama3: bool = False) -> None:
         self._tool_names = tool_names
+        self._llama3 = llama3
         self._blank = 0
         self._escape = False
         self._next_blank_check = _RUNAWAY_BLANK_CHARS
@@ -525,7 +527,7 @@ class _RunawayGuard:
 
     def _in_open_call(self) -> bool:
         try:
-            return bool(unfinished_call(self._seen, self._tool_names))
+            return bool(unfinished_call(self._seen, self._tool_names, llama3=self._llama3))
         except Exception:
             _log.debug("runaway guard: call check failed", exc_info=True)
             return False
@@ -2215,7 +2217,8 @@ ws     ::= [ \t\n\r]*
         Returns the session format's lazy grammar and triggers
         (``tool_format.lazy_grammar(...)``, with the session's callable tools
         when the format holds calls to their schemas, and
-        ``tool_format.triggers(...)``; for the
+        ``tool_format.triggers(...)``, with the names of those same tools then;
+        for the
         json format ``(gbnf.TOOL_CALLS_ONLY, [gbnf.TOOL_CALL_TRIGGER])``) when the
         ``coder_tool_grammar`` config flag is on AND the backend can enforce
         grammar. LAZY semantics: thinking and prose flow unconstrained; the
@@ -2248,6 +2251,8 @@ ws     ::= [ \t\n\r]*
             fmt = self.tool_format
             names = sorted(set(_agent.TOOL_REGISTRY) - self.disabled_tools)
             tools = self._callable_tools() if fmt.lazy_reads_tools else ()
+            if fmt.lazy_reads_tools:
+                names = [t.name for t in tools]
             return fmt.lazy_grammar(tools), fmt.triggers(
                 names, reasoning=getattr(self, "_template_reasoning", None))
         except Exception:
@@ -2790,7 +2795,7 @@ ws     ::= [ \t\n\r]*
         def _tapped_stream():
             nonlocal stopped_early
             raw_seen = ""
-            guard = _RunawayGuard(tool_names)
+            guard = _RunawayGuard(tool_names, llama3=self._llama3_session())
             flood = _CallFloodGuard(tool_names)
             reading = self._reply_reading()
             for chunk in raw_stream:
