@@ -53,6 +53,11 @@ ENDS = {"both": "\n</parameter>\n", "before": "\n</parameter>", "after": "</para
         "neither": "</parameter>"}
 
 
+def _nc(call) -> tf.NativeCall:
+    assert call.native is not None
+    return call.native
+
+
 def _read(calls) -> list[tuple[str, dict]]:
     return [(c.name, c.args) for c in calls]
 
@@ -77,7 +82,7 @@ class TestTheR31Reply:
     def test_it_reads_as_its_two_calls(self, strict):
         calls = parse_tool_calls(R31_REPLY, NAMES, strict=strict)
         assert _read(calls) == R31_CALLS
-        assert not any(c.native.open_reading for c in calls)
+        assert not any(_nc(c).open_reading for c in calls)
 
     def test_the_strict_reading_names_the_value_that_ended_loose(self):
         found = tf.parse_native_calls(R31_REPLY, NAMES, strict=True)
@@ -94,7 +99,7 @@ class TestTheR31Reply:
         for strict in (True, False):
             calls = parse_tool_calls(fixed, NAMES, strict=strict)
             assert _read(calls) == R31_CALLS
-            assert all(c.native.loose_ends == () for c in calls)
+            assert all(_nc(c).loose_ends == () for c in calls)
 
 
 class TestEveryEndSpelling:
@@ -105,9 +110,9 @@ class TestEveryEndSpelling:
         assert _read(calls) == [("read_file", {"path": "a.py"}),
                                 ("write_file", {"path": "w.py", "content": "x = 1"})]
         if shape != "both":
-            assert not any(c.native.open_reading for c in calls)
+            assert not any(_nc(c).open_reading for c in calls)
         loose = ("path",) if strict and shape != "both" else ()
-        assert calls[0].native.loose_ends == loose
+        assert _nc(calls[0]).loose_ends == loose
 
     @pytest.mark.parametrize("strict", [True, False])
     @pytest.mark.parametrize("shape", sorted(ENDS))
@@ -169,7 +174,7 @@ class TestALooseEndIsNeverCrossed:
                  "</parameter>\n<parameter=content>\nx</parameter>\n</function>\n</tool_call>\n"
                  "more\n</parameter>\n</function>\n</tool_call>")
         calls = parse_tool_calls(reply, NAMES)
-        nc = calls[0].native
+        nc = _nc(calls[0])
         assert nc.args["content"] == "x" and nc.unchecked and nc.open_reading
         assert tf.needs_choice(nc, ["read_file"])
         assert tf.choice_message(nc).startswith(
@@ -183,11 +188,11 @@ class TestTheTemplateEndInAValue:
         reply = Q.render_call("write_file", {"path": "w.py", "content": self.FILE})
         calls = parse_tool_calls(reply, NAMES, strict=True)
         assert _read(calls) == [("write_file", {"path": "w.py", "content": self.FILE})]
-        assert not calls[0].native.open_reading and calls[0].native.loose_ends == ()
+        assert not _nc(calls[0]).open_reading and _nc(calls[0]).loose_ends == ()
 
     def test_read_leniently_it_is_asked_about_with_the_whole_file_as_b(self):
         reply = Q.render_call("write_file", {"path": "w.py", "content": self.FILE})
-        nc = parse_tool_calls(reply, NAMES)[0].native
+        nc = _nc(parse_tool_calls(reply, NAMES)[0])
         assert nc.alternative is not None and not nc.overrun
         assert nc.alternative.args["content"] == self.FILE
 
@@ -196,8 +201,8 @@ class TestTheTemplateEndInAValue:
             "read_file", {"path": "r.py"})[:-len("\n</parameter>\n</function>\n</tool_call>")]
         reply = Q.render_call("write_file", {"path": "w.py", "content": value})
         calls = parse_tool_calls(reply, NAMES, strict=True)
-        assert calls[0].native.alternative is not None
-        assert calls[0].native.alternative.args["content"] == value
+        alt = _nc(calls[0]).alternative
+        assert alt is not None and alt.args["content"] == value
 
 
 #  A value that holds the head of another call or parameter
@@ -213,7 +218,7 @@ class TestOverrun:
     def test_a_missing_close_that_swallows_a_call_is_never_run_silently(self, strict):
         calls = parse_tool_calls(self.MISSING_CLOSE, NAMES, strict=strict)
         assert [c.name for c in calls] == ["write_file"]
-        nc = calls[0].native
+        nc = _nc(calls[0])
         assert nc.overrun == "content" and nc.open_reading
         assert tf.needs_choice(nc, ["read_file"])
         msg = tf.choice_message(nc)
@@ -233,11 +238,11 @@ class TestOverrun:
                  "<parameter=old>\nx = 1\n<parameter=new>\nx = 2\n</parameter>\n"
                  "</function>\n</tool_call>")
         calls = parse_tool_calls(reply, NAMES, strict=strict)
-        assert calls[0].native.overrun == "old"
+        assert _nc(calls[0]).overrun == "old"
 
     def test_a_read_only_overrun_runs_with_a_note(self):
         reply = self.MISSING_CLOSE.replace("write_file", "read_file", 1)
-        nc = parse_tool_calls(reply, NAMES)[0].native
+        nc = _nc(parse_tool_calls(reply, NAMES)[0])
         assert not tf.needs_choice(nc, ["read_file"])
         note = tf.ambiguity_note(nc)
         assert note.startswith("[note] The content value of this read_file call holds "
@@ -255,7 +260,7 @@ class TestOverrun:
         assert tf.overrun_at(value) == -1
         call = parse_tool_calls(Q.render_call("write_file", {"path": "w", "content": value}),
                                 NAMES, strict=True)[0]
-        assert call.args["content"] == value and not call.native.open_reading
+        assert call.args["content"] == value and not _nc(call).open_reading
 
     @pytest.mark.parametrize("value", [
         "<function=read_file>\n<parameter=path>", "<function=read_file></function>",
