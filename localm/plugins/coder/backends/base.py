@@ -23,6 +23,14 @@ class BaseLLMBackend(ABC):
     # Subclasses pointing at a local GBNF-capable server set this to True
     supports_grammar: bool = False
 
+    def grammar_marker_tokens(self) -> bool:
+        """True when this backend runs on the llama.cpp runtime of this machine
+        and that runtime keeps tokens named in a grammar's token rule out of every
+        character rule, so the Kimi and harmony call grammars can name their
+        marker tokens (``localm.inference.grammar_route``). False for a backend
+        whose runtime is not known from here."""
+        return False
+
     # Whether this backend sends the OpenAI-compatible ``tools`` / ``tool_choice``
     # request fields to its server. Defaults to True: the only consumer is the
     # warning that fires when a caller ASKED for native tools and will not get

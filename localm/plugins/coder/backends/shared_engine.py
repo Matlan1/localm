@@ -105,6 +105,13 @@ class SharedEngineBackend(BaseLLMBackend):
         self._cancel_reason: Optional[str] = None
         self.supports_grammar = bool(getattr(engine, "supports_grammar", False))
 
+    def grammar_marker_tokens(self) -> bool:
+        from localm.inference.backends.gguf import GgufBackend
+        if not isinstance(getattr(self._engine, "_backend", None), GgufBackend):
+            return False
+        from localm.inference import grammar_route
+        return grammar_route.opaque_marker_tokens()
+
     def tool_format_signals(self) -> tuple:
         """``(tool format, template reasoning, model id)`` read from the chat
         template of the engine's model file (``capabilities.path_template_signals``);

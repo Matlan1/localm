@@ -63,6 +63,9 @@ _HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
 # header is kept as text.
 _HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
+# The harmony markers whose text ends a message or switches its channel.
+HARMONY_RESERVED_MARKERS = ("<|start|>", "<|end|>", "<|call|>", "<|return|>", "<|channel|>",
+                            "<|message|>", "<|constrain|>")
 
 # The Kimi tool-call section (Kimi K2, Kimi-Linear):
 # <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
@@ -85,6 +88,11 @@ _KIMI_CALL_END = "<|tool_call_end|>"
 _KIMI_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,24}\|>")
 # The end of a Kimi role header: inside an open Kimi call, a message boundary.
 _KIMI_ROLE_END = "<|im_middle|>"
+# The Kimi role markers that open a turn, and every Kimi marker whose text ends
+# or redirects the reply: the call markers and the role markers.
+KIMI_TURN_MARKERS = ("<|im_user|>", "<|im_assistant|>", "<|im_system|>")
+KIMI_RESERVED_MARKERS = (*KIMI_CALL_MARKERS, *KIMI_TURN_MARKERS, _KIMI_ROLE_END,
+                         "<|im_start|>", "<|im_end|>")
 
 # Turn openers (any role) that this module removes wherever they stand, in the
 # first marker pass or, before an inert marker, a later one. A backend that drops
@@ -97,8 +105,8 @@ TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
 # inside an open call's arguments leaves that call unfinished (_ScrubState).
 _TURN_RE = re.compile(
     "|".join(re.escape(m) for m in TURN_OPENERS)
-    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>"
-    + r"|<\|im_(?:user|assistant|system)\|>")
+    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>|"
+    + "|".join(re.escape(m) for m in KIMI_TURN_MARKERS))
 # A turn opener, or a harmony message start, that the first marker pass leaves
 # in the text (an inert marker follows it) for a later pass to remove.
 _DEFERRED_TURN_RE = re.compile("|".join(re.escape(m) for m in (*TURN_OPENERS, "<|start|>")))

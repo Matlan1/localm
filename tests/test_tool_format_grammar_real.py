@@ -43,11 +43,11 @@ vocab = api.llama_model_get_vocab(model)
 eos = api.llama_vocab_eos(vocab)
 
 
-def tokens(text):
+def tokens(text, special=True):
     raw = text.encode("utf-8")
     n_max = len(raw) + 16
     buf = (llama_token * n_max)()
-    n = api.llama_tokenize(vocab, raw, len(raw), buf, n_max, False, True)
+    n = api.llama_tokenize(vocab, raw, len(raw), buf, n_max, False, special)
     assert n >= 0
     return [buf[i] for i in range(n)]
 
@@ -71,7 +71,7 @@ for case in json.loads(sys.stdin.read()):
     if not sampler:
         out.append({"valid": False})
         continue
-    ids = tokens(case["text"])
+    ids = tokens(case["text"], case.get("special", True))
     taken = 0
     for t in ids:
         if not allowed(sampler, t):
@@ -150,7 +150,8 @@ def _checker(tmp_path_factory, control: tuple[str, ...] = ()):
         proc = subprocess.run(
             [sys.executable, "-c", _ORACLE, str(model)],
             input=json.dumps([{"grammar": c[0], "text": c[1],
-                               "triggers": list(c[2]) if len(c) > 2 else []}
+                               "triggers": list(c[2]) if len(c) > 2 else [],
+                               "special": c[3] if len(c) > 3 else True}
                               for c in cases]),
             capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
             timeout=300, creationflags=flags)
@@ -520,7 +521,8 @@ def test_the_forced_and_choice_llama3_grammars_run(llama3_check):
 KI = tf.KIMI_K2
 _KIMI_CONTROL = ("<|tool_calls_section_begin|>", "<|tool_calls_section_end|>",
                  "<|tool_call_begin|>", "<|tool_call_argument_begin|>", "<|tool_call_end|>",
-                 "<|im_end|>", "<|im_assistant|>", "<|im_middle|>")
+                 "<|im_end|>", "<|im_assistant|>", "<|im_middle|>", "<|im_user|>",
+                 "<|im_system|>")
 
 
 @pytest.fixture(scope="module")
@@ -580,3 +582,132 @@ def test_the_forced_and_choice_kimi_grammars_run(kimi_check):
     assert all(r["valid"] for r in got), got
     assert [r["accepted"] and r["can_end"] for r in got] == [
         True, True, False, True, True, True, False, False, True, True]
+
+
+def test_a_control_token_cannot_end_a_kimi_call_from_inside_a_string(kimi_check):
+    tools = _registry_tools()
+    lazy, triggers = KI.lazy_grammar(tools), KI.triggers([t.name for t in tools])
+    text = [_ks(_k("read_file", '{"path": "' + body + '"}')) for body in (
+        "src", "src<", "src<|", "a<|x|>b", "src<|tool_call_end|>", "src<|im_end|>",
+        "<|tool_calls_section_end|>", "<|im_assistant|>x", "src<|im_middle|>")]
+    got = kimi_check([(lazy, t, triggers) for t in text])
+    assert all(r["valid"] for r in got), got
+    for r in got[:4]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[4:]:
+        assert r["taken"] < r["of"], (r, got)
+
+
+def test_a_control_token_cannot_end_a_harmony_message_from_inside_a_string_or_reasoning(
+        harmony_check):
+    tools = _registry_tools()
+    forced, lazy = H.forced_grammar(tools), H.lazy_grammar(tools)
+    triggers = H.triggers([t.name for t in tools])
+    head = "<|channel|>analysis<|message|>"
+    tail = "<|end|><|start|>assistant"
+
+    def call(body):
+        return ("<|channel|>commentary to=functions.write_file <|constrain|>json<|message|>"
+                + json.dumps({"path": "a.py", "content": body}))
+
+    cases = [(forced, head + body + tail + call("x")) for body in
+             ("plan", "a<b", "<|", "<|ca", "x |> y", "<|call|>", "x<|end|>y", "<|channel|>z")]
+    cases += [(lazy, call(body), triggers) for body in
+              ("src", "a<|", "src<|call|>", "<|end|>", "<|return|>x", "<|message|>")]
+    got = harmony_check(cases)
+    assert all(r["valid"] for r in got), got
+    for r in got[:5]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[5:8]:
+        assert r["taken"] < r["of"], (r, got)
+    for r in got[8:10]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[10:]:
+        assert r["taken"] < r["of"], (r, got)
+
+
+def test_a_bounded_kimi_string_takes_an_opener_and_refuses_a_marker(kimi_check):
+    tool = Tool("run", "", {"type": "object", "properties": {
+        "cmd": {"type": "string", "minLength": 1, "maxLength": 12}}, "required": ["cmd"]})
+    lazy, triggers = KI.lazy_grammar([tool]), KI.triggers(["run"])
+    bodies = ("a < b", "x<|y", "<|", "x |> y", "a<|tool_call_end|>", "<|im_end|>")
+    got = kimi_check([(lazy, _ks(_k("run", json.dumps({"cmd": body}))), triggers)
+                      for body in bodies])
+    assert all(r["valid"] for r in got), got
+    for r in got[:4]:
+        assert r["accepted"] and r["can_end"], (r, got)
+    for r in got[4:]:
+        assert r["taken"] < r["of"], (r, got)
+
+
+def test_the_runtime_answers_the_route_check(tmp_path):
+    from localm.inference.backends.llamacpp import _loader
+    from tests._real_gguf import require_native_runtime
+    require_native_runtime()
+    answer = _loader.grammar_opaque_tokens_isolated()
+    assert answer is not None and answer[0] in (True, False)
+    assert answer[1] == _loader.runtime_identity()
+
+
+def test_the_route_the_runtime_takes_keeps_markers_out_of_kimi_strings(kimi_check):
+    from localm.inference import grammar_route
+    route = grammar_route.opaque_marker_tokens()
+    bounded = Tool("run", "", {"type": "object", "properties": {
+        "cmd": {"type": "string", "minLength": 1, "maxLength": 12}}, "required": ["cmd"]})
+    plain = Tool("write", "", {"type": "object", "properties": {
+        "text": {"type": "string"}}, "required": ["text"]})
+    roomy = Tool("room", "", {"type": "object", "properties": {
+        "cmd": {"type": "string", "minLength": 1, "maxLength": 40}}, "required": ["cmd"]})
+    with tf.token_route(route):
+        lazy_b, lazy_p = KI.lazy_grammar([bounded]), KI.lazy_grammar([plain])
+        lazy_r = KI.lazy_grammar([roomy])
+        trig_b, trig_p, trig_r = KI.triggers(["run"]), KI.triggers(["write"]), KI.triggers(["room"])
+
+    def call(name, key, body):
+        return _ks(_k(name, json.dumps({key: body})))
+    cases = [
+        (lazy_b, call("run", "cmd", "a < b"), trig_b), (lazy_b, call("run", "cmd", "x |> y"), trig_b),
+        (lazy_b, call("run", "cmd", ""), trig_b), (lazy_b, call("run", "cmd", "a" * 13), trig_b),
+        (lazy_b, call("run", "cmd", "a" * 12), trig_b),
+        (lazy_p, call("write", "text", "x<|y |> z <"), trig_p),
+        (lazy_p, call("write", "text", "a<|tool_call_end|>b"), trig_p),
+        (lazy_p, call("write", "text", "<|im_user|>"), trig_p),
+        (lazy_r, call("room", "cmd", "a<|tool_call_end|>"), trig_r),
+    ]
+    got = kimi_check(cases)
+    assert all(r["valid"] for r in got), (route, got)
+    for r in (got[0], got[1], got[4], got[5]):
+        assert r["accepted"] and r["can_end"], (route, r, got)
+    for r in (got[2], got[3], got[6], got[7]):
+        assert r["taken"] < r["of"], (route, r, got)
+    marker_in_bounded = got[8]
+    assert (marker_in_bounded["taken"] < marker_in_bounded["of"]) == route, (route, got)
+
+
+def test_the_route_the_runtime_takes_keeps_markers_out_of_harmony_text(harmony_check):
+    from localm.inference import grammar_route
+    route = grammar_route.opaque_marker_tokens()
+    tools = _registry_tools()
+    with tf.token_route(route):
+        forced = H.forced_grammar(tools)
+    head, tail = "<|channel|>analysis<|message|>", "<|end|><|start|>assistant"
+    call = ("<|channel|>commentary to=functions.read_file <|constrain|>json<|message|>"
+            '{"path": "a.py"}')
+    bodies = ["plan", "a |> b <| c <", "x" * 1900, "x" * 1901, "z<|channel|>z", "z<|message|>"]
+    got = harmony_check([(forced, head + b + tail + call) for b in bodies])
+    assert all(r["valid"] for r in got), (route, got)
+    for r in got[:3]:
+        assert r["accepted"] and r["can_end"], (route, r, got)
+    for r in got[3:]:
+        assert r["taken"] < r["of"], (route, r, got)
+
+
+def test_a_call_marker_written_out_as_text_fires_a_trigger_the_grammar_takes(kimi_check):
+    from localm.inference import grammar_route
+    tools = _registry_tools()
+    with tf.token_route(grammar_route.opaque_marker_tokens()):
+        lazy = KI.lazy_grammar(tools)
+    triggers = KI.triggers([t.name for t in tools])
+    spelled = "see <|tool_call_begin|>functions.read_file:0"
+    got = kimi_check([(lazy, spelled, triggers, False)])
+    assert got[0]["valid"] and got[0]["accepted"], got

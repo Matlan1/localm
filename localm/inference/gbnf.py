@@ -20,6 +20,103 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from localm.textnorm import HARMONY_RESERVED_MARKERS, KIMI_RESERVED_MARKERS
+
+#  JSON strings that refuse a marker's text
+
+_STRING_CLASS_EXCLUDED = r'"\\\x7F\x00-\x1F'
+_STRING_ESCAPE = r'"\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])'
+
+
+def _class_char(ch: str) -> str:
+    return "\\" + ch if ch in "\\]^-" else ch
+
+
+def _quoted_char(ch: str) -> str:
+    return '"\\""' if ch == '"' else '"\\\\"' if ch == "\\" else f'"{ch}"'
+
+
+def marker_string_rules(markers, *, name: str = "string", prefix: str = "sx") -> str:
+    """The rules of a JSON string (entry rule *name*, quotes included) whose
+    text never contains one of *markers*, each a special-token text starting
+    ``<|``: a grammar that accepts any character accepts the text of a control
+    token too, so the model could end a call from inside a string. A ``<`` or
+    ``<|`` that does not begin a marker, and one that ends the string, stay
+    allowed. One rule per prefix of a marker, named ``<prefix>-N`` (a prefix
+    is a state of the match); ``<prefix>-0`` is the state after any character
+    and ``<prefix>-lt`` the state after ``<``."""
+    texts = sorted({m for m in markers if isinstance(m, str)})
+    for text in texts:
+        if not text.startswith("<|") or len(text) < 3:
+            raise ValueError(f"a marker must start with '<|': {text!r}")
+    prefixes: dict[str, int] = {}
+    for text in texts:
+        for n in range(2, len(text)):
+            prefixes.setdefault(text[:n], len(prefixes) + 1)
+    esc, zero, lt = f"{prefix}-esc", f"{prefix}-0", f"{prefix}-lt"
+    tail = f'"\\"" | {esc} {zero}'
+    base = _STRING_CLASS_EXCLUDED + "<"
+    lt_alts = [tail, f'"<" {lt}']
+    if "<|" in prefixes:
+        lt_alts.append(f'"|" {prefix}-{prefixes["<|"]}')
+    lt_alts.append(f"[^{base}|] {zero}")
+    lines = [f'{name} ::= "\\"" {zero}',
+             f"{esc} ::= {_STRING_ESCAPE}",
+             f'{zero} ::= {tail} | "<" {lt} | [^{base}] {zero}',
+             f"{lt} ::= " + " | ".join(lt_alts)]
+    for pre, index in prefixes.items():
+        children = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) > len(pre) + 1})
+        ending = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) == len(pre) + 1})
+        alts = [tail, f'"<" {lt}']
+        alts += [f"{_quoted_char(ch)} {prefix}-{prefixes[pre + ch]}" for ch in children]
+        skip = "".join(_class_char(c) for c in sorted({*children, *ending}))
+        alts.append(f"[^{base}{skip}] {zero}")
+        lines.append(f"{prefix}-{index} ::= " + " | ".join(alts))
+    return "\n".join(lines) + "\n"
+
+def marker_unit_rules(markers, *, prefix: str = "h-u", steps: int = 1900, depth: int = 3) -> str:
+    """The rules of a run of at most *steps* units of free text (entry rule
+    ``<prefix>-body``) that never holds the text of one of *markers*, each a
+    special-token text starting ``<|``. A unit is one character, or a ``<``
+    with what follows it up to the first character that leaves every marker
+    prefix, so the count of units is the count of characters except around a
+    ``<``. A ``<`` or ``<|`` that does not begin a marker stays allowed, and so
+    does a partial marker at the end of the run. A run of ``<`` takes at most 16,
+    and a partial marker that restarts on a ``<`` takes *depth* restarts in a
+    row."""
+    texts = sorted({m for m in markers if isinstance(m, str)})
+    prefixes: dict[str, int] = {}
+    for text in texts:
+        if not text.startswith("<|") or len(text) < 3:
+            raise ValueError(f"a marker must start with '<|': {text!r}")
+        for n in range(2, len(text)):
+            prefixes.setdefault(text[:n], len(prefixes) + 1)
+
+    def split(pre: str) -> tuple[list[str], list[str]]:
+        children = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) > len(pre) + 1})
+        ending = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) == len(pre) + 1})
+        return children, ending
+
+    lines = [f"{prefix}-body ::= {prefix}-unit{{0,{steps}}} {prefix}-tail",
+             f'{prefix}-unit ::= [^<] | "<" {prefix}0-lt']
+    for level in range(depth):
+        lines.append(f'{prefix}{level}-lt ::= "<"{{0,15}} ([^<|] | "|" {prefix}{level}-{prefixes["<|"]})')
+        for pre, index in prefixes.items():
+            children, ending = split(pre)
+            alts = [f"{_quoted_char(ch)} {prefix}{level}-{prefixes[pre + ch]}" for ch in children]
+            if level + 1 < depth:
+                alts.append(f'"<" {prefix}{level + 1}-lt')
+            skip = "".join(_class_char(c) for c in sorted({*children, *ending}))
+            alts.append(f"[^<{skip}]")
+            lines.append(f"{prefix}{level}-{index} ::= " + " | ".join(alts))
+    lines.append(f'{prefix}-tail ::= "<"{{0,16}} ("|" {prefix}t-{prefixes["<|"]})?')
+    for pre, index in prefixes.items():
+        children, _ = split(pre)
+        alts = [f"{_quoted_char(ch)} {prefix}t-{prefixes[pre + ch]}" for ch in children]
+        lines.append(f"{prefix}t-{index} ::= " + (f"({' | '.join(alts)})?" if alts else '""'))
+    return "\n".join(lines) + "\n"
+
+
 #  JSON grammars
 
 # Any valid JSON value at the root. Nothing follows the root value in these three.
@@ -232,11 +329,10 @@ HARMONY_HEAD_C = r'"<|channel|>" ("commentary" | "analysis") h-sp "to=functions.
 HARMONY_HEAD_R = r'"<|start|>assistant" h-sp "to=functions."'
 HARMONY_TAIL_C = r'h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
 HARMONY_TAIL_R = r'"<|channel|>commentary" h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
-HARMONY_RULES = r"""h-sp ::= [ \t]{0,4}
-h-analysis ::= "<|channel|>analysis<|message|>" h-body "<|end|><|start|>assistant"
-h-body ::= h-char{0,1900}
-h-char ::= [^<] | "<" [^|] | "<|" [^e]
-"""
+HARMONY_RULES = (
+    'h-sp ::= [ \\t]{0,4}\n'
+    'h-analysis ::= "<|channel|>analysis<|message|>" h-u-body "<|end|><|start|>assistant"\n'
+    + marker_unit_rules(HARMONY_RESERVED_MARKERS))
 
 # The lazy harmony grammar when the tools' schemas give no usable grammar: a
 # call of any name whose arguments are any JSON object.
@@ -248,16 +344,50 @@ object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member     ::= string ws ":" ws value
 value      ::= object | array | string | number | "true" | "false" | "null"
 array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
-string     ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
 number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
 ws         ::= ([ \t\n\r])*
-""".strip() + "\n" + HARMONY_RULES
+""".strip() + "\n" + HARMONY_RULES + marker_string_rules(HARMONY_RESERVED_MARKERS)
 
 TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
 
 # TOOL_CALLS_HARMONY used alone (no trigger): an optional analysis message, then
 # one call on the commentary channel. The fallback of a forced harmony call.
 TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY_ANY_CALL
+
+# The same grammars on a runtime that keeps the tokens named in a token rule out
+# of every character rule (see ``localm.inference.grammar_route``): the five
+# harmony markers a message holds are written as token rules, so no string and no
+# reasoning text can hold one, and the reasoning text is plain characters. The
+# first marker a trigger can fire on also takes its spelled-out text, because a
+# trigger fires on text and the runtime then replays the pieces it matched.
+HARMONY_TOKEN_HEAD_C = r'(<|channel|> | "<|channel|>") ("commentary" | "analysis") h-sp "to=functions."'
+HARMONY_TOKEN_HEAD_R = r'(<|start|> | "<|start|>") "assistant" h-sp "to=functions."'
+HARMONY_TOKEN_TAIL_C = r'h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
+HARMONY_TOKEN_TAIL_R = r'<|channel|> "commentary" h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
+HARMONY_TOKEN_RULES = r"""h-sp ::= [ \t]{0,4}
+h-analysis ::= <|channel|> "analysis" <|message|> h-body <|end|> <|start|> "assistant"
+h-body ::= h-char{0,1900}
+h-char ::= .
+"""
+HARMONY_TOKEN_FINAL = r'<|channel|> "final" <|message|>'
+
+_PLAIN_JSON_STRING = (r'string ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] '
+                      r'[0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""')
+
+_HARMONY_TOKEN_ANY_CALL = r"""
+h-call-c   ::= """ + HARMONY_TOKEN_HEAD_C + r""" ident """ + HARMONY_TOKEN_TAIL_C + r""" object
+h-call-r   ::= """ + HARMONY_TOKEN_HEAD_R + r""" ident """ + HARMONY_TOKEN_TAIL_R + r""" object
+ident      ::= [A-Za-z0-9_.-]{1,64}
+object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member     ::= string ws ":" ws value
+value      ::= object | array | string | number | "true" | "false" | "null"
+array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws         ::= ([ \t\n\r])*
+""".strip() + "\n" + _PLAIN_JSON_STRING + "\n" + HARMONY_TOKEN_RULES
+
+TOOL_CALLS_HARMONY_TOKENS = "root ::= h-call-c | h-call-r\n" + _HARMONY_TOKEN_ANY_CALL
+TOOL_CALLS_HARMONY_AFTER_ANALYSIS_TOKENS = "root ::= h-analysis? h-call-c\n" + _HARMONY_TOKEN_ANY_CALL
 
 
 #  Tool-call grammars (Llama 3.1, 3.2, 3.3)
@@ -376,10 +506,32 @@ object ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member ::= string ws ":" ws value
 value  ::= object | array | string | number | "true" | "false" | "null"
 array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
-string ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
 number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
 ws     ::= ([ \t\n\r])*
-""".strip() + "\n" + KIMI_RULES
+""".strip() + "\n" + KIMI_RULES + marker_string_rules(KIMI_RESERVED_MARKERS)
+
+# The Kimi grammars on a runtime that keeps the tokens named in a token rule out
+# of every character rule: the call markers are token rules, and the role markers
+# are named in a rule nothing reaches, so no string can hold the text of one.
+KIMI_TOKEN_HEAD = r'(<|tool_call_begin|> | "<|tool_call_begin|>") "functions."'
+KIMI_TOKEN_ARGS = r'":" k-idx <|tool_call_argument_begin|>'
+KIMI_TOKEN_TAIL = r'<|tool_call_end|>'
+KIMI_TOKEN_RULES = r"""k-section ::= (<|tool_calls_section_begin|> | "<|tool_calls_section_begin|>") k-ws k-call (k-ws k-call)* k-ws <|tool_calls_section_end|> k-ws
+k-bare ::= k-call (k-ws k-call)* k-ws (<|tool_calls_section_end|> k-ws)?
+k-idx ::= [0-9]{1,4}
+k-ws ::= [ \t\r\n]{0,3}
+k-reserved ::= <|im_user|> | <|im_assistant|> | <|im_system|> | <|im_middle|>
+"""
+
+_KIMI_TOKEN_ANY_CALL = r"""
+k-call ::= """ + KIMI_TOKEN_HEAD + r""" ident """ + KIMI_TOKEN_ARGS + r""" object """ + KIMI_TOKEN_TAIL + "\n" + r"""ident  ::= [A-Za-z0-9_.-]{1,64}
+object ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member ::= string ws ":" ws value
+value  ::= object | array | string | number | "true" | "false" | "null"
+array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws     ::= ([ \t\n\r])*
+""".strip() + "\n" + _PLAIN_JSON_STRING + "\n" + KIMI_TOKEN_RULES
 
 # The lazy Kimi grammar when the tools' schemas give no usable grammar: calls
 # of any name whose arguments are any JSON object.
@@ -389,6 +541,10 @@ TOOL_CALLS_KIMI = "root ::= k-section | k-bare\n" + _KIMI_ANY_CALL
 # one section. The fallback of a forced Kimi call.
 TOOL_CALLS_KIMI_AFTER_THINK = ("root ::= opt-think k-ws k-section\n"
                                + _KIMI_ANY_CALL + OPT_THINK_RULES)
+
+TOOL_CALLS_KIMI_TOKENS = "root ::= k-section | k-bare\n" + _KIMI_TOKEN_ANY_CALL
+TOOL_CALLS_KIMI_AFTER_THINK_TOKENS = ("root ::= opt-think k-ws k-section\n"
+                                      + _KIMI_TOKEN_ANY_CALL + OPT_THINK_RULES)
 
 
 def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:

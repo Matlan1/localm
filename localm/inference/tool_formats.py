@@ -38,6 +38,8 @@ from __future__ import annotations
 
 import ast
 import bisect
+import contextlib
+import contextvars
 import json
 import re
 from dataclasses import dataclass, field, replace
@@ -48,6 +50,7 @@ from localm.inference.json_schema_grammar import (
     SchemaGrammarError, _Compiler, literal, loosen_schema,
 )
 from localm.inference.tool_calling import Tool
+from localm.textnorm import HARMONY_RESERVED_MARKERS, KIMI_RESERVED_MARKERS
 from localm.model_manager.capabilities import (
     TOOL_FORMAT_HARMONY, TOOL_FORMAT_JSON, TOOL_FORMAT_KIMI_K2, TOOL_FORMAT_LLAMA3_JSON,
     TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMATS,
@@ -169,6 +172,23 @@ _ROOT_RULE_RE = re.compile(r"^root\s*::=\s*")
 def _log_info(message: str, *args: Any) -> None:
     from localm.debuglog import logger
     logger.info(message, *args)
+
+
+_TOKEN_ROUTE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "localm_grammar_token_route", default=False)
+
+
+@contextlib.contextmanager
+def token_route(enabled: bool) -> Iterator[None]:
+    """Build the Kimi and harmony grammars on the token route in this block: their
+    marker tokens named in token rules (``grammar_route.opaque_marker_tokens``
+    says whether the runtime keeps them out of character rules). Off by default,
+    which is the text route that every runtime takes correctly."""
+    handle = _TOKEN_ROUTE.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _TOKEN_ROUTE.reset(handle)
 
 
 class ToolFormat:
@@ -839,26 +859,32 @@ class HarmonyFormat(ToolFormat):
         grammar = self.forced_grammar(tools)
         _root, _, rest = grammar.partition("\n")
         answers = '("A" | "B")' if with_b else '"A"'
-        return (f'root ::= h-analysis? ("<|channel|>final<|message|>" h-sp {answers} '
+        final = gbnf.HARMONY_TOKEN_FINAL if _TOKEN_ROUTE.get() else '"<|channel|>final<|message|>"'
+        return (f"root ::= h-analysis? ({final} h-sp {answers} "
                 f"| h-call-c)\n" + rest)
 
     def _grammar(self, tools: Sequence[Tool], *, forced: bool) -> str:
         from localm.inference.backends.base import InvalidGrammarError
         usable = [t for t in tools if _IDENT_RE.match(t.name)]
-        fallback = (gbnf.TOOL_CALLS_HARMONY_AFTER_ANALYSIS if forced
-                    else gbnf.TOOL_CALLS_HARMONY)
+        tokens = _TOKEN_ROUTE.get()
+        if tokens:
+            fallback = (gbnf.TOOL_CALLS_HARMONY_AFTER_ANALYSIS_TOKENS if forced
+                        else gbnf.TOOL_CALLS_HARMONY_TOKENS)
+        else:
+            fallback = (gbnf.TOOL_CALLS_HARMONY_AFTER_ANALYSIS if forced
+                        else gbnf.TOOL_CALLS_HARMONY)
         if not usable:
             return fallback
         try:
-            key = (forced, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
-                                                     default=str)) for t in usable))
+            key = (forced, tokens, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
+                                                             default=str)) for t in usable))
         except (TypeError, ValueError, RecursionError):
             key = None
         kept = self._grammars.get(key) if key is not None else None
         if kept is not None:
             return kept
         try:
-            grammar = _harmony_grammar(usable, forced=forced)
+            grammar = _harmony_grammar(usable, forced=forced, tokens=tokens)
             gbnf.check_grammar_structure(grammar)
         except (SchemaGrammarError, InvalidGrammarError) as e:
             _log_info("coder: the tools' schemas gave no usable harmony grammar (%s); "
@@ -883,15 +909,17 @@ class HarmonyFormat(ToolFormat):
         return JsonFormat.shorten_args(JSON, text, limit, keep)
 
 
-def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
+def _harmony_grammar(tools: Sequence[Tool], *, forced: bool, tokens: bool = False) -> str:
     """The harmony call grammar for *tools* (each name an identifier): after
     the header of a call of one tool, an arguments object held to that tool's
     schema, loosened of what the compiler cannot enforce. A tool whose schema
     cannot be compiled takes any JSON object (logged). Lazy (*forced* False):
     the header in either form; forced: an optional analysis message, then the
     header on the commentary channel. Raises SchemaGrammarError when the
-    compiled schemas pass the grammar size limit."""
-    comp = _Compiler(None)
+    compiled schemas pass the grammar size limit. On the token route (*tokens*)
+    the markers are token rules and strings and reasoning are plain."""
+    markers = () if tokens else HARMONY_RESERVED_MARKERS
+    comp = _Compiler(None, markers)
     alts_c: list[str] = []
     alts_r: list[str] = []
     notes: list[str] = []
@@ -902,16 +930,20 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
             loosened, dropped, error = loosen_schema(params)
             if loosened is not None:
                 try:
-                    _Compiler(None).visit(loosened, "h-try")
+                    _Compiler(None, markers).visit(loosened, "h-try")
                 except SchemaGrammarError as exc:
                     loosened, error = None, exc
             if loosened is None:
                 notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
                              "any JSON object is accepted")
             else:
+                comp.unrefused = []
                 args = comp.visit(loosened, f"h-args-{i}")
                 if dropped:
                     notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
+                if comp.unrefused:
+                    notes.append(f"{tool.name}: control marker text is not refused in "
+                                 f"strings with {', '.join(comp.unrefused)}")
         if not args:
             args = comp.prim("object-any")
         name = literal(tool.name)
@@ -919,14 +951,19 @@ def _harmony_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
         alts_r.append(f"{name} h-tail-r {args}")
     for note in notes:
         _log_info("tools: %s", note)
-    top = [f"h-call-c ::= {gbnf.HARMONY_HEAD_C} ({' | '.join(alts_c)})",
-           f"h-tail-c ::= {gbnf.HARMONY_TAIL_C}"]
+    head_c, head_r = ((gbnf.HARMONY_TOKEN_HEAD_C, gbnf.HARMONY_TOKEN_HEAD_R) if tokens
+                      else (gbnf.HARMONY_HEAD_C, gbnf.HARMONY_HEAD_R))
+    tail_c, tail_r = ((gbnf.HARMONY_TOKEN_TAIL_C, gbnf.HARMONY_TOKEN_TAIL_R) if tokens
+                      else (gbnf.HARMONY_TAIL_C, gbnf.HARMONY_TAIL_R))
+    top = [f"h-call-c ::= {head_c} ({' | '.join(alts_c)})",
+           f"h-tail-c ::= {tail_c}"]
     if not forced:
-        top += [f"h-call-r ::= {gbnf.HARMONY_HEAD_R} ({' | '.join(alts_r)})",
-                f"h-tail-r ::= {gbnf.HARMONY_TAIL_R}"]
+        top += [f"h-call-r ::= {head_r} ({' | '.join(alts_r)})",
+                f"h-tail-r ::= {tail_r}"]
     rendered = comp.render("h-analysis? h-call-c" if forced else "h-call-c | h-call-r")
     root, _, rest = rendered.partition("\n")
-    return root + "\n" + "\n".join(top) + "\n" + gbnf.HARMONY_RULES + rest
+    rules = gbnf.HARMONY_TOKEN_RULES if tokens else gbnf.HARMONY_RULES
+    return root + "\n" + "\n".join(top) + "\n" + rules + rest
 
 
 #  The llama3_json format
@@ -1368,19 +1405,24 @@ class KimiFormat(ToolFormat):
     def _grammar(self, tools: Sequence[Tool], *, forced: bool) -> str:
         from localm.inference.backends.base import InvalidGrammarError
         usable = [t for t in tools if _IDENT_RE.match(t.name)]
-        fallback = gbnf.TOOL_CALLS_KIMI_AFTER_THINK if forced else gbnf.TOOL_CALLS_KIMI
+        tokens = _TOKEN_ROUTE.get()
+        if tokens:
+            fallback = (gbnf.TOOL_CALLS_KIMI_AFTER_THINK_TOKENS if forced
+                        else gbnf.TOOL_CALLS_KIMI_TOKENS)
+        else:
+            fallback = gbnf.TOOL_CALLS_KIMI_AFTER_THINK if forced else gbnf.TOOL_CALLS_KIMI
         if not usable:
             return fallback
         try:
-            key = (forced, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
-                                                     default=str)) for t in usable))
+            key = (forced, tokens, tuple((t.name, json.dumps(t.parameters, sort_keys=True,
+                                                             default=str)) for t in usable))
         except (TypeError, ValueError, RecursionError):
             key = None
         kept = self._grammars.get(key) if key is not None else None
         if kept is not None:
             return kept
         try:
-            grammar = _kimi_grammar(usable, forced=forced)
+            grammar = _kimi_grammar(usable, forced=forced, tokens=tokens)
             gbnf.check_grammar_structure(grammar)
         except (SchemaGrammarError, InvalidGrammarError) as e:
             _log_info("coder: the tools' schemas gave no usable Kimi grammar (%s); "
@@ -1405,15 +1447,21 @@ class KimiFormat(ToolFormat):
         return JsonFormat.shorten_args(JSON, text, limit, keep)
 
 
-def _kimi_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
+def _kimi_grammar(tools: Sequence[Tool], *, forced: bool, tokens: bool = False) -> str:
     """The Kimi call grammar for *tools* (each name an identifier): calls in a
     section, or written without one, each naming one tool with its arguments
     held to that tool's schema, loosened of what the compiler cannot enforce.
     A tool whose schema cannot be compiled takes any JSON object (logged).
     Lazy (*forced* False): from the trigger on; forced: an optional reasoning
     block, then a section. Raises SchemaGrammarError when the compiled
-    schemas pass the grammar size limit."""
-    comp = _Compiler(None)
+    schemas pass the grammar size limit. On the token route (*tokens*) the markers
+    are token rules and strings are plain."""
+    markers = () if tokens else KIMI_RESERVED_MARKERS
+    comp = _Compiler(None, markers)
+    kimi_head, kimi_args, kimi_tail, kimi_rules = (
+        (gbnf.KIMI_TOKEN_HEAD, gbnf.KIMI_TOKEN_ARGS, gbnf.KIMI_TOKEN_TAIL,
+         gbnf.KIMI_TOKEN_RULES) if tokens else
+        (gbnf.KIMI_HEAD, gbnf.KIMI_ARGS, gbnf.KIMI_TAIL, gbnf.KIMI_RULES))
     alts: list[str] = []
     notes: list[str] = []
     for i, tool in enumerate(tools):
@@ -1423,25 +1471,29 @@ def _kimi_grammar(tools: Sequence[Tool], *, forced: bool) -> str:
             loosened, dropped, error = loosen_schema(params)
             if loosened is not None:
                 try:
-                    _Compiler(None).visit(loosened, "k-try")
+                    _Compiler(None, markers).visit(loosened, "k-try")
                 except SchemaGrammarError as exc:
                     loosened, error = None, exc
             if loosened is None:
                 notes.append(f"{tool.name}: its schema cannot be compiled ({error}); "
                              "any JSON object is accepted")
             else:
+                comp.unrefused = []
                 args = comp.visit(loosened, f"k-args-{i}")
                 if dropped:
                     notes.append(f"{tool.name}: not enforced: {', '.join(dropped)}")
+                if comp.unrefused:
+                    notes.append(f"{tool.name}: control marker text is not refused in "
+                                 f"strings with {', '.join(comp.unrefused)}")
         if not args:
             args = comp.prim("object-any")
-        alts.append(f"{literal(tool.name)} {gbnf.KIMI_ARGS} {args}")
+        alts.append(f"{literal(tool.name)} {kimi_args} {args}")
     for note in notes:
         _log_info("tools: %s", note)
-    top = [f"k-call ::= {gbnf.KIMI_HEAD} ({' | '.join(alts)}) {gbnf.KIMI_TAIL}"]
+    top = [f"k-call ::= {kimi_head} ({' | '.join(alts)}) {kimi_tail}"]
     rendered = comp.render("opt-think k-ws k-section" if forced else "k-section | k-bare")
     root, _, rest = rendered.partition("\n")
-    return (root + "\n" + "\n".join(top) + "\n" + gbnf.KIMI_RULES
+    return (root + "\n" + "\n".join(top) + "\n" + kimi_rules
             + (gbnf.OPT_THINK_RULES if forced else "") + rest)
 
 
