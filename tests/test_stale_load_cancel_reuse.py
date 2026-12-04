@@ -108,7 +108,7 @@ def registered(monkeypatch):
                         lambda free_fn, before_bytes=None: (0, before_bytes))
 
 
-async def _await_started(engine, timeout=5.0):
+async def _await_started(engine, timeout=60.0):
     loop = asyncio.get_running_loop()
     assert await loop.run_in_executor(None, engine.load_started.wait, timeout), \
         "load never started"

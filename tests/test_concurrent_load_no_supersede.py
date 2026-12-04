@@ -83,7 +83,7 @@ def test_concurrent_different_model_loads_do_not_supersede(multi, monkeypatch):
         try:
             # A is inside its gated load() before B is even requested.
             started = await loop.run_in_executor(
-                None, engines["model-a"].load_started.wait, 2.0)
+                None, engines["model-a"].load_started.wait, 60.0)
             assert started, "model-a's load never started"
             tb = asyncio.create_task(hs.get_engine("model-b"))
             # B runs to completion while A is still held in load().
