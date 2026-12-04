@@ -2903,8 +2903,11 @@ class _LoopMixin:
             parts.append(f"created and deleted again: {', '.join(gone)}")
         if self._last_test_run:
             parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
-        untested = sorted(self._unverified_writes)
-        if untested:
+        # Code files changed since the last test run that still exist; left out
+        # once the project's verify command has reported a state for them.
+        untested = sorted(p for p in self._unverified_writes
+                          if (self.cwd / p).exists())
+        if untested and not (self.verify_cmd is not None and self._last_verify_state):
             parts.append("not tested since they were last changed: "
                          + ", ".join(untested[:_MAX_RECORD_PATHS])
                          + (f" and {len(untested) - _MAX_RECORD_PATHS} more"
