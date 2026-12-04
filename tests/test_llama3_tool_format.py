@@ -230,9 +230,12 @@ class TestQuotedCallsAreAsked:
         [c] = calls_of(raw)
         assert (c.name, c.lenient, c.always_ask) == ("run_shell", True, True)
 
-    def test_a_start_object_naming_no_tool_is_no_call(self):
-        assert calls_of('{"name": "nope", "parameters": {}}') == []
-        assert calls_of('{"name": "my-package", "parameters": {"version": "1.0"}}') == []
+    def test_a_start_object_naming_no_tool_is_an_invented_call(self):
+        for raw in ('{"name": "nope", "parameters": {}}',
+                    '{"name": "my-package", "parameters": {"version": "1.0"}}'):
+            [c] = calls_of(raw)
+            assert (c.invented, c.lenient) == (True, False)
+        assert calls_of('{"name": "my-package", "version": "1.0"}') == []
 
     def test_a_call_the_token_limit_cut_right_after_is_asked(self):
         [c] = calls_of(call("read_file", {"path": "a.py"}), cut=True)

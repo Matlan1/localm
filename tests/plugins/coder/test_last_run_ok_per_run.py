@@ -81,9 +81,9 @@ def _tc(name: str, **args) -> str:
     return "<tool_call>" + json.dumps({"name": name, "args": args}) + "</tool_call>"
 
 
-# The per-tool circuit breaker aborts after 4 identical failures, so this run
-# fails through the real loop with no hand-set flags.
-_BREAKER_RUN = [_tc("read_file", path="missing.txt")] * 4
+# The per-tool circuit breaker nudges after 4 identical failures and stops at
+# the fifth, so this run fails through the real loop with no hand-set flags.
+_BREAKER_RUN = [_tc("read_file", path="missing.txt")] * 5
 
 
 def _agent(tmp_path, responses, **kw):

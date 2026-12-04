@@ -346,6 +346,16 @@ _MAX_TOOL_REPAIRS = 2
 # failing calls. Any success resets it.
 _GLOBAL_ERROR_ABORT = 6
 
+# The write-loop breaker: of the last _WRITE_LOOP_WINDOW calls of the write tools,
+# _WRITE_LOOP_FIRE failed on one file while that file stayed exactly as it was.
+# Catches a model that goes on retrying one failing change with successful
+# calls in between, which resets the in-a-row breakers. Reads and searches do
+# not count.
+_WRITE_LOOP_TOOLS: frozenset[str] = frozenset({"edit_file", "edit_files", "patch_file",
+                                               "write_file"})
+_WRITE_LOOP_WINDOW = 12
+_WRITE_LOOP_FIRE = 6
+
 # --- zero-tool-call escalation ---------------------------------------------
 #
 # The ladder for a turn that emits NO tool call at all. Rung 1 is the same format

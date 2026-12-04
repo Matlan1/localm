@@ -80,6 +80,9 @@ class ToolCall:
     # answered for by an earlier [run]: a native call written without its
     # wrapper, or a call after a native call that is broken off.
     always_ask: bool = False
+    # True for the call that starts the reply and names a tool that does not
+    # exist (invented_opening): read as a call so it is answered as one.
+    invented: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +209,69 @@ def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool
                 if not _in_spans(code, m.start()):
                     return True
     return False
+
+
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+# The longest name a call of a tool that does not exist is read with.
+_MAX_INVENTED_NAME = 128
+
+
+def _reply_start(text: str) -> int:
+    """Where a call may open in the reply *text*: past white space and a
+    complete leading ``<think>`` block; -1 when that block is still open."""
+    i = len(text) - len(text.lstrip())
+    if text.startswith(_THINK_OPEN, i):
+        close = text.find(_THINK_CLOSE, i)
+        if close < 0:
+            return -1
+        rest = text[close + len(_THINK_CLOSE):]
+        i = len(text) - len(rest.lstrip())
+    return i
+
+
+def invented_opening(text: str, tool_names: Optional[set]) -> Optional[ToolCall]:
+    """The call that opens the reply *text* when it names a tool that is none of
+    *tool_names*, as a ToolCall with ``invented`` set; else None.
+
+    The opening stands where a call starts in every format (:func:`_reply_start`)
+    and is written as a format writes a call: an exact call object
+    (:func:`_exact_call_object`, read by ``tool_formats.read_llama3_call``, with
+    or without ``<|python_tag|>`` before it and text after it), or a native
+    ``<function=NAME>`` call without its wrapper. Neither form is read with a
+    name that is not a tool otherwise (the name gate keeps a JSON example in
+    prose from being a call), so such a reply would pass as answer text. Read as
+    a call, not lenient, it gets the answer every call of an unknown tool gets,
+    as a call in a marked form (a ``<tool_call>`` wrapper, a tool fence) already
+    does. An object with other keys (a JSON answer such as a package.json) and
+    an opening after any text are not read. None without *tool_names*."""
+    if not tool_names:
+        return None
+    start = _reply_start(text)
+    if start < 0 or start >= len(text):
+        return None
+    from localm.inference.gbnf import NATIVE_OPENER
+    if text.startswith(NATIVE_OPENER, start):
+        from localm.inference.tool_formats import parse_native_calls
+        found = parse_native_calls(text, None, bare_skip=_code_spans(text))
+        nc = found.calls[0] if found.calls else None
+        if (nc is None or nc.start != start or nc.tagged or nc.name in tool_names
+                or not 0 < len(nc.name) <= _MAX_INVENTED_NAME):
+            return None
+        return ToolCall(name=nc.name, args=dict(nc.args), raw=nc.raw, start=nc.start,
+                        end=nc.end, invented=True)
+    from localm.inference.tool_formats import read_llama3_call
+    reading = read_llama3_call(text)
+    if reading.start != start or reading.end < 0 or reading.broken:
+        return None
+    exact = _exact_call_object(text[reading.body:reading.end])
+    if exact is None or exact[0] in tool_names:
+        return None
+    name, args = exact
+    if not 0 < len(name.strip()) <= _MAX_INVENTED_NAME:
+        return None
+    return ToolCall(name=name, args=args, raw=text[reading.start:reading.end],
+                    start=reading.start, end=reading.end, invented=True)
 
 
 def _in_spans(spans: list[tuple[int, int]], i: int) -> bool:
@@ -936,6 +1002,10 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
       - ```` ```json ```` (or a bare ```` ``` ````) fenced blocks
       - a bare top-level JSON object: ``{"name": "...", "args": {...}}``
 
+    One exception to that name gate, in every session: a call of a tool that
+    does not exist that opens the reply (:func:`invented_opening`) is a call,
+    not lenient, with ``ToolCall.invented`` set.
+
     Passing *tool_names* is how the agent opts into the name-gated formats;
     callers that omit it get only the explicit wrappers. A call recovered via
     one of those two name-gated formats has ``ToolCall.lenient`` set True,
@@ -958,14 +1028,16 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
                        key=lambda c: c.start)
         return _kimi_section_calls(text, calls)
     from localm.inference.gbnf import NATIVE_OPENER
-    outer = _parse_passes(text, tool_names, [], grammar_closed=grammar_closed)
+    invented = invented_opening(text, tool_names)
+    pre = [invented] if invented is not None else []
+    outer = _parse_passes(text, tool_names, pre, grammar_closed=grammar_closed)
     if NATIVE_OPENER not in text:
         return outer
     native, rest, broken = _native_pass(text, tool_names, schemas, strict, bare_trigger,
                                         cut, outer)
     if rest is None:
         return outer
-    natives = []
+    natives = list(pre)
     for nc in native.calls:
         ask = not nc.tagged and (not strict or _in_open_code(text, nc.start))
         natives.append(ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start,
@@ -1032,7 +1104,7 @@ def _kimi_section_calls(text: str, calls: list[ToolCall]) -> list[ToolCall]:
         section.add(id(c))
         tail = c.start
     for c in calls:
-        if id(c) not in section:
+        if id(c) not in section and not c.invented:
             c.lenient = c.always_ask = True
     return calls
 
@@ -1053,7 +1125,10 @@ def _with_llama3_call(text: str, tool_names: Optional[set], **options) -> list[T
     elif reading.call or reading.other:
         body = text[reading.body:reading.end]
         parsed = _try_parse_body(body, None)
-        if parsed is not None and (tool_names is None or parsed[0] in tool_names):
+        invented = invented_opening(text, tool_names)
+        if invented is not None:
+            found.append(invented)
+        elif parsed is not None and (tool_names is None or parsed[0] in tool_names):
             found.append(ToolCall(name=parsed[0], args=parsed[1], raw=body, start=reading.body,
                                   end=reading.end, lenient=True, always_ask=True,
                                   beside=_beside_args(body)))
@@ -1062,7 +1137,8 @@ def _with_llama3_call(text: str, tool_names: Optional[set], **options) -> list[T
         rest = _blank_spans(text, [(reading.start, len(text))])
     calls = parse_tool_calls(rest, tool_names, **options) if rest.strip() else []
     for c in calls:
-        c.lenient = c.always_ask = True
+        if not c.invented:
+            c.lenient = c.always_ask = True
     if reading.other and found:
         spans = [(c.start, c.end) for c in found + calls]
         found[0].in_reasoning = any(s <= reading.body < e

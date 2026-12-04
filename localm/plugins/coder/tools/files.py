@@ -793,6 +793,31 @@ def _refusal_advice(reason: str, text: str, site: str) -> str:
     return " ".join(parts) + resend
 
 
+def syntax_problem(path: Path, text: str) -> str:
+    """What is wrong with *text*, the contents of *path*, in a few words for the
+    model, or "" when it parses (``_verify_syntax``): the parser's message, the
+    line it names with that line's text, and, for an error whose cure is known,
+    the cure. Unlike :func:`_refusal_advice` it speaks of the file as it is, not
+    of a change that was refused."""
+    warn = _verify_syntax(path, text)
+    if not warn:
+        return ""
+    parts = [f"It does not parse: {warn}."]
+    m = _ERROR_LINE_RE.search(warn)
+    lines = text.split("\n")
+    if m and 1 <= int(m.group(1)) <= len(lines):
+        number = int(m.group(1))
+        parts.append(f"Line {number} reads: `{_shorten_tail(lines[number - 1].strip())}`.")
+    low = warn.lower()
+    if any(marker in low for marker in _INDENT_ERROR_MARKERS):
+        parts.append("Check that line's indentation against the lines around it.")
+    elif any(marker in low for marker in _END_OF_INPUT_MARKERS):
+        parts.append("Check that every bracket, brace and string opened before it is closed.")
+    else:
+        parts.extend(next(([fix] for marker, fix in _KNOWN_FIXES if marker in low), []))
+    return " ".join(parts)
+
+
 def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
     """The error for a write_file call refused because the new content would
     end cut off or break the file's syntax."""

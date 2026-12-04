@@ -1740,7 +1740,9 @@ def test_failing_tests_with_nothing_changed_still_trip_the_breaker(tmp_path):
     with patch.object(TOOL_REGISTRY["run_tests"], "fn",
                       lambda cwd, **kw: _run_tests_result(False)):
         result = agent.run_task("fix the failing test")
-    assert "circuit breaker: run_tests failed 4 times" in result
+    assert "circuit breaker: run_tests failed 5 times" in result
+    assert any("[loop] run_tests has now failed 4 times in a row" in str(m["content"])
+               for m in agent._messages if m["role"] == "user")
 
 
 def test_code_shown_while_the_tests_fail_is_named_as_not_written(tmp_path):

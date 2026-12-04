@@ -500,6 +500,55 @@ class _CallFloodGuard:
         return ""
 
 
+# Characters of a reply's opening read before _InventedCallStop stops watching.
+_INVENTED_WATCH_CHARS = 65536
+
+
+class _InventedCallStop:
+    """Spots, in a Llama 3 session, a reply that opens with a complete call of a
+    tool that does not exist (``parser.invented_opening``). In that format a
+    call is the whole message and the grammar ends the reply after a call of a
+    real tool; a call of an invented one never engages the grammar, so the model
+    may write on and on after it. ``feed`` returns that call's name once the
+    call is complete, else "". Only the reply's opening is watched: once it is
+    known not to be such a call (another opening, a call of a real tool, or more
+    than ``_INVENTED_WATCH_CHARS`` characters), nothing more is read."""
+
+    _OPENINGS = ("<think>", "<|python_tag|>", "{")
+
+    def __init__(self, tool_names: set) -> None:
+        self._tool_names = tool_names
+        self._seen = ""
+        self._done = not tool_names
+
+    def feed(self, chunk: str) -> str:
+        if self._done:
+            return ""
+        self._seen += chunk
+        head = self._seen.lstrip()
+        if not head:
+            return ""
+        if not any(head.startswith(o) or o.startswith(head) for o in self._OPENINGS):
+            self._done = True
+            return ""
+        if len(self._seen) > _INVENTED_WATCH_CHARS:
+            self._done = True
+            return ""
+        if "}" not in chunk:
+            return ""
+        from localm.inference.tool_formats import read_llama3_call
+        from ..parser import invented_opening
+        reading = read_llama3_call(self._seen)
+        if reading.start >= 0 and reading.name in self._tool_names:
+            self._done = True
+            return ""
+        if reading.end < 0:
+            return ""
+        self._done = True
+        found = invented_opening(self._seen, self._tool_names)
+        return found.name if found is not None else ""
+
+
 _NATIVE_CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
 
 
@@ -2912,10 +2961,19 @@ ws     ::= [ \t\n\r]*
             raw_seen = ""
             guard = _RunawayGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
             flood = _CallFloodGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
+            invented = _InventedCallStop(tool_names) if self._llama3_session() else None
             reading = self._reply_reading()
             for chunk in raw_stream:
                 raw_seen += chunk
                 yield chunk
+                name = invented.feed(chunk) if invented is not None else ""
+                if name:
+                    stopped_early = True
+                    _log.info("coder reply stopped after a call of a tool that does not "
+                              "exist: %s", name[:80])
+                    self._audit.notice("invented_tool_stop", "the reply was stopped after "
+                                       f"a call of a tool that does not exist: {name[:80]}")
+                    return
                 flooded = flood.feed(chunk)
                 if flooded:
                     self._call_flood_reason = flooded

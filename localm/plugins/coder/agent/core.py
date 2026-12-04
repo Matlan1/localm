@@ -370,6 +370,13 @@ class Agent(
         self._abort_streak_tool: Optional[str] = None  # set when the circuit breaker trips
         self._global_error_streak: int = 0     # consecutive failed tool calls (ANY tool)
         self._abort_no_progress: bool = False  # set when the no-progress breaker trips
+        # Per run: the write-loop window (execution._note_write_call), the target
+        # it found looping, the breakers that already nudged the model, and the
+        # reads whose text the model already has (execution._unchanged_read).
+        self._write_window: Any = None
+        self._abort_write_loop: Optional[tuple] = None
+        self._breakers_nudged: set[str] = set()
+        self._reads_seen: dict[tuple, tuple[str, int]] = {}
         self._plan_refusals: dict[str, int] = {}  # tool_name -> plan-mode refusals this run
         self._abort_plan_refused: Optional[str] = None  # set when they reach the limit
         self._last_response_fp: str = ""       # last LLM response (repeated-scaffold breaker)
