@@ -604,6 +604,7 @@ def test_the_server_that_hands_the_update_over_is_ended_and_the_new_version_star
         _release(update, port)
     assert proc.returncode == 0, err
     assert update.version() == "2" and update.result()["state"] == "new"
+    assert err.count("Starting localm 2...") == 1 and err.count("Checking that localm 2") == 1, err
     assert "LET THROUGH" not in out, "the server that handed the update over was let through"
     assert not [s for s in _starts(update) if s["role"] == "re-exec"], (
         "the server's re-exec was let through", _starts(update))
@@ -659,6 +660,39 @@ def test_a_server_that_takes_long_to_stop_and_never_restarts_is_still_updated(
     assert "Waiting until localm 1 has stopped..." in said, said
     started = [s for s in _starts(update) if s["by_update"] == ID]
     assert [s["VERSION"] for s in started] == ["2"], _starts(update)
+
+
+@pytest.mark.parametrize("relaunch", [True, False])
+def test_a_server_update_says_each_step_once_and_in_order(update, monkeypatch, relaunch):
+    """The lines a server-mode update shows in its window, from the hand-off to the
+    outcome: each step once, in the order it happens. "Starting" is said only when the
+    update starts localm itself; the check of the new version says what it does; without
+    a command line to start localm the update says how the user starts it, and never
+    "Starting" before that."""
+    from localm.update_mechanism import job
+    monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+    monkeypatch.setattr(applier, "SAY_WAIT_S", 1000.0, raising=False)
+    port = _free_port()
+    _hold(update)
+    said: list = []
+    monkeypatch.setattr(applier.restoring, "say", said.append)
+    try:
+        with job.Lock(update.root) as lock:
+            job.start(lock, ID, old="1", new="2")
+            run = applier.Applier(
+                update.root, ID, _server_handoff(update, port, "0-0"),
+                relaunch=[sys.executable, "-m", "localm", "serve", str(port)] if relaunch else ())
+            result = run.run(lock)
+    finally:
+        _release(update, port)
+    assert result["state"] == "new", result["note"]
+    steps = ["Replacing the files of localm 1 by those of 2...", "Checking that localm 2 starts...",
+             "Starting localm 2..." if relaunch else
+             "localm 2 is installed; start localm to use it.", "Updated to localm 2."]
+    assert [line for line in said if line in steps] == steps, said
+    assert len(said) == len(set(said)), f"a line is said twice: {said}"
+    if not relaunch:
+        assert not [line for line in said if line.startswith("Starting")], said
 
 
 def test_a_process_that_does_not_end_when_asked_is_ended_harder_and_the_update_goes_on(

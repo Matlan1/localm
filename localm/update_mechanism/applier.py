@@ -302,7 +302,7 @@ class Applier:
                     mover.write_plan(self.root, self.id, gate)
                     mover.forward(self.root, self.id, gate, ask=ask)
             job.advance(lock, job.STARTING)
-            self.say(f"Starting localm {h['new']}...")
+            self.say(f"Checking that localm {h['new']} starts...")
             why = steps_probe.probe(steps_update.steps_packages.python_in(self.root / ".venv"),
                                     self.root, version=h["new"], home=self.home, env=self.env,
                                     update_id=self.id, older=self.older)
@@ -426,6 +426,7 @@ class Applier:
         number = procs._number(start)
         if number is None or sys.platform != "win32":
             return
+        said = False
         while True:
             table = procs._table()
             children = procs._children(table)
@@ -442,6 +443,10 @@ class Applier:
                 todo.extend(c for c in children.get(p, ()) if procs._proven(p, c, table))
             if not found:
                 return
+            if not said:
+                said = True
+                self.say(f"Ending what localm {self.h['old']} restarted into (pid "
+                         + ", ".join(str(p) for p in found) + ")...")
             for p in reversed(found):
                 procs._end(procs.Entry(p, procs._text(table[p][1]), "restart"), True)
             time.sleep(0.1)
@@ -641,6 +646,9 @@ class Applier:
             waiting = restoring._waiting(self.root, running)
             ours = [e for e in running if e.pid in self._restarted(running) & waiting
                     and e.pid != os.getpid()]
+            if ours:
+                self.say(f"Ending what localm {self.h['old']} restarted into (pid "
+                         + ", ".join(str(e.pid) for e in ours) + ")...")
             while ours:
                 for entry in ours:
                     for e in [*procs.descendants(entry, self.proot), entry]:
