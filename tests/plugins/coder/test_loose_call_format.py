@@ -1422,12 +1422,12 @@ def test_a_cut_off_call_after_broken_ones_still_gets_its_chance(tmp_path):
     assert backend.calls[-1][1]["max_tokens"] == 200
 
 
-def test_the_limit_is_raised_once_and_only_for_the_run(tmp_path):
+def test_the_limit_is_raised_at_each_cut_and_only_for_the_run(tmp_path):
     backend = _Backend([HALF_XML, HALF_XML, "I could not write it.", "Hello."])
     agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False)
     agent.run_task("write big.py")
     agent.run_task("say hello")
-    assert [kw["max_tokens"] for _m, kw in backend.calls][:3] == [100, 200, 200]
+    assert [kw["max_tokens"] for _m, kw in backend.calls][:3] == [100, 200, 400]
     assert backend.calls[-1][1]["max_tokens"] == 100
 
 
