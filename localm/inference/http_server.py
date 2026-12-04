@@ -6594,7 +6594,8 @@ def _do_restart(*, port: Optional[int] = None,
 
 def _hand_off_update(prepared, port: Optional[int]) -> None:
     """Hand the prepared update over (``updater_handoff.hand_off``) and mark the coming
-    re-exec as the process that goes on with it. When that fails, the update is
+    re-exec as this server's at the gate, where the applier ends it before it starts the
+    new version with this server's command line. When that fails, the update is
     discarded, the reason is written where Settings shows it, and the restart loads
     this version again."""
     from localm import updater_handoff

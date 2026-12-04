@@ -5,7 +5,8 @@ this install runs, and hand the update over to that program (``update_mechanism.
 
 :func:`prepare` changes nothing of the install. :func:`hand_off` is the last act of the
 process that starts the update: the applier holds the update from then on, and this
-process restarts (a server) or exits (``localm update``). A build that ships no applier
+process stops (a server, which the applier then starts again) or exits (``localm
+update``). A build that ships no applier
 (an older release) is installed by a copy of this build's applier
 (``update_mechanism.applier.is_older``).
 """
@@ -57,7 +58,8 @@ class Prepared:
     #: Files the user edited that the update replaces.
     edited: list = field(default_factory=list)
     notes: list = field(default_factory=list)
-    #: ``{"host", "port", "scheme"}`` of the server that restarts into the update.
+    #: ``{"host", "port", "scheme"}`` of the server that hands the update over, where the
+    #: applier checks the new version it starts with that server's command line.
     watch: Optional[dict] = None
     #: ``{key: {"url", "token"}}`` of the other servers of this install that restart into
     #: the update (:func:`restart_servers`); their entries in :attr:`processes` carry
@@ -445,8 +447,9 @@ def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[
     """Start the applier of *prepared* and return once it holds the update (its record
     is written) and the other servers were asked to restart (:func:`restart_servers`).
     *confirmed* are the keys of the processes the user agreed to end or restart.
-    *mode* ``server``: this server restarts next (*watch* is ``{"host", "port",
-    "scheme"}``, *relaunch* its command line); ``command``: this process exits with
+    *mode* ``server``: this server stops next, and the applier ends what it restarts
+    into and starts the new version with *relaunch*, its command line (*watch* is
+    ``{"host", "port", "scheme"}``); ``command``: this process exits with
     :data:`HANDED_OFF`; with *ask*, the user at its terminal is asked "Try again" or
     "Cancel" about a file another program holds or a process that does not end. Raises
     LocalmError with the update discarded."""
