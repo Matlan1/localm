@@ -394,3 +394,29 @@ def test_a_package_file_the_user_edited_is_kept_when_the_update_ends(bench):
     assert _result(bench.run(step, top))["done"]
     kept = [p for p in top.rglob("edited") if ".localm-kept" in p.parts]
     assert [p.read_text() for p in kept] == ["edited by the user"]
+
+
+def _one_time(top: Path) -> None:
+    """Give every file below *top* the same modification time, as two files written
+    within one tick of the clock have."""
+    for folder, _dirs, names in os.walk(top):
+        for name in names:
+            path = Path(folder) / name
+            if not path.is_symlink():
+                os.utime(path, ns=(10**18, 10**18))
+
+
+@pytest.mark.parametrize("bench", ["uv", "runtime", "comfyui-tree"], indirect=True)
+def test_files_of_one_size_and_time_are_told_apart_by_content(bench):
+    step, top = bench.build("one-time")
+    old = tree(top)
+    _one_time(top)
+    failed = _result(bench.run(step, top, fail=True))
+    assert not failed["done"]
+    assert tree(top) == old
+    path = Path(top / step.kinds["changed"])
+    stated = disk.with_copy(path, disk.quick_identity(path))
+    path.write_bytes(b"new")
+    os.utime(path, ns=(stated["mtime_ns"],) * 2)
+    assert path.stat().st_size == stated["size"]
+    assert not disk.same(path, stated)
