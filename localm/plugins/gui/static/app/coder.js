@@ -1947,7 +1947,6 @@ $("session-select").onchange = () => activateSession($("session-select").value);
 $("session-new").onclick = () => {
   populateSetupModels();
   showCoderUI(false);
-  $("coder-bar").classList.add("open");   // keep the bar so sessions stay reachable
 };
 // R17: the open-sessions rail's "+" mirrors the bar's "+ new".
 if ($("coder-new-session")) $("coder-new-session").onclick = () => $("session-new").click();

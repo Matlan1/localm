@@ -47,3 +47,19 @@ test("R17: the rail shows an empty state when there are no sessions at all", () 
   // The rail lists both open and past sessions, so the empty state covers both.
   assert.match(list.textContent, /No sessions yet/);
 });
+
+test("the rail's + with no session open shows the start form without the session bar", () => {
+  const { window } = loadApp();
+  window.document.getElementById("coder-new-session").click();
+  assert.equal(window.document.getElementById("coder-setup").style.display, "block");
+  assert.ok(!window.document.getElementById("coder-bar").classList.contains("open"),
+    "no session runs, so the bar with a session's controls stays closed");
+});
+
+test("the rail's + with sessions open keeps the bar, so they stay reachable", () => {
+  const { window } = loadApp();
+  seedTwo(window);
+  window.document.getElementById("coder-new-session").click();
+  assert.equal(window.document.getElementById("coder-setup").style.display, "block");
+  assert.ok(window.document.getElementById("coder-bar").classList.contains("open"));
+});
