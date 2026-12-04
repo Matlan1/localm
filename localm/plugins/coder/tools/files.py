@@ -127,6 +127,56 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
     return None
 
 
+# Most lines of a Python file listed as not parsing in one syntax warning.
+_FAILING_LINES_LIMIT = 8
+
+
+def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
+                          ) -> list[tuple[int, str]]:
+    """``(line number, line text)`` of up to *limit* lines of the Python source
+    *text* that do not parse, in file order. Each failing line is replaced by
+    ``pass`` at its own indentation and the text parsed again. The list ends at
+    the first parse, at an error that names no new line, and at an indentation
+    error after the first line (one the replacement itself can cause). Never
+    raises."""
+    original = text.split("\n")
+    lines = list(original)
+    found: list[tuple[int, str]] = []
+    while len(found) < limit:
+        try:
+            compile("\n".join(lines), "<syntax check>", "exec")
+            break
+        except SyntaxError as e:
+            number = e.lineno
+            if (not number or not 1 <= number <= len(lines)
+                    or any(n == number for n, _ in found)
+                    or (found and isinstance(e, IndentationError))):
+                break
+            found.append((number, original[number - 1]))
+            line = lines[number - 1]
+            lines[number - 1] = line[:len(line) - len(line.lstrip())] + "pass"
+        except (ValueError, RecursionError, MemoryError):
+            break
+    return found
+
+
+def _failing_lines_note(path: Path, text: str) -> str:
+    """For a ``.py`` *path*: the lines of *text* that do not parse, each with its
+    number and its text, as lines to append to a syntax warning; "" for any
+    other file type or when no line can be named."""
+    if path.suffix.lower() != ".py":
+        return ""
+    found = _python_failing_lines(text)
+    if not found:
+        return ""
+    head = ("These lines do not parse; fix every one of them in one change:"
+            if len(found) > 1 else "This line does not parse:")
+    rows = [f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in found]
+    more = ("" if len(found) < _FAILING_LINES_LIMIT
+            else f"\n  (the first {_FAILING_LINES_LIMIT}; there may be more)")
+    return "\n" + head + "\n" + "\n".join(rows) + more
+
+
 def _syntax_warning(path: Path, before: Optional[str], after: str,
                     change: str) -> Optional[str]:
     """The syntax warning for *path* holding *after* (``_verify_syntax``), or
@@ -135,11 +185,12 @@ def _syntax_warning(path: Path, before: Optional[str], after: str,
     this error, the warning says so and where it is now, so the model fixes the
     old fault and not the lines it just wrote."""
     warn = _verify_syntax(path, after)
-    if not warn or before is None or not before.strip():
+    if not warn:
         return warn
-    old = _verify_syntax(path, before)
+    old = (_verify_syntax(path, before)
+           if before is not None and before.strip() else None)
     if not old or re.sub(r"\d+", "N", old) != re.sub(r"\d+", "N", warn):
-        return warn
+        return warn + _failing_lines_note(path, after)
     where = ""
     m = _ERROR_LINE_RE.search(warn)
     lines = after.split("\n")
