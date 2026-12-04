@@ -2895,8 +2895,10 @@ ws     ::= [ \t\n\r]*
         limit = getattr(self, "_reply_limit", None)
         if isinstance(limit, int) and not isinstance(limit, bool):
             current = kw.get("max_tokens")
-            own = isinstance(current, int) and not isinstance(current, bool)
-            kw["max_tokens"] = max(current, limit) if own else limit
+            if isinstance(current, int) and not isinstance(current, bool):
+                kw["max_tokens"] = max(current, limit)
+            else:
+                kw["max_tokens"] = limit
         native = getattr(getattr(self, "backend", None), "native_tools", False) is True
         defs = getattr(self, "_native_tool_defs", None)
         if native and defs is not None and "tool_defs" not in kw:
