@@ -51,8 +51,13 @@ def watch_factory():
         w.stop()
 
 
-def _hold_gil_in_json_dumps():
-    rows = [[0.123456789] * 384 for _ in range(12000)]
+def _json_rows():
+    """The input :func:`_hold_gil_in_json_dumps` encodes, built before its thread starts
+    so that the thread holds the GIL only inside ``json.dumps``."""
+    return [[0.123456789] * 384 for _ in range(12000)]
+
+
+def _hold_gil_in_json_dumps(rows):
     t0 = time.perf_counter()
     json.dumps(rows)
     return time.perf_counter() - t0
@@ -75,7 +80,8 @@ class _timespec(ctypes.Structure):
 def test_a_gil_held_in_a_c_call_is_recorded_with_its_frame(watch_factory):
     w = watch_factory()
     took = []
-    t = threading.Thread(target=lambda: took.append(_hold_gil_in_json_dumps()))
+    rows = _json_rows()
+    t = threading.Thread(target=lambda: took.append(_hold_gil_in_json_dumps(rows)))
     t.start()
     t.join()
     assert took[0] > 1.5 * _THRESHOLD, f"json.dumps took only {took[0]:.2f} s"
@@ -165,7 +171,7 @@ def test_stop_cancels_the_armed_dump(watch_factory, tmp_path):
 def test_the_trace_sink_receives_the_raw_dump(watch_factory):
     got = []
     w = watch_factory(trace_sink=got.append)
-    t = threading.Thread(target=_hold_gil_in_json_dumps)
+    t = threading.Thread(target=_hold_gil_in_json_dumps, args=(_json_rows(),))
     t.start()
     t.join()
     assert _wait_for(lambda: w.records())
@@ -244,7 +250,8 @@ def test_a_gil_stall_names_the_loop_thread_first_not_the_busiest_guess(watch_fac
     got = []
     try:
         w = watch_factory(loop_thread=loop.ident, trace_sink=got.append)
-        t = threading.Thread(target=_hold_gil_in_json_dumps, name="gil-holder")
+        t = threading.Thread(target=_hold_gil_in_json_dumps, args=(_json_rows(),),
+                             name="gil-holder")
         t.start()
         t.join()
         assert _wait_for(lambda: w.records())
