@@ -94,6 +94,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - The coder's whitespace-tolerant edit no longer doubles a line's indentation, and the diff on an approval card no longer glues lines together when a file has no trailing newline.
 - The coder's refusal of an edit that would break Python now names what to fix instead of always suggesting indentation and brackets.
 - Coder: a refused `write_file` names call markup that ended up in the content, a `patch_file` that does not match shows the file's real lines and what differs, a call's leftover closing tag no longer shows in the reply, and a syntax warning says when the error was already in the file.
+- Coder: a reply that calls a tool that does not exist now gets a correction naming the available tools instead of ending as the answer or a "could not parse" note, and the call no longer shows in the feed; a stuck run is first told it is looping and how to change course before any circuit breaker stops it, a change that keeps failing with successful calls in between is caught too, and reading an unchanged file again returns a short note with its open error instead of the whole file.
 ## [0.3.4] - 2026-11-26
 
 ### Added

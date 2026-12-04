@@ -797,7 +797,7 @@ class TestTurnBudgetEscalation:
 
         budget_msgs = [
             m for m in agent._messages
-            if m["role"] == "user" and "[turn budget]" in str(m.get("content", ""))
+            if m["role"] == "user" and "If you are stuck" in str(m.get("content", ""))
         ]
         assert len(budget_msgs) == 1
 
