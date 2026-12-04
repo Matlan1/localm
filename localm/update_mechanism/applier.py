@@ -625,9 +625,10 @@ class Applier:
             except OSError as e:
                 raise Abandoned(str(e)) from None
             if left:
-                # One that reached the gate meanwhile goes on with the update.
+                # One that reached the gate meanwhile goes on with the update; this
+                # process and its window are spared, as end_others spares them.
                 try:
-                    spared = set(spare(procs.list(self.proot)))
+                    spared = set(spare(procs.list(self.proot))) | self._mine(procs, procs._table())
                 except OSError as e:
                     raise Abandoned(str(e)) from None
                 left = [e for e in left if e.pid not in spared]

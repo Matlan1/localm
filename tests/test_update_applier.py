@@ -751,7 +751,7 @@ def test_a_process_that_does_not_end_when_asked_is_ended_harder_and_the_update_g
     asked it (here a stand-in that never ends it and returns it while it runs, as a
     process that ignores every polite stop is left): it is ended with what it started by
     the end that cannot be refused, and the update completes instead of failing."""
-    other, entry = _stay(update)
+    other, entry = _orphan(update)
     key = f"{entry.pid}-{entry.start}"
     real = applier.shared.also
     procs = real("procs")
