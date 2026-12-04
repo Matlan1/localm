@@ -2893,8 +2893,12 @@ ws     ::= [ \t\n\r]*
                 kw["grammar_lazy"] = True
             self._reply_grammar = (self.tool_format.name, len(triggers or ()) > 1)
         limit = getattr(self, "_reply_limit", None)
-        if isinstance(limit, int) and isinstance(kw.get("max_tokens"), int):
-            kw["max_tokens"] = max(kw["max_tokens"], limit)
+        if isinstance(limit, int) and not isinstance(limit, bool):
+            current = kw.get("max_tokens")
+            if isinstance(current, int) and not isinstance(current, bool):
+                kw["max_tokens"] = max(current, limit)
+            else:
+                kw["max_tokens"] = limit
         native = getattr(getattr(self, "backend", None), "native_tools", False) is True
         defs = getattr(self, "_native_tool_defs", None)
         if native and defs is not None and "tool_defs" not in kw:

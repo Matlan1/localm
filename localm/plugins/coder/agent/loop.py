@@ -892,6 +892,8 @@ class _LoopMixin:
         def _is_context_overflow(self, error: Exception) -> bool: ...
         def _prompt_tokens_estimate(self) -> int: ...
         def _known_ctx_window(self) -> int | None: ...
+        def _compact_to(self, target_tokens: int, window: int, *,
+                        summarise: bool = True) -> bool: ...
 
         _loose_answers: dict
         _loose_unasked: dict
@@ -928,6 +930,11 @@ class _LoopMixin:
 
         _max_tokens_explicit: bool | None
         _reply_limit: int | None
+        _cut_raised_limit: bool
+        _reply_limit_before: int | None
+        _reply_ceiling: str
+        _reply_usage: dict
+        backend: Any
         _writing_commands: int
         _files_read: set
         _shell_baseline_captured: bool
@@ -1184,6 +1191,9 @@ class _LoopMixin:
         self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
         self._reply_limit = None           # per-run: see _raise_reply_limit
+        self._reply_limit_before = None
+        self._reply_ceiling = ""
+        self._reply_usage = {}
         self._disarm_forced_call()
         self._files_read = set()           # per-run
         start_turns = self._turns          # turns used by *this* task only
@@ -1327,15 +1337,21 @@ class _LoopMixin:
                 self._call_flood_reason = ""
                 self._invented_stop = False
                 self._reply_finish = ""
+                self._reply_usage = {}
                 try:
                     response = self._call_llm(messages, interactive=interactive)
                 except (CoderServerError, ContextCapacityExceededError) as e:
+                    if (not isinstance(e, CoderServerLostError)
+                            and self._reply_limit_refused(e)):
+                        self._add_user(self._reply_limit_step_back(e, interactive))
+                        continue
                     if (isinstance(e, CoderServerLostError)
                             or not self._is_context_overflow(e)):
                         raise
                     final_response = self._context_overflow_end(e, interactive)
                     self._last_run_ok = False
                     break
+                self._reply_usage = self._backend_usage()
                 # One-shot: the forcing grammar applies only to the turn the
                 # ladder armed it for. Cleared here, next to the single call that
                 # consumes it, so no later path inherits a constrained sampler.
@@ -1516,8 +1532,10 @@ class _LoopMixin:
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
-                    st.partial_notice_count += 1
                     result_blocks.append(self._cut_off_note(cut_off, interactive))
+                    # A cut that grew the limit within a known window does not count toward the cap.
+                    if not self._cut_raised_limit:
+                        st.partial_notice_count += 1
                 elif as_command or looks_like_tool_attempt(leftover, tool_names):
                     if st.partial_notice_count < _MAX_TOOL_REPAIRS:
                         st.partial_notice_count += 1
@@ -1905,23 +1923,138 @@ class _LoopMixin:
                                 schemas=self._call_schemas())
                 or ("tool" if call_head_fragment(text) else ""))
 
-    def _raise_reply_limit(self) -> int:
-        """Double this run's reply limit, once, when the limit in force was
-        filled in by default. Returns the limit in force now, 0 when the run
-        has none of its own."""
+    def _backend_usage(self) -> dict:
+        """A copy of the token counts the backend reported for its last call
+        (``backend.last_usage``), {} when it reported none."""
+        usage = getattr(self.backend, "last_usage", None)
+        return dict(usage) if isinstance(usage, dict) else {}
+
+    def _reply_count(self, key: str) -> int:
+        """The positive token count *key* the backend reported for the reply
+        the loop read last (``_reply_usage``, taken right after that call, so
+        a later side call does not change it), 0 when it reported none."""
+        usage = getattr(self, "_reply_usage", None)
+        n = usage.get(key) if isinstance(usage, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+    def _reply_limit_refused(self, error: Exception) -> bool:
+        """True when *error* is the model server refusing a request whose
+        reply limit this run raised (a max_tokens over the model's output
+        limit, or a prompt plus reply over its context window), until a
+        refusal has set ``_reply_ceiling``. A localm refusal of the prompt
+        alone (``ContextCapacityExceededError``, "has outgrown the model's")
+        is not one: a localm engine fits the reply limit to the window."""
+        if not isinstance(self._reply_limit, int) or self._reply_ceiling:
+            return False
+        if isinstance(error, ContextCapacityExceededError):
+            return False
+        text = str(error).lower()
+        if "has outgrown the model's" in text:
+            return False
+        return (self._is_context_overflow(error) or "max_tokens" in text
+                or "max_completion_tokens" in text or "output tokens" in text)
+
+    def _reply_limit_step_back(self, error: Exception, interactive: bool) -> str:
+        """Put the reply limit back to what it was before the last raise,
+        keep it there for the rest of the run (``_reply_ceiling``), and
+        return the note that tells the model to split the work."""
+        refused = self._reply_limit
+        self._reply_limit = self._reply_limit_before
+        before = self._reply_limit_in_force()
+        self._reply_ceiling = (f"the model server refused a reply limit of {refused} "
+                               "tokens")
+        self._audit.notice("reply_limit_refused",
+                           f"the server refused a reply limit of {refused} tokens: {error}")
+        self._emit("info", text=(f"the model server refused a reply limit of {refused} "
+                                 f"tokens; it stays at {before or 'its default'}"))
+        if interactive:
+            _agent.print_warning(
+                f"  The model server refused a reply limit of {refused} tokens, so "
+                "the model was told to write in smaller steps.")
+        limit = f" One reply can be at most {before} tokens long." if before else ""
+        return ("[tool-call format] The model server refused a reply as long as "
+                f"{refused} tokens, so the reply limit is back where it was.{limit} "
+                "Do not send the same long call again: do it in smaller steps, each "
+                "one a complete call. For a long file, write the first part with "
+                "write_file, then add each next part with edit_file.")
+
+    def _reply_limit_in_force(self) -> int:
+        """The reply limit the reply just read was made under: this run's
+        raised limit, else the run's own max_tokens, else the length the
+        backend reported for that reply, else the server's default
+        (``max_tokens`` in the localm config); 0 when none is known."""
+        if isinstance(self._reply_limit, int):
+            return self._reply_limit
         current = self.gen_kwargs.get("max_tokens")
-        if not isinstance(current, int) or isinstance(current, bool):
+        if isinstance(current, int) and not isinstance(current, bool) and current > 0:
+            return current
+        used = self._reply_count("completion_tokens")
+        if used:
+            return used
+        try:
+            from localm.config import load_config
+            default = load_config().get("max_tokens")
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.warning("coder: the default reply limit could not be read: %r", exc)
             return 0
-        if self._reply_limit is None and self._max_tokens_explicit is False:
-            self._reply_limit = current * 2
-        return max(current, self._reply_limit or 0)
+        if isinstance(default, int) and not isinstance(default, bool) and default > 0:
+            return default
+        return 0
+
+    def _raise_reply_limit(self) -> tuple[int, str, bool]:
+        """Double this run's reply limit after a reply the limit cut in the
+        middle of a call, up to the room the context window leaves for a
+        reply. When the window leaves too little room, the history is first
+        compacted to make it (``_compact_to``). The window is the backend's
+        reported one (``_known_ctx_window``), else the one a reply that
+        stopped short of its limit met (its prompt plus its length).
+
+        Returns ``(limit, ceiling, measured)``. *limit* is the new limit, 0
+        when it did not grow; *ceiling* then names the window that leaves no
+        more room, "" when the limit is one the caller set (a max_tokens given
+        with ``max_tokens_explicit`` not False) or no limit is known.
+        *measured* is True when the new limit was checked against a known
+        window and prompt length, False when the backend reported neither."""
+        before = self._reply_limit_in_force()
+        current = self.gen_kwargs.get("max_tokens")
+        if not before or (current is not None and self._max_tokens_explicit is not False):
+            return 0, "", False
+        if self._reply_ceiling:
+            return 0, self._reply_ceiling, True
+        want = before * 2
+        prompt = self._reply_count("prompt_tokens")
+        used = self._reply_count("completion_tokens")
+        window = self._known_ctx_window()
+        if window is None and prompt and used and used < before:
+            window = prompt + used
+        if window is not None and not prompt:
+            prompt = self._prompt_tokens_estimate()
+        if window is not None and prompt:
+            if prompt + want > window:
+                if self._compact_to(max(1, window - want), window):
+                    prompt = min(prompt, self._prompt_tokens_estimate())
+            want = min(want, window - prompt)
+            if want <= before:
+                return 0, (f"this model's {window}-token context window holds "
+                           f"{prompt} tokens of conversation, which leaves no "
+                           "room for a longer reply"), True
+        self._reply_limit_before = self._reply_limit
+        self._reply_limit = want
+        return want, "", window is not None and bool(prompt)
 
     def _cut_off_note(self, name: str, interactive: bool) -> str:
         """Tell the model, and the person, that the reply ended in the middle of
         a call to *name*. A reply stopped because the call kept repeating
         (the guard's recorded reason) gets its own note and keeps the limit:
         more room would only let the same loop run longer. The reason is the
-        one the stream guard recorded for the reply just read."""
+        one the stream guard recorded for the reply just read.
+
+        A reply the length limit cut raises the limit (``_raise_reply_limit``)
+        and asks for the same call again; only when it cannot grow is the
+        model told to split the work. Sets ``_cut_raised_limit`` to whether
+        the limit grew within a known window."""
+        self._cut_raised_limit = False
         ran_away = getattr(self, "_runaway_reason", "")
         if ran_away:
             self._audit.notice("call_runaway",
@@ -1954,24 +2087,38 @@ class _LoopMixin:
                     "that call was NOT run. The reply limit is unchanged. Write the "
                     "call whole, with no turn marker or role name inside it, and "
                     "end the reply right after it.")
-        before = self._reply_limit or self.gen_kwargs.get("max_tokens")
-        now = self._raise_reply_limit()
-        limit = (f" One reply can be at most {before} tokens long."
-                 if isinstance(before, int) else "")
-        raised = ""
-        if now and isinstance(before, int) and now > before:
-            raised = f" The limit is {now} tokens from here on."
+        before = self._reply_limit_in_force()
+        now, ceiling, measured = self._raise_reply_limit()
+        self._cut_raised_limit = bool(now) and measured
         self._audit.notice("call_cut_off",
                            f"the reply ended in the middle of a {name} call")
+        head = ("[tool-call format] Your reply ended in the middle of the "
+                f"{name} call, before it was complete, so that call was NOT run.")
+        if now:
+            self._audit.notice("reply_limit_raised",
+                               f"the reply limit grew from {before} to {now} tokens")
+            self._emit("info", text=(
+                f"the reply ended in the middle of a {name} call, so it was not "
+                f"run; the reply limit grew to {now} tokens and the model sends "
+                "it again"))
+            if interactive:
+                _agent.print_warning(
+                    f"  The reply ended in the middle of a {name} call, so it was "
+                    f"not run. The reply limit is now {now} tokens and the model "
+                    "was told to send it again.")
+            return (f"{head} One reply could be at most {before} tokens long; the "
+                    f"limit is {now} tokens from here on. Send the same {name} call "
+                    "again, whole, as one complete call.")
         self._emit("info", text=(
             f"the reply ended in the middle of a {name} call, so it was not run"))
         if interactive:
             _agent.print_warning(
                 f"  The reply ended in the middle of a {name} call, so it was "
                 "not run. The model was told.")
-        return ("[tool-call format] Your reply ended in the middle of the "
-                f"{name} call, before it was complete, so that call was NOT run."
-                f"{limit}{raised} Do not send the same long call again: do it in "
+        why = (f": {ceiling}" if ceiling else
+               " (the limit this run was given)" if before else "")
+        limit = f" One reply can be at most {before} tokens long{why}." if before else ""
+        return (f"{head}{limit} Do not send the same long call again: do it in "
                 "smaller steps, each one a complete call. For a long file, write "
                 "the first part with write_file, then add each next part with "
                 "edit_file.")
@@ -2069,9 +2216,11 @@ class _LoopMixin:
         # smaller steps, not another format.
         cut_off = self._unfinished_call(response, tool_names) if attempt else ""
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
-            st.cut_off_count += 1
             self._add_assistant(response)
             self._add_user(self._cut_off_note(cut_off, interactive))
+            # A cut that grew the limit within a known window does not count toward the cap.
+            if not self._cut_raised_limit:
+                st.cut_off_count += 1
             return (False, "")
         if (
             not cut_off
