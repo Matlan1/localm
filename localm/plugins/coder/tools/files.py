@@ -369,6 +369,8 @@ def _plan_write(cwd: Path, path: str, content: str):
         except Exception:
             before = ""
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    if existed and before == content:
+        return f"{rel} already holds exactly this content: nothing changed"
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
         return _write_refusal(rel, existed, broken, content)
@@ -1258,6 +1260,9 @@ def _plan_patch(cwd: Path, path: str, diff: str):
         return str(e)
     except Exception as e:
         return f"Unexpected patch error: {e}"
+    if patched == original:
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+        return f"Patch NOT applied - the patch changes nothing in {rel}"
     broken = _broken_by_edit(p, original, patched)
     if broken:
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
@@ -1943,6 +1948,7 @@ def tool_search_replace(
 
     oversized: list[str] = []   # skipped by the size cap, reported not silenced
     guarded: list[str] = []     # localm's own keys or settings, never read or written
+    unchanged: list[str] = []   # matched, but the replacement gives the same text
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
         if _data_guard.protected_file(fp, targets=guard_targets):
@@ -1991,6 +1997,9 @@ def tool_search_replace(
             rel = fp.relative_to(cwd)
         except ValueError:
             rel = fp
+        if new_text == text:
+            unchanged.append(str(rel))
+            continue
         if _restricted and (
                 unwritable_component(rel.parts) is not None
                 or unwritable_file_name(fp.name)
@@ -2053,6 +2062,11 @@ def tool_search_replace(
         if locked:
             return ToolResult.error(
                 f"search_replace changed nothing.{locked_note}{oversized_note}{unreadable_note}")
+        if unchanged:
+            return ToolResult.error(
+                "search_replace changed nothing: the replacement gives the same text "
+                f"as the matches in {', '.join(unchanged[:20])}"
+                f"{oversized_note}{unreadable_note}")
         return ToolResult.success(
             f"No matches for pattern '{pattern}'.{oversized_note}{unreadable_note}",
             summary="search_replace - 0 matches",
