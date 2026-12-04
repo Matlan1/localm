@@ -6,9 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -20,6 +22,8 @@ DRIVER = REPO / "tests" / "_update_mechanism_driver.py"
 PYTHON: str = getattr(sys, "_base_executable", None) or sys.executable
 UPDATE_ID = "0123456789abcdef0123456789abcdef"
 NO_WINDOW = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+#: The exit status of a driver that ended itself at its point.
+KILLED = int(signal.SIGTERM) if os.name == "nt" else -int(signal.SIGKILL)
 
 #: A release before and after, file by file: changed, unchanged, added, removed, a
 #: folder that goes, a folder that comes, a file that becomes a folder and back, a
@@ -160,10 +164,18 @@ def run(argv: list, **kw) -> subprocess.CompletedProcess:
 
 
 def drive(run_dir: Path, job: dict, kill_at: int) -> subprocess.CompletedProcess:
-    """Run the driver with the applier at *run_dir* on *job*."""
-    path = Path(job["root"]).with_name("job-spec.json")
-    path.write_text(json.dumps(job), encoding="utf-8")
-    return run([DRIVER, run_dir, path, kill_at])
+    """Run the driver with the applier at *run_dir* on *job*, from a file of the job
+    that no other call of this shares. Given a point (*kill_at* 0 or more), the driver
+    must end killed at it, not on an error of its own."""
+    fd, path = tempfile.mkstemp(prefix="job-spec-", suffix=".json", dir=Path(job["root"]).parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(job, f)
+        done = run([DRIVER, run_dir, path, kill_at])
+    finally:
+        os.unlink(path)
+    assert kill_at < 0 or done.returncode == KILLED, (kill_at, done.returncode, done.stderr)
+    return done
 
 
 def each(points: int, one) -> list:

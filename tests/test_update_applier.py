@@ -67,9 +67,14 @@ if args[:1] == ['update']:
                              say=lambda t: print(t, file=sys.stderr))
     sys.exit(_update_parent.HANDED_OFF)
 said = {'localm': localm.__version__, 'part': part.V, 'VERSION': version, 'argv': args,
+        'cwd': os.getcwd(),
         'during': os.path.exists(os.path.join(root, '.localm-update', 'job.json')),
         'restarted_from': os.environ.get('LOCALM_RESTARTED_FROM')}
 print('STARTED ' + json.dumps(said), flush=True)
+os.makedirs(os.path.join(root, 'home'), exist_ok=True)
+with open(os.path.join(root, 'home', 'started.jsonl'), 'a') as f:
+    f.write(json.dumps({**said, 'pid': os.getpid(), 'role': os.environ.get('TEST_ROLE'),
+                        'by_update': os.environ.get('LOCALM_UPDATE_STARTED')}) + '\\n')
 if args[:1] == ['serve'] and os.path.exists(os.path.join(root, 'SERVEFAILS')):
     sys.exit(1)
 if args[:1] == ['serve']:
@@ -81,7 +86,13 @@ if args[:1] == ['serve']:
         server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     sys.stdin.read()
+    while os.path.exists(os.path.join(root, 'home', 'HOLD')):
+        __import__('time').sleep(0.1)
 if args[:1] == ['stay']:
+    sys.stdin.read()
+if args[:1] == ['stubborn']:
+    import signal
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
     sys.stdin.read()
 """
 _STEPS = {"format": steps_update.FORMAT, "sync": None, "torch": [], "uv": None, "parts": [],
@@ -506,74 +517,283 @@ def _free_port() -> int:
         return sock.getsockname()[1]
 
 
+def _hold(update) -> None:
+    """Keep each ``serve`` of *update* the update starts running (its input is empty)."""
+    (update.root / "home").mkdir(parents=True, exist_ok=True)
+    (update.root / "home" / "HOLD").write_text("x", encoding="utf-8")
+
+
+def _starts(update) -> list:
+    """What each start of localm in *update* said, in order (``home/started.jsonl``)."""
+    path = update.root / "home" / "started.jsonl"
+    if not path.exists():
+        return []
+    return [json.loads(ln) for ln in path.read_text(encoding="utf-8").splitlines() if ln]
+
+
+def _release(update, port: int) -> None:
+    """Let the servers :func:`_hold` keeps end, and wait until *port* is free."""
+    import socket
+    (update.root / "home" / "HOLD").unlink(missing_ok=True)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        with socket.socket() as sock:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return
+        time.sleep(0.1)
+
+
+def _of_install(update) -> list:
+    """The recorded processes of *update* that run."""
+    from localm import procs
+    return [e for e in procs.list(str(update.root)) if e.recorded]
+
+
 @pytest.mark.parametrize("in_place", [False, True])
 @pytest.mark.parametrize("scheme", ["http", "https"])
-def test_a_server_restarts_into_the_update_and_answers_with_the_new_version(
+def test_the_server_that_hands_the_update_over_is_ended_and_the_new_version_started(
         tmp_path, in_place, scheme):
-    """Server mode: the server that started the update waits at the gate after its
-    restart, is let through at STARTING and must answer ``/whoami`` with the new version.
-    *in_place*: it restarted as the same process (POSIX execv keeps its pid and start
-    time, so it waits under the starter's own key). Over https it uses localm's own
-    certificate; a proxy in the environment is not used for this own loopback address."""
+    """Server mode: the server that started the update stops on its own, *in_place*
+    as a POSIX execv does (it waits at the gate under its own key), else as on Windows,
+    where its re-exec is a new process that waits at the gate naming the update. Neither
+    is let through: both are ended. The update starts the new version itself with the
+    server's command line, through the gate, and it answers ``/whoami`` with the new
+    version. Over https it uses localm's own certificate; a proxy in the environment is
+    not used for this own loopback address."""
     from localm import tls
     update = Update(tmp_path / "inst")
     port = _free_port()
     serve = ["serve", str(port)]
     if scheme == "https":
         serve += list(tls.ensure_cert(tmp_path / "tls"))
-    # In place: a recorded server of the old version enters the gate again in the same
-    # process, as the image a POSIX execv starts does, then runs the new version.
     code = "\n".join([
-        "import os, runpy, sys",
-        *(["import localm", "from localm import procs", "me = procs.current()",
-           "print(f'{me.pid}-{me.start}', flush=True)"] if in_place else []),
+        "import os, subprocess, sys, time",
+        "import localm",
+        "from localm import procs",
+        "me = procs.current()",
+        "print(f'{me.pid}-{me.start}', flush=True)",
         "sys.stdin.readline()",
         *([f"os.environ['LOCALM_UPDATE_PRIMARY'] = {ID!r}", "localm._gate(me)",
-           "for name in [m for m in sys.modules if m.split('.')[0] == 'localm']:",
-           "    del sys.modules[name]"] if in_place else []),
-        f"sys.argv[1:] = {serve!r}",
-        "runpy.run_module('localm', run_name='__main__', alter_sys=True)"])
+           "print('LET THROUGH', flush=True)"] if in_place else [
+            "folder = os.path.join(os.getcwd(), '.localm-update')",
+            f"env = dict(os.environ, LOCALM_UPDATE_PRIMARY={ID!r}, TEST_ROLE='re-exec')",
+            f"next_one = subprocess.Popen([sys.executable, '-m', 'localm', *{serve!r}], env=env,",
+            "                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,",
+            "                            stderr=subprocess.DEVNULL)",
+            "print(next_one.pid, flush=True)",
+            "while not any(n.startswith('waiting-') for n in os.listdir(folder)):",
+            "    time.sleep(0.05)"])])
     server = subprocess.Popen([sys.executable, "-c", code], cwd=str(update.root),
-                              env=update.env(**({} if in_place else {
-                                  "LOCALM_UPDATE_PRIMARY": ID})),
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env=update.env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True, **HIDDEN)
     assert server.stdin is not None and server.stdout is not None
-    starter = server.stdout.readline().strip() if in_place else "0-0"
+    starter = server.stdout.readline().strip()
+    _hold(update)
     proxy = "http://192.0.2.1:9"
-    proc = update.apply(starter=starter,
-                        mode=applier.SERVER,
+    proc = update.apply(starter=starter, mode=applier.SERVER,
                         watch={"host": "127.0.0.1", "port": port, "scheme": scheme},
+                        relaunch=[sys.executable, "-m", "localm", *serve],
                         HTTP_PROXY=proxy, HTTPS_PROXY=proxy, NO_PROXY="")
     server.stdin.write("go\n")
     server.stdin.flush()
     try:
         _, err = proc.communicate(timeout=300)
+        running = _of_install(update)
     finally:
         server.stdin.close()
         out, _ = _end(server)[0]
+        _release(update, port)
     assert proc.returncode == 0, err
     assert update.version() == "2" and update.result()["state"] == "new"
-    assert {_started(out)[k] for k in ("localm", "part", "VERSION")} == {"2"}
+    assert err.count("Starting localm 2...") == 1 and err.count("Checking that localm 2") == 1, err
+    assert "LET THROUGH" not in out, "the server that handed the update over was let through"
+    assert not [s for s in _starts(update) if s["role"] == "re-exec"], (
+        "the server's re-exec was let through", _starts(update))
+    started = [s for s in _starts(update) if s["by_update"] == ID]
+    assert len(started) == 1, _starts(update)
+    assert {started[0][k] for k in ("localm", "part", "VERSION")} == {"2"}
+    assert started[0]["argv"] == serve
+    assert [e.pid for e in running] == [started[0]["pid"]], (running, err)
 
 
-def test_a_server_that_is_gone_before_it_is_started_leaves_the_new_version(update):
-    """The server that waited for the update ended before STARTING: the new version,
-    which passed its own check, stays, and the old one is not started again."""
-    marker = update.root / "home" / "relaunched"
+def _server_handoff(update, port: int, starter: str) -> dict:
+    return {"mode": applier.SERVER, "starter": starter, "confirmed": [],
+            "home": str(update.root / "home"), "old": "1", "new": "2",
+            "watch": {"host": "127.0.0.1", "port": port, "scheme": "http"}}
+
+
+def test_a_server_that_takes_long_to_stop_and_never_restarts_is_still_updated(
+        update, monkeypatch):
+    """The server that handed the update over runs on for longer than the update ever
+    waited for anything, and once it has ended nothing of it comes back to the gate (its
+    restart never happens). The update waits for it without a time limit, says so, then
+    starts the new version itself, which answers."""
+    import threading
+    from localm.update_mechanism import job
+    monkeypatch.setattr(applier, "ARRIVE_S", 0.5)
+    monkeypatch.setattr(applier, "RESTART_S", 0.5)
+    monkeypatch.setattr(applier, "END_S", 0.5)
+    monkeypatch.setattr(applier, "SAY_WAIT_S", 0.5, raising=False)
+    monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+    where = update.root.parent / "where the server ran"
+    where.mkdir()
+    monkeypatch.setenv(applier.SERVER_CWD, str(where))
+    # The small install's localm is found by its path, as a real one is by its venv.
+    monkeypatch.setenv("PYTHONPATH", str(update.root))
+    server, entry = _stay(update)
+    assert server.stdin is not None
     port = _free_port()
-    proc = update.apply(mode=applier.SERVER,
-                        watch={"host": "127.0.0.1", "port": port, "scheme": "http"},
-                        relaunch=[sys.executable, "-c", f"open({str(marker)!r}, 'w')"])
-    server = update.popen("-m", "localm", "serve", str(port), LOCALM_UPDATE_PRIMARY=ID)
-    _waits(update)
-    server.kill()
-    server.communicate()
-    _, err = proc.communicate(timeout=300)
-    time.sleep(1)
-    assert proc.returncode == 0, err
-    assert update.version() == "2" and not marker.exists()
-    assert "the next start of localm runs it" in err
+    _hold(update)
+    said: list = []
+    monkeypatch.setattr(applier.restoring, "say", said.append)
+    stop = threading.Timer(4.0, server.stdin.close)
+    stop.start()
+    begun = time.monotonic()
+    try:
+        with job.Lock(update.root) as lock:
+            job.start(lock, ID, old="1", new="2")
+            run = applier.Applier(update.root, ID,
+                                  _server_handoff(update, port, f"{entry.pid}-{entry.start}"),
+                                  relaunch=[sys.executable, "-m", "localm", "serve", str(port)])
+            result = run.run(lock)
+        took = time.monotonic() - begun
+    finally:
+        stop.cancel()
+        _end(server)
+        _release(update, port)
+    assert result["state"] == "new" and update.version() == "2", result["note"]
+    assert took >= 3.5, f"the update did not wait for the server, {took:.1f} s"
+    assert "Waiting until localm 1 has stopped..." in said, said
+    started = [s for s in _starts(update) if s["by_update"] == ID]
+    assert [s["VERSION"] for s in started] == ["2"], _starts(update)
+    assert os.path.samefile(started[0]["cwd"], where), started
+
+
+def test_a_failure_after_the_new_version_started_ends_it_and_starts_the_old_one(
+        update, monkeypatch):
+    """The new version the update started answers, then the end of the update fails: the
+    update ends that server (a process this program started itself) before the old version
+    is put back, and starts the old version again, which then serves alone."""
+    from localm.update_mechanism import job, mover
+    monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+    port = _free_port()
+    _hold(update)
+
+    def finish(lock, **_kw):
+        raise mover.Refused("the end of the update fails on purpose")
+    monkeypatch.setattr(applier.job, "finish", finish)
+    try:
+        with job.Lock(update.root) as lock:
+            job.start(lock, ID, old="1", new="2")
+            run = applier.Applier(update.root, ID, _server_handoff(update, port, "0-0"),
+                                  relaunch=[sys.executable, "-m", "localm", "serve", str(port)])
+            result = run.run(lock)
+        new = [s for s in _starts(update) if s["by_update"] == ID]
+        alive = [s["pid"] for s in new if any(e.pid == s["pid"] for e in _of_install(update))]
+        deadline = time.monotonic() + 60
+        while not [s for s in _starts(update) if s["VERSION"] == "1"]:
+            assert time.monotonic() < deadline, _starts(update)
+            time.sleep(0.2)
+        old = whoami_version(port)
+    finally:
+        _release(update, port)
+    assert result["state"] == "old" and update.is_old(), result["note"]
+    assert [s["VERSION"] for s in new] == ["2"], _starts(update)
+    assert not alive, f"the new version the update started still runs: {alive}"
+    assert old == "1"
+
+
+def whoami_version(port: int) -> str:
+    """The version the server on *port* answers, once it answers."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            return applier.whoami(f"http://127.0.0.1:{port}/whoami")
+        except (OSError, ValueError):
+            assert time.monotonic() < deadline, "nothing answers"
+            time.sleep(0.2)
+
+
+@pytest.mark.parametrize("relaunch", [True, False])
+def test_a_server_update_says_each_step_once_and_in_order(update, monkeypatch, relaunch):
+    """The lines a server-mode update shows in its window, from the hand-off to the
+    outcome: each step once, in the order it happens. "Starting" is said only when the
+    update starts localm itself; the check of the new version says what it does; without
+    a command line to start localm the update says how the user starts it, and never
+    "Starting" before that."""
+    from localm.update_mechanism import job
+    monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+    monkeypatch.setattr(applier, "SAY_WAIT_S", 1000.0, raising=False)
+    port = _free_port()
+    _hold(update)
+    said: list = []
+    monkeypatch.setattr(applier.restoring, "say", said.append)
+    try:
+        with job.Lock(update.root) as lock:
+            job.start(lock, ID, old="1", new="2")
+            run = applier.Applier(
+                update.root, ID, _server_handoff(update, port, "0-0"),
+                relaunch=[sys.executable, "-m", "localm", "serve", str(port)] if relaunch else ())
+            result = run.run(lock)
+    finally:
+        _release(update, port)
+    assert result["state"] == "new", result["note"]
+    steps = ["Replacing the files of localm 1 by those of 2...", "Checking that localm 2 starts...",
+             "Starting localm 2..." if relaunch else
+             "localm 2 is installed; start localm to use it.", "Updated to localm 2."]
+    assert [line for line in said if line in steps] == steps, said
+    assert len(said) == len(set(said)), f"a line is said twice: {said}"
+    if not relaunch:
+        assert not [line for line in said if line.startswith("Starting")], said
+
+
+def test_a_process_that_does_not_end_when_asked_is_ended_harder_and_the_update_goes_on(
+        update, monkeypatch):
+    """A process the user agreed to end still runs each time ``procs.end_others`` has
+    asked it (here a stand-in that never ends it and returns it while it runs, as a
+    process that ignores every polite stop is left): it is ended with what it started by
+    the end that cannot be refused, and the update completes instead of failing."""
+    other, entry = _orphan(update)
+    key = f"{entry.pid}-{entry.start}"
+    real = applier.shared.also
+    procs = real("procs")
+    calls: list = []
+
+    def end_others(root, **_kw):
+        calls.append(root)
+        return [e for e in procs.list(root) if e.pid == entry.pid]
+
+    procs.end_others = end_others
+    monkeypatch.setattr(applier.shared, "also",
+                        lambda name: procs if name == "procs" else real(name))
+    try:
+        result, _ = _in_process(update, monkeypatch, confirmed=[key])
+        gone = not procs.alive(entry)
+    finally:
+        assert other.stdin is not None
+        other.stdin.close()
+        _end(other)
+    assert result["state"] == "new" and update.version() == "2", result
+    assert gone, "the process that did not end when asked still runs"
+    assert len(calls) >= 2, "nothing looked again after the process was ended harder"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="on Windows every end of a process is the hard one")
+def test_a_process_that_ignores_the_polite_stop_is_ended_and_the_update_goes_on(
+        update, monkeypatch):
+    """A process of localm the user agreed to end ignores SIGTERM: once ``END_S`` has
+    passed it is killed, and the update completes."""
+    from localm import procs
+    monkeypatch.setattr(applier, "END_S", 1.0)
+    mid, entry = _orphan(update, "stubborn")
+    try:
+        result, _ = _in_process(update, monkeypatch, confirmed=[f"{entry.pid}-{entry.start}"])
+        gone = not procs.alive(entry)
+    finally:
+        assert mid.stdin is not None
+        mid.stdin.close()
+    assert result["state"] == "new" and update.version() == "2", result
+    assert gone, "the process that ignored SIGTERM still runs"
 
 
 def _launcher(update):
@@ -900,15 +1120,15 @@ def test_only_a_terminal_command_mode_hand_off_asks(update, monkeypatch):
     assert applier.Applier(update.root, ID, {**h, "ask": True, "mode": applier.SERVER}).ask is None
 
 
-def _orphan(update):
-    """A start of localm in *update* that runs until the input of the returned process
-    ends, started through a process that ends at once: the applier of this test process
-    spares what this process started, the applier of a real update did not start it.
-    Returns ``(that process, the entry)``."""
+def _orphan(update, what: str = "stay"):
+    """A start of localm in *update* (``localm <what>``) that runs until the input of the
+    returned process ends, started through a process that ends at once: the applier of
+    this test process spares what this process started, the applier of a real update did
+    not start it. Returns ``(that process, the entry)``."""
     from localm import procs
     mid = subprocess.Popen(
         [sys.executable, "-c", "import subprocess, sys\n"
-         "subprocess.Popen([sys.executable, '-m', 'localm', 'stay'], "
+         f"subprocess.Popen([sys.executable, '-m', 'localm', {what!r}], "
          "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"],
         cwd=str(update.root), env=update.env(), stdin=subprocess.PIPE, **HIDDEN)
     mid.wait(timeout=60)
@@ -975,10 +1195,12 @@ def test_an_agreed_process_above_a_server_that_restarts_in_place_is_ended(tmp_pa
     applier it started stays its child and what started that server (``localm run``,
     which starts ``localm gui --api-mode``) is above the applier, where
     ``procs.end_others`` spares it. The user agreed to end it: the applier ends it
-    itself and the update goes on. Here the applier is a grandchild of that process."""
+    itself, ends the server that waits at the gate after its re-exec, and starts the new
+    version. Here the applier is a grandchild of that process."""
     import signal
     update = Update(tmp_path / "inst")
     port = _free_port()
+    _hold(update)
     log = tmp_path / "applier.log"
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
     handoff = {"mode": applier.SERVER, "home": str(update.root / "home"), "old": "1",
@@ -994,7 +1216,8 @@ def test_an_agreed_process_above_a_server_that_restarts_in_place_is_ended(tmp_pa
         "handoff['confirmed'] = [f'{me.parent[0]}-{me.parent[1]}']",
         f"with open({str(log)!r}, 'w') as err:",
         f"    proc = subprocess.Popen([sys.executable, '-I', '-S', {str(program)!r}, 'apply',",
-        f"                             {str(update.root)!r}, {ID!r}], stdin=subprocess.PIPE,",
+        f"                             {str(update.root)!r}, {ID!r}, sys.executable, '-m',",
+        f"                             'localm', 'serve', '{port}'], stdin=subprocess.PIPE,",
         "                            stdout=subprocess.PIPE, stderr=err, text=True)",
         "proc.stdin.write(json.dumps(handoff) + '\\n')",
         "proc.stdin.close()",
@@ -1018,12 +1241,13 @@ def test_an_agreed_process_above_a_server_that_restarts_in_place_is_ended(tmp_pa
         while not result.exists():
             assert time.monotonic() < deadline, log.read_text(encoding="utf-8")
             time.sleep(0.2)
-        said = _started(above.stdout.readline())
         try:
             ended = above.wait(timeout=10)
         except subprocess.TimeoutExpired:
             ended = None
+        started = [s for s in _starts(update) if s["by_update"] == ID]
     finally:
+        _release(update, port)
         above.stdin.close()
         if above.poll() is None:
             above.kill()
@@ -1041,7 +1265,8 @@ def test_an_agreed_process_above_a_server_that_restarts_in_place_is_ended(tmp_pa
     assert update.result()["state"] == "new" and update.version() == "2", note
     assert "did not end" not in note, note
     assert ended == -signal.SIGTERM, (ended, note)
-    assert {said[k] for k in ("localm", "part", "VERSION")} == {"2"}
+    assert len(started) == 1, (_starts(update), note)
+    assert {started[0][k] for k in ("localm", "part", "VERSION")} == {"2"}
 
 
 def test_a_record_that_raises_leaves_the_new_version_with_a_note(update, monkeypatch):
@@ -1280,26 +1505,29 @@ def test_a_record_of_the_update_gets_its_values_from_the_environment(monkeypatch
     assert got == [("1", "2", ["k"])]
 
 
-def test_a_server_let_through_that_fails_is_replaced_by_the_old_version(tmp_path):
-    """The new version passed its probe but ends as the real server: the old version is
-    put back and started again with the command line that follows the id."""
+def test_a_new_version_that_ends_with_an_error_as_the_server_is_replaced_by_the_old_one(
+        tmp_path):
+    """The new version passed its probe but ends with an error as the server the update
+    starts: the old version is put back and started again with the command line that
+    follows the id, and the outcome names the exit status."""
     update = Update(tmp_path / "inst", serve_fails=True)
-    marker = update.root / "home" / "relaunched"
     port = _free_port()
+    _hold(update)
     proc = update.apply(mode=applier.SERVER,
                         watch={"host": "127.0.0.1", "port": port, "scheme": "http"},
-                        relaunch=[sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"])
-    server = update.popen("-m", "localm", "serve", str(port), LOCALM_UPDATE_PRIMARY=ID)
+                        relaunch=[sys.executable, "-m", "localm", "serve", str(port)])
     try:
         _, err = proc.communicate(timeout=300)
+        deadline = time.monotonic() + 60
+        while len(_starts(update)) < 2 and time.monotonic() < deadline:
+            time.sleep(0.2)
+        starts = _starts(update)
     finally:
-        _end(server)
-    deadline = time.monotonic() + 30
-    while not marker.exists() and time.monotonic() < deadline:
-        time.sleep(0.2)
+        _release(update, port)
     assert proc.returncode == 1, err
-    assert update.is_old() and marker.exists()
-    assert update.result()["state"] == "old" and "ended right after it started" in err
+    assert update.is_old(), err
+    assert [(s["VERSION"], s["by_update"]) for s in starts] == [("2", ID), ("1", None)], starts
+    assert update.result()["state"] == "old" and "ended before it answered (exit status 1" in err
 
 
 # --------------------------------------------------------------- the check's time
