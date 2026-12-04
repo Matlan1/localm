@@ -451,6 +451,42 @@ test("update: serves the detached .sig signature alongside the .zip asset", asyn
   } finally { restore(); }
 });
 
+test("update: a release that also carries another zip serves its localm build and that build's .sig", async () => {
+  const restore = stubFetch(async (url) => {
+    if (url.includes("/releases?")) {
+      return new Response(JSON.stringify([{
+        tag_name: "v0.3.5", name: "0.3.5", body: "n", published_at: "2026-12-04T00:00:00Z",
+        draft: false, prerelease: false,
+        assets: [
+          { id: 11, name: "fix-0.3.4-update.zip", size: 2765 },
+          { id: 12, name: "fix-0.3.4-update.zip.sig", size: 221 },
+          { id: 13, name: "localm-0.3.5-py3-none-any.whl", size: 5 },
+          { id: 14, name: "localm-0.3.5.zip", size: 18562587 },
+          { id: 15, name: "localm-0.3.5.zip.sig", size: 221 },
+        ],
+      }]), { status: 200 });
+    }
+    if (url.includes("/releases/assets/15")) {
+      return { status: 302, ok: false, headers: { get: (k) =>
+        k.toLowerCase() === "location" ? "https://objects.githubusercontent.com/buildsig" : null } };
+    }
+    if (url.includes("/releases/assets/12")) {
+      return { status: 302, ok: false, headers: { get: (k) =>
+        k.toLowerCase() === "location" ? "https://objects.githubusercontent.com/fixsig" : null } };
+    }
+    if (url === "https://objects.githubusercontent.com/buildsig") return new Response("BuildSig==\n", { status: 200 });
+    if (url === "https://objects.githubusercontent.com/fixsig") return new Response("FixSig==\n", { status: 200 });
+    return new Response("{}", { status: 404 });
+  });
+  try {
+    const r = await worker.fetch(
+      req(undefined, { method: "GET", path: "/update?client=0.3.4", headers: { "X-Localm-Token": "s3cret" } }), ENV_UP);
+    const out = await r.json();
+    assert.equal(out.asset.name, "localm-0.3.5.zip", "the localm build, not the first zip");
+    assert.equal(out.signature, "BuildSig==", "the build's own signature, not the first .sig");
+  } finally { restore(); }
+});
+
 test("update: no .sig asset -> signature is null (the client refuses an unsigned build)", async () => {
   const restore = stubFetch(async (url) => {
     if (url.includes("/releases?")) {
