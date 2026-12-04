@@ -5,6 +5,8 @@ identical, so the model cannot count it as a change it made."""
 
 from __future__ import annotations
 
+import os
+
 from localm.plugins.coder.tools import files
 
 _TEXT = "x = 1\ny = 2\n"
@@ -54,3 +56,11 @@ def test_a_search_replace_that_changes_one_file_reports_only_that_file(tmp_path)
     assert not result.ok
     result = files.tool_search_replace(cwd, "x = 1", "x = 5", glob="*.py")
     assert result.ok and "a.py" in result.output and "b.py" not in result.output
+
+
+def test_a_write_that_only_changes_line_endings_is_a_change(tmp_path):
+    other_endings = b"a\r\nb\r\n" if os.linesep == "\n" else b"a\nb\n"
+    (tmp_path / "a.txt").write_bytes(other_endings)
+    result = files.tool_write_file(tmp_path, "a.txt", "a\nb\n")
+    assert result.ok, result.output
+    assert (tmp_path / "a.txt").read_bytes() == "a\nb\n".replace("\n", os.linesep).encode()

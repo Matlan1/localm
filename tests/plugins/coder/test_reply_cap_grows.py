@@ -141,8 +141,10 @@ def test_a_reply_stopped_short_of_the_limit_met_the_window(tmp_path):
 
 def test_a_limit_the_caller_set_stays(tmp_path):
     for explicit in (None, True):
+        cwd = tmp_path / str(explicit)
+        cwd.mkdir()
         backend = _UsageBackend([HALF_XML, _FULL, "Done."])
-        agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=explicit,
+        agent = _agent(cwd, backend, max_tokens=100, max_tokens_explicit=explicit,
                        on_event=lambda e: None)
         agent.run_task("write big.py")
         assert _limits(backend) == [100, 100, 100]

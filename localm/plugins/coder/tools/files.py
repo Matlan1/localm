@@ -354,6 +354,20 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
     )
 
 
+def _written_bytes(content: str) -> bytes:
+    """The bytes ``tool_write_file`` writes for *content*: UTF-8 with each
+    newline written as ``os.linesep``."""
+    return content.replace("\n", os.linesep).encode("utf-8")
+
+
+def _bytes_or_none(p: Path) -> Optional[bytes]:
+    """The bytes of the file *p*, or None when it cannot be read."""
+    try:
+        return p.read_bytes()
+    except OSError:
+        return None
+
+
 def _plan_write(cwd: Path, path: str, content: str):
     """``(p, existed, before, rel)`` for a ``write_file`` call, or the error it
     answers with. Writes nothing."""
@@ -369,7 +383,7 @@ def _plan_write(cwd: Path, path: str, content: str):
         except Exception:
             before = ""
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-    if existed and before == content:
+    if existed and before == content and _bytes_or_none(p) == _written_bytes(content):
         return f"{rel} already holds exactly this content: nothing changed"
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
