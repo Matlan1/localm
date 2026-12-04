@@ -72,7 +72,7 @@ said = {'localm': localm.__version__, 'part': part.V, 'VERSION': version, 'argv'
 print('STARTED ' + json.dumps(said), flush=True)
 os.makedirs(os.path.join(root, 'home'), exist_ok=True)
 with open(os.path.join(root, 'home', 'started.jsonl'), 'a') as f:
-    f.write(json.dumps({**said, 'pid': os.getpid(),
+    f.write(json.dumps({**said, 'pid': os.getpid(), 'role': os.environ.get('TEST_ROLE'),
                         'by_update': os.environ.get('LOCALM_UPDATE_STARTED')}) + '\\n')
 if args[:1] == ['serve'] and os.path.exists(os.path.join(root, 'SERVEFAILS')):
     sys.exit(1)
@@ -575,7 +575,7 @@ def test_the_server_that_hands_the_update_over_is_ended_and_the_new_version_star
         *([f"os.environ['LOCALM_UPDATE_PRIMARY'] = {ID!r}", "localm._gate(me)",
            "print('LET THROUGH', flush=True)"] if in_place else [
             "folder = os.path.join(os.getcwd(), '.localm-update')",
-            f"env = dict(os.environ, LOCALM_UPDATE_PRIMARY={ID!r})",
+            f"env = dict(os.environ, LOCALM_UPDATE_PRIMARY={ID!r}, TEST_ROLE='re-exec')",
             f"next_one = subprocess.Popen([sys.executable, '-m', 'localm', *{serve!r}], env=env,",
             "                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,",
             "                            stderr=subprocess.DEVNULL)",
@@ -605,6 +605,8 @@ def test_the_server_that_hands_the_update_over_is_ended_and_the_new_version_star
     assert proc.returncode == 0, err
     assert update.version() == "2" and update.result()["state"] == "new"
     assert "LET THROUGH" not in out, "the server that handed the update over was let through"
+    assert not [s for s in _starts(update) if s["role"] == "re-exec"], (
+        "the server's re-exec was let through", _starts(update))
     started = [s for s in _starts(update) if s["by_update"] == ID]
     assert len(started) == 1, _starts(update)
     assert {started[0][k] for k in ("localm", "part", "VERSION")} == {"2"}
@@ -652,7 +654,7 @@ def test_a_server_that_takes_long_to_stop_and_never_restarts_is_still_updated(
         stop.cancel()
         _end(server)
         _release(update, port)
-    assert result["state"] == "new" and update.version() == "2", result
+    assert result["state"] == "new" and update.version() == "2", result["note"]
     assert took >= 3.5, f"the update did not wait for the server, {took:.1f} s"
     assert "Waiting until localm 1 has stopped..." in said, said
     started = [s for s in _starts(update) if s["by_update"] == ID]
