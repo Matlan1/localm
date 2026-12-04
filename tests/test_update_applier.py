@@ -638,6 +638,8 @@ def test_a_server_that_takes_long_to_stop_and_never_restarts_is_still_updated(
     where = update.root.parent / "where the server ran"
     where.mkdir()
     monkeypatch.setenv(applier.SERVER_CWD, str(where))
+    # The small install's localm is found by its path, as a real one is by its venv.
+    monkeypatch.setenv("PYTHONPATH", str(update.root))
     server, entry = _stay(update)
     assert server.stdin is not None
     port = _free_port()
