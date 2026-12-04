@@ -206,7 +206,8 @@ class Applier:
         """Show the progress in the small update window (*program*: :mod:`.window` when
         None), which from then on asks about what is in the way. Without a window the
         update goes on as before; the reason is said."""
-        self.window = window.Window.start(restoring.say, program)
+        self.window = window.Window.start(restoring.say, program,
+                                          back=bool(self.h.get("downgrade")))
         if self.window is None:
             return
         shown = self.window
@@ -673,7 +674,9 @@ def apply(root, update_id: str, relaunch=()) -> int:
             try:
                 result = update.run(lock)
             finally:
-                update.close_window("The update of localm ended.")
+                update.close_window("Going back to the earlier version of localm ended."
+                                    if handoff.get("downgrade") else
+                                    "The update of localm ended.")
     except job.Busy as e:
         restoring.say(f"The update cannot be made: {e}")
         return restoring.BUSY

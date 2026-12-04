@@ -396,3 +396,49 @@ def test_the_tests_run_the_applier_without_a_window():
     out = subprocess.run([sys.executable, "-I", "-S", "-c", um.WINDOWLESS],
                          capture_output=True, text=True, **HIDDEN)
     assert json.loads(out.stdout)["error"] and os.path.basename(window.PROGRAM) == "window_tk.py"
+
+
+#: The real window program, withdrawn, that writes the heading it shows to OUT.
+_HEADING = _WITHDRAWN.replace("sys.exit(program.main())\n", """\
+_shown = program.UpdateWindow
+
+
+class Recorded(_shown):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        with open(OUT, "w", encoding="utf-8") as f:
+            f.write(self.heading.cget("text"))
+
+
+program.UpdateWindow = Recorded
+sys.exit(program.main())
+""")
+
+
+@pytest.mark.parametrize("back, heading", [(False, window.UPDATING), (True, window.GOING_BACK)])
+def test_the_window_says_whether_localm_is_updated_or_goes_back(tmp_path, back, heading):
+    """The real program, started as the applier starts it: a downgrade is headed as going
+    back to an earlier version, an update as being updated."""
+    out = tmp_path / "heading.txt"
+    stand_in = tmp_path / "withdrawn.py"
+    stand_in.write_text(_HEADING.replace("PROGRAM", repr(str(window.PROGRAM)))
+                        .replace("OUT", repr(str(out))), encoding="utf-8")
+    said: list = []
+    shown = window.Window.start(said.append, stand_in, back=back)
+    if shown is None:
+        pytest.skip(f"no window can be made here: {said}")
+    shown.end("Went back to localm 1." if back else "Updated to localm 2.")
+    assert out.read_text(encoding="utf-8") == heading
+
+
+@pytest.mark.parametrize("downgrade", [False, True])
+def test_the_applier_asks_for_the_going_back_window_only_for_a_downgrade(monkeypatch,
+                                                                       downgrade):
+    import types
+    asked: list = []
+    monkeypatch.setattr(window.Window, "start",
+                        classmethod(lambda cls, say, program=None, show_s=0, back=False:
+                                    asked.append(back)))
+    handoff = {"downgrade": True} if downgrade else {}
+    applier.Applier.show_window(types.SimpleNamespace(h=handoff, lines=[], window=None))
+    assert asked == [downgrade]

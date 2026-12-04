@@ -24,6 +24,10 @@ END_S = 5.0
 ASK_S = 30 * 60.0
 #: What the program prints: the two answers to a question, and that it shows the window.
 AGAIN, CANCEL, SHOWN = "again", "cancel", "shown"
+#: The heading of the window while files are replaced: by a newer version, or, with the
+#: argument :data:`BACK` (a downgrade), by an earlier one.
+UPDATING, GOING_BACK = "LocaLM is being updated.", "LocaLM is going back to an earlier version."
+BACK = "--back"
 
 
 # ---------------------------------------------------------- the applier's side
@@ -43,15 +47,17 @@ class Window:
 
     @classmethod
     def start(cls, say: Callable[[str], None], program=None,
-              show_s: float = SHOW_S) -> Optional[Window]:
-        """Start the window; None, with the reason given to *say*, when it cannot be
+              show_s: float = SHOW_S, back: bool = False) -> Optional[Window]:
+        """Start the window, headed :data:`GOING_BACK` with *back* (a downgrade), else
+        :data:`UPDATING`; None, with the reason given to *say*, when it cannot be
         shown here (no display, no Tk), and the update then goes on without it."""
         program = Path(program or PROGRAM)
         flags: dict = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                        if os.name == "nt" else {})
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-I", "-S", str(program)], stdin=subprocess.PIPE,
+                [sys.executable, "-I", "-S", str(program), *([BACK] if back else [])],
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                 encoding="utf-8", errors="replace", **flags)
         except OSError as e:
