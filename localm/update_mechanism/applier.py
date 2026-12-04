@@ -206,7 +206,8 @@ class Applier:
         """Show the progress in the small update window (*program*: :mod:`.window` when
         None), which from then on asks about what is in the way. Without a window the
         update goes on as before; the reason is said."""
-        self.window = window.Window.start(restoring.say, program)
+        self.window = window.Window.start(restoring.say, program,
+                                          back=bool(self.h.get("downgrade")))
         if self.window is None:
             return
         shown = self.window
@@ -220,6 +221,13 @@ class Applier:
         shown, self.window = self.window, None
         if shown is not None:
             shown.end(text)
+
+    def end_window(self) -> None:
+        """Close a window still open when the update stopped before its result, with the
+        outcome of the direction it went: :data:`.window.GOING_BACK_ENDED` for a
+        downgrade, else :data:`.window.UPDATE_ENDED`."""
+        self.close_window(window.GOING_BACK_ENDED if self.h.get("downgrade")
+                          else window.UPDATE_ENDED)
 
     # ------------------------------------------------------------- the phases
 
@@ -673,7 +681,7 @@ def apply(root, update_id: str, relaunch=()) -> int:
             try:
                 result = update.run(lock)
             finally:
-                update.close_window("The update of localm ended.")
+                update.end_window()
     except job.Busy as e:
         restoring.say(f"The update cannot be made: {e}")
         return restoring.BUSY
