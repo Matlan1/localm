@@ -60,7 +60,11 @@ def spawns(monkeypatch):
 
 
 def _write(tmp_path, name="m.py", content=UNUSED_IMPORT, restricted=False):
-    return tool_write_file(tmp_path, name, content, _restricted=restricted)
+    """write_file of *content* plus a comment line that differs on each call,
+    so a repeated write is a change and not refused as one that changes nothing."""
+    _write.calls = getattr(_write, "calls", 0) + 1
+    return tool_write_file(tmp_path, name, f"{content}# write {_write.calls}\n",
+                           _restricted=restricted)
 
 
 @needs_ruff
