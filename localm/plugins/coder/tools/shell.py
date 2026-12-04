@@ -1218,6 +1218,10 @@ def tool_run_tests(
         status = "no tests found"
         if files:
             note = _nothing_collected_note(cwd, cmd, files, combined)
+        else:
+            note = ("\n<note>This project has no tests, so this run checked nothing "
+                    "and the code is not verified. Check it another way: run the "
+                    "program, or a short check of it, with run_shell.</note>")
     elif ok:
         status = "passed"
     else:
@@ -1229,4 +1233,5 @@ def tool_run_tests(
                f"<output>\n{output}\n</output>",
         summary=f"tests {status}",
         truncated=trunc,
+        tests_ran=status == "passed",
     )

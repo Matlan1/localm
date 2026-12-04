@@ -84,8 +84,16 @@ class TestUnverifiedWriteTracking:
     def test_run_tests_clears_tracking(self, tmp_path):
         agent = _make_agent(tmp_path)
         agent._unverified_writes = {"a.py"}
-        self._run_tool(agent, "run_tests")
+        self._run_tool(agent, "run_tests",
+                       result=ToolResult(ok=True, output="passed", tests_ran=True))
         assert agent._unverified_writes == set()
+
+    def test_a_run_that_found_no_tests_keeps_tracking(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._unverified_writes = {"a.py"}
+        self._run_tool(agent, "run_tests",
+                       result=ToolResult(ok=True, output="<status>no tests found</status>"))
+        assert agent._unverified_writes == {"a.py"}
 
     def test_pytest_shell_command_clears_tracking(self, tmp_path):
         agent = _make_agent(tmp_path)

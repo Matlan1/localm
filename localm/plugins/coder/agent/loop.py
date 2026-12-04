@@ -2195,8 +2195,8 @@ class _LoopMixin:
             elif "run_tests" in self._always_denied():
                 how = "re-read the changed files to check for mistakes"
             else:
-                how = ("run run_tests if this project has a test suite, "
-                       "otherwise re-read the changed files to check for mistakes")
+                how = ("run run_tests if this project has a test suite, otherwise "
+                       "run the program, or a short check of it, with run_shell")
             self._add_user(
                 f"[self-verification] You changed code files ({files}) "
                 "but have not verified them. Before giving your final "
@@ -2903,6 +2903,12 @@ class _LoopMixin:
             parts.append(f"created and deleted again: {', '.join(gone)}")
         if self._last_test_run:
             parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
+        untested = sorted(self._unverified_writes)
+        if untested:
+            parts.append("not tested since they were last changed: "
+                         + ", ".join(untested[:_MAX_RECORD_PATHS])
+                         + (f" and {len(untested) - _MAX_RECORD_PATHS} more"
+                            if len(untested) > _MAX_RECORD_PATHS else ""))
         if self.verify_cmd is not None and self._last_verify_state:
             parts.append(f"verify: {self._last_verify_state}")
         jobs = self._running_job_labels()
