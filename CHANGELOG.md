@@ -96,6 +96,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Update works when LocaLM is started from the desktop shortcut or the launcher on Windows; before, it stopped with "Internal server error". Updating from 0.3.4 started that way needs one step first: run `localm.bat update` in the LocaLM folder, because the step that failed is part of 0.3.4.
 - The update window says that LocaLM is going back to an earlier version when you choose one, instead of saying it is being updated.
 - **The coder shows the model every line of a Python file that does not parse.** After a write or change that leaves a syntax error, the model sees each failing line with its text instead of only a line number, so it can fix them all in one go.
+- **The coder writes code at a low temperature on localm's own models.** It used the chat default of 0.8, at which a model now and then wrote `self x` for `self.x` and then repeated the slip through the file, so even a large coder model could not produce a file that parses. It now uses 0.2 unless you set a temperature.
 ## [0.3.4] - 2026-11-26
 
 ### Added
