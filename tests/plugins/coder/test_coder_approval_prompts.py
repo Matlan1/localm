@@ -172,8 +172,8 @@ def test_an_answered_call_ends_a_run_of_rejections(tmp_path):
     agent, _ = _agent(tmp_path, ["Done."])
     answers = iter([False, False, False, True, False])
     agent.confirm_handler = lambda call: next(answers)
-    for _ in range(5):
-        agent._execute_tool(_write_call(), interactive=False)
+    for i in range(5):
+        agent._execute_tool(_write_call(f"a{i}.py"), interactive=False)
     assert not agent._abort_no_progress
     assert agent._reject_run == 1
 

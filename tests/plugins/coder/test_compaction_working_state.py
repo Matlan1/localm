@@ -593,7 +593,7 @@ def test_line_ending_and_final_newline_changes_are_counted(proj, home):
     (proj / "crlf.txt").write_bytes(b"a\r\nb\r\n")
     (proj / "eof.txt").write_bytes(b"a\nb")
     agent = _agent(proj)
-    _write(agent, "crlf.txt", "a\nb\n")
+    _write(agent, "crlf.txt", "x\n")
     _write(agent, "eof.txt", "a\nb\n")
     (proj / "crlf.txt").write_bytes(b"a\nb\n")
     (proj / "eof.txt").write_bytes(b"a\nb\n")
