@@ -420,8 +420,8 @@ class Applier:
     def _end_successor(self, procs, key) -> None:
         """End each process of the install the ended server *key* started and what that
         started, deepest first, until none runs: on Windows its re-exec starts a new
-        process, which may not have a file of its own yet. A process whose image is not
-        in the install and that started nothing of the install is not touched."""
+        process, which may not have a file of its own yet. A process it started whose
+        program is not in the install is not touched, nor what that one started."""
         pid, start = key
         number = procs._number(start)
         if number is None or sys.platform != "win32":
@@ -445,7 +445,7 @@ class Applier:
                 return
             if not said:
                 said = True
-                self.say(f"Ending what localm {self.h['old']} restarted into (pid "
+                self.say(f"Ending what localm {self.h['old']} left running (pid "
                          + ", ".join(str(p) for p in found) + ")...")
             for p in reversed(found):
                 procs._end(procs.Entry(p, procs._text(table[p][1]), "restart"), True)
