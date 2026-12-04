@@ -5,7 +5,7 @@ every failing line with its number and text, not only the parser's line number."
 from pathlib import Path
 
 from localm.plugins.coder.tools.files import (
-    _python_failing_lines, _syntax_warning, tool_edit_file, tool_write_file)
+    _python_failing_lines, _syntax_warning, tool_write_file)
 
 BROKEN = (
     "class Game:\n"
@@ -30,12 +30,14 @@ def test_write_shows_every_failing_line(tmp_path):
     assert "fix every one of them in one change" in out
 
 
-def test_edit_shows_the_failing_line(tmp_path):
-    (tmp_path / "game.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+def test_change_to_a_file_broken_another_way_lists_the_new_lines():
+    before = "x = (\n"
+    after = "y = 1\nself value = 2\nz = 3\n"
 
-    out = tool_edit_file(tmp_path, "game.py", "return 1", "return self value").output
+    warn = _syntax_warning(Path("e.py"), before, after, "edit")
 
-    assert "line 2: `return self value`" in out
+    assert warn is not None
+    assert "line 2: `self value = 2`" in warn
 
 
 def test_parsing_file_has_no_note():
