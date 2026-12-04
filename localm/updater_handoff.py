@@ -87,8 +87,15 @@ class Prepared:
 
 def base_python() -> str:
     """The Python the install's environment is made of, outside the files an update
-    replaces."""
-    return getattr(sys, "_base_executable", None) or sys.executable
+    replaces. Under the branded ``LocaLM.exe`` CPython makes ``sys._base_executable``
+    ``<base_prefix>/LocaLM.exe``, a file that does not exist; then the interpreter is the
+    ``python.exe`` of the base prefix (``_mp_spawn.real_base_python``)."""
+    base = getattr(sys, "_base_executable", None)
+    if base and os.path.isfile(base):
+        return base
+    from localm._mp_spawn import real_base_python
+    found = real_base_python()
+    return str(found) if found is not None else (base or sys.executable)
 
 
 def _hidden() -> dict:
