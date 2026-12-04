@@ -95,6 +95,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder: a reply that calls a tool that does not exist now gets a correction naming the available tools instead of ending as the answer or a "could not parse" note, and the call no longer shows in the feed; a stuck run is first told it is looping and how to change course before any circuit breaker stops it, a change that keeps failing with successful calls in between is caught too, and reading an unchanged file again returns a short note with its open error instead of the whole file.
 - Update works when LocaLM is started from the desktop shortcut or the launcher on Windows; before, it stopped with "Internal server error". Updating from 0.3.4 started that way needs one step first: run `localm.bat update` in the LocaLM folder, because the step that failed is part of 0.3.4.
 - The update window says that LocaLM is going back to an earlier version when you choose one, instead of saying it is being updated.
+- **The coder shows the model every line of a Python file that does not parse.** After a write or change that leaves a syntax error, the model sees each failing line with its text instead of only a line number, so it can fix them all in one go.
 ## [0.3.4] - 2026-11-26
 
 ### Added
