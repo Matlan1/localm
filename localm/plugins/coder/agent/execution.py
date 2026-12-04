@@ -2218,7 +2218,7 @@ class _ExecutionMixin:
                     self._record_changed_file(path_arg, snapshot_old, call.name)
                     if Path(path_arg).suffix.lower() in _CODE_EXTS:
                         self._unverified_writes.add(path_arg)
-            elif call.name == "run_tests":
+            elif call.name == "run_tests" and result.tests_ran:
                 self._unverified_writes.clear()
             elif call.name == "run_shell":
                 cmd = str(call.args.get("command", "")).lower()

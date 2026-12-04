@@ -622,15 +622,31 @@ class _RunawayGuard:
 
 class _CallProgress:
     """Reports a tool call that is still being generated through *say*, at most
-    once per ``_CALL_PROGRESS_INTERVAL_S``."""
+    once per ``_CALL_PROGRESS_INTERVAL_S``.
 
-    def __init__(self, say) -> None:
+    Timed (the default): from the second report on, as ``say(text)`` with the
+    seconds since the first report at the end of *text*. Untimed: from the
+    first report on, as ``say(text, phase)`` without seconds, *phase* being the
+    call's label and target, the same for every report of one call, for a
+    caller that counts the time of each phase itself."""
+
+    def __init__(self, say, timed: bool = True) -> None:
         self._say = say
+        self._timed = timed
         self._started = None
         self._next = 0.0
 
     def __call__(self, label: str, detail: str = "") -> None:
         now = time.monotonic()
+        if not self._timed:
+            if now < self._next:
+                return
+            self._next = now + _CALL_PROGRESS_INTERVAL_S
+            pieces = detail.split(" · ") if detail else []
+            target = "" if not pieces or _RE_LINE_COUNT.fullmatch(pieces[0]) else pieces[0]
+            self._say(" - ".join([label] + pieces),
+                      " - ".join([label] + ([target] if target else [])))
+            return
         if self._started is None:
             self._started = now
             self._next = now + _CALL_PROGRESS_INTERVAL_S
@@ -640,6 +656,9 @@ class _CallProgress:
         self._next = now + _CALL_PROGRESS_INTERVAL_S
         parts = [label] + ([detail] if detail else [])
         self._say(f"{' - '.join(parts)} ({now - self._started:.0f}s)")
+
+
+_RE_LINE_COUNT = re.compile(r"\d+ lines")
 
 
 class _ProgressLines:
@@ -3086,7 +3105,9 @@ ws     ::= [ \t\n\r]*
                             "status", text=str(text), code=code,
                             args=getattr(text, "args", None)),
                         on_tool_progress=_CallProgress(
-                            lambda text: self._emit("status", text=text, code=None)),
+                            lambda text, phase: self._emit(
+                                "status", text=text, code=None, phase=phase),
+                            timed=False),
                     )
                     self._record_prompt_usage(messages)
                     return reply
