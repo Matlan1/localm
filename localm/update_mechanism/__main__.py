@@ -81,10 +81,11 @@ def ended_meanwhile(argv) -> bool:
 
 def run(argv) -> int:
     """:func:`main`, except that ``restore`` exits 0 (nothing is left to do) with a line
-    that says so when :func:`ended_meanwhile` explains why this program failed to load."""
+    that says so when :func:`ended_meanwhile` explains why this program failed to load
+    (ImportError, or OSError such as FileNotFoundError for a file of it already removed)."""
     try:
         return main(argv)
-    except ImportError:
+    except (ImportError, OSError):
         if not ended_meanwhile(argv):
             raise
     print(f"The update of LocaLM in {argv[1]} has already been ended by another start of "

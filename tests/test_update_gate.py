@@ -609,9 +609,12 @@ def _run_restore(inst) -> subprocess.CompletedProcess:
                           stdin=subprocess.DEVNULL, **HIDDEN)
 
 
-def test_a_restore_whose_copy_went_with_the_ended_update_has_nothing_left_to_do(inst):
-    """Another start ended the update and removed this copy of the program while it loaded."""
-    (_restore_program(inst) / "shared.py").unlink()
+@pytest.mark.parametrize("rel", ["update_mechanism/shared.py", "update_mechanism/__init__.py",
+                                 "_apply_update.py"])
+def test_a_restore_whose_copy_went_with_the_ended_update_has_nothing_left_to_do(inst, rel):
+    """Another start ended the update and removed this copy of the program while it loaded:
+    a module imported by name (ImportError) or a file loaded by path (FileNotFoundError)."""
+    (_restore_program(inst).parent / rel).unlink()
     done = _run_restore(inst)
     assert done.returncode == 0, done.stderr
     assert "nothing is left to do" in done.stderr and "Traceback" not in done.stderr
@@ -635,6 +638,38 @@ def test_a_start_goes_on_when_another_start_ended_the_update_while_it_put_it_bac
     done = inst.localm()
     assert done.code == 0 and ran(done, "1"), done.err
     assert not inst.record.exists()
+
+
+def _gate_of(inst, *, window: bool, code: int) -> dict:
+    """The gate of *inst*'s own ``localm/__init__.py``, with a put-back that removes the
+    record (another start ended the update) and returns *code*, run as a *window* start or
+    not."""
+    path = inst.root / "localm" / "__init__.py"
+    src = path.read_text(encoding="utf-8").split('\nif __name__ == "__main__":')[0]
+    ns = {"__name__": "gate_probe", "__file__": str(path)}
+    exec(compile(src, str(path), "exec"), ns)  # noqa: S102 - the gate of the install under test
+
+    def put_back(root, folder, update, win):
+        inst.record.unlink()
+        return code
+    ns.update(_window=lambda root, me: window, _chosen=lambda *a: False, _put_back=put_back)
+    return ns
+
+
+@pytest.mark.parametrize("code", [1, 2])
+def test_a_window_start_that_did_not_end_with_0_does_not_go_on_even_when_the_update_ended(
+        inst, code):
+    """The user closed or cancelled the update window: the start stops, whatever ended the
+    update meanwhile."""
+    inst.go(job.ENDING)
+    with pytest.raises(SystemExit) as stopped:
+        _gate_of(inst, window=True, code=code)["_gate"](None)
+    assert stopped.value.code == 1
+
+
+def test_a_start_without_a_window_goes_on_when_the_update_ended_meanwhile(inst):
+    inst.go(job.ENDING)
+    assert _gate_of(inst, window=False, code=1)["_gate"](None) is True
 
 
 @pytest.mark.parametrize("phase,through", [(job.ENDING, False), (job.MOVING, False), (job.STEPS, True),
