@@ -986,6 +986,7 @@ class _LoopMixin:
         _denied_lock: Any
         cwd: Path
         _unverified_writes: set
+        verify_cmd: Any
         _audit: Any
 
         def _add_user(self, content) -> None: ...
@@ -2903,16 +2904,17 @@ class _LoopMixin:
             parts.append(f"created and deleted again: {', '.join(gone)}")
         if self._last_test_run:
             parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
+        verify_reported = self.verify_cmd is not None and self._last_verify_state
         # Code files changed since the last test run that still exist; left out
         # once the project's verify command has reported a state for them.
         untested = sorted(p for p in self._unverified_writes
                           if (self.cwd / p).exists())
-        if untested and not (self.verify_cmd is not None and self._last_verify_state):
+        if untested and not verify_reported:
             parts.append("not tested since they were last changed: "
                          + ", ".join(untested[:_MAX_RECORD_PATHS])
                          + (f" and {len(untested) - _MAX_RECORD_PATHS} more"
                             if len(untested) > _MAX_RECORD_PATHS else ""))
-        if self.verify_cmd is not None and self._last_verify_state:
+        if verify_reported:
             parts.append(f"verify: {self._last_verify_state}")
         jobs = self._running_job_labels()
         if jobs:
