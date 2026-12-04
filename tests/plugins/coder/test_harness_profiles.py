@@ -144,6 +144,37 @@ def test_model_switch_keeps_the_code_default(tmp_path):
     assert agent.gen_kwargs["repeat_penalty"] == 1.0
 
 
+def test_localm_server_body_carries_a_low_temperature(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(tmp_path, backend)
+    assert _body_of(agent, backend)["temperature"] == 0.2
+
+
+def test_explicit_temperature_wins_over_the_code_default(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(tmp_path, backend, temperature=0.7)
+    assert _body_of(agent, backend)["temperature"] == 0.7
+
+
+def test_third_party_server_body_has_no_temperature(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m")
+    agent = _agent_over(tmp_path, backend)
+    assert "temperature" not in _body_of(agent, backend)
+
+
+def test_model_switch_keeps_the_code_temperature(tmp_path):
+    from localm.plugins.coder.backends.http import HTTPBackend
+    backend = HTTPBackend("http://127.0.0.1:8080/v1", "m", localm_server=True)
+    agent = _agent_over(tmp_path, backend)
+    agent.gen_kwargs.pop("temperature")
+    with patch.object(backend, "set_model", create=True):
+        agent.set_model("other-model")
+    assert agent.gen_kwargs["temperature"] == 0.2
+
+
 def _project_with(tmp_path: Path, monkeypatch, toml: str) -> Path:
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
     proj = tmp_path / "proj"

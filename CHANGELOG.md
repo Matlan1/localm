@@ -100,6 +100,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - An update started from the app or the server no longer gives up when localm takes a while to stop or restart: the update waits for it, installs the new version and starts localm again itself.
 - Starting LocaLM twice while an interrupted update is put back no longer makes the second start fail.
 - Putting back an interrupted update no longer leaves a new file in place of an old one of the same size and modification time.
+- **The coder shows the model every line of a Python file that does not parse.** After a write or change that leaves a syntax error, the model sees each failing line with its text instead of only a line number, so it can fix them all in one go.
+- **The coder writes code at a low temperature on localm's own models.** It used the chat default of 0.8, at which a model now and then wrote `self x` for `self.x` and then repeated the slip through the file, so even a large coder model could not produce a file that parses. It now uses 0.2 unless you set a temperature.
 ## [0.3.4] - 2026-11-26
 
 ### Added
