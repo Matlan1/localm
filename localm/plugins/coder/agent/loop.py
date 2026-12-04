@@ -1222,7 +1222,7 @@ class _LoopMixin:
                              question_answered=False, example_replies=0,
                              example_open=None, quoted_replies=0,
                              quotations_in_a_row=0, refused_calls="",
-                             cut_off_count=0,
+                             cut_off_count=0, cut_answer_count=0,
                              unfounded_checked=False,
                              plan_submitted=False, plan_nudges=0,
                              declines_at_start=self._user_declines)
@@ -2044,6 +2044,48 @@ class _LoopMixin:
         self._reply_limit = want
         return want, "", window is not None and bool(prompt)
 
+    def _cut_answer_turn(self, response: str, interactive: bool, st) -> tuple[bool, str]:
+        """Answer a reply with no call that the length limit cut: the limit
+        grows (``_raise_reply_limit``) and the model is asked to send the reply
+        again, whole; when it cannot grow, to answer shorter and put long text
+        into a file in parts. Counts toward ``_MAX_TOOL_REPAIRS`` unless the
+        limit grew within a known window. Returns ``(False, "")``."""
+        before = self._reply_limit_in_force()
+        now, ceiling, measured = self._raise_reply_limit()
+        if not (now and measured):
+            st.cut_answer_count += 1
+        self._add_assistant(response)
+        self._audit.notice("answer_cut_off", "the reply reached the reply length limit")
+        head = "[reply length] Your reply reached the reply length limit and was cut off."
+        was = f" One reply could be at most {before} tokens long;" if before else ""
+        if now:
+            self._audit.notice("reply_limit_raised",
+                               f"the reply limit grew from {before} to {now} tokens")
+            self._emit("info", text=(
+                "the reply was cut off by the reply length limit; the limit grew to "
+                f"{now} tokens and the model sends it again"))
+            if interactive:
+                _agent.print_warning(
+                    "  The reply was cut off by the reply length limit. The limit "
+                    f"is now {now} tokens and the model was told to send it again.")
+            self._add_user(
+                f"{head}{was} the limit is {now} tokens from here on. Send the reply "
+                "again, whole. Code or other file content goes into a file with "
+                "write_file, not into the reply.")
+            return (False, "")
+        self._emit("info", text="the reply was cut off by the reply length limit")
+        if interactive:
+            _agent.print_warning(
+                "  The reply was cut off by the reply length limit. The model was told.")
+        why = (f" ({ceiling})" if ceiling else
+               " (the limit this run was given)" if before else "")
+        limit = f" One reply can be at most {before} tokens long{why}." if before else ""
+        self._add_user(
+            f"{head}{limit} Give a shorter answer. Code or other long text goes "
+            "into a file with write_file, in parts: write the first part, then add "
+            "each next part with edit_file.")
+        return (False, "")
+
     def _cut_off_note(self, name: str, interactive: bool) -> str:
         """Tell the model, and the person, that the reply ended in the middle of
         a call to *name*. A reply stopped because the call kept repeating
@@ -2156,6 +2198,13 @@ class _LoopMixin:
             self._add_assistant(response)
             self._add_user(nudge)
             return (False, "")
+        if (getattr(self, "_reply_finish", "") == "length" and not examples
+                and not getattr(self, "_runaway_reason", "")
+                and not looks_like_tool_attempt(response, tool_names)):
+            if st.cut_answer_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
+                return self._cut_answer_turn(response, interactive, st)
+            response = (response.rstrip() + "\n\n[cut off: this answer reached the "
+                        "reply length limit and ends here]")
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight
