@@ -51,7 +51,7 @@ LOCALM_ELSEWHERE = {
     "localm/inference/http_server.py:_execv_restart:execve": "python -m localm gui, same process",
     "localm/update_mechanism/steps_update.py:run_child:Popen":
         "python -m localm, waited for; or python -c import torch, waited for",
-    "localm/update_mechanism/applier.py:Applier._relaunch:Popen":
+    "localm/update_mechanism/applier.py:Applier._launch:Popen":
         "the command line of the server, python -m localm",
     "localm/setup_llama/repair.py:_run:Popen": "python -m localm setup-llama, waited for",
     "scripts/crash_recovery_watchdog.py:relaunch:Popen": "python -m localm gui",
