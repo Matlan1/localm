@@ -222,6 +222,13 @@ class Applier:
         if shown is not None:
             shown.end(text)
 
+    def end_window(self) -> None:
+        """Close a window still open when the update stopped before its result, with the
+        outcome of the direction it went: :data:`.window.GOING_BACK_ENDED` for a
+        downgrade, else :data:`.window.UPDATE_ENDED`."""
+        self.close_window(window.GOING_BACK_ENDED if self.h.get("downgrade")
+                          else window.UPDATE_ENDED)
+
     # ------------------------------------------------------------- the phases
 
     def run(self, lock: job.Lock) -> dict:
@@ -674,9 +681,7 @@ def apply(root, update_id: str, relaunch=()) -> int:
             try:
                 result = update.run(lock)
             finally:
-                update.close_window("Going back to the earlier version of localm ended."
-                                    if handoff.get("downgrade") else
-                                    "The update of localm ended.")
+                update.end_window()
     except job.Busy as e:
         restoring.say(f"The update cannot be made: {e}")
         return restoring.BUSY

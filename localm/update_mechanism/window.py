@@ -28,6 +28,9 @@ AGAIN, CANCEL, SHOWN = "again", "cancel", "shown"
 #: argument :data:`BACK` (a downgrade), by an earlier one.
 UPDATING, GOING_BACK = "LocaLM is being updated.", "LocaLM is going back to an earlier version."
 BACK = "--back"
+#: The outcome a window still open shows when the update stopped before its result.
+UPDATE_ENDED, GOING_BACK_ENDED = ("The update of localm ended.",
+                                  "Going back to the earlier version of localm ended.")
 
 
 # ---------------------------------------------------------- the applier's side

@@ -444,3 +444,18 @@ def test_the_applier_asks_for_the_going_back_window_only_for_a_downgrade(monkeyp
     stand_in = cast(applier.Applier, types.SimpleNamespace(h=handoff, lines=[], window=None))
     applier.Applier.show_window(stand_in)
     assert asked == [downgrade]
+
+
+@pytest.mark.parametrize("downgrade, ended", [(False, window.UPDATE_ENDED),
+                                              (True, window.GOING_BACK_ENDED)])
+def test_a_window_left_open_says_which_way_the_update_went(downgrade, ended):
+    """A window still open after the update stopped closes with the outcome of its
+    direction: going back for a downgrade, the update otherwise."""
+    import types
+    from typing import cast
+    closed: list = []
+    handoff = {"downgrade": True} if downgrade else {}
+    stand_in = cast(applier.Applier, types.SimpleNamespace(h=handoff,
+                                                           close_window=closed.append))
+    applier.Applier.end_window(stand_in)
+    assert closed == [ended]
