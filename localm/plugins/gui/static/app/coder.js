@@ -1002,7 +1002,7 @@ export function buildConfirmCard(s, ev) {
 
 export function handleCoderEvent(s, ev) {
   const now = Date.now();
-  const phaseKey = ev.type === "status" ? (ev.code || ev.text || "") : "";
+  const phaseKey = ev.type === "status" ? (ev.phase || ev.code || ev.text || "") : "";
   if (!s.busy || phaseKey !== (s.phaseKey || "")) s.phaseStartedAt = now;
   s.phaseKey = phaseKey;
   s.lastEventAt = now;
@@ -1947,7 +1947,6 @@ $("session-select").onchange = () => activateSession($("session-select").value);
 $("session-new").onclick = () => {
   populateSetupModels();
   showCoderUI(false);
-  $("coder-bar").classList.add("open");   // keep the bar so sessions stay reachable
 };
 // R17: the open-sessions rail's "+" mirrors the bar's "+ new".
 if ($("coder-new-session")) $("coder-new-session").onclick = () => $("session-new").click();
