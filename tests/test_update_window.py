@@ -440,5 +440,7 @@ def test_the_applier_asks_for_the_going_back_window_only_for_a_downgrade(monkeyp
                         classmethod(lambda cls, say, program=None, show_s=0, back=False:
                                     asked.append(back)))
     handoff = {"downgrade": True} if downgrade else {}
-    applier.Applier.show_window(types.SimpleNamespace(h=handoff, lines=[], window=None))
+    from typing import cast
+    stand_in = cast(applier.Applier, types.SimpleNamespace(h=handoff, lines=[], window=None))
+    applier.Applier.show_window(stand_in)
     assert asked == [downgrade]
