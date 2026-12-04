@@ -235,7 +235,12 @@ def same(path, identity: dict, wait: Optional[Wait] = None) -> bool:
             return have == identity
         if have.get("size") != identity["size"]:
             return False
-        return content_identity(path, wait)["sha256"] == checksum
+        try:
+            return content_identity(path, wait)["sha256"] == checksum
+        except Held:
+            if "sha256" not in identity and have == {k: identity[k] for k in identity if k != "copy"}:
+                return True   # held, and as in size and time: what the identity states
+            raise
     except (FileNotFoundError, NotADirectoryError, Unsafe):
         return False
 
