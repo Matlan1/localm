@@ -515,9 +515,17 @@ class Agent(
         # Tools a forced turn may not name (see context._forced_call_grammar);
         # set and cleared with _force_tool_grammar.
         self._force_not: frozenset = frozenset()
-        # The reply limit of the rest of this run when a call was cut off at
-        # the default one (see loop._raise_reply_limit); None leaves it alone.
+        # The reply limit of the rest of this run once a reply was cut off in
+        # a call (see loop._raise_reply_limit); None leaves it alone.
         self._reply_limit: Optional[int] = None
+        # Whether the last cut-off note raised the reply limit within a known window.
+        self._cut_raised_limit: bool = False
+        # The raised limit before the last raise, the refusal that ends raising
+        # (see loop._reply_limit_step_back), and the token counts of the reply
+        # the loop read last.
+        self._reply_limit_before: Optional[int] = None
+        self._reply_ceiling: str = ""
+        self._reply_usage: dict = {}
         # Mid-task steering: messages queued (possibly from another thread)
         # while the loop runs, delivered at the next turn boundary.
         self._queued_messages: list[str] = []
