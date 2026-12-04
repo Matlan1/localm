@@ -225,17 +225,22 @@ def with_copy(path, identity: dict, wait: Optional[Wait] = None) -> dict:
 
 def same(path, identity: dict, wait: Optional[Wait] = None) -> bool:
     """Whether the file at *path* has *identity*. The content decides where the
-    identity states a ``sha256``, else size and time or the target of a link, and
-    with a ``copy`` the content when only the time differs. False when there is no
-    file. Raises :class:`Held` when it cannot be read within *wait*."""
+    identity states a ``sha256`` or a ``copy``, else size and time or the target of a
+    link. False when there is no file. Raises :class:`Held` when it cannot be read
+    within *wait*."""
     try:
         have = quick_identity(path)
-        if "sha256" not in identity and have == {k: identity[k] for k in identity if k != "copy"}:
-            return True
         checksum = identity.get("sha256") or identity.get("copy")
-        if checksum is None or have.get("size") != identity["size"]:
+        if checksum is None:
+            return have == identity
+        if have.get("size") != identity["size"]:
             return False
-        return content_identity(path, wait)["sha256"] == checksum
+        try:
+            return content_identity(path, wait)["sha256"] == checksum
+        except Held:
+            if "sha256" not in identity and have == {k: identity[k] for k in identity if k != "copy"}:
+                return True   # held, and as in size and time: what the identity states
+            raise
     except (FileNotFoundError, NotADirectoryError, Unsafe):
         return False
 
