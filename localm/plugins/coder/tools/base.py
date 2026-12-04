@@ -40,6 +40,9 @@ class ToolResult:
     # just changed (the changed-files/undo tracker) read this one field, fed
     # by the same matching pass.
     changes: list[tuple[str, bytes, str]] | None = None
+    # run_tests only: True when tests ran and passed, False when the run found
+    # no test (it then checked nothing) or for any other tool.
+    tests_ran: bool = False
 
     @classmethod
     def success(cls, output: str, summary: str = "",
