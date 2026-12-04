@@ -37,6 +37,7 @@ the rest by that release when it starts, where it does (``steps_update.prepare``
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -73,6 +74,10 @@ HANDOFF_KEYS = frozenset({"mode", "starter", "confirmed", "home", "old", "new", 
 #: update`` and is asked "Try again" or "Cancel" about what is in the way.
 #: ``downgrade``: true when *new* is older than *old*; the outcome then says "Went back to".
 MORE_KEYS = frozenset({"restarting", "ancestors", "ask", "downgrade"})
+#: In the environment of ``apply``: the working folder of the server that hands the
+#: update over, where the update starts localm again. An environment variable, not a key
+#: of the hand-off, which an older applier would refuse.
+SERVER_CWD = "LOCALM_SERVER_CWD"
 SERVER, COMMAND = "server", "command"
 #: The purpose of the process that shows the window of the app.
 LAUNCHER = "launcher"
@@ -88,6 +93,9 @@ RESTART_S = 30.0
 END_S = 20.0
 #: Seconds after which a wait for the process that handed the update over is said.
 SAY_WAIT_S = 3.0
+#: Seconds the new version may show no running process after the process the update
+#: started ended with status 0 (a re-exec of itself) before it counts as ended.
+GONE_S = 5.0
 _LINES = 40
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
 
@@ -170,7 +178,10 @@ class Applier:
         self.home = data_folder()
         self.relaunch = [str(a) for a in relaunch]
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("LOCALM_UPDATE_",))}
+                    if not k.startswith(("LOCALM_UPDATE_",)) and k != SERVER_CWD}
+        #: Mode ``server``: the working folder of the server (:data:`SERVER_CWD`; on Linux
+        #: read from the server while it runs), "" when it is not known.
+        self.cwd = os.environ.get(SERVER_CWD, "")
         self.env["LOCALM_HOME"] = str(self.home)
         self.lines: list = []
         self.proot = disk.short_path(disk.real_folder(self.root))
@@ -179,6 +190,7 @@ class Applier:
         #: the processes of localm that ran just before.
         self.let_through = False
         self.started_before: set = set()
+        self.started = None
         #: Mode ``server``: whether the server that handed the update over has ended, so
         #: that this program starts localm again.
         self.server_ended = False
@@ -364,11 +376,11 @@ class Applier:
         update, once it waits at the gate and the process that handed the update over has
         ended. There is no time limit while that process runs; once it has ended, the
         waiting one has :data:`ARRIVE_S`. Raises :class:`Abandoned`."""
-        _procs()
+        procs = _procs()
         folder = mover.update_folder(self.root)
         deadline = None
         while deadline is None or time.monotonic() < deadline:
-            starter_runs = self._starter_runs()
+            starter_runs = self._starter_runs(procs)
             if starter_runs:
                 deadline = None
             elif deadline is None:
@@ -389,27 +401,44 @@ class Applier:
         raise Abandoned(f"the localm update that waits for the update did not report within "
                         f"{ARRIVE_S:.0f} s after the process that handed it over ended")
 
-    def _starter(self):
-        """``(pid, start)`` of the process that handed the update over, None when the
-        hand-off names none that can run."""
-        return _procs()._key(self.h["starter"])
-
-    def _starter_runs(self) -> bool:
-        """Whether the process that handed the update over still runs."""
-        procs, key = _procs(), self._starter()
+    def _starter_runs(self, procs=None) -> bool:
+        """Whether the process that handed the update over still runs; *procs* is the
+        process record (:func:`_procs` when None)."""
+        procs = procs or _procs()
+        key = procs._key(self.h["starter"])
         return key is not None and procs.alive(procs.Entry(*key, "starter"))
+
+    def _mine(self, procs, table) -> set:
+        """This process and every process below it in *table* (its update window), but
+        not the new version it started (:meth:`_start_new`) nor what that started."""
+        children = procs._children(table)
+        started = self.started.pid if self.started is not None else None
+        found, todo = set(), [os.getpid()]
+        while todo:
+            pid = todo.pop()
+            if pid in found or pid == started:
+                continue
+            found.add(pid)
+            todo.extend(c for c in children.get(pid, ()) if procs._proven(pid, c, table))
+        return found
 
     def _wait_for_starter(self) -> None:
         """Mode ``server``: wait until the server that handed the update over has ended or,
         re-executed in place (POSIX), waits at the gate under its own key. There is no
         time limit: a server that runs is on its way. On Windows its re-exec is a new
         process, which is ended with what it started (:meth:`_end_successor`)."""
-        procs, key = _procs(), self._starter()
+        procs = _procs()
+        key = procs._key(self.h["starter"])
         if key is None:
             return
         own = mover.update_folder(self.root) / f"waiting-{self.h['starter']}"
+        if not self.cwd and sys.platform.startswith("linux"):
+            try:
+                self.cwd = os.readlink(f"/proc/{key[0]}/cwd")
+            except OSError:
+                pass
         begun, said = time.monotonic(), False
-        while self._starter_runs() and not os.path.lexists(own):
+        while self._starter_runs(procs) and not os.path.lexists(own):
             if not said and time.monotonic() - begun >= SAY_WAIT_S:
                 said = True
                 self.say(f"Waiting until localm {self.h['old']} has stopped...")
@@ -421,7 +450,8 @@ class Applier:
         """End each process of the install the ended server *key* started and what that
         started, deepest first, until none runs: on Windows its re-exec starts a new
         process, which may not have a file of its own yet. A process it started whose
-        program is not in the install is not touched, nor what that one started."""
+        program is not in the install is not touched, nor what that one started, nor
+        this process and its window; nothing is when another process has that pid now."""
         pid, start = key
         number = procs._number(start)
         if number is None or sys.platform != "win32":
@@ -429,8 +459,10 @@ class Applier:
         said = False
         while True:
             table = procs._table()
+            if pid in table:
+                return
             children = procs._children(table)
-            mine = {os.getpid()}
+            mine = self._mine(procs, table)
             tops = [p for p, row in table.items() if row[0] == pid and row[1] >= number
                     and p not in mine]
             found: list = []
@@ -607,14 +639,23 @@ class Applier:
                 self.say("These processes of localm did not end when asked and are ended "
                          "now: " + "; ".join(restoring._in_the_way(w) for e in named for w in (
                              e.in_the_way or ({"pid": e.pid, "name": e.purpose},))))
-            for entry in left:
-                try:
-                    tree = [*procs.descendants(entry, self.proot), entry]
-                except OSError:
-                    tree = [entry]
-                for e in tree:
-                    if e.pid != os.getpid():
-                        procs._end(e, True)
+            self._end_trees(procs, left)
+
+    def _end_trees(self, procs, entries) -> None:
+        """End each of *entries* with what it started, by the end that cannot be refused,
+        never this process or its window."""
+        try:
+            mine = self._mine(procs, procs._table())
+        except OSError:
+            mine = {os.getpid()}
+        for entry in entries:
+            try:
+                tree = [*procs.descendants(entry, self.proot), entry]
+            except OSError:
+                tree = [entry]
+            for e in tree:
+                if e.pid not in mine:
+                    procs._end(e, True)
 
     def _end_above(self, procs, entries) -> None:
         """End each of *entries* that still runs and does not wait at the gate (other than
@@ -650,10 +691,7 @@ class Applier:
                 self.say(f"Ending what localm {self.h['old']} restarted into (pid "
                          + ", ".join(str(e.pid) for e in ours) + ")...")
             while ours:
-                for entry in ours:
-                    for e in [*procs.descendants(entry, self.proot), entry]:
-                        if e.pid != os.getpid():
-                            procs._end(e, True)
+                self._end_trees(procs, ours)
                 time.sleep(0.1)
                 ours = [e for e in ours if procs.alive(e)]
         except (Abandoned, OSError) as e:
@@ -672,60 +710,75 @@ class Applier:
             return None
         procs = _procs()
         self.started_before = {e.key for e in procs.list(self.proot)}
-        self.say(f"Starting localm {h['new']}...")
         proc, error = self._launch({"LOCALM_UPDATE_STARTED": self.id})
         if proc is None:
             return f"localm {h['new']} could not be started: {error}"
+        self.started = proc
         self.let_through = True
+        self.say(f"Starting localm {h['new']}...")
         if not watch.get("port"):
             return None
         url = f"{watch.get('scheme') or 'http'}://{watch.get('host') or '127.0.0.1'}:{watch['port']}/whoami"
         begun, said, seen = time.monotonic(), False, ""
+        gone = None
         while True:
             try:
                 version = whoami(url)
                 if version == h["new"]:
                     return None
                 seen = f"it answered version {version!r}"
-            except (OSError, ValueError) as e:
-                seen = str(e)
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                seen = str(e) or type(e).__name__
             code = proc.poll()
-            if code is not None and not self._new_runs(procs):
+            if code is None or self._new(procs):
+                gone = None
+            elif code != 0:
                 return (f"localm {h['new']} ended before it answered (exit status {code}; "
                         f"{seen or 'no answer'})")
+            elif gone is None:
+                gone = time.monotonic()
+            elif time.monotonic() - gone >= GONE_S:
+                return (f"localm {h['new']} ended before it answered (exit status 0, and no "
+                        f"process of it runs; {seen or 'no answer'})")
             if not said and time.monotonic() - begun >= SAY_WAIT_S:
                 said = True
                 self.say(f"Waiting until localm {h['new']} answers...")
             time.sleep(0.5)
 
-    def _new_runs(self, procs) -> bool:
-        """Whether a process of localm runs that started after the new version was
-        started (:meth:`_start_new`) and does not wait at the gate."""
+    def _new(self, procs) -> list:
+        """The processes of localm that started after the new version was started
+        (:meth:`_start_new`): not this process or its window, not one that waits at the
+        gate, nor a launcher above or a tool below one that waits there."""
         try:
             running = procs.list(self.proot)
+            mine = self._mine(procs, procs._table())
         except OSError:
-            return True
+            return []
         waiting = restoring._waiting(self.root, running)
-        return any(e.key not in self.started_before and e.pid not in waiting
-                   and e.pid != os.getpid() for e in running)
+        held = waiting | {e.pid for e in running if not e.recorded and (
+            (e.parent and e.parent[0] in waiting)
+            or any(c.parent and c.parent[0] == e.pid and c.pid in waiting for c in running))}
+        return [e for e in running if e.key not in self.started_before
+                and e.pid not in held and e.pid not in mine]
 
     def _end_new(self) -> None:
-        """End what :meth:`_start_new` started, until it is gone."""
+        """End what :meth:`_start_new` started, and what that started, until it is gone."""
         procs = _procs()
-        before = self.started_before
-
-        def spare(entries) -> set:
-            return restoring._waiting(self.root, entries) | {
-                e.pid for e in entries if e.key in before}
-        try:
-            self._end_all(procs, spare)
-        except Abandoned as e:
-            self.say(f"localm {self.h['new']} could not be ended: {e}")
+        proc = self.started
+        while True:
+            if proc is not None and proc.poll() is None:
+                proc.kill()
+            new = self._new(procs)
+            if not new and (proc is None or proc.poll() is not None):
+                return
+            self._end_trees(procs, new)
+            time.sleep(0.1)
 
     def _launch(self, more: Optional[dict] = None) -> tuple:
         """Start localm with the server's command line, hidden, with :attr:`env` and
-        *more*. Returns ``(process, None)``, or ``(None, why)`` when it cannot be started
-        or there is no command line."""
+        *more*, in the server's working folder (:attr:`cwd`) where that is a folder, else
+        in the install. Returns ``(process, None)``, or ``(None, why)`` when it cannot be
+        started or there is no command line."""
         argv = self.relaunch
         if not argv:
             return None, "there is no command line to start it with"
@@ -733,8 +786,10 @@ class Applier:
         flags: dict = ({"creationflags": subprocess.CREATE_NO_WINDOW
                   | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                  else {"start_new_session": True})
+        cwd = self.cwd
         try:
-            return subprocess.Popen([str(a) for a in argv], cwd=str(self.root),
+            return subprocess.Popen([str(a) for a in argv],
+                                    cwd=cwd if cwd and os.path.isdir(cwd) else str(self.root),
                                     env={**self.env, **(more or {})},
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, **flags), None

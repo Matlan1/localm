@@ -476,7 +476,8 @@ def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[
             proc = procs.start(
                 [running_python(), "-I", "-S", str(program), "apply", str(prepared.root),
                  prepared.id, *map(str, relaunch or ())],
-                purpose="update", cwd=str(prepared.root), env=_env(config.HOME_DIR),
+                purpose="update", cwd=str(prepared.root),
+                env={**_env(config.HOME_DIR), "LOCALM_SERVER_CWD": os.getcwd()},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=(log or subprocess.DEVNULL) if mode == "server" else None,
                 text=True, encoding="utf-8", errors="replace", **flags)

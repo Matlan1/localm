@@ -67,6 +67,7 @@ if args[:1] == ['update']:
                              say=lambda t: print(t, file=sys.stderr))
     sys.exit(_update_parent.HANDED_OFF)
 said = {'localm': localm.__version__, 'part': part.V, 'VERSION': version, 'argv': args,
+        'cwd': os.getcwd(),
         'during': os.path.exists(os.path.join(root, '.localm-update', 'job.json')),
         'restarted_from': os.environ.get('LOCALM_RESTARTED_FROM')}
 print('STARTED ' + json.dumps(said), flush=True)
@@ -634,6 +635,9 @@ def test_a_server_that_takes_long_to_stop_and_never_restarts_is_still_updated(
     monkeypatch.setattr(applier, "END_S", 0.5)
     monkeypatch.setattr(applier, "SAY_WAIT_S", 0.5, raising=False)
     monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+    where = update.root.parent / "where the server ran"
+    where.mkdir()
+    monkeypatch.setenv(applier.SERVER_CWD, str(where))
     server, entry = _stay(update)
     assert server.stdin is not None
     port = _free_port()
@@ -660,6 +664,52 @@ def test_a_server_that_takes_long_to_stop_and_never_restarts_is_still_updated(
     assert "Waiting until localm 1 has stopped..." in said, said
     started = [s for s in _starts(update) if s["by_update"] == ID]
     assert [s["VERSION"] for s in started] == ["2"], _starts(update)
+    assert os.path.samefile(started[0]["cwd"], where), started
+
+
+def test_a_failure_after_the_new_version_started_ends_it_and_starts_the_old_one(
+        update, monkeypatch):
+    """The new version the update started answers, then the end of the update fails: the
+    update ends that server (a process this program started itself) before the old version
+    is put back, and starts the old version again, which then serves alone."""
+    from localm.update_mechanism import job, mover
+    monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+    port = _free_port()
+    _hold(update)
+
+    def finish(lock, **_kw):
+        raise mover.Refused("the end of the update fails on purpose")
+    monkeypatch.setattr(applier.job, "finish", finish)
+    try:
+        with job.Lock(update.root) as lock:
+            job.start(lock, ID, old="1", new="2")
+            run = applier.Applier(update.root, ID, _server_handoff(update, port, "0-0"),
+                                  relaunch=[sys.executable, "-m", "localm", "serve", str(port)])
+            result = run.run(lock)
+        new = [s for s in _starts(update) if s["by_update"] == ID]
+        alive = [s["pid"] for s in new if any(e.pid == s["pid"] for e in _of_install(update))]
+        deadline = time.monotonic() + 60
+        while not [s for s in _starts(update) if s["VERSION"] == "1"]:
+            assert time.monotonic() < deadline, _starts(update)
+            time.sleep(0.2)
+        old = whoami_version(port)
+    finally:
+        _release(update, port)
+    assert result["state"] == "old" and update.is_old(), result["note"]
+    assert [s["VERSION"] for s in new] == ["2"], _starts(update)
+    assert not alive, f"the new version the update started still runs: {alive}"
+    assert old == "1"
+
+
+def whoami_version(port: int) -> str:
+    """The version the server on *port* answers, once it answers."""
+    deadline = time.monotonic() + 60
+    while True:
+        try:
+            return applier.whoami(f"http://127.0.0.1:{port}/whoami")
+        except (OSError, ValueError):
+            assert time.monotonic() < deadline, "nothing answers"
+            time.sleep(0.2)
 
 
 @pytest.mark.parametrize("relaunch", [True, False])
