@@ -54,8 +54,9 @@ def test_list_is_bounded():
     text = "".join(f"a{i} b{i}\n" for i in range(20))
     found = _python_failing_lines(text)
     assert [n for n, _ in found] == list(range(1, 9))
-    assert "(the first 8; there may be more)" in _syntax_warning(
-        Path("m.py"), None, text, "write")
+    warn = _syntax_warning(Path("m.py"), None, text, "write")
+    assert warn is not None
+    assert "(the first 8; there may be more)" in warn
 
 
 def test_replacement_indent_error_is_not_listed():
