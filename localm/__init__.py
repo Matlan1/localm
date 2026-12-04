@@ -79,7 +79,9 @@ def _gate(me=None) -> bool:
             window = (_window(root, me) and not _chosen(folder, update, me)
                       and os.environ.get("LOCALM_UPDATE_PRIMARY") != update)
             code = _put_back(root, folder, update, window)
-            if code == 0:
+            # A record that is gone: this restore or one another start ran at the same
+            # time ended the update.
+            if code == 0 or not os.path.lexists(record):
                 break
             if code != 3 and _denied(folder):
                 account = os.environ.get("USERNAME") or os.environ.get("USER") or "this account"

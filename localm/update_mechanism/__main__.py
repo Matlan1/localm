@@ -3,8 +3,9 @@
 
 Puts the install at *root* back after an update that was not finished, or removes
 what a finished one left. Text goes to stderr. Exit status: 0 nothing is left to
-do, 1 the install could not be put back (each reason is named), 2 wrong
-arguments, 3 another process is updating this install. See :mod:`.restoring`.
+do (also when another start ended the update and removed this copy of the program
+while it loaded), 1 the install could not be put back (each reason is named), 2
+wrong arguments, 3 another process is updating this install. See :mod:`.restoring`.
 
 ``<python> -I -S <this folder> setup-done <root>``: setup has made the Python
 environment again; deletes the record it kept for that (:func:`.restoring.end_setup`),
@@ -66,5 +67,30 @@ def main(argv) -> int:
     return (restoring.run if argv[0] == "restore" else restoring.end_setup)(argv[1])
 
 
+def ended_meanwhile(argv) -> bool:
+    """Whether ``restore <root>`` could not load this program because the update of
+    *root* ended while it loaded: the record of the update is gone, and this program is
+    a copy inside ``<root>/.localm-update``, which the process that ended the update
+    removes with the rest of it."""
+    if len(argv) != 2 or argv[0] != "restore":
+        return False
+    folder = Path(argv[1]).resolve() / ".localm-update"
+    return (not (folder / "job.json").exists() and not (folder / "job.json").is_symlink()
+            and Path(__file__).resolve().is_relative_to(folder))
+
+
+def run(argv) -> int:
+    """:func:`main`, except that ``restore`` exits 0 (nothing is left to do) with a line
+    that says so when :func:`ended_meanwhile` explains why this program failed to load."""
+    try:
+        return main(argv)
+    except ImportError:
+        if not ended_meanwhile(argv):
+            raise
+    print(f"The update of LocaLM in {argv[1]} has already been ended by another start of "
+          "LocaLM; nothing is left to do.", file=sys.stderr, flush=True)
+    return 0
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(run(sys.argv[1:]))

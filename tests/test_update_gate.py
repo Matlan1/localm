@@ -599,6 +599,44 @@ def test_a_start_that_waits_undoes_the_update_when_its_process_ends(inst):
     assert inst.is_old()
 
 
+def _restore_program(inst) -> Path:
+    return inst.root / ".localm-update" / ID / "applier" / "update_mechanism"
+
+
+def _run_restore(inst) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, "-I", "-S", str(_restore_program(inst)), "restore",
+                           str(inst.root)], capture_output=True, text=True, timeout=120,
+                          stdin=subprocess.DEVNULL, **HIDDEN)
+
+
+def test_a_restore_whose_copy_went_with_the_ended_update_has_nothing_left_to_do(inst):
+    """Another start ended the update and removed this copy of the program while it loaded."""
+    (_restore_program(inst) / "shared.py").unlink()
+    done = _run_restore(inst)
+    assert done.returncode == 0, done.stderr
+    assert "nothing is left to do" in done.stderr and "Traceback" not in done.stderr
+
+
+def test_a_restore_that_cannot_load_while_the_update_is_recorded_fails_with_the_error(inst):
+    inst.go(job.STEPS)
+    (_restore_program(inst) / "shared.py").unlink()
+    done = _run_restore(inst)
+    assert done.returncode == 1 and "ImportError" in done.stderr, done.stderr
+    assert inst.record.exists()
+
+
+def test_a_start_goes_on_when_another_start_ended_the_update_while_it_put_it_back(inst):
+    """The restore program it ran failed, but the record is gone: the update was ended."""
+    inst.go(job.ENDING)
+    (_restore_program(inst) / "__main__.py").write_text(
+        "import os, sys\n"
+        "os.unlink(os.path.join(sys.argv[2], '.localm-update', 'job.json'))\n"
+        "sys.exit(1)\n", encoding="utf-8")
+    done = inst.localm()
+    assert done.code == 0 and ran(done, "1"), done.err
+    assert not inst.record.exists()
+
+
 @pytest.mark.parametrize("phase,through", [(job.ENDING, False), (job.MOVING, False), (job.STEPS, True),
                                            (job.STARTING, True)])
 def test_a_child_of_the_update_passes_in_its_steps_only(inst, phase, through):
