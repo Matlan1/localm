@@ -11,6 +11,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-03
+
 ### Added
 
 - **Plan mode on the Coder page.** A "plan mode" switch under the composer makes the coder investigate read-only and present a plan on a card before it changes anything. Approve it, approve it and let the task run without asking, or send it back with a note.
@@ -95,6 +97,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder: a reply that calls a tool that does not exist now gets a correction naming the available tools instead of ending as the answer or a "could not parse" note, and the call no longer shows in the feed; a stuck run is first told it is looping and how to change course before any circuit breaker stops it, a change that keeps failing with successful calls in between is caught too, and reading an unchanged file again returns a short note with its open error instead of the whole file.
 - Update works when LocaLM is started from the desktop shortcut or the launcher on Windows; before, it stopped with "Internal server error". Updating from 0.3.4 started that way needs one step first: run `localm.bat update` in the LocaLM folder, because the step that failed is part of 0.3.4.
 - The update window says that LocaLM is going back to an earlier version when you choose one, instead of saying it is being updated.
+- An update started from the app or the server no longer gives up when localm takes a while to stop or restart: the update waits for it, installs the new version and starts localm again itself.
+- Starting LocaLM twice while an interrupted update is put back no longer makes the second start fail.
+- Putting back an interrupted update no longer leaves a new file in place of an old one of the same size and modification time.
 - **The coder shows the model every line of a Python file that does not parse.** After a write or change that leaves a syntax error, the model sees each failing line with its text instead of only a line number, so it can fix them all in one go.
 - **The coder writes code at a low temperature on localm's own models.** It used the chat default of 0.8, at which a model now and then wrote `self x` for `self.x` and then repeated the slip through the file, so even a large coder model could not produce a file that parses. It now uses 0.2 unless you set a temperature.
 - **The coder no longer loses a long file write to the reply length limit.** When a reply ended in the middle of a call because it ran out of room, the coder told the model to split the work into smaller steps, and in the app it never raised the limit at all. It now raises the limit each time, up to what the model's context window leaves (making room by compacting the conversation first), and has the model send the same call again; it asks for smaller steps only when the window is full or the server refuses a longer reply.
@@ -102,6 +107,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **The coder no longer reports a change that changed nothing.** Writing a file with the content it already holds, a patch with no real change, or a search and replace that swaps text for the same text each reported success, so a model could count it as work done. Each is now refused with "nothing changed", as an edit with identical old and new text already was.
 - **The coder's status line in the app shows one clock while a tool call is being written.** It showed two unlabelled times, the seconds since the call began and the seconds since the last progress line, side by side. It now shows only the time since the call began. The "+" next to Sessions also no longer shows a running session's toolbar above the start form when no session is open.
 - **The coder no longer ends a task on an answer the reply length limit cut off.** A reply without a tool call that ran out of room was taken as the final answer, half-written. The coder now raises the limit, as it does for a cut tool call, and has the model send the reply again, with code going into a file; when the limit cannot grow it asks for a shorter answer, and an answer that still ends cut says so.
+
 ## [0.3.4] - 2026-11-26
 
 ### Added
