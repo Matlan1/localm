@@ -687,6 +687,7 @@ export const I18N_EN = {
   "coder.final.filesChanged.one": " · {count} file changed (see \"files\")",
   "coder.final.filesChanged.other": " · {count} files changed (see \"files\")",
   "coder.final.notVerified": " (not verified)",
+  "coder.final.notTested": " · not tested: {files}",
   "coder.final.taskEnded": "Task ended",
   "coder.final.taskFinished": "Task finished",
   "coder.final.turnsTokens.one": " - {turns} turn, {tokens} tokens",

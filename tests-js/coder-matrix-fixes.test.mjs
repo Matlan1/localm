@@ -164,3 +164,21 @@ test("the setup form names a missing model instead of a question mark", () => {
   const first = window.document.getElementById("setup-model").options[0].textContent;
   assert.equal(first, "active model (none loaded)");
 });
+
+test("a finished run names the code files it did not test", () => {
+  const { window } = loadApp();
+  const s = session(window);
+  window.handleCoderEvent(s, { type: "final", ok: true, text: "All done.",
+    turns: 4, total_tokens: 10, changed_files: ["src/game.py"], untested: ["src/game.py"] });
+  const final = feedText(s).at(-1);
+  assert.match(final, /^Task finished/);
+  assert.match(final, / · not tested: src\/game\.py$/);
+});
+
+test("a finished run whose code was tested has no untested note", () => {
+  const { window } = loadApp();
+  const s = session(window);
+  window.handleCoderEvent(s, { type: "final", ok: true, text: "All done.",
+    turns: 4, total_tokens: 10, changed_files: ["src/game.py"], untested: [] });
+  assert.doesNotMatch(feedText(s).at(-1), /not tested/);
+});

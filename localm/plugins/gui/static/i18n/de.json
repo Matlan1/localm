@@ -517,6 +517,7 @@
   "coder.final.filesChanged.one": " · {count} Datei geändert (siehe \"Dateien\")",
   "coder.final.filesChanged.other": " · {count} Dateien geändert (siehe \"Dateien\")",
   "coder.final.notVerified": " (nicht verifiziert)",
+  "coder.final.notTested": " · nicht getestet: {files}",
   "coder.final.taskEnded": "Aufgabe beendet",
   "coder.final.taskFinished": "Aufgabe abgeschlossen",
   "coder.final.turnsTokens.one": " - {turns} Runde, {tokens} Tokens",

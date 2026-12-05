@@ -1218,6 +1218,9 @@ export function handleCoderEvent(s, ev) {
       if (ev.changed_files?.length) {
         finalLine += tn("coder.final.filesChanged", ev.changed_files.length);
       }
+      if (ev.untested?.length) {
+        finalLine += t("coder.final.notTested", { files: ev.untested.join(", ") });
+      }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
       if (!ev.ok) {
