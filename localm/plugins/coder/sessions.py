@@ -639,6 +639,7 @@ class CoderSession:
                     # The files this task wrote, not every file of the session.
                     "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
                                       if f["writes"] != before.get(f["path"])],
+                    "untested": self.agent.untested_files(),
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
                 # a client woken by the event cannot race ahead of the record it

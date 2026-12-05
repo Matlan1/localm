@@ -525,6 +525,7 @@
   "coder.final.filesChanged.one": " · {count} archivo cambiado (ver \"archivos\")",
   "coder.final.filesChanged.other": " · {count} archivos cambiados (ver \"archivos\")",
   "coder.final.notVerified": " (sin verificar)",
+  "coder.final.notTested": " · sin probar: {files}",
   "coder.final.taskEnded": "Tarea terminada",
   "coder.final.taskFinished": "Tarea completada",
   "coder.final.turnsTokens.one": " - {turns} turno, {tokens} tokens",

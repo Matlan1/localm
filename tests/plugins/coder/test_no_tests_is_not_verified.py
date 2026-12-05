@@ -40,3 +40,14 @@ def test_an_answer_after_tests_passed_has_no_untested_line(tmp_path):
     agent, result = _run(tmp_path, _PASSED)
     assert "not tested since" not in result
     assert agent._unverified_writes == set()
+
+
+def test_the_untested_files_are_what_the_record_names(tmp_path):
+    agent, result = _run(tmp_path, _NO_TESTS)
+    assert agent.untested_files() == ["game.py"]
+    (tmp_path / "game.py").unlink()
+    assert agent.untested_files() == []
+    other = tmp_path / "other"
+    other.mkdir()
+    tested, _ = _run(other, _PASSED)
+    assert tested.untested_files() == []
