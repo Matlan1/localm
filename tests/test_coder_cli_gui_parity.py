@@ -413,6 +413,29 @@ def test_result_route_carries_the_clis_json_payload(tmp_path, monkeypatch):
         assert got["verify_state"] == "passed"
 
 
+def test_the_final_event_names_the_untested_code_files(tmp_path, monkeypatch):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        sid = client.post("/api/coder/sessions", headers=owner,
+                          json={"cwd": str(proj)}).json()["id"]
+        sess = app.state.coder_sessions.get(sid)
+
+        def _fake_run_task(text):
+            (proj / "game.py").write_text("x = 1\n", encoding="utf-8")
+            sess.agent._unverified_writes.add("game.py")
+            return "all done"
+
+        sess.agent.run_task = _fake_run_task
+        client.post("/api/coder/sessions/%s/message" % sid, headers=owner,
+                    json={"text": "do it"})
+        if sess._thread is not None:
+            sess._thread.join(timeout=10)
+        final = [e for e in sess.history if e.get("type") == "final"]
+        assert final and final[0]["untested"] == ["game.py"]
+        got = client.get("/api/coder/sessions/%s/result" % sid, headers=owner).json()
+        assert got["untested"] == ["game.py"]
+
+
 def test_a_finished_task_latches_its_result(tmp_path, monkeypatch):
     """The result is recorded from the SAME payload the final event carries, so
     a polling client and an SSE client cannot disagree."""

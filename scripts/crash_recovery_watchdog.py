@@ -564,7 +564,9 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
     own). The tree is read before the job is ended (tried up to
     :data:`_PRESTOP_READ_TRIES` times) and again after, also when that first
     read failed, then again until a read finds nothing new, at most
-    :data:`_TREE_READS` reads in all; what each read finds is ended. A
+    :data:`_TREE_READS` reads in all; what each read finds is ended, also
+    while the job has not ended yet. A job still running after a second grace
+    is reported as running, with how many descendants ended. A
     descendant that survives, a tree whose last allowed read still found new
     processes, a tree whose last read failed, or one read only after the job
     ended is reported, never "stopped"."""
@@ -589,6 +591,7 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
         tree: dict = {}
         left: list = []
         growing = False
+        job_ended = False
         before_failed = ""
         try:
             batch: dict = {}
@@ -602,8 +605,7 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
                     time.sleep(0.1)
             how = "TerminateProcess through its checked handle"
             k32.TerminateProcess(handle, 1)
-            if k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) != 0:
-                return f"still running after {how}"
+            job_ended = k32.WaitForSingleObject(handle, int(_JOB_STOP_GRACE_S * 1000)) == 0
             reads = 1
             while True:
                 new = {p: s for p, s in batch.items() if p not in tree}
@@ -624,9 +626,15 @@ def _stop_tree_windows(pid: int, start: str, log_path: Optional[Path]) -> str:
                 unlisted = ""
                 if not any(p not in tree for p in batch):
                     break
+            if not job_ended:
+                job_ended = k32.WaitForSingleObject(
+                    handle, int(_JOB_STOP_GRACE_S * 1000)) == 0
         finally:
             for h in held:
                 k32.CloseHandle(h)
+        if not job_ended:
+            return (f"still running after {how}; {len(tree) - len(left)} of its "
+                    f"{len(tree)} descendant(s) ended")
         if left:
             return (f"the job ended ({how}) but {len(left)} of its {len(tree)} "
                     "descendant(s) still run: pid(s) " + ", ".join(str(p) for p in left))
