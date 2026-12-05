@@ -843,11 +843,11 @@ wheels = [
 
 [[package]]
 name = "filelock"
-version = "4.2.4"
+version = "4.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/d8/28/3893324bcadf8f89b1616637468d766af3f625008c0735bf704fdfa86617/filelock-4.2.4.tar.gz", hash = "sha256:c6d8663535e1650ee430507b4ffbac7b464dd64b7647ea0112a9f406499d163d", size = 652444, upload-time = "2026-10-19T01:57:51.001Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/6c/bf/a895b0b8e83d0a64d134f658e393e83998abfc22bbb8b58181ce55268706/filelock-4.3.0.tar.gz", hash = "sha256:143407310acf479e82d88068e3b9a6486f45fb410c0ed8729fe7359eaabeb6f1", size = 742199, upload-time = "2026-11-22T02:15:03.187Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/1b/5e74289a1878e666bb4b65fe5805a04cafcac2aa5f519ef1ead67ef91c56/filelock-4.2.4-py3-none-any.whl", hash = "sha256:301241438c57936ef93f4243a94f2559022268bfcf9b375a9a72eb0f8db8358e", size = 162475, upload-time = "2026-10-19T01:57:49.419Z" },
+    { url = "https://files.pythonhosted.org/packages/68/66/870b527908a06c7ec0e91239bd2c4d0bb22921efd4f915428b4e47d461a6/filelock-4.3.0-py3-none-any.whl", hash = "sha256:f933f39f7e01249a4a49b9abab30edc6d4b874624c3de5dd0b0d137aa8adb979", size = 244553, upload-time = "2026-11-22T02:15:01.667Z" },
 ]
 
 [[package]]
@@ -1578,8 +1578,8 @@ requires-dist = [
     { name = "compressed-tensors", marker = "extra == 'gpu'", specifier = ">=0.15.0" },
     { name = "compressed-tensors", marker = "extra == 'hf'", specifier = ">=0.15.0" },
     { name = "cryptography", specifier = ">=50.0.1" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.1.0" },
-    { name = "datasets", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.1.0" },
+    { name = "datasets", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.1.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'gpu') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'gpu')", specifier = ">=0.6.0" },
     { name = "decord", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'hf') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'hf')", specifier = ">=0.6.0" },
     { name = "easydict", marker = "extra == 'gpu'", specifier = ">=1.13" },
@@ -1600,8 +1600,8 @@ requires-dist = [
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.168.5" },
     { name = "icecream", marker = "extra == 'gpu'", specifier = ">=2.2.0" },
     { name = "icecream", marker = "extra == 'hf'", specifier = ">=2.2.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.11.0" },
-    { name = "librosa", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.11.0" },
+    { name = "librosa", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.11.0" },
     { name = "lightning", marker = "extra == 'gpu'", specifier = ">=2.6.6" },
     { name = "lightning", marker = "extra == 'hf'", specifier = ">=2.6.6" },
     { name = "lmdb", marker = "extra == 'gpu'", specifier = ">=3.0.0" },
@@ -1612,8 +1612,8 @@ requires-dist = [
     { name = "mir-eval", marker = "extra == 'hf'", specifier = ">=0.8.2" },
     { name = "mkdocs", marker = "extra == 'docs'", specifier = ">=1.6.1,<2" },
     { name = "mkdocs-material", marker = "extra == 'docs'", specifier = ">=9.7.7,<10" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=1.6.1" },
-    { name = "monai", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=1.6.1" },
+    { name = "monai", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=1.6.1" },
     { name = "nltk", marker = "extra == 'gpu'", specifier = ">=3.10.4" },
     { name = "nltk", marker = "extra == 'hf'", specifier = ">=3.10.4" },
     { name = "num2words", marker = "extra == 'gpu'", specifier = ">=0.5.14" },
@@ -1623,8 +1623,8 @@ requires-dist = [
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'gpu'", specifier = ">=1.31.0" },
     { name = "onnxruntime", marker = "sys_platform != 'darwin' and extra == 'hf'", specifier = ">=1.31.0" },
     { name = "open-clip-torch", marker = "platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'gpu'", specifier = ">=3.3.0" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=5.0.0.93" },
-    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=5.0.0.93" },
+    { name = "opencv-python-headless", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=5.0.0.93" },
     { name = "peft", marker = "extra == 'gpu'", specifier = ">=0.21.2" },
     { name = "peft", marker = "extra == 'hf'", specifier = ">=0.21.2" },
     { name = "pillow", specifier = ">=12.3.0" },
@@ -1644,7 +1644,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
-    { name = "pywebview", marker = "(sys_platform == 'darwin' or sys_platform == 'win32') and extra == 'desktop'", specifier = ">=6.2.1" },
+    { name = "pywebview", marker = "(sys_platform == 'darwin' and extra == 'desktop') or (sys_platform == 'win32' and extra == 'desktop')", specifier = ">=6.2.1" },
     { name = "pywebview", extras = ["qt"], marker = "sys_platform == 'linux' and extra == 'desktop'", specifier = ">=6.2.1" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=311" },
     { name = "qrcode", specifier = ">=8.2" },
@@ -1664,8 +1664,8 @@ requires-dist = [
     { name = "sentencepiece", marker = "extra == 'hf'", specifier = ">=0.2.2" },
     { name = "soundfile", marker = "extra == 'audio'", specifier = ">=0.14.0" },
     { name = "starlette", specifier = ">=1.6.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'gpu'", specifier = ">=0.14.0" },
-    { name = "tiktoken", marker = "(platform_machine != 'ARM64' or sys_platform != 'win32') and extra == 'hf'", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'gpu') or (sys_platform != 'win32' and extra == 'gpu')", specifier = ">=0.14.0" },
+    { name = "tiktoken", marker = "(platform_machine != 'ARM64' and extra == 'hf') or (sys_platform != 'win32' and extra == 'hf')", specifier = ">=0.14.0" },
     { name = "timm", marker = "sys_platform == 'win32' and extra == 'gpu'", specifier = ">=1.0.30" },
     { name = "tokenizers", marker = "extra == 'gpu'", specifier = "==0.23.3" },
     { name = "tokenizers", marker = "extra == 'hf'", specifier = "==0.23.3" },
@@ -1680,8 +1680,8 @@ requires-dist = [
     { name = "triton-windows", marker = "sys_platform == 'win32' and extra == 'grammar'", specifier = ">=3.7" },
     { name = "uv", specifier = ">=0.13.6" },
     { name = "uvicorn", specifier = ">=0.52.4" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'gpu'", specifier = ">=2.31.11" },
-    { name = "x-transformers", marker = "(platform_machine != 'x86_64' or sys_platform != 'darwin') and extra == 'hf'", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'gpu') or (sys_platform != 'darwin' and extra == 'gpu')", specifier = ">=2.31.11" },
+    { name = "x-transformers", marker = "(platform_machine != 'x86_64' and extra == 'hf') or (sys_platform != 'darwin' and extra == 'hf')", specifier = ">=2.31.11" },
     { name = "xgrammar", marker = "extra == 'grammar'", specifier = ">=0.2.2" },
     { name = "zeroconf", specifier = ">=0.150.0" },
     { name = "zizmor", marker = "extra == 'dev'", specifier = ">=1.30.0" },
