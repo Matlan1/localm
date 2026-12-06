@@ -11,6 +11,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Changed
+- **The bundled llama.cpp runtime moved from b12939 to b13023.** An existing install picks it up with `localm setup-llama --force`.
+
 ## [0.3.5] - 2026-12-03
 
 ### Added
