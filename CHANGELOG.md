@@ -11,6 +11,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Changed
+- **localm's managed ComfyUI now installs v0.47.0, up from v0.46.0.** An existing install picks it up with `localm comfy update --reinstall-requirements` (this release's Python requirements changed).
+
 ## [0.3.5] - 2026-12-03
 
 ### Added
