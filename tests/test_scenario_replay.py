@@ -804,3 +804,19 @@ def test_main_rejudge_judges_every_finished_attempt_and_runs_no_agent(tmp_path, 
     got = replay.main(["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
                        "--rejudge", "--repeat", "2"])
     assert got == 0 and judged == ["replay-7-run-1", "replay-7-run-2"]
+
+
+def test_judge_attempt_marks_a_read_of_the_task_folder_leaked(tmp_path):
+    replay = _replay()
+    work, tasks = tmp_path / "w", tmp_path / "replay-tasks"
+    run_dir = work / "replay-7-run-1"
+    run_dir.mkdir(parents=True)
+    read = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",
+                                                          "input": {"file_path": str(tasks / "pr-7.md")}}]}}
+    _events(run_dir / "claude.jsonl", [read])
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    args = SimpleNamespace(repo=tmp_path / "repo", tasks=tasks, uv="uv")
+    import io
+    r = replay.judge_attempt(task, {"judged": ["a::x"]}, run_dir, work, args, {}, io.StringIO(),
+                             {"pr": 7, "run": 1, "agent": "claude", "agent_exit": 0, "seconds": 1})
+    assert r["leaked"] and (run_dir / "leaks.txt").is_file()
