@@ -831,6 +831,14 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
                   "    from tkinter import messagebox\n    try:\n        root = tk.Tk()\n        undefined_builder(root)\n"
                   "        root.mainloop()\n    except Exception as exc:\n        messagebox.showerror('Error', str(exc))\n"),
      "gui", "opened no window"),
+    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    try:\n        root = tk.Tk()\n        undefined_builder(root)\n"
+                  "        root.mainloop()\n    except Exception as exc:\n"
+                  "        messagebox.askretrycancel('Error', str(exc))\n"),
+     "gui", "opened no window"),
+    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    messagebox.showinfo('Tic-tac-toe', 'Coming soon')\n"),
+     "gui", "opened no window"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
     (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
 ])
