@@ -31,8 +31,9 @@ kept and reused.
 Then --repeat attempts per task, each in `<pr>/run-<k>/`: a fresh checkout at parent_sha
 (`checkout/`) with its own venv, the agent run in it with the task text and a time limit (--limit
 seconds), the leak scan, then the judge. The agent's environment has no GH_TOKEN or GITHUB_TOKEN,
-none of the variables of a Claude Code session that runs this script (CLAUDE*), and an empty
-GH_CONFIG_DIR; its network tools refuse the code-hosting hosts (HOSTS):
+none of the variables of a Claude Code session that runs this script (CLAUDE*), an empty
+GH_CONFIG_DIR, and GIT_CEILING_DIRECTORIES at the attempt folder (git finds no repository above
+the checkout, its own `.git` removed or not); its network tools refuse the code-hosting hosts (HOSTS):
   coder   `python -m localm coder --ci --yes --pin-model --output-format jsonl` with its own
           throwaway LOCALM_HOME (`home/`) whose config denies HOSTS (net_deny: the coder's fetch
           and search tools, not the commands it runs in its shell); --model-file registered in
@@ -502,12 +503,15 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     return hits
 
 
-def agent_env(base: dict, gh_dir: Path) -> dict:
+def agent_env(base: dict, gh_dir: Path, ceiling: Path | None = None) -> dict:
     """*base* without GH_TOKEN, GITHUB_TOKEN and the variables of a Claude Code session that runs
-    this script (CLAUDE*), with GH_CONFIG_DIR at the empty *gh_dir*."""
+    this script (CLAUDE*), with GH_CONFIG_DIR at the empty *gh_dir* and, given *ceiling*, git kept
+    from looking for a repository above it (GIT_CEILING_DIRECTORIES)."""
     gh_dir.mkdir(parents=True, exist_ok=True)
     env = {k: v for k, v in base.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN") and not k.startswith("CLAUDE")}
     env["GH_CONFIG_DIR"] = str(gh_dir)
+    if ceiling is not None:
+        env["GIT_CEILING_DIRECTORIES"] = str(ceiling)
     return env
 
 
@@ -705,7 +709,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     folder = run_dir / "checkout"
     checkout(args.repo, task.parent_sha, folder, log)
     make_venv(args.uv, folder, base_env, log)
-    env = _agent_path(agent_env(base_env, run_dir / "gh-empty"), folder)
+    env = _agent_path(agent_env(base_env, run_dir / "gh-empty", ceiling=run_dir), folder)
     (run_dir / "task.md").write_text(task.text, encoding="utf-8")
     home = run_dir / "home"
     if args.agent == "coder":

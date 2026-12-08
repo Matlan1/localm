@@ -619,3 +619,18 @@ def test_claude_command_leaves_out_user_settings_and_the_tools_that_reach_other_
     assert cmd[cmd.index("--setting-sources") + 1] == "project,local"
     deny = cmd[cmd.index("--disallowedTools") + 1:]
     assert {"SendMessage", "ListAgents"} <= set(deny)
+
+
+def test_agent_env_keeps_git_inside_the_attempt(tmp_path):
+    replay = _replay()
+    outer = tmp_path / "outer"
+    outer.mkdir()
+    _git(outer, "init", "-q")
+    inner = outer / "run" / "checkout"
+    inner.mkdir(parents=True)
+    import os
+    env = replay.agent_env(dict(os.environ), tmp_path / "gh", ceiling=outer / "run")
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=inner, env=env, capture_output=True, text=True)
+    assert r.returncode != 0 and "not a git repository" in r.stderr
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=inner, capture_output=True, text=True)
+    assert r.returncode == 0
