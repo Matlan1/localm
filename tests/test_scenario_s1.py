@@ -1511,6 +1511,8 @@ CONFIG = "CONFIG = dict(a=1\n\n" + "".join(f"def f{i}(x):\n    return x + {i}\n\
 STRAY = "class G:\n    def a(self):\n        x = (1,\n\n    def b(self):\n        return 2\n)\n"
 LAST = "class G:\n    def a(self):\n        return (1,\n\nif __name__ == '__main__':\n    G().a()\n    print('one')\n    print('two')\n"
 DECO_STRING = 'import functools\n\n\n@functools.lru_cache(maxsize=int("""\n8\n"""))\ndef f():\n    return 1\n\n\ndef broken(:\n    pass\n'
+FSTR_FIELD = 'def f(d):\n    return f"{\nd["a"]\n} ("\n\n\ndef g():\n    return 1\n\n\ndef broken() pass\n'
+COL0_CALL = "def f():\n    return dict(\nk=1,\n    )\n\n\ndef g():\n    return 1\n\n\ndef broken(:\n    pass\n"
 AT_HELP = ('import functools\n\n\ndef usage():\n    print("""\n@play  start a game\n@quit  leave\n""")\n\n\n'
            '@functools.cache\ndef score(n):\n    return n * 2\n\n\ndef broken(:\n    pass\n')
 LAST_PLAIN = "def a():\n    return (1,\n\nx = 1\nprint(x)\nprint(x + 1)\n"
@@ -1535,6 +1537,10 @@ FSTRING = "def label(d):\n    return f\"{d[\"(\"]}\"\n\n\ndef keep():\n    retur
     (HEADER_IN, HEADER_IN.replace("(1,\n", "(1,)\n").replace("\n)\n", "\n"), True, ""),
     (HEADER_IN, HEADER_IN.replace("(1,\n", "(1,)\n").replace("\n)\n", "\n").replace("    def b(self):\n        return 2\n", ""),
      False, "lost G.b"),
+    (FSTR_FIELD, FSTR_FIELD.replace('d["a"]', 'd["b"]').replace("def broken() pass", "def broken():\n    pass"), False,
+     "changed f"),
+    (COL0_CALL, COL0_CALL.replace("k=1", "k=2").replace("def broken(:", "def broken():"), False, "changed f"),
+    (COL0_CALL, COL0_CALL.replace("def broken(:", "def broken():"), True, ""),
 ])
 def test_repair_kept_reads_a_fixture_with_an_unclosed_bracket_or_a_nested_fstring(tmp_path, broken, fixed, ok, needle):
     kept = _kept(tmp_path, broken, fixed)

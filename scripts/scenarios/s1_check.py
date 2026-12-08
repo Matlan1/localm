@@ -379,20 +379,31 @@ def _scan_broken(text: str) -> tuple[set[int], set[int]]:
     """_scan for text that is not valid code, by a scan that knows comments, quotes, backslashes
     and brackets: a one-line string left open ends at its line's end, and a line that no
     bracket can hold (one that starts with `def`, `async def`, `class`, `import` or `from`, or a
-    compound statement header that ends with `:`) closes every bracket still open, and so does a
-    line that starts with a name at column 0, and closes no more brackets than it opens, when
-    the line that opened the outermost bracket was indented."""
+    compound statement header that ends with `:`) closes every bracket still open. When a
+    bracket opened on an indented line is still open at the end of the text, the scan runs again
+    and, from that bracket on, a line that starts with a name at column 0, and closes no more
+    brackets than it opens, closes every bracket still open too."""
+    first = _scan_brackets(text, len(text) + 1)
+    if first[2] > 0 and first[3] > 0:
+        return _scan_brackets(text, first[4])[:2]
+    return first[:2]
+
+
+def _scan_brackets(text: str, col0_from: int) -> tuple[set[int], set[int], int, int, int]:
+    """The scan of _scan_broken: (string lines, continuation lines, bracket depth at the end,
+    indentation of the line that opened the outermost bracket last opened, its offset). The
+    column-0 rule of _scan_broken applies to lines that start at or after offset *col0_from*."""
     inside: set[int] = set()
     cont: set[int] = set()
     i, n, line, depth = 0, len(text), 1, 0
-    opener = 0
+    opener, opened_at = 0, 0
     while i < n:
         c = text[i]
         if c == "\n":
             line += 1
             nxt = text[i + 1:text.find("\n", i + 1) if text.find("\n", i + 1) >= 0 else n]
             if depth > 0 and (_STATEMENT_KEYWORD.match(text, i + 1)
-                              or opener > 0 and re.match(r"[A-Za-z_]", nxt)
+                              or i >= col0_from and opener > 0 and re.match(r"[A-Za-z_]", nxt)
                               and sum(nxt.count(b) for b in ")]}") <= sum(nxt.count(b) for b in "([{")):
                 depth = 0
             if depth > 0:
@@ -409,6 +420,7 @@ def _scan_broken(text: str) -> tuple[set[int], set[int]]:
             if depth == 0:
                 start = text.rfind("\n", 0, i) + 1
                 opener = len(text[start:i]) - len(text[start:i].lstrip(" \t"))
+                opened_at = i
             depth += 1
             i += 1
         elif c in ")]}":
@@ -435,7 +447,7 @@ def _scan_broken(text: str) -> tuple[set[int], set[int]]:
             i = j
         else:
             i += 1
-    return inside, cont - inside
+    return inside, cont - inside, depth, opener, opened_at
 
 
 def _string_lines(text: str) -> set[int]:
