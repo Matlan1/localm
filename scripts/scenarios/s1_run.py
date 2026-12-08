@@ -21,8 +21,14 @@ The caller provides the GPU arrangement (a lease, nothing else loaded). --mode d
 `privacy`, the mode a fresh install runs in; the session record (`.localcoder/sessions/`) is
 written only in `full`.
 
-Exit 0 when every attempt passes, 1 when any fails, 2 on a usage or setup error (a fixture
-that did not build counts as a setup error).
+An attempt whose inference worker died (a `WorkerDiedError` or `Native inference fault` line
+appended to `home/logs/` during its coder run) is ERRORED: an infrastructure fault, not a coder
+result. Its result names the log lines; it does not count toward --repeat, and a new attempt
+replaces it, up to --max-errored errored attempts in all.
+
+Exit 0 when --repeat attempts were judged and all passed, 1 when any judged attempt failed, 2
+on a usage or setup error (a fixture that did not build counts as a setup error) or when the
+errored attempts left fewer than --repeat judged ones.
 """
 from __future__ import annotations
 
@@ -40,6 +46,25 @@ sys.path.insert(0, str(HERE))
 from _headless import kill_tree, refusal_source  # noqa: E402
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MODEL_NAME = "s1-model"
+WORKER_DEATH = ("WorkerDiedError", "Native inference fault")
+DEVICE_ERROR = ("ROCm error", "CUDA error", "HIP error", "Fatal Python error")
+
+
+def _log_marks(home: Path) -> dict[Path, int]:
+    """The size of every log file in *home*/logs now."""
+    return {f: f.stat().st_size for f in (home / "logs").glob("*.log")} if (home / "logs").is_dir() else {}
+
+
+def _worker_deaths(home: Path, marks: dict[Path, int]) -> list[str]:
+    """The worker-death and device-error lines written to *home*/logs after *marks* (empty when
+    the inference worker did not die)."""
+    found: list[str] = []
+    for f, size in _log_marks(home).items():
+        with open(f, "rb") as fh:
+            fh.seek(marks.get(f, 0) if marks.get(f, 0) <= size else 0)
+            text = fh.read().decode("utf-8", errors="replace")
+        found += [ln.strip()[:300] for ln in text.splitlines() if any(m in ln for m in WORKER_DEATH + DEVICE_ERROR)]
+    return found if any(m in ln for ln in found for m in WORKER_DEATH) else []
 
 
 def _env(work: Path) -> dict:
@@ -123,6 +148,7 @@ def _one_run(log, k: int, work: Path, args, env: dict, localm: list[str], py: st
     def stop_servers():
         _step(log, f"run {k} stop before the kill", localm + ["stop", "--all"], env, run_dir, 120)
 
+    marks = _log_marks(work / "home")
     try:
         with open(run_dir / "events.jsonl", "w", encoding="utf-8") as events:
             run = _step(log, f"run {k} coder", coder, env, run_dir, args.limit, stdout=events,
@@ -134,6 +160,12 @@ def _one_run(log, k: int, work: Path, args, env: dict, localm: list[str], py: st
                  "--runs", str(args.runs), "--events", str(run_dir / "events.jsonl"),
                  "--fixture", str(record_path), "--json", str(run_dir / "report.json")]
     check_cmd += ["--file", args.file] if args.profile == "game" else []
+    deaths = _worker_deaths(work / "home", marks)
+    if deaths:
+        log.write(f"   run {k} ERRORED: the inference worker died\n" + "\n".join(deaths[:12]) + "\n")
+        print(f"run {k}: ERRORED (the inference worker died: {deaths[-1][:160]})")
+        return {"run": k, "pass": False, "errored": "the inference worker died", "log_lines": deaths[:12],
+                "coder_exit": run.returncode}
     check = _step(log, f"run {k} check", check_cmd, env, run_dir, 3600)
     report_path = run_dir / "report.json"
     report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
@@ -156,6 +188,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--runs", type=int, default=50)
     ap.add_argument("--file", default="tic_tac_toe.py")
     ap.add_argument("--goal-max-iters", type=int, default=5)
+    ap.add_argument("--max-errored", type=int, default=3,
+                    help="errored attempts (inference worker died) replaced by new ones before giving up")
     args = ap.parse_args(argv)
     work = args.work.resolve()
     if work.exists() and any(work.iterdir()):
@@ -182,17 +216,29 @@ def main(argv: list[str] | None = None) -> int:
             if _step(log, name, cmd, env, work, 900).returncode != 0:
                 print(f"S1 setup failed at: {name} (see steps.log)", file=sys.stderr)
                 return 2
-        for k in range(1, args.repeat + 1):
+        k = 0
+        while sum("errored" not in r for r in results) < args.repeat:
+            if sum("errored" in r for r in results) > args.max_errored:
+                break
+            k += 1
             results.append(_one_run(log, k, work, args, env, localm, py))
-    passed = sum(r["pass"] for r in results)
+            if "error" in results[-1]:
+                break
+    judged = [r for r in results if "errored" not in r]
+    errored = len(results) - len(judged)
+    passed = sum(r["pass"] for r in judged)
     summary = {"scenario": "S1", "profile": args.profile, "mode": args.mode, "model_file": args.model_file.name,
-               "passed": passed, "of": args.repeat, "pass": passed == args.repeat, "runs": results}
+               "passed": passed, "of": len(judged), "errored": errored,
+               "pass": len(judged) == args.repeat and passed == args.repeat, "runs": results}
     (work / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"S1 {'PASS' if summary['pass'] else 'FAIL'}: {passed} of {args.repeat} runs passed; "
-          f"summary {work / 'summary.json'}; logs {work / 'home' / 'logs'}")
+    verdict = "PASS" if summary["pass"] else "FAIL" if passed < len(judged) else "INCOMPLETE"
+    print(f"S1 {verdict}: {passed} of {len(judged)} judged runs passed, {errored} errored "
+          f"(infrastructure); summary {work / 'summary.json'}; logs {work / 'home' / 'logs'}")
     if any("error" in r for r in results):
         return 2
-    return 0 if summary["pass"] else 1
+    if passed < len(judged):
+        return 1
+    return 0 if summary["pass"] else 2
 
 
 if __name__ == "__main__":

@@ -6,8 +6,9 @@ package before running *script*: importing tkinter and its submodules works (`fr
 import *` and `from tkinter import messagebox` included), the constants of the real tkinter source (`tk.END`, `tk.N`, ...) are the
 real strings and numbers, any other name in it is a stand-in object that accepts every call,
 attribute, item access and arithmetic, and a class may derive from one (`class App(tk.Frame)`):
-such a class has the attributes real tkinter widgets have (read from the real tkinter and ttk
-source) and raises AttributeError for any other it does not set itself.
+such a class has the attributes of the real class it names and that class's bases (read from
+the real tkinter sources) and raises AttributeError for any other it does not set itself, unless
+a real base defines `__getattr__` (as `Tk` does).
 Creating a window (`Tk()`, `Toplevel()`) writes `HEADLESS: a window was opened` to stderr and
 ends the process at once with exit code 3 (`os._exit`, so no `except` in the program can catch
 it).
@@ -20,8 +21,10 @@ Options:
   window="gui"     `Tk()` and `Toplevel()` return a stand-in window the program builds its
                    widgets on; the window counts as opened (message, exit code 3) only when the
                    program reaches its event loop (`mainloop()`, `update()` or `wait_window()`
-                   on any tkinter object, `tkinter.mainloop()`, or a modal dialog from
-                   simpledialog, messagebox, filedialog or colorchooser);
+                   on any tkinter object, `tkinter.mainloop()`, or a dialog that asks the user
+                   (any simpledialog, messagebox, filedialog or colorchooser call whose name does
+                   not start with `show`, or a simpledialog `Dialog`) while no exception is being
+                   handled);
   track_game=True  the child records each call of a `cpu_move` defined in *script* whose
                    first argument is an instance of a class named `Game` (or derived from
                    one), not counting a call
@@ -85,33 +88,89 @@ def _s1_attr(name):
         return _s1_loop
     return _Any()
 
-_S1_WIDGET = []
+def _s1_source(name):
+    """The parsed source of the real module *name* (None when it is not there)."""
+    base = os.path.join(sysconfig.get_paths()["stdlib"], *name.split("."))
+    for path in (base + ".py", os.path.join(base, "__init__.py")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return _s1_ast.parse(fh.read())
+        except (OSError, SyntaxError, ValueError):
+            continue
+    return None
 
-def _s1_widget_names():
-    """Names a real tkinter or ttk widget has: methods and class attributes of every class in
-    their source, and every `self.<name> = ...` they make (empty when the source is missing)."""
-    if not _S1_WIDGET:
-        names = set()
-        for mod in ("tkinter", "tkinter.ttk"):
+_S1_MODULES = ("tkinter", "tkinter.ttk", "tkinter.simpledialog", "tkinter.scrolledtext", "tkinter.font",
+               "tkinter.commondialog", "tkinter.dialog", "tkinter.filedialog", "tkinter.colorchooser",
+               "tkinter.messagebox")
+_S1_TABLE = []
+
+def _s1_dotted(node):
+    if isinstance(node, _s1_ast.Name):
+        return node.id
+    if isinstance(node, _s1_ast.Attribute):
+        head = _s1_dotted(node.value)
+        return head + "." + node.attr if head else None
+    return None
+
+def _s1_table():
+    """{(module, class): (base names, own attribute names, defines __getattr__)} for every
+    top-level class of the real tkinter modules; own names are its methods and class
+    attributes and every `self.<name> = ...` inside it."""
+    if not _S1_TABLE:
+        table = {}
+        for mod in _S1_MODULES:
             tree = _s1_source(mod)
-            for node in (_s1_ast.walk(tree) if tree is not None else ()):
-                if isinstance(node, _s1_ast.ClassDef):
-                    for item in node.body:
-                        if isinstance(item, (_s1_ast.FunctionDef, _s1_ast.AsyncFunctionDef)):
-                            names.add(item.name)
-                        elif isinstance(item, _s1_ast.Assign):
-                            names.update(x.id for x in item.targets if isinstance(x, _s1_ast.Name))
-                elif (isinstance(node, _s1_ast.Attribute) and isinstance(node.ctx, _s1_ast.Store)
-                      and isinstance(node.value, _s1_ast.Name) and node.value.id == "self"):
-                    names.add(node.attr)
-        _S1_WIDGET.append(names)
-    return _S1_WIDGET[0]
+            for node in (tree.body if tree is not None else ()):
+                if not isinstance(node, _s1_ast.ClassDef):
+                    continue
+                own = set()
+                for item in node.body:
+                    if isinstance(item, (_s1_ast.FunctionDef, _s1_ast.AsyncFunctionDef, _s1_ast.ClassDef)):
+                        own.add(item.name)
+                    elif isinstance(item, _s1_ast.Assign):
+                        own.update(t.id for t in item.targets if isinstance(t, _s1_ast.Name))
+                    elif isinstance(item, _s1_ast.AnnAssign) and isinstance(item.target, _s1_ast.Name):
+                        own.add(item.target.id)
+                for sub in _s1_ast.walk(node):
+                    if (isinstance(sub, _s1_ast.Attribute) and isinstance(sub.ctx, _s1_ast.Store)
+                            and isinstance(sub.value, _s1_ast.Name) and sub.value.id == "self"):
+                        own.add(sub.attr)
+                table[(mod, node.name)] = ([_s1_dotted(b) for b in node.bases], own, "__getattr__" in own)
+        _S1_TABLE.append(table)
+    return _S1_TABLE[0]
+
+def _s1_known(mod, name):
+    """The attribute names of the real class *mod*.*name* and all its bases, or None (any name
+    allowed) when it or a base is not in the sources or one of them defines __getattr__."""
+    table = _s1_table()
+    out, todo, seen = set(), [(mod, name)], set()
+    while todo:
+        key = todo.pop()
+        if key in seen or key[1] == "object":
+            continue
+        seen.add(key)
+        entry = table.get(key)
+        if entry is None or entry[2]:
+            return None
+        bases, own, _dyn = entry
+        out |= own
+        for b in bases:
+            if b is None:
+                return None
+            parts = b.split(".")
+            if len(parts) == 1:
+                todo.append((key[0], b) if (key[0], b) in table else ("tkinter", b))
+            else:
+                where = ".".join(parts[:-1])
+                todo.append((where if where.startswith("tkinter") else "tkinter." + where, parts[-1]))
+    return out
 
 class _Base:
+    _s1_known = None
     def __init__(self, *a, **k): pass
     def __getattr__(self, name):
-        known = _s1_widget_names()
-        if known and not name.startswith("__") and name not in known:
+        known = type(self)._s1_known
+        if known is not None and not name.startswith("__") and name not in known:
             raise AttributeError("%%r object has no attribute %%r" %% (type(self).__name__, name))
         return _s1_attr(name)
 
@@ -135,7 +194,9 @@ class _Any:
     def __contains__(self, item): return False
     def __enter__(self): return self
     def __exit__(self, *a): return False
-    def __mro_entries__(self, bases): return (_Base,)
+    def __mro_entries__(self, bases):
+        q = self.__dict__.get("_s1_q")
+        return (_s1_class(q[0], q[1]) if q else _Base,)
 
 def _s1_op(self, *a):
     _s1_check()
@@ -151,6 +212,11 @@ for _n in ("add", "radd", "sub", "rsub", "mul", "rmul", "truediv", "rtruediv", "
 for _n in ("lt", "le", "gt", "ge"):
     setattr(_Any, "__%%s__" %% _n, _s1_false)
 
+def _s1_asks():
+    """True when a dialog shown now counts as reaching the event loop: gui mode, and no
+    exception is being handled."""
+    return _S1_WINDOW == "gui" and sys.exc_info()[1] is None
+
 class _Window(_Base):
     def __init__(self, *a, **k):
         if _S1_WINDOW != "gui":
@@ -158,36 +224,43 @@ class _Window(_Base):
 
 class _ModalBase(_Base):
     def __init__(self, *a, **k):
-        if _S1_WINDOW == "gui":
+        if _s1_asks():
             _s1_loop()
 
 class _Modal(_Any):
     def __call__(self, *a, **k):
-        if _S1_WINDOW == "gui":
+        if _s1_asks() and not self.__dict__.get("_s1_q", ("", ""))[1].startswith("show"):
             _s1_loop()
         return _Any.__call__(self, *a, **k)
-    def __mro_entries__(self, bases): return (_ModalBase,)
 
 _Base.__module__ = _Window.__module__ = _ModalBase.__module__ = "tkinter"
 _S1_MODAL = ("tkinter.simpledialog", "tkinter.messagebox", "tkinter.filedialog", "tkinter.colorchooser",
              "tkinter.commondialog", "tkinter.dialog")
+_S1_WAITS = {("tkinter.simpledialog", "Dialog"), ("tkinter.dialog", "Dialog")}
+_S1_CLASSES = {}
 
-def _s1_modal_attr(name):
-    if name.startswith("__"):
-        raise AttributeError(name)
-    _s1_check()
-    return _Modal()
+def _s1_class(mod, name):
+    """The stand-in base class for the real class *mod*.*name*: its attribute names are the real
+    ones (see _s1_known); a dialog class that waits for its window counts as the event loop."""
+    if (mod, name) not in _S1_CLASSES:
+        parent = _ModalBase if (mod, name) in _S1_WAITS else (_Window if name in ("Tk", "Toplevel") else _Base)
+        _S1_CLASSES[(mod, name)] = type(name, (parent,), {"_s1_known": _s1_known(mod, name), "__module__": mod})
+    return _S1_CLASSES[(mod, name)]
 
-def _s1_source(name):
-    """The parsed source of the real module *name* (None when it is not there)."""
-    base = os.path.join(sysconfig.get_paths()["stdlib"], *name.split("."))
-    for path in (base + ".py", os.path.join(base, "__init__.py")):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                return _s1_ast.parse(fh.read())
-        except (OSError, SyntaxError, ValueError):
-            continue
-    return None
+def _s1_module_attr(mod):
+    def attr(name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        if mod == "tkinter" and name in _S1_SUBMODULES:
+            import importlib
+            return importlib.import_module("tkinter." + name)
+        _s1_check()
+        if _S1_WINDOW == "gui" and name in _S1_LOOP:
+            return _s1_loop
+        obj = _Modal() if mod in _S1_MODAL else _Any()
+        obj._s1_q = (mod, name)
+        return obj
+    return attr
 
 def _s1_names(name):
     """(constants, public names) of the real module *name*, read from its source."""
@@ -223,22 +296,16 @@ def _module(name):
     for k, v in consts.items():
         setattr(m, k, v)
     m.__all__ = [n for n in names if not n.startswith("_")]
-    m.Tk = m.Toplevel = _Window
+    if name == "tkinter":
+        m.Tk = _s1_class("tkinter", "Tk")
+        m.Toplevel = _s1_class("tkinter", "Toplevel")
     m.TclError = type("TclError", (Exception,), {})
     m._s1_strict = _S1_STRICT
-    m.__getattr__ = _s1_modal_attr if name in _S1_MODAL else _s1_attr
-    if name == "tkinter":
-        m.__getattr__ = _s1_tkinter_attr
+    m.__getattr__ = _s1_module_attr(name)
     return m
 
 _S1_SUBMODULES = ("colorchooser", "commondialog", "constants", "dialog", "dnd", "filedialog", "font",
                   "messagebox", "scrolledtext", "simpledialog", "tix", "ttk")
-
-def _s1_tkinter_attr(name):
-    if name in _S1_SUBMODULES:
-        import importlib
-        return importlib.import_module("tkinter." + name)
-    return _s1_attr(name)
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path, target=None):

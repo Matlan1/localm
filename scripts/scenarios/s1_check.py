@@ -55,7 +55,6 @@ import ast
 import copy
 import difflib
 import fnmatch
-import io
 import json
 import keyword
 import math
@@ -64,7 +63,6 @@ import shutil
 import sys
 import tempfile
 import textwrap
-import tokenize
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -215,9 +213,13 @@ for name, cls in list(vars(mod).items()):
 emit()
 '''
 DEF_SHAPE = re.compile(r"^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
-HEADER_TYPO = re.compile(r"^([ \t]*)([a-z]+)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
-# The coder's context trim of big result blocks (agent/context.py _compress_results).
-TRIM_MIN, TRIM_HEAD, TRIM_TAIL, TRIM_RATIO = 6000, 3000, 1000, 0.50
+HEADER_TYPO = re.compile(r"^([ \t]*)([A-Za-z]+)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
+# The coder's context trim of big result blocks (agent/context.py _compress_results): a block
+# over TRIM_MIN characters keeps its first TRIM_HEAD and last TRIM_TAIL characters.
+TRIM_MIN, TRIM_HEAD, TRIM_TAIL = 6000, 3000, 1000
+# Characters of a read_file block around its file text (result wrapper, path and line tags), and
+# the width of the band around each cut whose lines may or may not have been kept.
+TRIM_WRAP, TRIM_BAND = 100, 150
 LINE_PREFIX = re.compile(r"^(?:\u2192 |  )?[ \t]*\d+: ", re.M)
 GREP_FILE = re.compile(r"^## (.+)$", re.M)
 TRUNC_NOTE = re.compile(r"\[file truncated - lines (\d+)-(\d+) of (\d+) are missing")
@@ -342,24 +344,40 @@ def check_no_tk(app: Path, file_name: str) -> tuple[bool, str]:
 
 
 def _string_lines(text: str) -> set[int]:
-    """1-based numbers of the lines that lie inside a string literal spanning lines (its first
-    line excluded); after a tokenize error, tokenizing starts again on the line after it."""
+    """1-based numbers of the lines inside a string literal that spans lines (its first line
+    excluded), found by a scan that knows comments, quotes and backslashes and needs no valid
+    code: a one-line string left open ends at its line's end."""
     inside: set[int] = set()
-    kinds = {tokenize.STRING} | ({tokenize.FSTRING_MIDDLE} if hasattr(tokenize, "FSTRING_MIDDLE") else set())
-    lines = text.split("\n")
-    first = 0
-    while first < len(lines):
-        last = first
-        try:
-            for tok in tokenize.generate_tokens(io.StringIO("\n".join(lines[first:])).readline):
-                last = first + tok.end[0] - 1
-                if tok.type in kinds and tok.end[0] > tok.start[0]:
-                    inside.update(range(first + tok.start[0] + 1, first + tok.end[0] + 1))
-            break
-        except (tokenize.TokenError, SyntaxError) as exc:
-            where = exc.args[1] if isinstance(exc, tokenize.TokenError) and len(exc.args) > 1 else None
-            row = where[0] if isinstance(where, tuple) else getattr(exc, "lineno", None)
-            first = max(first + (row or 0), last + 1, first + 1)
+    i, n, line = 0, len(text), 1
+    while i < n:
+        c = text[i]
+        if c == "\n":
+            line += 1
+            i += 1
+        elif c == "#":
+            end = text.find("\n", i)
+            i = n if end < 0 else end
+        elif c in "'\"":
+            quote = text[i:i + 3] if text[i:i + 3] in ('"""', "'''") else c
+            start, j = line, i + len(quote)
+            while j < n:
+                if text[j] == "\\" and j + 1 < n:
+                    line += text[j + 1] == "\n"
+                    j += 2
+                elif text.startswith(quote, j):
+                    j += len(quote)
+                    break
+                elif text[j] == "\n":
+                    if len(quote) == 1:
+                        break
+                    line += 1
+                    j += 1
+                else:
+                    j += 1
+            inside.update(range(start + 1, line + 1))
+            i = j
+        else:
+            i += 1
     return inside
 
 
@@ -394,13 +412,14 @@ class _Typo:
 
 
 def _header_typo(line: str) -> _Typo | None:
-    """A `clas Name:` or `deff name(` header: a word that is not a Python keyword and is at
-    least 80% like `class` or `def`, then a name and `(`, `:`, `#` or the line end."""
+    """A `clas Name:`, `Class Name:` or `deff name(` header: a word that is not a Python keyword
+    and, in lower case, is at least 80% like `class` or `def`, then a name and `(`, `:`, `#` or the
+    line end."""
     m = HEADER_TYPO.match(line)
     if not m or keyword.iskeyword(m.group(2)) or keyword.issoftkeyword(m.group(2)):
         return None
     for kind in ("class", "def"):
-        if difflib.SequenceMatcher(None, m.group(2), kind).ratio() >= 0.8:
+        if difflib.SequenceMatcher(None, m.group(2).lower(), kind).ratio() >= 0.8:
             return _Typo(m.group(1), kind, m.group(3))
     return None
 
@@ -430,10 +449,12 @@ def _def_blocks(text: str) -> list[dict]:
                                       and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
             j += 1
         block = "\n".join(lines[i:j])
-        bare = "\n".join(ln for n, ln in enumerate(lines[i:j], i + 1)
+        margin = m.group(1)
+        bare = "\n".join(ln if n in strings else ln[len(margin):] if ln.startswith(margin) else ln.lstrip()
+                         for n, ln in enumerate(lines[i:j], i + 1)
                          if n in strings or not ln.strip().startswith("#"))
         try:
-            dump = ast.dump(ast.parse(textwrap.dedent(bare)).body[0])
+            dump = ast.dump(ast.parse(bare).body[0])
         except (SyntaxError, IndexError, ValueError):
             dump = None
         blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump,
@@ -605,55 +626,88 @@ def _shown_lines(text: str, args: dict, result_text: str) -> str:
     return "\n".join(lines[n - 1] for n in keep)
 
 
-def _trimmed(shown: str) -> str:
-    """The lines of a big read the coder's context trim keeps for sure: those wholly inside the
-    first TRIM_HEAD and the last TRIM_TAIL characters of the block, less room for its wrapper."""
-    head, tail = shown[:TRIM_HEAD - 200], shown[len(shown) - (TRIM_TAIL - 100):]
-    return "\n".join(head.split("\n")[:-1] + tail.split("\n")[1:])
+def _trim_parts(shown: str, path: str, note: int) -> tuple[str, str, str]:
+    """(sure, maybe, gone): the lines of a read slice *shown* (of *path*, followed by a
+    truncation note of *note* characters) that the coder's context trim keeps for sure, that lie
+    across one of its cuts (within TRIM_BAND characters), and that it drops for sure."""
+    head_end = TRIM_HEAD - TRIM_WRAP - len(path)
+    tail_start = len(shown) - (TRIM_TAIL - 30 - note)
+    sure, maybe, gone = [], [], []
+    pos = 0
+    for line in shown.split("\n"):
+        start, end = pos, pos + len(line)
+        pos = end + 1
+        if end <= head_end - TRIM_BAND or start >= tail_start + TRIM_BAND:
+            sure.append(line)
+        elif start >= head_end + TRIM_BAND and end <= tail_start - TRIM_BAND:
+            gone.append(line)
+        else:
+            maybe.append(line)
+    return "\n".join(sure), "\n".join(maybe), "\n".join(gone)
 
 
 def check_events(events_path: Path, fixture_files: dict[str, str], task: str) -> tuple[bool, str, dict]:
     """The coder's events against what the model was shown.
 
-    Seen text starts as the task only. A file drifts from its fixture text once an edit tool
-    call or a write_file call names it as its path, a search_replace call's glob matches it, or
-    a run_shell command or write_file content mentions its name. A read_file result of a file
-    that has not drifted adds its fixture text (the lines its offset and limit select, minus
-    lines its truncation note says were not shown), since the model receives the whole tool
-    output even where the event log cuts it; a read_file call with no call_id adds that slice
-    at once. A slice over TRIM_MIN characters, read in a turn whose logged ctx_ratio is at least
-    TRIM_RATIO, adds only the lines the coder's context trim keeps (see _trimmed), since the model
-    saw no more of it; from TRIM_RATIO - 0.1 up to TRIM_RATIO it also makes edits of that file
-    undetermined. Every tool result adds its logged text, and that text again without the line
-    number prefixes of grep and numbered output; every edit, patch and write adds the text
-    the model wrote. An edit whose replaced text is in no seen text fails the check, unless it
-    is undetermined: an earlier tool result that touched that file was cut in the log (a
-    drifted read_file of it; a result of a call with that file as its path; a result with no
-    fixture file as its path that names the file in a `## name` line or holds one of its
-    lines), or a search_replace call could have changed it. A failed edit tool result
-    (edit_file, edit_files, patch_file, search_replace) fails the check, as does a final event
-    that is not a success."""
-    seen = [_norm(task)]
-    call_path: dict[str, str] = {}
-    pending_reads: dict[str, tuple[str, dict, bool]] = {}
-    ratio = 0.0
-    drifted: set[str] = set()
-    cut_paths: set[str] = set()
-    sr_paths: set[str] = set()
-    stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None}
-    unseen_examples: list[str] = []
+    Seen text starts as the task. Tool results reach the model with its next request, so what a
+    result adds counts from the next `turn` event on (at once in a log with no turn events).
+    A file drifts from its fixture text once an edit tool call or a write_file call names it as
+    its path, a search_replace call's glob matches it, or a run_shell command or write_file
+    content mentions its name. A read_file result of a file that has not drifted adds its
+    fixture text (the lines its offset and limit select, minus lines its truncation note says
+    were not shown), since the model receives the whole tool output even where the event log
+    cuts it, and not its logged text; a read_file call with no call_id adds that slice at once.
+    A slice whose block is over TRIM_MIN characters may have been cut by the coder's context
+    trim (see _trim_parts): when the log has `context_trim` events, one naming the call means it
+    was cut (its middle was not seen) and none means it was not; without such events the cut is
+    unknown and only the lines the trim keeps for sure count as seen. Every other tool result
+    adds its logged text, and that text again without the line number prefixes of grep and
+    numbered output; every edit, patch and write adds the text the model wrote. An edit whose
+    replaced text is in no seen text fails the check, unless it is undetermined: it is in a
+    line that may or may not have been shown, an earlier tool result that touched that file was
+    cut in the log (a drifted read_file of it; a result of a call with that file as its path; a
+    result with no fixture file as its path that names the file in a `## name` line or holds
+    one of its lines), or a search_replace call could have changed it. A failed edit tool
+    result (edit_file, edit_files, patch_file, search_replace) fails the check, as does a final
+    event that is not a success."""
+    rows = []
     for raw in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
             ev = json.loads(raw)
         except ValueError:
             continue
-        if not isinstance(ev, dict):
-            continue
+        if isinstance(ev, dict):
+            rows.append(ev)
+    has_turns = any(ev.get("type") == "turn" for ev in rows)
+    trim_known = any(ev.get("type") == "context_trim" for ev in rows)
+    trimmed = {str(ev["call_id"]) for ev in rows if ev.get("type") == "context_trim" and ev.get("call_id") is not None}
+    seen = [_norm(task)]
+    maybe: list[str] = []
+    waiting: list[tuple[str, str]] = []
+    call_path: dict[str, str] = {}
+    pending_reads: dict[str, tuple[str, dict, bool]] = {}
+    drifted: set[str] = set()
+    cut_paths: set[str] = set()
+    sr_paths: set[str] = set()
+    stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None}
+    unseen_examples: list[str] = []
+
+    def shown_later(kind: str, text: str) -> None:
+        waiting.append((kind, text))
+        if not has_turns:
+            arrive()
+
+    def arrive() -> None:
+        for kind, text in waiting:
+            (maybe if kind == "maybe" else seen).append(text)
+        waiting.clear()
+
+    for ev in rows:
         kind, tool = ev.get("type"), ev.get("tool")
         cid = None if ev.get("call_id") is None else str(ev["call_id"])
-        if kind == "turn" and isinstance(ev.get("ctx_ratio"), (int, float)):
-            ratio = float(ev["ctx_ratio"])
-        if kind == "tool_call":
+        if kind == "turn":
+            arrive()
+        elif kind == "tool_call":
             raw_args = ev.get("args")
             args: dict = raw_args if isinstance(raw_args, dict) else {}
             path = _base(args.get("path"))
@@ -680,7 +734,7 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
                 stats["edits"] += 1
                 n = _norm(old)
                 if n and not any(n in s for s in seen):
-                    if p in cut_paths or p in sr_paths:
+                    if p in cut_paths or p in sr_paths or any(n in s for s in maybe):
                         stats["undetermined"] += 1
                     else:
                         stats["unseen"] += 1
@@ -697,12 +751,15 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
                 path, args, was_drifted = pending_reads.pop(cid)
                 if ev.get("ok") is not False and not was_drifted:
                     shown = _shown_lines(fixture_files[path], args, text)
-                    if len(shown) + 200 > TRIM_MIN and ratio >= TRIM_RATIO - 0.1:
-                        seen.append(_norm(_trimmed(shown)))
-                        if ratio < TRIM_RATIO:
-                            cut_paths.add(path)
+                    note = TRUNC_NOTE.search(text)
+                    note_len = 200 if note else 0
+                    big = len(shown) + TRIM_WRAP + len(path) + note_len > TRIM_MIN
+                    if big and (not trim_known or cid in trimmed):
+                        sure, edge, gone = _trim_parts(shown, path, note_len)
+                        shown_later("seen", _norm(sure))
+                        shown_later("maybe", _norm(edge if trim_known else edge + "\n" + gone))
                     else:
-                        seen.append(_norm(shown))
+                        shown_later("seen", _norm(shown))
                     rebuilt = True
             bare = LINE_PREFIX.sub("", text)
             if CUT_MARK in text and not rebuilt:
@@ -710,10 +767,11 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
                     cut_paths.add(call_path[cid or ""])
                 else:
                     cut_paths.update(n for n in (_base(f) for f in GREP_FILE.findall(text)) if n in fixture_files)
-                    shown = [ln.strip() for ln in bare.split("\n") if len(ln.strip()) > 15]
-                    cut_paths.update(n for n, t in fixture_files.items() if any(s in t for s in shown))
-            seen.append(_norm(text))
-            seen.append(_norm(bare))
+                    shown_lines = [ln.strip() for ln in bare.split("\n") if len(ln.strip()) > 15]
+                    cut_paths.update(n for n, t in fixture_files.items() if any(s in t for s in shown_lines))
+            if not rebuilt:
+                shown_later("seen", _norm(text))
+                shown_later("seen", _norm(bare))
         elif kind == "final":
             stats["final_success"] = bool(ev.get("success"))
     problems = []
@@ -725,8 +783,8 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
         problems.append(f"{stats['unseen']} edit(s) replaced text never shown or written: {unseen_examples[:3]}")
     detail = "; ".join(problems) or (
         f"{stats['edits']} edits, all from text the model saw"
-        + (f" ({stats['undetermined']} undetermined after cut outputs or search_replace on the same file)"
-           if stats["undetermined"] else ""))
+        + (f" ({stats['undetermined']} undetermined after cut outputs, a possible context trim or "
+           "search_replace on the same file)" if stats["undetermined"] else ""))
     return (not problems, detail, stats)
 
 

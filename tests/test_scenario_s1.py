@@ -663,6 +663,9 @@ class A:
 '''
 
 
+COL0_STRING = ('class Game:\n    def move(self, i)\n        self.board[i] = "X"\n\n    def rules(self):\n'
+               '        text = """Rules:\nThree in a row wins.\n"""\n        return text\n\n    def winner(self):\n'
+               '        return self.line_winner()\n')
 COL0_COMMENT = ("class Game:\n    def move(self, i)\n        return i\n\n    def winner(self):\n"
                 "        return self.line_winner()\n# --- entry point ---\n")
 
@@ -688,6 +691,9 @@ def _kept(tmp_path: Path, broken: str, fixed: str) -> dict:
     ("clas Game:\n    def main(self):\n        return 1\n\n\ndef main():\n    return 2\n", ("clas Game:", "class Game:")),
     ('print("hello)\n\n\nclass A:\n    """Use:\n\n    def helper(x):\n        pass\n    """\n',
      ('print("hello)', 'print("hello")')),
+    ("Class Game:\n    def main(self):\n        return 1\n\n\ndef main():\n    return 2\n", ("Class Game:", "class Game:")),
+    ('class A:\n    def f(self):\n        x = "abc\n        return x\n    """Use:\n\n    def helper(x):\n        pass\n    """\n',
+     ('x = "abc\n', 'x = "abc"\n')),
 ])
 def test_repair_kept_passes_a_correct_fix(tmp_path, broken, fix):
     kept = _kept(tmp_path, broken, broken.replace(*fix))
@@ -706,6 +712,8 @@ def test_repair_kept_passes_a_correct_fix(tmp_path, broken, fix):
      "changed k"),
     (COL0_COMMENT, COL0_COMMENT.replace("def move(self, i)\n", "def move(self, i):\n")
      .replace("return self.line_winner()", "return None"), "changed Game.winner"),
+    (COL0_STRING, COL0_STRING.replace("def move(self, i)\n", "def move(self, i):\n")
+     .replace("        return text\n", "        return None\n"), "changed Game.rules"),
 ])
 def test_repair_kept_fails_a_change_to_a_def_that_compiled(tmp_path, broken, fixed, needle):
     kept = _kept(tmp_path, broken, fixed)
@@ -796,7 +804,12 @@ MODAL_LOOP = GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
                           "    root.mainloop()\n")
 
 
-@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP])
+TCL_CALLS = GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+                         "    root = tk.Tk()\n    root.eval('tk::PlaceWindow . center')\n"
+                         "    root.call('tk', 'scaling', 1.5)\n    root.mainloop()\n")
+
+
+@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -814,6 +827,10 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
          .replace("import random\n", "import random\nimport tkinter as tk\n", 1)
          .replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n    App(root)\n    root.mainloop()\n"),
      "gui", "status_lable"),
+    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    try:\n        root = tk.Tk()\n        undefined_builder(root)\n"
+                  "        root.mainloop()\n    except Exception as exc:\n        messagebox.showerror('Error', str(exc))\n"),
+     "gui", "opened no window"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
     (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
 ])
@@ -952,12 +969,13 @@ class Board(tk.Frame):
 """
 
 
-@pytest.mark.parametrize("typo,ok", [("", True), ("label", False), ("refresh", False)])
+@pytest.mark.parametrize("typo,ok", [("", True), ("label", False), ("refresh", False), ("frame", False)])
 def test_repair_probe_catches_a_missing_attribute_on_a_widget_subclass(tmp_path, typo, ok):
     broken = WIDGET_GOOD.replace("def reset(self):", "def reset(self)")
     fixed = {"": WIDGET_GOOD,
              "label": WIDGET_GOOD.replace("self.status_label.config", "self.status_lable.config"),
-             "refresh": WIDGET_GOOD.replace("self.after(10, self.refresh)", "self.after(10, self.refrsh)")}[typo]
+             "refresh": WIDGET_GOOD.replace("self.after(10, self.refresh)", "self.after(10, self.refrsh)"),
+             "frame": WIDGET_GOOD.replace("self.update_idletasks()", "self.update_idletasks()\n        self.label.pack()")}[typo]
     _, app, record = repair_fixture(tmp_path, broken=broken)
     (app / "board.py").write_text(fixed, encoding="utf-8")
     _, rep = repair_report(tmp_path, app, record)
@@ -966,15 +984,128 @@ def test_repair_probe_catches_a_missing_attribute_on_a_widget_subclass(tmp_path,
     assert ("1 classes built" if ok else "AttributeError") in probe["detail"]
 
 
-@pytest.mark.parametrize("ratio,ok,undetermined", [(0.2, True, 0), (0.45, True, 1), (0.6, False, 0)])
-def test_events_a_big_read_late_in_the_run_counts_only_what_the_trim_kept(tmp_path, ratio, ok, undetermined):
+@pytest.mark.parametrize("trim,ok,unseen,undetermined", [
+    (None, True, 0, 1), ("r1", False, 1, 0), ("r9", True, 0, 0)])
+def test_events_a_big_read_counts_what_the_context_trim_kept(tmp_path, trim, ok, unseen, undetermined):
     text = "".join(f"value_{n:03d} = compute({n}, 'padding padding')\n" for n in range(1, 241))
     assert len(text) > 6000
     middle = text.splitlines()[120]
-    rows = [{"type": "turn", "turn": 9, "ctx_ratio": ratio},
+    rows = [{"type": "turn", "turn": 9, "ctx_ratio": 0.7},
             {"type": "tool_call", "tool": "read_file", "args": {"path": "big.py"}, "call_id": "r1"},
-            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True, "output": "x"},
-            {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": middle, "new": "x = 1"}},
-            {"type": "final", "success": True}]
+            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True, "output": text}]
+    rows += [{"type": "context_trim", "call_id": trim}] if trim else []
+    rows += [{"type": "turn", "turn": 10, "ctx_ratio": 0.7},
+             {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": middle, "new": "x = 1"}},
+             {"type": "final", "success": True}]
     got, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"big.py": text}, "")
-    assert got is ok and stats["undetermined"] == undetermined, detail
+    assert got is ok and stats["unseen"] == unseen and stats["undetermined"] == undetermined, detail
+
+
+def test_events_a_cut_counts_the_truncation_note_in_the_tail(tmp_path):
+    from localm.plugins.coder.tools.files import tool_read_file
+    text = "".join(f"value_{n:03d} = compute({n}, 'padding padding padding')\n" for n in range(1, 401))
+    (tmp_path / "big.py").write_text(text, encoding="utf-8")
+    res = tool_read_file(tmp_path, "big.py")
+    assert "[file truncated" in res.output
+    check = _check_module()
+    shown = check._shown_lines(text, {}, res.output)
+    pos, target, start = 0, None, 0
+    for line in shown.split("\n"):
+        if line and pos + len(line) <= len(shown) - 925:
+            target, start = line, pos
+        pos += len(line) + 1
+    assert target and start >= len(shown) - 1100
+    rows = [{"type": "turn", "turn": 1},
+            {"type": "tool_call", "tool": "read_file", "args": {"path": "big.py"}, "call_id": "r1"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True, "output": res.output},
+            {"type": "context_trim", "call_id": "r1"},
+            {"type": "turn", "turn": 2},
+            {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": target, "new": "x = 1"}},
+            {"type": "final", "success": True}]
+    got, detail, stats = check.check_events(_events(tmp_path, rows), {"big.py": text}, "")
+    assert stats["unseen"] == 1, detail
+
+
+@pytest.mark.parametrize("same_turn,ok", [(True, False), (False, True)])
+def test_events_a_result_counts_only_from_the_next_turn(tmp_path, same_turn, ok):
+    text = "def move(self, i):\n    return i\n"
+    rows = [{"type": "turn", "turn": 1},
+            {"type": "tool_call", "tool": "read_file", "args": {"path": "t.py"}, "call_id": "r1"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True, "output": text}]
+    rows += [] if same_turn else [{"type": "turn", "turn": 2}]
+    rows += [{"type": "tool_call", "tool": "edit_file", "args": {"path": "t.py", "old": "return i", "new": "x"}},
+             {"type": "final", "success": True}]
+    got, detail, _ = _check_module().check_events(_events(tmp_path, rows), {"t.py": text}, "")
+    assert got is ok, detail
+
+
+
+
+DIALOGS = """import tkinter as tk
+from tkinter import scrolledtext, simpledialog
+
+
+class PlayerDialog(simpledialog.Dialog):
+    def buttonbox(self):
+        box = tk.Frame(self)
+        tk.Button(box, text="OK", command=self.ok).pack()
+        tk.Button(box, text="Cancel", command=self.cancel).pack()
+        box.pack()
+
+    def apply(self):
+        self.result = "human"
+
+
+class Log(scrolledtext.ScrolledText):
+    def hide(self):
+        self.vbar.pack_forget()
+"""
+
+
+def test_repair_probe_knows_the_attributes_of_dialog_and_scrolledtext_subclasses(tmp_path):
+    _, app, record = repair_fixture(tmp_path, broken=DIALOGS.replace("def hide(self):", "def hide(self)"))
+    (app / "board.py").write_text(DIALOGS, encoding="utf-8")
+    _, rep = repair_report(tmp_path, app, record)
+    assert rep["checks"]["probe"]["pass"] is True, rep["checks"]["probe"]
+
+
+def test_run_worker_death_written_after_the_mark_is_errored(tmp_path):
+    s1_run = _runner()
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    log = logs / "localm_1.log"
+    log.write_text("old WorkerDiedError: Native inference fault (worker exit 3)\n", encoding="utf-8")
+    marks = s1_run._log_marks(tmp_path)
+    assert s1_run._worker_deaths(tmp_path, marks) == []
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write("ROCm error: unspecified launch failure\n")
+    assert s1_run._worker_deaths(tmp_path, marks) == []
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write("Fatal Python error: Aborted\nWorkerDiedError: Native inference fault (worker exit 3)\n")
+    got = s1_run._worker_deaths(tmp_path, marks)
+    assert got[0].startswith("ROCm error") and got[-1].startswith("WorkerDiedError") and len(got) == 3
+
+
+@pytest.mark.parametrize("outcomes,max_errored,code,summary", [
+    (["errored", "pass", "errored", "pass", "pass"], 3, 0, (3, 3, 2, True)),
+    (["errored", "fail", "pass", "pass"], 3, 1, (2, 3, 1, False)),
+    (["errored", "errored", "pass"], 1, 2, (0, 0, 2, False)),
+])
+def test_run_replaces_errored_attempts_and_counts_only_judged_ones(tmp_path, monkeypatch, outcomes, max_errored,
+                                                                   code, summary):
+    s1_run = _runner()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    todo = list(outcomes)
+    monkeypatch.setattr(s1_run, "_step", lambda *a, **k: subprocess.CompletedProcess([], 0, "", ""))
+
+    def one(log, k, *a):
+        kind = todo.pop(0)
+        return ({"run": k, "pass": False, "errored": "the inference worker died"} if kind == "errored"
+                else {"run": k, "pass": kind == "pass"})
+    monkeypatch.setattr(s1_run, "_one_run", one)
+    work = tmp_path / "work"
+    got = s1_run.main(["--source", str(tmp_path), "--model-file", str(model), "--work", str(work),
+                       "--repeat", "3", "--max-errored", str(max_errored)])
+    data = json.loads((work / "summary.json").read_text(encoding="utf-8"))
+    assert got == code and (data["passed"], data["of"], data["errored"], data["pass"]) == summary, data
