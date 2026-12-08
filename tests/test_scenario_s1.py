@@ -885,6 +885,9 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
      "gui", "opened no window"),
     (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n", "    root = tk.Tk()\n    root.mainloop()\n"),
      "gui", "no widget placed"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    root = tk.Tk()\n    tk.Label(root, text='Tic-tac-toe')\n    root.mainloop()\n"),
+     "gui", "no widget placed"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
     (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
 ])
