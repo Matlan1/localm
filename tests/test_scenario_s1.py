@@ -867,3 +867,36 @@ def test_run_step_timeout_does_not_wait_for_a_process_outside_its_tree(tmp_path,
     assert r.returncode == 124
     assert took < 30
     assert "stayed open 3 s after the kill" in (tmp_path / "steps.log").read_text(encoding="utf-8")
+
+
+def test_events_a_read_after_a_write_is_not_rebuilt_from_the_fixture(tmp_path):
+    from localm.plugins.coder.agent.execution import _event_output
+    from localm.plugins.coder.tools.files import tool_read_file
+    text = "".join(f"value_{n:03d} = compute({n}, 'padding padding padding')\n" for n in range(1, 401))
+    changed = text.replace("value_003 = compute(3,", "changed_3 = compute(3,", 1)
+    (tmp_path / "big.py").write_text(changed, encoding="utf-8")
+    res = tool_read_file(tmp_path, "big.py")
+    old = text.splitlines()[2]
+    rows = [{"type": "tool_call", "tool": "write_file", "args": {"path": "big.py", "content": changed}},
+            {"type": "tool_call", "tool": "read_file", "args": {"path": "big.py"}, "call_id": "r1"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True,
+             "summary": res.summary, "output": _event_output(res.output)},
+            {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": old, "new": "x = 1"}},
+            {"type": "final", "success": True}]
+    ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"big.py": text}, "")
+    assert stats["undetermined"] == 1 and stats["unseen"] == 0, detail
+
+
+def test_events_an_edit_over_numbered_lines_counts_as_seen(tmp_path):
+    from localm.plugins.coder.tools.files import tool_grep
+    text = "class A:\n    def f(self):\n        self.a = 1\n        self.b = 2\n        return self.a\n"
+    (tmp_path / "game.py").write_text(text, encoding="utf-8")
+    res = tool_grep(tmp_path, r"self\.a = 1", path=".")
+    assert "→" in res.output and "self.b = 2" in res.output
+    rows = [{"type": "tool_call", "tool": "grep", "args": {"pattern": "x", "path": "."}, "call_id": "g1"},
+            {"type": "tool_result", "tool": "grep", "call_id": "g1", "ok": True, "output": res.output},
+            {"type": "tool_call", "tool": "edit_file",
+             "args": {"path": "game.py", "old": "        self.a = 1\n        self.b = 2", "new": "x = 1"}},
+            {"type": "final", "success": True}]
+    ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"game.py": text}, "")
+    assert ok is True and stats["unseen"] == 0 and stats["undetermined"] == 0, detail
