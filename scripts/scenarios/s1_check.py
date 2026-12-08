@@ -692,20 +692,19 @@ def _is_submodule(mod: object, name: str) -> bool:
         return False
 
 
-def _resolved(expr: ast.expr, bound: dict[str, object], loaded: frozenset[str]) -> object:
+def _resolved(expr: ast.expr, bound: dict[str, object]) -> object:
     """The real object *expr* (a name, or a chain of attributes on one) stands for when it starts
-    at a name *bound* holds; a submodule counts as an attribute of its package only when it is
-    in *loaded*. None when it is anything else."""
+    at a name *bound* holds; a submodule counts as an attribute of its package (whether the
+    file loads it is _missing_from's question). None when it is anything else."""
     import importlib
     if isinstance(expr, ast.Name):
         return bound.get(expr.id)
     if isinstance(expr, ast.Attribute):
-        base = _resolved(expr.value, bound, loaded)
+        base = _resolved(expr.value, bound)
         if base is None:
             return None
         if isinstance(base, types.ModuleType) and _is_submodule(base, expr.attr):
-            full = f"{base.__name__}.{expr.attr}"
-            return importlib.import_module(full) if full in loaded else None
+            return importlib.import_module(f"{base.__name__}.{expr.attr}")
         return getattr(base, expr.attr, None)
     return None
 
@@ -898,7 +897,7 @@ def check_names(app: Path, files: list[str], fixture: dict[str, str] | None = No
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
             if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
-                base = _resolved(node.value, bound, loaded)
+                base = _resolved(node.value, bound)
                 if isinstance(base, types.ModuleType) and _missing_from(base, node.attr, loaded) \
                         and not _guarded(node, parents):
                     problems.append((f, node.lineno, "module", node.attr, f"module {base.__name__} has no {node.attr}"))
