@@ -462,6 +462,18 @@ def test_run_step_timeout_kills_the_whole_tree(tmp_path):
     assert "process tree was killed" in (tmp_path / "steps.log").read_text(encoding="utf-8")
 
 
+def test_run_step_timeout_stops_servers_before_the_kill(tmp_path, monkeypatch):
+    s1_run = _runner()
+    order = []
+    real_kill = s1_run._kill_tree
+    monkeypatch.setattr(s1_run, "_kill_tree", lambda pid: (order.append("kill"), real_kill(pid)))
+    with open(tmp_path / "steps.log", "w", encoding="utf-8") as log:
+        r = s1_run._step(log, "sleeper", [sys.executable, "-c", "import time; time.sleep(300)"],
+                         dict(__import__("os").environ), tmp_path, 3, on_timeout=lambda: order.append("stop"))
+    assert r.returncode == 124
+    assert order == ["stop", "kill"]
+
+
 def test_repair_check_ignores_prose_in_docstrings_and_stops_endless_methods(tmp_path):
     doc = '    """A board.\n\n    class methods are not used here.\n    """\n'
     broken = REPAIR_BROKEN.replace("class Board:\n", "class Board:\n" + doc, 1)

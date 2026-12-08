@@ -63,7 +63,12 @@ _kill_tree = kill_tree
 
 
 def _step(log, name: str, cmd: list[str], env: dict, cwd: Path, timeout: float,
-          stdout=None) -> subprocess.CompletedProcess:
+          stdout=None, on_timeout=None) -> subprocess.CompletedProcess:
+    """Run one step with a time limit and log it.
+
+    On a timeout, ``on_timeout()`` (if given) runs first, then the step's whole process tree is
+    killed, and the result has return code 124.
+    """
     start = time.monotonic()
     log.write(f"== {name}: {subprocess.list2cmdline(cmd)}\n")
     log.flush()
@@ -74,6 +79,8 @@ def _step(log, name: str, cmd: list[str], env: dict, cwd: Path, timeout: float,
     try:
         out_text, err_text = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
+        if on_timeout is not None:
+            on_timeout()
         _kill_tree(proc.pid)
         out_text, err_text = proc.communicate()
         log.write(f"   {name}: TIMEOUT after {timeout:.0f} s; its process tree was killed\n")
@@ -107,9 +114,13 @@ def _one_run(log, k: int, work: Path, args, env: dict, localm: list[str], py: st
     coder = localm + ["coder", "-c", str(app), "-m", MODEL_NAME, "--pin-model", "--ci", "--yes",
                       "--mode", args.mode, "--output-format", "jsonl", "--until", until,
                       "--goal-max-iters", str(args.goal_max_iters), task]
+    def stop_servers():
+        _step(log, f"run {k} stop before the kill", localm + ["stop", "--all"], env, run_dir, 120)
+
     try:
         with open(run_dir / "events.jsonl", "w", encoding="utf-8") as events:
-            run = _step(log, f"run {k} coder", coder, env, run_dir, args.limit, stdout=events)
+            run = _step(log, f"run {k} coder", coder, env, run_dir, args.limit, stdout=events,
+                        on_timeout=stop_servers)
         (run_dir / "console.txt").write_text(run.stderr or "", encoding="utf-8")
     finally:
         _step(log, f"run {k} stop", localm + ["stop", "--all"], env, run_dir, 120)
