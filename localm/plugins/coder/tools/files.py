@@ -131,6 +131,8 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
 _FAILING_LINES_LIMIT = 8
 # Most failing lines counted for that warning's total.
 _FAILING_LINES_COUNT_LIMIT = 500
+# Most characters parsed in all while those lines are counted.
+_FAILING_LINES_PARSE_BUDGET = 2_000_000
 
 
 def _parse_stand_in(line: str) -> str:
@@ -147,13 +149,18 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
     """``(line number, line text)`` of up to *limit* lines of the Python source
     *text* that do not parse, in file order. Each failing line is replaced by
     ``pass`` at its own indentation and the text parsed again. The list ends at
-    the first parse, at an error that names no new line, and at an indentation
-    error after the first line (one the replacement itself can cause). Never
-    raises."""
+    the first parse, at an error that names no new line, at an indentation
+    error after the first line (one the replacement itself can cause), and once
+    the text up to the failing lines found, summed, passes
+    ``_FAILING_LINES_PARSE_BUDGET`` characters. Never raises."""
     original = text.split("\n")
     lines = list(original)
+    starts = [0]
+    for line in original:
+        starts.append(starts[-1] + len(line) + 1)
     found: list[tuple[int, str]] = []
-    while len(found) < limit:
+    parsed = 0
+    while len(found) < limit and parsed <= _FAILING_LINES_PARSE_BUDGET:
         try:
             compile("\n".join(lines), "<syntax check>", "exec")
             break
@@ -164,6 +171,7 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
                     or (found and isinstance(e, IndentationError))):
                 break
             found.append((number, original[number - 1]))
+            parsed += starts[number]
             lines[number - 1] = _parse_stand_in(lines[number - 1])
         except (ValueError, RecursionError, MemoryError):
             break
@@ -171,15 +179,23 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
 
 
 _REPAIR_NAMES_LIMIT = 4
+# Most candidate names tried in each round of a dot repair.
+_REPAIR_CANDIDATES = 6
+# Names a dot repair never offers: Python 2 statements, whose fix is not a dot.
+_REPAIR_SKIP_NAMES = frozenset({"print", "exec"})
 _JOINED_NAME_RE = re.compile(r"\b([A-Za-z_]\w*) (?=[A-Za-z_])")
 
 
-def _parses(text: str) -> bool:
+def _first_error_line(text: str) -> Optional[int]:
+    """None when the Python source *text* parses, else the line number of its
+    first syntax error (0 when the error names no line). Never raises."""
     try:
         compile(text, "<syntax check>", "exec")
-        return True
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return False
+        return None
+    except SyntaxError as e:
+        return e.lineno or 0
+    except (ValueError, RecursionError, MemoryError):
+        return 0
 
 
 def _dot_pattern(text: str, names: list[str]) -> str:
@@ -222,40 +238,46 @@ def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
 def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, str]]:
     """``(pattern, replacement)`` of one search_replace call that makes the
     Python source *text* parse by putting a dot back between a name and the
-    name after it (``self x`` -> ``self.x``), or None. The names are those
-    that stand before a space and another name outside a string literal on a
-    failing line, keywords left out, most frequent first, at most
-    ``_REPAIR_NAMES_LIMIT``. The failing lines are *found* at first and those of
-    the text repaired so far after each kept name; a name is kept only when it
-    lowers their number or moves the first one later. A pattern that matches
-    inside a string literal is never used. The call is returned only when
-    applying it to *text* gives a source that parses. Never raises."""
+    name after it (``self x`` -> ``self.x``), or None. The candidate names are
+    those that stand before a space and another name outside a string literal
+    on the failing lines *found*, keywords and ``_REPAIR_SKIP_NAMES`` left out,
+    the ``_REPAIR_CANDIDATES`` most frequent first. Each round adds one name to
+    the pattern: the first candidate whose pattern moves the first syntax error
+    of the repaired text later, else the first one usable at all (so the names
+    of a chain such as ``self root title`` are kept one per round). At most
+    ``_REPAIR_NAMES_LIMIT`` names. A pattern that matches inside a string literal
+    is never used. The call is returned only when applying it to *text* gives a
+    source that parses. Never raises."""
     import keyword
+    if not found:
+        return None
     spans = _literal_spans(text)
     if spans is None:
         return None
     starts = [0]
     for line in text.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
+    counts: dict[str, int] = {}
+    for number, line in found:
+        seen = set()
+        for m in _JOINED_NAME_RE.finditer(line):
+            name = m.group(1)
+            if (name in seen or name in _REPAIR_SKIP_NAMES or keyword.iskeyword(name)
+                    or keyword.issoftkeyword(name)
+                    or _in_spans(starts[number - 1] + m.start(), spans)):
+                continue
+            seen.add(name)
+            counts[name] = counts.get(name, 0) + 1
+    candidates = [n for n, _c in sorted(counts.items(), key=lambda kv: -kv[1])]
+    candidates = candidates[:_REPAIR_CANDIDATES]
     kept: list[str] = []
-    tried: set[str] = set()
-    failing = found
+    first = found[0][0]
     while len(kept) < _REPAIR_NAMES_LIMIT:
-        counts: dict[str, int] = {}
-        for number, line in failing:
-            seen = set()
-            for m in _JOINED_NAME_RE.finditer(line):
-                name = m.group(1)
-                if (name in seen or name in tried or keyword.iskeyword(name)
-                        or keyword.issoftkeyword(name)
-                        or _in_spans(starts[number - 1] + m.start(), spans)):
-                    continue
-                seen.add(name)
-                counts[name] = counts.get(name, 0) + 1
-        names = [n for n, _c in sorted(counts.items(), key=lambda kv: -kv[1])]
-        progressed = False
-        for name in names:
-            tried.add(name)
+        chosen: Optional[tuple[str, int]] = None
+        fallback: Optional[tuple[str, int]] = None
+        for name in candidates:
+            if name in kept:
+                continue
             pattern = _dot_pattern(text, kept + [name])
             try:
                 hits = [m.start() for m in re.finditer(pattern, text)]
@@ -264,25 +286,31 @@ def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, 
                 continue
             if any(_in_spans(h, spans) for h in hits):
                 continue
-            if _parses(repaired):
+            error_line = _first_error_line(repaired)
+            if error_line is None:
                 return pattern, r"\1."
-            left = _python_failing_lines(repaired, _FAILING_LINES_COUNT_LIMIT)
-            if left and (left[0][0] > failing[0][0] or len(left) < len(failing)):
-                kept.append(name)
-                failing = left
-                progressed = True
+            if error_line > first:
+                chosen = (name, error_line)
                 break
-        if not progressed:
+            if fallback is None:
+                fallback = (name, error_line)
+        chosen = chosen or fallback
+        if chosen is None:
             return None
+        kept.append(chosen[0])
+        first = max(first, chosen[1])
     return None
 
 
-def _failing_lines_note(path: Path, text: str) -> str:
+def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> str:
     """For a ``.py`` *path*: the lines of *text* that do not parse, each with its
     number and its text, as lines to append to a syntax warning; "" for any
-    other file type or when no line can be named."""
+    other file type or when no line can be named. *rel* is *path* relative to
+    the working directory: a search_replace call is suggested only with it."""
     if path.suffix.lower() != ".py":
         return ""
+    file_glob = (_glob.escape(rel.as_posix())
+                 if rel is not None and not rel.is_absolute() else None)
     found = _python_failing_lines(text, _FAILING_LINES_COUNT_LIMIT)
     if not found:
         return ""
@@ -302,32 +330,38 @@ def _failing_lines_note(path: Path, text: str) -> str:
     more = ""
     if total > _FAILING_LINES_LIMIT or not complete:
         counted = f"{total} lines" if complete else f"at least {total} lines"
-        more = (f"\n  (the first {_FAILING_LINES_LIMIT} of {counted} that do not parse. "
-                "Lines that fail the same way are fixed together with one "
-                "search_replace call whose `pattern` is a regular expression "
-                f"matching all of them and whose `glob` is {path.name}.)")
-    repair = _dot_repair(text, found) if total > 1 else None
+        shown = min(_FAILING_LINES_LIMIT, total)
+        more = f"\n  (the first {shown} of {counted} that do not parse."
+        if file_glob:
+            more += (" Lines that fail the same way are fixed together with one "
+                     "search_replace call whose `pattern` is a regular expression "
+                     f"matching all of them and whose `glob` is {file_glob}.")
+        more += ")"
+    repair = _dot_repair(text, found) if total > 1 and file_glob else None
     if repair:
-        more += ("\nOne call fixes them all: the file parses after it (checked on a copy). "
-                 f"Call search_replace with `pattern` {repair[0]} , `replacement` {repair[1]} "
-                 f"and `glob` {path.name}, instead of writing the lines again.")
+        more += ("\nIf these lines lost the dot between names (`self root` for "
+                 "`self.root`), one call fixes them all: the file parses after it "
+                 "(checked on a copy). Call search_replace with "
+                 f"`pattern` {repair[0]} , `replacement` {repair[1]} "
+                 f"and `glob` {file_glob}, instead of writing the lines again.")
     return "\n" + head + "\n" + "\n".join(rows) + more
 
 
 def _syntax_warning(path: Path, before: Optional[str], after: str,
-                    change: str) -> Optional[str]:
+                    change: str, rel: Optional[Path] = None) -> Optional[str]:
     """The syntax warning for *path* holding *after* (``_verify_syntax``), or
     None. *before* is the text it held before the *change* (an ``edit``, a
     ``patch`` or a ``write``; None for a new file). When *before* already had
     this error, the warning says so and where it is now, so the model fixes the
-    old fault and not the lines it just wrote."""
+    old fault and not the lines it just wrote. *rel* is passed to
+    ``_failing_lines_note``."""
     warn = _verify_syntax(path, after)
     if not warn:
         return warn
     old = (_verify_syntax(path, before)
            if before is not None and before.strip() else None)
     if not old or re.sub(r"\d+", "N", old) != re.sub(r"\d+", "N", warn):
-        return warn + _failing_lines_note(path, after)
+        return warn + _failing_lines_note(path, after, rel)
     where = ""
     m = _ERROR_LINE_RE.search(warn)
     lines = after.split("\n")
@@ -337,10 +371,10 @@ def _syntax_warning(path: Path, before: Optional[str], after: str,
     if change == "write":
         return (f"{warn}\n(This error was already in the file before your write, "
                 f"and the content you wrote still has it{where}; fix it in the "
-                f"content.)" + _failing_lines_note(path, after))
+                f"content.)" + _failing_lines_note(path, after, rel))
     return (f"{warn}\n(This error was already in the file before your {change}"
             f"{where}; fix it there. Your {change} did not cause it.)"
-            + _failing_lines_note(path, after))
+            + _failing_lines_note(path, after, rel))
 
 
 _TEST_FILE_RE = re.compile(r"(^test_.+\.py$)|(^.+_test\.py$)|(^tests?\.py$)", re.IGNORECASE)
@@ -483,7 +517,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         return ToolResult(
             ok=True,
             output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>"
-                    + _read_syntax_note(p, raw)),
+                    + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
         )
@@ -494,22 +528,23 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
     return ToolResult(
         ok=True,
         output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>"
-                + _read_syntax_note(p, raw)),
+                + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,
     )
 
 
-def _read_syntax_note(path: Path, raw: str) -> str:
+def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
     """For a ``.py`` *path* whose whole text *raw* does not parse: the syntax
-    check and its failing-lines note, to follow a read of the file; "" otherwise."""
+    check and its failing-lines note (*rel* as for ``_failing_lines_note``), to
+    follow a read of the file; "" otherwise."""
     if path.suffix.lower() != ".py":
         return ""
     text = _EOL_RE.sub("\n", raw)
     warn = _verify_syntax(path, text)
     if not warn:
         return ""
-    return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text)
+    return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text, rel)
 
 
 def _written_bytes(content: str) -> bytes:
@@ -577,7 +612,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
         f"{verb} {rel} ({lines} lines)",
         summary=f"{verb} {rel} ({lines} lines)",
     )
-    warn = _syntax_warning(p, before if existed else None, content, "write")
+    warn = _syntax_warning(p, before if existed else None, content, "write", rel)
     if warn:
         result = ToolResult.success(
             f"[syntax check] ERROR - {rel} was written but does not parse: {warn}\n\n"
@@ -1185,7 +1220,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         + _changed_lines_note(rel, text, new_text),
         summary=f"edited {rel}{note}",
     )
-    warn = _syntax_warning(p, text, new_text, "edit")
+    warn = _syntax_warning(p, text, new_text, "edit", rel)
     if warn:
         result = ToolResult.success(
             result.output + f"\n\n[syntax check] {warn}",
@@ -1441,10 +1476,10 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     warnings: list[str] = []
     syntax_ok: list[Path] = []
     for p in targets:
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         warn = _syntax_warning(p, snapshots[p].decode("utf-8", "replace"),
-                               current[p], "edit")
+                               current[p], "edit", rel)
         if warn:
-            rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             warnings.append(f"{rel}: {warn}")
         else:
             syntax_ok.append(p)
@@ -1558,7 +1593,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         + _changed_lines_note(rel, _EOL_RE.sub("\n", original), _EOL_RE.sub("\n", patched)),
         summary=f"patched {rel} (+{added} / -{removed})",
     )
-    warn = _syntax_warning(p, original, patched, "patch")
+    warn = _syntax_warning(p, original, patched, "patch", rel)
     if warn:
         result = ToolResult.success(
             result.output + f"\n\n[syntax check] {warn}",
@@ -2355,7 +2390,7 @@ def tool_search_replace(
     for fp, rel, new_text, _, old_bytes in changes:
         before = _EOL_RE.sub("\n", old_bytes.decode("utf-8", "replace"))
         edits.append((fp, before, new_text))
-        warn = _syntax_warning(fp, before, new_text, "edit")
+        warn = _syntax_warning(fp, before, new_text, "edit", rel)
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:

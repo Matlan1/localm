@@ -6,6 +6,8 @@ it did not cause it, and the failing lines are counted in full."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from localm.plugins.coder.tools.files import (
     _failing_lines_note, tool_edit_file, tool_edit_files, tool_patch_file,
     tool_read_file, tool_search_replace, tool_write_file)
@@ -62,7 +64,7 @@ def test_a_rewrite_that_keeps_an_old_error_is_told_its_content_has_it(tmp_path):
 
 
 def test_every_failing_line_is_counted_with_a_regex_hint(tmp_path):
-    note = _failing_lines_note(tmp_path / "game.py", BROKEN)
+    note = _failing_lines_note(tmp_path / "game.py", BROKEN, Path("game.py"))
     assert "the first 8 of 15 lines that do not parse" in note
     assert "one search_replace call" in note and "`glob` is game.py" in note
 
@@ -112,7 +114,7 @@ def _suggested_call(out):
 
 def test_a_write_full_of_lost_dots_is_offered_one_call_that_makes_it_parse(tmp_path):
     out = tool_write_file(tmp_path, "game.py", BROKEN).output
-    assert "One call fixes them all" in out
+    assert "one call fixes them all" in out
     pattern, replacement = _suggested_call(out)
     result = tool_search_replace(tmp_path, pattern, replacement, glob="game.py")
     assert "[syntax check]" not in result.output
@@ -135,13 +137,13 @@ def test_no_call_is_offered_when_the_lines_fail_another_way(tmp_path):
     source = "".join(f"def f{i}(:\n    pass\n" for i in range(6))
     out = tool_write_file(tmp_path, "bad.py", source).output
     assert "[syntax check]" in out
-    assert "One call fixes them all" not in out
+    assert "one call fixes them all" not in out
 
 
 def test_reading_a_file_full_of_lost_dots_offers_the_call(tmp_path):
     out = tool_read_file(_project(tmp_path), "game.py").output
     assert "[syntax check] game.py does not parse" in out
-    assert "One call fixes them all" in out
+    assert "one call fixes them all" in out
 
 
 def test_the_offered_call_repairs_chained_names_and_leaves_strings_alone(tmp_path):
@@ -161,4 +163,38 @@ def test_no_call_is_offered_that_would_change_a_string(tmp_path):
     source = BROKEN + "    def say(self):\n        return \"self destruct now\"\n"
     out = tool_write_file(tmp_path, "game.py", source).output
     assert "[syntax check]" in out
-    assert "One call fixes them all" not in out
+    assert "one call fixes them all" not in out
+
+
+def test_the_offered_call_names_a_file_below_the_project_root_by_its_path(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "game.py").write_text(BROKEN, encoding="utf-8")
+    out = tool_read_file(tmp_path, "pkg/game.py").output
+    assert "`glob` pkg/game.py," in out
+    pattern, replacement = _suggested_call(out)
+    tool_search_replace(tmp_path, pattern, replacement, glob="pkg/game.py")
+    compile((tmp_path / "pkg" / "game.py").read_text(encoding="utf-8"), "game.py", "exec")
+
+
+def test_lines_that_each_lost_two_dots_are_offered_the_call(tmp_path):
+    source = "class A:\n    def f(self):\n" + "".join(
+        f"        self root title({i})\n" for i in range(6))
+    out = tool_write_file(tmp_path, "chain.py", source).output
+    pattern, replacement = _suggested_call(out)
+    tool_search_replace(tmp_path, pattern, replacement, glob="chain.py")
+    text = (tmp_path / "chain.py").read_text(encoding="utf-8")
+    compile(text, "chain.py", "exec")
+    assert "self.root.title(5)" in text
+
+
+def test_no_call_is_offered_for_python_2_print_statements(tmp_path):
+    out = tool_write_file(tmp_path, "old.py", "print hello\nprint world\n").output
+    assert "[syntax check]" in out
+    assert "one call fixes them all" not in out
+
+
+def test_counting_failing_lines_stops_at_its_parse_budget(monkeypatch):
+    from localm.plugins.coder.tools import files
+    monkeypatch.setattr(files, "_FAILING_LINES_PARSE_BUDGET", len(BROKEN) * 2)
+    note = files._failing_lines_note(Path("game.py"), BROKEN, Path("game.py"))
+    assert "the first 7 of at least 7 lines that do not parse" in note
