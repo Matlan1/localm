@@ -878,7 +878,7 @@ CANVAS_SIZE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainlo
                            "    assert cells == 3, canvas.winfo_width()\n    board(root)\n    root.mainloop()\n")
 MIN_VALUE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                          "    from tkinter import simpledialog\n    root = tk.Tk()\n"
-                         "    size = simpledialog.askinteger('Board', 'Size (3-5)?', minvalue=3, maxvalue=5, parent=root)\n"
+                         "    size = simpledialog.askinteger('Board', 'Cell size (20-25)?', minvalue=20, maxvalue=25, parent=root)\n"
                          "    if size is None:\n        raise SystemExit\n    board(root)\n    root.mainloop()\n")
 EAFP_FRAME = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                           "    class View:\n        def __init__(self, root):\n            try:\n"
