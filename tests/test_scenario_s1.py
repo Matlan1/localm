@@ -994,6 +994,8 @@ def test_check_fails_a_game_that_is_not_what_the_task_asks(tmp_path, text, check
     assert code == 1
     assert rep["checks"][check]["pass"] is False, rep
     assert needle in rep["checks"][check]["detail"]
+    if needle.startswith(("a callback", "a Tcl callback", "the program caught", "no widget placed")):
+        assert rep["checks"][check]["detail"].startswith("running it with no arguments: " + needle), rep
 
 
 def _headless_module():
