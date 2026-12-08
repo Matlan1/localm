@@ -692,6 +692,7 @@ def _kept(tmp_path: Path, broken: str, fixed: str) -> dict:
     ('print("hello)\n\n\nclass A:\n    """Use:\n\n    def helper(x):\n        pass\n    """\n',
      ('print("hello)', 'print("hello")')),
     ("Class Game:\n    def main(self):\n        return 1\n\n\ndef main():\n    return 2\n", ("Class Game:", "class Game:")),
+    ("CLASS Game:\n    def main(self):\n        return 1\n\n\ndef main():\n    return 2\n", ("CLASS Game:", "class Game:")),
     ('class A:\n    def f(self):\n        x = "abc\n        return x\n    """Use:\n\n    def helper(x):\n        pass\n    """\n',
      ('x = "abc\n', 'x = "abc"\n')),
 ])
