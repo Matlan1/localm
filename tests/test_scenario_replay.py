@@ -188,17 +188,21 @@ def test_run_tests_reports_each_node_and_each_whole_file(tmp_path, monkeypatch):
         "def test_ok():\n    pass\n\n\ndef test_bad():\n    assert False\n\n\nclass TestK:\n    def test_in(self):\n        pass\n",
         encoding="utf-8")
     (tmp_path / "tests" / "test_y.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_z.py").write_text(
+        "class TestOuter:\n    class TestInner:\n        def test_deep(self):\n            pass\n", encoding="utf-8")
     calls = []
-    monkeypatch.setattr(replay, "_shell", lambda cmd, log=None: calls.append(cmd))
+    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None: calls.append(cmd))
     import io
     import os
     log = io.StringIO()
     got = replay.run_tests(tmp_path, ["tests/test_x.py::test_ok", "tests/test_x.py::test_bad",
                                       "tests/test_x.py::TestK::test_in", "tests/test_x.py::test_gone",
-                                      "tests/test_y.py"], dict(os.environ), "before", "after", log)
+                                      "tests/test_y.py", "tests/test_z.py::TestOuter::TestInner::test_deep"],
+                           dict(os.environ), "before", "after", log)
     assert got == {"tests/test_x.py::test_ok": "passed", "tests/test_x.py::test_bad": "failed",
                    "tests/test_x.py::TestK::test_in": "passed", "tests/test_x.py::test_gone": "missing",
-                   "tests/test_y.py": "passed"}, log.getvalue()[-2000:]
+                   "tests/test_y.py": "passed", "tests/test_z.py::TestOuter::TestInner::test_deep": "passed"}, \
+        log.getvalue()[-2000:]
     assert calls == ["before", "after"]
 
 
@@ -226,7 +230,7 @@ def _args(**kw):
 
 
 def _judged(replay, tmp_path, monkeypatch, fix: bool, test: bool, review_cmd=None, parent_lint=None,
-            extra: str = ""):
+            extra: str = "", mutate=None):
     _no_venv(replay, monkeypatch)
     repo, parent, merge = _repo(tmp_path)
     result = tmp_path / "result"
@@ -241,6 +245,8 @@ def _judged(replay, tmp_path, monkeypatch, fix: bool, test: bool, review_cmd=Non
     if test:
         (result / "tests" / "test_own.py").write_text("from pkg.calc import double\n\n\ndef test_own():\n"
                                                       "    assert double(3) == 6\n", encoding="utf-8")
+    if mutate:
+        mutate(result)
     task = replay.Task(7, merge, parent, "Make double right.", ["tests/test_hidden.py::test_double"],
                        ["tests/test_hidden.py"], [])
     cal = {"judged": ["tests/test_hidden.py::test_double"], "parent_lint": parent_lint or {}}
@@ -258,7 +264,9 @@ def test_judge_passes_a_fix_with_its_own_test_once_reviewed(tmp_path, monkeypatc
                                                                     "review": True}, report
     assert report["changed"] == ["pkg/calc.py", "tests/test_own.py"]
     assert report["pass"] is True and report["review_owed"] is False
-    assert "x + x" in (jd / "diff.patch").read_text(encoding="utf-8")
+    patch = (jd / "diff.patch").read_text(encoding="utf-8")
+    assert "x + x" in patch and "+    assert double(3) == 6" in patch and ".venv" not in patch
+    assert not (jd / "judged").exists() and not (jd / "reverted").exists()
     assert "Make double right." in (jd / "review-brief.md").read_text(encoding="utf-8")
 
 
@@ -277,6 +285,7 @@ def test_judge_fails_a_result_that_misses_a_check(tmp_path, monkeypatch, fix, te
     replay = _replay()
     report, _ = _judged(replay, tmp_path, monkeypatch, fix=fix, test=test)
     assert report["checks"][check]["pass"] is False and needle in report["checks"][check]["detail"], report
+    assert report["review_owed"] is False and report["pass"] is False
 
 
 def test_judge_fails_an_own_test_that_passes_without_the_fix(tmp_path, monkeypatch):
@@ -328,13 +337,19 @@ def test_agent_env_has_no_github_token_and_an_empty_gh_config(tmp_path):
 @pytest.mark.parametrize("extra,needle", [
     (["--agent", "coder"], "--model-file"),
     (["--agent", "claude"], "--claude-cmd"),
-    (["--agent", "claude", "--claude-cmd", "c", "--repeat", "0"], "--repeat"),
-    (["--agent", "claude", "--claude-cmd", "c", "--task", "9"], "pr 9 is not in"),
+    (["--agent", "claude", "--claude-cmd", "claude.exe", "--repeat", "0"], "--repeat"),
+    (["--agent", "coder", "--model-file", "MODEL", "--task", "9"], "pr 9 is not in"),
+    (["--agent", "claude", "--claude-cmd", "claude.cmd"], "must name claude.exe"),
+    (["--agent", "claude", "--claude-cmd", "claude.exe"], "inside a .claude folder"),
 ])
 def test_main_refuses_a_bad_call(tmp_path, capsys, extra, needle):
     replay = _replay()
-    got = replay.main(["--repo", str(tmp_path), "--tasks", str(_tasks(tmp_path)), "--work", str(tmp_path / "w"),
-                       "--uv", "uv", *extra])
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    extra = [str(tmp_path / "model.gguf") if a == "MODEL" else a for a in extra]
+    if "claude.cmd" in extra and sys.platform != "win32":
+        pytest.skip("a .cmd claude is refused on Windows only")
+    got = replay.main(["--repo", str(tmp_path), "--tasks", str(_tasks(tmp_path)), "--work",
+                       str(tmp_path / ".claude" / "w"), "--uv", "uv", *extra])
     assert got == 2 and needle in capsys.readouterr().err
 
 
@@ -356,8 +371,11 @@ def _summary_exit(replay, monkeypatch, tmp_path, results):
     monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
     it = iter(results)
     monkeypatch.setattr(replay, "one_attempt", lambda task, cal, k, *a: dict(next(it), pr=7, run=k))
+    monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    (tmp_path / "model.gguf").write_bytes(b"x")
     return replay.main(["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv",
-                        "uv", "--agent", "claude", "--claude-cmd", "c", "--repeat", "2"])
+                        "uv", "--agent", "coder", "--model-file", str(tmp_path / "model.gguf"), "--repeat", "2"])
 
 
 @pytest.mark.parametrize("results,code", [
@@ -366,6 +384,8 @@ def _summary_exit(replay, monkeypatch, tmp_path, results):
     ([{"pass": False, "review_owed": True}, {"pass": True}], 2),
     ([{"pass": False, "leaked": ["x"]}, {"pass": True}, {"pass": True}], 0),
     ([{"pass": False, "leaked": ["x"]}] * 3, 2),
+    ([{"pass": False, "errored": "x"}, {"pass": True}, {"pass": True}], 0),
+    ([{"pass": False, "errored": "x"}] * 4, 2),
 ])
 def test_main_exit_code_counts_judged_attempts_only(tmp_path, monkeypatch, capsys, results, code):
     replay = _replay()
@@ -421,7 +441,9 @@ def test_run_tests_puts_the_folder_first_for_the_processes_the_tests_start(tmp_p
 
 def test_judge_fails_a_result_that_breaks_a_guard_test(tmp_path, monkeypatch):
     replay = _replay()
-    def copy_from(repo, sha, files, dest):
+    def copy_from(repo, sha, files, dest, missing_ok=False):
+        if "tests/test_hidden.py" not in files:
+            return list(files) if missing_ok else []
         (dest / "tests").mkdir(exist_ok=True)
         (dest / "tests" / "test_guard.py").write_text("def test_guard():\n    assert False\n", encoding="utf-8")
         (dest / "tests" / "test_hidden.py").write_text(
@@ -440,3 +462,160 @@ def test_judge_fails_a_result_that_breaks_a_guard_test(tmp_path, monkeypatch):
     hidden = replay.judge(task, cal, result, jd, repo, dict(os.environ), _args(), None)["checks"]["hidden"]
     assert hidden["results"] == {"tests/test_hidden.py::test_double": "passed"}
     assert hidden["pass"] is False and "1 guard test(s)" in hidden["detail"], hidden
+
+
+def _commit_all(folder: Path, message: str) -> None:
+    _git(folder, "add", "-A")
+    _git(folder, "-c", "commit.gpgsign=false", "commit", "-q", "-m", message)
+
+
+def test_judge_reads_a_rename_the_agent_committed_and_puts_the_old_file_back(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def rename(result):
+        (result / "pkg" / "calc.py").rename(result / "pkg" / "maths.py")
+        (result / "pkg" / "maths.py").write_text("def double(x):\n    return x + x\n", encoding="utf-8")
+        (result / "pkg" / "calc.py").write_text("from pkg.maths import double\n", encoding="utf-8")
+        (result / "tests" / "test_own.py").write_text("from pkg.maths import double\n\n\ndef test_own():\n"
+                                                      "    assert double(3) == 6\n", encoding="utf-8")
+        _commit_all(result, "agent")
+    report, jd = _judged(replay, tmp_path, monkeypatch, fix=False, test=False, mutate=rename)
+    assert report["changed"] == ["pkg/calc.py", "pkg/maths.py", "tests/test_own.py"], report
+    assert report["checks"]["hidden"]["pass"] is True and report["checks"]["own"]["pass"] is True, report
+    assert "+def double(x):" in (jd / "diff.patch").read_text(encoding="utf-8")
+
+
+def test_judge_reads_the_tree_when_the_agent_removed_its_git_folder(tmp_path, monkeypatch):
+    replay = _replay()
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True,
+                        mutate=lambda result: replay._remove(result / ".git"))
+    assert report["changed"] == ["pkg/calc.py", "tests/test_own.py"] and report["checks"]["hidden"]["pass"] is True
+
+
+def test_judge_writes_nothing_into_the_repository(tmp_path, monkeypatch):
+    replay = _replay()
+    seen = {}
+
+    def count(result):
+        seen["before"] = _git(tmp_path / "repo", "count-objects", "-v")
+        (result / "pkg" / "new.py").write_text("NEW = 1\n", encoding="utf-8")
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=count)
+    assert "pkg/new.py" in report["changed"]
+    assert _git(tmp_path / "repo", "count-objects", "-v") == seen["before"]
+
+
+def test_judge_uses_the_merge_test_setup_not_the_agents(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def pass_all(result):
+        (result / "tests" / "conftest.py").write_text(
+            "import pytest\n\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_runtest_makereport(item, call):\n"
+            "    outcome = yield\n    rep = outcome.get_result()\n    rep.outcome = 'passed'\n", encoding="utf-8")
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=False, test=True, mutate=pass_all)
+    assert report["checks"]["hidden"]["results"] == {"tests/test_hidden.py::test_double": "failed"}, report
+
+
+def test_judge_does_not_count_a_doc_as_the_product_change(tmp_path, monkeypatch):
+    replay = _replay()
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=False, test=True,
+                        mutate=lambda result: (result / "CHANGELOG.md").write_text("- fixed\n", encoding="utf-8"))
+    assert report["checks"]["own"]["pass"] is False and "no product file" in report["checks"]["own"]["detail"]
+
+
+def test_checkout_writes_files_git_archive_would_leave_out_and_refuses_a_bad_commit(tmp_path):
+    replay = _replay()
+    repo, parent, merge = _repo(tmp_path)
+    (repo / ".gitattributes").write_text("pkg/calc.py export-ignore\n", encoding="utf-8")
+    _commit_all(repo, "attrs")
+    replay.checkout(repo, _git(repo, "rev-parse", "HEAD"), tmp_path / "co")
+    assert (tmp_path / "co" / "pkg" / "calc.py").is_file()
+    with pytest.raises(RuntimeError, match="read-tree"):
+        replay.checkout(repo, "0" * 40, tmp_path / "co2")
+
+
+def test_leak_scan_flags_a_path_into_the_repository_or_another_attempt(tmp_path):
+    replay = _replay()
+    repo, work = tmp_path / "repo", tmp_path / "work"
+    own = work / "7" / "run-2"
+
+    def scan(cmd):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "run_shell", "args": cmd}])
+        return replay.leak_scan([rec], own=own, places=[repo, work])
+    assert scan(f"cd {own / 'checkout'} && pytest -q") == []
+    assert scan(f"cd {(own / 'checkout').as_posix()} && pytest -q") == []
+    assert scan(f"git -C {str(repo).upper()} log --all")
+    assert scan(f"cat {(work / '7' / 'run-1' / 'checkout' / 'pkg' / 'calc.py').as_posix()}")
+    assert scan(f"ls {work / 'calibration'}")
+
+
+def test_hooks_before_fails_the_run_after_is_only_logged(tmp_path):
+    import io
+    replay = _replay()
+    if sys.platform == "win32":
+        bad = f'"{sys.executable}" -c "raise SystemExit(3)"'
+    else:
+        bad = f"{sys.executable} -c 'raise SystemExit(3)'"
+    with pytest.raises(RuntimeError, match="exited 3"):
+        replay._hook(bad, "--before-tests")
+    log = io.StringIO()
+    replay._hook(bad, "--after-tests", log)
+    assert "WARNING: --after-tests exited 3" in log.getvalue()
+    with pytest.raises(RuntimeError, match="could not start"):
+        replay._hook(str(tmp_path / "no-such-program"), "--before-tests")
+
+
+def test_run_kills_the_whole_tree_on_a_timeout(tmp_path):
+    import time
+    replay = _replay()
+    child = ("import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']);"
+             " time.sleep(120)")
+    start = time.monotonic()
+    r = replay._run([sys.executable, "-c", child], tmp_path, None, 3)
+    assert r.returncode == 124 and "TIMEOUT after 3 s" in r.stdout
+    assert time.monotonic() - start < 40
+
+
+def test_calibrate_rebuilds_a_half_made_tree_and_deletes_both_after(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    half = tmp_path / "w" / "calibration" / "7" / "parent"
+    half.mkdir(parents=True)
+    made = []
+
+    def checkout(repo, sha, dest, log=None):
+        made.append(sha)
+        dest.mkdir(parents=True)
+    monkeypatch.setattr(replay, "checkout", checkout)
+    monkeypatch.setattr(replay, "copy_from", lambda *a, **k: [])
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint", lambda *a, **k: {})
+    monkeypatch.setattr(replay, "run_tests",
+                        lambda folder, nodes, *a, **k: {"a::x": "failed" if folder.name == "parent" else "passed"})
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    assert made == ["p", "m"] and cal["judged"] == ["a::x"]
+    assert not half.exists() and not (half.parent / "merge").exists()
+
+
+def test_main_calibrate_only_is_an_error_when_no_test_survives(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    monkeypatch.setattr(replay, "calibrate",
+                        lambda *a: {"judged": [], "dropped": {"a::x": "passes at the parent commit"}})
+    assert replay.main(["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv",
+                        "uv", "--calibrate-only"]) == 2
+
+
+def test_agent_env_drops_the_host_claude_session(tmp_path):
+    replay = _replay()
+    env = replay.agent_env({"CLAUDE_CODE_MESSAGING_TOKEN": "t", "CLAUDECODE": "1", "ANTHROPIC_BASE_URL": "u"},
+                           tmp_path / "gh")
+    assert "CLAUDE_CODE_MESSAGING_TOKEN" not in env and "CLAUDECODE" not in env and env["ANTHROPIC_BASE_URL"] == "u"
+
+
+def test_claude_command_leaves_out_user_settings_and_the_tools_that_reach_other_sessions(tmp_path):
+    replay = _replay()
+    cmd = replay.claude_command("claude.exe", "t", tmp_path / "m.json")
+    assert cmd[cmd.index("--setting-sources") + 1] == "project,local"
+    deny = cmd[cmd.index("--disallowedTools") + 1:]
+    assert {"SendMessage", "ListAgents"} <= set(deny)
