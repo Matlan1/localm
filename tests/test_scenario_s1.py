@@ -542,8 +542,9 @@ def test_run_headless_timeout_kills_grandchildren(tmp_path):
     assert not alive
 
 
-def test_run_env_writes_no_bytecode(tmp_path):
-    assert _runner()._env(tmp_path / "work")["PYTHONDONTWRITEBYTECODE"] == "1"
+def test_run_env_writes_no_bytecode(tmp_path, monkeypatch):
+    monkeypatch.delenv("PYTHONDONTWRITEBYTECODE", raising=False)
+    assert _runner()._env(tmp_path / "work").get("PYTHONDONTWRITEBYTECODE") == "1"
 
 
 def test_run_refuses_a_repeat_below_one(tmp_path):
