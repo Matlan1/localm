@@ -91,3 +91,13 @@ def test_a_search_replace_keeps_its_changes_past_a_test_count_note(tmp_path):
                                  glob="test_x.py")
     assert "[test count]" in result.output
     assert result.changes is not None and len(result.changes) == 1
+
+
+def test_a_search_replace_keeps_its_changes_past_the_linter_block(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import files
+    monkeypatch.setattr(files, "run_diagnostics",
+                        lambda cwd, paths: "[ruff] 1 issue(s):\n  game.py:1:1 F401")
+    cwd = _project(tmp_path)
+    result = tool_search_replace(cwd, r"self ([a-z])", r"self.\1", glob="game.py")
+    assert "[ruff] 1 issue(s)" in result.output
+    assert result.changes is not None and len(result.changes) == 1
