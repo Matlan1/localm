@@ -881,8 +881,9 @@ MIN_VALUE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop
                          "    size = simpledialog.askinteger('Board', 'Size (3-5)?', minvalue=3, maxvalue=5, parent=root)\n"
                          "    if size is None:\n        raise SystemExit\n    board(root)\n    root.mainloop()\n")
 EAFP_FRAME = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
-                          "    root = tk.Tk()\n    try:\n        root.frame.destroy()\n    except AttributeError:\n"
-                          "        pass\n    board(root)\n    root.mainloop()\n")
+                          "    class View:\n        def __init__(self, root):\n            try:\n"
+                          "                self.cells.destroy()\n            except AttributeError:\n                pass\n"
+                          "            self.cells = board(root)\n    root = tk.Tk()\n    View(root)\n    root.mainloop()\n")
 IDLE_UPDATE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                            "    root = tk.Tk()\n    built = []\n    root.after_idle(lambda: built.append(board(root)))\n"
                            "    root.update_idletasks()\n    assert built\n    root.mainloop()\n")
