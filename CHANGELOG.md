@@ -13,7 +13,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Fixed
 
-- **The coder can repair a file full of the same syntax error.** After an edit it now shows the lines it changed as they read now, so the model's next edit does not copy text its own edit already replaced; an edit whose text is not in the file names the line that differs and the file's line; a file rewritten with an error it already had is no longer told it did not cause it; and the syntax note counts every line that does not parse and suggests one pattern replacement for lines that fail the same way.
+- **The coder can repair a file full of the same syntax error.** After an edit it now shows the lines it changed as they read now, so the model's next edit does not copy text its own edit already replaced; an edit whose text is not in the file names the line that differs and the file's line; a file rewritten with an error it already had is no longer told it did not cause it; and the syntax note counts every line that does not parse. When a Python file has lost the dots between names on many lines (`self root title(...)` for `self.root.title(...)`), reading or writing it offers one `search_replace` call that puts them back, offered only when the file parses after it (checked on a copy) and never touching text inside strings. A `search_replace` now shows the lines it changed and what in the file still does not parse.
 
 ## [0.3.5] - 2026-12-03
 
