@@ -1464,6 +1464,9 @@ def test_check_names_leaves_out_only_a_line_the_fixture_had(tmp_path):
     (tmp_path / "b.py").write_text(box.replace("from tkinter import messagebox\n", ""), encoding="utf-8")
     got = check.check_names(tmp_path, ["b.py"], {"b.py": box + "def broken(:\n"})
     assert got[0] is False and "has no messagebox" in got[1], got
+    (tmp_path / "b.py").write_text(fx + "        return len(cells)\n", encoding="utf-8")
+    got = check.check_names(tmp_path, ["b.py"], {"b.py": fx})
+    assert got[0] is False and "b.py:7: undefined name cells" in got[1] and "b.py:6" not in got[1], got
 
 
 def test_repair_names_leaves_out_a_problem_the_fixture_already_had(tmp_path):
