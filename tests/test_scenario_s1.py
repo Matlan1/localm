@@ -1440,6 +1440,7 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
     ("import time\nfrom datetime import time\nx = time.max\n", True),
     ("import tkinter as tk\nimport ttkbootstrap as tk\nx = tk.Window\n", True),
     ("import time\nx = time.sleeep\n", False),
+    ("try:\n    import random as rng\nexcept ImportError:\n    import os as rng\nx = rng.choice([1])\n", True),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")
