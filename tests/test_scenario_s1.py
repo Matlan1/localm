@@ -1726,6 +1726,7 @@ out = {}
 root.eval("tk::PlaceWindow . center"); root.deiconify(); root.tk.call("wm", "d", "."); root.tk.eval("wm deic .")
 root.wm_state("normal"); root.tk.eval("wm stat . zoomed"); root.iconify(); root.tk.call("wm", "iconi", ".")
 out["recorded"] = root.state()
+root.tk.eval("wm stat . zoom"); out["set"] = root.state(); root.iconify()
 top = tk.Toplevel(root); top.tk.call("wm", "state", top._w, "normal")
 root.tk.eval("toplevel .tcltop"); root.tk.call("wm", "deiconify", ".tcltop")
 f = tk.Frame(root); root.tk.call("wm", "manage", f._w)
@@ -1769,7 +1770,7 @@ def test_real_tk_keeps_every_window_unseen_and_answers_every_dialog(tmp_path, di
     r = _headless_module().run_headless(script, [dialogs], cwd=tmp_path / "w", timeout=60, window="gui")
     assert r.returncode == 3 and r.stdout.strip(), (r.returncode, r.stdout, r.stderr[-600:])
     out = ast.literal_eval(r.stdout.strip().splitlines()[-1])
-    assert out == {"recorded": "iconic", "dialogs": answers, "clip": ("s1", "s1"), "fresh": "normal", "safe": "safe1",
+    assert out == {"recorded": "iconic", "set": "zoomed", "dialogs": answers, "clip": ("s1", "s1"), "fresh": "normal", "safe": "safe1",
                    "states": ["withdrawn"] * 7, "shown": []}, out
 
 
