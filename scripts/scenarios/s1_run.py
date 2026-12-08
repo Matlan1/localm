@@ -29,7 +29,8 @@ times.
 
 Before the attempts, the interpreter must import localm and psutil (summary.json records the
 localm source it imports, so a run against another checkout's code through PYTHONPATH shows
-it) and load the model once (`localm run --no-server`); else the run stops as a setup error.
+it), run ruff (the judge's names check needs it) and load the model once (`localm run
+--no-server`); else the run stops as a setup error.
 A judge that fails (s1_check.py exit 2), like a fixture that does not build, ends the run as an
 error (S1 ERROR, exit 2): the attempt is not counted as judged.
 
@@ -234,9 +235,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"S1 setup failed at: {name} (see steps.log)", file=sys.stderr)
                 return 2
         source = _step(log, "localm source", [py, "-c", PREFLIGHT], env, work, 120)
+        ruff = _step(log, "ruff", [py, "-m", "ruff", "--version"], env, work, 120)
         load = _step(log, "model load", localm + ["run", MODEL_NAME, "--no-server", "-p", "Reply with OK.",
                                                   "-m", "4"], env, work, 900)
-        if source.returncode != 0 or load.returncode != 0:
+        if source.returncode != 0 or ruff.returncode != 0 or load.returncode != 0:
             print("S1 setup failed: the interpreter lacks a run requirement or the model did not load "
                   "(see steps.log)", file=sys.stderr)
             return 2

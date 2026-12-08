@@ -23,37 +23,44 @@ of Tk, in it or in an interpreter made by `interp create`) has its main window w
 once, and its Tcl commands are wrapped, so Python and Tcl code alike reach them (any unique
 abbreviation of a subcommand or a state included):
   - `toplevel` withdraws each window it makes; `wm deiconify`, `wm iconify` and a `wm state`
-    change keep the window withdrawn and only record the state the program asked for (a state
-    query answers it), and `wm manage` withdraws the frame it turns into a window;
+    change keep the window withdrawn and only record the state the program asked for, and a
+    state query answers it (`normal` for a window the program never changed); `wm manage`
+    withdraws the frame it turns into a window;
+  - `winfo width`, `height` and `geometry` of a widget that is not mapped answer at least its
+    requested size, as the widget would get on a shown window;
   - posting a menu (`tk_popup`, a menu's `post` and `postcascade`) does nothing, and neither does
     tearing a menu off;
   - the dialogs (`tk_messageBox`, `tk_getOpenFile`, `tk_getSaveFile`, `tk_chooseDirectory`,
     `tk_chooseColor`, `tk_dialog`, `tk fontchooser show`) answer at once without a window, as a
     user who goes along would: a message box its default button or else yes / ok (cancel for
     retrycancel, ignore for abortretryignore), a file or colour dialog the empty answer of
-    cancel; a simpledialog `Dialog` gets its OK pressed with "Player" typed (later asks: each
-    short word of its prompt in turn; a number dialog 1, 2, ...), and a `SimpleDialog` its
-    default button;
+    cancel; a simpledialog `Dialog` gets OK pressed, first with what its entry holds, then with
+    "Player" typed and each short word of its prompt in turn (a number dialog: its minvalue, or
+    1, and up), until it closes or 12 tries are spent; a `SimpleDialog` gets its default button;
   - `grab` set, `focus -force` and `bell` do nothing, `tk sysnotify` / `tk systray` show
     nothing, `tkwait visibility` returns at once, and the clipboard is the program's own
-    (`clipboard get` answers what it appended since its last `clipboard clear`);
+    (`clipboard get` and `selection get -selection CLIPBOARD` answer what it appended since its
+    last `clipboard clear`);
   - `after idle` schedules its script as `after 0` (an idle script that schedules itself again
-    would keep one turn of the event loop busy for ever).
+    would keep one turn of the event loop busy for ever), and `update idletasks` runs the ones
+    still pending;
+  - a Tcl background error (a Tcl callback that fails) is recorded as an error of the program.
 `webbrowser.open*`, `os.startfile` and `winsound` do nothing either. When no window can be made
 (no display), the child writes `HEADLESS: real tkinter cannot start here: <error>` and exits
 with code 6.
-  window="gui"     the program builds its windows until it hands control to the event loop:
-                   `mainloop()`, `wait_window()` on a window that is not a simpledialog
-                   `Dialog`, `wait_variable()`, `tkwait variable|window`, `vwait`, or a plain
-                   `update()`. From the first such call its events and timers run (one at a
-                   time, with the clock checked between them) for one second; a plain
-                   `update()` before the second is up runs the pending events and returns, a
-                   wait made from inside the second returns at once, and a wait at whose end
-                   every main window is gone returns and starts the second again at the next
-                   one. Then the program is decided:
-                   with `HEADLESS: <error>` and exit code 1 when a callback raised, or the
-                   program's own code caught a NameError or an AttributeError on a tkinter
-                   module or object or on an object of a class it defines; else with
+  window="gui"     the program builds its windows until it hands control to the event loop.
+                   A wait (`mainloop()`, `wait_window()` on a window that is not a simpledialog
+                   `Dialog`, `wait_variable()`, `tkwait variable|window`, `vwait`) runs the
+                   program's events and timers (one at a time, with the clock checked between
+                   them) for one second from the first wait; a wait made from inside that second
+                   returns at once, and a wait at whose end every main window is gone returns
+                   and gives the next wait a second of its own. A plain `update()` runs the
+                   pending events and returns, until one second after the first `update()`.
+                   Then the program is decided:
+                   with `HEADLESS: <error>` and exit code 1 when a callback raised (Python or
+                   Tcl), or the program's own code caught a NameError, or an AttributeError on
+                   a tkinter module or object or on an object of a class it defines whose
+                   missing name is a near miss of a name the object has; else with
                    `HEADLESS: a window was opened` and exit code 3 when a window the program
                    means to show (one it has not withdrawn itself, not a dialog, not a menu)
                    has a widget placed on it (pack, grid, place or another manager); else with
@@ -61,10 +68,9 @@ with code 6.
                    asks the user (a message box other than an `ok` one, a file, colour or font
                    dialog, a simpledialog) is decided the same way when such a window is
                    already built, the program waiting for the user; else it is answered and the
-                   program goes on; the 10th such answer ends it with exit code 3 when the
-                   program made a root window of its own (it keeps waiting for the user), else
-                   with exit code 5. Event loops run in other ways (`tkapp.mainloop()`,
-                   `dooneevent()`) are not seen and run until the timeout.
+                   program goes on, and the 10th such answer ends it with exit code 5. Event
+                   loops run in other ways (`tkapp.mainloop()`, `dooneevent()`) are not seen and
+                   run until the timeout.
 
   track_game=True  the child records each call of a `cpu_move` defined in *script* whose
                    first argument is an instance of a class named `Game` (or derived from
@@ -75,7 +81,8 @@ with code 6.
                    the last such instance); the result's `game` attribute holds that dict, or
                    None when no report was written.
 Every Python process the child starts gets the stand-in from a `sitecustomize.py` on its
-PYTHONPATH, so its windows are refused too. The child and every process it starts run in one group (a job object on Windows, a process group
+PYTHONPATH, so its windows are refused too; one started with -I, -E or -S, or with an
+environment without that PYTHONPATH entry, does not read it and is not covered. The child and every process it starts run in one group (a job object on Windows, a process group
 elsewhere): a timeout kills the whole group, and anything of it still running when
 `run_headless` returns is killed then. The report file lives in a temporary folder beside *cwd*,
 removed before `run_headless` returns.
@@ -257,11 +264,11 @@ for _n in [n for n in sys.modules if n in ("tkinter", "_tkinter") or n.startswit
 import _tkinter, tkinter, tkinter.simpledialog
 _S1_SCRIPT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ""
 _S1_APPS = []
-_S1_ROOTS = []
 _S1_DIALOGS = set()
 _S1_ERRORS = []
 _S1_ASKED = [0]
 _S1_START = []
+_S1_WAIT = []
 _S1_PUMPING = [False]
 
 def _s1_exit(code, line):
@@ -309,6 +316,7 @@ rename ::toplevel ::_s1_toplevel
 proc ::toplevel {w args} {
     set r [uplevel 1 [list ::_s1_toplevel $w {*}$args]]
     ::_s1_wm withdraw $r
+    if {![info exists ::_s1::state($r)]} {set ::_s1::state($r) normal}
     return $r
 }
 rename ::menu ::_s1_menu
@@ -360,16 +368,34 @@ proc ::vwait {args} {::_s1::loop wait; return}
 rename ::update ::_s1_update
 proc ::update {args} {
     if {[llength $args] == 0} {::_s1::loop update; return}
-    return [uplevel 1 [list ::_s1_update {*}$args]]
+    set r [uplevel 1 [list ::_s1_update {*}$args]]
+    ::_s1::runidle
+    return $r
 }
 proc ::bell {args} return
 rename ::after ::_s1_after
+set ::_s1::idle {}
 proc ::after {args} {
     if {[llength $args] > 1 && ![string is integer -strict [lindex $args 0]]
             && [::_s1::resolve [lindex $args 0] {cancel idle info}] eq "idle"} {
-        return [uplevel 1 [list ::_s1_after 0 {*}[lrange $args 1 end]]]
+        set id [uplevel 1 [list ::_s1_after 0 {*}[lrange $args 1 end]]]
+        if {[llength $::_s1::idle] > 1000} {
+            set pending [::_s1_after info]
+            set ::_s1::idle [lmap i $::_s1::idle {if {$i in $pending} {set i} else continue}]
+        }
+        lappend ::_s1::idle $id
+        return $id
     }
     return [uplevel 1 [list ::_s1_after {*}$args]]
+}
+proc ::_s1::runidle {} {
+    set ids $::_s1::idle
+    set ::_s1::idle {}
+    foreach id $ids {
+        if {[catch {::_s1_after info $id} info]} continue
+        ::_s1_after cancel $id
+        if {[catch {uplevel #0 [lindex $info 0]} msg]} {::_s1::tclerror $msg}
+    }
 }
 rename ::clipboard ::_s1_clipboard
 proc ::clipboard {sub args} {
@@ -383,6 +409,34 @@ proc ::clipboard {sub args} {
     }
     return [uplevel 1 [list ::_s1_clipboard $sub {*}$args]]
 }
+rename ::winfo ::_s1_winfo
+set ::_s1::winfoopts [::_s1::options ::_s1_winfo {atom atomname cells children class colormapfull containing depth exists fpixels geometry height id interps ismapped manager name parent pathname pixels pointerx pointerxy pointery reqheight reqwidth rgb rootx rooty screen screencells screendepth screenheight screenmmheight screenmmwidth screenvisual screenwidth server toplevel viewable visual visualid visualsavailable vrootheight vrootwidth vrootx vrooty width x y}]
+proc ::winfo {sub args} {
+    set full [::_s1::resolve $sub $::_s1::winfoopts]
+    if {$full in {width height geometry} && [llength $args] == 1 && ![::_s1_winfo ismapped [lindex $args 0]]} {
+        set w [lindex $args 0]
+        set rw [expr {max([::_s1_winfo reqwidth $w], [::_s1_winfo width $w])}]
+        set rh [expr {max([::_s1_winfo reqheight $w], [::_s1_winfo height $w])}]
+        switch -- $full {
+            width {return $rw}
+            height {return $rh}
+            geometry {return "${rw}x${rh}+[::_s1_winfo x $w]+[::_s1_winfo y $w]"}
+        }
+    }
+    return [uplevel 1 [list ::_s1_winfo $sub {*}$args]]
+}
+rename ::selection ::_s1_selection
+proc ::selection {sub args} {
+    set full [::_s1::resolve $sub {clear get handle own}]
+    set i [lsearch -exact $args -selection]
+    if {$i >= 0 && [lindex $args [expr {$i + 1}]] eq "CLIPBOARD" && $full in {clear get own}} {
+        if {$full eq "get"} {return [::clipboard get]}
+        return
+    }
+    return [uplevel 1 [list ::_s1_selection $sub {*}$args]]
+}
+interp bgerror {} ::_s1::bgerror
+proc ::_s1::bgerror {msg opts} {::_s1::tclerror $msg}
 proc ::_s1::tops {w} {
     set out {}
     foreach c [winfo children $w] {
@@ -443,14 +497,17 @@ proc ::_s1::guard {} {
     if {[info commands ::_s1_wm] eq ""} {
         ::wm withdraw .
         uplevel #0 {eval $::_s1::script}
+        set ::_s1::state(.) normal
     }
     uplevel #0 {eval $::_s1::dialogs}
     ::_s1_after idle {uplevel #0 {eval $::_s1::dialogs}}
 }
 proc ::_s1::seed {child} {
+    if {[::_s1_interp issafe $child]} return
     ::_s1_interp eval $child {namespace eval ::_s1 {}}
     ::_s1_interp alias $child ::_s1::asked {} ::_s1::asked
     ::_s1_interp alias $child ::_s1::loop {} ::_s1::loop
+    ::_s1_interp alias $child ::_s1::tclerror {} ::_s1::tclerror
     ::_s1_interp eval $child [list set ::_s1::script $::_s1::script]
     ::_s1_interp eval $child [list set ::_s1::dialogs $::_s1::dialogs]
     ::_s1_interp eval $child [list set ::_s1::watch $::_s1::watch]
@@ -464,6 +521,7 @@ if {[info commands ::_s1_package] eq ""} {
         if {$sub eq "require" && "Tk" in $args} {::_s1::guard}
         return $r
     }
+    if {[info commands ::load] ne ""} {
     rename ::load ::_s1_load
     proc ::load {args} {
         set r [uplevel 1 [list ::_s1_load {*}$args]]
@@ -477,6 +535,7 @@ if {[info commands ::_s1_package] eq ""} {
         }
         if {[llength $pos] >= 3} {::_s1_interp eval [lindex $pos 2] ::_s1::guard} else {::_s1::guard}
         return $r
+    }
     }
     rename ::interp ::_s1_interp
     proc ::interp {sub args} {
@@ -496,6 +555,7 @@ def _s1_install(app):
         app.eval("namespace eval ::_s1 {}")
         app.createcommand("::_s1::asked", _s1_asked)
         app.createcommand("::_s1::loop", _s1_loop)
+        app.createcommand("::_s1::tclerror", _s1_tclerror)
         app.call("set", "::_s1::script", _S1_TCL)
         app.call("set", "::_s1::dialogs", _S1_DIALOGS_TCL)
         app.call("set", "::_s1::watch", _S1_WATCH)
@@ -504,6 +564,7 @@ def _s1_install(app):
         if not app.call("info", "commands", "::_s1_wm"):
             app.call("wm", "withdraw", ".")
             app.eval(_S1_TCL)
+            app.call("set", "::_s1::state(.)", "normal")
         app.eval(_S1_DIALOGS_TCL)
 
 _s1_create = _tkinter.create
@@ -517,12 +578,6 @@ def _s1_new(*a, **k):
     _s1_install(app)
     return app
 _tkinter.create = _s1_new
-
-_s1_tk_init = tkinter.Tk.__init__
-def _s1_tk(self, *a, **k):
-    _S1_ROOTS.append(self)
-    _s1_tk_init(self, *a, **k)
-tkinter.Tk.__init__ = _s1_tk
 
 _s1_loadtk = tkinter.Tk.loadtk
 def _s1_loaded(self):
@@ -552,10 +607,10 @@ def _s1_alive():
             continue
     return False
 
-def _s1_decide(asking=False):
+def _s1_decide():
     if _S1_ERRORS:
         _s1_exit(1, "HEADLESS: " + _S1_ERRORS[0])
-    if asking or _s1_built():
+    if _s1_built():
         _s1_exit(%(code)d, "HEADLESS: a window was opened")
     _s1_exit(%(empty)d, "HEADLESS: no widget placed on any window: the event loop was reached")
 
@@ -581,37 +636,48 @@ def _s1_pump(until, settle):
         _S1_PUMPING[0] = False
 
 def _s1_loop(kind="wait"):
-    """The program hands control to the event loop. From the first such call, its events and
-    timers run for one second with every window unseen; then the program is decided. A plain
-    update() before then runs the pending events and returns; a wait made from inside the
-    second returns at once; when every main window is gone by the end of a wait, the wait
-    returns and the second starts again at the next one."""
+    """The program hands control to the event loop. A wait (mainloop and the like) runs the
+    program's events and timers for one second from the first wait, with every window unseen,
+    then decides the program; a wait made from inside that second returns at once, and a wait at
+    whose end every main window is gone returns and the next wait gets a second of its own. A
+    plain update() runs the pending events and returns until one second after the first
+    update(); the next one decides the program."""
     now = time.monotonic()
-    if not _S1_START:
-        _S1_START.append(now)
-    end = _S1_START[0] + 1.0
     if _S1_PUMPING[0]:
-        if now >= end:
+        clock = _S1_WAIT or _S1_START
+        if clock and now >= clock[0] + 1.0:
             _s1_decide()
         return
-    if kind == "update" and now < end:
-        _s1_pump(min(now + 0.05, end), settle=False)
+    if kind == "update":
+        if not _S1_START:
+            _S1_START.append(now)
+        _s1_pump(now + 0.05, settle=False)
+        if now >= _S1_START[0] + 1.0:
+            _s1_decide()
         return
-    _s1_pump(end, settle=True)
+    if not _S1_WAIT:
+        _S1_WAIT.append(now)
+    _s1_pump(_S1_WAIT[0] + 1.0, settle=True)
     if not _s1_alive():
-        _S1_START.clear()
+        _S1_WAIT.clear()
         return
     _s1_decide()
+
+def _s1_tclerror(msg):
+    if not _S1_ERRORS:
+        _S1_ERRORS.append("a Tcl callback raised: %%s" %% msg)
 
 _S1_ANSWERED = {}
 def _s1_answer_for(window):
     """The text a user who goes along types into the simpledialog *window*: "Player" first, then
-    each short word of its prompt in turn (a number dialog: 1, 2, ... 9), counted per prompt."""
+    each short word of its prompt in turn (a number dialog: its minvalue, or 1, and up), counted
+    per prompt."""
     key = (type(window).__name__, str(getattr(window, "prompt", "")))
     n = _S1_ANSWERED.get(key, 0)
     _S1_ANSWERED[key] = n + 1
     if not isinstance(window, tkinter.simpledialog._QueryString):
-        return str(n %% 9 + 1)
+        low = getattr(window, "minvalue", None)
+        return str((int(low) if low is not None else 1) + n %% 9)
     import re
     words = ["Player"] + [w for w in re.findall(r"[A-Za-z0-9]+", str(getattr(window, "prompt", ""))) if len(w) <= 8]
     return words[n %% len(words)]
@@ -625,8 +691,6 @@ def _s1_asked(kind):
         _s1_decide()
     _S1_ASKED[0] += 1
     if _S1_ASKED[0] >= 10:
-        if any(not getattr(r, "_temporary", False) for r in _S1_ROOTS):
-            _s1_decide(asking=True)
         _s1_exit(%(empty)d, "HEADLESS: no widget placed on any window: 10 dialogs asked the user first")
 
 def _s1_main(self=None, n=0):
@@ -648,10 +712,16 @@ def _s1_wait_window(self, window=None):
         return
     _s1_asked("ask")
     entry = getattr(window, "entry", None)
-    if isinstance(window, tkinter.simpledialog._QueryDialog) and entry is not None:
-        entry.delete(0, "end")
-        entry.insert(0, _s1_answer_for(window))
-    if window.winfo_exists():
+    query = isinstance(window, tkinter.simpledialog._QueryDialog) and entry is not None
+    for attempt in range(12):
+        try:
+            if not window.winfo_exists():
+                break
+        except tkinter.TclError:
+            break
+        if query and (attempt or not entry.get()):
+            entry.delete(0, "end")
+            entry.insert(0, _s1_answer_for(window))
         window.ok()
 tkinter.Misc.wait_window = tkinter.Misc.waitwindow = _s1_wait_window
 
@@ -677,14 +747,22 @@ tkinter.Misc._report_exception = _s1_report
 
 def _s1_ours(exc):
     """True for an error in what the program builds: a NameError, or an AttributeError on a
-    tkinter module or object or on an object of a class the program defines."""
+    tkinter module or object or on an object of a class the program defines whose missing name
+    is a near miss (difflib ratio 0.8) of a name the object has."""
     if isinstance(exc, NameError):
         return True
     if not isinstance(exc, AttributeError):
         return False
     obj = getattr(exc, "obj", None)
     mod = obj.__name__ if isinstance(obj, type(sys)) else str(type(obj).__module__)
-    return mod.split(".")[0] in ("tkinter", "_tkinter", "__main__") or isinstance(obj, tkinter.Misc)
+    if not (mod.split(".")[0] in ("tkinter", "_tkinter", "__main__") or isinstance(obj, tkinter.Misc)):
+        return False
+    import difflib
+    try:
+        names = dir(obj)
+    except Exception:
+        return True
+    return bool(difflib.get_close_matches(str(getattr(exc, "name", "")), names, n=1, cutoff=0.8))
 
 try:
     _s1_mon = sys.monitoring
