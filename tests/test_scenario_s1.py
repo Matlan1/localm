@@ -1330,18 +1330,15 @@ def test_events_a_big_read_counts_the_trimmed_head_as_seen_and_the_rest_by_the_t
 
 def test_events_a_read_just_over_the_trim_size_is_not_counted_as_whole(tmp_path):
     from localm.plugins.coder.tools.files import tool_read_file
-    for n in range(5800, 6100):
+    for n in range(5700, 6100):
         text = ("x = 1\n" * 2000)[:n - 1] + "\n"
+        text = text[:3600] + "\nmiddle_line = 42\n" + text[3600:]
         (tmp_path / "app.py").write_text(text, encoding="utf-8")
         res = tool_read_file(tmp_path, "app.py")
-        size = len(res.to_xml("read_file"))
-        if 6000 < size <= 6015:
+        if 6000 < len(res.to_xml("read_file")) <= 6010:
             break
     else:
         raise AssertionError("no file size gives a block just over 6000 characters")
-    text = text[:3600] + "\nmiddle_line = 42\n" + text[3600:]
-    (tmp_path / "app.py").write_text(text, encoding="utf-8")
-    res = tool_read_file(tmp_path, "app.py")
     rows = _read_rows(res.output, "middle_line = 42", None)
     ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"app.py": text}, "")
     assert stats["undetermined"] == 1 and stats["unseen"] == 0, (len(res.to_xml("read_file")), detail)
