@@ -26,8 +26,6 @@ abbreviation of a subcommand or a state included):
     change keep the window withdrawn and only record the state the program asked for, and a
     state query answers it (`normal` for a window the program never changed); `wm manage`
     withdraws the frame it turns into a window;
-  - `winfo width`, `height` and `geometry` of a widget that is not mapped answer at least its
-    requested size, as the widget would get on a shown window;
   - posting a menu (`tk_popup`, a menu's `post` and `postcascade`) does nothing, and neither does
     tearing a menu off;
   - the dialogs (`tk_messageBox`, `tk_getOpenFile`, `tk_getSaveFile`, `tk_chooseDirectory`,
@@ -408,22 +406,6 @@ proc ::clipboard {sub args} {
         }
     }
     return [uplevel 1 [list ::_s1_clipboard $sub {*}$args]]
-}
-rename ::winfo ::_s1_winfo
-set ::_s1::winfoopts [::_s1::options ::_s1_winfo {atom atomname cells children class colormapfull containing depth exists fpixels geometry height id interps ismapped manager name parent pathname pixels pointerx pointerxy pointery reqheight reqwidth rgb rootx rooty screen screencells screendepth screenheight screenmmheight screenmmwidth screenvisual screenwidth server toplevel viewable visual visualid visualsavailable vrootheight vrootwidth vrootx vrooty width x y}]
-proc ::winfo {sub args} {
-    set full [::_s1::resolve $sub $::_s1::winfoopts]
-    if {$full in {width height geometry} && [llength $args] == 1 && ![::_s1_winfo ismapped [lindex $args 0]]} {
-        set w [lindex $args 0]
-        set rw [expr {max([::_s1_winfo reqwidth $w], [::_s1_winfo width $w])}]
-        set rh [expr {max([::_s1_winfo reqheight $w], [::_s1_winfo height $w])}]
-        switch -- $full {
-            width {return $rw}
-            height {return $rh}
-            geometry {return "${rw}x${rh}+[::_s1_winfo x $w]+[::_s1_winfo y $w]"}
-        }
-    }
-    return [uplevel 1 [list ::_s1_winfo $sub {*}$args]]
 }
 rename ::selection ::_s1_selection
 proc ::selection {sub args} {
