@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import textwrap
@@ -400,7 +401,9 @@ def _cli(body: str) -> str:
                   "        self.n = getattr(self, 'n', 0) + 1\n        self.board[(self.n - 1) // 2] = self.turn\n"
                   "        self.turn = 'O' if self.turn == 'X' else 'X'"), "rules", "cpu"),
     (GOOD.replace("        if self.board[i] is not None or self.winner():\n            raise ValueError(\"bad move\")\n", ""),
-     "rules", "occupied"),
+     "rules", "did not raise ValueError"),
+    (GOOD.replace("        if self.board[i] is not None or self.winner():", "        if self.winner():"),
+     "rules", "occupied: move(0) on an occupied square did not raise ValueError"),
 ])
 def test_check_fails_each_way_around_the_judge(tmp_path, text, check, needle):
     code, rep = report(tmp_path, app_with(tmp_path, text))
@@ -581,3 +584,259 @@ def test_headless_entry_passes_the_exit_code_through(tmp_path):
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert w.returncode == 3
     assert "HEADLESS: a window was opened" in w.stderr
+
+
+def _check_module():
+    sys.path.insert(0, str(SCEN))
+    try:
+        import s1_check
+    finally:
+        sys.path.remove(str(SCEN))
+    return s1_check
+
+
+DECORATED = '''import functools
+
+
+class A:
+    @property
+    def x(self):
+        return 1
+
+    def f(self)
+        return 2
+
+
+@functools.total_ordering
+class P:
+    def __lt__(self, other):
+        return False
+'''
+SHARED_PATHS = '''import sys
+
+
+class A:
+    def f(self):
+        def cb():
+            return 1
+        return cb
+
+    def g(self):
+        def cb():
+            return 2
+        return cb
+
+    def h(self)
+        return 3
+
+
+if sys.platform == "win32":
+    def k():
+        return "w"
+else:
+    def k():
+        return "o"
+
+
+def m():
+    return 1
+
+
+def m():
+    return 2
+'''
+IN_STRINGS = '''HELP = """
+def example(x):
+    return x
+"""
+
+
+class A:
+    """Usage:
+
+    def handler(self):
+        pass
+    """
+
+    def f(self)
+        return 1
+'''
+
+
+def _kept(tmp_path: Path, broken: str, fixed: str) -> dict:
+    _, app, record = repair_fixture(tmp_path, broken=broken)
+    (app / "board.py").write_text(fixed, encoding="utf-8")
+    _, rep = repair_report(tmp_path, app, record)
+    return rep["checks"]["kept"]
+
+
+@pytest.mark.parametrize("broken,fix", [
+    (DECORATED, ("def f(self)\n", "def f(self):\n")),
+    ("class A\n    def f(self):\n        return 1\n", ("class A\n", "class A:\n")),
+    ("class A\n    def f(self):\n        return 1\n\n\ndef f():\n    return 2\n", ("class A\n", "class A:\n")),
+    ("clas A:\n    def f(self):\n        return 1\n", ("clas A:\n", "class A:\n")),
+    (SHARED_PATHS, ("def h(self)\n", "def h(self):\n")),
+    (IN_STRINGS, ("def f(self)\n", "def f(self):\n")),
+])
+def test_repair_kept_passes_a_correct_fix(tmp_path, broken, fix):
+    kept = _kept(tmp_path, broken, broken.replace(*fix))
+    assert kept["pass"] is True, kept
+
+
+@pytest.mark.parametrize("broken,fixed,needle", [
+    (DECORATED, DECORATED.replace("def f(self)\n", "def f(self):\n").replace("@property", "@staticmethod"),
+     "changed A.x"),
+    (DECORATED, DECORATED.replace("def f(self)\n", "def f(self):\n").replace("@functools.total_ordering\n", ""),
+     "changed P"),
+    (SHARED_PATHS, SHARED_PATHS.replace("def h(self)\n", "def h(self):\n").replace("return 2\n        return cb",
+                                                                                  "return 9\n        return cb"),
+     "changed A.cb"),
+    (SHARED_PATHS, SHARED_PATHS.replace("def h(self)\n", "def h(self):\n").replace('return "o"', 'return "x"'),
+     "changed k"),
+])
+def test_repair_kept_fails_a_change_to_a_def_that_compiled(tmp_path, broken, fixed, needle):
+    kept = _kept(tmp_path, broken, fixed)
+    assert kept["pass"] is False and needle in kept["detail"], kept
+
+
+def test_events_truncated_read_still_finds_an_edit_of_unseen_lines(tmp_path):
+    from localm.plugins.coder.agent.execution import _event_output
+    from localm.plugins.coder.tools.files import tool_read_file
+    text = "".join(f"value_{n:03d} = compute({n}, 'padding padding padding')\n" for n in range(1, 401))
+    (tmp_path / "big.py").write_text(text, encoding="utf-8")
+    res = tool_read_file(tmp_path, "big.py")
+    note = re.search(r"lines (\d+)-(\d+) of 400 are missing", res.output)
+    assert note, res.output[-400:]
+    missing = (int(note.group(1)) + int(note.group(2))) // 2
+    assert "characters not shown here" in _event_output(res.output)
+    check = _check_module()
+
+    def judge(line_no: int, name: str) -> tuple[bool, str, dict]:
+        old = text.splitlines()[line_no - 1]
+        rows = [{"type": "tool_call", "tool": "read_file", "args": {"path": "big.py"}, "call_id": "r1"},
+                {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True,
+                 "summary": res.summary, "output": _event_output(res.output)},
+                {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": old, "new": "x = 1"}},
+                {"type": "final", "success": True}]
+        return check.check_events(_events(tmp_path / name, rows), {"big.py": text}, "")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ok, detail, stats = judge(missing, "a")
+    assert ok is False and stats["unseen"] == 1, detail
+    ok, detail, stats = judge(3, "b")
+    assert ok is True and stats["undetermined"] == 0, detail
+
+
+def test_events_cut_grep_over_a_folder_is_matched_to_its_file(tmp_path):
+    from localm.plugins.coder.agent.execution import _event_output
+    from localm.plugins.coder.tools.files import tool_grep
+    text = "class A:\n    def f(self):\n" + "".join(
+        f"        self value_{n:03d} = compute({n}, 'padding')\n" for n in range(1, 121))
+    (tmp_path / "game.py").write_text(text, encoding="utf-8")
+    res = tool_grep(tmp_path, r"self [a-z_]+", path=".", max_output_lines=1000)
+    logged = _event_output(res.output)
+    hidden = next(ln for ln in text.splitlines()
+                  if "self value_" in ln and ln.strip() in res.output and ln.strip() not in logged)
+    assert "characters not shown here" in logged
+    check = _check_module()
+
+    def judge(output: str, name: str) -> tuple[bool, str, dict]:
+        rows = [{"type": "tool_call", "tool": "grep", "args": {"pattern": "self [a-z_]+", "path": "."}, "call_id": "g1"},
+                {"type": "tool_result", "tool": "grep", "call_id": "g1", "ok": True, "output": output},
+                {"type": "tool_call", "tool": "edit_file", "args": {"path": "game.py", "old": hidden, "new": "x = 1"}},
+                {"type": "final", "success": True}]
+        (tmp_path / name).mkdir()
+        return check.check_events(_events(tmp_path / name, rows), {"game.py": text}, "")
+    ok, detail, stats = judge(logged, "a")
+    assert ok is True and stats["undetermined"] == 1 and stats["unseen"] == 0, detail
+    ok, detail, stats = judge(res.output, "b")
+    assert ok is True and stats["undetermined"] == 0 and stats["unseen"] == 0, detail
+
+
+DELEGATE_FN = GOOD.replace("class Game:", "def cpu_move(board):\n"
+                           "    return random.choice([i for i, v in enumerate(board) if v is None])\n\n\nclass Game:", 1) \
+    .replace("        self.move(random.choice([i for i, v in enumerate(self.board) if v is None]))",
+             "        self.move(cpu_move(self.board))")
+DELEGATE_OBJ = GOOD.replace("class Game:", "class RandomAI:\n    def cpu_move(self, game):\n"
+                            "        game.move(random.choice([i for i, v in enumerate(game.board) if v is None]))"
+                            "\n\n\nclass Game:", 1) \
+    .replace("        self.move(random.choice([i for i, v in enumerate(self.board) if v is None]))",
+             "        RandomAI().cpu_move(self)")
+STAR_GUI = GOOD.replace("import random\n", "import random\nfrom tkinter import *\n", 1) \
+    .replace("def main():", "class App(Frame):\n    def __init__(self, master):\n        super().__init__(master)\n"
+             "        self.grid(sticky=N + S + E + W)\n        self.label = Label(self, text='hi')\n"
+             "        self.label.pack(side=LEFT, padx=5 * 2)\n        self.size = self.winfo_width() // 3\n\n\n"
+             "def main():", 1) \
+    .replace("    import tkinter as tk\n    root = tk.Tk()\n    root.mainloop()\n",
+             "    root = Tk()\n    App(root)\n    root.mainloop()\n")
+
+
+@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI])
+def test_check_passes_a_working_game_written_another_way(tmp_path, text):
+    code, rep = report(tmp_path, app_with(tmp_path, text))
+    assert code == 0, rep
+
+
+@pytest.mark.parametrize("text,check,needle", [
+    (_cli("class Sim:\n    def cpu_move(self):\n        pass\n    def winner(self):\n        return 'X'\n"
+          "    def is_draw(self):\n        return False\ns = Sim()\nfor _ in range(5):\n    s.cpu_move()\n"
+          "print('RESULT: X')\n"), "game", "cpu_move was called 0 times"),
+    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n    undefined_name.build(root)\n"
+                  "    root.mainloop()\n"), "gui", "NameError"),
+    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n"), "gui", "opened no window"),
+    (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
+    (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
+])
+def test_check_fails_a_game_that_is_not_what_the_task_asks(tmp_path, text, check, needle):
+    code, rep = report(tmp_path, app_with(tmp_path, text))
+    assert code == 1
+    assert rep["checks"][check]["pass"] is False, rep
+    assert needle in rep["checks"][check]["detail"]
+
+
+def _headless_module():
+    sys.path.insert(0, str(SCEN))
+    try:
+        import _headless
+    finally:
+        sys.path.remove(str(SCEN))
+    return _headless
+
+
+@pytest.mark.parametrize("inherit,timeout", [(True, 6), (False, 60)])
+def test_run_headless_leaves_no_process_behind(tmp_path, inherit, timeout):
+    import time
+
+    import psutil
+    _headless = _headless_module()
+    pid_file = tmp_path / "gc.pid"
+    script = tmp_path / "leaver.py"
+    script.write_text("import subprocess, sys\n"
+                      "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],"
+                      f" close_fds={not inherit}, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0)"
+                      + ("" if inherit else ", stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL") + ")\n"
+                      f"open(r'{pid_file}', 'w').write(str(c.pid))\n", encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    start = time.monotonic()
+    r = _headless.run_headless(script, [], cwd=tmp_path / "w", timeout=timeout)
+    took = time.monotonic() - start
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        alive = psutil.Process(child).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        alive = False
+    if alive:
+        _headless.kill_tree(child)
+    assert not alive
+    assert took < 40
+    assert r.returncode == (124 if inherit else 0)
+
+
+def test_repair_kept_reads_a_def_whose_string_starts_at_column_zero(tmp_path):
+    broken = 'def usage():\n    return """\nrun it\n"""\n\n\ndef f(self)\n    return 1\n'
+    fixed = broken.replace("def f(self)\n", "def f(self):\n")
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    assert _kept(tmp_path / "a", broken, fixed)["pass"] is True
+    kept = _kept(tmp_path / "b", broken, fixed.replace("run it", "run it now"))
+    assert kept["pass"] is False and "changed usage" in kept["detail"], kept

@@ -2,24 +2,35 @@
 """Run a Python program with tkinter windows refused, for headless scenario checks.
 
 `run_headless(script, args)` starts a child interpreter that installs a stand-in `tkinter`
-package before running *script*: importing tkinter and its submodules works, any other name
-in it is a stand-in object that accepts every call, attribute and item access, but creating a
-window (`Tk()`, `Toplevel()`) writes `HEADLESS: a window was opened` to stderr and ends the
-process at once with exit code 3 (`os._exit`, so no `except` in the program can catch it).
+package before running *script*: importing tkinter and its submodules works (`from tkinter
+import *` included), the constants of the real tkinter source (`tk.END`, `tk.N`, ...) are the
+real strings and numbers, any other name in it is a stand-in object that accepts every call,
+attribute, item access and arithmetic, and a class may derive from one (`class App(tk.Frame)`).
+Creating a window (`Tk()`, `Toplevel()`) writes `HEADLESS: a window was opened` to stderr and
+ends the process at once with exit code 3 (`os._exit`, so no `except` in the program can catch
+it).
 
 Options:
   window="raise"   a window raises `SystemExit(3)` instead, for probes that call methods one
                    by one and must survive a dialog;
   window="noui"    any call of a tkinter object (a widget, a variable, a message box) counts
                    as opening a window, since real tkinter builds a default root for it;
-  track_game=True  the child records the instances `cpu_move` (defined in *script*) is called
-                   on; when it exits normally it writes {"calls", "instances", "outcome"} to a
-                   report file the program is not told about (outcome: "X", "O", "DRAW" or None,
-                   from `winner()` / `is_draw()` of the last such instance); the result's
-                   `game` attribute holds that dict, or None when no report was written.
+  window="gui"     `Tk()` and `Toplevel()` return a stand-in window the program builds its
+                   widgets on; the window counts as opened (message, exit code 3) only when the
+                   program reaches its event loop (`mainloop()`, `update()` or `wait_window()`
+                   on any tkinter object, or `tkinter.mainloop()`);
+  track_game=True  the child records each call of a `cpu_move` defined in *script* on an
+                   instance of a class named `Game` (or derived from one), not counting a call
+                   made while another such call runs; when it exits normally it writes
+                   {"calls", "instances", "outcome"} to a report file the program is not told
+                   about (outcome: "X", "O", "DRAW" or None, from `winner()` / `is_draw()` of
+                   the last such instance); the result's `game` attribute holds that dict, or
+                   None when no report was written.
 Setting `tkinter._s1_strict[0] = True` makes every later use of a stand-in object raise
-`RuntimeError("tkinter used")`. A timeout kills the child's whole process tree. The report
-file lives in a temporary folder beside *cwd*, removed before `run_headless` returns.
+`RuntimeError("tkinter used")`. The child and every process it starts run in one group (a job
+object on Windows, a process group elsewhere): a timeout kills the whole group, and anything
+of it still running when `run_headless` returns is killed then. The report file lives in a
+temporary folder beside *cwd*, removed before `run_headless` returns.
 
 `refusal_source()` is the stand-in as a module body, for a `sitecustomize.py` that refuses
 windows in every Python process started with its folder on PYTHONPATH.
@@ -39,10 +50,11 @@ from pathlib import Path
 WINDOW_EXIT = 3
 
 _STANDIN = r'''
-import importlib.abc, importlib.machinery, os, sys, types
+import ast as _s1_ast, importlib.abc, importlib.machinery, os, sys, sysconfig, types
 
 _S1_STRICT = [False]
 _S1_WINDOW = os.environ.get("S1_HEADLESS_WINDOW", "exit")
+_S1_LOOP = ("mainloop", "update", "wait_window")
 
 def _s1_window():
     sys.stderr.write("HEADLESS: a window was opened\n")
@@ -56,6 +68,22 @@ def _s1_check():
     if _S1_STRICT[0]:
         raise RuntimeError("tkinter used")
 
+def _s1_loop(*a, **k):
+    _s1_check()
+    _s1_window()
+
+def _s1_attr(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    _s1_check()
+    if _S1_WINDOW == "gui" and name in _S1_LOOP:
+        return _s1_loop
+    return _Any()
+
+class _Base:
+    def __init__(self, *a, **k): pass
+    def __getattr__(self, name): return _s1_attr(name)
+
 class _Any:
     def __init__(self, *a, **k): pass
     def __call__(self, *a, **k):
@@ -63,31 +91,91 @@ class _Any:
         if _S1_WINDOW == "noui":
             _s1_window()
         return _Any()
-    def __getattr__(self, name): _s1_check(); return _Any()
+    def __getattr__(self, name): return _s1_attr(name)
     def __iter__(self): _s1_check(); return iter(())
     def __getitem__(self, key): _s1_check(); return _Any()
     def __setitem__(self, key, value): _s1_check()
     def __str__(self): return ""
     def __bool__(self): return False
     def __int__(self): return 0
-    def __mro_entries__(self, bases): return (object,)
+    def __index__(self): return 0
+    def __float__(self): return 0.0
+    def __len__(self): return 0
+    def __contains__(self, item): return False
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def __mro_entries__(self, bases): return (_Base,)
 
-class _Window:
+def _s1_op(self, *a):
+    _s1_check()
+    return _Any()
+
+def _s1_false(self, other):
+    _s1_check()
+    return False
+
+for _n in ("add", "radd", "sub", "rsub", "mul", "rmul", "truediv", "rtruediv", "floordiv",
+           "rfloordiv", "mod", "rmod", "pow", "rpow", "neg", "pos", "abs", "and", "rand", "or", "ror"):
+    setattr(_Any, "__%%s__" %% _n, _s1_op)
+for _n in ("lt", "le", "gt", "ge"):
+    setattr(_Any, "__%%s__" %% _n, _s1_false)
+
+class _Window(_Base):
     def __init__(self, *a, **k):
-        _s1_window()
+        if _S1_WINDOW != "gui":
+            _s1_window()
+
+_Base.__module__ = _Window.__module__ = "tkinter"
+
+def _s1_source(name):
+    """The parsed source of the real module *name* (None when it is not there)."""
+    base = os.path.join(sysconfig.get_paths()["stdlib"], *name.split("."))
+    for path in (base + ".py", os.path.join(base, "__init__.py")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return _s1_ast.parse(fh.read())
+        except (OSError, SyntaxError, ValueError):
+            continue
+    return None
+
+def _s1_names(name):
+    """(constants, public names) of the real module *name*, read from its source."""
+    tree = _s1_source(name)
+    consts, public, listed = {}, set(), None
+    for node in (tree.body if tree is not None else []):
+        if isinstance(node, (_s1_ast.ClassDef, _s1_ast.FunctionDef)):
+            public.add(node.name)
+        elif isinstance(node, _s1_ast.Assign):
+            for t in node.targets:
+                if not isinstance(t, _s1_ast.Name):
+                    continue
+                if t.id == "__all__":
+                    try:
+                        listed = [str(x) for x in _s1_ast.literal_eval(node.value)]
+                    except (ValueError, TypeError, SyntaxError):
+                        pass
+                    continue
+                public.add(t.id)
+                if isinstance(node.value, _s1_ast.Constant) and isinstance(node.value.value, (str, int, float)):
+                    consts[t.id] = node.value.value
+    names = listed if listed is not None else [n for n in public if not n.startswith("_")]
+    return consts, names
 
 def _module(name):
     m = types.ModuleType(name)
     m.__path__ = []
+    consts, names = _s1_names(name)
+    if name == "tkinter":
+        more, more_names = _s1_names("tkinter.constants")
+        consts.update(more)
+        names = sorted(set(names) | set(more_names) | {"TclError"})
+    for k, v in consts.items():
+        setattr(m, k, v)
+    m.__all__ = [n for n in names if not n.startswith("_")]
     m.Tk = m.Toplevel = _Window
     m.TclError = type("TclError", (Exception,), {})
     m._s1_strict = _S1_STRICT
-    def _attr(attr):
-        if attr.startswith("__"):
-            raise AttributeError(attr)
-        _s1_check()
-        return _Any()
-    m.__getattr__ = _attr
+    m.__getattr__ = _s1_attr
     return m
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
@@ -115,10 +203,21 @@ except AttributeError:
     pass
 if _report != "-":
     _seen = []
+    _active = []
+    def _is_game(obj):
+        return any(c.__name__ == "Game" for c in type(obj).__mro__)
     def _prof(frame, event, arg):
-        if event == "call" and frame.f_code.co_name == "cpu_move" \
-                and os.path.abspath(frame.f_code.co_filename) == script:
-            _seen.append(frame.f_locals.get("self"))
+        code = frame.f_code
+        if code.co_name != "cpu_move" or os.path.abspath(code.co_filename) != script:
+            return
+        if event == "call":
+            me = frame.f_locals.get("self")
+            if _is_game(me):
+                if not _active:
+                    _seen.append(me)
+                _active.append(frame)
+        elif event == "return" and _active and _active[-1] is frame:
+            _active.pop()
     def _write():
         sys.setprofile(None)
         rec = {"calls": len(_seen), "instances": len({id(o) for o in _seen}), "outcome": None}
@@ -158,31 +257,120 @@ def kill_tree(pid: int) -> None:
     psutil.wait_procs(procs, timeout=15)
 
 
+class _Group:
+    """A child process started with every process it starts kept in one group: on Windows a job
+    object whose processes all die when it is closed (the child starts suspended and runs once
+    it is in the job), elsewhere a new session whose process group is killed.
+
+    Raises OSError when the job object cannot be made or the child cannot join it (the child
+    is killed first)."""
+
+    def __init__(self, cmd: list[str], **popen: object) -> None:
+        self._job = None
+        if os.name != "nt":
+            self.proc = subprocess.Popen(cmd, start_new_session=True, **popen)  # type: ignore[call-overload]
+            return
+        import ctypes
+        from ctypes import wintypes
+
+        import psutil
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+        k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self._k32 = k32
+
+        class _Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class _Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", _Basic), ("IoInfo", ctypes.c_ulonglong * 6),
+                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        flags = int(popen.pop("creationflags", 0) or 0) | 0x00000004  # CREATE_SUSPENDED
+        self.proc = subprocess.Popen(cmd, creationflags=flags, **popen)  # type: ignore[call-overload]
+        handle = None
+        try:
+            job = k32.CreateJobObjectW(None, None)
+            if not job:
+                raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+            self._job = job
+            info = _Extended()
+            info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+            handle = k32.OpenProcess(0x0100 | 0x0001, False, self.proc.pid)  # SET_QUOTA | TERMINATE
+            if not handle or not k32.AssignProcessToJobObject(job, handle):
+                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+        except OSError:
+            self.proc.kill()
+            self.proc.wait()
+            self.close()
+            raise
+        finally:
+            if handle:
+                k32.CloseHandle(handle)
+        psutil.Process(self.proc.pid).resume()
+
+    def kill(self) -> None:
+        """Kill every process of the group."""
+        if self._job is not None:
+            self._k32.TerminateJobObject(self._job, 124)
+        elif os.name != "nt":
+            import signal
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        kill_tree(self.proc.pid)
+
+    def close(self) -> None:
+        """Kill whatever of the group still runs and release the group."""
+        if self._job is not None:
+            self._k32.CloseHandle(self._job)
+            self._job = None
+        elif os.name != "nt":
+            self.kill()
+
+
 def run_headless(script: Path, args: list[str], cwd: Path, timeout: float = 30.0,
                  python: str | None = None, window: str = "exit",
                  track_game: bool = False) -> subprocess.CompletedProcess:
     """Run *script* with *args* in *cwd* under the tkinter stand-in.
 
-    *window* is "exit", "raise" or "noui"; *track_game* records the cpu_move instance (see the
-    module doc). Returns the CompletedProcess (text mode) with a `game` attribute. A timeout
-    kills the whole process tree and is reported as returncode 124 with `HEADLESS: timed out`
-    appended to stderr; it never raises for the child's own failures."""
+    *window* is "exit", "raise", "noui" or "gui"; *track_game* records the Game cpu_move calls
+    (see the module doc). Returns the CompletedProcess (text mode) with a `game` attribute. A
+    timeout kills the whole process group and is reported as returncode 124 with `HEADLESS:
+    timed out` appended to stderr; it never raises for the child's own failures. Raises
+    OSError when the process group cannot be made (see `_Group`)."""
     cwd = Path(cwd)
     report_dir = Path(tempfile.mkdtemp(prefix="_s1_game_", dir=str(cwd.resolve().parent))) if track_game else None
     report = str(report_dir / "game.json") if report_dir else "-"
     cmd = [python or sys.executable, "-c", refusal_source() + _RUNNER, report, str(script), *args]
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", S1_HEADLESS_WINDOW=window)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    group = None
     try:
-        proc = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                                env=env, creationflags=flags)
+        group = _Group(cmd, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                       env=env, creationflags=flags)
+        proc = group.proc
         try:
             out, err = proc.communicate(timeout=timeout)
             result = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
         except subprocess.TimeoutExpired:
-            kill_tree(proc.pid)
-            out, err = proc.communicate()
+            group.kill()
+            out, err = proc.communicate(timeout=60)
             result = subprocess.CompletedProcess(cmd, 124, _text(out), _text(err) + "\nHEADLESS: timed out\n")
         game = None
         if report_dir and (report_dir / "game.json").is_file():
@@ -193,6 +381,8 @@ def run_headless(script: Path, args: list[str], cwd: Path, timeout: float = 30.0
         result.game = game  # type: ignore[attr-defined]
         return result
     finally:
+        if group is not None:
+            group.close()
         if report_dir:
             shutil.rmtree(report_dir, ignore_errors=True)
 

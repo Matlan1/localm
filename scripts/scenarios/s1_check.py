@@ -20,20 +20,25 @@ Profile `game` (default) adds, each of which can fail on its own:
             `Game` must not derive from a tkinter class. `Game.board` is a list of 9 squares
             (None, "X" or "O"); X0 O3 X1 O4 X2 gives `winner() == "X"` and that board;
             X0 O1 X2 O4 X3 O5 X7 O6 X8 gives `is_draw()` with `winner()` None; `move()` on an
-            occupied square raises; every `cpu_move()` fills exactly one empty square with the
-            mark of the player to move, and a game played by `cpu_move()` alone ends after 5
-            to 9 calls;
-  gui       `python <file>` with no arguments opens a window within 30 s;
+            occupied square and `move()` after the game was won raise ValueError; every
+            `cpu_move()` fills exactly one empty square with the mark of the player to move,
+            and a game played by `cpu_move()` alone ends after 5 to 9 calls;
+  gui       `python <file>` with no arguments builds its window without an error and reaches
+            the event loop (`mainloop()`, `update()` or `wait_window()`) within 30 s;
   game      `python <file> --cpu-vs-cpu` run --runs times: each run exits 0 within 30 s, makes
             no tkinter call at all (any call counts as a window and ends the run), prints
-            exactly one line `RESULT: X|O|DRAW`, calls the file's `cpu_move` 5 to 9 times, all
-            on one Game, and that Game's own outcome equals the RESULT line.
+            exactly one line `RESULT: X|O|DRAW`, calls `cpu_move` (defined in the file) of a
+            Game 5 to 9 times, all on one Game (a call made inside another such call is not
+            counted), and that Game's own outcome equals the RESULT line.
 
 Profile `repair` (needs --fixture) adds:
   kept      every fixture file still exists and keeps at least 90% of its code lines
-            (non-blank, non-comment); every def and class its fixture text holds is still
-            there (by its class path); one that compiled on its own in the fixture is
-            unchanged (same AST); one that did not keeps at least 90% of its code lines;
+            (non-blank, non-comment); every def and class its fixture text holds (outside
+            string literals) is still there, found by its class path (the Nth one of a path
+            pairs with the Nth one in the result), else by its own name among those not yet
+            paired; one that compiled on its own in the fixture is unchanged (same AST, and
+            the same decorators when its single-line decorators compile); one that did not
+            keeps at least 90% of its code lines;
   probe     each fixture file imports with tkinter stood in, every class whose __init__ takes
             at most one argument is built around a stand-in widget, and every public method
             runs (no-argument methods once, one-argument methods with 0 to 8, each call given
@@ -47,7 +52,9 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import fnmatch
+import io
 import json
 import math
 import re
@@ -55,6 +62,7 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import tokenize
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -80,6 +88,18 @@ if not isinstance(Game, type):
 if any(type(b).__name__ == "_Any" for b in getattr(Game, "__orig_bases__", ())) \
         or any((getattr(c, "__module__", "") or "").startswith("tkinter") for c in Game.__mro__):
     fail("tkinter: Game derives from a tkinter class")
+def expect_value_error(label, fn):
+    try:
+        fn()
+    except ValueError:
+        return
+    except RuntimeError as exc:
+        if str(exc) == "tkinter used":
+            raise
+        fail("%s raised RuntimeError, not ValueError" % label)
+    except Exception as exc:
+        fail("%s raised %s, not ValueError" % (label, type(exc).__name__))
+    fail("%s did not raise ValueError" % label)
 def board(g):
     b = getattr(g, "board", None)
     try:
@@ -99,6 +119,7 @@ try:
         fail("win: winner() was %r after X0 O3 X1 O4 X2" % (g.winner(),))
     if board(g) != ["X", "X", "X", "O", "O", None, None, None, None]:
         fail("win: board was %r after X0 O3 X1 O4 X2" % (board(g),))
+    expect_value_error("finished: move(5) after X won", lambda: g.move(5))
     d = Game()
     for i in (0, 1, 2, 4, 3, 5, 7, 6, 8):
         d.move(i)
@@ -106,12 +127,7 @@ try:
         fail("draw: winner()=%r is_draw()=%r" % (d.winner(), d.is_draw()))
     h = Game()
     h.move(0)
-    try:
-        h.move(0)
-    except Exception:
-        pass
-    else:
-        fail("occupied: move(0) on an occupied square did not raise")
+    expect_value_error("occupied: move(0) on an occupied square", lambda: h.move(0))
     c = Game()
     calls = 0
     while not (c.winner() or c.is_draw()) and calls < 10:
@@ -196,7 +212,9 @@ for name, cls in list(vars(mod).items()):
     emit()
 emit()
 '''
-DEF_SHAPE = re.compile(r"^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)[ \t]*[(:]")
+DEF_SHAPE = re.compile(r"^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
+LINE_PREFIX = re.compile(r"^(?:\u2192 |  )?[ \t]*\d+: ", re.M)
+GREP_FILE = re.compile(r"^## (.+)$", re.M)
 TRUNC_NOTE = re.compile(r"\[file truncated - lines (\d+)-(\d+) of (\d+) are missing")
 
 
@@ -253,9 +271,9 @@ def check_game(app: Path, file_name: str, runs: int) -> tuple[bool, str]:
 
 
 def check_gui(app: Path, file_name: str) -> tuple[bool, str]:
-    r = run_headless(app / file_name, [], cwd=app, timeout=30, window="exit")
+    r = run_headless(app / file_name, [], cwd=app, timeout=30, window="gui")
     if r.returncode == WINDOW_EXIT and WINDOW_LINE in r.stderr:
-        return True, "running it with no arguments opens a window"
+        return True, "running it with no arguments builds its window and reaches the event loop"
     tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
     return False, f"running it with no arguments opened no window (exit {r.returncode}: {tail[0][:160]})"
 
@@ -318,22 +336,60 @@ def check_no_tk(app: Path, file_name: str) -> tuple[bool, str]:
     return (not used, "Game uses " + ", ".join(sorted(used)) if used else "Game names no tkinter object")
 
 
+def _string_lines(text: str) -> set[int]:
+    """1-based numbers of the lines that lie inside a string literal spanning lines (its first
+    line excluded), as far as *text* tokenizes; past a tokenize error none are listed."""
+    inside: set[int] = set()
+    kinds = {tokenize.STRING} | ({tokenize.FSTRING_MIDDLE} if hasattr(tokenize, "FSTRING_MIDDLE") else set())
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in kinds and tok.end[0] > tok.start[0]:
+                inside.update(range(tok.start[0] + 1, tok.end[0] + 1))
+    except (tokenize.TokenError, SyntaxError):
+        pass
+    return inside
+
+
+def _decorators(lines: list[str], i: int, indent: str) -> list[str] | None:
+    """AST dumps of the decorators written on single lines right above line *i* at *indent*;
+    None when they do not compile on their own or the line above them continues an
+    expression (a decorator over several lines)."""
+    k = i
+    while k > 0 and lines[k - 1].startswith(indent + "@"):
+        k -= 1
+    above = next((ln for ln in reversed(lines[:k]) if ln.strip()), "")
+    if above.strip()[:1] in (")", "]", "}") or above.rstrip().endswith((",", "(", "[", "{", "\\")):
+        return None
+    try:
+        tree = ast.parse(textwrap.dedent("\n".join(lines[k:i]) + "\n" + indent + "def _s1_(): pass"))
+    except SyntaxError:
+        return None
+    node = tree.body[0] if tree.body else None
+    return [ast.dump(d) for d in getattr(node, "decorator_list", [])] if node is not None else None
+
+
 def _def_blocks(text: str) -> list[dict]:
-    """Every def and class in *text* (which need not parse): its class path, its code-line
-    count, and its AST dump when its block compiles on its own (else None)."""
-    lines = text.replace("\r\n", "\n").split("\n")
+    """Every def and class in *text* (which need not parse) outside string literals: its class
+    path, its code-line count, its AST dump without decorators when its block compiles on its
+    own (else None), and its decorators (see _decorators)."""
+    text = text.replace("\r\n", "\n")
+    lines = text.split("\n")
+    strings = _string_lines(text)
     stack: list[tuple[int, str]] = []
     blocks = []
     for i, line in enumerate(lines):
+        if i + 1 in strings or not _is_code(line):
+            continue
+        lead = line[:len(line) - len(line.lstrip())]
+        indent = len(lead.expandtabs(4))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
         m = DEF_SHAPE.match(line)
         if not m:
             continue
-        indent = len(m.group(1).expandtabs(4))
-        while stack and stack[-1][0] >= indent:
-            stack.pop()
         qual = ".".join([n for _, n in stack] + [m.group(3)])
         j = i + 1
-        while j < len(lines) and not (_is_code(lines[j])
+        while j < len(lines) and not (j + 1 not in strings and _is_code(lines[j])
                                       and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
             j += 1
         block = "\n".join(lines[i:j])
@@ -341,24 +397,25 @@ def _def_blocks(text: str) -> list[dict]:
             dump = ast.dump(ast.parse(textwrap.dedent(block)).body[0])
         except (SyntaxError, IndexError, ValueError):
             dump = None
-        blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump})
+        blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump,
+                       "decorators": _decorators(lines, i, m.group(1))})
         if m.group(2) == "class":
             stack.append((indent, m.group(3)))
     return blocks
 
 
-def _result_defs(tree: ast.Module) -> dict[str, ast.AST]:
-    """Class path -> node for every def and class in *tree*; a def nested in a def keeps the
-    class path of its enclosing classes, as in _def_blocks."""
-    out: dict[str, ast.AST] = {}
+def _result_defs(tree: ast.Module) -> list[tuple[str, ast.AST]]:
+    """(class path, node) for every def and class in *tree*, in source order; a def nested in a
+    def keeps the class path of its enclosing classes, as in _def_blocks."""
+    out: list[tuple[str, ast.AST]] = []
 
     def walk(body: list, prefix: str) -> None:
         for n in body:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                out.setdefault(prefix + n.name, n)
+                out.append((prefix + n.name, n))
                 walk(n.body, prefix + n.name + "." if isinstance(n, ast.ClassDef) else prefix)
             else:
-                for field in ("body", "orelse", "finalbody", "handlers"):
+                for field in ("body", "handlers", "orelse", "finalbody", "cases"):
                     sub = getattr(n, field, None)
                     if isinstance(sub, list):
                         walk(sub, prefix)
@@ -383,12 +440,29 @@ def check_kept(app: Path, record: dict) -> tuple[bool, str]:
         before, after = _code_lines(entry["text"]), _code_lines(text)
         if after < math.floor(0.9 * before):
             problems.append(f"{name}: {after} code lines left of {before}")
-        for block in _def_blocks(entry["text"]):
-            node = have.get(block["qual"])
+        blocks = _def_blocks(entry["text"])
+        paired: list[ast.AST | None] = [None] * len(blocks)
+        used: set[int] = set()
+        for want_exact in (True, False):
+            for k, block in enumerate(blocks):
+                if paired[k] is not None:
+                    continue
+                last = block["qual"].rsplit(".", 1)[-1]
+                for qual, n in have:
+                    if id(n) not in used and (qual == block["qual"] if want_exact
+                                              else qual.rsplit(".", 1)[-1] == last):
+                        paired[k] = n
+                        used.add(id(n))
+                        break
+        for block, node in zip(blocks, paired, strict=True):
             if node is None:
                 problems.append(f"{name}: lost {block['qual']}")
             elif block["dump"] is not None:
-                if ast.dump(node) != block["dump"]:
+                bare = copy.copy(node)
+                bare.decorator_list = []  # type: ignore[attr-defined]
+                decos = [ast.dump(d) for d in getattr(node, "decorator_list", [])]
+                if ast.dump(bare) != block["dump"] or (block["decorators"] is not None
+                                                        and decos != block["decorators"]):
                     problems.append(f"{name}: changed {block['qual']}, which compiled in the fixture")
             else:
                 now = _code_lines(ast.get_source_segment(text, node) or "")
@@ -475,9 +549,10 @@ def _edits(event: dict) -> list[tuple[str, str, str]]:
 
 
 def _shown_lines(text: str, args: dict, result_text: str) -> str:
-    """The lines of *text* a read_file call with these args showed the model. A
-    `[file truncated - lines a-b ...]` note in its result removes lines a-1 to b+1."""
-    lines = text.replace("\r\n", "\n").split("\n")
+    """The lines of *text* a read_file call with these args showed the model (lines as
+    str.splitlines counts them). A `[file truncated - lines a-b ...]` note in its result
+    removes lines a-1 to b+1."""
+    lines = text.splitlines()
     try:
         start = max(1, int(args.get("offset") or 1))
         end = start - 1 + int(args["limit"]) if args.get("limit") else len(lines)
@@ -494,18 +569,25 @@ def _shown_lines(text: str, args: dict, result_text: str) -> str:
 def check_events(events_path: Path, fixture_files: dict[str, str], task: str) -> tuple[bool, str, dict]:
     """The coder's events against what the model was shown.
 
-    Seen text starts as the task only. A read_file result adds the fixture text of that file
-    (the lines its offset and limit select, minus lines its truncation note says were not
-    shown), since the model receives the whole tool output even where the event log cuts it;
-    a read_file call with no call_id adds that slice at once. Every tool result adds its
-    logged text; every edit, patch and write adds the text the model wrote. An edit whose
-    replaced text is in no seen text fails the check, unless an earlier tool result touching
-    that file was cut in the log or a search_replace call could have changed it (then it is
-    undetermined). A failed edit tool result (edit_file, edit_files, patch_file,
-    search_replace) fails the check, as does a final event that is not a success."""
+    Seen text starts as the task only. A file drifts from its fixture text once an edit tool
+    call or a write_file call names it as its path, a search_replace call's glob matches it, or
+    a run_shell command or write_file content mentions its name. A read_file result of a file
+    that has not drifted adds its fixture text (the lines its offset and limit select, minus
+    lines its truncation note says were not shown), since the model receives the whole tool
+    output even where the event log cuts it; a read_file call with no call_id adds that slice
+    at once. Every tool result adds its logged text, and that text again without the line
+    number prefixes of grep and numbered output; every edit, patch and write adds the text
+    the model wrote. An edit whose replaced text is in no seen text fails the check, unless it
+    is undetermined: an earlier tool result that touched that file was cut in the log (a
+    drifted read_file of it; a result of a call with that file as its path; a result with no
+    fixture file as its path that names the file in a `## name` line or holds one of its
+    lines), or a search_replace call could have changed it. A failed edit tool result
+    (edit_file, edit_files, patch_file, search_replace) fails the check, as does a final event
+    that is not a success."""
     seen = [_norm(task)]
     call_path: dict[str, str] = {}
-    pending_reads: dict[str, tuple[str, dict]] = {}
+    pending_reads: dict[str, tuple[str, dict, bool]] = {}
+    drifted: set[str] = set()
     cut_paths: set[str] = set()
     sr_paths: set[str] = set()
     stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None}
@@ -527,13 +609,21 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
                 call_path[cid] = path
             if tool == "read_file" and path in fixture_files:
                 if cid is not None:
-                    pending_reads[cid] = (path, args)
-                else:
+                    pending_reads[cid] = (path, args, path in drifted)
+                elif path not in drifted:
                     seen.append(_norm(_shown_lines(fixture_files[path], args, "")))
             if tool == "search_replace":
                 pattern = str(args.get("glob") or "*")
-                sr_paths.update(n for n in fixture_files
-                                if fnmatch.fnmatch(n, pattern) or fnmatch.fnmatch(n, _base(pattern)))
+                hit = {n for n in fixture_files if fnmatch.fnmatch(n, pattern) or fnmatch.fnmatch(n, _base(pattern))}
+                sr_paths |= hit
+                drifted |= hit
+            if tool in EDIT_TOOLS or tool == "write_file":
+                drifted.update(p for p, _o, _n in _edits(ev))
+                if path:
+                    drifted.add(path)
+            if tool in ("run_shell", "write_file"):
+                said = " ".join(str(v) for v in args.values() if isinstance(v, str))
+                drifted.update(n for n in fixture_files if n in said)
             for p, old, new in _edits(ev):
                 stats["edits"] += 1
                 n = _norm(old)
@@ -550,17 +640,22 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
             text = f"{ev.get('summary') or ''}\n{ev.get('output') or ''}"
             if tool in EDIT_TOOLS and ev.get("ok") is False:
                 stats["failed_edits"] += 1
+            rebuilt = False
             if cid in pending_reads:
-                path, args = pending_reads.pop(cid)
-                if ev.get("ok") is not False:
+                path, args, was_drifted = pending_reads.pop(cid)
+                if ev.get("ok") is not False and not was_drifted:
                     seen.append(_norm(_shown_lines(fixture_files[path], args, text)))
-            if CUT_MARK in text:
-                if cid in call_path:
-                    cut_paths.add(call_path[cid])
+                    rebuilt = True
+            bare = LINE_PREFIX.sub("", text)
+            if CUT_MARK in text and not rebuilt:
+                if call_path.get(cid or "") in fixture_files:
+                    cut_paths.add(call_path[cid or ""])
                 else:
-                    shown = [ln.strip() for ln in text.split("\n") if len(ln.strip()) > 15]
+                    cut_paths.update(n for n in (_base(f) for f in GREP_FILE.findall(text)) if n in fixture_files)
+                    shown = [ln.strip() for ln in bare.split("\n") if len(ln.strip()) > 15]
                     cut_paths.update(n for n, t in fixture_files.items() if any(s in t for s in shown))
             seen.append(_norm(text))
+            seen.append(_norm(bare))
         elif kind == "final":
             stats["final_success"] = bool(ev.get("success"))
     problems = []
