@@ -429,8 +429,6 @@ def _def_blocks(text: str) -> list[dict]:
         while j < len(lines) and not (j + 1 not in strings and _is_code(lines[j])
                                       and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
             j += 1
-        while j > i + 1 and not _is_code(lines[j - 1]):
-            j -= 1
         block = "\n".join(lines[i:j])
         bare = "\n".join(ln for n, ln in enumerate(lines[i:j], i + 1)
                          if n in strings or not ln.strip().startswith("#"))
