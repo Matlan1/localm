@@ -11,14 +11,18 @@ Every profile runs:
   compile   every .py file in --app compiles (in memory; nothing is written into --app);
   names     the judged files (the fixture files, or --file), read without running them: ruff
             finds no undefined name (F821); every attribute read of an imported standard
-            module (NAMES_MODULES: tkinter and its submodules, random, ...) and every name
-            imported from one exists in the real module (or is its submodule); and every read
-            of an attribute of the instance (`self.x` in a method) is of a name some class of
-            the instance sets or defines: the file's own classes (an attribute stored anywhere
-            in the file counts) and the real classes they derive from, whose attributes are
-            their dir() and what their source sets on self (see _self_attr_problems for the
-            classes it skips). In profile repair a problem the fixture text already had is
-            left out (see _pre_existing): the repair is judged, not the code it was given;
+            module (NAMES_MODULES: tkinter and its submodules, random, os.path, ...), along a
+            chain of attributes too, and every name imported from one exists at run time (a
+            submodule only when the file's imports load it, as a fresh interpreter shows), unless
+            the read sits in a `try` that catches an import or attribute error or under a test
+            that calls hasattr or getattr, or the name is also bound another way in the file;
+            and every read of an attribute of the instance (`self.x` in a method) is of a name
+            some class of the instance sets or defines: the file's own classes (an attribute
+            stored anywhere in the file counts) and the real classes they derive from, whose
+            attributes are their dir(), the names their classes define and what their source
+            sets on self (see _self_attr_problems for the classes it skips). In profile repair
+            a problem the fixture already had is left out (see check_names): the repair is
+            judged, not the code it was given. A judge without ruff is an ERROR;
   events    (with --events) see check_events: the final event says success, no edit tool call
             failed, and every text an edit replaced was shown to the model or written by it.
 
@@ -65,6 +69,7 @@ import ast
 import copy
 import difflib
 import fnmatch
+import functools
 import json
 import keyword
 import math
@@ -253,6 +258,8 @@ def check_gui(app: Path, file_name: str) -> tuple[bool, str]:
         return False, "running it with no arguments: " + said[-1][len("HEADLESS: "):]
     if r.returncode == 1 and said:
         return False, "running it with no arguments: " + said[-1][len("HEADLESS: "):240]
+    if r.returncode == 124:
+        return False, "running it with no arguments neither reached a seen event loop nor ended within 30 s"
     tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
     return False, f"running it with no arguments opened no window (exit {r.returncode}: {tail[0][:160]})"
 
@@ -319,15 +326,28 @@ def _scan(text: str) -> tuple[set[int], set[int]]:
     """(string lines, continuation lines) of *text*: the 1-based numbers of the lines inside a
     string literal that spans lines (its first line excluded), and of the lines that continue a
     statement (inside an open bracket, or after a line ending in a backslash). Read from
-    Python's own tokenizer when *text* tokenizes, else by _scan_broken."""
+    Python's own tokenizer when *text* tokenizes and no `def` or `class` starts a line inside
+    an open bracket, else by _scan_broken."""
     import io
     import tokenize
     inside: set[int] = set()
     cont: set[int] = set()
     try:
         start = None
+        depth = 0
+        first = True
         opened: list[int] = []
         for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type == tokenize.OP and tok.string in "([{":
+                depth += 1
+            elif tok.type == tokenize.OP and tok.string in ")]}":
+                depth = max(0, depth - 1)
+            elif depth and first and tok.type == tokenize.NAME and tok.string in ("def", "class"):
+                return _scan_broken(text)
+            if tok.type in (tokenize.NL, tokenize.NEWLINE):
+                first = True
+            elif tok.type not in (tokenize.INDENT, tokenize.DEDENT, tokenize.COMMENT):
+                first = False
             if tok.type in (tokenize.STRING, tokenize.FSTRING_START):
                 opened.append(tok.start[0]) if tok.type == tokenize.FSTRING_START else \
                     inside.update(range(tok.start[0] + 1, tok.end[0] + 1))
@@ -345,14 +365,16 @@ def _scan(text: str) -> tuple[set[int], set[int]]:
     return inside, cont - inside
 
 
-_STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:async[ \t]+def|def|class)[ \t]+\w")
+_STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:(?:async[ \t]+def|def|class)[ \t]+\w"
+                                r"|(?:if|elif|else|for|while|with|try|except|finally|async)\b[^\n#]*:[ \t]*(?:#[^\n]*)?$"
+                                r"|(?:import|from)[ \t]+\w)", re.M)
 
 
 def _scan_broken(text: str) -> tuple[set[int], set[int]]:
-    """_scan for text that does not tokenize, by a scan that knows comments, quotes,
-    backslashes and brackets: a one-line string left open ends at its line's end, and a line
-    that starts with `def`, `async def` or `class` (which no bracket can hold) closes every
-    bracket still open."""
+    """_scan for text that is not valid code, by a scan that knows comments, quotes, backslashes
+    and brackets: a one-line string left open ends at its line's end, and a line that no
+    bracket can hold (one that starts with `def`, `async def`, `class`, `import` or `from`, or a
+    compound statement header that ends with `:`) closes every bracket still open."""
     inside: set[int] = set()
     cont: set[int] = set()
     i, n, line, depth = 0, len(text), 1, 0
@@ -410,8 +432,8 @@ def _string_lines(text: str) -> set[int]:
 def _decorators(lines: list[str], i: int, indent: str, cont: set[int]) -> list[str] | None:
     """AST dumps of the decorators above line *i* (0-based) at *indent*, each a statement that
     starts with `@` at *indent* and may continue over lines (*cont*: 1-based continuation
-    lines); blank and comment lines between them are skipped. None when they do not compile on
-    their own."""
+    lines and lines inside a string that spans lines); blank and comment lines between them
+    are skipped. None when they do not compile on their own."""
     k = i
     while k > 0 and (lines[k - 1].startswith(indent + "@") or k in cont or not _is_code(lines[k - 1])):
         k -= 1
@@ -483,7 +505,7 @@ def _def_blocks(text: str) -> list[dict]:
         except (SyntaxError, IndexError, ValueError):
             dump = None
         blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump,
-                       "decorators": _decorators(lines, i, m.group(1), cont)})
+                       "decorators": _decorators(lines, i, m.group(1), cont | strings)})
         if m.group(2) == "class":
             stack.append((indent, m.group(3)))
     return blocks
@@ -561,88 +583,158 @@ def check_kept(app: Path, record: dict) -> tuple[bool, str]:
 # modules a tic-tac-toe program uses; importing them runs no code of the program).
 NAMES_MODULES = ("tkinter", "tkinter.ttk", "tkinter.messagebox", "tkinter.simpledialog", "tkinter.filedialog",
                  "tkinter.colorchooser", "tkinter.font", "tkinter.scrolledtext", "tkinter.commondialog",
-                 "tkinter.constants", "tkinter.dialog", "random", "math", "sys", "os", "json", "time",
-                 "itertools", "functools", "collections", "re", "string", "enum", "dataclasses", "typing",
-                 "copy", "pathlib")
+                 "tkinter.constants", "tkinter.dialog", "random", "math", "sys", "os", "os.path", "json", "time",
+                 "itertools", "functools", "collections", "collections.abc", "re", "string", "enum",
+                 "dataclasses", "typing", "copy", "pathlib")
+NAMES_ROOTS = frozenset(m.split(".")[0] for m in NAMES_MODULES)
+_GUARD_ERRORS = frozenset({"ImportError", "ModuleNotFoundError", "AttributeError", "Exception", "BaseException"})
 
 
 def _ruff_undefined(app: Path, files: list[str]) -> list[tuple[str, int, str]]:
     """(file, line, name) for every name ruff (F821, its own defaults, no project configuration)
-    finds used but never bound in *files*."""
+    finds used but never bound in *files*. Raises RuntimeError when ruff did not run."""
     r = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", "F821",
                         "--output-format", "json", *files], cwd=app, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if r.returncode not in (0, 1):
-        raise RuntimeError(f"ruff failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
+    if r.returncode not in (0, 1) or not r.stdout.strip().startswith("["):
+        raise RuntimeError(f"ruff did not run (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
     out = []
-    for item in json.loads(r.stdout or "[]"):
+    for item in json.loads(r.stdout):
         m = re.search(r"`([^`]+)`", str(item.get("message", "")))
         if item.get("code") == "F821" and m:
             out.append((Path(item.get("filename", "")).name, int((item.get("location") or {}).get("row", 0)), m.group(1)))
     return out
 
 
-def _pre_existing(kind: str, name: str, fixture: str) -> bool:
-    """True when the fixture text already had this names problem: it used the undefined name
-    *name* and never bound it (import, def, class, assignment, `as`); it read the missing
-    module attribute *name* (`.<name>`); or it read `.<attr>` of the instance and never stored it."""
-    if kind == "undefined":
-        n = re.escape(name)
-        bound = re.search(rf"(?m)^\s*(?:import\s[^\n]*\b{n}\b|from\s[^\n]+\bimport\b[^\n]*\b{n}\b|"
-                          rf"(?:async\s+)?def\s+{n}\b|class\s+{n}\b|{n}\s*(?::[^=\n]*)?=(?!=))|\bas\s+{n}\b", fixture)
-        return bool(re.search(rf"\b{n}\b", fixture)) and not bound
-    if kind == "module":
-        return bool(re.search(rf"\.{re.escape(name)}\b", fixture))
-    a = re.escape(name)
-    return bool(re.search(rf"\.{a}\b", fixture)) and not re.search(rf"\.{a}\s*(?::[^=\n]*)?=(?!=)", fixture)
+def _imports(tree: ast.Module) -> list[str]:
+    """The modules under NAMES_ROOTS that the imports in *tree* load (a `from m import x` also
+    tries `m.x`, which is loaded when it is a submodule)."""
+    mods = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods += [a.name for a in node.names if a.name.split(".")[0] in NAMES_ROOTS]
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module \
+                and node.module.split(".")[0] in NAMES_ROOTS:
+            mods.append(node.module)
+            mods += [f"{node.module}.{a.name}" for a in node.names if a.name != "*"]
+    return sorted(set(mods))
+
+
+@functools.lru_cache(maxsize=64)
+def _loaded_after(mods: tuple[str, ...]) -> frozenset[str]:
+    """The modules loaded in a fresh interpreter once *mods* are imported (each that can be)."""
+    code = ("import importlib, json, sys\nfor m in sys.argv[1:]:\n    try:\n        importlib.import_module(m)\n"
+            "    except ImportError:\n        pass\nprint(json.dumps(sorted(sys.modules)))\n")
+    r = subprocess.run([sys.executable, "-I", "-c", code, *mods], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        raise RuntimeError(f"could not list the loaded modules (exit {r.returncode}): {r.stderr.strip()[-300:]}")
+    return frozenset(json.loads(r.stdout))
+
+
+def _rebound(tree: ast.Module) -> set[str]:
+    """Names *tree* binds other than by an import: assignment and loop targets, parameters,
+    `except ... as`, defs and classes."""
+    names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del))}
+    names |= {a.arg for a in ast.walk(tree) if isinstance(a, ast.arg)}
+    names |= {h.name for h in ast.walk(tree) if isinstance(h, ast.ExceptHandler) and h.name}
+    names |= {d.name for d in ast.walk(tree) if isinstance(d, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+    return names
 
 
 def _module_bindings(tree: ast.Module) -> dict[str, object]:
-    """{local name: real module or object} for the imports of NAMES_MODULES in *tree*."""
+    """{local name: real module or object} for the imports under NAMES_ROOTS in *tree* (a star
+    import binds the module's public names), leaving out every name the file also binds
+    another way (see _rebound)."""
     import importlib
     bound: dict[str, object] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
-                if a.name in NAMES_MODULES:
-                    top = a.name.split(".")[0]
+                top = a.name.split(".")[0]
+                if top not in NAMES_ROOTS:
+                    continue
+                try:
                     full = importlib.import_module(a.name)
                     bound[a.asname or top] = full if a.asname else importlib.import_module(top)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in NAMES_MODULES:
-            mod = importlib.import_module(node.module)
+                except ImportError:
+                    continue
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module \
+                and node.module.split(".")[0] in NAMES_ROOTS:
+            try:
+                mod = importlib.import_module(node.module)
+            except ImportError:
+                continue
             for a in node.names:
-                if f"{node.module}.{a.name}" in NAMES_MODULES:
+                if a.name == "*":
+                    public = getattr(mod, "__all__", [n for n in vars(mod) if not n.startswith("_")])
+                    bound.update({n: getattr(mod, n) for n in public if hasattr(mod, n)})
+                    continue
+                try:
                     bound[a.asname or a.name] = importlib.import_module(f"{node.module}.{a.name}")
-                elif a.name != "*" and hasattr(mod, a.name):
-                    bound[a.asname or a.name] = getattr(mod, a.name)
+                except ImportError:
+                    if hasattr(mod, a.name):
+                        bound[a.asname or a.name] = getattr(mod, a.name)
+    for name in _rebound(tree):
+        bound.pop(name, None)
     return bound
 
 
-def _resolved(expr: ast.expr, bound: dict[str, object]) -> object:
+def _is_submodule(mod: object, name: str) -> bool:
+    """True when `<mod>.<name>` is a module of its own."""
+    import importlib.util
+    full = f"{getattr(mod, '__name__', '')}.{name}"
+    if full in sys.modules:
+        return True
+    try:
+        return importlib.util.find_spec(full) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _resolved(expr: ast.expr, bound: dict[str, object], loaded: frozenset[str]) -> object:
     """The real object *expr* (a name, or a chain of attributes on one) stands for when it starts
-    at a name bound by an import of NAMES_MODULES; a submodule in NAMES_MODULES counts as an
-    attribute of its package. None when it is anything else."""
+    at a name *bound* holds; a submodule counts as an attribute of its package only when it is
+    in *loaded*. None when it is anything else."""
     import importlib
     if isinstance(expr, ast.Name):
         return bound.get(expr.id)
     if isinstance(expr, ast.Attribute):
-        base = _resolved(expr.value, bound)
-        if isinstance(base, types.ModuleType) and f"{base.__name__}.{expr.attr}" in NAMES_MODULES:
-            return importlib.import_module(f"{base.__name__}.{expr.attr}")
-        return getattr(base, expr.attr, None) if base is not None else None
+        base = _resolved(expr.value, bound, loaded)
+        if base is None:
+            return None
+        if isinstance(base, types.ModuleType) and _is_submodule(base, expr.attr):
+            full = f"{base.__name__}.{expr.attr}"
+            return importlib.import_module(full) if full in loaded else None
+        return getattr(base, expr.attr, None)
     return None
 
 
-def _missing_from(mod: object, name: str) -> bool:
-    """True when module *mod* has no attribute *name* and no submodule of that name."""
-    import importlib.util
-    if hasattr(mod, name):
-        return False
-    spec_name = f"{getattr(mod, '__name__', '')}.{name}"
-    try:
-        return importlib.util.find_spec(spec_name) is None
-    except (ImportError, ValueError):
-        return True
+def _missing_from(mod: object, name: str, loaded: frozenset[str]) -> bool:
+    """True when module *mod* has no attribute *name* at run time: a submodule of that name is
+    there only when *loaded* has it."""
+    if _is_submodule(mod, name):
+        return f"{getattr(mod, '__name__', '')}.{name}" not in loaded
+    return not hasattr(mod, name)
+
+
+def _guarded(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
+    """True when *node* sits in a `try` whose handlers catch an import or attribute error (or
+    any exception), or under an `if` / conditional / `and` whose test calls hasattr or getattr."""
+    child, up = node, parents.get(node)
+    while up is not None:
+        if isinstance(up, ast.Try) and child in up.body:
+            for h in up.handlers:
+                kinds = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
+                if h.type is None or any(isinstance(k, ast.Name) and k.id in _GUARD_ERRORS for k in kinds):
+                    return True
+        test = up.test if isinstance(up, (ast.If, ast.IfExp, ast.While)) else \
+            up if isinstance(up, ast.BoolOp) and isinstance(up.op, ast.And) else None
+        if test is not None and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
+                                    and c.func.id in ("hasattr", "getattr") for c in ast.walk(test)):
+            return True
+        child, up = up, parents.get(up)
+    return False
 
 
 def _source_self_attrs(cls: type) -> set[str]:
@@ -657,33 +749,64 @@ def _source_self_attrs(cls: type) -> set[str]:
 
 
 def _real_class_attrs(cls: type) -> set[str] | None:
-    """The attribute names an instance of the real class *cls* has: its dir(), and what the
-    source of every class in its MRO sets on self; a Tk adds its Tcl interpreter's names. None
-    (anything goes) when a class of its MRO other than Tk defines __getattr__."""
+    """The attribute names an instance of the real class *cls* has: its dir(), the names every
+    class of its MRO defines, and what their source sets on self; a Tk adds its Tcl
+    interpreter's names. None (anything goes) when a class of its MRO other than Tk defines
+    __getattr__."""
     import tkinter
     names = set(dir(cls))
     for k in cls.__mro__:
         if "__getattr__" in vars(k) and k is not tkinter.Tk:
             return None
-        names |= _source_self_attrs(k)
+        names |= set(vars(k)) | _source_self_attrs(k)
     if issubclass(cls, tkinter.Tk):
         import _tkinter
         names |= set(dir(_tkinter.TkappType))
     return names
 
 
+def _class_names(cls: ast.ClassDef) -> tuple[set[str], bool]:
+    """(names the class body binds, at any depth of its own statements but not inside its
+    functions or nested classes; True when it defines __getattr__, __getattribute__ or
+    __slots__)."""
+    names: set[str] = set()
+    dynamic = False
+    stack: list[ast.AST] = list(cls.body)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+            dynamic |= node.name in ("__getattr__", "__getattribute__")
+            continue
+        if isinstance(node, ast.Lambda):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+            dynamic |= node.id == "__slots__"
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names |= {(a.asname or a.name).split(".")[0] for a in node.names}
+        stack.extend(ast.iter_child_nodes(node))
+    return names, dynamic
+
+
 def _self_attr_problems(name: str, tree: ast.Module, bound: dict[str, object]) -> list[tuple]:
-    """(file, line, "self", x, "C.m reads self.x, which C never sets") for every read of an attribute of the
-    instance that no class of its MRO sets or defines. Checked for each class of the file that
-    no other class of it derives from, with the methods of every file class in its MRO; a class
-    is skipped when a base is not a file class or a real class from NAMES_MODULES or builtins,
-    when one defines __getattr__, __getattribute__ or __slots__, or when the file uses
-    setattr, vars or __dict__. An attribute stored anywhere in the file (`<anything>.x = ...`)
-    counts as set."""
+    """(file, line, "self", x, "C.m reads self.x, which C never sets") for every read of an
+    attribute of the instance that no class of its MRO sets or defines. Checked for each class
+    of the file that no other class of it derives from, with the methods of every file class in
+    its MRO; a class is skipped when a base is not a file class, a real class (from an import
+    of NAMES_ROOTS or builtins) or typing.NamedTuple, when one defines __getattr__,
+    __getattribute__ or __slots__, or when the file calls setattr or vars on `self` or reads
+    `self.__dict__`. An attribute stored anywhere in the file (`<anything>.x = ...`) counts as
+    set, and so does every attribute of object."""
     import builtins
-    if any(isinstance(n, ast.Name) and n.id in ("setattr", "vars") for n in ast.walk(tree)) or \
-            any(isinstance(n, ast.Attribute) and n.attr == "__dict__" for n in ast.walk(tree)):
-        return []
+    import typing
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("setattr", "vars") \
+                and n.args and isinstance(n.args[0], ast.Name) and n.args[0].id == "self":
+            return []
+        if isinstance(n, ast.Attribute) and n.attr == "__dict__" and isinstance(n.value, ast.Name) \
+                and n.value.id == "self":
+            return []
     classes = {c.name: c for c in tree.body if isinstance(c, ast.ClassDef)}
     stored = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del))}
 
@@ -706,6 +829,8 @@ def _self_attr_problems(name: str, tree: ast.Module, bound: dict[str, object]) -
                     return None
                 local += sub[0]
                 real += sub[1]
+            elif r is typing.NamedTuple:
+                real.append(tuple)
             elif isinstance(r, type):
                 real.append(r)
             else:
@@ -721,19 +846,12 @@ def _self_attr_problems(name: str, tree: ast.Module, bound: dict[str, object]) -
         if chain is None:
             continue
         local, real = chain
-        known = set(stored)
+        known = set(stored) | set(dir(object))
         dynamic = False
         for k in local:
-            for item in k.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                    known.add(item.name)
-                    dynamic |= item.name in ("__getattr__", "__getattribute__")
-                elif isinstance(item, ast.Assign):
-                    for t in item.targets:
-                        known |= {n.id for n in ast.walk(t) if isinstance(n, ast.Name)}
-                        dynamic |= any(isinstance(n, ast.Name) and n.id == "__slots__" for n in ast.walk(t))
-                elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
-                    known.add(item.target.id)
+            own, dyn = _class_names(k)
+            known |= own
+            dynamic |= dyn
         for r in real:
             attrs = _real_class_attrs(r)
             if attrs is None:
@@ -758,31 +876,60 @@ def _self_attr_problems(name: str, tree: ast.Module, bound: dict[str, object]) -
 
 
 def check_names(app: Path, files: list[str], fixture: dict[str, str] | None = None) -> tuple[bool, str]:
-    """See the module doc (`names`). With *fixture* ({file: text}), a problem the fixture text
-    already had (see _pre_existing) is left out."""
+    """See the module doc (`names`). With *fixture* ({file: text}), a problem the fixture had
+    already is left out: its line is, as it stands (blanks around it aside), a line of the
+    fixture text, and for an undefined name the fixture binds it nowhere (import, def, class,
+    assignment, `as`), for an attribute of the instance it stores `.<name>` nowhere."""
     import importlib
     present = [f for f in files if (app / f).is_file()]
     problems: list[tuple] = [(f, 0, "deleted", f, "deleted") for f in files if f not in present]
     if present:
         problems += [(f, line, "undefined", n, f"undefined name {n}") for f, line, n in _ruff_undefined(app, present)]
+    texts: dict[str, list[str]] = {}
     for f in present:
+        text = (app / f).read_text(encoding="utf-8", errors="replace")
+        texts[f] = text.splitlines()
         try:
-            tree = ast.parse((app / f).read_text(encoding="utf-8", errors="replace"))
+            tree = ast.parse(text)
         except SyntaxError:
             continue
         bound = _module_bindings(tree)
+        loaded = _loaded_after(tuple(_imports(tree)))
+        parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in ast.walk(tree):
-            base = _resolved(node.value, bound) if isinstance(node, ast.Attribute) else None
-            if (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and isinstance(base, types.ModuleType)
-                    and _missing_from(base, node.attr)):
-                problems.append((f, node.lineno, "module", node.attr, f"module {base.__name__} has no {node.attr}"))
-            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in NAMES_MODULES:
-                mod = importlib.import_module(node.module)
-                problems += [(f, node.lineno, "undefined", a.name, f"module {node.module} has no {a.name}")
-                             for a in node.names if a.name != "*" and _missing_from(mod, a.name)]
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                base = _resolved(node.value, bound, loaded)
+                if isinstance(base, types.ModuleType) and _missing_from(base, node.attr, loaded) \
+                        and not _guarded(node, parents):
+                    problems.append((f, node.lineno, "module", node.attr, f"module {base.__name__} has no {node.attr}"))
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module \
+                    and node.module.split(".")[0] in NAMES_ROOTS and not _guarded(node, parents):
+                try:
+                    mod = importlib.import_module(node.module)
+                except ImportError:
+                    problems.append((f, node.lineno, "import", node.module, f"no module {node.module}"))
+                    continue
+                problems += [(f, node.lineno, "import", a.name, f"module {node.module} has no {a.name}")
+                             for a in node.names if a.name != "*" and not _is_submodule(mod, a.name)
+                             and not hasattr(mod, a.name)]
         problems += _self_attr_problems(f, tree, bound)
     if fixture is not None:
-        problems = [p for p in problems if p[2] == "deleted" or not _pre_existing(p[2], p[3], fixture.get(p[0], ""))]
+        def had(p: tuple) -> bool:
+            f, line, kind = p[0], p[1], p[2]
+            lines = texts.get(f, [])
+            text = fixture.get(f, "")
+            if kind == "deleted" or not 0 < line <= len(lines) or not lines[line - 1].strip():
+                return False
+            if lines[line - 1].strip() not in {ln.strip() for ln in text.splitlines()}:
+                return False
+            n = re.escape(p[3])
+            if kind == "undefined":
+                return not re.search(rf"(?m)^\s*(?:import\s[^\n]*\b{n}\b|from\s[^\n]+\bimport\b[^\n]*\b{n}\b|"
+                                     rf"(?:async\s+)?def\s+{n}\b|class\s+{n}\b|{n}\s*(?::[^=\n]*)?=(?!=))|\bas\s+{n}\b", text)
+            if kind == "self":
+                return not re.search(rf"\.{n}\s*(?::[^=\n]*)?=(?!=)", text)
+            return True
+        problems = [p for p in problems if not had(p)]
     shown = [f"{f}:{line}: {text}" if line else f"{f}: {text}" for f, line, _k, _n, text in problems]
     return (not shown, "; ".join(shown[:6]) + (f" (and {len(shown) - 6} more)" if len(shown) > 6 else "")
             if shown else f"{len(present)} file(s): every name is bound and every attribute of a module or "

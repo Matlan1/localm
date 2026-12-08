@@ -858,6 +858,20 @@ ASK_ON_BOARD = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainl
                             "    from tkinter import messagebox\n    root = tk.Tk()\n    board(root)\n"
                             "    messagebox.askokcancel('Tic-tac-toe', 'Quit?')\n")
 
+TICK_IDLE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                         "    root = tk.Tk()\n    board(root)\n\n    def tick():\n        root.after_idle(tick)\n\n"
+                         "    tick()\n    root.mainloop()\n")
+SPLASH = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                      "    splash = tk.Tk()\n    tk.Label(splash, text='Loading').pack()\n    splash.after(300, splash.destroy)\n"
+                      "    splash.mainloop()\n    root = tk.Tk()\n    board(root)\n    root.mainloop()\n")
+EARLY_UPDATE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                            "    root = tk.Tk()\n    root.update()\n    root.winfo_screenwidth()\n    board(root)\n"
+                            "    root.mainloop()\n")
+SIDE_PROMPT = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                           "    from tkinter import simpledialog\n    side = None\n    while side not in ('X', 'O'):\n"
+                           "        side = (simpledialog.askstring('Side', 'Play X or O?') or '').strip().upper()\n"
+                           "    root = tk.Tk()\n    board(root)\n    root.mainloop()\n")
+
 
 CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).replace(
     "def main():", "def board(root):\n    import tkinter as tk\n\n    class Cell(tk.Button):\n"
@@ -868,7 +882,7 @@ CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).repla
 
 @pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS,
                                   CELL_ITEMS, AFTER_BUILD, IDLE_BUILD, WAIT_LOOP, QUIET_ERRORS, UPDATE_LOOP,
-                                  ASK_ON_BOARD])
+                                  ASK_ON_BOARD, TICK_IDLE, SPLASH, EARLY_UPDATE, SIDE_PROMPT])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -934,6 +948,11 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
      "gui", "the program caught NameError"),
     (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    root = tk.Tk()\n    board(root)\n    root.after(10, lambda: root.cpu_turn())\n    root.mainloop()\n"),
+     "gui", "a callback raised AttributeError"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    import traceback\n    root = tk.Tk()\n    board(root)\n"
+                  "    root.report_callback_exception = lambda *e: traceback.print_exception(*e)\n"
+                  "    root.after(10, lambda: root.cpu_turn())\n    root.mainloop()\n"),
      "gui", "a callback raised AttributeError"),
     (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    from tkinter import messagebox\n    while messagebox.askyesno('Tic-tac-toe', 'Play?'):\n"
@@ -1327,11 +1346,57 @@ def test_repair_names_passes_correct_tkinter_code(tmp_path, code):
            "    def other(self):\n        return Mark.O if self is Mark.X else Mark.X if helper() else None\n", "helper"),
     (TKH + "from tkinter import messagebox\n\n\ndef done():\n    messagebox.showinf('T', 'done')\n", "showinf"),
     (TKH + "from tkinter.messagebox import askyesnoo\n", "askyesnoo"),
+    (TKH + "import os\n\n\ndef save():\n    return os.path.joinn('a', 'b')\n", "joinn"),
+    (TKH + "def done():\n    tk.messagebox.showinf('T', 'done')\n", "showinf"),
+    (TKH + "import tkinter.messagebox\n\n\ndef done():\n    tkinter.messagebox.showinf('T', 'done')\n", "showinf"),
     (TKH + "class Grid(tk.Frame):\n    def cells(self):\n        return self.winfo_childen()\n", "winfo_childen"),
 ])
 def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, code, needle):
     names = _names(tmp_path, code, fixture=TKH)
     assert names["pass"] is False and needle in names["detail"], names
+
+
+@pytest.mark.parametrize("code,ok", [
+    ('from enum import Enum\n\n\nclass Player(Enum):\n    X = "X"\n\n    def label(self):\n'
+     '        return self.value + self.name\n', True),
+    ("class A:\n    def kind(self):\n        return self.__class__.__name__\n", True),
+    ("import sys\n\n\nclass A:\n    if sys.platform == 'win32':\n        SEP = ';'\n    else:\n        SEP = ':'\n\n"
+     "    def sep(self):\n        return self.SEP\n", True),
+    ('import os\n\n\ndef owner():\n    if hasattr(os, "getuidx"):\n        return os.getuidx()\n    return None\n', True),
+    ("try:\n    from collections import Mapping\nexcept ImportError:\n    from collections.abc import Mapping\n\n\n"
+     "def f(x):\n    return isinstance(x, Mapping)\n", True),
+    ("import string\n\n\ndef clean(string):\n    return string.strip()\n", True),
+    ("import tkinter as tk\nfrom tkinter import messagebox\n\n\ndef f():\n    tk.messagebox.showinfo('a', 'b')\n", True),
+    ("import tkinter as tk\n\n\ndef f():\n    tk.messagebox.showinfo('a', 'b')\n", False),
+    ("import argparse\n\n\nclass App:\n    def __init__(self):\n        self.args = vars(argparse.Namespace())\n\n"
+     "    def run(self):\n        return self.argz\n", False),
+    ("from tkinter import *\n\n\nclass App(Frame):\n    def build(self):\n        self.lbl = Label(self)\n\n"
+     "    def show(self):\n        self.lbl2.pack()\n", False),
+    ("from typing import NamedTuple\n\n\nclass P(NamedTuple):\n    x: int\n\n    def f(self):\n        return self.y\n", False),
+    ("import os.path\n\n\ndef f():\n    return os.path.joinn('a')\n", False),
+])
+def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
+    (tmp_path / "m.py").write_text(code, encoding="utf-8")
+    got = _check_module().check_names(tmp_path, ["m.py"])
+    assert got[0] is ok, got
+
+
+def test_check_names_is_an_error_when_ruff_does_not_run(tmp_path, monkeypatch):
+    check = _check_module()
+    (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "No module named ruff"))
+    with pytest.raises(RuntimeError, match="ruff did not run"):
+        check.check_names(tmp_path, ["m.py"])
+
+
+def test_check_names_leaves_out_only_a_line_the_fixture_had(tmp_path):
+    fx = "class B:\n    def __init__(self):\n        self.root = None\n\n    def go(self):\n        print(cells)\n"
+    (tmp_path / "b.py").write_text(fx, encoding="utf-8")
+    check = _check_module()
+    assert check.check_names(tmp_path, ["b.py"], {"b.py": fx})[0] is True
+    (tmp_path / "b.py").write_text(fx.replace("print(cells)", "print(self_cells)"), encoding="utf-8")
+    got = check.check_names(tmp_path, ["b.py"], {"b.py": fx.replace("print(cells)", "self.self_cells = 1")})
+    assert got[0] is False and "self_cells" in got[1], got
 
 
 def test_repair_names_leaves_out_a_problem_the_fixture_already_had(tmp_path):
@@ -1369,6 +1434,9 @@ def test_repair_kept_sees_a_change_after_a_continuation_line(tmp_path, broken, f
 
 UNCLOSED = 'def a():\n    print("hi"\n\ndef b():\n    return 1\n\nclass C:\n    def m(self):\n        return 2\n'
 CONFIG = "CONFIG = dict(a=1\n\n" + "".join(f"def f{i}(x):\n    return x + {i}\n\n" for i in range(12))
+STRAY = "class G:\n    def a(self):\n        x = (1,\n\n    def b(self):\n        return 2\n)\n"
+LAST = "class G:\n    def a(self):\n        return (1,\n\nif __name__ == '__main__':\n    G().a()\n    print('one')\n    print('two')\n"
+DECO_STRING = 'import functools\n\n\n@functools.lru_cache(maxsize=int("""\n8\n"""))\ndef f():\n    return 1\n\n\ndef broken(:\n    pass\n'
 FSTRING = "def label(d):\n    return f\"{d[\"(\"]}\"\n\n\ndef keep():\n    return 1\n\n\ndef broken(:\n    pass\n"
 
 
@@ -1380,6 +1448,10 @@ FSTRING = "def label(d):\n    return f\"{d[\"(\"]}\"\n\n\ndef keep():\n    retur
     (CONFIG, CONFIG.replace("dict(a=1\n", "dict(a=1)\n").replace("def f5(x):\n    return x + 5\n\n", ""), False, "lost f5"),
     (FSTRING, FSTRING.replace("def broken(:", "def broken():"), True, ""),
     (FSTRING, FSTRING.replace("def broken(:", "def broken():").replace("return 1", "return 2"), False, "changed keep"),
+    (STRAY, STRAY.replace("(1,\n", "(1,)\n").replace("\n)\n", "\n"), True, ""),
+    (STRAY, "class G:\n    def a(self):\n        x = (1,)\n", False, "lost G.b"),
+    (LAST, LAST.replace("(1,\n", "(1,)\n"), True, ""),
+    (DECO_STRING, DECO_STRING.replace("def broken(:", "def broken():"), True, ""),
 ])
 def test_repair_kept_reads_a_fixture_with_an_unclosed_bracket_or_a_nested_fstring(tmp_path, broken, fixed, ok, needle):
     kept = _kept(tmp_path, broken, fixed)
@@ -1574,6 +1646,10 @@ else:
 root.bell(); root.focus_force(); top.grab_set()
 root.update_idletasks()
 tops = [w for w in root.tk.splitlist(root.tk.eval("winfo children .")) if root.tk.eval("winfo toplevel " + w) == w]
+root.clipboard_clear(); root.clipboard_append("s1"); out["clip"] = root.clipboard_get()
+t2 = tk.Toplevel(root); t2.overrideredirect(True); out["states"] = []
+for v in ("icon", "ic", "i", "n", "z", "w", "zoomed"):
+    t2.tk.call("wm", "state", t2._w, v); out["states"].append(root.tk.call("::_s1_wm", "state", t2._w))
 out["shown"] = sorted(w for w in [".", *tops] if root.tk.call("winfo", "ismapped", w)
                       or (root.tk.call("winfo", "class", w) != "Menu" and root.tk.call("::_s1_wm", "state", w) != "withdrawn"))
 print(out, flush=True)
@@ -1594,7 +1670,51 @@ def test_real_tk_keeps_every_window_unseen_and_answers_every_dialog(tmp_path, di
     r = _headless_module().run_headless(script, [dialogs], cwd=tmp_path / "w", timeout=60, window="gui")
     assert r.returncode == 3 and r.stdout.strip(), (r.returncode, r.stdout, r.stderr[-600:])
     out = ast.literal_eval(r.stdout.strip().splitlines()[-1])
-    assert out == {"recorded": "iconic", "dialogs": answers, "shown": []}, out
+    assert out == {"recorded": "iconic", "dialogs": answers, "clip": "s1", "states": ["withdrawn"] * 7, "shown": []}, out
+
+
+LATE_TK = """import os, sys, tkinter
+how = sys.argv[1]
+if how == "tkapp":
+    u = tkinter.Tk(useTk=False)
+    u.tk.loadtk()
+    app = u.tk
+else:
+    r = tkinter.Tk()
+    dll = os.path.join(sys.base_prefix, "DLLs", "tk86t.dll")
+    r.tk.eval("set ::env(TCL_LIBRARY) $::tcl_library; set ::env(TK_LIBRARY) $::tk_library; interp create x")
+    r.tk.call("load", dll, "Tk", "x")
+    app = None
+app_eval = (lambda s: app.eval(s)) if app else (lambda s: r.tk.eval("x eval {" + s + "}"))
+app_eval("wm deiconify .")
+app_eval("update idletasks")
+app_eval("menu .m")
+print(app_eval("::_s1_wm state ."), app_eval("winfo ismapped ."), app_eval("info body ::tk_popup"),
+      app_eval("lindex [interp alias {} .m] 0"))
+"""
+
+
+@pytest.mark.parametrize("how", ["tkapp", "interp"])
+def test_real_tk_guards_tk_loaded_into_any_interpreter(tmp_path, how):
+    _needs_real_tk()
+    if how == "interp" and not (Path(sys.base_prefix) / "DLLs" / "tk86t.dll").is_file():
+        pytest.skip("this Python has no Tk library to load by path")
+    script = tmp_path / "late.py"
+    script.write_text(LATE_TK, encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    r = _headless_module().run_headless(script, [how], cwd=tmp_path / "w", timeout=60, window="gui")
+    assert r.stdout.split() == ["withdrawn", "0", "return", "::_s1::menucmd"], (r.returncode, r.stdout, r.stderr[-600:])
+
+
+def test_real_tk_refuses_windows_in_the_python_processes_the_program_starts(tmp_path):
+    _needs_real_tk()
+    script = tmp_path / "parent.py"
+    script.write_text("import subprocess, sys\nr = subprocess.run([sys.executable, '-c', 'import tkinter; tkinter.Tk()'],"
+                      " capture_output=True, text=True)\nprint(r.returncode, r.stderr.strip().splitlines()[-1])\n",
+                      encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    r = _headless_module().run_headless(script, [], cwd=tmp_path / "w", timeout=60, window="gui")
+    assert r.stdout.strip() == "3 HEADLESS: a window was opened", (r.returncode, r.stdout, r.stderr[-600:])
 
 
 def test_real_tk_keeps_a_window_unseen_when_tk_is_loaded_later(tmp_path):
