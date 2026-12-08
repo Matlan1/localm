@@ -370,7 +370,7 @@ def _scan(text: str) -> tuple[set[int], set[int]]:
 
 
 _DECORATED = re.compile(r"([ \t]*)@[A-Za-z_][^\n]*\n"
-                        r"(?:\1@[A-Za-z_][^\n]*\n|\1[ \t]+[^ \t\n#][^\n]*\n|\1[)\]}][^\n]*\n|[ \t]*#[^\n]*\n|[ \t]*\n)*"
+                        r"(?:\1@[A-Za-z_][^\n]*\n|\1[ \t]+[^ \t\n#][^\n]*\n|\1[)\]}][^\n]*\n|[ \t]*#[^\n]*\n|[ \t]*\n){0,50}"
                         r"\1(?:async[ \t]+def|def|class)[ \t]+\w")
 _HEADERS = frozenset({"if", "elif", "else", "for", "while", "with", "try", "except", "finally"})
 _STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:(?:async[ \t]+def|def|class)[ \t]+\w"
@@ -382,9 +382,10 @@ def _scan_broken(text: str) -> tuple[set[int], set[int]]:
     """_scan for text that is not valid code, by a scan that knows comments, quotes, backslashes
     and brackets: a one-line string left open ends at its line's end, and a line that no
     bracket can hold (one that starts with `def`, `async def`, `class`, `import` or `from`, a
-    compound statement header that ends with `:`, or a decorator that, with the decorators, their
-    argument lines and the blank and comment lines after it, stands above a `def` or `class` at
-    its own indentation) closes every bracket still open. When a
+    compound statement header that ends with `:`, or a decorator that, with at most 50 lines of
+    decorators, their argument lines and blank and comment lines after it, stands above a `def`
+    or `class` at its own indentation; so does a line that starts with `@name` inside a bracket,
+    as a matrix product, when such a `def` follows) closes every bracket still open. When a
     bracket opened on an indented line is still open at the end of the text, the scan runs again
     and, from that bracket on, a line that starts with a name at column 0, and closes no more
     brackets than it opens, closes every bracket still open too."""
@@ -825,8 +826,9 @@ def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AS
     """True when *node* sits in the body of a `try` whose handlers name ImportError,
     ModuleNotFoundError or AttributeError; in the branch an `if`, `while` or conditional
     expression takes when a hasattr/getattr call of the same module and name is true: the body
-    when the test is that call or an `and` with it among its operands, the else branch when the
-    test is `not` such a test; in a later operand of an `and` after such a test; or in either
+    when the test is that call (also as `bool(...)`, a walrus, `is not None`, `!= None`, `is
+    True` or `== True`) or an `and` with it among its operands, the else branch when the test
+    is `not` such a test; in a later operand of an `and` after such a test; or in either
     branch of a test of the platform (sys.platform, os.name, platform.*, sys.version_info)."""
     base = _chain_base(node.value) if isinstance(node, ast.Attribute) else None
     attr = node.attr if isinstance(node, ast.Attribute) else None
@@ -834,6 +836,16 @@ def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AS
     def probes(test: ast.AST) -> bool:
         if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
             return any(probes(v) for v in test.values)
+        if isinstance(test, ast.NamedExpr):
+            return probes(test.value)
+        if (isinstance(test, ast.Call) and isinstance(test.func, ast.Name) and test.func.id == "bool"
+                and len(test.args) == 1):
+            return probes(test.args[0])
+        if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.comparators[0], ast.Constant):
+            op, value = test.ops[0], test.comparators[0].value
+            if (isinstance(op, (ast.IsNot, ast.NotEq)) and value is None
+                    or isinstance(op, (ast.Is, ast.Eq)) and value is True):
+                return probes(test.left)
         return (isinstance(test, ast.Call) and isinstance(test.func, ast.Name) and test.func.id in ("hasattr", "getattr")
                 and len(test.args) >= 2 and base is not None and isinstance(test.args[0], ast.Name)
                 and test.args[0].id == base.id and isinstance(test.args[1], ast.Constant) and test.args[1].value == attr)

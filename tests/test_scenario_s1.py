@@ -1446,6 +1446,11 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
     ("import random\nx = 1\nif hasattr(random, 'nope') or x:\n    random.nope()\n", False),
     ("import random\nif getattr(random, 'nope', None) is None:\n    random.nope()\n", False),
     ("import random\nx = 1\nif x and hasattr(random, 'nope'):\n    random.nope()\n", True),
+    ("import tkinter as tk\nif getattr(tk, 'Nope', None) is not None:\n    tk.Nope()\n", True),
+    ("import tkinter as tk\nif hasattr(tk, 'Nope') == True:\n    tk.Nope()\n", True),
+    ("import tkinter as tk\nif bool(hasattr(tk, 'Nope')):\n    tk.Nope()\n", True),
+    ("import tkinter as tk\nif (ok := hasattr(tk, 'Nope')):\n    tk.Nope()\n", True),
+    ("import tkinter as tk\nif getattr(tk, 'Nope', None) is None:\n    tk.Nope()\n", False),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")
@@ -1528,6 +1533,16 @@ def test_repair_names_leaves_out_a_problem_the_fixture_already_had(tmp_path):
 def test_repair_kept_reads_lines_inside_brackets_as_one_statement(tmp_path, broken, fix):
     kept = _kept(tmp_path, broken, broken.replace(*fix))
     assert kept["pass"] is True, kept
+
+
+def test_repair_kept_scans_a_long_run_of_decorator_lines_in_an_open_bracket_quickly():
+    import time
+    check = _check_module()
+    for unit in ("@a\n  b\n", "@a\n\n", "@a\n# c\n"):
+        text = "x = (\n" + unit * 4000
+        start = time.monotonic()
+        check._scan(text)
+        assert time.monotonic() - start < 2.0, unit
 
 
 @pytest.mark.parametrize("broken,fixed,needle", [
