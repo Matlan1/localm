@@ -129,6 +129,17 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
 
 # Most lines of a Python file listed as not parsing in one syntax warning.
 _FAILING_LINES_LIMIT = 8
+# Most failing lines counted for that warning's total.
+_FAILING_LINES_COUNT_LIMIT = 500
+
+
+def _parse_stand_in(line: str) -> str:
+    """A line that parses in place of the Python *line*, at its indentation:
+    ``if True:`` for a line that opens a block (ends with ``:``, a comment
+    after it ignored), else ``pass``."""
+    indent = line[:len(line) - len(line.lstrip())]
+    code = line.split("#", 1)[0].rstrip()
+    return indent + ("if True:" if code.endswith(":") else "pass")
 
 
 def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
@@ -153,8 +164,7 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
                     or (found and isinstance(e, IndentationError))):
                 break
             found.append((number, original[number - 1]))
-            line = lines[number - 1]
-            lines[number - 1] = line[:len(line) - len(line.lstrip())] + "pass"
+            lines[number - 1] = _parse_stand_in(lines[number - 1])
         except (ValueError, RecursionError, MemoryError):
             break
     return found
@@ -166,14 +176,29 @@ def _failing_lines_note(path: Path, text: str) -> str:
     other file type or when no line can be named."""
     if path.suffix.lower() != ".py":
         return ""
-    found = _python_failing_lines(text)
+    found = _python_failing_lines(text, _FAILING_LINES_COUNT_LIMIT)
     if not found:
         return ""
+    total = len(found)
+    rest = text.split("\n")
+    for n, line in found:
+        rest[n - 1] = _parse_stand_in(line)
+    try:
+        compile("\n".join(rest), "<syntax check>", "exec")
+        complete = True
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        complete = False
     head = ("These lines do not parse; fix every one of them in one change:"
-            if len(found) > 1 else "This line does not parse:")
-    rows = [f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in found]
-    more = ("" if len(found) < _FAILING_LINES_LIMIT
-            else f"\n  (the first {_FAILING_LINES_LIMIT}; there may be more)")
+            if total > 1 else "This line does not parse:")
+    rows = [f"  line {n}: `{_shorten_tail(line.strip())}`"
+            for n, line in found[:_FAILING_LINES_LIMIT]]
+    more = ""
+    if total > _FAILING_LINES_LIMIT or not complete:
+        counted = f"{total} lines" if complete else f"at least {total} lines"
+        more = (f"\n  (the first {_FAILING_LINES_LIMIT} of {counted} that do not parse. "
+                "Lines that fail the same way are fixed together with one "
+                "search_replace call whose `pattern` is a regular expression "
+                f"matching all of them and whose `glob` is {path.name}.)")
     return "\n" + head + "\n" + "\n".join(rows) + more
 
 
@@ -197,8 +222,13 @@ def _syntax_warning(path: Path, before: Optional[str], after: str,
     if m and 1 <= int(m.group(1)) <= len(lines):
         number = int(m.group(1))
         where = f", at line {number}: `{lines[number - 1].strip()}`"
+    if change == "write":
+        return (f"{warn}\n(This error was already in the file before your write, "
+                f"and the content you wrote still has it{where}; fix it in the "
+                f"content.)" + _failing_lines_note(path, after))
     return (f"{warn}\n(This error was already in the file before your {change}"
-            f"{where}; fix it there. Your {change} did not cause it.)")
+            f"{where}; fix it there. Your {change} did not cause it.)"
+            + _failing_lines_note(path, after))
 
 
 _TEST_FILE_RE = re.compile(r"(^test_.+\.py$)|(^.+_test\.py$)|(^tests?\.py$)", re.IGNORECASE)
@@ -907,6 +937,41 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     )
 
 
+# Most lines of an edited region shown after an edit.
+_EDITED_REGION_LIMIT = 40
+
+
+def _changed_lines_note(rel, before: str, after: str) -> str:
+    """The lines of *after* that differ from *before* (both ``\\n`` line ends),
+    each changed run with one line around it, numbered, as *rel* now reads; at
+    most ``_EDITED_REGION_LIMIT`` lines, the rest named by count. "" when no
+    line changed."""
+    old_lines, new_lines = before.split("\n"), after.split("\n")
+    runs = [(j1 + 1, j2) for tag, _i1, _i2, j1, j2
+            in difflib.SequenceMatcher(None, old_lines, new_lines,
+                                       autojunk=False).get_opcodes()
+            if tag != "equal"]
+    if not runs:
+        return ""
+    shown: list[str] = []
+    left = _EDITED_REGION_LIMIT
+    hidden = 0
+    for first, last in runs:
+        first, last = max(1, first - 1), min(len(new_lines), max(last, first) + 1)
+        size = last - first + 1
+        if left <= 0:
+            hidden += size
+            continue
+        if size > left:
+            hidden += size - left
+            last = first + left - 1
+        shown.append(_numbered_region(after, first, last))
+        left -= last - first + 1
+    tail = f"\n  ({hidden} more changed line(s) not shown)" if hidden else ""
+    return (f"{rel} now reads (copy `old` for a next edit from these lines, "
+            "not from an earlier read):\n" + "\n  ...\n".join(shown) + tail)
+
+
 def _plan_edit(p: Path, text: str, old: str, new: str):
     """What an edit_file call replacing *old* with *new* does to *text*, the
     contents of *p* with ``\\n`` line ends. None when *old* matches no single
@@ -987,7 +1052,8 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     note = f" ({count - 1} more occurrence(s) unchanged)" if count > 1 else ""
     tnote = " (matched ignoring whitespace differences)" if tolerant else ""
     result = ToolResult.success(
-        f"Replaced 1 occurrence in {rel}{note}{tnote}{inote}",
+        f"Replaced 1 occurrence in {rel}{note}{tnote}{inote}\n"
+        + _changed_lines_note(rel, text, new_text),
         summary=f"edited {rel}{note}",
     )
     warn = _syntax_warning(p, text, new_text, "edit")
@@ -1037,6 +1103,26 @@ def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
     return None
 
 
+def _missing_line_note(old: str, text: str) -> str:
+    """For an `old` of several lines that is not in *text*: the first of its
+    non-blank lines that no line of *text* equals, and the line of *text* most
+    like it, numbered; "" when *old* is one line or every line is in *text*."""
+    olds = old.split("\n")
+    if len(olds) < 2:
+        return ""
+    lines = text.split("\n")
+    present = set(lines)
+    missing = next((ln for ln in olds if ln.strip() and ln not in present), None)
+    if missing is None:
+        return ""
+    note = f"This line of `old` is not in the file: `{_shorten_tail(missing.strip())}`\n"
+    near = difflib.get_close_matches(missing, lines, n=1, cutoff=0.6)
+    if near:
+        number = lines.index(near[0]) + 1
+        note += f"The file has, at line {number}: `{_shorten_tail(near[0].strip())}`\n"
+    return note
+
+
 def _edit_miss_message(path: str, old: str, text: str) -> str:
     """The 'string not found' error for an exact-string edit, including the
     closest-region hint. Shared by edit_file and edit_files so a miss reads
@@ -1044,6 +1130,7 @@ def _edit_miss_message(path: str, old: str, text: str) -> str:
     wanted = textwrap.shorten(repr(old[:120]), width=120)
     nearest = _closest_snippet(text, old)
     hint = f"Closest match in the file:\n{nearest}\n" if nearest else ""
+    hint = _missing_line_note(old, text) + hint
     first = next((ln for ln in text.splitlines() if ln.strip()), "")
     add = ("To ADD text rather than change it, set `old` to an existing line "
            "next to where it goes and repeat that line in `new` before or after "
@@ -1238,6 +1325,11 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     for p in targets:
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         lines.append(f"  - {rel}")
+    for p in targets:
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+        lines.append(_changed_lines_note(
+            rel, _EOL_RE.sub("\n", snapshots[p].decode("utf-8", "replace")),
+            _EOL_RE.sub("\n", current[p])))
     summary = f"edited {touched} file(s) ({plan.n_edits} edit(s))"
     output  = "\n".join(lines)
     if warnings:
@@ -1333,7 +1425,8 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     added   = len(patch_lines - orig_lines)
     removed = len(orig_lines - patch_lines)
     result = ToolResult.success(
-        f"Patched {rel} (+{added} / -{removed} lines)",
+        f"Patched {rel} (+{added} / -{removed} lines)\n"
+        + _changed_lines_note(rel, _EOL_RE.sub("\n", original), _EOL_RE.sub("\n", patched)),
         summary=f"patched {rel} (+{added} / -{removed})",
     )
     warn = _syntax_warning(p, original, patched, "patch")
