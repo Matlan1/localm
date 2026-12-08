@@ -9,6 +9,16 @@
 
 Every profile runs:
   compile   every .py file in --app compiles (in memory; nothing is written into --app);
+  names     the judged files (the fixture files, or --file), read without running them: ruff
+            finds no undefined name (F821); every attribute read of an imported standard
+            module (NAMES_MODULES: tkinter and its submodules, random, ...) and every name
+            imported from one exists in the real module (or is its submodule); and every read
+            of an attribute of the instance (`self.x` in a method) is of a name some class of
+            the instance sets or defines: the file's own classes (an attribute stored anywhere
+            in the file counts) and the real classes they derive from, whose attributes are
+            their dir() and what their source sets on self (see _self_attr_problems for the
+            classes it skips). In profile repair a problem the fixture text already had is
+            left out (see _pre_existing): the repair is judged, not the code it was given;
   events    (with --events) see check_events: the final event says success, no edit tool call
             failed, and every text an edit replaced was shown to the model or written by it.
 
@@ -40,17 +50,7 @@ Profile `repair` (needs --fixture) adds:
             pairs with the Nth one in the result), else by its own name among those not yet
             paired; one that compiled on its own in the fixture is unchanged (same AST, and
             the same decorators when its single-line decorators compile); one that did not
-            keeps at least 90% of its code lines;
-  probe     each fixture file imports on the real tkinter with every window kept unseen
-            (_headless.py, window "probe"); every class it defines that no other class of it
-            derives from, and whose constructor needs at most one argument, is built (a
-            parameter named like a master widget gets a hidden root window, any other needed
-            one a stand-in that accepts everything); every public method it has from the
-            file's classes runs (no-argument methods once, one-argument methods with 0 to 8,
-            and once with an event when each of those failed on its argument; each call given
-            5 s). A NameError, or an AttributeError that is not about an argument the probe
-            passed, fails it; a call whose AttributeError is about the instance itself runs
-            again after every other method, and fails it only if it fails again.
+            keeps at least 90% of its code lines.
 
 Probe scripts run from a temporary folder beside --app, never inside it.
 Prints one line per check and a JSON report (to --json when given). Exit 0 when every check
@@ -75,6 +75,7 @@ import sys
 import tempfile
 import textwrap
 import traceback
+import types
 from collections.abc import Callable
 from pathlib import Path
 
@@ -169,134 +170,6 @@ except RuntimeError as exc:
 print("OK")
 '''
 
-_REPAIR_PROBE = r'''
-import importlib.util, inspect, json, sys, time, tkinter
-spec = importlib.util.spec_from_file_location("s1_repair_target", sys.argv[1])
-mod = importlib.util.module_from_spec(spec)
-out = {"classes": 0, "calls": 0, "faults": [], "notes": []}
-def emit():
-    print(json.dumps(out), flush=True)
-try:
-    spec.loader.exec_module(mod)
-except BaseException as exc:
-    out["faults"].append("import: %s: %s" % (type(exc).__name__, exc))
-    emit(); raise SystemExit(0)
-SKIP = {"mainloop", "run", "quit", "destroy", "exit"}
-MASTER = {"master", "parent", "root", "window", "win", "frame", "container", "toplevel"}
-ROOT = tkinter.Tk()
-class Arg:
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return Arg()
-    def __call__(self, *a, **k): return Arg()
-    def __getitem__(self, key): return Arg()
-    def __iter__(self): return iter(())
-    def __len__(self): return 0
-    def __bool__(self): return False
-    def __int__(self): return 0
-    __index__ = __int__
-    def __float__(self): return 0.0
-    def __str__(self): return ""
-class _Slow(BaseException):
-    pass
-def positional(fn):
-    try:
-        ps = list(inspect.signature(fn).parameters.values())
-    except (TypeError, ValueError):
-        return []
-    return [p for p in ps if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-def required(fn):
-    return [p for p in positional(fn)[1:] if p.default is p.empty]
-def event_for(widget):
-    e = tkinter.Event()
-    for name in ("x", "y", "x_root", "y_root", "num", "delta", "state", "keycode", "width", "height"):
-        setattr(e, name, 0)
-    e.char, e.keysym, e.type, e.widget = "", "", "4", widget
-    return e
-def call(label, me, fn, *args):
-    # None when it ran or failed on something not judged; else (kind, text) with kind "fault",
-    # "self" (AttributeError on the instance) or "arg" (AttributeError on an argument passed)
-    out["calls"] += 1
-    deadline = time.monotonic() + 5
-    def tracer(frame, event, arg):
-        if time.monotonic() > deadline:
-            raise _Slow()
-        return tracer
-    sys.settrace(tracer)
-    try:
-        fn(*args)
-    except _Slow:
-        out["notes"].append("%s did not return within 5 s" % label)
-    except (NameError, AttributeError) as exc:
-        text = "%s: %s: %s" % (label, type(exc).__name__, exc)
-        obj = getattr(exc, "obj", None) if isinstance(exc, AttributeError) else None
-        if obj is not None and any(obj is a for a in args):
-            return ("arg", text)
-        if obj is not None and obj is me:
-            return ("self", text)
-        return ("fault", text)
-    except SystemExit:
-        out["notes"].append("%s exited" % label)
-    except Exception as exc:
-        out["notes"].append("%s: %s" % (label, type(exc).__name__))
-    finally:
-        sys.settrace(None)
-    return None
-classes = [c for c in vars(mod).values() if inspect.isclass(c) and c.__module__ == mod.__name__]
-bases = {b for c in classes for b in c.__mro__[1:]}
-for cls in classes:
-    name = cls.__name__
-    if cls in bases:
-        out["notes"].append("%s: built through the classes that derive from it" % name); continue
-    params = positional(cls.__init__)[1:]
-    need = [p for p in params if p.default is p.empty]
-    if len(need) > 1:
-        out["notes"].append("%s: __init__ takes %d arguments, not built" % (name, len(need))); continue
-    args = [ROOT if p.name in MASTER else Arg() for p in need]
-    kwargs = {p.name: ROOT for p in params if p.default is not p.empty and p.name in MASTER}
-    try:
-        obj = cls(*args, **kwargs)
-    except (NameError, AttributeError) as exc:
-        o = getattr(exc, "obj", None) if isinstance(exc, AttributeError) else None
-        if o is not None and any(o is a for a in args):
-            out["notes"].append("%s(): %s on its argument, not built" % (name, type(exc).__name__)); continue
-        out["faults"].append("%s(): %s: %s" % (name, type(exc).__name__, exc)); emit(); continue
-    except BaseException as exc:
-        out["notes"].append("%s(): %s, not built" % (name, type(exc).__name__)); continue
-    out["classes"] += 1
-    found = {}
-    for k in cls.__mro__:
-        if k in classes:
-            for m, f in vars(k).items():
-                if inspect.isfunction(f) and not m.startswith("_") and m not in SKIP and m not in found:
-                    found[m] = f
-    methods = sorted((f.__code__.co_firstlineno, m, f) for m, f in found.items())
-    again = []
-    for _, m, f in methods:
-        bound, k = getattr(obj, m), len(required(f))
-        if k == 0:
-            tries = [("%s.%s()" % (name, m), ())]
-        elif k == 1:
-            tries = [("%s.%s(%d)" % (name, m, i), (i,)) for i in range(9)]
-        else:
-            continue
-        results = [(label, a, call(label, obj, bound, *a)) for label, a in tries]
-        if k == 1 and all(r and r[0] == "arg" for _, _, r in results):
-            label = "%s.%s(<event>)" % (name, m)
-            results = [(label, None, call(label, obj, bound, event_for(obj)))]
-        for label, a, r in results:
-            if r and r[0] == "fault":
-                out["faults"].append(r[1])
-            elif r and r[0] == "self":
-                again.append((label, bound, a))
-    for label, bound, a in again:
-        r = call(label, obj, bound, *(a if a is not None else (event_for(obj),)))
-        if r and r[0] in ("fault", "self"):
-            out["faults"].append(r[1])
-    emit()
-emit()
-'''
 DEF_SHAPE = re.compile(r"^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
 HEADER_TYPO = re.compile(r"^([ \t]*)([A-Za-z]+)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
 # The coder's context trim of big result blocks (agent/context.py _compress_results): a block
@@ -375,8 +248,11 @@ def check_gui(app: Path, file_name: str) -> tuple[bool, str]:
     _real_tk_or_raise(r)
     if r.returncode == WINDOW_EXIT and WINDOW_LINE in r.stderr:
         return True, "running it with no arguments builds its window and reaches the event loop"
+    said = [ln for ln in r.stderr.splitlines() if ln.startswith("HEADLESS: ")]
     if r.returncode == EMPTY_EXIT and EMPTY_LINE in r.stderr:
-        return False, "running it with no arguments reaches the event loop with no widget placed on any window"
+        return False, "running it with no arguments: " + said[-1][len("HEADLESS: "):]
+    if r.returncode == 1 and said:
+        return False, "running it with no arguments: " + said[-1][len("HEADLESS: "):240]
     tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
     return False, f"running it with no arguments opened no window (exit {r.returncode}: {tail[0][:160]})"
 
@@ -440,11 +316,43 @@ def check_no_tk(app: Path, file_name: str) -> tuple[bool, str]:
 
 
 def _scan(text: str) -> tuple[set[int], set[int]]:
-    """(string lines, continuation lines) of *text*, by a scan that knows comments, quotes,
-    backslashes and brackets and needs no valid code: the 1-based numbers of the lines inside a
+    """(string lines, continuation lines) of *text*: the 1-based numbers of the lines inside a
     string literal that spans lines (its first line excluded), and of the lines that continue a
-    statement (inside an open bracket, or after a line ending in a backslash). A one-line string
-    left open ends at its line's end."""
+    statement (inside an open bracket, or after a line ending in a backslash). Read from
+    Python's own tokenizer when *text* tokenizes, else by _scan_broken."""
+    import io
+    import tokenize
+    inside: set[int] = set()
+    cont: set[int] = set()
+    try:
+        start = None
+        opened: list[int] = []
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in (tokenize.STRING, tokenize.FSTRING_START):
+                opened.append(tok.start[0]) if tok.type == tokenize.FSTRING_START else \
+                    inside.update(range(tok.start[0] + 1, tok.end[0] + 1))
+            elif tok.type == tokenize.FSTRING_END and opened:
+                inside.update(range(opened.pop() + 1, tok.end[0] + 1))
+            if tok.type == tokenize.NEWLINE:
+                if start is not None:
+                    cont.update(range(start + 1, tok.start[0] + 1))
+                start = None
+            elif tok.type not in (tokenize.NL, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT,
+                                  tokenize.ENDMARKER) and start is None:
+                start = tok.start[0]
+    except (tokenize.TokenError, SyntaxError):
+        return _scan_broken(text)
+    return inside, cont - inside
+
+
+_STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:async[ \t]+def|def|class)[ \t]+\w")
+
+
+def _scan_broken(text: str) -> tuple[set[int], set[int]]:
+    """_scan for text that does not tokenize, by a scan that knows comments, quotes,
+    backslashes and brackets: a one-line string left open ends at its line's end, and a line
+    that starts with `def`, `async def` or `class` (which no bracket can hold) closes every
+    bracket still open."""
     inside: set[int] = set()
     cont: set[int] = set()
     i, n, line, depth = 0, len(text), 1, 0
@@ -452,6 +360,8 @@ def _scan(text: str) -> tuple[set[int], set[int]]:
         c = text[i]
         if c == "\n":
             line += 1
+            if depth > 0 and _STATEMENT_KEYWORD.match(text, i + 1):
+                depth = 0
             if depth > 0:
                 cont.add(line)
             i += 1
@@ -647,36 +557,236 @@ def check_kept(app: Path, record: dict) -> tuple[bool, str]:
             f"{len(record['files'])} files keep their code lines, defs and classes")
 
 
-def check_probe(app: Path, record: dict) -> tuple[bool, str]:
-    """See the module doc (`probe`)."""
-    tmp = _probe_dir(app)
-    problems, built, calls, slow = [], 0, 0, 0
+# Modules the names check imports in the judge to read their real attributes (the standard library
+# modules a tic-tac-toe program uses; importing them runs no code of the program).
+NAMES_MODULES = ("tkinter", "tkinter.ttk", "tkinter.messagebox", "tkinter.simpledialog", "tkinter.filedialog",
+                 "tkinter.colorchooser", "tkinter.font", "tkinter.scrolledtext", "tkinter.commondialog",
+                 "tkinter.constants", "tkinter.dialog", "random", "math", "sys", "os", "json", "time",
+                 "itertools", "functools", "collections", "re", "string", "enum", "dataclasses", "typing",
+                 "copy", "pathlib")
+
+
+def _ruff_undefined(app: Path, files: list[str]) -> list[tuple[str, int, str]]:
+    """(file, line, name) for every name ruff (F821, its own defaults, no project configuration)
+    finds used but never bound in *files*."""
+    r = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", "F821",
+                        "--output-format", "json", *files], cwd=app, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode not in (0, 1):
+        raise RuntimeError(f"ruff failed (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
+    out = []
+    for item in json.loads(r.stdout or "[]"):
+        m = re.search(r"`([^`]+)`", str(item.get("message", "")))
+        if item.get("code") == "F821" and m:
+            out.append((Path(item.get("filename", "")).name, int((item.get("location") or {}).get("row", 0)), m.group(1)))
+    return out
+
+
+def _pre_existing(kind: str, name: str, fixture: str) -> bool:
+    """True when the fixture text already had this names problem: it used the undefined name
+    *name* and never bound it (import, def, class, assignment, `as`); it read the missing
+    module attribute *name* (`.<name>`); or it read `.<attr>` of the instance and never stored it."""
+    if kind == "undefined":
+        n = re.escape(name)
+        bound = re.search(rf"(?m)^\s*(?:import\s[^\n]*\b{n}\b|from\s[^\n]+\bimport\b[^\n]*\b{n}\b|"
+                          rf"(?:async\s+)?def\s+{n}\b|class\s+{n}\b|{n}\s*(?::[^=\n]*)?=(?!=))|\bas\s+{n}\b", fixture)
+        return bool(re.search(rf"\b{n}\b", fixture)) and not bound
+    if kind == "module":
+        return bool(re.search(rf"\.{re.escape(name)}\b", fixture))
+    a = re.escape(name)
+    return bool(re.search(rf"\.{a}\b", fixture)) and not re.search(rf"\.{a}\s*(?::[^=\n]*)?=(?!=)", fixture)
+
+
+def _module_bindings(tree: ast.Module) -> dict[str, object]:
+    """{local name: real module or object} for the imports of NAMES_MODULES in *tree*."""
+    import importlib
+    bound: dict[str, object] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name in NAMES_MODULES:
+                    top = a.name.split(".")[0]
+                    full = importlib.import_module(a.name)
+                    bound[a.asname or top] = full if a.asname else importlib.import_module(top)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in NAMES_MODULES:
+            mod = importlib.import_module(node.module)
+            for a in node.names:
+                if f"{node.module}.{a.name}" in NAMES_MODULES:
+                    bound[a.asname or a.name] = importlib.import_module(f"{node.module}.{a.name}")
+                elif a.name != "*" and hasattr(mod, a.name):
+                    bound[a.asname or a.name] = getattr(mod, a.name)
+    return bound
+
+
+def _resolved(expr: ast.expr, bound: dict[str, object]) -> object:
+    """The real object *expr* (a name, or a chain of attributes on one) stands for when it starts
+    at a name bound by an import of NAMES_MODULES; a submodule in NAMES_MODULES counts as an
+    attribute of its package. None when it is anything else."""
+    import importlib
+    if isinstance(expr, ast.Name):
+        return bound.get(expr.id)
+    if isinstance(expr, ast.Attribute):
+        base = _resolved(expr.value, bound)
+        if isinstance(base, types.ModuleType) and f"{base.__name__}.{expr.attr}" in NAMES_MODULES:
+            return importlib.import_module(f"{base.__name__}.{expr.attr}")
+        return getattr(base, expr.attr, None) if base is not None else None
+    return None
+
+
+def _missing_from(mod: object, name: str) -> bool:
+    """True when module *mod* has no attribute *name* and no submodule of that name."""
+    import importlib.util
+    if hasattr(mod, name):
+        return False
+    spec_name = f"{getattr(mod, '__name__', '')}.{name}"
     try:
-        probe = tmp / "repair_probe.py"
-        probe.write_text(_REPAIR_PROBE, encoding="utf-8")
-        for name in record["files"]:
-            if not (app / name).is_file():
-                problems.append(f"{name}: deleted")
-                continue
-            r = run_headless(probe, [str(app / name)], cwd=app, timeout=300, window="probe")
-            _real_tk_or_raise(r)
-            line = (r.stdout.strip().splitlines() or [""])[-1]
-            try:
-                res = json.loads(line)
-            except ValueError:
-                tail = (r.stderr.strip().splitlines() or ["no output"])[-1]
-                problems.append(f"{name}: probe exit {r.returncode}: {tail[:160]}")
-                continue
-            built, calls = built + res["classes"], calls + res["calls"]
-            slow += sum("did not return" in n for n in res["notes"])
-            problems += [f"{name}: {f[:160]}" for f in res["faults"][:3]]
-            if r.returncode == 124:
-                problems.append(f"{name}: probe timed out after {res['calls']} calls")
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
-    detail = "; ".join(problems) or (f"{built} classes built, {calls} method calls, no NameError or AttributeError"
-                                     + (f" ({slow} calls stopped after 5 s)" if slow else ""))
-    return (not problems, detail)
+        return importlib.util.find_spec(spec_name) is None
+    except (ImportError, ValueError):
+        return True
+
+
+def _source_self_attrs(cls: type) -> set[str]:
+    """Every `self.<name> = ...` in the Python source of *cls* (empty when it has none)."""
+    import inspect
+    try:
+        tree = ast.parse(textwrap.dedent(inspect.getsource(cls)))
+    except (OSError, TypeError, SyntaxError, IndentationError):
+        return set()
+    return {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store)
+            and isinstance(n.value, ast.Name) and n.value.id == "self"}
+
+
+def _real_class_attrs(cls: type) -> set[str] | None:
+    """The attribute names an instance of the real class *cls* has: its dir(), and what the
+    source of every class in its MRO sets on self; a Tk adds its Tcl interpreter's names. None
+    (anything goes) when a class of its MRO other than Tk defines __getattr__."""
+    import tkinter
+    names = set(dir(cls))
+    for k in cls.__mro__:
+        if "__getattr__" in vars(k) and k is not tkinter.Tk:
+            return None
+        names |= _source_self_attrs(k)
+    if issubclass(cls, tkinter.Tk):
+        import _tkinter
+        names |= set(dir(_tkinter.TkappType))
+    return names
+
+
+def _self_attr_problems(name: str, tree: ast.Module, bound: dict[str, object]) -> list[tuple]:
+    """(file, line, "self", x, "C.m reads self.x, which C never sets") for every read of an attribute of the
+    instance that no class of its MRO sets or defines. Checked for each class of the file that
+    no other class of it derives from, with the methods of every file class in its MRO; a class
+    is skipped when a base is not a file class or a real class from NAMES_MODULES or builtins,
+    when one defines __getattr__, __getattribute__ or __slots__, or when the file uses
+    setattr, vars or __dict__. An attribute stored anywhere in the file (`<anything>.x = ...`)
+    counts as set."""
+    import builtins
+    if any(isinstance(n, ast.Name) and n.id in ("setattr", "vars") for n in ast.walk(tree)) or \
+            any(isinstance(n, ast.Attribute) and n.attr == "__dict__" for n in ast.walk(tree)):
+        return []
+    classes = {c.name: c for c in tree.body if isinstance(c, ast.ClassDef)}
+    stored = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.ctx, (ast.Store, ast.Del))}
+
+    def resolve(expr: ast.expr) -> object:
+        if isinstance(expr, ast.Name):
+            if expr.id in classes:
+                return classes[expr.id]
+            return bound.get(expr.id, getattr(builtins, expr.id, None))
+        if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in bound:
+            return getattr(bound[expr.value.id], expr.attr, None)
+        return None
+
+    def mro(c: ast.ClassDef, seen: tuple = ()) -> tuple[list[ast.ClassDef], list[type]] | None:
+        local, real = [c], []
+        for b in c.bases:
+            r = resolve(b)
+            if isinstance(r, ast.ClassDef) and r not in seen:
+                sub = mro(r, seen + (c,))
+                if sub is None:
+                    return None
+                local += sub[0]
+                real += sub[1]
+            elif isinstance(r, type):
+                real.append(r)
+            else:
+                return None
+        return local, real
+
+    derived = {resolve(b) for c in classes.values() for b in c.bases}
+    problems: list[tuple] = []
+    for c in classes.values():
+        if c in derived:
+            continue
+        chain = mro(c)
+        if chain is None:
+            continue
+        local, real = chain
+        known = set(stored)
+        dynamic = False
+        for k in local:
+            for item in k.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    known.add(item.name)
+                    dynamic |= item.name in ("__getattr__", "__getattribute__")
+                elif isinstance(item, ast.Assign):
+                    for t in item.targets:
+                        known |= {n.id for n in ast.walk(t) if isinstance(n, ast.Name)}
+                        dynamic |= any(isinstance(n, ast.Name) and n.id == "__slots__" for n in ast.walk(t))
+                elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
+                    known.add(item.target.id)
+        for r in real:
+            attrs = _real_class_attrs(r)
+            if attrs is None:
+                dynamic = True
+                break
+            known |= attrs
+        if dynamic:
+            continue
+        for k in local:
+            for fn in k.body:
+                if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) or not fn.args.args:
+                    continue
+                if any(isinstance(d, ast.Name) and d.id in ("staticmethod", "classmethod") for d in fn.decorator_list):
+                    continue
+                me = fn.args.args[0].arg
+                for n in ast.walk(fn):
+                    if (isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load) and isinstance(n.value, ast.Name)
+                            and n.value.id == me and n.attr not in known):
+                        problems.append((name, n.lineno, "self", n.attr,
+                                         f"{c.name}.{fn.name} reads {me}.{n.attr}, which {c.name} never sets"))
+    return problems
+
+
+def check_names(app: Path, files: list[str], fixture: dict[str, str] | None = None) -> tuple[bool, str]:
+    """See the module doc (`names`). With *fixture* ({file: text}), a problem the fixture text
+    already had (see _pre_existing) is left out."""
+    import importlib
+    present = [f for f in files if (app / f).is_file()]
+    problems: list[tuple] = [(f, 0, "deleted", f, "deleted") for f in files if f not in present]
+    if present:
+        problems += [(f, line, "undefined", n, f"undefined name {n}") for f, line, n in _ruff_undefined(app, present)]
+    for f in present:
+        try:
+            tree = ast.parse((app / f).read_text(encoding="utf-8", errors="replace"))
+        except SyntaxError:
+            continue
+        bound = _module_bindings(tree)
+        for node in ast.walk(tree):
+            base = _resolved(node.value, bound) if isinstance(node, ast.Attribute) else None
+            if (isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) and isinstance(base, types.ModuleType)
+                    and _missing_from(base, node.attr)):
+                problems.append((f, node.lineno, "module", node.attr, f"module {base.__name__} has no {node.attr}"))
+            elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in NAMES_MODULES:
+                mod = importlib.import_module(node.module)
+                problems += [(f, node.lineno, "undefined", a.name, f"module {node.module} has no {a.name}")
+                             for a in node.names if a.name != "*" and _missing_from(mod, a.name)]
+        problems += _self_attr_problems(f, tree, bound)
+    if fixture is not None:
+        problems = [p for p in problems if p[2] == "deleted" or not _pre_existing(p[2], p[3], fixture.get(p[0], ""))]
+    shown = [f"{f}:{line}: {text}" if line else f"{f}: {text}" for f, line, _k, _n, text in problems]
+    return (not shown, "; ".join(shown[:6]) + (f" (and {len(shown) - 6} more)" if len(shown) > 6 else "")
+            if shown else f"{len(present)} file(s): every name is bound and every attribute of a module or "
+                          "of the instance exists")
 
 
 def _norm(text: str) -> str:
@@ -803,7 +913,9 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     TRIM_MIN characters may have been cut by the coder's context trim (see _kept): the head and
     tail the trim keeps are seen; the rest is seen when the log has `context_trim` events and
     none names the call, not seen when one names it, and undetermined when the log has none.
-    Every edit, patch and write adds the text the model wrote. An edit whose replaced text is
+    A `goal_feedback` event (the message a goal loop sends the model, with the output of its
+    check) adds its text like a tool result. Every edit, patch and write adds the text the
+    model wrote. An edit whose replaced text is
     in no seen text fails the check, unless it is undetermined: it is in undetermined text, an
     earlier tool result that touched that file was cut in the log (a drifted read_file of it; a
     result of a call with that file as its path; a result with no fixture file as its path that
@@ -848,6 +960,8 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
         cid = None if ev.get("call_id") is None else str(ev["call_id"])
         if kind == "turn":
             arrive()
+        elif kind == "goal_feedback":
+            shown_later("seen", _norm(str(ev.get("text", ""))))
         elif kind == "tool_call":
             raw_args = ev.get("args")
             args: dict = raw_args if isinstance(raw_args, dict) else {}
@@ -966,13 +1080,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile == "repair":
         checks = [("compile", lambda: check_compile(app)),
                   ("kept", lambda: check_kept(app, record)),
-                  ("probe", lambda: check_probe(app, record))]
+                  ("names", lambda: check_names(app, list(record["files"]),
+                                                {n: e.get("text", "") for n, e in record["files"].items()}))]
     elif not (app / args.file).is_file():
         report["file"] = args.file
         checks = [("file", lambda: (False, f"{args.file} is missing from {app}"))]
     else:
         report["file"] = args.file
         checks = [("compile", lambda: check_compile(app)),
+                  ("names", lambda: check_names(app, [args.file])),
                   ("no_tk", lambda: check_no_tk(app, args.file)),
                   ("rules", lambda: check_rules(app, args.file)),
                   ("gui", lambda: check_gui(app, args.file)),

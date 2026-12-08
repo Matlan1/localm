@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import functools
 import hashlib
 import json
@@ -103,7 +104,7 @@ def _real_tk() -> bool:
 
 def _needs_real_tk() -> None:
     """Skip the test when the real tkinter cannot make a window here (no display): the gui
-    check and the repair probe run on it."""
+    check runs on it."""
     if not _real_tk():
         pytest.skip("the real tkinter cannot make a window here (no display)")
 
@@ -145,7 +146,7 @@ def test_check_passes_a_working_game(tmp_path):
     code, rep = report(tmp_path, app_with(tmp_path, GOOD))
     assert code == 0, rep
     assert rep["pass"] is True
-    assert set(rep["checks"]) == {"compile", "no_tk", "rules", "gui", "game"}
+    assert set(rep["checks"]) == {"compile", "names", "no_tk", "rules", "gui", "game"}
 
 
 def test_check_fails_the_broken_fixture(tmp_path):
@@ -311,7 +312,6 @@ def repair_fixture(tmp_path: Path, broken: str = REPAIR_BROKEN, helper: str = HE
 
 
 def repair_report(tmp_path: Path, app: Path, record: Path) -> tuple[int, dict]:
-    _needs_real_tk()
     out = tmp_path / "repair-report.json"
     r = run(CHECK, "--app", str(app), "--profile", "repair", "--fixture", str(record), "--json", str(out))
     return r.returncode, json.loads(out.read_text(encoding="utf-8"))
@@ -343,14 +343,15 @@ def test_repair_check_fails_the_broken_fixture_and_passes_the_fix(tmp_path):
     (app / "board.py").write_text(REPAIR_GOOD, encoding="utf-8")
     code, rep = repair_report(tmp_path, app, record)
     assert code == 0, rep
-    assert set(rep["checks"]) == {"compile", "kept", "probe"}
-    assert "1 classes built" in rep["checks"]["probe"]["detail"]
+    assert set(rep["checks"]) == {"compile", "kept", "names"}
+    assert "every name is bound" in rep["checks"]["names"]["detail"]
 
 
 @pytest.mark.parametrize("change,check,needle", [
-    (lambda t: t.replace("self.cells[i] = self.turn", "self_cells[i] = self.turn"), "probe", "NameError"),
+    (lambda t: t.replace("self.cells[i] = self.turn", "self_cells[i] = self.turn"), "names",
+     "undefined name self_cells"),
     (lambda t: t.replace("self.buttons[i].config(text=self.turn)", "self.buttonz[i].config(text=self.turn)"),
-     "probe", "AttributeError"),
+     "names", "reads self.buttonz"),
     (lambda t: t.replace("    def reset(self):", "    def _gone(self):"), "kept", "lost Board.reset"),
     (lambda t: t.split("def main")[0].replace("\n\n\n", "\n"), "kept", "lost main"),
     (lambda t: t.replace("            self.cells[i] = self.turn\n            self.buttons[i].config(text=self.turn)\n"
@@ -500,7 +501,7 @@ def test_run_step_timeout_stops_servers_before_the_kill(tmp_path, monkeypatch):
     assert order == ["stop", "kill"]
 
 
-def test_repair_check_ignores_prose_in_docstrings_and_stops_endless_methods(tmp_path):
+def test_repair_check_ignores_prose_in_docstrings_and_never_runs_the_code(tmp_path):
     doc = '    """A board.\n\n    class methods are not used here.\n    """\n'
     broken = REPAIR_BROKEN.replace("class Board:\n", "class Board:\n" + doc, 1)
     helper = HELPER + "\r\n\r\nclass Engine:\r\n    def run_loop(self):\r\n        while True:\r\n            pass\r\n"
@@ -508,7 +509,7 @@ def test_repair_check_ignores_prose_in_docstrings_and_stops_endless_methods(tmp_
     (app / "board.py").write_text(REPAIR_GOOD.replace("class Board:\n", "class Board:\n" + doc, 1), encoding="utf-8")
     code, rep = repair_report(tmp_path, app, record)
     assert code == 0, rep
-    assert "stopped after 5 s" in rep["checks"]["probe"]["detail"]
+    assert rep["checks"]["names"]["pass"] is True
 
 
 def _events_report(tmp_path: Path, rows: list[dict]) -> dict:
@@ -833,6 +834,31 @@ TCL_CALLS = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop
                          "    root.call('tk', 'scaling', 1.5)\n    board(root)\n    root.mainloop()\n")
 
 
+AFTER_BUILD = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                           "    root = tk.Tk()\n    root.after(0, lambda: board(root))\n    root.mainloop()\n")
+IDLE_BUILD = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                          "    root = tk.Tk()\n    root.after_idle(board, root)\n    root.mainloop()\n")
+WAIT_LOOP = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                         "    root = tk.Tk()\n    board(root)\n    clicked = tk.IntVar(root, -1)\n"
+                         "    while True:\n        root.wait_variable(clicked)\n")
+QUIET_ERRORS = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                            "    import json\n    from tkinter import messagebox, simpledialog\n    root = tk.Tk()\n"
+                            "    try:\n        root.iconbitmap('tictactoe.ico')\n    except tk.TclError:\n        pass\n"
+                            "    try:\n        scores = json.load(open('scores.json'))\n    except (OSError, ValueError):\n"
+                            "        scores = {}\n    try:\n        from ctypes import windll\n"
+                            "        windll.shcore.SetProcessDpiAwareness(1)\n    except (ImportError, AttributeError, OSError):\n"
+                            "        pass\n    if not messagebox.askyesno('Tic-tac-toe', 'Start a new game?'):\n"
+                            "        raise SystemExit\n    name = simpledialog.askstring('Player', 'Your name?', parent=root)\n"
+                            "    if not name:\n        raise SystemExit\n    board(root)\n    root.mainloop()\n")
+
+UPDATE_LOOP = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                           "    import time\n    root = tk.Tk()\n    board(root)\n    while True:\n"
+                           "        root.update()\n        time.sleep(0.01)\n")
+ASK_ON_BOARD = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                            "    from tkinter import messagebox\n    root = tk.Tk()\n    board(root)\n"
+                            "    messagebox.askokcancel('Tic-tac-toe', 'Quit?')\n")
+
+
 CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).replace(
     "def main():", "def board(root):\n    import tkinter as tk\n\n    class Cell(tk.Button):\n"
     "        def __init__(self, master, i):\n            super().__init__(master, width=4)\n"
@@ -841,7 +867,8 @@ CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).repla
 
 
 @pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS,
-                                  CELL_ITEMS])
+                                  CELL_ITEMS, AFTER_BUILD, IDLE_BUILD, WAIT_LOOP, QUIET_ERRORS, UPDATE_LOOP,
+                                  ASK_ON_BOARD])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -888,6 +915,29 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    root = tk.Tk()\n    tk.Label(root, text='Tic-tac-toe')\n    root.mainloop()\n"),
      "gui", "no widget placed"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    root = tk.Tk()\n    messagebox.askyesno('Start', 'Go first?')\n"
+                  "    board(root)\n    undefined_footer(root)\n    root.mainloop()\n"), "gui", "NameError"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    from tkinter.simpledialog import SimpleDialog\n    root = tk.Tk()\n"
+                  "    SimpleDialog(root, text='Go first?', buttons=['Yes', 'No'], default=0).go()\n"
+                  "    undefined_board(root)\n    root.mainloop()\n"), "gui", "NameError"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    root = tk.Tk()\n    frame = tk.Frame(root)\n    board(frame)\n    root.mainloop()\n"),
+     "gui", "no widget placed"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    root = tk.Tk()\n    root.withdraw()\n    board(root)\n    root.mainloop()\n"),
+     "gui", "no widget placed"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    root = tk.Tk()\n    tk.Label(root, text='status').pack()\n    try:\n        undefined_board(root)\n"
+                  "    except Exception as exc:\n        print(exc)\n    root.mainloop()\n"),
+     "gui", "the program caught NameError"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    root = tk.Tk()\n    board(root)\n    root.after(10, lambda: root.cpu_turn())\n    root.mainloop()\n"),
+     "gui", "a callback raised AttributeError"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    while messagebox.askyesno('Tic-tac-toe', 'Play?'):\n"
+                  "        pass\n"), "gui", "10 dialogs asked"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
     (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
 ])
@@ -1027,7 +1077,7 @@ class Board(tk.Frame):
 
 
 @pytest.mark.parametrize("typo,ok", [("", True), ("label", False), ("refresh", False), ("frame", False)])
-def test_repair_probe_catches_a_missing_attribute_on_a_widget_subclass(tmp_path, typo, ok):
+def test_repair_names_catches_a_missing_attribute_on_a_widget_subclass(tmp_path, typo, ok):
     broken = WIDGET_GOOD.replace("def reset(self):", "def reset(self)")
     fixed = {"": WIDGET_GOOD,
              "label": WIDGET_GOOD.replace("self.status_label.config", "self.status_lable.config"),
@@ -1036,9 +1086,10 @@ def test_repair_probe_catches_a_missing_attribute_on_a_widget_subclass(tmp_path,
     _, app, record = repair_fixture(tmp_path, broken=broken)
     (app / "board.py").write_text(fixed, encoding="utf-8")
     _, rep = repair_report(tmp_path, app, record)
-    probe = rep["checks"]["probe"]
-    assert probe["pass"] is ok, probe
-    assert ("1 classes built" if ok else "AttributeError") in probe["detail"]
+    names = rep["checks"]["names"]
+    assert names["pass"] is ok, names
+    assert ("every name is bound" if ok else {"": "", "label": "self.status_lable", "refresh": "self.refrsh",
+                                              "frame": "self.label"}[typo]) in names["detail"]
 
 
 @pytest.mark.parametrize("trim,ok,unseen,undetermined", [
@@ -1119,11 +1170,11 @@ class Log(scrolledtext.ScrolledText):
 """
 
 
-def test_repair_probe_knows_the_attributes_of_dialog_and_scrolledtext_subclasses(tmp_path):
+def test_repair_names_knows_the_attributes_of_dialog_and_scrolledtext_subclasses(tmp_path):
     _, app, record = repair_fixture(tmp_path, broken=DIALOGS.replace("def hide(self):", "def hide(self)"))
     (app / "board.py").write_text(DIALOGS, encoding="utf-8")
     _, rep = repair_report(tmp_path, app, record)
-    assert rep["checks"]["probe"]["pass"] is True, rep["checks"]["probe"]
+    assert rep["checks"]["names"]["pass"] is True, rep["checks"]["names"]
 
 
 def test_run_worker_death_written_after_the_mark_is_errored(tmp_path):
@@ -1205,23 +1256,25 @@ def test_check_a_judge_that_crashes_reports_an_error_not_a_fail(tmp_path, monkey
     _, app, record = repair_fixture(tmp_path)
 
     def boom(*a):
-        raise RuntimeError("probe broke")
-    monkeypatch.setattr(check, "check_probe", boom)
+        raise RuntimeError("names broke")
+    monkeypatch.setattr(check, "check_names", boom)
     out = tmp_path / "rep.json"
     got = check.main(["--app", str(app), "--profile", "repair", "--fixture", str(record), "--json", str(out)])
     rep = json.loads(out.read_text(encoding="utf-8"))
-    assert got == 2 and rep["pass"] is None and rep["checks"]["probe"]["pass"] is None, rep
-    assert "RuntimeError: probe broke" in rep["checks"]["probe"]["detail"]
+    assert got == 2 and rep["pass"] is None and rep["checks"]["names"]["pass"] is None, rep
+    assert "RuntimeError: names broke" in rep["checks"]["names"]["detail"]
     assert rep["checks"]["compile"]["pass"] is False
 
 
 
-def _probe(tmp_path: Path, code: str) -> dict:
-    """The probe check of a repair whose fixture is *code* plus a def that does not compile."""
-    _, app, record = repair_fixture(tmp_path, broken=code + "\n\ndef broken(:\n    pass\n")
+def _names(tmp_path: Path, code: str, fixture: str | None = None) -> dict:
+    """The names check of a repair whose fixture is *fixture* (default *code*) plus a def that
+    does not compile, repaired to *code*."""
+    _, app, record = repair_fixture(tmp_path, broken=(code if fixture is None else fixture)
+                                    + "\n\ndef broken(:\n    pass\n")
     (app / "board.py").write_text(code + "\n\ndef broken():\n    pass\n", encoding="utf-8")
     _, rep = repair_report(tmp_path, app, record)
-    return rep["checks"]["probe"]
+    return rep["checks"]["names"]
 
 
 TKH = "import tkinter as tk\nfrom tkinter import simpledialog, ttk\n\n\n"
@@ -1241,10 +1294,22 @@ TKH = "import tkinter as tk\nfrom tkinter import simpledialog, ttk\n\n\n"
           "    def body(self, master):\n        self.e = tk.Entry(master)\n        return self.e\n",
     TKH + "class View(tk.Frame):\n    def draw(self):\n        self.canvas.delete('all')\n\n"
           "    def build(self):\n        self.canvas = tk.Canvas(self)\n",
+    TKH + "class App(tk.Tk):\n    def __init__(self):\n        super().__init__()\n        self.title('T')\n\n"
+          "    def draw(self):\n        self.canvas.delete('all')\n        self.after(10, self.draw)\n\n"
+          "    def build(self):\n        self.canvas = tk.Canvas(self)\n",
+    TKH + "class StatusBar(tk.Frame):\n    def __init__(self, parent):\n        super().__init__(parent)\n"
+          "        self.app = parent\n        self.label = tk.Label(self)\n\n"
+          "    def refresh(self):\n        self.label.config(text=self.app.game.status())\n",
+    TKH + "class TicTacToeGUI:\n    def __init__(self):\n        self.turn = 'X'\n\n    def run(self):\n"
+          "        self.root = tk.Tk()\n        self.build()\n        self.root.mainloop()\n\n    def build(self):\n"
+          "        self.status = tk.Label(self.root, text='X to move')\n        self.status.pack()\n",
+    TKH + "from tkinter import filedialog\n\n\nclass App(tk.Frame):\n    def load(self):\n"
+          "        path = filedialog.askopenfilename()\n        return path.lower().endswith('.json')\n",
+    TKH + "import random\n\n\nclass Bot:\n    def pick(self, cells):\n        return random.choice(cells)\n",
 ])
-def test_repair_probe_passes_correct_tkinter_code(tmp_path, code):
-    probe = _probe(tmp_path, code)
-    assert probe["pass"] is True, probe
+def test_repair_names_passes_correct_tkinter_code(tmp_path, code):
+    names = _names(tmp_path, code)
+    assert names["pass"] is True, names
 
 
 @pytest.mark.parametrize("code,needle", [
@@ -1255,11 +1320,25 @@ def test_repair_probe_passes_correct_tkinter_code(tmp_path, code):
     (TKH + "class Board:\n    def __init__(self, master=None):\n        self.master = master\n\n"
            "    def build(self):\n        self.b = tk.Buton(self.master, text='x')\n", "Buton"),
     (TKH + "class View(tk.Frame):\n    def draw(self):\n        self.canvas.delete('all')\n\n"
-           "    def build(self):\n        self.canvass = tk.Canvas(self)\n", "canvas"),
+           "    def build(self):\n        self.canvass = tk.Canvas(self)\n", "reads self.canvas,"),
+    (TKH + "class BoardView(tk.Frame):\n    def __init__(self, root_window):\n        super().__init__(root_window)\n\n"
+           "    def reset(self):\n        undefined_helper(self)\n", "undefined_helper"),
+    (TKH + "import enum\n\n\nclass Mark(enum.Enum):\n    X = 'X'\n    O = 'O'\n\n"
+           "    def other(self):\n        return Mark.O if self is Mark.X else Mark.X if helper() else None\n", "helper"),
+    (TKH + "from tkinter import messagebox\n\n\ndef done():\n    messagebox.showinf('T', 'done')\n", "showinf"),
+    (TKH + "from tkinter.messagebox import askyesnoo\n", "askyesnoo"),
+    (TKH + "class Grid(tk.Frame):\n    def cells(self):\n        return self.winfo_childen()\n", "winfo_childen"),
 ])
-def test_repair_probe_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, code, needle):
-    probe = _probe(tmp_path, code)
-    assert probe["pass"] is False and needle in probe["detail"], probe
+def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, code, needle):
+    names = _names(tmp_path, code, fixture=TKH)
+    assert names["pass"] is False and needle in names["detail"], names
+
+
+def test_repair_names_leaves_out_a_problem_the_fixture_already_had(tmp_path):
+    code = TKH + "class Bot:\n    def pick(self, cells):\n        return random.choice(cells)\n"
+    assert _names(tmp_path, code)["pass"] is True
+    (tmp_path / "b").mkdir()
+    assert _names(tmp_path / "b", code, fixture=TKH + "import random\n" + code[len(TKH):])["pass"] is False
 
 
 @pytest.mark.parametrize("broken,fix", [
@@ -1286,6 +1365,25 @@ def test_repair_kept_reads_lines_inside_brackets_as_one_statement(tmp_path, brok
 def test_repair_kept_sees_a_change_after_a_continuation_line(tmp_path, broken, fixed, needle):
     kept = _kept(tmp_path, broken, fixed)
     assert kept["pass"] is False and needle in kept["detail"], kept
+
+
+UNCLOSED = 'def a():\n    print("hi"\n\ndef b():\n    return 1\n\nclass C:\n    def m(self):\n        return 2\n'
+CONFIG = "CONFIG = dict(a=1\n\n" + "".join(f"def f{i}(x):\n    return x + {i}\n\n" for i in range(12))
+FSTRING = "def label(d):\n    return f\"{d[\"(\"]}\"\n\n\ndef keep():\n    return 1\n\n\ndef broken(:\n    pass\n"
+
+
+@pytest.mark.parametrize("broken,fixed,ok,needle", [
+    (UNCLOSED, UNCLOSED.replace('print("hi"', 'print("hi")'), True, ""),
+    (UNCLOSED, UNCLOSED.replace('print("hi"', 'print("hi")').replace("def b():\n    return 1\n", "def b():\n    return 2\n"),
+     False, "changed b"),
+    (CONFIG, CONFIG.replace("dict(a=1\n", "dict(a=1)\n"), True, ""),
+    (CONFIG, CONFIG.replace("dict(a=1\n", "dict(a=1)\n").replace("def f5(x):\n    return x + 5\n\n", ""), False, "lost f5"),
+    (FSTRING, FSTRING.replace("def broken(:", "def broken():"), True, ""),
+    (FSTRING, FSTRING.replace("def broken(:", "def broken():").replace("return 1", "return 2"), False, "changed keep"),
+])
+def test_repair_kept_reads_a_fixture_with_an_unclosed_bracket_or_a_nested_fstring(tmp_path, broken, fixed, ok, needle):
+    kept = _kept(tmp_path, broken, fixed)
+    assert kept["pass"] is ok and needle in kept["detail"], kept
 
 
 def _read_rows(output: str, edit_old: str, trim: bool | None) -> list[dict]:
@@ -1358,6 +1456,22 @@ def test_events_a_read_after_an_unnoticed_change_credits_what_it_showed(tmp_path
             {"type": "final", "success": True}]
     ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"app.py": fixture}, "")
     assert ok is True and stats["unseen"] == 0, detail
+
+
+@pytest.mark.parametrize("feedback,ok", [(True, True), (False, False)])
+def test_events_the_goal_loop_feedback_counts_as_seen(tmp_path, feedback, ok):
+    line = '            raise ValueError("bad move")'
+    assert line in GOOD
+    rows = [{"type": "turn", "turn": 1}]
+    if feedback:
+        rows.append({"type": "goal_feedback", "text": "The check failed:\n  File \"tic_tac_toe.py\", line 9\n" + line + "\n"})
+    rows += [{"type": "turn", "turn": 2},
+             {"type": "tool_call", "tool": "edit_file",
+              "args": {"path": "tic_tac_toe.py", "old": line, "new": line.replace("bad", "illegal")}},
+             {"type": "tool_result", "tool": "edit_file", "ok": True, "output": "ok"},
+             {"type": "final", "success": True}]
+    events = _events_report(tmp_path, rows)
+    assert events["pass"] is ok, events
 
 
 def test_events_an_edit_across_grep_context_groups_counts_as_seen(tmp_path):
@@ -1437,31 +1551,61 @@ def test_run_resolves_a_relative_source(tmp_path, monkeypatch):
     assert seen and Path(seen[0]).is_absolute() and Path(seen[0]) == (tmp_path / "src").resolve()
 
 
-SHOW_WINDOWS = """import tkinter as tk
+SHOW_WINDOWS = """import sys, tkinter as tk, tkinter.dialog
+from tkinter import colorchooser, filedialog, messagebox, simpledialog
 root = tk.Tk()
-tk.Label(root, text="x").pack()
-root.eval("tk::PlaceWindow . center")
-root.deiconify()
-root.tk.call("wm", "deiconify", root._w)
-root.tk.eval("wm deic .")
-root.wm_state("normal")
-root.tk.eval("wm stat . normal")
-top = tk.Toplevel(root)
-top.tk.call("wm", "state", top._w, "normal")
-top.iconify()
+out = {}
+root.eval("tk::PlaceWindow . center"); root.deiconify(); root.tk.call("wm", "d", "."); root.tk.eval("wm deic .")
+root.wm_state("normal"); root.tk.eval("wm stat . zoomed"); root.iconify(); root.tk.call("wm", "iconi", ".")
+out["recorded"] = root.state()
+top = tk.Toplevel(root); top.tk.call("wm", "state", top._w, "normal")
+root.tk.eval("toplevel .tcltop"); root.tk.call("wm", "deiconify", ".tcltop")
+f = tk.Frame(root); root.tk.call("wm", "manage", f._w)
+m = tk.Menu(root, tearoff=1); m.add_command(label="a")
+m.post(10, 10); m.tk_popup(10, 10); root.tk.eval(m._w + " post 5 5"); root.tk.eval("tk_popup %s 1 1" % m._w); m.invoke(0)
+if sys.argv[1] == "py":
+    out["dialogs"] = (messagebox.askyesno("q", "q?"), filedialog.askopenfilename(), colorchooser.askcolor(),
+                      tkinter.dialog.Dialog(root, title="t", text="x", bitmap="", default=1, strings=("a", "b")).num,
+                      simpledialog.askstring("n", "name?", parent=root), simpledialog.askinteger("n", "n?", parent=root))
+else:
+    out["dialogs"] = (root.tk.call("tk_messageBox", "-message", "hi", "-type", "yesno"), root.tk.eval("tk_getOpenFile"),
+                      root.tk.eval("tk_chooseDirectory"), root.tk.call("tk_dialog", ".d", "T", "Quit?", "", 0, "Yes", "No"),
+                      str(root.tk.call("tk", "fontchooser", "show")))
+root.bell(); root.focus_force(); top.grab_set()
 root.update_idletasks()
-print([(w.state(), w.winfo_ismapped()) for w in (root, top)])
+tops = [w for w in root.tk.splitlist(root.tk.eval("winfo children .")) if root.tk.eval("winfo toplevel " + w) == w]
+out["shown"] = sorted(w for w in [".", *tops] if root.tk.call("winfo", "ismapped", w)
+                      or (root.tk.call("winfo", "class", w) != "Menu" and root.tk.call("::_s1_wm", "state", w) != "withdrawn"))
+print(out, flush=True)
+tk.Label(root, text="x").pack()
+root.wait_variable(tk.IntVar(root))
 """
 
 
-@pytest.mark.parametrize("window", ["gui", "probe"])
-def test_real_tk_keeps_every_window_unseen(tmp_path, window):
+@pytest.mark.parametrize("dialogs,answers", [
+    ("py", (True, "", (None, None), 1, "Player", 1)),
+    ("tcl", ("yes", "", "", 0, "")),
+])
+def test_real_tk_keeps_every_window_unseen_and_answers_every_dialog(tmp_path, dialogs, answers):
     _needs_real_tk()
     script = tmp_path / "show.py"
-    script.write_text(SHOW_WINDOWS if window == "probe" else SHOW_WINDOWS + "root.mainloop()\n", encoding="utf-8")
+    script.write_text(SHOW_WINDOWS, encoding="utf-8")
     (tmp_path / "w").mkdir()
-    r = _headless_module().run_headless(script, [], cwd=tmp_path / "w", timeout=30, window=window)
-    assert "[('withdrawn', 0), ('withdrawn', 0)]" in r.stdout, (r.returncode, r.stdout, r.stderr[-400:])
+    r = _headless_module().run_headless(script, [dialogs], cwd=tmp_path / "w", timeout=60, window="gui")
+    assert r.returncode == 3 and r.stdout.strip(), (r.returncode, r.stdout, r.stderr[-600:])
+    out = ast.literal_eval(r.stdout.strip().splitlines()[-1])
+    assert out == {"recorded": "iconic", "dialogs": answers, "shown": []}, out
+
+
+def test_real_tk_keeps_a_window_unseen_when_tk_is_loaded_later(tmp_path):
+    _needs_real_tk()
+    script = tmp_path / "late.py"
+    script.write_text("import tkinter\nt = tkinter.Tcl()\nprint(t.eval('expr 1+1'))\nt.loadtk()\n"
+                      "t.tk.call('wm', 'deiconify', '.')\nt.tk.call('update', 'idletasks')\n"
+                      "print(t.tk.call('::_s1_wm', 'state', '.'), t.tk.call('winfo', 'ismapped', '.'))\n", encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    r = _headless_module().run_headless(script, [], cwd=tmp_path / "w", timeout=60, window="gui")
+    assert r.stdout.split() == ["2", "withdrawn", "0"], (r.returncode, r.stdout, r.stderr[-600:])
 
 
 def test_check_reports_an_error_when_the_real_tkinter_cannot_start(tmp_path, monkeypatch):
