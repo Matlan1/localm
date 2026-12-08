@@ -1374,6 +1374,7 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
      "    def show(self):\n        self.lbl2.pack()\n", False),
     ("from typing import NamedTuple\n\n\nclass P(NamedTuple):\n    x: int\n\n    def f(self):\n        return self.y\n", False),
     ("import os.path\n\n\ndef f():\n    return os.path.joinn('a')\n", False),
+    ("import tkinter\n\n\ndef f():\n    tkinter.sys.exitt(0)\n", False),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")
