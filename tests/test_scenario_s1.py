@@ -47,6 +47,12 @@ class Game:
         self.move(random.choice([i for i, v in enumerate(self.board) if v is None]))
 
 
+def board(root):
+    import tkinter as tk
+    for i in range(9):
+        tk.Button(root, text=" ", width=4).grid(row=i // 3, column=i % 3)
+
+
 def main():
     if "--cpu-vs-cpu" in sys.argv:
         g = Game()
@@ -56,6 +62,7 @@ def main():
         return
     import tkinter as tk
     root = tk.Tk()
+    board(root)
     root.mainloop()
 
 
@@ -385,7 +392,7 @@ def _cli(body: str) -> str:
     (GOOD.replace('    if "--cpu-vs-cpu" in sys.argv:\n',
                   '    if "--cpu-vs-cpu" in sys.argv:\n        try:\n            import tkinter\n            tkinter.Tk()\n'
                   '        except BaseException:\n            pass\n'), "game", "called tkinter"),
-    (GOOD.replace("    import tkinter as tk\n    root = tk.Tk()\n    root.mainloop()\n", "    print('no gui')\n"),
+    (GOOD.replace("    import tkinter as tk\n    root = tk.Tk()\n    board(root)\n    root.mainloop()\n", "    print('no gui')\n"),
      "gui", "opened no window"),
     (GOOD.replace("class Game:", 'class Game:\n    pass\n\n\nclass Game:', 1)
          .replace('        self.turn = "X"\n', '        self.turn = "X"\n        self.var = tk.StringVar()\n', 1)
@@ -790,7 +797,7 @@ STAR_GUI = GOOD.replace("import random\n", "import random\nfrom tkinter import *
              "        self.grid(sticky=N + S + E + W)\n        self.label = Label(self, text='hi')\n"
              "        self.label.pack(side=LEFT, padx=5 * 2)\n        self.size = self.winfo_width() // 3\n\n\n"
              "def main():", 1) \
-    .replace("    import tkinter as tk\n    root = tk.Tk()\n    root.mainloop()\n",
+    .replace("    import tkinter as tk\n    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
              "    import tkinter as tk\n    order = {tk.LEFT: 0, tk.RIGHT: 1}[tk.LEFT]\n"
              "    root = Tk()\n    App(root).grid(row=order)\n    root.mainloop()\n")
 NESTED = GOOD.replace("def main():", "class FastGame(Game):\n    def cpu_move(self):\n        super().cpu_move()\n\n\n"
@@ -799,16 +806,16 @@ NESTED = GOOD.replace("def main():", "class FastGame(Game):\n    def cpu_move(se
 
 SELF_NAMED = GOOD.replace("    def cpu_move(self):\n        self.move(", "    def cpu_move(game):\n        game.move(") \
     .replace("for i, v in enumerate(self.board) if v is None]))", "for i, v in enumerate(game.board) if v is None]))")
-MODAL_LOOP = GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+MODAL_LOOP = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                           "    from tkinter import simpledialog\n    root = tk.Tk()\n    kind = None\n"
                           "    while kind not in ('human', 'cpu'):\n"
                           "        kind = simpledialog.askstring('Player', 'human or cpu?', parent=root)\n"
-                          "    root.mainloop()\n")
+                          "    board(root)\n    root.mainloop()\n")
 
 
-TCL_CALLS = GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+TCL_CALLS = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                          "    root = tk.Tk()\n    root.eval('tk::PlaceWindow . center')\n"
-                         "    root.call('tk', 'scaling', 1.5)\n    root.mainloop()\n")
+                         "    root.call('tk', 'scaling', 1.5)\n    board(root)\n    root.mainloop()\n")
 
 
 @pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS])
@@ -821,24 +828,24 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     (_cli("class Sim:\n    def cpu_move(self):\n        pass\n    def winner(self):\n        return 'X'\n"
           "    def is_draw(self):\n        return False\ns = Sim()\nfor _ in range(5):\n    s.cpu_move()\n"
           "print('RESULT: X')\n"), "game", "cpu_move was called 0 times"),
-    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n    undefined_name.build(root)\n"
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n", "    root = tk.Tk()\n    undefined_name.build(root)\n"
                   "    root.mainloop()\n"), "gui", "NameError"),
-    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n"), "gui", "opened no window"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n", "    root = tk.Tk()\n"), "gui", "opened no window"),
     (GOOD.replace("def main():", "class App(tk.Frame):\n    def __init__(self, master):\n"
                   "        super().__init__(master)\n        self.status_lable.grid()\n\n\ndef main():", 1)
          .replace("import random\n", "import random\nimport tkinter as tk\n", 1)
-         .replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n    App(root)\n    root.mainloop()\n"),
+         .replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n", "    root = tk.Tk()\n    App(root)\n    root.mainloop()\n"),
      "gui", "status_lable"),
-    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    from tkinter import messagebox\n    try:\n        root = tk.Tk()\n        undefined_builder(root)\n"
                   "        root.mainloop()\n    except Exception as exc:\n        messagebox.showerror('Error', str(exc))\n"),
      "gui", "opened no window"),
-    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    from tkinter import messagebox\n    try:\n        root = tk.Tk()\n        undefined_builder(root)\n"
                   "        root.mainloop()\n    except Exception as exc:\n"
                   "        messagebox.askretrycancel('Error', str(exc))\n"),
      "gui", "opened no window"),
-    (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    from tkinter import messagebox\n    messagebox.showinfo('Tic-tac-toe', 'Coming soon')\n"),
      "gui", "opened no window"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),

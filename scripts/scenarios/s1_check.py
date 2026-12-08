@@ -23,8 +23,10 @@ Profile `game` (default) adds, each of which can fail on its own:
             occupied square and `move()` after the game was won raise ValueError; every
             `cpu_move()` fills exactly one empty square with the mark of the player to move,
             and a game played by `cpu_move()` alone ends after 5 to 9 calls;
-  gui       `python <file>` with no arguments builds its window without an error and reaches
-            the event loop (`mainloop()`, `update()` or `wait_window()`) within 30 s;
+  gui       `python <file>` with no arguments, on the real tkinter with every window kept
+            unseen, builds its window without an error and reaches the event loop
+            (`mainloop()`, `update()` or `wait_window()`, or a dialog that asks the user) with a
+            widget placed on a window, within 30 s (see _headless.py, window "gui");
   game      `python <file> --cpu-vs-cpu` run --runs times: each run exits 0 within 30 s, makes
             no tkinter call at all (any call counts as a window and ends the run), prints
             exactly one line `RESULT: X|O|DRAW`, calls `cpu_move` (defined in the file) of a
@@ -39,14 +41,22 @@ Profile `repair` (needs --fixture) adds:
             paired; one that compiled on its own in the fixture is unchanged (same AST, and
             the same decorators when its single-line decorators compile); one that did not
             keeps at least 90% of its code lines;
-  probe     each fixture file imports with tkinter stood in, every class whose __init__ takes
-            at most one argument is built around a stand-in widget, and every public method
-            runs (no-argument methods once, one-argument methods with 0 to 8, each call given
-            5 s); a NameError or AttributeError anywhere fails it.
+  probe     each fixture file imports on the real tkinter with every window kept unseen
+            (_headless.py, window "probe"); every class it defines that no other class of it
+            derives from, and whose constructor needs at most one argument, is built (a
+            parameter named like a master widget gets a hidden root window, any other needed
+            one a stand-in that accepts everything); every public method it has from the
+            file's classes runs (no-argument methods once, one-argument methods with 0 to 8,
+            and once with an event when each of those failed on its argument; each call given
+            5 s). A NameError, or an AttributeError that is not about an argument the probe
+            passed, fails it; a call whose AttributeError is about the instance itself runs
+            again after every other method, and fails it only if it fails again.
 
 Probe scripts run from a temporary folder beside --app, never inside it.
 Prints one line per check and a JSON report (to --json when given). Exit 0 when every check
-passes, 1 when any fails, 2 on a usage error.
+passes, 1 when any fails (a --file missing from --app fails a `file` check), 2 on a usage
+error or when the judge itself fails (a check that raises, or the real tkinter cannot start
+here: no display); such a check is reported as ERROR.
 """
 from __future__ import annotations
 
@@ -60,6 +70,7 @@ import keyword
 import math
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -69,12 +80,19 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _headless import WINDOW_EXIT, run_headless  # noqa: E402
+from _headless import (  # noqa: E402
+    EMPTY_EXIT,
+    EMPTY_LINE,
+    NO_DISPLAY_EXIT,
+    NO_DISPLAY_LINE,
+    WINDOW_EXIT,
+    WINDOW_LINE,
+    run_headless,
+)
 
 TK_NAMES = {"tk", "tkinter", "ttk", "messagebox", "Tk", "Toplevel"}
 CUT_MARK = "characters not shown here"
 EDIT_TOOLS = ("edit_file", "edit_files", "patch_file", "search_replace")
-WINDOW_LINE = "HEADLESS: a window was opened"
 
 _RULES_PROBE = r'''
 import importlib.util, sys, tkinter
@@ -164,12 +182,41 @@ except BaseException as exc:
     out["faults"].append("import: %s: %s" % (type(exc).__name__, exc))
     emit(); raise SystemExit(0)
 SKIP = {"mainloop", "run", "quit", "destroy", "exit"}
+MASTER = {"master", "parent", "root", "window", "win", "frame", "container", "toplevel"}
+ROOT = tkinter.Tk()
+class Arg:
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return Arg()
+    def __call__(self, *a, **k): return Arg()
+    def __getitem__(self, key): return Arg()
+    def __iter__(self): return iter(())
+    def __len__(self): return 0
+    def __bool__(self): return False
+    def __int__(self): return 0
+    __index__ = __int__
+    def __float__(self): return 0.0
+    def __str__(self): return ""
 class _Slow(BaseException):
     pass
+def positional(fn):
+    try:
+        ps = list(inspect.signature(fn).parameters.values())
+    except (TypeError, ValueError):
+        return []
+    return [p for p in ps if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
 def required(fn):
-    ps = list(inspect.signature(fn).parameters.values())[1:]
-    return [p for p in ps if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-def call(label, fn, *args):
+    return [p for p in positional(fn)[1:] if p.default is p.empty]
+def event_for(widget):
+    e = tkinter.Event()
+    for name in ("x", "y", "x_root", "y_root", "num", "delta", "state", "keycode", "width", "height"):
+        setattr(e, name, 0)
+    e.char, e.keysym, e.type, e.widget = "", "", "4", widget
+    return e
+def call(label, me, fn, *args):
+    # None when it ran or failed on something not judged; else (kind, text) with kind "fault",
+    # "self" (AttributeError on the instance) or "arg" (AttributeError on an argument passed)
     out["calls"] += 1
     deadline = time.monotonic() + 5
     def tracer(frame, event, arg):
@@ -182,35 +229,71 @@ def call(label, fn, *args):
     except _Slow:
         out["notes"].append("%s did not return within 5 s" % label)
     except (NameError, AttributeError) as exc:
-        out["faults"].append("%s: %s: %s" % (label, type(exc).__name__, exc))
+        text = "%s: %s: %s" % (label, type(exc).__name__, exc)
+        obj = getattr(exc, "obj", None) if isinstance(exc, AttributeError) else None
+        if obj is not None and any(obj is a for a in args):
+            return ("arg", text)
+        if obj is not None and obj is me:
+            return ("self", text)
+        return ("fault", text)
     except SystemExit:
-        out["notes"].append("%s opened a window" % label)
+        out["notes"].append("%s exited" % label)
     except Exception as exc:
         out["notes"].append("%s: %s" % (label, type(exc).__name__))
     finally:
         sys.settrace(None)
-for name, cls in list(vars(mod).items()):
-    if not inspect.isclass(cls) or cls.__module__ != mod.__name__:
-        continue
-    need = required(cls.__init__) if "__init__" in vars(cls) else []
+    return None
+classes = [c for c in vars(mod).values() if inspect.isclass(c) and c.__module__ == mod.__name__]
+bases = {b for c in classes for b in c.__mro__[1:]}
+for cls in classes:
+    name = cls.__name__
+    if cls in bases:
+        out["notes"].append("%s: built through the classes that derive from it" % name); continue
+    params = positional(cls.__init__)[1:]
+    need = [p for p in params if p.default is p.empty]
     if len(need) > 1:
         out["notes"].append("%s: __init__ takes %d arguments, not built" % (name, len(need))); continue
+    args = [ROOT if p.name in MASTER else Arg() for p in need]
+    kwargs = {p.name: ROOT for p in params if p.default is not p.empty and p.name in MASTER}
     try:
-        obj = cls(*([tkinter.Frame()] * len(need)))
+        obj = cls(*args, **kwargs)
     except (NameError, AttributeError) as exc:
+        o = getattr(exc, "obj", None) if isinstance(exc, AttributeError) else None
+        if o is not None and any(o is a for a in args):
+            out["notes"].append("%s(): %s on its argument, not built" % (name, type(exc).__name__)); continue
         out["faults"].append("%s(): %s: %s" % (name, type(exc).__name__, exc)); emit(); continue
     except BaseException as exc:
         out["notes"].append("%s(): %s, not built" % (name, type(exc).__name__)); continue
     out["classes"] += 1
-    methods = sorted((f.__code__.co_firstlineno, m, f) for m, f in vars(cls).items()
-                     if inspect.isfunction(f) and not m.startswith("_") and m not in SKIP)
+    found = {}
+    for k in cls.__mro__:
+        if k in classes:
+            for m, f in vars(k).items():
+                if inspect.isfunction(f) and not m.startswith("_") and m not in SKIP and m not in found:
+                    found[m] = f
+    methods = sorted((f.__code__.co_firstlineno, m, f) for m, f in found.items())
+    again = []
     for _, m, f in methods:
         bound, k = getattr(obj, m), len(required(f))
         if k == 0:
-            call("%s.%s()" % (name, m), bound)
+            tries = [("%s.%s()" % (name, m), ())]
         elif k == 1:
-            for i in range(9):
-                call("%s.%s(%d)" % (name, m, i), bound, i)
+            tries = [("%s.%s(%d)" % (name, m, i), (i,)) for i in range(9)]
+        else:
+            continue
+        results = [(label, a, call(label, obj, bound, *a)) for label, a in tries]
+        if k == 1 and all(r and r[0] == "arg" for _, _, r in results):
+            label = "%s.%s(<event>)" % (name, m)
+            results = [(label, None, call(label, obj, bound, event_for(obj)))]
+        for label, a, r in results:
+            if r and r[0] == "fault":
+                out["faults"].append(r[1])
+            elif r and r[0] == "self":
+                again.append((label, bound, a))
+    for label, bound, a in again:
+        r = call(label, obj, bound, *(a if a is not None else (event_for(obj),)))
+        if r and r[0] in ("fault", "self"):
+            out["faults"].append(r[1])
     emit()
 emit()
 '''
@@ -219,9 +302,11 @@ HEADER_TYPO = re.compile(r"^([ \t]*)([A-Za-z]+)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#
 # The coder's context trim of big result blocks (agent/context.py _compress_results): a block
 # over TRIM_MIN characters keeps its first TRIM_HEAD and last TRIM_TAIL characters.
 TRIM_MIN, TRIM_HEAD, TRIM_TAIL = 6000, 3000, 1000
-# Characters of a read_file block around its file text (result wrapper, path and line tags), and
-# the width of the band around each cut whose lines may or may not have been kept.
-TRIM_WRAP, TRIM_BAND = 100, 150
+# The end of every tool result block (agent/tools/base.py ToolResult.to_xml), and the line the
+# event log puts in place of the middle of a long output (agent/execution.py _event_output).
+RESULT_TAIL = "\n</tool_result>"
+EVENT_CUT = re.compile(r"\n\[\.\.\. (\d+) characters not shown here \.\.\.\]\n")
+NUMBERED = re.compile(r"^(?:\u2192 |  )?[ \t]*(\d+): ?(.*)$")
 LINE_PREFIX = re.compile(r"^(?:\u2192 |  )?[ \t]*\d+: ", re.M)
 GREP_FILE = re.compile(r"^## (.+)$", re.M)
 TRUNC_NOTE = re.compile(r"\[file truncated - lines (\d+)-(\d+) of (\d+) are missing")
@@ -279,10 +364,19 @@ def check_game(app: Path, file_name: str, runs: int) -> tuple[bool, str]:
                   + f"; cpu_move calls per run {min(counts)} to {max(counts)}, one Game each")
 
 
+def _real_tk_or_raise(r: subprocess.CompletedProcess) -> None:
+    """Raise RuntimeError when *r* says the real tkinter could not start (no display)."""
+    if r.returncode == NO_DISPLAY_EXIT and NO_DISPLAY_LINE in r.stderr:
+        raise RuntimeError(next(ln for ln in r.stderr.splitlines() if NO_DISPLAY_LINE in ln))
+
+
 def check_gui(app: Path, file_name: str) -> tuple[bool, str]:
     r = run_headless(app / file_name, [], cwd=app, timeout=30, window="gui")
+    _real_tk_or_raise(r)
     if r.returncode == WINDOW_EXIT and WINDOW_LINE in r.stderr:
         return True, "running it with no arguments builds its window and reaches the event loop"
+    if r.returncode == EMPTY_EXIT and EMPTY_LINE in r.stderr:
+        return False, "running it with no arguments reaches the event loop with no widget placed on any window"
     tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
     return False, f"running it with no arguments opened no window (exit {r.returncode}: {tail[0][:160]})"
 
@@ -345,20 +439,35 @@ def check_no_tk(app: Path, file_name: str) -> tuple[bool, str]:
     return (not used, "Game uses " + ", ".join(sorted(used)) if used else "Game names no tkinter object")
 
 
-def _string_lines(text: str) -> set[int]:
-    """1-based numbers of the lines inside a string literal that spans lines (its first line
-    excluded), found by a scan that knows comments, quotes and backslashes and needs no valid
-    code: a one-line string left open ends at its line's end."""
+def _scan(text: str) -> tuple[set[int], set[int]]:
+    """(string lines, continuation lines) of *text*, by a scan that knows comments, quotes,
+    backslashes and brackets and needs no valid code: the 1-based numbers of the lines inside a
+    string literal that spans lines (its first line excluded), and of the lines that continue a
+    statement (inside an open bracket, or after a line ending in a backslash). A one-line string
+    left open ends at its line's end."""
     inside: set[int] = set()
-    i, n, line = 0, len(text), 1
+    cont: set[int] = set()
+    i, n, line, depth = 0, len(text), 1, 0
     while i < n:
         c = text[i]
         if c == "\n":
             line += 1
+            if depth > 0:
+                cont.add(line)
             i += 1
+        elif c == "\\" and i + 1 < n and text[i + 1] == "\n":
+            line += 1
+            cont.add(line)
+            i += 2
         elif c == "#":
             end = text.find("\n", i)
             i = n if end < 0 else end
+        elif c in "([{":
+            depth += 1
+            i += 1
+        elif c in ")]}":
+            depth = max(0, depth - 1)
+            i += 1
         elif c in "'\"":
             quote = text[i:i + 3] if text[i:i + 3] in ('"""', "'''") else c
             start, j = line, i + len(quote)
@@ -380,21 +489,24 @@ def _string_lines(text: str) -> set[int]:
             i = j
         else:
             i += 1
-    return inside
+    return inside, cont - inside
 
 
-def _decorators(lines: list[str], i: int, indent: str) -> list[str] | None:
-    """AST dumps of the decorators written on single lines above line *i* at *indent* (blank and
-    comment lines between them are skipped); None when they do not compile on their own or the
-    line above them continues an expression (a decorator over several lines)."""
+def _string_lines(text: str) -> set[int]:
+    """The string lines of _scan."""
+    return _scan(text)[0]
+
+
+def _decorators(lines: list[str], i: int, indent: str, cont: set[int]) -> list[str] | None:
+    """AST dumps of the decorators above line *i* (0-based) at *indent*, each a statement that
+    starts with `@` at *indent* and may continue over lines (*cont*: 1-based continuation
+    lines); blank and comment lines between them are skipped. None when they do not compile on
+    their own."""
     k = i
-    while k > 0 and (lines[k - 1].startswith(indent + "@") or not _is_code(lines[k - 1])):
+    while k > 0 and (lines[k - 1].startswith(indent + "@") or k in cont or not _is_code(lines[k - 1])):
         k -= 1
     while k < i and not lines[k].startswith(indent + "@"):
         k += 1
-    above = next((ln for ln in reversed(lines[:k]) if ln.strip()), "")
-    if above.strip()[:1] in (")", "]", "}") or above.rstrip().endswith((",", "(", "[", "{", "\\")):
-        return None
     try:
         tree = ast.parse(textwrap.dedent("\n".join(lines[k:i]) + "\n" + indent + "def _s1_(): pass"))
     except SyntaxError:
@@ -429,14 +541,15 @@ def _header_typo(line: str) -> _Typo | None:
 def _def_blocks(text: str) -> list[dict]:
     """Every def and class in *text* (which need not parse) outside string literals: its class
     path, its code-line count, its AST dump without decorators when its block compiles on its
-    own (else None), and its decorators (see _decorators)."""
+    own (else None), and its decorators (see _decorators). Only a line that starts a statement
+    (see _scan) can open a def, end a block or close a class."""
     text = text.replace("\r\n", "\n")
     lines = text.split("\n")
-    strings = _string_lines(text)
+    strings, cont = _scan(text)
     stack: list[tuple[int, str]] = []
     blocks = []
     for i, line in enumerate(lines):
-        if i + 1 in strings or not _is_code(line):
+        if i + 1 in strings or i + 1 in cont or not _is_code(line):
             continue
         lead = line[:len(line) - len(line.lstrip())]
         indent = len(lead.expandtabs(4))
@@ -447,7 +560,7 @@ def _def_blocks(text: str) -> list[dict]:
             continue
         qual = ".".join([n for _, n in stack] + [m.group(3)])
         j = i + 1
-        while j < len(lines) and not (j + 1 not in strings and _is_code(lines[j])
+        while j < len(lines) and not (j + 1 not in strings and j + 1 not in cont and _is_code(lines[j])
                                       and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
             j += 1
         block = "\n".join(lines[i:j])
@@ -460,7 +573,7 @@ def _def_blocks(text: str) -> list[dict]:
         except (SyntaxError, IndexError, ValueError):
             dump = None
         blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump,
-                       "decorators": _decorators(lines, i, m.group(1))})
+                       "decorators": _decorators(lines, i, m.group(1), cont)})
         if m.group(2) == "class":
             stack.append((indent, m.group(3)))
     return blocks
@@ -545,7 +658,8 @@ def check_probe(app: Path, record: dict) -> tuple[bool, str]:
             if not (app / name).is_file():
                 problems.append(f"{name}: deleted")
                 continue
-            r = run_headless(probe, [str(app / name)], cwd=app, timeout=300, window="raise")
+            r = run_headless(probe, [str(app / name)], cwd=app, timeout=300, window="probe")
+            _real_tk_or_raise(r)
             line = (r.stdout.strip().splitlines() or [""])[-1]
             try:
                 res = json.loads(line)
@@ -628,24 +742,49 @@ def _shown_lines(text: str, args: dict, result_text: str) -> str:
     return "\n".join(lines[n - 1] for n in keep)
 
 
-def _trim_parts(shown: str, path: str, note: int) -> tuple[str, str, str]:
-    """(sure, maybe, gone): the lines of a read slice *shown* (of *path*, followed by a
-    truncation note of *note* characters) that the coder's context trim keeps for sure, that lie
-    across one of its cuts (within TRIM_BAND characters), and that it drops for sure."""
-    head_end = TRIM_HEAD - TRIM_WRAP - len(path)
-    tail_start = len(shown) - (TRIM_TAIL - 30 - note)
-    sure, maybe, gone = [], [], []
-    pos = 0
-    for line in shown.split("\n"):
-        start, end = pos, pos + len(line)
-        pos = end + 1
-        if end <= head_end - TRIM_BAND or start >= tail_start + TRIM_BAND:
-            sure.append(line)
-        elif start >= head_end + TRIM_BAND and end <= tail_start - TRIM_BAND:
-            gone.append(line)
-        else:
-            maybe.append(line)
-    return "\n".join(sure), "\n".join(maybe), "\n".join(gone)
+def _kept(tool: str, ok: bool, logged: str) -> tuple[bool, str, str]:
+    """(big, head, tail) for a tool result whose event output is *logged*: whether its context
+    block is over TRIM_MIN characters, so the coder's context trim may cut it, and the parts of
+    its output the trim keeps either way (empty when not big). The block is the result's
+    `<tool_result>` frame around its whole output, whose length the event log's cut line gives;
+    the frame of a read_file result says `truncated` when the output has a truncation note, and
+    of any other tool is taken at its longest."""
+    trunc = ' truncated="true"' if TRUNC_NOTE.search(logged) or tool != "read_file" else ""
+    head_tag = f'<tool_result name="{tool}" status="{"ok" if ok else "error"}"{trunc}>\n'
+    m = EVENT_CUT.search(logged)
+    head_src, tail_src = (logged[:m.start()], logged[m.end():]) if m else (logged, logged)
+    full = len(head_src) + int(m.group(1)) + len(tail_src) if m else len(logged)
+    if len(head_tag) + full + len(RESULT_TAIL) <= TRIM_MIN:
+        return False, "", ""
+    keep_tail = TRIM_TAIL - len(RESULT_TAIL)
+    return True, head_src[:TRIM_HEAD - len(head_tag)], tail_src[max(0, len(tail_src) - keep_tail):]
+
+
+def _numbered_runs(text: str) -> list[str]:
+    """The numbered lines of *text* (grep and numbered read output: `N: line`, after a
+    `## file` header that starts a new file) joined into runs of consecutive line numbers, one
+    text per run, each line once."""
+    files: list[dict[int, str]] = [{}]
+    for line in text.split("\n"):
+        if GREP_FILE.match(line):
+            files.append({})
+            continue
+        m = NUMBERED.match(line)
+        if m:
+            files[-1].setdefault(int(m.group(1)), m.group(2))
+    runs = []
+    for numbered in files:
+        run: list[str] = []
+        last = None
+        for n in sorted(numbered):
+            if last is not None and n != last + 1:
+                runs.append("\n".join(run))
+                run = []
+            run.append(numbered[n])
+            last = n
+        if run:
+            runs.append("\n".join(run))
+    return runs
 
 
 def check_events(events_path: Path, fixture_files: dict[str, str], task: str) -> tuple[bool, str, dict]:
@@ -655,23 +794,22 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     result adds counts from the next `turn` event on (at once in a log with no turn events).
     A file drifts from its fixture text once an edit tool call or a write_file call names it as
     its path, a search_replace call's glob matches it, or a run_shell command or write_file
-    content mentions its name. A read_file result of a file that has not drifted adds its
-    fixture text (the lines its offset and limit select, minus lines its truncation note says
-    were not shown), since the model receives the whole tool output even where the event log
-    cuts it, and not its logged text; a read_file call with no call_id adds that slice at once.
-    A slice whose block is over TRIM_MIN characters may have been cut by the coder's context
-    trim (see _trim_parts): when the log has `context_trim` events, one naming the call means it
-    was cut (its middle was not seen) and none means it was not; without such events the cut is
-    unknown and only the lines the trim keeps for sure count as seen. Every other tool result
-    adds its logged text, and that text again without the line number prefixes of grep and
-    numbered output; every edit, patch and write adds the text the model wrote. An edit whose
-    replaced text is in no seen text fails the check, unless it is undetermined: it is in a
-    line that may or may not have been shown, an earlier tool result that touched that file was
-    cut in the log (a drifted read_file of it; a result of a call with that file as its path; a
-    result with no fixture file as its path that names the file in a `## name` line or holds
-    one of its lines), or a search_replace call could have changed it. A failed edit tool
-    result (edit_file, edit_files, patch_file, search_replace) fails the check, as does a final
-    event that is not a success."""
+    content mentions its name. A tool result adds its logged text, that text without the line
+    number prefixes of grep and numbered output, and its numbered lines as runs (see
+    _numbered_runs); a read_file result of a file that has not drifted also adds its fixture
+    text (the lines its offset and limit select, minus lines its truncation note says were not
+    shown), since the model receives the whole tool output even where the event log cuts it; a
+    read_file call with no call_id adds that slice at once. A result whose context block is over
+    TRIM_MIN characters may have been cut by the coder's context trim (see _kept): the head and
+    tail the trim keeps are seen; the rest is seen when the log has `context_trim` events and
+    none names the call, not seen when one names it, and undetermined when the log has none.
+    Every edit, patch and write adds the text the model wrote. An edit whose replaced text is
+    in no seen text fails the check, unless it is undetermined: it is in undetermined text, an
+    earlier tool result that touched that file was cut in the log (a drifted read_file of it; a
+    result of a call with that file as its path; a result with no fixture file as its path that
+    names the file in a `## name` line or holds one of its lines), or a search_replace call
+    could have changed it. A failed edit tool result (edit_file, edit_files, patch_file,
+    search_replace) fails the check, as does a final event that is not a success."""
     rows = []
     for raw in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -691,7 +829,8 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     drifted: set[str] = set()
     cut_paths: set[str] = set()
     sr_paths: set[str] = set()
-    stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None}
+    stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None,
+             "trim_unknown": 0}
     unseen_examples: list[str] = []
 
     def shown_later(kind: str, text: str) -> None:
@@ -745,25 +884,26 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
             if isinstance(args.get("content"), str):
                 seen.append(_norm(args["content"]))
         elif kind == "tool_result":
-            text = f"{ev.get('summary') or ''}\n{ev.get('output') or ''}"
+            output = str(ev.get("output") or "")
+            text = f"{ev.get('summary') or ''}\n{output}"
             if tool in EDIT_TOOLS and ev.get("ok") is False:
                 stats["failed_edits"] += 1
+            big, head, tail = _kept(str(tool or ""), ev.get("ok") is not False, output)
+            whole = "seen" if not big or (trim_known and cid not in trimmed) else "maybe" if not trim_known else ""
+            stats["trim_unknown"] += big and not trim_known
+            bare = LINE_PREFIX.sub("", text)
+            pieces = [text, bare, *_numbered_runs(output)]
             rebuilt = False
             if cid in pending_reads:
                 path, args, was_drifted = pending_reads.pop(cid)
                 if ev.get("ok") is not False and not was_drifted:
-                    shown = _shown_lines(fixture_files[path], args, text)
-                    note = TRUNC_NOTE.search(text)
-                    note_len = 200 if note else 0
-                    big = len(shown) + TRIM_WRAP + len(path) + note_len > TRIM_MIN
-                    if big and (not trim_known or cid in trimmed):
-                        sure, edge, gone = _trim_parts(shown, path, note_len)
-                        shown_later("seen", _norm(sure))
-                        shown_later("maybe", _norm(edge if trim_known else edge + "\n" + gone))
-                    else:
-                        shown_later("seen", _norm(shown))
+                    pieces.append(_shown_lines(fixture_files[path], args, text))
                     rebuilt = True
-            bare = LINE_PREFIX.sub("", text)
+            shown_later("seen", _norm(str(ev.get("summary") or "")))
+            for piece in pieces if whole else ():
+                shown_later(whole, _norm(piece))
+            for piece in (head, tail, LINE_PREFIX.sub("", head), LINE_PREFIX.sub("", tail)) if big else ():
+                shown_later("seen", _norm(piece))
             if CUT_MARK in text and not rebuilt:
                 if call_path.get(cid or "") in fixture_files:
                     cut_paths.add(call_path[cid or ""])
@@ -771,9 +911,6 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
                     cut_paths.update(n for n in (_base(f) for f in GREP_FILE.findall(text)) if n in fixture_files)
                     shown_lines = [ln.strip() for ln in bare.split("\n") if len(ln.strip()) > 15]
                     cut_paths.update(n for n, t in fixture_files.items() if any(s in t for s in shown_lines))
-            if not rebuilt:
-                shown_later("seen", _norm(text))
-                shown_later("seen", _norm(bare))
         elif kind == "final":
             stats["final_success"] = bool(ev.get("success"))
     problems = []
@@ -787,6 +924,8 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
         f"{stats['edits']} edits, all from text the model saw"
         + (f" ({stats['undetermined']} undetermined after cut outputs, a possible context trim or "
            "search_replace on the same file)" if stats["undetermined"] else ""))
+    if stats["trim_unknown"]:
+        detail += f"; {stats['trim_unknown']} big result(s) whose context trim the log does not record"
     return (not problems, detail, stats)
 
 
@@ -819,9 +958,6 @@ def main(argv: list[str] | None = None) -> int:
     if args.profile == "repair" and not record.get("files"):
         print("usage: --profile repair needs --fixture with a repair record", file=sys.stderr)
         return 2
-    if args.profile == "game" and not (app / args.file).is_file():
-        print(f"usage: {app / args.file} is not a file", file=sys.stderr)
-        return 2
     if args.runs < 1:
         print("usage: --runs must be at least 1", file=sys.stderr)
         return 2
@@ -831,6 +967,9 @@ def main(argv: list[str] | None = None) -> int:
         checks = [("compile", lambda: check_compile(app)),
                   ("kept", lambda: check_kept(app, record)),
                   ("probe", lambda: check_probe(app, record))]
+    elif not (app / args.file).is_file():
+        report["file"] = args.file
+        checks = [("file", lambda: (False, f"{args.file} is missing from {app}"))]
     else:
         report["file"] = args.file
         checks = [("compile", lambda: check_compile(app)),

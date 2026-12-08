@@ -1,30 +1,42 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Run a Python program with tkinter windows refused, for headless scenario checks.
+"""Run a Python program headless, for scenario checks: tkinter windows refused or kept unseen.
 
-`run_headless(script, args)` starts a child interpreter that installs a stand-in `tkinter`
-package before running *script*: importing tkinter and its submodules works (`from tkinter
-import *` and `from tkinter import messagebox` included), the constants of the real tkinter source (`tk.END`, `tk.N`, ...) are the
-real strings and numbers, any other name in it is a stand-in object that accepts every call,
-attribute, item access and arithmetic, and a class may derive from one (`class App(tk.Frame)`):
-such a class has the attributes of the real class it names and that class's bases (read from
-the real tkinter sources) and raises AttributeError for any other it does not set itself, unless
-a real base defines `__getattr__` (as `Tk` does).
-Creating a window (`Tk()`, `Toplevel()`) writes `HEADLESS: a window was opened` to stderr and
-ends the process at once with exit code 3 (`os._exit`, so no `except` in the program can catch
-it).
+`run_headless(script, args, window=...)` starts a child interpreter that runs *script* with one of
+two tkinter set-ups.
 
-Options:
-  window="raise"   a window raises `SystemExit(3)` instead, for probes that call methods one
-                   by one and must survive a dialog;
-  window="noui"    any call of a tkinter object (a widget, a variable, a message box) counts
-                   as opening a window, since real tkinter builds a default root for it;
-  window="gui"     `Tk()` and `Toplevel()` return a stand-in window the program builds its
-                   widgets on; the window counts as opened (message, exit code 3) only when the
-                   program reaches its event loop (`mainloop()`, `update()` or `wait_window()`
-                   on any tkinter object, `tkinter.mainloop()`, or a dialog that asks the user
-                   (any simpledialog, messagebox, filedialog or colorchooser call whose name does
-                   not start with `show`, or a simpledialog `Dialog`) while no exception is being
-                   handled);
+The stand-in (window="exit", the default, and "noui"): a stand-in `tkinter` package replaces the
+real one. Importing tkinter and its submodules works (`from tkinter import *` and `from tkinter
+import messagebox` included), the constants of the real tkinter source (`tk.END`, `tk.N`, ...)
+are the real strings and numbers, any other name in it is a stand-in object that accepts every
+call, attribute, item access and arithmetic, and a class may derive from one (`class
+App(tk.Frame)`). Creating a window (`Tk()`, `Toplevel()`) writes `HEADLESS: a window was opened`
+to stderr and ends the process at once with exit code 3 (`os._exit`, so no `except` in the
+program can catch it); with window="noui" any call of a tkinter object (a widget, a variable, a
+message box) does the same, since real tkinter builds a default root for it. Setting
+`tkinter._s1_strict[0] = True` makes every later use of a stand-in object raise
+`RuntimeError("tkinter used")`.
+
+The real tkinter (window="gui" and "probe"): the program runs on the real tkinter, so every
+attribute, item access, `isinstance`, Tcl call and error is the real one, and no window is ever
+shown: every `Tk()` and `Toplevel()` is withdrawn as it is made, `deiconify`, `iconify` and a
+`state()` change do nothing, `wait_visibility`, `wait_variable`, `grab_set` and `focus_force`
+return at once, and the dialogs that would block (messagebox, filedialog, colorchooser and
+`tkinter.dialog`) answer None at once without a window. When no window can be made (no display),
+the child writes `HEADLESS: real tkinter cannot start here: <error>` and exits with code 6.
+  window="gui"     the program builds its windows; reaching the event loop (`mainloop()`,
+                   `update()` or `wait_window()` on any widget, `tkinter.mainloop()`) ends it with
+                   `HEADLESS: a window was opened` and exit code 3 when a widget is placed (pack,
+                   grid or place) on a window that is not a simpledialog `Dialog`, else with
+                   `HEADLESS: the event loop was reached with no widget placed on any window` and
+                   exit code 5. A dialog that asks the user (a messagebox call other than an
+                   `ok` box, a file or colour dialog, a simpledialog `Dialog`) also ends it with
+                   exit code 3, the program waiting for the user, when the program has made a
+                   window of its own (not a temporary root), no exception is being handled, and
+                   no exception was caught in the program's own code while that window had no
+                   widget placed; else it answers None and the program goes on.
+  window="probe"   nothing ends the program: the event loop calls return at once, so a probe can
+                   build classes and call their methods one by one.
+
   track_game=True  the child records each call of a `cpu_move` defined in *script* whose
                    first argument is an instance of a class named `Game` (or derived from
                    one), not counting a call
@@ -33,14 +45,15 @@ Options:
                    about (outcome: "X", "O", "DRAW" or None, from `winner()` / `is_draw()` of
                    the last such instance); the result's `game` attribute holds that dict, or
                    None when no report was written.
-Setting `tkinter._s1_strict[0] = True` makes every later use of a stand-in object raise
-`RuntimeError("tkinter used")`. The child and every process it starts run in one group (a job
-object on Windows, a process group elsewhere): a timeout kills the whole group, and anything
-of it still running when `run_headless` returns is killed then. The report file lives in a
-temporary folder beside *cwd*, removed before `run_headless` returns.
+The child and every process it starts run in one group (a job object on Windows, a process group
+elsewhere): a timeout kills the whole group, and anything of it still running when
+`run_headless` returns is killed then. The report file lives in a temporary folder beside *cwd*,
+removed before `run_headless` returns.
 
 `refusal_source()` is the stand-in as a module body, for a `sitecustomize.py` that refuses
-windows in every Python process started with its folder on PYTHONPATH.
+windows in every Python process started with its folder on PYTHONPATH; the real-tkinter set-up
+takes the stand-in out again. `real_tk_available()` says whether the real tkinter can make a
+window here.
 Run as `python _headless.py <script> [args...]` it runs the script under the stand-in and passes
 its output and exit code through.
 """
@@ -56,19 +69,21 @@ from pathlib import Path
 from typing import Any
 
 WINDOW_EXIT = 3
+EMPTY_EXIT = 5
+NO_DISPLAY_EXIT = 6
+WINDOW_LINE = "HEADLESS: a window was opened"
+EMPTY_LINE = "HEADLESS: the event loop was reached with no widget placed on any window"
+NO_DISPLAY_LINE = "HEADLESS: real tkinter cannot start here"
 
 _STANDIN = r'''
 import ast as _s1_ast, importlib.abc, importlib.machinery, os, sys, sysconfig, types
 
 _S1_STRICT = [False]
 _S1_WINDOW = os.environ.get("S1_HEADLESS_WINDOW", "exit")
-_S1_LOOP = ("mainloop", "update", "wait_window")
 
-def _s1_window():
+def _s1_window(*a, **k):
     sys.stderr.write("HEADLESS: a window was opened\n")
     sys.stderr.flush()
-    if _S1_WINDOW == "raise":
-        raise SystemExit(%(code)d)
     sys.stdout.flush()
     os._exit(%(code)d)
 
@@ -76,103 +91,15 @@ def _s1_check():
     if _S1_STRICT[0]:
         raise RuntimeError("tkinter used")
 
-def _s1_loop(*a, **k):
-    _s1_check()
-    _s1_window()
-
 def _s1_attr(name):
     if name.startswith("__"):
         raise AttributeError(name)
     _s1_check()
-    if _S1_WINDOW == "gui" and name in _S1_LOOP:
-        return _s1_loop
     return _Any()
 
-def _s1_source(name):
-    """The parsed source of the real module *name* (None when it is not there)."""
-    base = os.path.join(sysconfig.get_paths()["stdlib"], *name.split("."))
-    for path in (base + ".py", os.path.join(base, "__init__.py")):
-        try:
-            with open(path, encoding="utf-8") as fh:
-                return _s1_ast.parse(fh.read())
-        except (OSError, SyntaxError, ValueError):
-            continue
-    return None
-
-_S1_MODULES = ("tkinter", "tkinter.ttk", "tkinter.simpledialog", "tkinter.scrolledtext", "tkinter.font",
-               "tkinter.commondialog", "tkinter.dialog", "tkinter.filedialog", "tkinter.colorchooser",
-               "tkinter.messagebox")
-_S1_TABLE = []
-
-def _s1_dotted(node):
-    if isinstance(node, _s1_ast.Name):
-        return node.id
-    if isinstance(node, _s1_ast.Attribute):
-        head = _s1_dotted(node.value)
-        return head + "." + node.attr if head else None
-    return None
-
-def _s1_table():
-    """{(module, class): (base names, own attribute names, defines __getattr__)} for every
-    top-level class of the real tkinter modules; own names are its methods and class
-    attributes and every `self.<name> = ...` inside it."""
-    if not _S1_TABLE:
-        table = {}
-        for mod in _S1_MODULES:
-            tree = _s1_source(mod)
-            for node in (tree.body if tree is not None else ()):
-                if not isinstance(node, _s1_ast.ClassDef):
-                    continue
-                own = set()
-                for item in node.body:
-                    if isinstance(item, (_s1_ast.FunctionDef, _s1_ast.AsyncFunctionDef, _s1_ast.ClassDef)):
-                        own.add(item.name)
-                    elif isinstance(item, _s1_ast.Assign):
-                        own.update(t.id for t in item.targets if isinstance(t, _s1_ast.Name))
-                    elif isinstance(item, _s1_ast.AnnAssign) and isinstance(item.target, _s1_ast.Name):
-                        own.add(item.target.id)
-                for sub in _s1_ast.walk(node):
-                    if (isinstance(sub, _s1_ast.Attribute) and isinstance(sub.ctx, _s1_ast.Store)
-                            and isinstance(sub.value, _s1_ast.Name) and sub.value.id == "self"):
-                        own.add(sub.attr)
-                table[(mod, node.name)] = ([_s1_dotted(b) for b in node.bases], own, "__getattr__" in own)
-        _S1_TABLE.append(table)
-    return _S1_TABLE[0]
-
-def _s1_known(mod, name):
-    """The attribute names of the real class *mod*.*name* and all its bases, or None (any name
-    allowed) when it or a base is not in the sources or one of them defines __getattr__."""
-    table = _s1_table()
-    out, todo, seen = set(), [(mod, name)], set()
-    while todo:
-        key = todo.pop()
-        if key in seen or key[1] == "object":
-            continue
-        seen.add(key)
-        entry = table.get(key)
-        if entry is None or entry[2]:
-            return None
-        bases, own, _dyn = entry
-        out |= own
-        for b in bases:
-            if b is None:
-                return None
-            parts = b.split(".")
-            if len(parts) == 1:
-                todo.append((key[0], b) if (key[0], b) in table else ("tkinter", b))
-            else:
-                where = ".".join(parts[:-1])
-                todo.append((where if where.startswith("tkinter") else "tkinter." + where, parts[-1]))
-    return out
-
 class _Base:
-    _s1_known = None
     def __init__(self, *a, **k): pass
-    def __getattr__(self, name):
-        known = type(self)._s1_known
-        if known is not None and not name.startswith("__") and name not in known:
-            raise AttributeError("%%r object has no attribute %%r" %% (type(self).__name__, name))
-        return _s1_attr(name)
+    def __getattr__(self, name): return _s1_attr(name)
 
 class _Any:
     def __init__(self, *a, **k): pass
@@ -194,9 +121,7 @@ class _Any:
     def __contains__(self, item): return False
     def __enter__(self): return self
     def __exit__(self, *a): return False
-    def __mro_entries__(self, bases):
-        q = self.__dict__.get("_s1_q")
-        return (_s1_class(q[0], q[1]) if q else _Base,)
+    def __mro_entries__(self, bases): return (_Base,)
 
 def _s1_op(self, *a):
     _s1_check()
@@ -212,55 +137,22 @@ for _n in ("add", "radd", "sub", "rsub", "mul", "rmul", "truediv", "rtruediv", "
 for _n in ("lt", "le", "gt", "ge"):
     setattr(_Any, "__%%s__" %% _n, _s1_false)
 
-def _s1_asks():
-    """True when a dialog shown now counts as reaching the event loop: gui mode, and no
-    exception is being handled."""
-    return _S1_WINDOW == "gui" and sys.exc_info()[1] is None
-
 class _Window(_Base):
     def __init__(self, *a, **k):
-        if _S1_WINDOW != "gui":
-            _s1_window()
+        _s1_window()
 
-class _ModalBase(_Base):
-    def __init__(self, *a, **k):
-        if _s1_asks():
-            _s1_loop()
+_Base.__module__ = _Window.__module__ = "tkinter"
 
-class _Modal(_Any):
-    def __call__(self, *a, **k):
-        if _s1_asks() and not self.__dict__.get("_s1_q", ("", ""))[1].startswith("show"):
-            _s1_loop()
-        return _Any.__call__(self, *a, **k)
-
-_Base.__module__ = _Window.__module__ = _ModalBase.__module__ = "tkinter"
-_S1_MODAL = ("tkinter.simpledialog", "tkinter.messagebox", "tkinter.filedialog", "tkinter.colorchooser",
-             "tkinter.commondialog", "tkinter.dialog")
-_S1_WAITS = {("tkinter.simpledialog", "Dialog"), ("tkinter.dialog", "Dialog")}
-_S1_CLASSES = {}
-
-def _s1_class(mod, name):
-    """The stand-in base class for the real class *mod*.*name*: its attribute names are the real
-    ones (see _s1_known); a dialog class that waits for its window counts as the event loop."""
-    if (mod, name) not in _S1_CLASSES:
-        parent = _ModalBase if (mod, name) in _S1_WAITS else (_Window if name in ("Tk", "Toplevel") else _Base)
-        _S1_CLASSES[(mod, name)] = type(name, (parent,), {"_s1_known": _s1_known(mod, name), "__module__": mod})
-    return _S1_CLASSES[(mod, name)]
-
-def _s1_module_attr(mod):
-    def attr(name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        if mod == "tkinter" and name in _S1_SUBMODULES:
-            import importlib
-            return importlib.import_module("tkinter." + name)
-        _s1_check()
-        if _S1_WINDOW == "gui" and name in _S1_LOOP:
-            return _s1_loop
-        obj = _Modal() if mod in _S1_MODAL else _Any()
-        obj._s1_q = (mod, name)
-        return obj
-    return attr
+def _s1_source(name):
+    """The parsed source of the real module *name* (None when it is not there)."""
+    base = os.path.join(sysconfig.get_paths()["stdlib"], *name.split("."))
+    for path in (base + ".py", os.path.join(base, "__init__.py")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return _s1_ast.parse(fh.read())
+        except (OSError, SyntaxError, ValueError):
+            continue
+    return None
 
 def _s1_names(name):
     """(constants, public names) of the real module *name*, read from its source."""
@@ -285,6 +177,17 @@ def _s1_names(name):
     names = listed if listed is not None else [n for n in public if not n.startswith("_")]
     return consts, names
 
+_S1_SUBMODULES = ("colorchooser", "commondialog", "constants", "dialog", "dnd", "filedialog", "font",
+                  "messagebox", "scrolledtext", "simpledialog", "tix", "ttk")
+
+def _s1_module_attr(mod):
+    def attr(name):
+        if mod == "tkinter" and name in _S1_SUBMODULES:
+            import importlib
+            return importlib.import_module("tkinter." + name)
+        return _s1_attr(name)
+    return attr
+
 def _module(name):
     m = types.ModuleType(name)
     m.__path__ = []
@@ -296,16 +199,11 @@ def _module(name):
     for k, v in consts.items():
         setattr(m, k, v)
     m.__all__ = [n for n in names if not n.startswith("_")]
-    if name == "tkinter":
-        m.Tk = _s1_class("tkinter", "Tk")
-        m.Toplevel = _s1_class("tkinter", "Toplevel")
+    m.Tk = m.Toplevel = _Window
     m.TclError = type("TclError", (Exception,), {})
     m._s1_strict = _S1_STRICT
     m.__getattr__ = _s1_module_attr(name)
     return m
-
-_S1_SUBMODULES = ("colorchooser", "commondialog", "constants", "dialog", "dnd", "filedialog", "font",
-                  "messagebox", "scrolledtext", "simpledialog", "tix", "ttk")
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path, target=None):
@@ -319,6 +217,156 @@ class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
 
 if not any(type(f).__name__ == "_Finder" for f in sys.meta_path):
     sys.meta_path.insert(0, _Finder())
+'''
+
+_REALTK = r'''
+import os, sys
+sys.meta_path[:] = [f for f in sys.meta_path if type(f).__name__ != "_Finder"]
+for _n in [n for n in sys.modules if n in ("tkinter", "_tkinter") or n.startswith("tkinter.")]:
+    del sys.modules[_n]
+import tkinter, tkinter.commondialog, tkinter.messagebox, tkinter.simpledialog
+_S1_WINDOW = os.environ.get("S1_HEADLESS_WINDOW", "gui")
+_S1_WINDOWS = []
+
+def _s1_exit(code, line):
+    sys.stderr.write(line + "\n")
+    sys.stderr.flush()
+    sys.stdout.flush()
+    os._exit(code)
+
+try:
+    _s1_probe = tkinter.Tk()
+    _s1_probe.withdraw()
+    _s1_probe.destroy()
+except tkinter.TclError as exc:
+    _s1_exit(%(nodisplay)d, "HEADLESS: real tkinter cannot start here: %%s" %% exc)
+
+_S1_SCRIPT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ""
+_S1_FAILED = [False]
+
+def _s1_dialog(w):
+    return isinstance(w, tkinter.simpledialog.Dialog)
+
+def _s1_own(w):
+    """True for a window the program made: not a simpledialog Dialog, not a temporary root."""
+    return not _s1_dialog(w) and not getattr(w, "_temporary", False)
+
+def _s1_made():
+    for w in _S1_WINDOWS:
+        try:
+            if _s1_own(w) and w.winfo_exists():
+                return True
+        except tkinter.TclError:
+            pass
+    return False
+
+def _s1_built():
+    """True when a widget is placed (pack, grid or place) on a window the program made."""
+    stack = [w for w in _S1_WINDOWS if _s1_own(w)]
+    while stack:
+        w = stack.pop()
+        try:
+            kids = w.winfo_children()
+        except tkinter.TclError:
+            continue
+        for c in kids:
+            if _s1_dialog(c):
+                continue
+            try:
+                if c.winfo_manager() in ("pack", "grid", "place"):
+                    return True
+            except tkinter.TclError:
+                continue
+            stack.append(c)
+    return False
+
+def _s1_reach():
+    if _s1_built():
+        _s1_exit(%(code)d, "HEADLESS: a window was opened")
+    _s1_exit(%(empty)d, "HEADLESS: the event loop was reached with no widget placed on any window")
+
+def _s1_asks():
+    """True when a dialog that asks the user counts as the event loop: gui mode, no exception
+    being handled, the program made a window, and no exception was caught in the program while
+    that window had no widget placed."""
+    return _S1_WINDOW == "gui" and sys.exc_info()[1] is None and not _S1_FAILED[0] and _s1_made()
+
+def _s1_waits():
+    _s1_exit(%(code)d, "HEADLESS: a window was opened")
+
+try:
+    _s1_mon = sys.monitoring
+    _s1_mon.use_tool_id(4, "s1-headless")
+    def _s1_handled(code, offset, exc):
+        if code.co_filename == _S1_SCRIPT and _s1_made() and not _s1_built():
+            _S1_FAILED[0] = True
+    _s1_mon.register_callback(4, _s1_mon.events.EXCEPTION_HANDLED, _s1_handled)
+    _s1_mon.set_events(4, _s1_mon.events.EXCEPTION_HANDLED)
+except (AttributeError, ValueError):
+    pass
+
+_s1_tk_init = tkinter.Tk.__init__
+def _s1_tk(self, *a, **k):
+    _s1_tk_init(self, *a, **k)
+    self.withdraw()
+    _S1_WINDOWS.append(self)
+tkinter.Tk.__init__ = _s1_tk
+
+_s1_top_init = tkinter.Toplevel.__init__
+def _s1_top(self, *a, **k):
+    _s1_top_init(self, *a, **k)
+    self.withdraw()
+    _S1_WINDOWS.append(self)
+tkinter.Toplevel.__init__ = _s1_top
+
+def _s1_none(self, *a, **k):
+    return None
+for _cls, _names in ((tkinter.Wm, ("deiconify", "wm_deiconify", "iconify", "wm_iconify")),
+                     (tkinter.Misc, ("wait_visibility", "waitvar", "wait_variable", "grab_set",
+                                     "grab_set_global", "focus_force"))):
+    for _name in _names:
+        setattr(_cls, _name, _s1_none)
+
+_s1_state = tkinter.Wm.wm_state
+def _s1_wm_state(self, newstate=None):
+    return _s1_state(self) if newstate is None else None
+tkinter.Wm.wm_state = tkinter.Wm.state = _s1_wm_state
+
+def _s1_mainloop(self=None, n=0):
+    if _S1_WINDOW == "gui":
+        _s1_reach()
+tkinter.Misc.mainloop = _s1_mainloop
+tkinter.mainloop = lambda n=0: _s1_mainloop()
+
+_s1_update = tkinter.Misc.update
+def _s1_upd(self):
+    if _S1_WINDOW == "gui":
+        _s1_reach()
+    return _s1_update(self)
+tkinter.Misc.update = _s1_upd
+
+def _s1_wait_window(self, window=None):
+    if _S1_WINDOW != "gui":
+        return
+    if not _s1_dialog(window or self):
+        _s1_reach()
+    elif _s1_asks():
+        _s1_waits()
+tkinter.Misc.wait_window = tkinter.Misc.waitwindow = _s1_wait_window
+
+def _s1_show(self, **options):
+    kind = self.options.get("type") if isinstance(self, tkinter.messagebox.Message) else "ask"
+    if kind not in (None, "ok") and _s1_asks():
+        _s1_waits()
+    return None
+tkinter.commondialog.Dialog.show = _s1_show
+
+import tkinter.dialog
+def _s1_tk_dialog(self, master=None, cnf=None, **kw):
+    self.num = kw.get("default", (cnf or {}).get("default", 0))
+    if _s1_asks():
+        _s1_waits()
+tkinter.dialog.Dialog.__init__ = _s1_tk_dialog
 '''
 
 _RUNNER = r'''
@@ -368,6 +416,19 @@ runpy.run_path(script, run_name="__main__")
 def refusal_source() -> str:
     """The tkinter stand-in as module source (windows end the process with exit code 3)."""
     return _STANDIN % {"code": WINDOW_EXIT}
+
+
+def real_tk_source() -> str:
+    """The real-tkinter prelude as module source (see the module doc, window "gui" and "probe")."""
+    return _REALTK % {"code": WINDOW_EXIT, "empty": EMPTY_EXIT, "nodisplay": NO_DISPLAY_EXIT}
+
+
+def real_tk_available(python: str | None = None) -> bool:
+    """True when the real tkinter can make a window in a child of *python* (a display exists)."""
+    probe = "import tkinter\nr = tkinter.Tk()\nr.withdraw()\nr.destroy()\n"
+    r = subprocess.run([python or sys.executable, "-c", probe], capture_output=True, timeout=60,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.returncode == 0
 
 
 def kill_tree(pid: int) -> None:
@@ -478,7 +539,7 @@ def run_headless(script: Path, args: list[str], cwd: Path, timeout: float = 30.0
                  track_game: bool = False) -> subprocess.CompletedProcess:
     """Run *script* with *args* in *cwd* under the tkinter stand-in.
 
-    *window* is "exit", "raise", "noui" or "gui"; *track_game* records the Game cpu_move calls
+    *window* is "exit", "noui", "gui" or "probe"; *track_game* records the Game cpu_move calls
     (see the module doc). Returns the CompletedProcess (text mode) with a `game` attribute. A
     timeout kills the whole process group and is reported as returncode 124 with `HEADLESS:
     timed out` appended to stderr; it never raises for the child's own failures. Raises
@@ -486,7 +547,10 @@ def run_headless(script: Path, args: list[str], cwd: Path, timeout: float = 30.0
     cwd = Path(cwd)
     report_dir = Path(tempfile.mkdtemp(prefix="_s1_game_", dir=str(cwd.resolve().parent))) if track_game else None
     report = str(report_dir / "game.json") if report_dir else "-"
-    cmd = [python or sys.executable, "-c", refusal_source() + _RUNNER, report, str(script), *args]
+    if window not in ("exit", "noui", "gui", "probe"):
+        raise ValueError(f"window must be exit, noui, gui or probe, not {window!r}")
+    prelude = real_tk_source() if window in ("gui", "probe") else refusal_source()
+    cmd = [python or sys.executable, "-c", prelude + _RUNNER, report, str(script), *args]
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", S1_HEADLESS_WINDOW=window)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     group = None

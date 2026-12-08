@@ -21,15 +21,17 @@ The caller provides the GPU arrangement (a lease, nothing else loaded). --mode d
 `privacy`, the mode a fresh install runs in; the session record (`.localcoder/sessions/`) is
 written only in `full`.
 
-An attempt whose inference worker died (a `WorkerDiedError` or `Native inference fault` line
-appended to `home/logs/` during its coder run) is ERRORED: an infrastructure fault, not a coder
-result. Its result names the log lines; it does not count toward --repeat, and a new attempt
-replaces it, up to --max-errored errored attempts in all.
+An attempt whose inference worker died (a line of WORKER_DEATH appended to `home/logs/` during
+its coder run: a worker that died mid-reply, while loading the model or while serving another
+request) is ERRORED: an infrastructure fault, not a coder result. Its result names the log
+lines; it does not count toward --repeat, and a new attempt replaces it, at most --max-errored
+times.
 
 Before the attempts, the interpreter must import localm and psutil (summary.json records the
 localm source it imports, so a run against another checkout's code through PYTHONPATH shows
 it) and load the model once (`localm run --no-server`); else the run stops as a setup error.
-A judge that fails (s1_check.py exit 2) ends the run as an error, not as a failed attempt.
+A judge that fails (s1_check.py exit 2), like a fixture that does not build, ends the run as an
+error (S1 ERROR, exit 2): the attempt is not counted as judged.
 
 Exit 0 when --repeat attempts were judged and all passed, 1 when any judged attempt failed, 2
 on a usage or setup error (a fixture that did not build counts as a setup error) or when the
@@ -53,7 +55,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MODEL_NAME = "s1-model"
 # The run's requirements in the interpreter that runs it: the localm it imports (printed) and psutil.
 PREFLIGHT = "import localm, psutil; print(localm.__file__)"
-WORKER_DEATH = ("WorkerDiedError", "Native inference fault")
+WORKER_DEATH = ("WorkerDiedError", "Native inference fault", "model-loading process crashed",
+                "The model process crashed (exit code")
 DEVICE_ERROR = ("ROCm error", "CUDA error", "HIP error", "Fatal Python error")
 
 
@@ -211,6 +214,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.repeat < 1:
         print("usage: --repeat must be at least 1", file=sys.stderr)
         return 2
+    if args.max_errored < 0:
+        print("usage: --max-errored must be at least 0", file=sys.stderr)
+        return 2
+    args.source = args.source.resolve()
     for sub in ("home", "tmp", "hf"):
         (work / sub).mkdir(parents=True, exist_ok=True)
     (work / "home" / "config.json").write_text(json.dumps({
@@ -242,18 +249,20 @@ def main(argv: list[str] | None = None) -> int:
             results.append(_one_run(log, k, work, args, env, localm, py))
             if "error" in results[-1]:
                 break
-    judged = [r for r in results if "errored" not in r]
-    errored = len(results) - len(judged)
+    judged = [r for r in results if "errored" not in r and "error" not in r]
+    errored = sum("errored" in r for r in results)
+    failed = [r["error"] for r in results if "error" in r]
     passed = sum(r["pass"] for r in judged)
     summary = {"scenario": "S1", "profile": args.profile, "mode": args.mode, "model_file": args.model_file.name,
                "localm_source": sources[-1] if sources else "", "passed": passed, "of": len(judged),
-               "errored": errored,
+               "errored": errored, "error": failed[0] if failed else None,
                "pass": len(judged) == args.repeat and passed == args.repeat, "runs": results}
     (work / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    verdict = "PASS" if summary["pass"] else "FAIL" if passed < len(judged) else "INCOMPLETE"
+    verdict = ("ERROR (" + failed[0] + ")" if failed else "PASS" if summary["pass"]
+               else "FAIL" if passed < len(judged) else "INCOMPLETE")
     print(f"S1 {verdict}: {passed} of {len(judged)} judged runs passed, {errored} errored "
           f"(infrastructure); summary {work / 'summary.json'}; logs {work / 'home' / 'logs'}")
-    if any("error" in r for r in results):
+    if failed:
         return 2
     if passed < len(judged):
         return 1
