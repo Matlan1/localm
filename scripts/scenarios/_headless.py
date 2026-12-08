@@ -18,8 +18,9 @@ message box) does the same, since real tkinter builds a default root for it. Set
 
 The real tkinter (window="gui" and "probe"): the program runs on the real tkinter, so every
 attribute, item access, `isinstance`, Tcl call and error is the real one, and no window is ever
-shown: every `Tk()` and `Toplevel()` is withdrawn as it is made, `deiconify`, `iconify` and a
-`state()` change do nothing, `wait_visibility`, `wait_variable`, `grab_set` and `focus_force`
+shown: every `Tk()` and `Toplevel()` is withdrawn as it is made, and in every Tcl interpreter the
+`wm` command ignores `deiconify`, `iconify` and a state change (from Python, from Tcl code such as
+`tk::PlaceWindow`, or as an abbreviation), so a withdrawn window stays withdrawn; `wait_visibility`, `wait_variable`, `grab_set` and `focus_force`
 return at once, and the dialogs that would block (messagebox, filedialog, colorchooser and
 `tkinter.dialog`) answer None at once without a window. When no window can be made (no display),
 the child writes `HEADLESS: real tkinter cannot start here: <error>` and exits with code 6.
@@ -234,12 +235,21 @@ def _s1_exit(code, line):
     sys.stdout.flush()
     os._exit(code)
 
-try:
-    _s1_probe = tkinter.Tk()
-    _s1_probe.withdraw()
-    _s1_probe.destroy()
-except tkinter.TclError as exc:
-    _s1_exit(%(nodisplay)d, "HEADLESS: real tkinter cannot start here: %%s" %% exc)
+_S1_WM = """
+if {[info commands ::_s1_wm] eq ""} {
+    rename ::wm ::_s1_wm
+    proc ::wm {cmd args} {
+        set n [string length $cmd]
+        if {$n >= 2 && ([string first $cmd deiconify] == 0 || [string first $cmd iconify] == 0)} {
+            return
+        }
+        if {$n >= 4 && [string first $cmd state] == 0 && [llength $args] > 1} {
+            return
+        }
+        return [uplevel 1 [list ::_s1_wm $cmd {*}$args]]
+    }
+}
+"""
 
 _S1_SCRIPT = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else ""
 _S1_FAILED = [False]
@@ -307,8 +317,14 @@ except (AttributeError, ValueError):
 
 _s1_tk_init = tkinter.Tk.__init__
 def _s1_tk(self, *a, **k):
-    _s1_tk_init(self, *a, **k)
+    try:
+        _s1_tk_init(self, *a, **k)
+    except tkinter.TclError as exc:
+        if "display" in str(exc).lower():
+            _s1_exit(%(nodisplay)d, "HEADLESS: real tkinter cannot start here: %%s" %% exc)
+        raise
     self.withdraw()
+    self.tk.eval(_S1_WM)
     _S1_WINDOWS.append(self)
 tkinter.Tk.__init__ = _s1_tk
 

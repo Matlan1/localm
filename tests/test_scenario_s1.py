@@ -1435,3 +1435,53 @@ def test_run_resolves_a_relative_source(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     s1_run.main(["--source", "src", "--model-file", str(model), "--work", str(tmp_path / "w")])
     assert seen and Path(seen[0]).is_absolute() and Path(seen[0]) == (tmp_path / "src").resolve()
+
+
+SHOW_WINDOWS = """import tkinter as tk
+root = tk.Tk()
+tk.Label(root, text="x").pack()
+root.eval("tk::PlaceWindow . center")
+root.deiconify()
+root.tk.call("wm", "deiconify", root._w)
+root.tk.eval("wm deic .")
+root.wm_state("normal")
+root.tk.eval("wm stat . normal")
+top = tk.Toplevel(root)
+top.tk.call("wm", "state", top._w, "normal")
+top.iconify()
+root.update_idletasks()
+print([(w.state(), w.winfo_ismapped()) for w in (root, top)])
+"""
+
+
+@pytest.mark.parametrize("window", ["gui", "probe"])
+def test_real_tk_keeps_every_window_unseen(tmp_path, window):
+    _needs_real_tk()
+    script = tmp_path / "show.py"
+    script.write_text(SHOW_WINDOWS if window == "probe" else SHOW_WINDOWS + "root.mainloop()\n", encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    r = _headless_module().run_headless(script, [], cwd=tmp_path / "w", timeout=30, window=window)
+    assert "[('withdrawn', 0), ('withdrawn', 0)]" in r.stdout, (r.returncode, r.stdout, r.stderr[-400:])
+
+
+def test_check_reports_an_error_when_the_real_tkinter_cannot_start(tmp_path, monkeypatch):
+    check = _check_module()
+    app = app_with(tmp_path, GOOD)
+    line = check.NO_DISPLAY_LINE + ": no display name and no $DISPLAY environment variable"
+    monkeypatch.setattr(check, "run_headless", lambda *a, **k: subprocess.CompletedProcess(
+        [], check.NO_DISPLAY_EXIT, "", line + "\n"))
+    out = tmp_path / "rep.json"
+    got = check.main(["--app", str(app), "--runs", "1", "--json", str(out)])
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert got == 2 and rep["checks"]["gui"]["pass"] is None and "no display" in rep["checks"]["gui"]["detail"], rep
+
+
+def test_real_tk_without_a_display_says_so(tmp_path):
+    if _real_tk():
+        pytest.skip("a display exists here")
+    script = tmp_path / "t.py"
+    script.write_text("import tkinter\ntkinter.Tk()\n", encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    h = _headless_module()
+    r = h.run_headless(script, [], cwd=tmp_path / "w", timeout=30, window="gui")
+    assert r.returncode == h.NO_DISPLAY_EXIT and h.NO_DISPLAY_LINE in r.stderr, (r.returncode, r.stderr[-400:])
