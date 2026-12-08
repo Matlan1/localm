@@ -768,10 +768,13 @@ STAR_GUI = GOOD.replace("import random\n", "import random\nfrom tkinter import *
              "        self.label.pack(side=LEFT, padx=5 * 2)\n        self.size = self.winfo_width() // 3\n\n\n"
              "def main():", 1) \
     .replace("    import tkinter as tk\n    root = tk.Tk()\n    root.mainloop()\n",
-             "    root = Tk()\n    App(root)\n    root.mainloop()\n")
+             "    import tkinter as tk\n    order = {tk.LEFT: 0, tk.RIGHT: 1}[tk.LEFT]\n"
+             "    root = Tk()\n    App(root).grid(row=order)\n    root.mainloop()\n")
+NESTED = GOOD.replace("def main():", "class FastGame(Game):\n    def cpu_move(self):\n        super().cpu_move()\n\n\n"
+                      "def main():", 1).replace("        g = Game()\n", "        g = FastGame()\n", 1)
 
 
-@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI])
+@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -840,3 +843,27 @@ def test_repair_kept_reads_a_def_whose_string_starts_at_column_zero(tmp_path):
     assert _kept(tmp_path / "a", broken, fixed)["pass"] is True
     kept = _kept(tmp_path / "b", broken, fixed.replace("run it", "run it now"))
     assert kept["pass"] is False and "changed usage" in kept["detail"], kept
+
+
+def test_run_step_timeout_does_not_wait_for_a_process_outside_its_tree(tmp_path, monkeypatch):
+    import time
+
+    import psutil
+    s1_run = _runner()
+    monkeypatch.setattr(s1_run, "_DRAIN_S", 3)
+    pid_file = tmp_path / "gc.pid"
+    parent = (f"import subprocess, sys\n"
+              f"c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], close_fds=False,"
+              f" creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))\n"
+              f"open(r'{pid_file}', 'w').write(str(c.pid))\n")
+    start = time.monotonic()
+    with open(tmp_path / "steps.log", "w", encoding="utf-8") as log:
+        r = s1_run._step(log, "leaver", [sys.executable, "-c", parent], dict(__import__("os").environ), tmp_path, 3)
+    took = time.monotonic() - start
+    try:
+        psutil.Process(int(pid_file.read_text(encoding="utf-8"))).kill()
+    except psutil.NoSuchProcess:
+        pass
+    assert r.returncode == 124
+    assert took < 30
+    assert "stayed open 3 s after the kill" in (tmp_path / "steps.log").read_text(encoding="utf-8")

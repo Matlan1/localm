@@ -60,6 +60,8 @@ def _env(work: Path) -> dict:
 
 
 _kill_tree = kill_tree
+# Seconds a timed-out step's output is still read after its tree was killed.
+_DRAIN_S = 60
 
 
 def _step(log, name: str, cmd: list[str], env: dict, cwd: Path, timeout: float,
@@ -67,7 +69,7 @@ def _step(log, name: str, cmd: list[str], env: dict, cwd: Path, timeout: float,
     """Run one step with a time limit and log it.
 
     On a timeout, ``on_timeout()`` (if given) runs first, then the step's whole process tree is
-    killed, its output is read for at most 60 s more, and the result has return code 124.
+    killed, its output is read for at most ``_DRAIN_S`` seconds more, and the result has return code 124.
     """
     start = time.monotonic()
     log.write(f"== {name}: {subprocess.list2cmdline(cmd)}\n")
@@ -83,10 +85,10 @@ def _step(log, name: str, cmd: list[str], env: dict, cwd: Path, timeout: float,
             on_timeout()
         _kill_tree(proc.pid)
         try:
-            out_text, err_text = proc.communicate(timeout=60)
+            out_text, err_text = proc.communicate(timeout=_DRAIN_S)
         except subprocess.TimeoutExpired:
             out_text, err_text = "", ""
-            log.write(f"   {name}: its output stayed open 60 s after the kill (a process outside its tree holds it)\n")
+            log.write(f"   {name}: its output stayed open {_DRAIN_S} s after the kill (a process outside its tree holds it)\n")
         log.write(f"   {name}: TIMEOUT after {timeout:.0f} s; its process tree was killed\n")
         log.flush()
         return subprocess.CompletedProcess(cmd, 124, out_text or "", err_text or "")
