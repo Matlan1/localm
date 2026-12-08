@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from localm.plugins.coder.tools.files import (
     _failing_lines_note, tool_edit_file, tool_edit_files, tool_patch_file,
-    tool_write_file)
+    tool_search_replace, tool_write_file)
 
 # A tkinter-style class whose `self.` lost its dot on many lines, block
 # openers included, with Windows line ends.
@@ -65,3 +65,29 @@ def test_every_failing_line_is_counted_with_a_regex_hint(tmp_path):
     note = _failing_lines_note(tmp_path / "game.py", BROKEN)
     assert "the first 8 of 15 lines that do not parse" in note
     assert "one search_replace call" in note and "`glob` is game.py" in note
+
+
+def test_a_search_replace_shows_its_lines_and_what_still_does_not_parse(tmp_path):
+    cwd = _project(tmp_path)
+    result = tool_search_replace(cwd, r"self (button\d+)", r"self.\1", glob="game.py")
+    assert "game.py now reads" in result.output
+    assert "   4:         self.button0 = root" in result.output
+    assert "[syntax check]" in result.output
+    assert "self over" in result.output
+    assert result.changes is not None and len(result.changes) == 1
+
+
+def test_a_search_replace_that_fixes_every_line_reports_no_syntax_error(tmp_path):
+    cwd = _project(tmp_path)
+    result = tool_search_replace(cwd, r"self ([a-z])", r"self.\1", glob="game.py")
+    assert "[syntax check]" not in result.output
+    assert "  19:         self.quit = self.root.quit" in result.output
+
+
+def test_a_search_replace_keeps_its_changes_past_a_test_count_note(tmp_path):
+    body = "".join(f"def test_{i}():\n    assert True\n\n" for i in range(4))
+    (tmp_path / "test_x.py").write_text(body, encoding="utf-8")
+    result = tool_search_replace(tmp_path, r"def test_([123])", r"def helper_\1",
+                                 glob="test_x.py")
+    assert "[test count]" in result.output
+    assert result.changes is not None and len(result.changes) == 1

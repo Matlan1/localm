@@ -274,7 +274,8 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
              "Check the removal is intended and the tests still cover the code."
              for p, n, had in notes]
     return ToolResult.success(result.output + "\n\n" + "\n".join(lines),
-                              summary=result.summary + " ⚠ " + "; ".join(marks))
+                              summary=result.summary + " ⚠ " + "; ".join(marks),
+                              changes=result.changes)
 
 
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
@@ -290,7 +291,8 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
         return result
     flag = " ⚠ ruff" if "issue(s):" in block else ""
     return ToolResult.success(result.output + "\n\n" + block,
-                              summary=result.summary + flag)
+                              summary=result.summary + flag,
+                              changes=result.changes)
 
 
 def _truncation_note(text: str, first_line: int, total_lines: int,
@@ -939,6 +941,7 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
 
 # Most lines of an edited region shown after an edit.
 _EDITED_REGION_LIMIT = 40
+_SEARCH_REPLACE_NOTE_FILES = 5
 
 
 def _changed_lines_note(rel, before: str, after: str) -> str:
@@ -2219,8 +2222,34 @@ def tool_search_replace(
         written.append(str(rel))
         applied.append((str(rel), old_bytes, new_text))
 
-    return ToolResult.success(
-        f"Replaced {total} match(es) in {len(changes)} file(s):\n{report}{locked_note}{oversized_note}{unreadable_note}",
-        summary=f"search_replace: {total} replacement(s) in {len(changes)} file(s)",
-        changes=applied,
-    )
+    warnings: list[str] = []
+    syntax_ok: list[Path] = []
+    notes: list[str] = []
+    edits: list[tuple[Path, str, str]] = []
+    for fp, rel, new_text, _, old_bytes in changes:
+        before = _EOL_RE.sub("\n", old_bytes.decode("utf-8", "replace"))
+        edits.append((fp, before, new_text))
+        warn = _syntax_warning(fp, before, new_text, "edit")
+        if warn:
+            warnings.append(f"{rel}: {warn}")
+        else:
+            syntax_ok.append(fp)
+        note = _changed_lines_note(rel, before, new_text)
+        if note:
+            notes.append(note)
+    shown_notes = notes[:_SEARCH_REPLACE_NOTE_FILES]
+    if len(notes) > len(shown_notes):
+        shown_notes.append(f"(the changed lines of {len(notes) - len(shown_notes)} "
+                           "more file(s) are not shown; read them before editing)")
+    output = (f"Replaced {total} match(es) in {len(changes)} file(s):\n{report}"
+              f"{locked_note}{oversized_note}{unreadable_note}")
+    if shown_notes:
+        output += "\n" + "\n".join(shown_notes)
+    summary = f"search_replace: {total} replacement(s) in {len(changes)} file(s)"
+    if warnings:
+        output += "\n\n[syntax check] " + "\n[syntax check] ".join(warnings)
+        summary += " ⚠ syntax error"
+    result = _with_diagnostics(
+        ToolResult.success(output, summary=summary, changes=applied),
+        cwd, syntax_ok, _restricted)
+    return _with_test_shrink(_with_cut_notes(result, edits), edits)
