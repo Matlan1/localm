@@ -1416,6 +1416,8 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
     ("class A:\n    def __init__(self, **kw):\n        for k, v in kw.items():\n            setattr(self, k, v)\n\n\n"
      "class B:\n    def f(self):\n        return self.nothere\n", False),
     ("class S:\n    def bump(self):\n        self.score += 1\n", False),
+    ("import random\n\n\nclass R:\n    def choise(self, xs):\n        return xs[0]\n\n\nrandom = R()\n\n\n"
+     "def f():\n    return random.choise([1])\n", True),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")
