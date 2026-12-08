@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import json
 import re
@@ -95,7 +96,20 @@ def app_with(tmp_path: Path, text: str) -> Path:
     return app
 
 
+@functools.cache
+def _real_tk() -> bool:
+    return _headless_module().real_tk_available()
+
+
+def _needs_real_tk() -> None:
+    """Skip the test when the real tkinter cannot make a window here (no display): the gui
+    check and the repair probe run on it."""
+    if not _real_tk():
+        pytest.skip("the real tkinter cannot make a window here (no display)")
+
+
 def report(tmp_path: Path, app: Path, *extra: str) -> tuple[int, dict]:
+    _needs_real_tk()
     out = tmp_path / "report.json"
     r = run(CHECK, "--app", str(app), "--runs", "3", "--json", str(out), *extra)
     return r.returncode, json.loads(out.read_text(encoding="utf-8"))
@@ -297,6 +311,7 @@ def repair_fixture(tmp_path: Path, broken: str = REPAIR_BROKEN, helper: str = HE
 
 
 def repair_report(tmp_path: Path, app: Path, record: Path) -> tuple[int, dict]:
+    _needs_real_tk()
     out = tmp_path / "repair-report.json"
     r = run(CHECK, "--app", str(app), "--profile", "repair", "--fixture", str(record), "--json", str(out))
     return r.returncode, json.loads(out.read_text(encoding="utf-8"))
@@ -818,7 +833,15 @@ TCL_CALLS = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop
                          "    root.call('tk', 'scaling', 1.5)\n    board(root)\n    root.mainloop()\n")
 
 
-@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS])
+CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).replace(
+    "def main():", "def board(root):\n    import tkinter as tk\n\n    class Cell(tk.Button):\n"
+    "        def __init__(self, master, i):\n            super().__init__(master, width=4)\n"
+    "            self.i = i\n            self['text'] = ''\n            assert isinstance(self, tk.Button)\n\n"
+    "    for i in range(9):\n        Cell(root, i).grid(row=i // 3, column=i % 3)\n\n\ndef main():", 1)
+
+
+@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS,
+                                  CELL_ITEMS])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -848,6 +871,20 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                   "    from tkinter import messagebox\n    messagebox.showinfo('Tic-tac-toe', 'Coming soon')\n"),
      "gui", "opened no window"),
+    (GOOD.replace("tk.Button(root,", "tk.Buton(root,"), "gui", "Buton"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    class App(tk.Tk):\n        def __init__(self):\n            super().__init__()\n"
+                  "            self.titel('Tic-tac-toe')\n            board(self)\n    App().mainloop()\n"), "gui", "titel"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    messagebox.askyesno('Tic-tac-toe', 'Ready?')\n"),
+     "gui", "opened no window"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                  "    from tkinter import messagebox\n    err = None\n    try:\n        root = tk.Tk()\n"
+                  "        undefined_builder(root)\n        root.mainloop()\n    except Exception as exc:\n"
+                  "        err = exc\n    if err:\n        messagebox.askretrycancel('Error', str(err))\n"),
+     "gui", "opened no window"),
+    (GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n", "    root = tk.Tk()\n    root.mainloop()\n"),
+     "gui", "no widget placed"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
     (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
 ])
@@ -1173,3 +1210,228 @@ def test_check_a_judge_that_crashes_reports_an_error_not_a_fail(tmp_path, monkey
     assert got == 2 and rep["pass"] is None and rep["checks"]["probe"]["pass"] is None, rep
     assert "RuntimeError: probe broke" in rep["checks"]["probe"]["detail"]
     assert rep["checks"]["compile"]["pass"] is False
+
+
+
+def _probe(tmp_path: Path, code: str) -> dict:
+    """The probe check of a repair whose fixture is *code* plus a def that does not compile."""
+    _, app, record = repair_fixture(tmp_path, broken=code + "\n\ndef broken(:\n    pass\n")
+    (app / "board.py").write_text(code + "\n\ndef broken():\n    pass\n", encoding="utf-8")
+    _, rep = repair_report(tmp_path, app, record)
+    return rep["checks"]["probe"]
+
+
+TKH = "import tkinter as tk\nfrom tkinter import simpledialog, ttk\n\n\n"
+
+
+@pytest.mark.parametrize("code", [
+    TKH + "class Board(tk.Canvas):\n    def __init__(self, master=None):\n"
+          "        super().__init__(master, width=300, height=300)\n        self.bind('<Button-1>', self.on_click)\n\n"
+          "    def on_click(self, event):\n        return event.y // 100 * 3 + event.x // 100\n",
+    TKH + "class Application(tk.Frame):\n    def __init__(self, master=None):\n        super().__init__(master)\n"
+          "        self.master = master\n        self.master.title('Tic-tac-toe')\n        self.pack()\n\n"
+          "    def say(self):\n        return 'hi'\n",
+    TKH + "class Clicky:\n    def handler(self):\n        return self.winfo_width()\n\n\n"
+          "class Board(Clicky, ttk.Frame):\n    def __init__(self, master=None):\n        super().__init__(master, padding=4)\n\n"
+          "    def redraw(self):\n        self.columnconfigure(0, weight=1)\n        self.handler()\n",
+    TKH + "class Ask(simpledialog.Dialog):\n    def apply(self):\n        self.result = self.e.get()\n\n"
+          "    def body(self, master):\n        self.e = tk.Entry(master)\n        return self.e\n",
+    TKH + "class View(tk.Frame):\n    def draw(self):\n        self.canvas.delete('all')\n\n"
+          "    def build(self):\n        self.canvas = tk.Canvas(self)\n",
+])
+def test_repair_probe_passes_correct_tkinter_code(tmp_path, code):
+    probe = _probe(tmp_path, code)
+    assert probe["pass"] is True, probe
+
+
+@pytest.mark.parametrize("code,needle", [
+    (TKH + "class App(tk.Tk):\n    def __init__(self):\n        super().__init__()\n        self.title('T')\n\n"
+           "    def reset(self):\n        undefined_helper(self)\n", "undefined_helper"),
+    (TKH + "class Game:\n    def __init__(self):\n        self.window = tk.Tk()\n\n"
+           "    def reset(self):\n        undefined_helper(self)\n", "undefined_helper"),
+    (TKH + "class Board:\n    def __init__(self, master=None):\n        self.master = master\n\n"
+           "    def build(self):\n        self.b = tk.Buton(self.master, text='x')\n", "Buton"),
+    (TKH + "class View(tk.Frame):\n    def draw(self):\n        self.canvas.delete('all')\n\n"
+           "    def build(self):\n        self.canvass = tk.Canvas(self)\n", "canvas"),
+])
+def test_repair_probe_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, code, needle):
+    probe = _probe(tmp_path, code)
+    assert probe["pass"] is False and needle in probe["detail"], probe
+
+
+@pytest.mark.parametrize("broken,fix", [
+    ("class A:\n    DATA = [\n1, 2,\n    ]\n\n    def f(self):\n        return 1\n\n\ndef f():\n    return 2\n\n\n"
+     "def broken(:\n    pass\n", ("def broken(:", "def broken():")),
+])
+def test_repair_kept_reads_lines_inside_brackets_as_one_statement(tmp_path, broken, fix):
+    kept = _kept(tmp_path, broken, broken.replace(*fix))
+    assert kept["pass"] is True, kept
+
+
+@pytest.mark.parametrize("broken,fixed,needle", [
+    ("def total(xs):\n    return sum(x for x in xs\nif x > 0)\n\n\ndef broken(:\n    pass\n",
+     "def total(xs):\n    return sum(x for x in xs\nif x > 1)\n\n\ndef broken():\n    pass\n", "changed total"),
+    ("import functools\n\n\nclass Board:\n    def size(self):\n        return dict(\n            n=3,\n        )\n\n"
+     "    @functools.lru_cache(maxsize=None)\n    def cells(self):\n        return 9\n\n    def broken(self:\n        pass\n",
+     "import functools\n\n\nclass Board:\n    def size(self):\n        return dict(\n            n=3,\n        )\n\n"
+     "    def cells(self):\n        return 9\n\n    def broken(self):\n        pass\n", "changed Board.cells"),
+    ("import functools\n\n\nclass Board:\n    @functools.lru_cache(\n        maxsize=None,\n    )\n    def cells(self):\n"
+     "        return 9\n\n    def broken(self:\n        pass\n",
+     "import functools\n\n\nclass Board:\n    def cells(self):\n        return 9\n\n    def broken(self):\n        pass\n",
+     "changed Board.cells"),
+])
+def test_repair_kept_sees_a_change_after_a_continuation_line(tmp_path, broken, fixed, needle):
+    kept = _kept(tmp_path, broken, fixed)
+    assert kept["pass"] is False and needle in kept["detail"], kept
+
+
+def _read_rows(output: str, edit_old: str, trim: bool | None) -> list[dict]:
+    from localm.plugins.coder.agent.execution import _event_output
+    rows = [{"type": "turn", "turn": 1},
+            {"type": "tool_call", "tool": "read_file", "args": {"path": "app.py"}, "call_id": "r1"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True,
+             "output": _event_output(output)}]
+    if trim is not None:
+        rows.append({"type": "context_trim", "call_id": "r1" if trim else "r0"})
+    return rows + [{"type": "turn", "turn": 2},
+                   {"type": "tool_call", "tool": "edit_file", "args": {"path": "app.py", "old": edit_old, "new": "pass"}},
+                   {"type": "final", "success": True}]
+
+
+@pytest.mark.parametrize("where,trim,unseen,undetermined", [
+    ("head", None, 0, 0), ("head", True, 0, 0), ("head", False, 0, 0),
+    ("across", None, 0, 1), ("across", True, 1, 0), ("across", False, 0, 0),
+    ("middle", None, 0, 1), ("middle", True, 1, 0), ("middle", False, 0, 0),
+])
+def test_events_a_big_read_counts_the_trimmed_head_as_seen_and_the_rest_by_the_trim(tmp_path, where, trim, unseen,
+                                                                                     undetermined):
+    from localm.plugins.coder.tools.files import tool_read_file
+    text = "".join(f"value_{n:04d} = compute_thing({n}) + 1  # pad\n" for n in range(1, 171))
+    (tmp_path / "app.py").write_text(text, encoding="utf-8")
+    res = tool_read_file(tmp_path, "app.py")
+    block = res.to_xml("read_file")
+    assert len(block) > 6000 and not res.truncated
+    head_end = 3000 - block.index(res.output)
+    start = res.output.index(text)
+    lines, ends, pos = text.splitlines(), [], start
+    for line in lines:
+        pos += len(line) + 1
+        ends.append(pos)
+    cut = next(i for i, e in enumerate(ends) if e > head_end)
+    first = {"head": cut - 4, "across": cut - 1, "middle": cut + 30}[where]
+    old = "\n".join(lines[first:first + 3])
+    rows = _read_rows(res.output, old, trim)
+    ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"app.py": text}, "")
+    assert (stats["unseen"], stats["undetermined"]) == (unseen, undetermined), detail
+
+
+def test_events_a_read_just_over_the_trim_size_is_not_counted_as_whole(tmp_path):
+    from localm.plugins.coder.tools.files import tool_read_file
+    for n in range(5800, 6100):
+        text = ("x = 1\n" * 2000)[:n - 1] + "\n"
+        (tmp_path / "app.py").write_text(text, encoding="utf-8")
+        res = tool_read_file(tmp_path, "app.py")
+        size = len(res.to_xml("read_file"))
+        if 6000 < size <= 6015:
+            break
+    else:
+        raise AssertionError("no file size gives a block just over 6000 characters")
+    text = text[:3600] + "\nmiddle_line = 42\n" + text[3600:]
+    (tmp_path / "app.py").write_text(text, encoding="utf-8")
+    res = tool_read_file(tmp_path, "app.py")
+    rows = _read_rows(res.output, "middle_line = 42", None)
+    ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"app.py": text}, "")
+    assert stats["undetermined"] == 1 and stats["unseen"] == 0, (len(res.to_xml("read_file")), detail)
+
+
+def test_events_a_read_after_an_unnoticed_change_credits_what_it_showed(tmp_path):
+    fixture = "class Game:\n    def __init__(self):\n        self.board = [None]*9\n        self.turn = 'X'\n"
+    now = 'class Game:\n    def __init__(self):\n        self.board = [None] * 9\n        self.turn = "X"\n'
+    rows = [{"type": "turn", "turn": 1},
+            {"type": "tool_call", "tool": "run_shell", "args": {"command": "python -m black ."}, "call_id": "s1"},
+            {"type": "tool_result", "tool": "run_shell", "call_id": "s1", "ok": True, "output": "reformatted 1 file"},
+            {"type": "turn", "turn": 2},
+            {"type": "tool_call", "tool": "read_file", "args": {"path": "app.py"}, "call_id": "r2"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r2", "ok": True, "output": now},
+            {"type": "turn", "turn": 3},
+            {"type": "tool_call", "tool": "edit_file", "args": {"path": "app.py", "old": 'self.turn = "X"', "new": "x"}},
+            {"type": "final", "success": True}]
+    ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"app.py": fixture}, "")
+    assert ok is True and stats["unseen"] == 0, detail
+
+
+def test_events_an_edit_across_grep_context_groups_counts_as_seen(tmp_path):
+    from localm.plugins.coder.tools.files import tool_grep
+    text = 'import os\n\nclass Game:\n    def __init__(self):\n        self.board = [None] * 9\n        self.turn = "X"\n\n' \
+           '    def move(self, i):\n        self.board[i] = self.turn\n'
+    (tmp_path / "app.py").write_text(text, encoding="utf-8")
+    res = tool_grep(tmp_path, "board", path="app.py")
+    rows = [{"type": "turn", "turn": 1},
+            {"type": "tool_call", "tool": "grep", "args": {"pattern": "board", "path": "app.py"}, "call_id": "g1"},
+            {"type": "tool_result", "tool": "grep", "call_id": "g1", "ok": True, "output": res.output},
+            {"type": "turn", "turn": 2},
+            {"type": "tool_call", "tool": "edit_file", "args": {"path": "app.py", "new": "x",
+                                                                "old": '        self.turn = "X"\n\n    def move(self, i):'}},
+            {"type": "final", "success": True}]
+    ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"app.py": text}, "")
+    assert ok is True and stats["unseen"] == 0, detail
+
+
+def test_check_a_missing_game_file_fails_the_check(tmp_path):
+    app = tmp_path / "app"
+    app.mkdir()
+    code, rep = report(tmp_path, app)
+    assert code == 1 and rep["checks"]["file"]["pass"] is False and "missing" in rep["checks"]["file"]["detail"], rep
+
+
+def test_run_an_error_is_neither_judged_nor_a_failed_attempt(tmp_path, monkeypatch, capsys):
+    s1_run = _runner()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    monkeypatch.setattr(s1_run, "_step", lambda *a, **k: subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(s1_run, "_one_run", lambda log, k, *a: {"run": k, "pass": False,
+                                                                 "error": "the judge failed (exit 2; see steps.log)"})
+    work = tmp_path / "work"
+    got = s1_run.main(["--source", str(tmp_path), "--model-file", str(model), "--work", str(work)])
+    data = json.loads((work / "summary.json").read_text(encoding="utf-8"))
+    assert got == 2 and data["of"] == 0 and data["error"].startswith("the judge failed"), data
+    assert "S1 ERROR" in capsys.readouterr().out
+
+
+def test_run_a_worker_that_died_loading_or_serving_is_errored(tmp_path):
+    s1_run = _runner()
+    (tmp_path / "logs").mkdir()
+    marks = s1_run._log_marks(tmp_path)
+    (tmp_path / "logs" / "localm_1.log").write_text(
+        "ERROR localm: load failed: The native model-loading process crashed (exit code -1073741819) while loading.\n"
+        "RuntimeError: The model process crashed (exit code 3221225477) while handling 'tokenize'.\n", encoding="utf-8")
+    assert len(s1_run._worker_deaths(tmp_path, marks)) == 2
+
+
+def test_run_refuses_a_negative_max_errored(tmp_path, monkeypatch, capsys):
+    s1_run = _runner()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    attempts = []
+    monkeypatch.setattr(s1_run, "_one_run", lambda *a: attempts.append(1) or {"run": 1, "pass": True})
+    got = s1_run.main(["--source", str(tmp_path), "--model-file", str(model), "--work", str(tmp_path / "w"),
+                       "--max-errored", "-1"])
+    assert got == 2 and attempts == [] and "--max-errored must be at least 0" in capsys.readouterr().err
+
+
+def test_run_resolves_a_relative_source(tmp_path, monkeypatch):
+    s1_run = _runner()
+    (tmp_path / "src").mkdir()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    seen = []
+
+    def step(log, name, cmd, *a, **k):
+        if name.endswith("fixture"):
+            seen.append(cmd[cmd.index("--source") + 1])
+            Path(cmd[cmd.index("--record") + 1]).write_text(json.dumps({"task": "t"}), encoding="utf-8")
+        return subprocess.CompletedProcess([], 0, "", "")
+    monkeypatch.setattr(s1_run, "_step", step)
+    monkeypatch.chdir(tmp_path)
+    s1_run.main(["--source", "src", "--model-file", str(model), "--work", str(tmp_path / "w")])
+    assert seen and Path(seen[0]).is_absolute() and Path(seen[0]) == (tmp_path / "src").resolve()
