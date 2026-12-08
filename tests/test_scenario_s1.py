@@ -880,6 +880,10 @@ MIN_VALUE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop
                          "    from tkinter import simpledialog\n    root = tk.Tk()\n"
                          "    size = simpledialog.askinteger('Board', 'Cell size (20-25)?', minvalue=20, maxvalue=25, parent=root)\n"
                          "    if size is None:\n        raise SystemExit\n    board(root)\n    root.mainloop()\n")
+BAD_FIRST = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                         "    from tkinter import simpledialog\n    root = tk.Tk()\n"
+                         "    size = simpledialog.askinteger('Board', 'Size?', initialvalue=99, minvalue=3, maxvalue=5,"
+                         " parent=root)\n    if size is None:\n        raise SystemExit\n    board(root)\n    root.mainloop()\n")
 EAFP_FRAME = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                           "    class View:\n        def __init__(self, root):\n            try:\n"
                           "                self.cells.destroy()\n            except AttributeError:\n                pass\n"
@@ -899,7 +903,7 @@ CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).repla
 @pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS,
                                   CELL_ITEMS, AFTER_BUILD, IDLE_BUILD, WAIT_LOOP, QUIET_ERRORS, UPDATE_LOOP,
                                   ASK_ON_BOARD, TICK_IDLE, SPLASH, EARLY_UPDATE, SIDE_PROMPT, CANVAS_SIZE,
-                                  MIN_VALUE, EAFP_FRAME, IDLE_UPDATE])
+                                  MIN_VALUE, EAFP_FRAME, IDLE_UPDATE, BAD_FIRST])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
