@@ -420,10 +420,13 @@ def test_run_step_timeout_kills_the_whole_tree(tmp_path):
         start = __import__("time").monotonic()
         r = s1_run._step(log, "sleeper", [sys.executable, "-c", parent], dict(__import__("os").environ),
                          tmp_path, 8)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    alive = psutil.pid_exists(child) and psutil.Process(child).status() != psutil.STATUS_ZOMBIE
+    if alive:
+        s1_run._kill_tree(child)
     assert r.returncode == 124
     assert __import__("time").monotonic() - start < 60
-    child = int(pid_file.read_text(encoding="utf-8"))
-    assert not psutil.pid_exists(child) or psutil.Process(child).status() == psutil.STATUS_ZOMBIE
+    assert not alive
     assert "process tree was killed" in (tmp_path / "steps.log").read_text(encoding="utf-8")
 
 
