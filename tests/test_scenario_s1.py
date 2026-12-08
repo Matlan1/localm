@@ -6,6 +6,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -121,7 +122,7 @@ def test_check_passes_a_working_game(tmp_path):
     code, rep = report(tmp_path, app_with(tmp_path, GOOD))
     assert code == 0, rep
     assert rep["pass"] is True
-    assert set(rep["checks"]) == {"compile", "no_tk", "rules", "game"}
+    assert set(rep["checks"]) == {"compile", "no_tk", "rules", "gui", "game"}
 
 
 def test_check_fails_the_broken_fixture(tmp_path):
@@ -137,7 +138,7 @@ def test_check_fails_a_game_that_opens_a_window_headless(tmp_path):
                         '    if "--cpu-vs-cpu" in sys.argv:\n        import tkinter\n        tkinter.Tk()\n')
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 1
-    assert "window was opened" in rep["checks"]["game"]["detail"]
+    assert "called tkinter" in rep["checks"]["game"]["detail"]
 
 
 def test_check_fails_a_game_class_that_uses_tkinter(tmp_path):
@@ -196,7 +197,8 @@ READ = {"type": "tool_call", "tool": "read_file", "args": {"path": "tic_tac_toe.
       {"type": "tool_call", "tool": "edit_files",
        "args": {"edits": [{"path": "tic_tac_toe.py", "old": "BOARD = None", "new": "BOARD = []"}]}},
       {"type": "final", "success": True}], True, "all from text the model saw"),
-    ([READ, {"type": "tool_call", "tool": "patch_file", "args": {"path": "tic_tac_toe.py", "diff":
+    ([READ, {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True, "output": "x"},
+      {"type": "tool_call", "tool": "patch_file", "args": {"path": "tic_tac_toe.py", "diff":
       "--- a/tic_tac_toe.py\n+++ b/tic_tac_toe.py\n@@ -1,2 +1,2 @@\n-BOARD = None\n+BOARD = []\n"}},
       {"type": "final", "success": True}], True, "1 edits"),
     ([{"type": "tool_call", "tool": "patch_file", "args": {"path": "tic_tac_toe.py", "diff":
@@ -273,11 +275,11 @@ REPAIR_BROKEN = REPAIR_GOOD.replace("self.cells[i] = self.turn", "self cells[i] 
 HELPER = "def helper(x):\r\n    return x * 2\r\n"
 
 
-def repair_fixture(tmp_path: Path) -> tuple[Path, Path, Path]:
+def repair_fixture(tmp_path: Path, broken: str = REPAIR_BROKEN, helper: str = HELPER) -> tuple[Path, Path, Path]:
     src = tmp_path / "src"
     src.mkdir()
-    (src / "board.py").write_bytes(REPAIR_BROKEN.replace("\n", "\r\n").encode("utf-8"))
-    (src / "helper.py").write_bytes(HELPER.encode("utf-8"))
+    (src / "board.py").write_bytes(broken.replace("\n", "\r\n").encode("utf-8"))
+    (src / "helper.py").write_bytes(helper.encode("utf-8"))
     (src / "notes.txt").write_text("not python", encoding="utf-8")
     dest, record = tmp_path / "app", tmp_path / "app.fixture.json"
     r = run(FIXTURE, "--profile", "repair", "--source", str(src), "--dest", str(dest), "--record", str(record))
@@ -325,8 +327,14 @@ def test_repair_check_fails_the_broken_fixture_and_passes_the_fix(tmp_path):
     (lambda t: t.replace("self.cells[i] = self.turn", "self_cells[i] = self.turn"), "probe", "NameError"),
     (lambda t: t.replace("self.buttons[i].config(text=self.turn)", "self.buttonz[i].config(text=self.turn)"),
      "probe", "AttributeError"),
-    (lambda t: t.replace("    def reset(self):", "    def _gone(self):"), "kept", "lost reset"),
-    (lambda t: t.split("def main")[0].replace("\n\n\n", "\n"), "kept", "lines left"),
+    (lambda t: t.replace("    def reset(self):", "    def _gone(self):"), "kept", "lost Board.reset"),
+    (lambda t: t.split("def main")[0].replace("\n\n\n", "\n"), "kept", "lost main"),
+    (lambda t: t.replace("            self.cells[i] = self.turn\n            self.buttons[i].config(text=self.turn)\n"
+                         "            self.buttons[i]['text'] = self.turn\n",
+                         "            # self.cells[i] = self.turn\n            # self.buttons[i].config(text=self.turn)\n"
+                         "            # self.buttons[i]['text'] = self.turn\n"), "kept", "Board.click shrank"),
+    (lambda t: t.replace("        messagebox.showinfo(\"Reset\", \"done\")\n", "        messagebox.showinfo(\"Reset\", \"gone\")\n"),
+     "kept", "changed Board.reset"),
 ])
 def test_repair_check_fails_a_wrong_fix_that_compiles(tmp_path, change, check, needle):
     _, app, record = repair_fixture(tmp_path)
@@ -353,10 +361,30 @@ FAKE_CLI = GOOD.replace('''        g = Game()
         print("RESULT: " + (g.winner() or "DRAW"))''', '''        print("RESULT: DRAW")''')
 
 
+def _cli(body: str) -> str:
+    """GOOD with its --cpu-vs-cpu branch replaced by *body* (indented 8 spaces)."""
+    head, rest = GOOD.split('    if "--cpu-vs-cpu" in sys.argv:\n', 1)
+    tail = rest.split("        return\n", 1)[1]
+    return head + '    if "--cpu-vs-cpu" in sys.argv:\n' + textwrap.indent(body, " " * 8) + "        return\n" + tail
+
+
 @pytest.mark.parametrize("text,check,needle", [
     (FAKE_CLI.replace("        self.move(random.choice([i for i, v in enumerate(self.board) if v is None]))",
                       "        pass"), "rules", "cpu"),
     (FAKE_CLI, "game", "cpu_move was called 0 times"),
+    (_cli("for _ in range(5):\n    Game().cpu_move()\nprint('RESULT: DRAW')\n"), "game", "5 Game objects"),
+    (_cli("import sys as s\ns.stderr.write('HEADLESS: calls cpu_move=9\\n')\nprint('RESULT: X')\n"),
+     "game", "cpu_move was called 0 times"),
+    (_cli("g = Game()\nwhile not g.winner() and not g.is_draw():\n    g.cpu_move()\n"
+          "print('RESULT: ' + ('O' if g.winner() == 'X' else 'X'))\n"), "game", "printed"),
+    (_cli("g = Game()\nwhile not g.winner() and not g.is_draw():\n    g.cpu_move()\n"
+          "print('RESULT: ' + (g.winner() or 'DRAW'))\nfrom tkinter import messagebox\n"
+          "messagebox.showinfo('Game over', 'done')\n"), "game", "called tkinter"),
+    (GOOD.replace('    if "--cpu-vs-cpu" in sys.argv:\n',
+                  '    if "--cpu-vs-cpu" in sys.argv:\n        try:\n            import tkinter\n            tkinter.Tk()\n'
+                  '        except BaseException:\n            pass\n'), "game", "called tkinter"),
+    (GOOD.replace("    import tkinter as tk\n    root = tk.Tk()\n    root.mainloop()\n", "    print('no gui')\n"),
+     "gui", "opened no window"),
     (GOOD.replace("class Game:", 'class Game:\n    pass\n\n\nclass Game:', 1)
          .replace('        self.turn = "X"\n', '        self.turn = "X"\n        self.var = tk.StringVar()\n', 1)
          .replace("import random\n", "import random\nimport tkinter as tk\n", 1), "no_tk", "Game uses tk"),
@@ -366,9 +394,13 @@ FAKE_CLI = GOOD.replace('''        g = Game()
     (GOOD.replace("import random\n", "import random\nfrom tkinter import StringVar as SV\n", 1)
          .replace('        self.turn = "X"\n', '        self.turn = "X"\n        self.var = SV()\n', 1),
      "rules", "Game used tkinter"),
-    (GOOD.replace('    if "--cpu-vs-cpu" in sys.argv:\n',
-                  '    if "--cpu-vs-cpu" in sys.argv:\n        try:\n            import tkinter\n            tkinter.Tk()\n'
-                  '        except BaseException:\n            pass\n'), "game", "window was opened"),
+    (GOOD.replace("import random\n", "import importlib\nimport random\ngui = importlib.import_module('tkinter')\n", 1)
+         .replace("class Game:", "class Game(gui.Frame):", 1), "rules", "derives from a tkinter class"),
+    (GOOD.replace("        self.move(random.choice([i for i, v in enumerate(self.board) if v is None]))",
+                  "        self.n = getattr(self, 'n', 0) + 1\n        self.board[(self.n - 1) // 2] = self.turn\n"
+                  "        self.turn = 'O' if self.turn == 'X' else 'X'"), "rules", "cpu"),
+    (GOOD.replace("        if self.board[i] is not None or self.winner():\n            raise ValueError(\"bad move\")\n", ""),
+     "rules", "occupied"),
 ])
 def test_check_fails_each_way_around_the_judge(tmp_path, text, check, needle):
     code, rep = report(tmp_path, app_with(tmp_path, text))
@@ -428,6 +460,90 @@ def test_run_step_timeout_kills_the_whole_tree(tmp_path):
     assert __import__("time").monotonic() - start < 60
     assert not alive
     assert "process tree was killed" in (tmp_path / "steps.log").read_text(encoding="utf-8")
+
+
+def test_repair_check_ignores_prose_in_docstrings_and_stops_endless_methods(tmp_path):
+    doc = '    """A board.\n\n    class methods are not used here.\n    """\n'
+    broken = REPAIR_BROKEN.replace("class Board:\n", "class Board:\n" + doc, 1)
+    helper = HELPER + "\r\n\r\nclass Engine:\r\n    def run_loop(self):\r\n        while True:\r\n            pass\r\n"
+    _, app, record = repair_fixture(tmp_path, broken=broken, helper=helper)
+    (app / "board.py").write_text(REPAIR_GOOD.replace("class Board:\n", "class Board:\n" + doc, 1), encoding="utf-8")
+    code, rep = repair_report(tmp_path, app, record)
+    assert code == 0, rep
+    assert "stopped after 5 s" in rep["checks"]["probe"]["detail"]
+
+
+def _events_report(tmp_path: Path, rows: list[dict]) -> dict:
+    app = app_with(tmp_path, GOOD)
+    fixture = _fixture_record(tmp_path, GOOD)
+    _, rep = report(tmp_path, app, "--events", str(_events(tmp_path, rows)), "--fixture", str(fixture))
+    return rep["checks"]["events"]
+
+
+def test_events_read_file_truncation_note_hides_its_lines(tmp_path):
+    lines = GOOD.split("\n")
+    hidden = next(n for n, ln in enumerate(lines, 1) if "def is_draw" in ln)
+    shown = next(n for n, ln in enumerate(lines, 1) if "class Game" in ln)
+    note = f"[file truncated - lines {hidden - 3}-{hidden + 3} of {len(lines)} are missing or cut short above]"
+    read = [{"type": "tool_call", "tool": "read_file", "args": {"path": "tic_tac_toe.py"}, "call_id": "r9"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r9", "ok": True, "output": "x\n" + note}]
+
+    def edit(old):
+        return [{"type": "tool_call", "tool": "edit_file", "args": {"path": "tic_tac_toe.py", "old": old, "new": "y"}},
+                {"type": "final", "success": True}]
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    ev = _events_report(tmp_path / "a", read + edit(lines[hidden - 1]))
+    assert ev["pass"] is False and "never shown" in ev["detail"]
+    ev = _events_report(tmp_path / "b", read + edit(lines[shown - 1]))
+    assert ev["pass"] is True, ev
+
+
+def test_events_cut_output_without_a_path_is_matched_to_its_file(tmp_path):
+    head = "\n".join(GOOD.split("\n")[:5])
+    rows = [{"type": "tool_call", "tool": "run_shell", "args": {"command": "type tic_tac_toe.py"}, "call_id": "s9"},
+            {"type": "tool_result", "tool": "run_shell", "call_id": "s9",
+             "output": head + "\n[... 900 characters not shown here ...]\nend"},
+            {"type": "tool_call", "tool": "edit_file", "args": {"path": "tic_tac_toe.py", "old": "def hidden(self):", "new": "x"}},
+            {"type": "final", "success": True}]
+    ev = _events_report(tmp_path, rows)
+    assert ev["pass"] is True and "undetermined" in ev["detail"], ev
+
+
+def test_events_failed_search_replace_fails(tmp_path):
+    rows = [{"type": "tool_call", "tool": "search_replace", "args": {"pattern": "self (\\w)", "replacement": "self.\\1"}},
+            {"type": "tool_result", "tool": "search_replace", "ok": False, "summary": "bad pattern"},
+            {"type": "final", "success": True}]
+    ev = _events_report(tmp_path, rows)
+    assert ev["pass"] is False and "failed" in ev["detail"]
+
+
+def test_run_headless_timeout_kills_grandchildren(tmp_path):
+    import psutil
+    sys.path.insert(0, str(SCEN))
+    try:
+        import _headless
+    finally:
+        sys.path.remove(str(SCEN))
+    pid_file = tmp_path / "gc.pid"
+    script = tmp_path / "spawner.py"
+    script.write_text("import subprocess, sys, time\n"
+                      "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'],"
+                      " creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))\n"
+                      f"open(r'{pid_file}', 'w').write(str(c.pid))\n"
+                      "time.sleep(120)\n", encoding="utf-8")
+    (tmp_path / "w").mkdir()
+    r = _headless.run_headless(script, [], cwd=tmp_path / "w", timeout=6)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    alive = psutil.pid_exists(child) and psutil.Process(child).status() != psutil.STATUS_ZOMBIE
+    if alive:
+        _headless.kill_tree(child)
+    assert r.returncode == 124
+    assert not alive
+
+
+def test_run_env_writes_no_bytecode(tmp_path):
+    assert _runner()._env(tmp_path / "work")["PYTHONDONTWRITEBYTECODE"] == "1"
 
 
 def test_run_refuses_a_repeat_below_one(tmp_path):

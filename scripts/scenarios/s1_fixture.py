@@ -29,19 +29,22 @@ import shutil
 import sys
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _headless import run_headless  # noqa: E402
 
 BREAK_LINE = "---+---+---"
 
 TASK = (
-    "Make {file} a working tic-tac-toe game with a GUI, 2 players, where each player can be "
-    "a human or the CPU. Keep the game rules in a class `Game` that does not use tkinter, "
-    "with `Game.move(i)` for squares 0 to 8 (X moves first), `Game.winner()` returning "
-    "'X', 'O' or None, `Game.is_draw()` and `Game.cpu_move()` (which plays one legal move for "
-    "the player whose turn it is). `python {file} --cpu-vs-cpu` must play one full game with "
-    "no window, making every move with `Game.cpu_move()`, and print exactly one line "
-    "`RESULT: X`, `RESULT: O` or `RESULT: DRAW`."
+    "Make {file} a working tic-tac-toe game with a tkinter GUI, 2 players, where each player "
+    "can be a human or the CPU; `python {file}` opens the GUI. Keep the game rules in a class "
+    "`Game` that does not use tkinter: `Game.board` is a list of 9 squares, each None, 'X' or "
+    "'O'; `Game.move(i)` plays square i (0 to 8, X moves first) and raises ValueError for an "
+    "occupied square or a finished game; `Game.winner()` returns 'X', 'O' or None; "
+    "`Game.is_draw()`; `Game.cpu_move()` plays one legal move for the player whose turn it is. "
+    "`python {file} --cpu-vs-cpu` must play one full game on one Game, making every move with "
+    "`Game.cpu_move()`, use no tkinter at all (no window, no message box), and print exactly "
+    "one line `RESULT: X`, `RESULT: O` or `RESULT: DRAW` for that game."
 )
 
 

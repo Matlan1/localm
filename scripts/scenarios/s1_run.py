@@ -34,9 +34,10 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from _headless import refusal_source  # noqa: E402
+from _headless import kill_tree, refusal_source  # noqa: E402
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MODEL_NAME = "s1-model"
 
@@ -52,26 +53,13 @@ def _env(work: Path) -> dict:
     env.update({
         "LOCALM_HOME": str(work / "home"), "TMP": str(work / "tmp"), "TEMP": str(work / "tmp"),
         "TMPDIR": str(work / "tmp"), "HF_HOME": str(work / "hf"), "LOCALM_DEBUG": "1",
-        "PYTHONIOENCODING": "utf-8",
+        "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": os.pathsep.join(p for p in (str(refuse), os.environ.get("PYTHONPATH", "")) if p),
     })
     return env
 
 
-def _kill_tree(pid: int) -> None:
-    """Kill the process *pid* and every descendant (children listed before the parent dies)."""
-    import psutil
-    try:
-        root = psutil.Process(pid)
-        procs = root.children(recursive=True) + [root]
-    except psutil.NoSuchProcess:
-        return
-    for p in procs:
-        try:
-            p.kill()
-        except psutil.NoSuchProcess:
-            pass
-    psutil.wait_procs(procs, timeout=15)
+_kill_tree = kill_tree
 
 
 def _step(log, name: str, cmd: list[str], env: dict, cwd: Path, timeout: float,

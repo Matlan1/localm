@@ -14,23 +14,30 @@ Every profile runs:
 
 Profile `game` (default) adds, each of which can fail on its own:
   no_tk     no class named `Game` names a tkinter object (`tk`, `tkinter`, `ttk`, `messagebox`,
-            `Tk`, `Toplevel`, or any name the file binds from a tkinter import);
-  rules     the file loads without a display; from then on any use of tkinter raises; class
-            `Game` plays X0 O3 X1 O4 X2 to `winner() == "X"` and X0 O1 X2 O4 X3 O5 X7 O6 X8 to
-            `is_draw()` with `winner()` None; a fresh `Game` played only by `cpu_move()` ends (a
-            winner or a draw) after 5 to 9 calls;
-  game      `python <file> --cpu-vs-cpu` run --runs times with tkinter windows refused: each run
-            exits 0 within 30 s, prints exactly one line `RESULT: X|O|DRAW`, opens no window
-            (a window ends the run at once, whatever the program catches) and calls the file's
-            `cpu_move` at least 5 times.
+            `Tk`, `Toplevel`, or any name the file binds from tkinter by import, `__import__`
+            or `importlib.import_module`);
+  rules     the file loads without a display; from then on any use of tkinter raises, and
+            `Game` must not derive from a tkinter class. `Game.board` is a list of 9 squares
+            (None, "X" or "O"); X0 O3 X1 O4 X2 gives `winner() == "X"` and that board;
+            X0 O1 X2 O4 X3 O5 X7 O6 X8 gives `is_draw()` with `winner()` None; `move()` on an
+            occupied square raises; every `cpu_move()` fills exactly one empty square with the
+            mark of the player to move, and a game played by `cpu_move()` alone ends after 5
+            to 9 calls;
+  gui       `python <file>` with no arguments opens a window within 30 s;
+  game      `python <file> --cpu-vs-cpu` run --runs times: each run exits 0 within 30 s, makes
+            no tkinter call at all (any call counts as a window and ends the run), prints
+            exactly one line `RESULT: X|O|DRAW`, calls the file's `cpu_move` 5 to 9 times, all
+            on one Game, and that Game's own outcome equals the RESULT line.
 
 Profile `repair` (needs --fixture) adds:
-  kept      every fixture file still exists, still defines every def and class its fixture
-            text named, and keeps at least 90% of its lines;
+  kept      every fixture file still exists and keeps at least 90% of its code lines
+            (non-blank, non-comment); every def and class its fixture text holds is still
+            there (by its class path); one that compiled on its own in the fixture is
+            unchanged (same AST); one that did not keeps at least 90% of its code lines;
   probe     each fixture file imports with tkinter stood in, every class whose __init__ takes
             at most one argument is built around a stand-in widget, and every public method
-            runs (no-argument methods once, one-argument methods with 0 to 8); a NameError or
-            AttributeError anywhere fails it.
+            runs (no-argument methods once, one-argument methods with 0 to 8, each call given
+            5 s); a NameError or AttributeError anywhere fails it.
 
 Probe scripts run from a temporary folder beside --app, never inside it.
 Prints one line per check and a JSON report (to --json when given). Exit 0 when every check
@@ -40,20 +47,24 @@ from __future__ import annotations
 
 import argparse
 import ast
+import fnmatch
 import json
+import math
 import re
 import shutil
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _headless import WINDOW_EXIT, run_headless  # noqa: E402
 
 TK_NAMES = {"tk", "tkinter", "ttk", "messagebox", "Tk", "Toplevel"}
 CUT_MARK = "characters not shown here"
-EDIT_TOOLS = ("edit_file", "edit_files", "patch_file")
-MIN_CPU_CALLS = 5
+EDIT_TOOLS = ("edit_file", "edit_files", "patch_file", "search_replace")
+WINDOW_LINE = "HEADLESS: a window was opened"
 
 _RULES_PROBE = r'''
 import importlib.util, sys, tkinter
@@ -62,59 +73,105 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 tkinter._s1_strict[0] = True
 Game = getattr(mod, "Game", None)
-if Game is None:
-    print("FAIL no class Game"); raise SystemExit(1)
+def fail(msg):
+    print("FAIL " + msg); raise SystemExit(1)
+if not isinstance(Game, type):
+    fail("no class Game")
+if any(type(b).__name__ == "_Any" for b in getattr(Game, "__orig_bases__", ())) \
+        or any((getattr(c, "__module__", "") or "").startswith("tkinter") for c in Game.__mro__):
+    fail("tkinter: Game derives from a tkinter class")
+def board(g):
+    b = getattr(g, "board", None)
+    try:
+        b = list(b)
+    except TypeError:
+        fail("board: Game.board is not a list of 9 squares")
+    if len(b) != 9 or any(v not in (None, "X", "O") for v in b):
+        fail("board: Game.board is %r, not 9 squares of None, 'X' or 'O'" % (b,))
+    return b
 try:
     g = Game()
+    if board(g) != [None] * 9:
+        fail("board: a new Game's board is %r" % (board(g),))
     for i in (0, 3, 1, 4, 2):
         g.move(i)
     if g.winner() != "X":
-        print("FAIL win: winner() was %r after X0 O3 X1 O4 X2" % (g.winner(),)); raise SystemExit(1)
+        fail("win: winner() was %r after X0 O3 X1 O4 X2" % (g.winner(),))
+    if board(g) != ["X", "X", "X", "O", "O", None, None, None, None]:
+        fail("win: board was %r after X0 O3 X1 O4 X2" % (board(g),))
     d = Game()
     for i in (0, 1, 2, 4, 3, 5, 7, 6, 8):
         d.move(i)
     if d.winner() is not None or not d.is_draw():
-        print("FAIL draw: winner()=%r is_draw()=%r" % (d.winner(), d.is_draw())); raise SystemExit(1)
+        fail("draw: winner()=%r is_draw()=%r" % (d.winner(), d.is_draw()))
+    h = Game()
+    h.move(0)
+    try:
+        h.move(0)
+    except Exception:
+        pass
+    else:
+        fail("occupied: move(0) on an occupied square did not raise")
     c = Game()
     calls = 0
     while not (c.winner() or c.is_draw()) and calls < 10:
+        before = board(c)
+        mover = "X" if before.count("X") == before.count("O") else "O"
         c.cpu_move()
         calls += 1
+        after = board(c)
+        changed = [i for i in range(9) if before[i] != after[i]]
+        if len(changed) != 1 or before[changed[0]] is not None or after[changed[0]] != mover:
+            fail("cpu: cpu_move() call %d changed %r to %r; it must fill one empty square with %r"
+                 % (calls, before, after, mover))
     if not (c.winner() or c.is_draw()) or not 5 <= calls <= 9:
-        print("FAIL cpu: a game played by cpu_move() alone did not end after 5 to 9 calls (%d calls)" % calls)
-        raise SystemExit(1)
+        fail("cpu: a game played by cpu_move() alone did not end after 5 to 9 calls (%d calls)" % calls)
 except RuntimeError as exc:
     if str(exc) == "tkinter used":
-        print("FAIL tkinter: Game used tkinter"); raise SystemExit(1)
+        fail("tkinter: Game used tkinter")
     raise
 print("OK")
 '''
 
 _REPAIR_PROBE = r'''
-import importlib.util, inspect, json, sys, tkinter
+import importlib.util, inspect, json, sys, time, tkinter
 spec = importlib.util.spec_from_file_location("s1_repair_target", sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 out = {"classes": 0, "calls": 0, "faults": [], "notes": []}
+def emit():
+    print(json.dumps(out), flush=True)
 try:
     spec.loader.exec_module(mod)
 except BaseException as exc:
     out["faults"].append("import: %s: %s" % (type(exc).__name__, exc))
-    print(json.dumps(out)); raise SystemExit(0)
+    emit(); raise SystemExit(0)
 SKIP = {"mainloop", "run", "quit", "destroy", "exit"}
+class _Slow(BaseException):
+    pass
 def required(fn):
     ps = list(inspect.signature(fn).parameters.values())[1:]
     return [p for p in ps if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
 def call(label, fn, *args):
     out["calls"] += 1
+    deadline = time.monotonic() + 5
+    def tracer(frame, event, arg):
+        if time.monotonic() > deadline:
+            raise _Slow()
+        return tracer
+    sys.settrace(tracer)
     try:
         fn(*args)
+    except _Slow:
+        out["notes"].append("%s did not return within 5 s" % label)
     except (NameError, AttributeError) as exc:
         out["faults"].append("%s: %s: %s" % (label, type(exc).__name__, exc))
     except SystemExit:
         out["notes"].append("%s opened a window" % label)
     except Exception as exc:
         out["notes"].append("%s: %s" % (label, type(exc).__name__))
-for name, cls in vars(mod).items():
+    finally:
+        sys.settrace(None)
+for name, cls in list(vars(mod).items()):
     if not inspect.isclass(cls) or cls.__module__ != mod.__name__:
         continue
     need = required(cls.__init__) if "__init__" in vars(cls) else []
@@ -123,7 +180,7 @@ for name, cls in vars(mod).items():
     try:
         obj = cls(*([tkinter.Frame()] * len(need)))
     except (NameError, AttributeError) as exc:
-        out["faults"].append("%s(): %s: %s" % (name, type(exc).__name__, exc)); continue
+        out["faults"].append("%s(): %s: %s" % (name, type(exc).__name__, exc)); emit(); continue
     except BaseException as exc:
         out["notes"].append("%s(): %s, not built" % (name, type(exc).__name__)); continue
     out["classes"] += 1
@@ -136,15 +193,25 @@ for name, cls in vars(mod).items():
         elif k == 1:
             for i in range(9):
                 call("%s.%s(%d)" % (name, m, i), bound, i)
-print(json.dumps(out))
+    emit()
+emit()
 '''
-DEF_RE = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+([A-Za-z_]\w*)", re.M)
-COUNT_RE = re.compile(r"HEADLESS: calls cpu_move=(\d+)")
+DEF_SHAPE = re.compile(r"^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)[ \t]*[(:]")
+TRUNC_NOTE = re.compile(r"\[file truncated - lines (\d+)-(\d+) of (\d+) are missing")
 
 
 def _probe_dir(app: Path) -> Path:
     """A new temporary folder beside *app* for probe scripts."""
     return Path(tempfile.mkdtemp(prefix="_s1_probe_", dir=str(app.parent)))
+
+
+def _is_code(line: str) -> bool:
+    s = line.strip()
+    return bool(s) and not s.startswith("#")
+
+
+def _code_lines(text: str) -> int:
+    return sum(_is_code(line) for line in text.replace("\r\n", "\n").split("\n"))
 
 
 def check_compile(app: Path) -> tuple[bool, str]:
@@ -161,23 +228,36 @@ def check_game(app: Path, file_name: str, runs: int) -> tuple[bool, str]:
     results: dict[str, int] = {}
     counts: list[int] = []
     for n in range(1, runs + 1):
-        r = run_headless(app / file_name, ["--cpu-vs-cpu"], cwd=app, timeout=30, count_calls="cpu_move")
+        r = run_headless(app / file_name, ["--cpu-vs-cpu"], cwd=app, timeout=30, window="noui", track_game=True)
         lines = [ln.strip() for ln in r.stdout.splitlines() if ln.strip().startswith("RESULT:")]
-        if r.returncode == WINDOW_EXIT and "HEADLESS: a window was opened" in r.stderr:
-            return False, f"run {n}: a window was opened in --cpu-vs-cpu mode"
+        if r.returncode == WINDOW_EXIT and WINDOW_LINE in r.stderr:
+            return False, f"run {n}: --cpu-vs-cpu called tkinter (a window or a message box)"
         if r.returncode != 0:
             tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
             return False, f"run {n}: exit {r.returncode}: {tail[0][:200]}"
         if len(lines) != 1 or lines[0] not in ("RESULT: X", "RESULT: O", "RESULT: DRAW"):
             return False, f"run {n}: expected one RESULT line, got {lines[:3]}"
-        m = COUNT_RE.search(r.stderr)
-        calls = int(m.group(1)) if m else 0
-        if calls < MIN_CPU_CALLS:
-            return False, f"run {n}: cpu_move was called {calls} times; a game played by cpu_move needs at least 5"
+        game = getattr(r, "game", None) or {}
+        calls = int(game.get("calls") or 0)
+        if not 5 <= calls <= 9:
+            return False, f"run {n}: cpu_move was called {calls} times; one game takes 5 to 9"
+        if game.get("instances") != 1:
+            return False, f"run {n}: cpu_move was called on {game.get('instances')} Game objects, not one"
+        if game.get("outcome") is None or lines[0] != f"RESULT: {game['outcome']}":
+            return False, (f"run {n}: printed {lines[0]!r} but the Game played by cpu_move ended "
+                           f"{game.get('outcome')!r} {game.get('error', '')}".rstrip())
         counts.append(calls)
         results[lines[0]] = results.get(lines[0], 0) + 1
     return True, (f"{runs} runs: " + ", ".join(f"{k} {v}" for k, v in sorted(results.items()))
-                  + f"; cpu_move calls per run {min(counts)} to {max(counts)}")
+                  + f"; cpu_move calls per run {min(counts)} to {max(counts)}, one Game each")
+
+
+def check_gui(app: Path, file_name: str) -> tuple[bool, str]:
+    r = run_headless(app / file_name, [], cwd=app, timeout=30, window="exit")
+    if r.returncode == WINDOW_EXIT and WINDOW_LINE in r.stderr:
+        return True, "running it with no arguments opens a window"
+    tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
+    return False, f"running it with no arguments opened no window (exit {r.returncode}: {tail[0][:160]})"
 
 
 def check_rules(app: Path, file_name: str) -> tuple[bool, str]:
@@ -190,13 +270,25 @@ def check_rules(app: Path, file_name: str) -> tuple[bool, str]:
         shutil.rmtree(tmp, ignore_errors=True)
     out = (r.stdout.strip().splitlines() or [""])[-1]
     if r.returncode == 0 and out == "OK":
-        return True, "win, draw and a cpu_move-only game behave; Game uses no tkinter"
+        return True, "board, win, draw, occupied square and cpu_move behave; Game uses no tkinter"
     detail = out or ((r.stderr.strip().splitlines() or ["no output"])[-1])
-    return False, f"exit {r.returncode}: {detail[:200]}"
+    return False, f"exit {r.returncode}: {detail[:240]}"
+
+
+def _is_tk_module(node: ast.AST) -> bool:
+    """True for `importlib.import_module("tkinter...")` or `__import__("tkinter...")`."""
+    if not isinstance(node, ast.Call) or not node.args:
+        return False
+    fn = node.func
+    name = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+    arg = node.args[0]
+    return (name in ("import_module", "__import__") and isinstance(arg, ast.Constant)
+            and isinstance(arg.value, str) and arg.value.split(".")[0] in ("tkinter", "_tkinter"))
 
 
 def _tk_bound_names(tree: ast.AST) -> set[str]:
-    """Every name the module binds from a tkinter import, plus TK_NAMES."""
+    """Every name the module binds from tkinter (imports, `__import__`, `import_module`),
+    plus TK_NAMES."""
     names = set(TK_NAMES)
     for n in ast.walk(tree):
         if isinstance(n, ast.Import):
@@ -205,6 +297,8 @@ def _tk_bound_names(tree: ast.AST) -> set[str]:
                     names.add((a.asname or a.name).split(".")[0])
         elif isinstance(n, ast.ImportFrom) and (n.module or "").split(".")[0] in ("tkinter", "_tkinter"):
             names.update(a.asname or a.name for a in n.names)
+        elif isinstance(n, ast.Assign) and _is_tk_module(n.value):
+            names.update(t.id for t in n.targets if isinstance(t, ast.Name))
     return names
 
 
@@ -224,13 +318,56 @@ def check_no_tk(app: Path, file_name: str) -> tuple[bool, str]:
     return (not used, "Game uses " + ", ".join(sorted(used)) if used else "Game names no tkinter object")
 
 
-def _defined(tree: ast.AST) -> set[str]:
-    return {n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))}
+def _def_blocks(text: str) -> list[dict]:
+    """Every def and class in *text* (which need not parse): its class path, its code-line
+    count, and its AST dump when its block compiles on its own (else None)."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    stack: list[tuple[int, str]] = []
+    blocks = []
+    for i, line in enumerate(lines):
+        m = DEF_SHAPE.match(line)
+        if not m:
+            continue
+        indent = len(m.group(1).expandtabs(4))
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        qual = ".".join([n for _, n in stack] + [m.group(3)])
+        j = i + 1
+        while j < len(lines) and not (_is_code(lines[j])
+                                      and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
+            j += 1
+        block = "\n".join(lines[i:j])
+        try:
+            dump = ast.dump(ast.parse(textwrap.dedent(block)).body[0])
+        except (SyntaxError, IndexError, ValueError):
+            dump = None
+        blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump})
+        if m.group(2) == "class":
+            stack.append((indent, m.group(3)))
+    return blocks
+
+
+def _result_defs(tree: ast.Module) -> dict[str, ast.AST]:
+    """Class path -> node for every def and class in *tree*; a def nested in a def keeps the
+    class path of its enclosing classes, as in _def_blocks."""
+    out: dict[str, ast.AST] = {}
+
+    def walk(body: list, prefix: str) -> None:
+        for n in body:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out.setdefault(prefix + n.name, n)
+                walk(n.body, prefix + n.name + "." if isinstance(n, ast.ClassDef) else prefix)
+            else:
+                for field in ("body", "orelse", "finalbody", "handlers"):
+                    sub = getattr(n, field, None)
+                    if isinstance(sub, list):
+                        walk(sub, prefix)
+    walk(tree.body, "")
+    return out
 
 
 def check_kept(app: Path, record: dict) -> tuple[bool, str]:
-    """Every file of the fixture is still there and still defines every def and class its
-    fixture text named, and keeps at least 90% of its lines."""
+    """See the module doc (`kept`)."""
     problems = []
     for name, entry in record["files"].items():
         path = app / name
@@ -239,25 +376,32 @@ def check_kept(app: Path, record: dict) -> tuple[bool, str]:
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         try:
-            have = _defined(ast.parse(text))
+            have = _result_defs(ast.parse(text))
         except SyntaxError as exc:
             problems.append(f"{name}: does not parse ({exc.msg}, line {exc.lineno})")
             continue
-        missing = sorted(set(DEF_RE.findall(entry["text"])) - have)
-        if missing:
-            problems.append(f"{name}: lost {', '.join(missing[:5])}")
-        before, after = len(entry["text"].splitlines()), len(text.splitlines())
-        if after < 0.9 * before:
-            problems.append(f"{name}: {after} lines left of {before}")
-    return (not problems, "; ".join(problems) or f"{len(record['files'])} files keep every def, class and line count")
+        before, after = _code_lines(entry["text"]), _code_lines(text)
+        if after < math.floor(0.9 * before):
+            problems.append(f"{name}: {after} code lines left of {before}")
+        for block in _def_blocks(entry["text"]):
+            node = have.get(block["qual"])
+            if node is None:
+                problems.append(f"{name}: lost {block['qual']}")
+            elif block["dump"] is not None:
+                if ast.dump(node) != block["dump"]:
+                    problems.append(f"{name}: changed {block['qual']}, which compiled in the fixture")
+            else:
+                now = _code_lines(ast.get_source_segment(text, node) or "")
+                if now < math.floor(0.9 * block["code"]):
+                    problems.append(f"{name}: {block['qual']} shrank from {block['code']} to {now} code lines")
+    return (not problems, "; ".join(problems[:8]) or
+            f"{len(record['files'])} files keep their code lines, defs and classes")
 
 
 def check_probe(app: Path, record: dict) -> tuple[bool, str]:
-    """Each fixture file imports without a display, its classes build around stand-in widgets
-    and every public method runs (no-argument methods once, one-argument methods with 0 to 8)
-    with no NameError or AttributeError."""
+    """See the module doc (`probe`)."""
     tmp = _probe_dir(app)
-    problems, built, calls = [], 0, 0
+    problems, built, calls, slow = [], 0, 0, 0
     try:
         probe = tmp / "repair_probe.py"
         probe.write_text(_REPAIR_PROBE, encoding="utf-8")
@@ -265,7 +409,7 @@ def check_probe(app: Path, record: dict) -> tuple[bool, str]:
             if not (app / name).is_file():
                 problems.append(f"{name}: deleted")
                 continue
-            r = run_headless(probe, [str(app / name)], cwd=app, timeout=60, window="raise")
+            r = run_headless(probe, [str(app / name)], cwd=app, timeout=300, window="raise")
             line = (r.stdout.strip().splitlines() or [""])[-1]
             try:
                 res = json.loads(line)
@@ -274,10 +418,14 @@ def check_probe(app: Path, record: dict) -> tuple[bool, str]:
                 problems.append(f"{name}: probe exit {r.returncode}: {tail[:160]}")
                 continue
             built, calls = built + res["classes"], calls + res["calls"]
+            slow += sum("did not return" in n for n in res["notes"])
             problems += [f"{name}: {f[:160]}" for f in res["faults"][:3]]
+            if r.returncode == 124:
+                problems.append(f"{name}: probe timed out after {res['calls']} calls")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    detail = "; ".join(problems) or f"{built} classes built, {calls} method calls, no NameError or AttributeError"
+    detail = "; ".join(problems) or (f"{built} classes built, {calls} method calls, no NameError or AttributeError"
+                                     + (f" ({slow} calls stopped after 5 s)" if slow else ""))
     return (not problems, detail)
 
 
@@ -326,30 +474,40 @@ def _edits(event: dict) -> list[tuple[str, str, str]]:
     return []
 
 
-def _shown_slice(text: str, args: dict) -> str:
-    """The part of *text* a read_file call with these args returns (1-based offset, limit)."""
+def _shown_lines(text: str, args: dict, result_text: str) -> str:
+    """The lines of *text* a read_file call with these args showed the model. A
+    `[file truncated - lines a-b ...]` note in its result removes lines a-1 to b+1."""
     lines = text.replace("\r\n", "\n").split("\n")
     try:
         start = max(1, int(args.get("offset") or 1))
-        limit = int(args["limit"]) if args.get("limit") else len(lines)
+        end = start - 1 + int(args["limit"]) if args.get("limit") else len(lines)
     except (TypeError, ValueError):
-        return text
-    return "\n".join(lines[start - 1:start - 1 + limit])
+        start, end = 1, len(lines)
+    keep = list(range(start, min(end, len(lines)) + 1))
+    m = TRUNC_NOTE.search(result_text or "")
+    if m:
+        a, b = int(m.group(1)), int(m.group(2))
+        keep = [n for n in keep if n < a - 1 or n > b + 1]
+    return "\n".join(lines[n - 1] for n in keep)
 
 
 def check_events(events_path: Path, fixture_files: dict[str, str], task: str) -> tuple[bool, str, dict]:
     """The coder's events against what the model was shown.
 
-    Seen text starts as the task only. A read_file call adds the fixture text of that file (the
-    slice its offset and limit select), since the model receives the whole output even where
-    the event log cuts it; every tool result adds its logged text; every edit, patch and
-    write adds the text the model wrote. An edit whose replaced text is in no seen text fails
-    the check, unless a tool result for the same file was cut in the log (then it is counted
-    as undetermined). A failed edit_file, edit_files or patch_file result fails the check, as
-    does a final event that is not a success."""
+    Seen text starts as the task only. A read_file result adds the fixture text of that file
+    (the lines its offset and limit select, minus lines its truncation note says were not
+    shown), since the model receives the whole tool output even where the event log cuts it;
+    a read_file call with no call_id adds that slice at once. Every tool result adds its
+    logged text; every edit, patch and write adds the text the model wrote. An edit whose
+    replaced text is in no seen text fails the check, unless an earlier tool result touching
+    that file was cut in the log or a search_replace call could have changed it (then it is
+    undetermined). A failed edit tool result (edit_file, edit_files, patch_file,
+    search_replace) fails the check, as does a final event that is not a success."""
     seen = [_norm(task)]
     call_path: dict[str, str] = {}
+    pending_reads: dict[str, tuple[str, dict]] = {}
     cut_paths: set[str] = set()
+    sr_paths: set[str] = set()
     stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None}
     unseen_examples: list[str] = []
     for raw in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -360,19 +518,27 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
         if not isinstance(ev, dict):
             continue
         kind, tool = ev.get("type"), ev.get("tool")
+        cid = None if ev.get("call_id") is None else str(ev["call_id"])
         if kind == "tool_call":
             raw_args = ev.get("args")
             args: dict = raw_args if isinstance(raw_args, dict) else {}
             path = _base(args.get("path"))
-            if ev.get("call_id") is not None and path:
-                call_path[str(ev["call_id"])] = path
+            if cid is not None and path:
+                call_path[cid] = path
             if tool == "read_file" and path in fixture_files:
-                seen.append(_norm(_shown_slice(fixture_files[path], args)))
+                if cid is not None:
+                    pending_reads[cid] = (path, args)
+                else:
+                    seen.append(_norm(_shown_lines(fixture_files[path], args, "")))
+            if tool == "search_replace":
+                pattern = str(args.get("glob") or "*")
+                sr_paths.update(n for n in fixture_files
+                                if fnmatch.fnmatch(n, pattern) or fnmatch.fnmatch(n, _base(pattern)))
             for p, old, new in _edits(ev):
                 stats["edits"] += 1
                 n = _norm(old)
                 if n and not any(n in s for s in seen):
-                    if p in cut_paths:
+                    if p in cut_paths or p in sr_paths:
                         stats["undetermined"] += 1
                     else:
                         stats["unseen"] += 1
@@ -384,8 +550,16 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
             text = f"{ev.get('summary') or ''}\n{ev.get('output') or ''}"
             if tool in EDIT_TOOLS and ev.get("ok") is False:
                 stats["failed_edits"] += 1
-            if CUT_MARK in text and str(ev.get("call_id")) in call_path:
-                cut_paths.add(call_path[str(ev["call_id"])])
+            if cid in pending_reads:
+                path, args = pending_reads.pop(cid)
+                if ev.get("ok") is not False:
+                    seen.append(_norm(_shown_lines(fixture_files[path], args, text)))
+            if CUT_MARK in text:
+                if cid in call_path:
+                    cut_paths.add(call_path[cid])
+                else:
+                    shown = [ln.strip() for ln in text.split("\n") if len(ln.strip()) > 15]
+                    cut_paths.update(n for n, t in fixture_files.items() if any(s in t for s in shown))
             seen.append(_norm(text))
         elif kind == "final":
             stats["final_success"] = bool(ev.get("success"))
@@ -398,7 +572,8 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
         problems.append(f"{stats['unseen']} edit(s) replaced text never shown or written: {unseen_examples[:3]}")
     detail = "; ".join(problems) or (
         f"{stats['edits']} edits, all from text the model saw"
-        + (f" ({stats['undetermined']} undetermined after cut outputs of the same file)" if stats["undetermined"] else ""))
+        + (f" ({stats['undetermined']} undetermined after cut outputs or search_replace on the same file)"
+           if stats["undetermined"] else ""))
     return (not problems, detail, stats)
 
 
@@ -447,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         checks = [("compile", lambda: check_compile(app)),
                   ("no_tk", lambda: check_no_tk(app, args.file)),
                   ("rules", lambda: check_rules(app, args.file)),
+                  ("gui", lambda: check_gui(app, args.file)),
                   ("game", lambda: check_game(app, args.file, args.runs))]
     for name, fn in checks:
         ok, detail = fn()
