@@ -101,3 +101,38 @@ def test_a_search_replace_keeps_its_changes_past_the_linter_block(tmp_path, monk
     result = tool_search_replace(cwd, r"self ([a-z])", r"self.\1", glob="game.py")
     assert "[ruff] 1 issue(s)" in result.output
     assert result.changes is not None and len(result.changes) == 1
+
+
+def _suggested_call(out):
+    import re
+    m = re.search(r"`pattern` (.+?) , `replacement` (\S+) and `glob`", out)
+    assert m, out
+    return m.group(1), m.group(2)
+
+
+def test_a_write_full_of_lost_dots_is_offered_one_call_that_makes_it_parse(tmp_path):
+    out = tool_write_file(tmp_path, "game.py", BROKEN).output
+    assert "One call fixes them all" in out
+    pattern, replacement = _suggested_call(out)
+    result = tool_search_replace(tmp_path, pattern, replacement, glob="game.py")
+    assert "[syntax check]" not in result.output
+    text = (tmp_path / "game.py").read_text(encoding="utf-8")
+    compile(text, "game.py", "exec")
+    assert "self.button11 = root" in text and "if self.over:" in text
+
+
+def test_the_offered_call_leaves_a_keyword_after_the_name_alone(tmp_path):
+    source = BROKEN + "    def other(self, a):\n        return self if a else None\n"
+    out = tool_write_file(tmp_path, "game.py", source).output
+    pattern, replacement = _suggested_call(out)
+    tool_search_replace(tmp_path, pattern, replacement, glob="game.py")
+    text = (tmp_path / "game.py").read_text(encoding="utf-8")
+    compile(text, "game.py", "exec")
+    assert "return self if a else None" in text
+
+
+def test_no_call_is_offered_when_the_lines_fail_another_way(tmp_path):
+    source = "".join(f"def f{i}(:\n    pass\n" for i in range(6))
+    out = tool_write_file(tmp_path, "bad.py", source).output
+    assert "[syntax check]" in out
+    assert "One call fixes them all" not in out

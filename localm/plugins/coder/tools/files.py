@@ -170,6 +170,74 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
     return found
 
 
+_REPAIR_NAMES_LIMIT = 4
+_JOINED_NAME_RE = re.compile(r"\b([A-Za-z_]\w*) (?=[A-Za-z_])")
+
+
+def _parses(text: str) -> bool:
+    try:
+        compile(text, "<syntax check>", "exec")
+        return True
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+
+
+def _dot_pattern(text: str, names: list[str]) -> str:
+    """The search_replace pattern that matches each of *names* followed by a
+    space and a name, with a lookahead that skips the Python keywords that
+    follow one of *names* in *text* (``self if``) so valid code is left alone."""
+    import keyword
+    head = "|".join(re.escape(n) for n in names)
+    after = sorted({w for w in re.findall(r"\b(?:" + head + r") ([A-Za-z_]\w*)", text)
+                    if keyword.iskeyword(w) or keyword.issoftkeyword(w)})
+    guard = f"(?!(?:{'|'.join(after)})\\b)" if after else ""
+    return rf"\b({head}) {guard}([A-Za-z_])"
+
+
+def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, str]]:
+    """``(pattern, replacement)`` of one search_replace call that makes the
+    Python source *text* parse by putting a dot back between a name and the
+    name after it (``self x`` -> ``self.x``), or None. The names are those
+    that stand before a space and another name on at least two failing lines,
+    keywords left out, most frequent first, at most ``_REPAIR_NAMES_LIMIT``. The
+    failing lines are *found* at first and those of the text repaired so far
+    after each kept name; a name is kept only when it lowers their number. The
+    call is returned only when applying it to *text* gives a source that
+    parses. Never raises."""
+    import keyword
+    kept: list[str] = []
+    tried: set[str] = set()
+    failing = found
+    while len(kept) < _REPAIR_NAMES_LIMIT:
+        counts: dict[str, int] = {}
+        for _n, line in failing:
+            code = line.split("#", 1)[0]
+            for name in set(_JOINED_NAME_RE.findall(code)):
+                if not (keyword.iskeyword(name) or keyword.issoftkeyword(name)
+                        or name in tried):
+                    counts[name] = counts.get(name, 0) + 1
+        names = [n for n, c in sorted(counts.items(), key=lambda kv: -kv[1]) if c >= 2]
+        progressed = False
+        for name in names:
+            tried.add(name)
+            pattern = _dot_pattern(text, kept + [name])
+            try:
+                repaired = re.sub(pattern, r"\1.\2", text)
+            except re.error:
+                continue
+            if _parses(repaired):
+                return pattern, r"\1.\2"
+            left = _python_failing_lines(repaired, _FAILING_LINES_COUNT_LIMIT)
+            if left and (left[0][0] > failing[0][0] or len(left) < len(failing)):
+                kept.append(name)
+                failing = left
+                progressed = True
+                break
+        if not progressed:
+            return None
+    return None
+
+
 def _failing_lines_note(path: Path, text: str) -> str:
     """For a ``.py`` *path*: the lines of *text* that do not parse, each with its
     number and its text, as lines to append to a syntax warning; "" for any
@@ -199,6 +267,11 @@ def _failing_lines_note(path: Path, text: str) -> str:
                 "Lines that fail the same way are fixed together with one "
                 "search_replace call whose `pattern` is a regular expression "
                 f"matching all of them and whose `glob` is {path.name}.)")
+    repair = _dot_repair(text, found) if total > 1 else None
+    if repair:
+        more += ("\nOne call fixes them all: the file parses after it (checked on a copy). "
+                 f"Call search_replace with `pattern` {repair[0]} , `replacement` {repair[1]} "
+                 f"and `glob` {path.name}, instead of writing the lines again.")
     return "\n" + head + "\n" + "\n".join(rows) + more
 
 
