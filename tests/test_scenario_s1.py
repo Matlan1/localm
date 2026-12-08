@@ -1451,6 +1451,7 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
     ("import tkinter as tk\nif bool(hasattr(tk, 'Nope')):\n    tk.Nope()\n", True),
     ("import tkinter as tk\nif (ok := hasattr(tk, 'Nope')):\n    tk.Nope()\n", True),
     ("import tkinter as tk\nif getattr(tk, 'Nope', None) is None:\n    tk.Nope()\n", False),
+    ("import tkinter as tk\nif hasattr(tk, 'Nope') is not None:\n    tk.Nope()\n", False),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")

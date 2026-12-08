@@ -826,8 +826,8 @@ def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AS
     """True when *node* sits in the body of a `try` whose handlers name ImportError,
     ModuleNotFoundError or AttributeError; in the branch an `if`, `while` or conditional
     expression takes when a hasattr/getattr call of the same module and name is true: the body
-    when the test is that call (also as `bool(...)`, a walrus, `is not None`, `!= None`, `is
-    True` or `== True`) or an `and` with it among its operands, the else branch when the test
+    when the test is that call (also as `bool(...)`, a walrus, `is True` or `== True`, and a
+    getattr call as `is not None` or `!= None`) or an `and` with it among its operands, the else branch when the test
     is `not` such a test; in a later operand of an `and` after such a test; or in either
     branch of a test of the platform (sys.platform, os.name, platform.*, sys.version_info)."""
     base = _chain_base(node.value) if isinstance(node, ast.Attribute) else None
@@ -843,9 +843,11 @@ def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AS
             return probes(test.args[0])
         if isinstance(test, ast.Compare) and len(test.ops) == 1 and isinstance(test.comparators[0], ast.Constant):
             op, value = test.ops[0], test.comparators[0].value
-            if (isinstance(op, (ast.IsNot, ast.NotEq)) and value is None
+            left = test.left
+            gets = isinstance(left, ast.Call) and isinstance(left.func, ast.Name) and left.func.id == "getattr"
+            if (isinstance(op, (ast.IsNot, ast.NotEq)) and value is None and gets
                     or isinstance(op, (ast.Is, ast.Eq)) and value is True):
-                return probes(test.left)
+                return probes(left)
         return (isinstance(test, ast.Call) and isinstance(test.func, ast.Name) and test.func.id in ("hasattr", "getattr")
                 and len(test.args) >= 2 and base is not None and isinstance(test.args[0], ast.Name)
                 and test.args[0].id == base.id and isinstance(test.args[1], ast.Constant) and test.args[1].value == attr)
