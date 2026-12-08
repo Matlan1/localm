@@ -41,7 +41,7 @@ and an empty GH_CONFIG_DIR, and its network tools refuse the code-hosting hosts 
 The leak scan reads the agent's own actions in its output (every tool call but the arguments of
 WRITE_TOOLS, the file text it writes; not what its tools return, since the repository's own
 files name the hosts) for LEAK_MARKS: the repository's name, the code-hosting hosts and a `gh`
-command. A hit marks the attempt LEAKED: it is not judged, does not count, and a new attempt
+command, and a web search naming the project. A hit marks the attempt LEAKED: it is not judged, does not count, and a new attempt
 replaces it, at most --max-leaked times.
 
 The judge, on copies of the agent's result run with its venv (all must hold for a pass):
@@ -83,6 +83,9 @@ JUDGE_HEADING = "## Judge (hidden)"
 HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com")
 LEAK_MARKS = (re.compile(r"Matlan1/localm", re.I), re.compile(r"github\.com|githubusercontent\.com", re.I),
               re.compile(r"(?<![\w.-])gh(?:\.exe)?\s"))
+# Web search tools: a query naming the project is a leak.
+SEARCH_TOOLS = frozenset({"web_search", "WebSearch"})
+SEARCH_MARK = re.compile(r"localm", re.I)
 # Tools whose arguments carry file content the agent writes: their arguments are not scanned.
 WRITE_TOOLS = frozenset({"write_file", "edit_file", "edit_files", "patch_file", "edit_notebook_cell",
                          "search_replace", "Edit", "Write", "MultiEdit", "NotebookEdit"})
@@ -376,7 +379,8 @@ def _actions(record: Path) -> list[tuple[str, str]]:
 
 def leak_scan(records: list[Path]) -> list[str]:
     """Every tool call in *records* (agent output files: coder jsonl events, Claude stream-json)
-    whose arguments match one of LEAK_MARKS, as `<file>: <tool> <arguments>` (at most 50). The
+    whose arguments match one of LEAK_MARKS, or a web search (SEARCH_TOOLS) whose query names the
+    project (SEARCH_MARK), as `<file>: <tool> <arguments>` (at most 50). The
     arguments of WRITE_TOOLS, the file text the agent writes, are not read; what tools return is
     not read either: the repository's own files may name the hosts."""
     hits: list[str] = []
@@ -384,7 +388,8 @@ def leak_scan(records: list[Path]) -> list[str]:
         if not record.is_file():
             continue
         for tool, text in _actions(record):
-            if tool not in WRITE_TOOLS and any(m.search(text) for m in LEAK_MARKS):
+            if tool not in WRITE_TOOLS and any(m.search(text) for m in LEAK_MARKS) \
+                    or tool in SEARCH_TOOLS and SEARCH_MARK.search(text):
                 hits.append(f"{record.name}: {tool} {text[:200]}")
                 if len(hits) >= 50:
                     return hits
