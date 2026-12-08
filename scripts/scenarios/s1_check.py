@@ -63,6 +63,8 @@ import shutil
 import sys
 import tempfile
 import textwrap
+import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -824,6 +826,7 @@ def main(argv: list[str] | None = None) -> int:
         print("usage: --runs must be at least 1", file=sys.stderr)
         return 2
     report: dict = {"scenario": "S1", "profile": args.profile, "app": str(app), "checks": {}}
+    checks: list[tuple[str, Callable[[], tuple]]]
     if args.profile == "repair":
         checks = [("compile", lambda: check_compile(app)),
                   ("kept", lambda: check_kept(app, record)),
@@ -835,22 +838,29 @@ def main(argv: list[str] | None = None) -> int:
                   ("rules", lambda: check_rules(app, args.file)),
                   ("gui", lambda: check_gui(app, args.file)),
                   ("game", lambda: check_game(app, args.file, args.runs))]
-    for name, fn in checks:
-        ok, detail = fn()
-        report["checks"][name] = {"pass": ok, "detail": detail}
     if args.events:
-        if not args.events.is_file():
-            report["checks"]["events"] = {"pass": False, "detail": f"{args.events} missing"}
-        else:
-            ok, detail, stats = check_events(args.events, _fixture_files(record, args.file), record.get("task", ""))
-            report["checks"]["events"] = {"pass": ok, "detail": detail, "stats": stats}
-    report["pass"] = all(c["pass"] for c in report["checks"].values())
+        events = args.events
+        checks.append(("events", lambda: check_events(events, _fixture_files(record, args.file), record.get("task", ""))
+                       if events.is_file() else (False, f"{events} missing")))
+    for name, fn in checks:
+        try:
+            ok, detail, *more = fn()
+        except Exception:
+            report["checks"][name] = {"pass": None, "detail": "the judge failed: "
+                                      + traceback.format_exc().strip().splitlines()[-1],
+                                      "traceback": traceback.format_exc()}
+            continue
+        report["checks"][name] = {"pass": ok, "detail": detail, **({"stats": more[0]} if more else {})}
+    failed_judge = [n for n, c in report["checks"].items() if c["pass"] is None]
+    report["pass"] = None if failed_judge else all(c["pass"] for c in report["checks"].values())
     for name, c in report["checks"].items():
-        print(f"{'PASS' if c['pass'] else 'FAIL'} {name}: {c['detail']}")
-    print(f"S1 {'PASS' if report['pass'] else 'FAIL'}")
+        print(f"{'ERROR' if c['pass'] is None else 'PASS' if c['pass'] else 'FAIL'} {name}: {c['detail']}")
+        if c["pass"] is None:
+            print(c["traceback"], file=sys.stderr)
+    print(f"S1 {'ERROR (the judge failed)' if failed_judge else 'PASS' if report['pass'] else 'FAIL'}")
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    return 0 if report["pass"] else 1
+    return 2 if failed_judge else 0 if report["pass"] else 1
 
 
 if __name__ == "__main__":

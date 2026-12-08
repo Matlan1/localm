@@ -26,6 +26,11 @@ appended to `home/logs/` during its coder run) is ERRORED: an infrastructure fau
 result. Its result names the log lines; it does not count toward --repeat, and a new attempt
 replaces it, up to --max-errored errored attempts in all.
 
+Before the attempts, the interpreter must import localm and psutil (summary.json records the
+localm source it imports, so a run against another checkout's code through PYTHONPATH shows
+it) and load the model once (`localm run --no-server`); else the run stops as a setup error.
+A judge that fails (s1_check.py exit 2) ends the run as an error, not as a failed attempt.
+
 Exit 0 when --repeat attempts were judged and all passed, 1 when any judged attempt failed, 2
 on a usage or setup error (a fixture that did not build counts as a setup error) or when the
 errored attempts left fewer than --repeat judged ones.
@@ -46,6 +51,8 @@ sys.path.insert(0, str(HERE))
 from _headless import kill_tree, refusal_source  # noqa: E402
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MODEL_NAME = "s1-model"
+# The run's requirements in the interpreter that runs it: the localm it imports (printed) and psutil.
+PREFLIGHT = "import localm, psutil; print(localm.__file__)"
 WORKER_DEATH = ("WorkerDiedError", "Native inference fault")
 DEVICE_ERROR = ("ROCm error", "CUDA error", "HIP error", "Fatal Python error")
 
@@ -167,6 +174,9 @@ def _one_run(log, k: int, work: Path, args, env: dict, localm: list[str], py: st
         return {"run": k, "pass": False, "errored": "the inference worker died", "log_lines": deaths[:12],
                 "coder_exit": run.returncode}
     check = _step(log, f"run {k} check", check_cmd, env, run_dir, 3600)
+    if check.returncode not in (0, 1):
+        return {"run": k, "pass": False, "error": f"the judge failed (exit {check.returncode}; see steps.log)",
+                "coder_exit": run.returncode}
     report_path = run_dir / "report.json"
     report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
     report.update({"coder_exit": run.returncode, "mode": args.mode, "model_file": args.model_file.name})
@@ -216,6 +226,14 @@ def main(argv: list[str] | None = None) -> int:
             if _step(log, name, cmd, env, work, 900).returncode != 0:
                 print(f"S1 setup failed at: {name} (see steps.log)", file=sys.stderr)
                 return 2
+        source = _step(log, "localm source", [py, "-c", PREFLIGHT], env, work, 120)
+        load = _step(log, "model load", localm + ["run", MODEL_NAME, "--no-server", "-p", "Reply with OK.",
+                                                  "-m", "4"], env, work, 900)
+        if source.returncode != 0 or load.returncode != 0:
+            print("S1 setup failed: the interpreter lacks a run requirement or the model did not load "
+                  "(see steps.log)", file=sys.stderr)
+            return 2
+        sources = (source.stdout or "").strip().splitlines()
         k = 0
         while sum("errored" not in r for r in results) < args.repeat:
             if sum("errored" in r for r in results) > args.max_errored:
@@ -228,7 +246,8 @@ def main(argv: list[str] | None = None) -> int:
     errored = len(results) - len(judged)
     passed = sum(r["pass"] for r in judged)
     summary = {"scenario": "S1", "profile": args.profile, "mode": args.mode, "model_file": args.model_file.name,
-               "passed": passed, "of": len(judged), "errored": errored,
+               "localm_source": sources[-1] if sources else "", "passed": passed, "of": len(judged),
+               "errored": errored,
                "pass": len(judged) == args.repeat and passed == args.repeat, "runs": results}
     (work / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     verdict = "PASS" if summary["pass"] else "FAIL" if passed < len(judged) else "INCOMPLETE"

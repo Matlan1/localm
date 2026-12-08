@@ -2,6 +2,7 @@
 """The S1 scenario fixture builder and checker judge a tic-tac-toe result both ways."""
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -1106,7 +1107,8 @@ def test_run_replaces_errored_attempts_and_counts_only_judged_ones(tmp_path, mon
     model = tmp_path / "m.gguf"
     model.write_bytes(b"x")
     todo = list(outcomes)
-    monkeypatch.setattr(s1_run, "_step", lambda *a, **k: subprocess.CompletedProcess([], 0, "", ""))
+    monkeypatch.setattr(s1_run, "_step", lambda log, name, *a, **k: subprocess.CompletedProcess(
+        [], 0, "src/localm/__init__.py\n" if name == "localm source" else "", ""))
 
     def one(log, k, *a):
         kind = todo.pop(0)
@@ -1118,3 +1120,49 @@ def test_run_replaces_errored_attempts_and_counts_only_judged_ones(tmp_path, mon
                        "--repeat", "3", "--max-errored", str(max_errored)])
     data = json.loads((work / "summary.json").read_text(encoding="utf-8"))
     assert got == code and (data["passed"], data["of"], data["errored"], data["pass"]) == summary, data
+    assert data["localm_source"] == "src/localm/__init__.py"
+
+
+@pytest.mark.parametrize("failing", ["localm source", "model load"])
+def test_run_stops_before_any_attempt_when_the_preflight_fails(tmp_path, monkeypatch, failing):
+    s1_run = _runner()
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"x")
+    monkeypatch.setattr(s1_run, "_step", lambda log, name, *a, **k: subprocess.CompletedProcess(
+        [], 1 if name == failing else 0, "", ""))
+    attempts = []
+    monkeypatch.setattr(s1_run, "_one_run", lambda *a: attempts.append(1) or {"run": 1, "pass": True})
+    got = s1_run.main(["--source", str(tmp_path), "--model-file", str(model), "--work", str(tmp_path / "work")])
+    assert got == 2 and attempts == []
+
+
+def test_run_a_judge_that_fails_is_an_error_not_a_failed_attempt(tmp_path, monkeypatch):
+    s1_run = _runner()
+    work = tmp_path / "work"
+    (work / "home").mkdir(parents=True)
+
+    def step(log, name, cmd, *a, **k):
+        if name.endswith("fixture"):
+            Path(cmd[cmd.index("--record") + 1]).write_text(json.dumps({"task": "t"}), encoding="utf-8")
+        return subprocess.CompletedProcess([], 2 if name.endswith("check") else 0, "", "")
+    monkeypatch.setattr(s1_run, "_step", step)
+    args = argparse.Namespace(profile="repair", source=tmp_path, file="x.py", mode="full", goal_max_iters=1,
+                              limit=60.0, runs=1, model_file=tmp_path / "m.gguf")
+    with open(tmp_path / "steps.log", "w", encoding="utf-8") as log:
+        result = s1_run._one_run(log, 1, work, args, {}, ["localm"], sys.executable)
+    assert result["pass"] is False and "the judge failed" in result["error"], result
+
+
+def test_check_a_judge_that_crashes_reports_an_error_not_a_fail(tmp_path, monkeypatch):
+    check = _check_module()
+    _, app, record = repair_fixture(tmp_path)
+
+    def boom(*a):
+        raise RuntimeError("probe broke")
+    monkeypatch.setattr(check, "check_probe", boom)
+    out = tmp_path / "rep.json"
+    got = check.main(["--app", str(app), "--profile", "repair", "--fixture", str(record), "--json", str(out)])
+    rep = json.loads(out.read_text(encoding="utf-8"))
+    assert got == 2 and rep["pass"] is None and rep["checks"]["probe"]["pass"] is None, rep
+    assert "RuntimeError: probe broke" in rep["checks"]["probe"]["detail"]
+    assert rep["checks"]["compile"]["pass"] is False
