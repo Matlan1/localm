@@ -1441,6 +1441,11 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
     ("import tkinter as tk\nimport ttkbootstrap as tk\nx = tk.Window\n", True),
     ("import time\nx = time.sleeep\n", False),
     ("try:\n    import random as rng\nexcept ImportError:\n    import os as rng\nx = rng.choice([1])\n", True),
+    ("import json\nimport json.decoder\nprint(json.nope)\n", False),
+    ("import json.decoder as jd\nprint(jd.nope)\n", True),
+    ("import random\nx = 1\nif hasattr(random, 'nope') or x:\n    random.nope()\n", False),
+    ("import random\nif getattr(random, 'nope', None) is None:\n    random.nope()\n", False),
+    ("import random\nx = 1\nif x and hasattr(random, 'nope'):\n    random.nope()\n", True),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")
@@ -1549,6 +1554,10 @@ LAST = "class G:\n    def a(self):\n        return (1,\n\nif __name__ == '__main
 DECO_STRING = 'import functools\n\n\n@functools.lru_cache(maxsize=int("""\n8\n"""))\ndef f():\n    return 1\n\n\ndef broken(:\n    pass\n'
 DECO_OPEN = ("import functools\n\n\nclass G:\n    def a(self):\n        x = foo(1,\n\n    @functools.cache\n"
              "    def b(self):\n        return 2\n\n    def c(self):\n        return 3\n\n    def d(self):\n        return 4\n")
+DECO_GAP = ("class A:\n    x = foo(1,\n    @staticmethod\n    # the cell size\n\n    def m():\n        return 1\n\n"
+            "    def n(self):\n        return 2\n")
+DECO_ARGS = ("class A:\n    x = foo(1,\n    @deco(\n        1,\n    )\n    def m():\n        return 1\n\n"
+             "    def n(self):\n        return 2\n")
 OTHERS = "".join(f"\n    def m{k}(self):\n        return {k}\n" for k in range(30))
 BODY = ["x = 1", "y = 2", "z = 3", "w = 4", "return x + y + z + w"]
 TAB_BODY = "class G:\n    def a(self):\n" + "".join("\t" + ln + "\n" for ln in BODY) + OTHERS
@@ -1591,6 +1600,8 @@ FSTRING = "def label(d):\n    return f\"{d[\"(\"]}\"\n\n\ndef keep():\n    retur
     (TAB_BODY, BODY_FIXED, True, ""),
     (FLAT_BODY, BODY_GUTTED, False, "G.a shrank"),
     (FLAT_BODY, BODY_FIXED, True, ""),
+    (DECO_GAP, DECO_GAP.replace("foo(1,", "foo(1)"), True, ""),
+    (DECO_ARGS, DECO_ARGS.replace("foo(1,", "foo(1)"), True, ""),
 ])
 def test_repair_kept_reads_a_fixture_with_an_unclosed_bracket_or_a_nested_fstring(tmp_path, broken, fixed, ok, needle):
     kept = _kept(tmp_path, broken, fixed)

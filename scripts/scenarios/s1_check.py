@@ -369,7 +369,9 @@ def _scan(text: str) -> tuple[set[int], set[int]]:
     return inside, cont - inside
 
 
-_DECORATED = re.compile(r"([ \t]*)@[A-Za-z_][^\n]*\n(?:\1@[A-Za-z_][^\n]*\n)*\1(?:async[ \t]+def|def|class)[ \t]+\w")
+_DECORATED = re.compile(r"([ \t]*)@[A-Za-z_][^\n]*\n"
+                        r"(?:\1@[A-Za-z_][^\n]*\n|\1[ \t]+[^ \t\n#][^\n]*\n|\1[)\]}][^\n]*\n|[ \t]*#[^\n]*\n|[ \t]*\n)*"
+                        r"\1(?:async[ \t]+def|def|class)[ \t]+\w")
 _HEADERS = frozenset({"if", "elif", "else", "for", "while", "with", "try", "except", "finally"})
 _STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:(?:async[ \t]+def|def|class)[ \t]+\w"
                                 r"|(?:if|elif|else|for|while|with|try|except|finally|async)\b[^\n#]*:[ \t]*(?:#[^\n]*)?$"
@@ -380,9 +382,9 @@ def _scan_broken(text: str) -> tuple[set[int], set[int]]:
     """_scan for text that is not valid code, by a scan that knows comments, quotes, backslashes
     and brackets: a one-line string left open ends at its line's end, and a line that no
     bracket can hold (one that starts with `def`, `async def`, `class`, `import` or `from`, a
-    compound statement header that ends with `:`, or a decorator that, with the decorators after
-    it, stands right above a `def` or `class` at its own indentation) closes every bracket still
-    open. When a
+    compound statement header that ends with `:`, or a decorator that, with the decorators, their
+    argument lines and the blank and comment lines after it, stands above a `def` or `class` at
+    its own indentation) closes every bracket still open. When a
     bracket opened on an indented line is still open at the end of the text, the scan runs again
     and, from that bracket on, a line that starts with a name at column 0, and closes no more
     brackets than it opens, closes every bracket still open too."""
@@ -731,6 +733,8 @@ def _module_bindings(tree: ast.Module) -> dict[str, object]:
                 if a.name in NAMES_MODULES and top in NAMES_MODULES:
                     full = importlib.import_module(a.name)
                     seen.setdefault(a.asname or top, []).append(full if a.asname else importlib.import_module(top))
+                elif not a.asname and top in NAMES_MODULES:
+                    seen.setdefault(top, []).append(importlib.import_module(top))
                 else:
                     other.add(a.asname or top)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in NAMES_MODULES:
@@ -820,25 +824,19 @@ def _shadowed(node: ast.AST, name: str, parents: dict[ast.AST, ast.AST]) -> bool
 def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AST]) -> bool:
     """True when *node* sits in the body of a `try` whose handlers name ImportError,
     ModuleNotFoundError or AttributeError; in the branch an `if`, `while` or conditional
-    expression takes when a hasattr/getattr test of the same module and name holds (the body for
-    a test that holds when the call does and is not under a `not`, the else branch for `not`
-    such a test), or in a later operand of `and` after such a test; or in either branch of a
-    test of the platform (sys.platform, os.name, platform.*, sys.version_info)."""
+    expression takes when a hasattr/getattr call of the same module and name is true: the body
+    when the test is that call or an `and` with it among its operands, the else branch when the
+    test is `not` such a test; in a later operand of an `and` after such a test; or in either
+    branch of a test of the platform (sys.platform, os.name, platform.*, sys.version_info)."""
     base = _chain_base(node.value) if isinstance(node, ast.Attribute) else None
     attr = node.attr if isinstance(node, ast.Attribute) else None
 
     def probes(test: ast.AST) -> bool:
-        stack: list[ast.AST] = [test]
-        while stack:
-            c = stack.pop()
-            if isinstance(c, ast.UnaryOp) and isinstance(c.op, ast.Not):
-                continue
-            if (isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in ("hasattr", "getattr")
-                    and len(c.args) >= 2 and base is not None and isinstance(c.args[0], ast.Name)
-                    and c.args[0].id == base.id and isinstance(c.args[1], ast.Constant) and c.args[1].value == attr):
-                return True
-            stack.extend(ast.iter_child_nodes(c))
-        return False
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+            return any(probes(v) for v in test.values)
+        return (isinstance(test, ast.Call) and isinstance(test.func, ast.Name) and test.func.id in ("hasattr", "getattr")
+                and len(test.args) >= 2 and base is not None and isinstance(test.args[0], ast.Name)
+                and test.args[0].id == base.id and isinstance(test.args[1], ast.Constant) and test.args[1].value == attr)
 
     def platform(test: ast.AST) -> bool:
         return bool(_PLATFORM_TESTS.search(ast.unparse(test)))
