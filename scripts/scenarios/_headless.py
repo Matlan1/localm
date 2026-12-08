@@ -103,6 +103,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -869,6 +870,37 @@ def kill_tree(pid: int) -> None:
     psutil.wait_procs(procs, timeout=15)
 
 
+def _group_members(pgid: int) -> list:
+    """The psutil processes whose process group is *pgid* (POSIX only)."""
+    import psutil
+    out = []
+    for p in psutil.process_iter():
+        try:
+            if os.getpgid(p.pid) == pgid:
+                out.append(p)
+        except (ProcessLookupError, PermissionError, psutil.Error):
+            continue
+    return out
+
+
+def _wait_gone(procs: list, timeout: float) -> None:
+    """Wait until every process of *procs* has exited or is a zombie, at most *timeout* seconds."""
+    import psutil
+    end = time.monotonic() + timeout
+    left = list(procs)
+    while left and time.monotonic() < end:
+        still = []
+        for p in left:
+            try:
+                if p.status() != psutil.STATUS_ZOMBIE:
+                    still.append(p)
+            except psutil.NoSuchProcess:
+                continue
+        left = still
+        if left:
+            time.sleep(0.02)
+
+
 class _Group:
     """A child process started with every process it starts kept in one group: on Windows a job
     object whose processes all die when it is closed (the child starts suspended and runs once
@@ -936,15 +968,18 @@ class _Group:
         psutil.Process(self.proc.pid).resume()
 
     def kill(self) -> None:
-        """Kill every process of the group."""
+        """Kill every process of the group and wait (at most 15 s on POSIX) until each one has
+        exited or is a zombie."""
         if self._job is not None:
             self._k32.TerminateJobObject(self._job, 124)
         elif os.name != "nt":
             import signal
+            members = _group_members(self.proc.pid)
             try:
                 os.killpg(self.proc.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
+            _wait_gone(members, 15.0)
         kill_tree(self.proc.pid)
 
     def close(self) -> None:
