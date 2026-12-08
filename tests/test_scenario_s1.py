@@ -869,7 +869,8 @@ def test_run_step_timeout_does_not_wait_for_a_process_outside_its_tree(tmp_path,
     assert "stayed open 3 s after the kill" in (tmp_path / "steps.log").read_text(encoding="utf-8")
 
 
-def test_events_a_read_after_a_write_is_not_rebuilt_from_the_fixture(tmp_path):
+@pytest.mark.parametrize("how", ["write", "edit", "shell"])
+def test_events_a_read_after_a_write_is_not_rebuilt_from_the_fixture(tmp_path, how):
     from localm.plugins.coder.agent.execution import _event_output
     from localm.plugins.coder.tools.files import tool_read_file
     text = "".join(f"value_{n:03d} = compute({n}, 'padding padding padding')\n" for n in range(1, 401))
@@ -877,14 +878,18 @@ def test_events_a_read_after_a_write_is_not_rebuilt_from_the_fixture(tmp_path):
     (tmp_path / "big.py").write_text(changed, encoding="utf-8")
     res = tool_read_file(tmp_path, "big.py")
     old = text.splitlines()[2]
-    rows = [{"type": "tool_call", "tool": "write_file", "args": {"path": "big.py", "content": changed}},
+    change = {"write": {"tool": "write_file", "args": {"path": "big.py", "content": changed}},
+              "edit": {"tool": "edit_file", "args": {"path": "big.py", "old": "value_003 = compute(3,",
+                                                     "new": "changed_3 = compute(3,"}},
+              "shell": {"tool": "run_shell", "args": {"command": "sed -i s/value_003/changed_3/ big.py"}}}[how]
+    rows = [{"type": "tool_call", **change},
             {"type": "tool_call", "tool": "read_file", "args": {"path": "big.py"}, "call_id": "r1"},
             {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True,
              "summary": res.summary, "output": _event_output(res.output)},
             {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": old, "new": "x = 1"}},
             {"type": "final", "success": True}]
     ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"big.py": text}, "")
-    assert stats["undetermined"] == 1 and stats["unseen"] == 0, detail
+    assert stats["undetermined"] == 1 and stats["unseen"] == (1 if how == "edit" else 0), detail
 
 
 def test_events_an_edit_over_numbered_lines_counts_as_seen(tmp_path):
