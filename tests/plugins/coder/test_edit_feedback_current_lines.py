@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from localm.plugins.coder.tools.files import (
     _failing_lines_note, tool_edit_file, tool_edit_files, tool_patch_file,
-    tool_search_replace, tool_write_file)
+    tool_read_file, tool_search_replace, tool_write_file)
 
 # A tkinter-style class whose `self.` lost its dot on many lines, block
 # openers included, with Windows line ends.
@@ -134,5 +134,31 @@ def test_the_offered_call_leaves_a_keyword_after_the_name_alone(tmp_path):
 def test_no_call_is_offered_when_the_lines_fail_another_way(tmp_path):
     source = "".join(f"def f{i}(:\n    pass\n" for i in range(6))
     out = tool_write_file(tmp_path, "bad.py", source).output
+    assert "[syntax check]" in out
+    assert "One call fixes them all" not in out
+
+
+def test_reading_a_file_full_of_lost_dots_offers_the_call(tmp_path):
+    out = tool_read_file(_project(tmp_path), "game.py").output
+    assert "[syntax check] game.py does not parse" in out
+    assert "One call fixes them all" in out
+
+
+def test_the_offered_call_repairs_chained_names_and_leaves_strings_alone(tmp_path):
+    source = (BROKEN + "    def end(self):\n"
+              "        self label = \"Player X wins\"\n"
+              "        self button = Button(command=self root quit)\n")
+    out = tool_write_file(tmp_path, "game.py", source).output
+    pattern, replacement = _suggested_call(out)
+    tool_search_replace(tmp_path, pattern, replacement, glob="game.py")
+    text = (tmp_path / "game.py").read_text(encoding="utf-8")
+    compile(text, "game.py", "exec")
+    assert '"Player X wins"' in text
+    assert "command=self.root.quit" in text
+
+
+def test_no_call_is_offered_that_would_change_a_string(tmp_path):
+    source = BROKEN + "    def say(self):\n        return \"self destruct now\"\n"
+    out = tool_write_file(tmp_path, "game.py", source).output
     assert "[syntax check]" in out
     assert "One call fixes them all" not in out

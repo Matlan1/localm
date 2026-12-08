@@ -191,42 +191,81 @@ def _dot_pattern(text: str, names: list[str]) -> str:
     after = sorted({w for w in re.findall(r"\b(?:" + head + r") ([A-Za-z_]\w*)", text)
                     if keyword.iskeyword(w) or keyword.issoftkeyword(w)})
     guard = f"(?!(?:{'|'.join(after)})\\b)" if after else ""
-    return rf"\b({head}) {guard}([A-Za-z_])"
+    return rf"\b({head}) {guard}(?=[A-Za-z_])"
+
+
+def _literal_spans(text: str) -> Optional[list[tuple[int, int]]]:
+    """The ``(start, end)`` offsets in *text* of its string literals (f-string
+    text included), from the tokenizer; None when *text* cannot be tokenized."""
+    import io
+    import tokenize
+    starts = [0]
+    for line in text.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
+    kinds = {tokenize.STRING}
+    kinds |= {getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
+    spans = []
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            if tok.type in kinds:
+                spans.append((starts[tok.start[0] - 1] + tok.start[1],
+                              starts[tok.end[0] - 1] + tok.end[1]))
+    except (tokenize.TokenError, SyntaxError, ValueError, IndexError):
+        return None
+    return spans
+
+
+def _in_spans(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(a <= pos < b for a, b in spans)
 
 
 def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, str]]:
     """``(pattern, replacement)`` of one search_replace call that makes the
     Python source *text* parse by putting a dot back between a name and the
     name after it (``self x`` -> ``self.x``), or None. The names are those
-    that stand before a space and another name on at least two failing lines,
-    keywords left out, most frequent first, at most ``_REPAIR_NAMES_LIMIT``. The
-    failing lines are *found* at first and those of the text repaired so far
-    after each kept name; a name is kept only when it lowers their number. The
-    call is returned only when applying it to *text* gives a source that
-    parses. Never raises."""
+    that stand before a space and another name outside a string literal on a
+    failing line, keywords left out, most frequent first, at most
+    ``_REPAIR_NAMES_LIMIT``. The failing lines are *found* at first and those of
+    the text repaired so far after each kept name; a name is kept only when it
+    lowers their number or moves the first one later. A pattern that matches
+    inside a string literal is never used. The call is returned only when
+    applying it to *text* gives a source that parses. Never raises."""
     import keyword
+    spans = _literal_spans(text)
+    if spans is None:
+        return None
+    starts = [0]
+    for line in text.split("\n"):
+        starts.append(starts[-1] + len(line) + 1)
     kept: list[str] = []
     tried: set[str] = set()
     failing = found
     while len(kept) < _REPAIR_NAMES_LIMIT:
         counts: dict[str, int] = {}
-        for _n, line in failing:
-            code = line.split("#", 1)[0]
-            for name in set(_JOINED_NAME_RE.findall(code)):
-                if not (keyword.iskeyword(name) or keyword.issoftkeyword(name)
-                        or name in tried):
-                    counts[name] = counts.get(name, 0) + 1
-        names = [n for n, c in sorted(counts.items(), key=lambda kv: -kv[1]) if c >= 2]
+        for number, line in failing:
+            seen = set()
+            for m in _JOINED_NAME_RE.finditer(line):
+                name = m.group(1)
+                if (name in seen or name in tried or keyword.iskeyword(name)
+                        or keyword.issoftkeyword(name)
+                        or _in_spans(starts[number - 1] + m.start(), spans)):
+                    continue
+                seen.add(name)
+                counts[name] = counts.get(name, 0) + 1
+        names = [n for n, _c in sorted(counts.items(), key=lambda kv: -kv[1])]
         progressed = False
         for name in names:
             tried.add(name)
             pattern = _dot_pattern(text, kept + [name])
             try:
-                repaired = re.sub(pattern, r"\1.\2", text)
+                hits = [m.start() for m in re.finditer(pattern, text)]
+                repaired = re.sub(pattern, r"\1.", text)
             except re.error:
                 continue
+            if any(_in_spans(h, spans) for h in hits):
+                continue
             if _parses(repaired):
-                return pattern, r"\1.\2"
+                return pattern, r"\1."
             left = _python_failing_lines(repaired, _FAILING_LINES_COUNT_LIMIT)
             if left and (left[0][0] > failing[0][0] or len(left) < len(failing)):
                 kept.append(name)
@@ -443,7 +482,8 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         range_label = f"{start}-{end} of {total_lines}"
         return ToolResult(
             ok=True,
-            output=f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>",
+            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>"
+                    + _read_syntax_note(p, raw)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
         )
@@ -453,10 +493,23 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         output += _truncation_note(raw, 1, total_lines, budget)
     return ToolResult(
         ok=True,
-        output=f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>",
+        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>"
+                + _read_syntax_note(p, raw)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,
     )
+
+
+def _read_syntax_note(path: Path, raw: str) -> str:
+    """For a ``.py`` *path* whose whole text *raw* does not parse: the syntax
+    check and its failing-lines note, to follow a read of the file; "" otherwise."""
+    if path.suffix.lower() != ".py":
+        return ""
+    text = _EOL_RE.sub("\n", raw)
+    warn = _verify_syntax(path, text)
+    if not warn:
+        return ""
+    return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text)
 
 
 def _written_bytes(content: str) -> bytes:
