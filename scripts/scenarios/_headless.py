@@ -317,7 +317,7 @@ rename ::toplevel ::_s1_toplevel
 proc ::toplevel {w args} {
     set r [uplevel 1 [list ::_s1_toplevel $w {*}$args]]
     ::_s1_wm withdraw $r
-    if {![info exists ::_s1::state($r)]} {set ::_s1::state($r) normal}
+    set ::_s1::state($r) normal
     return $r
 }
 rename ::menu ::_s1_menu

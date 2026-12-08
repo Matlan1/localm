@@ -369,6 +369,7 @@ def _scan(text: str) -> tuple[set[int], set[int]]:
     return inside, cont - inside
 
 
+_DECORATED = re.compile(r"([ \t]*)@[A-Za-z_][^\n]*\n(?:\1@[A-Za-z_][^\n]*\n)*\1(?:async[ \t]+def|def|class)[ \t]+\w")
 _HEADERS = frozenset({"if", "elif", "else", "for", "while", "with", "try", "except", "finally"})
 _STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:(?:async[ \t]+def|def|class)[ \t]+\w"
                                 r"|(?:if|elif|else|for|while|with|try|except|finally|async)\b[^\n#]*:[ \t]*(?:#[^\n]*)?$"
@@ -378,8 +379,10 @@ _STATEMENT_KEYWORD = re.compile(r"[ \t]*(?:(?:async[ \t]+def|def|class)[ \t]+\w"
 def _scan_broken(text: str) -> tuple[set[int], set[int]]:
     """_scan for text that is not valid code, by a scan that knows comments, quotes, backslashes
     and brackets: a one-line string left open ends at its line's end, and a line that no
-    bracket can hold (one that starts with `def`, `async def`, `class`, `import` or `from`, or a
-    compound statement header that ends with `:`) closes every bracket still open. When a
+    bracket can hold (one that starts with `def`, `async def`, `class`, `import` or `from`, a
+    compound statement header that ends with `:`, or a decorator that, with the decorators after
+    it, stands right above a `def` or `class` at its own indentation) closes every bracket still
+    open. When a
     bracket opened on an indented line is still open at the end of the text, the scan runs again
     and, from that bracket on, a line that starts with a name at column 0, and closes no more
     brackets than it opens, closes every bracket still open too."""
@@ -402,7 +405,7 @@ def _scan_brackets(text: str, col0_from: int) -> tuple[set[int], set[int], int, 
         if c == "\n":
             line += 1
             nxt = text[i + 1:text.find("\n", i + 1) if text.find("\n", i + 1) >= 0 else n]
-            if depth > 0 and (_STATEMENT_KEYWORD.match(text, i + 1)
+            if depth > 0 and (_STATEMENT_KEYWORD.match(text, i + 1) or _DECORATED.match(text, i + 1)
                               or i >= col0_from and opener > 0 and re.match(r"[A-Za-z_]", nxt)
                               and sum(nxt.count(b) for b in ")]}") <= sum(nxt.count(b) for b in "([{")):
                 depth = 0
@@ -496,11 +499,25 @@ def _header_typo(line: str) -> _Typo | None:
     return None
 
 
+def _width(line: str) -> int:
+    """The indentation of *line* as Python reads it (a tab to the next multiple of 8)."""
+    return len(line[:len(line) - len(line.lstrip())].expandtabs(8))
+
+
+def _opens_def(line: str) -> bool:
+    """True when *line* starts a def, a class or a decorator."""
+    return bool(DEF_SHAPE.match(line) or _header_typo(line) or line.lstrip().startswith("@"))
+
+
 def _def_blocks(text: str) -> list[dict]:
     """Every def and class in *text* (which need not parse) outside string literals: its class
     path, its code-line count, its AST dump without decorators when its block compiles on its
     own (else None), and its decorators (see _decorators). Only a line that starts a statement
-    (see _scan) can open a def, end a block or close a class."""
+    (see _scan) can open a def, end a block or close a class. A block ends at the first such
+    line indented (tabs to multiples of 8) no deeper than its def, except that when the first
+    code line after the def sits at the def's own indentation and starts no def, class or
+    decorator, the block runs on through the lines right after it (no blank line between) at
+    that indentation that start none either."""
     text = text.replace("\r\n", "\n")
     lines = text.split("\n")
     strings, cont = _scan(text)
@@ -509,17 +526,22 @@ def _def_blocks(text: str) -> list[dict]:
     for i, line in enumerate(lines):
         if i + 1 in strings or i + 1 in cont or not _is_code(line):
             continue
-        lead = line[:len(line) - len(line.lstrip())]
-        indent = len(lead.expandtabs(4))
+        indent = _width(line)
         while stack and stack[-1][0] >= indent:
             stack.pop()
         m = DEF_SHAPE.match(line) or _header_typo(line)
         if not m:
             continue
         qual = ".".join([n for _, n in stack] + [m.group(3)])
+        starts = [k for k in range(i + 1, len(lines))
+                  if k + 1 not in strings and k + 1 not in cont and _is_code(lines[k])]
+        flat = bool(starts) and _width(lines[starts[0]]) == indent and not _opens_def(lines[starts[0]])
         j = i + 1
-        while j < len(lines) and not (j + 1 not in strings and j + 1 not in cont and _is_code(lines[j])
-                                      and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
+        while j < len(lines):
+            if j + 1 not in strings and j + 1 not in cont and _is_code(lines[j]) and _width(lines[j]) <= indent:
+                if not (flat and _width(lines[j]) == indent and not _opens_def(lines[j])
+                        and all(lines[k].strip() for k in range(i + 1, j))):
+                    break
             j += 1
         block = "\n".join(lines[i:j])
         margin = m.group(1)
@@ -619,7 +641,8 @@ _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ListComp, ast.
 
 
 def _ruff_undefined(app: Path, files: list[str]) -> list[tuple[str, int, str, str]]:
-    """(file, line, name, code) for every name ruff (its own defaults, no project configuration)
+    """(file as given in *files*, line, name, code) for every name ruff (its own defaults, no
+    project configuration)
     finds used but never bound (F821) or maybe bound only by a star import (F405) in *files*.
     Raises RuntimeError when ruff did not run."""
     r = subprocess.run([sys.executable, "-m", "ruff", "check", "--isolated", "--no-cache", "--select", "F821,F405",
@@ -627,11 +650,13 @@ def _ruff_undefined(app: Path, files: list[str]) -> list[tuple[str, int, str, st
                        encoding="utf-8", errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode not in (0, 1) or not r.stdout.strip().startswith("["):
         raise RuntimeError(f"ruff did not run (exit {r.returncode}): {(r.stderr or r.stdout).strip()[-300:]}")
+    given = {(app / f).resolve(): f for f in files}
     out = []
     for item in json.loads(r.stdout):
         m = re.search(r"`([^`]+)`", str(item.get("message", "")))
         if item.get("code") in ("F821", "F405") and m:
-            out.append((Path(item.get("filename", "")).name, int((item.get("location") or {}).get("row", 0)),
+            found = Path(item.get("filename", ""))
+            out.append((given.get(found.resolve(), found.name), int((item.get("location") or {}).get("row", 0)),
                         m.group(1), str(item.get("code"))))
     return out
 
@@ -693,27 +718,45 @@ def _scope_names(scope: ast.AST) -> set[str]:
 def _module_bindings(tree: ast.Module) -> dict[str, object]:
     """{local name: real module or object} for the imports of NAMES_MODULES in *tree* (a star
     import binds the module's public names), leaving out every name the module scope also binds
-    another way."""
+    another way, that another import binds, or that two of these imports bind to different
+    objects. Empty when a star import is from a module outside NAMES_MODULES."""
     import importlib
-    bound: dict[str, object] = {}
+    seen: dict[str, list[object]] = {}
+    other: set[str] = set()
+    unknown_star = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
                 top = a.name.split(".")[0]
                 if a.name in NAMES_MODULES and top in NAMES_MODULES:
                     full = importlib.import_module(a.name)
-                    bound[a.asname or top] = full if a.asname else importlib.import_module(top)
+                    seen.setdefault(a.asname or top, []).append(full if a.asname else importlib.import_module(top))
+                else:
+                    other.add(a.asname or top)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module in NAMES_MODULES:
             mod = importlib.import_module(node.module)
             for a in node.names:
                 if a.name == "*":
                     public = getattr(mod, "__all__", [n for n in vars(mod) if not n.startswith("_")])
-                    bound.update({n: getattr(mod, n) for n in public if hasattr(mod, n)})
+                    for n in public:
+                        if hasattr(mod, n):
+                            seen.setdefault(n, []).append(getattr(mod, n))
                 elif f"{node.module}.{a.name}" in NAMES_MODULES:
-                    bound[a.asname or a.name] = importlib.import_module(f"{node.module}.{a.name}")
+                    seen.setdefault(a.asname or a.name, []).append(importlib.import_module(f"{node.module}.{a.name}"))
                 elif hasattr(mod, a.name):
-                    bound[a.asname or a.name] = getattr(mod, a.name)
-    for name in _module_scope_names(tree):
+                    seen.setdefault(a.asname or a.name, []).append(getattr(mod, a.name))
+                else:
+                    other.add(a.asname or a.name)
+        elif isinstance(node, ast.ImportFrom):
+            for a in node.names:
+                if a.name == "*":
+                    unknown_star = True
+                else:
+                    other.add(a.asname or a.name)
+    if unknown_star:
+        return {}
+    bound = {n: objs[0] for n, objs in seen.items() if all(o is objs[0] for o in objs)}
+    for name in _module_scope_names(tree) | other:
         bound.pop(name, None)
     return bound
 
@@ -776,21 +819,29 @@ def _shadowed(node: ast.AST, name: str, parents: dict[ast.AST, ast.AST]) -> bool
 
 def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AST]) -> bool:
     """True when *node* sits in the body of a `try` whose handlers name ImportError,
-    ModuleNotFoundError or AttributeError; in the branch an `if` (or conditional expression, or
-    later operand of `and`) takes when a hasattr/getattr test of the same module and name holds;
-    or under a test of the platform (sys.platform, os.name, platform.*, sys.version_info)."""
+    ModuleNotFoundError or AttributeError; in the branch an `if`, `while` or conditional
+    expression takes when a hasattr/getattr test of the same module and name holds (the body for
+    a test that holds when the call does and is not under a `not`, the else branch for `not`
+    such a test), or in a later operand of `and` after such a test; or in either branch of a
+    test of the platform (sys.platform, os.name, platform.*, sys.version_info)."""
     base = _chain_base(node.value) if isinstance(node, ast.Attribute) else None
     attr = node.attr if isinstance(node, ast.Attribute) else None
 
-    def asks(test: ast.AST) -> bool:
-        if _PLATFORM_TESTS.search(ast.unparse(test)):
-            return True
-        for c in ast.walk(test):
+    def probes(test: ast.AST) -> bool:
+        stack: list[ast.AST] = [test]
+        while stack:
+            c = stack.pop()
+            if isinstance(c, ast.UnaryOp) and isinstance(c.op, ast.Not):
+                continue
             if (isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id in ("hasattr", "getattr")
                     and len(c.args) >= 2 and base is not None and isinstance(c.args[0], ast.Name)
                     and c.args[0].id == base.id and isinstance(c.args[1], ast.Constant) and c.args[1].value == attr):
                 return True
+            stack.extend(ast.iter_child_nodes(c))
         return False
+
+    def platform(test: ast.AST) -> bool:
+        return bool(_PLATFORM_TESTS.search(ast.unparse(test)))
 
     child, up = node, parents.get(node)
     while up is not None:
@@ -799,12 +850,15 @@ def _guarded(node: ast.Attribute | ast.ImportFrom, parents: dict[ast.AST, ast.AS
                 kinds = h.type.elts if isinstance(h.type, ast.Tuple) else [h.type]
                 if any(isinstance(k, ast.Name) and k.id in _GUARD_ERRORS for k in kinds):
                     return True
-        if isinstance(up, (ast.If, ast.IfExp, ast.While)) and child is not up.test and asks(up.test):
+        if isinstance(up, (ast.If, ast.IfExp, ast.While)) and child is not up.test:
             in_body = child in (up.body if isinstance(up.body, list) else [up.body])
-            if in_body or _PLATFORM_TESTS.search(ast.unparse(up.test)):
+            test = up.test
+            negated = isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not)
+            if platform(test) or (probes(test) if in_body
+                                  else isinstance(test, ast.UnaryOp) and negated and probes(test.operand)):
                 return True
         if isinstance(up, ast.BoolOp) and isinstance(up.op, ast.And) and child in up.values:
-            if any(asks(v) for v in up.values[:[id(v) for v in up.values].index(id(child))]):
+            if any(platform(v) or probes(v) for v in up.values[:[id(v) for v in up.values].index(id(child))]):
                 return True
         child, up = up, parents.get(up)
     return False
@@ -984,8 +1038,9 @@ def _star_names(tree: ast.Module) -> set[str] | None:
 def check_names(app: Path, files: list[str], fixture: dict[str, str] | None = None) -> tuple[bool, str]:
     """See the module doc (`names`). With *fixture* ({file: text}), a problem the fixture had
     already is left out: its line is, as it stands (blanks around it aside), a line of the
-    fixture text, and every fixture line that names the problem's name, and every import line
-    of the fixture, is still there in the result."""
+    fixture text, and the result has no more lines of that text than the fixture, and every
+    fixture line that names the problem's name, and every import line of the fixture, is still
+    there in the result."""
     import importlib
     present = [f for f in files if (app / f).is_file()]
     problems: list[tuple] = [(f, 0, "deleted", f, "deleted") for f in files if f not in present]
@@ -1029,7 +1084,8 @@ def check_names(app: Path, files: list[str], fixture: dict[str, str] | None = No
             if kind == "deleted" or not 0 < line <= len(lines) or not lines[line - 1].strip():
                 return False
             now = {ln.strip() for ln in lines}
-            if lines[line - 1].strip() not in {ln.strip() for ln in old}:
+            here = lines[line - 1].strip()
+            if sum(ln.strip() == here for ln in lines) > sum(ln.strip() == here for ln in old):
                 return False
             word = re.compile(rf"\b{re.escape(name)}\b")
             return all(ln.strip() in now for ln in old if word.search(ln) or re.match(r"\s*(?:import|from)\s", ln))

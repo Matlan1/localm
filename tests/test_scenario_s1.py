@@ -873,13 +873,18 @@ SIDE_PROMPT = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainlo
                            "    root = tk.Tk()\n    board(root)\n    root.mainloop()\n")
 
 CANVAS_SIZE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
-                           "    root = tk.Tk()\n    canvas = tk.Canvas(root, width=300, height=300)\n    canvas.grid(row=9)\n"
+                           "    root = tk.Tk()\n    holder = tk.Frame(root)\n    holder.grid(row=9)\n"
+                           "    canvas = tk.Canvas(holder, width=300, height=300, highlightthickness=0)\n    canvas.pack()\n"
                            "    root.update()\n    cells = canvas.winfo_width() // 100\n"
                            "    assert cells == 3, canvas.winfo_width()\n    board(root)\n    root.mainloop()\n")
 MIN_VALUE = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                          "    from tkinter import simpledialog\n    root = tk.Tk()\n"
                          "    size = simpledialog.askinteger('Board', 'Cell size (20-25)?', minvalue=20, maxvalue=25, parent=root)\n"
                          "    if size is None:\n        raise SystemExit\n    board(root)\n    root.mainloop()\n")
+NAMED_AGAIN = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
+                           "    root = tk.Tk()\n    root.withdraw()\n    top = tk.Toplevel(root, name='main')\n"
+                           "    top.withdraw()\n    top.destroy()\n    top = tk.Toplevel(root, name='main')\n"
+                           "    board(top)\n    root.mainloop()\n")
 BAD_FIRST = GOOD.replace("    root = tk.Tk()\n    board(root)\n    root.mainloop()\n",
                          "    from tkinter import simpledialog\n    root = tk.Tk()\n"
                          "    size = simpledialog.askinteger('Board', 'Size?', initialvalue=99, minvalue=3, maxvalue=5,"
@@ -903,7 +908,7 @@ CELL_ITEMS = GOOD.replace("def board(root):", "def board_cells(root):", 1).repla
 @pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP, TCL_CALLS,
                                   CELL_ITEMS, AFTER_BUILD, IDLE_BUILD, WAIT_LOOP, QUIET_ERRORS, UPDATE_LOOP,
                                   ASK_ON_BOARD, TICK_IDLE, SPLASH, EARLY_UPDATE, SIDE_PROMPT, CANVAS_SIZE,
-                                  MIN_VALUE, EAFP_FRAME, IDLE_UPDATE, BAD_FIRST])
+                                  MIN_VALUE, EAFP_FRAME, IDLE_UPDATE, BAD_FIRST, NAMED_AGAIN])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -1427,11 +1432,30 @@ def test_repair_names_fails_a_name_or_attribute_error_in_tkinter_code(tmp_path, 
      "def f():\n    return random.choise([1])\n", True),
     ("class A:\n    def __init__(self, **kw):\n        for k, v in kw.items():\n            setattr(self, k, v)\n\n"
      "    def size(self):\n        return self.rows\n", True),
+    ("import tkinter as tk\nif not hasattr(tk, 'zork'):\n    tk.zork()\n", False),
+    ("import tkinter as tk\nif not hasattr(tk, 'zork'):\n    pass\nelse:\n    tk.zork()\n", True),
+    ("import os\nx = hasattr(os, 'getuidx') and os.getuidx()\n", True),
+    ("import os\nx = os.getuidx() if hasattr(os, 'getuidx') else 0\n", True),
+    ("import os\nx = 0 if hasattr(os, 'getuidx') else os.getuidx()\n", False),
+    ("import time\nfrom datetime import time\nx = time.max\n", True),
+    ("import tkinter as tk\nimport ttkbootstrap as tk\nx = tk.Window\n", True),
+    ("import time\nx = time.sleeep\n", False),
 ])
 def test_check_names_reads_python_as_it_runs(tmp_path, code, ok):
     (tmp_path / "m.py").write_text(code, encoding="utf-8")
     got = _check_module().check_names(tmp_path, ["m.py"])
     assert got[0] is ok, got
+
+
+def test_check_names_reads_a_file_in_a_subfolder_under_its_own_path(tmp_path):
+    check = _check_module()
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "g.py").write_text("from tkinter import *\nmessagebox.showinfo('a', 'b')\n", encoding="utf-8")
+    got = check.check_names(tmp_path, ["sub/g.py"])
+    assert got[0] is False and "sub/g.py:2: undefined name messagebox" in got[1], got
+    (tmp_path / "sub" / "g.py").write_text("print(undefined_x)\n", encoding="utf-8")
+    got = check.check_names(tmp_path, ["sub/g.py"], {"sub/g.py": "print(undefined_x)\n"})
+    assert got[0] is True, got
 
 
 def test_check_names_imports_no_module_outside_its_list(tmp_path, monkeypatch):
@@ -1478,6 +1502,10 @@ def test_check_names_leaves_out_only_a_line_the_fixture_had(tmp_path):
     (tmp_path / "b.py").write_text(fx + "        return len(cells)\n", encoding="utf-8")
     got = check.check_names(tmp_path, ["b.py"], {"b.py": fx})
     assert got[0] is False and "b.py:7: undefined name cells" in got[1] and "b.py:6" not in got[1], got
+    same = 'def a(board):\n    return board.count("X")\n'
+    (tmp_path / "b.py").write_text(same + '\n\ndef b():\n    return board.count("X")\n', encoding="utf-8")
+    got = check.check_names(tmp_path, ["b.py"], {"b.py": same})
+    assert got[0] is False and "b.py:6: undefined name board" in got[1], got
 
 
 def test_repair_names_leaves_out_a_problem_the_fixture_already_had(tmp_path):
@@ -1518,6 +1546,14 @@ CONFIG = "CONFIG = dict(a=1\n\n" + "".join(f"def f{i}(x):\n    return x + {i}\n\
 STRAY = "class G:\n    def a(self):\n        x = (1,\n\n    def b(self):\n        return 2\n)\n"
 LAST = "class G:\n    def a(self):\n        return (1,\n\nif __name__ == '__main__':\n    G().a()\n    print('one')\n    print('two')\n"
 DECO_STRING = 'import functools\n\n\n@functools.lru_cache(maxsize=int("""\n8\n"""))\ndef f():\n    return 1\n\n\ndef broken(:\n    pass\n'
+DECO_OPEN = ("import functools\n\n\nclass G:\n    def a(self):\n        x = foo(1,\n\n    @functools.cache\n"
+             "    def b(self):\n        return 2\n\n    def c(self):\n        return 3\n\n    def d(self):\n        return 4\n")
+OTHERS = "".join(f"\n    def m{k}(self):\n        return {k}\n" for k in range(30))
+BODY = ["x = 1", "y = 2", "z = 3", "w = 4", "return x + y + z + w"]
+TAB_BODY = "class G:\n    def a(self):\n" + "".join("\t" + ln + "\n" for ln in BODY) + OTHERS
+FLAT_BODY = "class G:\n    def a(self):\n" + "".join("    " + ln + "\n" for ln in BODY) + OTHERS
+BODY_GUTTED = "class G:\n    def a(self):\n        pass\n" + OTHERS
+BODY_FIXED = "class G:\n    def a(self):\n" + "".join("        " + ln + "\n" for ln in BODY) + OTHERS
 FSTR_FIELD = 'def f(d):\n    return f"{\nd["a"]\n} ("\n\n\ndef g():\n    return 1\n\n\ndef broken() pass\n'
 COL0_CALL = "def f():\n    return dict(\nk=1,\n    )\n\n\ndef g():\n    return 1\n\n\ndef broken(:\n    pass\n"
 AT_HELP = ('import functools\n\n\ndef usage():\n    print("""\n@play  start a game\n@quit  leave\n""")\n\n\n'
@@ -1548,6 +1584,12 @@ FSTRING = "def label(d):\n    return f\"{d[\"(\"]}\"\n\n\ndef keep():\n    retur
      "changed f"),
     (COL0_CALL, COL0_CALL.replace("k=1", "k=2").replace("def broken(:", "def broken():"), False, "changed f"),
     (COL0_CALL, COL0_CALL.replace("def broken(:", "def broken():"), True, ""),
+    (DECO_OPEN, DECO_OPEN.replace("foo(1,", "foo(1)"), True, ""),
+    (DECO_OPEN, DECO_OPEN.replace("foo(1,", "foo(1)").replace("    @functools.cache\n", ""), False, "changed G.b"),
+    (TAB_BODY, BODY_GUTTED, False, "G.a shrank"),
+    (TAB_BODY, BODY_FIXED, True, ""),
+    (FLAT_BODY, BODY_GUTTED, False, "G.a shrank"),
+    (FLAT_BODY, BODY_FIXED, True, ""),
 ])
 def test_repair_kept_reads_a_fixture_with_an_unclosed_bracket_or_a_nested_fstring(tmp_path, broken, fixed, ok, needle):
     kept = _kept(tmp_path, broken, fixed)
