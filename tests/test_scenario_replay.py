@@ -213,6 +213,7 @@ def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tm
     assert cal["judged"] == ["a::x"]
     assert cal["dropped"] == {"a::y": "passes at the parent commit", "a::z": "missing at the merge commit"}
     assert linted == ["parent"] and cal["parent_lint"] == {"ruff": 1}
+    assert cal["guards"] == ["a::y"]
     assert json.loads((tmp_path / "w" / "calibration" / "7" / "calibration.json").read_text(encoding="utf-8")) == cal
 
 
@@ -412,3 +413,26 @@ def test_run_tests_puts_the_folder_first_for_the_processes_the_tests_start(tmp_p
     env = dict(os.environ, PYTHONPATH=str(tmp_path / "other"))
     assert replay.run_tests(tmp_path / "mine", ["tests/test_m.py::test_child_sees_mine"], env) == {
         "tests/test_m.py::test_child_sees_mine": "passed"}
+
+
+def test_judge_fails_a_result_that_breaks_a_guard_test(tmp_path, monkeypatch):
+    replay = _replay()
+    def copy_from(repo, sha, files, dest):
+        (dest / "tests").mkdir(exist_ok=True)
+        (dest / "tests" / "test_guard.py").write_text("def test_guard():\n    assert False\n", encoding="utf-8")
+        (dest / "tests" / "test_hidden.py").write_text(
+            "from pkg.calc import double\n\n\ndef test_double():\n    assert double(2) == 4\n", encoding="utf-8")
+    monkeypatch.setattr(replay, "copy_from", copy_from)
+    _no_venv(replay, monkeypatch)
+    repo, parent, merge = _repo(tmp_path)
+    result = tmp_path / "result"
+    replay.checkout(repo, parent, result)
+    (result / "pkg" / "calc.py").write_text("def double(x):\n    return x + x\n", encoding="utf-8")
+    task = replay.Task(7, merge, parent, "t", ["tests/test_hidden.py::test_double"], ["tests/test_hidden.py"], [])
+    jd = tmp_path / "judge"
+    jd.mkdir()
+    import os
+    cal = {"judged": ["tests/test_hidden.py::test_double"], "guards": ["tests/test_guard.py::test_guard"]}
+    hidden = replay.judge(task, cal, result, jd, repo, dict(os.environ), _args(), None)["checks"]["hidden"]
+    assert hidden["results"] == {"tests/test_hidden.py::test_double": "passed"}
+    assert hidden["pass"] is False and "1 guard test(s)" in hidden["detail"], hidden

@@ -23,7 +23,8 @@ each a fresh checkout (`git archive` into a new folder, a new `git init` and one
 history, no remote) with its own venv (`<uv> venv --python 3.12`, `<uv> pip install -e
 .[dev,rag]`), the hidden test files of merge_sha copied into both; each judged test must fail at
 the parent and pass at the merge, and a test that does not is dropped from the judged set (the
-reason recorded in `calibration.json`); the lint gates (see the judge) run at the parent too. A
+reason recorded in `calibration.json`; a dropped test green at both commits stays as a guard
+that the agent's result must keep green); the lint gates (see the judge) run at the parent too. A
 task left with no judged test is skipped.
 
 Then --repeat attempts per task, each in `<pr>/run-<k>/`: a fresh checkout at parent_sha
@@ -44,7 +45,7 @@ command. A hit marks the attempt LEAKED: it is not judged, does not count, and a
 replaces it, at most --max-leaked times.
 
 The judge, on copies of the agent's result run with its venv (all must hold for a pass):
-  hidden   the hidden test files of merge_sha copied in whole; every judged test passes;
+  hidden   the hidden test files of merge_sha copied in whole; every judged test and guard passes;
   own      the agent changed or added at least one test file (tests/**/test_*.py or
            tests-js/**/*.test.mjs|js) and a product file, and with its product changes put back
            to the parent's text (its tests kept) at least one of its test files fails;
@@ -320,7 +321,8 @@ def lint(folder: Path, python: Path, env: dict, log=None) -> dict[str, int]:
 def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: str | None, after: str | None,
               log) -> dict:
     """Run the task's judged tests at its parent and merge commits (see the module doc); write and
-    return calibration.json: {"pr", "judged", "dropped": {test: reason}, "excluded", "parent",
+    return calibration.json: {"pr", "judged", "guards" (dropped tests green at both commits),
+    "dropped": {test: reason}, "excluded", "parent",
     "merge" (test outcomes), "parent_lint" (lint exit codes at the parent, hidden tests included)}."""
     base = work / "calibration" / str(task.pr)
     record = base / "calibration.json"
@@ -342,7 +344,9 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
             dropped[n] = "passes at the parent commit"
         elif results["merge"].get(n) != "passed":
             dropped[n] = f"{results['merge'].get(n, 'missing')} at the merge commit"
-    cal = {"pr": task.pr, "judged": task.judged(dropped), "dropped": dropped, "excluded": task.excluded,
+    guards = [n for n, why in dropped.items() if why == "passes at the parent commit"
+              and results["merge"].get(n) == "passed"]
+    cal = {"pr": task.pr, "judged": task.judged(dropped), "guards": guards, "dropped": dropped, "excluded": task.excluded,
            "parent": results["parent"], "merge": results["merge"], "parent_lint": results["lint"]}
     record.write_text(json.dumps(cal, indent=2) + "\n", encoding="utf-8")
     return cal
@@ -450,11 +454,16 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
     vpy = venv_python(result)
     shutil.copytree(result, work_copy, symlinks=True, ignore=shutil.ignore_patterns(".venv"))
     copy_from(repo, task.merge_sha, task.hidden_test_files, work_copy)
-    hidden = run_tests(work_copy, cal["judged"], env, args.before_tests, args.after_tests, log, python=vpy)
+    guards = [n for n in cal.get("guards", []) if n not in cal["judged"]]
+    ran = run_tests(work_copy, cal["judged"] + guards, env, args.before_tests, args.after_tests, log, python=vpy)
+    hidden = {n: ran[n] for n in cal["judged"]}
     bad = {n: o for n, o in hidden.items() if o != "passed"}
-    report["checks"]["hidden"] = {"pass": bool(hidden) and not bad, "results": hidden,
-                                  "detail": "every judged test passes" if hidden and not bad
-                                  else f"{len(bad)} of {len(hidden)} judged tests did not pass"}
+    broke = [n for n in guards if ran.get(n) != "passed"]
+    report["checks"]["hidden"] = {"pass": bool(hidden) and not bad and not broke, "results": hidden,
+                                  "guards": {n: ran[n] for n in guards},
+                                  "detail": (f"{len(bad)} of {len(hidden)} judged tests did not pass" if bad or not hidden
+                                             else f"{len(broke)} guard test(s) green at the parent now fail" if broke
+                                             else "every judged test passes")}
 
     own_tests = [f for f in changed if _is_test(f) and (result / f).is_file()
                  and (Path(f).name.startswith("test_") and f.endswith(".py") or f.endswith((".test.mjs", ".test.js")))]
