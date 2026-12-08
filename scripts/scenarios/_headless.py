@@ -19,8 +19,9 @@ message box) does the same, since real tkinter builds a default root for it. Set
 The real tkinter (window="gui"): the program runs on the real tkinter, so every attribute, item
 access, `isinstance`, Tcl call and error is the real one, and nothing reaches the desktop. Every
 Tcl interpreter that gets Tk (`Tk()`; `Tcl()` then `loadtk()`; `package require Tk` or `load`
-of Tk, in it or in an interpreter made by `interp create`) has its main window withdrawn at
-once, and its Tcl commands are wrapped, so Python and Tcl code alike reach them (any unique
+of Tk, in it or in an interpreter made by `interp create`, a safe one too; Tk loaded into a
+safe interpreter through its hidden `load`, as `safe::loadTk` does, is not covered) has its
+main window withdrawn at once, and its Tcl commands are wrapped, so Python and Tcl code alike reach them (any unique
 abbreviation of a subcommand or a state included):
   - `toplevel` withdraws each window it makes; `wm deiconify`, `wm iconify` and a `wm state`
     change keep the window withdrawn and only record the state the program asked for, and a
@@ -485,7 +486,6 @@ proc ::_s1::guard {} {
     ::_s1_after idle {uplevel #0 {eval $::_s1::dialogs}}
 }
 proc ::_s1::seed {child} {
-    if {[::_s1_interp issafe $child]} return
     ::_s1_interp eval $child {namespace eval ::_s1 {}}
     ::_s1_interp alias $child ::_s1::asked {} ::_s1::asked
     ::_s1_interp alias $child ::_s1::loop {} ::_s1::loop

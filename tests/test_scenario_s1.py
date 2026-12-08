@@ -1746,7 +1746,7 @@ tops = [w for w in root.tk.splitlist(root.tk.eval("winfo children .")) if root.t
 root.clipboard_clear(); root.clipboard_append("s1")
 out["clip"] = (root.clipboard_get(), root.tk.eval("::tk::GetSelection . CLIPBOARD"))
 out["fresh"] = tk.Toplevel(root).state()
-out["safe"] = root.tk.eval("interp create -safe safe1")
+out["safe"] = (root.tk.eval("interp create -safe safe1"), root.tk.eval("safe1 eval {info commands ::_s1::loop}"))
 t2 = tk.Toplevel(root); t2.overrideredirect(True); out["states"] = []
 for v in ("icon", "ic", "i", "n", "z", "w", "zoomed"):
     t2.tk.call("wm", "state", t2._w, v); out["states"].append(root.tk.call("::_s1_wm", "state", t2._w))
@@ -1770,7 +1770,7 @@ def test_real_tk_keeps_every_window_unseen_and_answers_every_dialog(tmp_path, di
     r = _headless_module().run_headless(script, [dialogs], cwd=tmp_path / "w", timeout=60, window="gui")
     assert r.returncode == 3 and r.stdout.strip(), (r.returncode, r.stdout, r.stderr[-600:])
     out = ast.literal_eval(r.stdout.strip().splitlines()[-1])
-    assert out == {"recorded": "iconic", "set": "zoomed", "dialogs": answers, "clip": ("s1", "s1"), "fresh": "normal", "safe": "safe1",
+    assert out == {"recorded": "iconic", "set": "zoomed", "dialogs": answers, "clip": ("s1", "s1"), "fresh": "normal", "safe": ("safe1", "::_s1::loop"),
                    "states": ["withdrawn"] * 7, "shown": []}, out
 
 
