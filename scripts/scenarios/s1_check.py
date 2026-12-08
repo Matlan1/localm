@@ -53,9 +53,11 @@ from __future__ import annotations
 import argparse
 import ast
 import copy
+import difflib
 import fnmatch
 import io
 import json
+import keyword
 import math
 import re
 import shutil
@@ -213,6 +215,9 @@ for name, cls in list(vars(mod).items()):
 emit()
 '''
 DEF_SHAPE = re.compile(r"^([ \t]*)(?:async[ \t]+)?(def|class)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
+HEADER_TYPO = re.compile(r"^([ \t]*)([a-z]+)[ \t]+([A-Za-z_]\w*)[ \t]*(?:[(:#]|$)")
+# The coder's context trim of big result blocks (agent/context.py _compress_results).
+TRIM_MIN, TRIM_HEAD, TRIM_TAIL, TRIM_RATIO = 6000, 3000, 1000, 0.50
 LINE_PREFIX = re.compile(r"^(?:\u2192 |  )?[ \t]*\d+: ", re.M)
 GREP_FILE = re.compile(r"^## (.+)$", re.M)
 TRUNC_NOTE = re.compile(r"\[file truncated - lines (\d+)-(\d+) of (\d+) are missing")
@@ -338,25 +343,35 @@ def check_no_tk(app: Path, file_name: str) -> tuple[bool, str]:
 
 def _string_lines(text: str) -> set[int]:
     """1-based numbers of the lines that lie inside a string literal spanning lines (its first
-    line excluded), as far as *text* tokenizes; past a tokenize error none are listed."""
+    line excluded); after a tokenize error, tokenizing starts again on the line after it."""
     inside: set[int] = set()
     kinds = {tokenize.STRING} | ({tokenize.FSTRING_MIDDLE} if hasattr(tokenize, "FSTRING_MIDDLE") else set())
-    try:
-        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
-            if tok.type in kinds and tok.end[0] > tok.start[0]:
-                inside.update(range(tok.start[0] + 1, tok.end[0] + 1))
-    except (tokenize.TokenError, SyntaxError):
-        pass
+    lines = text.split("\n")
+    first = 0
+    while first < len(lines):
+        last = first
+        try:
+            for tok in tokenize.generate_tokens(io.StringIO("\n".join(lines[first:])).readline):
+                last = first + tok.end[0] - 1
+                if tok.type in kinds and tok.end[0] > tok.start[0]:
+                    inside.update(range(first + tok.start[0] + 1, first + tok.end[0] + 1))
+            break
+        except (tokenize.TokenError, SyntaxError) as exc:
+            where = exc.args[1] if isinstance(exc, tokenize.TokenError) and len(exc.args) > 1 else None
+            row = where[0] if isinstance(where, tuple) else getattr(exc, "lineno", None)
+            first = max(first + (row or 0), last + 1, first + 1)
     return inside
 
 
 def _decorators(lines: list[str], i: int, indent: str) -> list[str] | None:
-    """AST dumps of the decorators written on single lines right above line *i* at *indent*;
-    None when they do not compile on their own or the line above them continues an
-    expression (a decorator over several lines)."""
+    """AST dumps of the decorators written on single lines above line *i* at *indent* (blank and
+    comment lines between them are skipped); None when they do not compile on their own or the
+    line above them continues an expression (a decorator over several lines)."""
     k = i
-    while k > 0 and lines[k - 1].startswith(indent + "@"):
+    while k > 0 and (lines[k - 1].startswith(indent + "@") or not _is_code(lines[k - 1])):
         k -= 1
+    while k < i and not lines[k].startswith(indent + "@"):
+        k += 1
     above = next((ln for ln in reversed(lines[:k]) if ln.strip()), "")
     if above.strip()[:1] in (")", "]", "}") or above.rstrip().endswith((",", "(", "[", "{", "\\")):
         return None
@@ -366,6 +381,28 @@ def _decorators(lines: list[str], i: int, indent: str) -> list[str] | None:
         return None
     node = tree.body[0] if tree.body else None
     return [ast.dump(d) for d in getattr(node, "decorator_list", [])] if node is not None else None
+
+
+class _Typo:
+    """A DEF_SHAPE-like match for a header whose keyword is misspelt."""
+
+    def __init__(self, indent: str, kind: str, name: str) -> None:
+        self._groups = (indent, kind, name)
+
+    def group(self, n: int) -> str:
+        return self._groups[n - 1]
+
+
+def _header_typo(line: str) -> _Typo | None:
+    """A `clas Name:` or `deff name(` header: a word that is not a Python keyword and is at
+    least 80% like `class` or `def`, then a name and `(`, `:`, `#` or the line end."""
+    m = HEADER_TYPO.match(line)
+    if not m or keyword.iskeyword(m.group(2)) or keyword.issoftkeyword(m.group(2)):
+        return None
+    for kind in ("class", "def"):
+        if difflib.SequenceMatcher(None, m.group(2), kind).ratio() >= 0.8:
+            return _Typo(m.group(1), kind, m.group(3))
+    return None
 
 
 def _def_blocks(text: str) -> list[dict]:
@@ -384,7 +421,7 @@ def _def_blocks(text: str) -> list[dict]:
         indent = len(lead.expandtabs(4))
         while stack and stack[-1][0] >= indent:
             stack.pop()
-        m = DEF_SHAPE.match(line)
+        m = DEF_SHAPE.match(line) or _header_typo(line)
         if not m:
             continue
         qual = ".".join([n for _, n in stack] + [m.group(3)])
@@ -392,9 +429,13 @@ def _def_blocks(text: str) -> list[dict]:
         while j < len(lines) and not (j + 1 not in strings and _is_code(lines[j])
                                       and len(lines[j]) - len(lines[j].lstrip()) <= len(m.group(1))):
             j += 1
+        while j > i + 1 and not _is_code(lines[j - 1]):
+            j -= 1
         block = "\n".join(lines[i:j])
+        bare = "\n".join(ln for n, ln in enumerate(lines[i:j], i + 1)
+                         if n in strings or not ln.strip().startswith("#"))
         try:
-            dump = ast.dump(ast.parse(textwrap.dedent(block)).body[0])
+            dump = ast.dump(ast.parse(textwrap.dedent(bare)).body[0])
         except (SyntaxError, IndexError, ValueError):
             dump = None
         blocks.append({"qual": qual, "code": _code_lines(block), "dump": dump,
@@ -566,6 +607,13 @@ def _shown_lines(text: str, args: dict, result_text: str) -> str:
     return "\n".join(lines[n - 1] for n in keep)
 
 
+def _trimmed(shown: str) -> str:
+    """The lines of a big read the coder's context trim keeps for sure: those wholly inside the
+    first TRIM_HEAD and the last TRIM_TAIL characters of the block, less room for its wrapper."""
+    head, tail = shown[:TRIM_HEAD - 200], shown[len(shown) - (TRIM_TAIL - 100):]
+    return "\n".join(head.split("\n")[:-1] + tail.split("\n")[1:])
+
+
 def check_events(events_path: Path, fixture_files: dict[str, str], task: str) -> tuple[bool, str, dict]:
     """The coder's events against what the model was shown.
 
@@ -575,7 +623,10 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     that has not drifted adds its fixture text (the lines its offset and limit select, minus
     lines its truncation note says were not shown), since the model receives the whole tool
     output even where the event log cuts it; a read_file call with no call_id adds that slice
-    at once. Every tool result adds its logged text, and that text again without the line
+    at once. A slice over TRIM_MIN characters, read in a turn whose logged ctx_ratio is at least
+    TRIM_RATIO, adds only the lines the coder's context trim keeps (see _trimmed), since the model
+    saw no more of it; from TRIM_RATIO - 0.1 up to TRIM_RATIO it also makes edits of that file
+    undetermined. Every tool result adds its logged text, and that text again without the line
     number prefixes of grep and numbered output; every edit, patch and write adds the text
     the model wrote. An edit whose replaced text is in no seen text fails the check, unless it
     is undetermined: an earlier tool result that touched that file was cut in the log (a
@@ -587,6 +638,7 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     seen = [_norm(task)]
     call_path: dict[str, str] = {}
     pending_reads: dict[str, tuple[str, dict, bool]] = {}
+    ratio = 0.0
     drifted: set[str] = set()
     cut_paths: set[str] = set()
     sr_paths: set[str] = set()
@@ -601,6 +653,8 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
             continue
         kind, tool = ev.get("type"), ev.get("tool")
         cid = None if ev.get("call_id") is None else str(ev["call_id"])
+        if kind == "turn" and isinstance(ev.get("ctx_ratio"), (int, float)):
+            ratio = float(ev["ctx_ratio"])
         if kind == "tool_call":
             raw_args = ev.get("args")
             args: dict = raw_args if isinstance(raw_args, dict) else {}
@@ -644,7 +698,13 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
             if cid in pending_reads:
                 path, args, was_drifted = pending_reads.pop(cid)
                 if ev.get("ok") is not False and not was_drifted:
-                    seen.append(_norm(_shown_lines(fixture_files[path], args, text)))
+                    shown = _shown_lines(fixture_files[path], args, text)
+                    if len(shown) + 200 > TRIM_MIN and ratio >= TRIM_RATIO - 0.1:
+                        seen.append(_norm(_trimmed(shown)))
+                        if ratio < TRIM_RATIO:
+                            cut_paths.add(path)
+                    else:
+                        seen.append(_norm(shown))
                     rebuilt = True
             bare = LINE_PREFIX.sub("", text)
             if CUT_MARK in text and not rebuilt:

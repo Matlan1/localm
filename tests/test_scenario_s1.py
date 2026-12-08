@@ -663,6 +663,10 @@ class A:
 '''
 
 
+COL0_COMMENT = ("class Game:\n    def move(self, i)\n        return i\n\n    def winner(self):\n"
+                "        return self.line_winner()\n# --- entry point ---\n")
+
+
 def _kept(tmp_path: Path, broken: str, fixed: str) -> dict:
     _, app, record = repair_fixture(tmp_path, broken=broken)
     (app / "board.py").write_text(fixed, encoding="utf-8")
@@ -677,6 +681,13 @@ def _kept(tmp_path: Path, broken: str, fixed: str) -> dict:
     ("clas A:\n    def f(self):\n        return 1\n", ("clas A:\n", "class A:\n")),
     (SHARED_PATHS, ("def h(self)\n", "def h(self):\n")),
     (IN_STRINGS, ("def f(self)\n", "def f(self):\n")),
+    ("import functools\n\n\n@functools.lru_cache\n# cached\ndef f(x):\n    return x\n\n\ndef g(self)\n    return 1\n",
+     ("def g(self)\n", "def g(self):\n")),
+    ("import functools\n\n\n@functools.lru_cache\n\ndef f(x):\n    return x\n\n\ndef g(self)\n    return 1\n",
+     ("def g(self)\n", "def g(self):\n")),
+    ("clas Game:\n    def main(self):\n        return 1\n\n\ndef main():\n    return 2\n", ("clas Game:", "class Game:")),
+    ('print("hello)\n\n\nclass A:\n    """Use:\n\n    def helper(x):\n        pass\n    """\n',
+     ('print("hello)', 'print("hello")')),
 ])
 def test_repair_kept_passes_a_correct_fix(tmp_path, broken, fix):
     kept = _kept(tmp_path, broken, broken.replace(*fix))
@@ -693,6 +704,8 @@ def test_repair_kept_passes_a_correct_fix(tmp_path, broken, fix):
      "changed A.cb"),
     (SHARED_PATHS, SHARED_PATHS.replace("def h(self)\n", "def h(self):\n").replace('return "o"', 'return "x"'),
      "changed k"),
+    (COL0_COMMENT, COL0_COMMENT.replace("def move(self, i)\n", "def move(self, i):\n")
+     .replace("return self.line_winner()", "return None"), "changed Game.winner"),
 ])
 def test_repair_kept_fails_a_change_to_a_def_that_compiled(tmp_path, broken, fixed, needle):
     kept = _kept(tmp_path, broken, fixed)
@@ -774,7 +787,16 @@ NESTED = GOOD.replace("def main():", "class FastGame(Game):\n    def cpu_move(se
                       "def main():", 1).replace("        g = Game()\n", "        g = FastGame()\n", 1)
 
 
-@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED])
+SELF_NAMED = GOOD.replace("    def cpu_move(self):\n        self.move(", "    def cpu_move(game):\n        game.move(") \
+    .replace("for i, v in enumerate(self.board) if v is None]))", "for i, v in enumerate(game.board) if v is None]))")
+MODAL_LOOP = GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n",
+                          "    from tkinter import simpledialog\n    root = tk.Tk()\n    kind = None\n"
+                          "    while kind not in ('human', 'cpu'):\n"
+                          "        kind = simpledialog.askstring('Player', 'human or cpu?', parent=root)\n"
+                          "    root.mainloop()\n")
+
+
+@pytest.mark.parametrize("text", [DELEGATE_FN, DELEGATE_OBJ, STAR_GUI, NESTED, SELF_NAMED, MODAL_LOOP])
 def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     code, rep = report(tmp_path, app_with(tmp_path, text))
     assert code == 0, rep
@@ -787,6 +809,11 @@ def test_check_passes_a_working_game_written_another_way(tmp_path, text):
     (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n    undefined_name.build(root)\n"
                   "    root.mainloop()\n"), "gui", "NameError"),
     (GOOD.replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n"), "gui", "opened no window"),
+    (GOOD.replace("def main():", "class App(tk.Frame):\n    def __init__(self, master):\n"
+                  "        super().__init__(master)\n        self.status_lable.grid()\n\n\ndef main():", 1)
+         .replace("import random\n", "import random\nimport tkinter as tk\n", 1)
+         .replace("    root = tk.Tk()\n    root.mainloop()\n", "    root = tk.Tk()\n    App(root)\n    root.mainloop()\n"),
+     "gui", "status_lable"),
     (GOOD.replace(" or self.winner():", ":"), "rules", "finished: move(5) after X won did not raise ValueError"),
     (GOOD.replace('raise ValueError("bad move")', 'raise RuntimeError("bad move")'), "rules", "not ValueError"),
 ])
@@ -905,3 +932,49 @@ def test_events_an_edit_over_numbered_lines_counts_as_seen(tmp_path):
             {"type": "final", "success": True}]
     ok, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"game.py": text}, "")
     assert ok is True and stats["unseen"] == 0 and stats["undetermined"] == 0, detail
+
+
+WIDGET_GOOD = """import tkinter as tk
+
+
+class Board(tk.Frame):
+    def __init__(self, master):
+        tk.Frame.__init__(self, master)
+        self.status_label = tk.Label(self, text="")
+        self.status_label.pack(side=tk.TOP)
+
+    def reset(self):
+        self.status_label.config(text="X to move")
+        self.after(10, self.refresh)
+
+    def refresh(self):
+        self.update_idletasks()
+"""
+
+
+@pytest.mark.parametrize("typo,ok", [("", True), ("label", False), ("refresh", False)])
+def test_repair_probe_catches_a_missing_attribute_on_a_widget_subclass(tmp_path, typo, ok):
+    broken = WIDGET_GOOD.replace("def reset(self):", "def reset(self)")
+    fixed = {"": WIDGET_GOOD,
+             "label": WIDGET_GOOD.replace("self.status_label.config", "self.status_lable.config"),
+             "refresh": WIDGET_GOOD.replace("self.after(10, self.refresh)", "self.after(10, self.refrsh)")}[typo]
+    _, app, record = repair_fixture(tmp_path, broken=broken)
+    (app / "board.py").write_text(fixed, encoding="utf-8")
+    _, rep = repair_report(tmp_path, app, record)
+    probe = rep["checks"]["probe"]
+    assert probe["pass"] is ok, probe
+    assert ("1 classes built" if ok else "AttributeError") in probe["detail"]
+
+
+@pytest.mark.parametrize("ratio,ok,undetermined", [(0.2, True, 0), (0.45, True, 1), (0.6, False, 0)])
+def test_events_a_big_read_late_in_the_run_counts_only_what_the_trim_kept(tmp_path, ratio, ok, undetermined):
+    text = "".join(f"value_{n:03d} = compute({n}, 'padding padding')\n" for n in range(1, 241))
+    assert len(text) > 6000
+    middle = text.splitlines()[120]
+    rows = [{"type": "turn", "turn": 9, "ctx_ratio": ratio},
+            {"type": "tool_call", "tool": "read_file", "args": {"path": "big.py"}, "call_id": "r1"},
+            {"type": "tool_result", "tool": "read_file", "call_id": "r1", "ok": True, "output": "x"},
+            {"type": "tool_call", "tool": "edit_file", "args": {"path": "big.py", "old": middle, "new": "x = 1"}},
+            {"type": "final", "success": True}]
+    got, detail, stats = _check_module().check_events(_events(tmp_path, rows), {"big.py": text}, "")
+    assert got is ok and stats["undetermined"] == undetermined, detail

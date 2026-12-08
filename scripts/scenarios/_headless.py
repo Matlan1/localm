@@ -3,9 +3,11 @@
 
 `run_headless(script, args)` starts a child interpreter that installs a stand-in `tkinter`
 package before running *script*: importing tkinter and its submodules works (`from tkinter
-import *` included), the constants of the real tkinter source (`tk.END`, `tk.N`, ...) are the
+import *` and `from tkinter import messagebox` included), the constants of the real tkinter source (`tk.END`, `tk.N`, ...) are the
 real strings and numbers, any other name in it is a stand-in object that accepts every call,
-attribute, item access and arithmetic, and a class may derive from one (`class App(tk.Frame)`).
+attribute, item access and arithmetic, and a class may derive from one (`class App(tk.Frame)`):
+such a class has the attributes real tkinter widgets have (read from the real tkinter and ttk
+source) and raises AttributeError for any other it does not set itself.
 Creating a window (`Tk()`, `Toplevel()`) writes `HEADLESS: a window was opened` to stderr and
 ends the process at once with exit code 3 (`os._exit`, so no `except` in the program can catch
 it).
@@ -18,9 +20,11 @@ Options:
   window="gui"     `Tk()` and `Toplevel()` return a stand-in window the program builds its
                    widgets on; the window counts as opened (message, exit code 3) only when the
                    program reaches its event loop (`mainloop()`, `update()` or `wait_window()`
-                   on any tkinter object, or `tkinter.mainloop()`);
-  track_game=True  the child records each call of a `cpu_move` defined in *script* on an
-                   instance of a class named `Game` (or derived from one), not counting a call
+                   on any tkinter object, `tkinter.mainloop()`, or a modal dialog from
+                   simpledialog, messagebox, filedialog or colorchooser);
+  track_game=True  the child records each call of a `cpu_move` defined in *script* whose
+                   first argument is an instance of a class named `Game` (or derived from
+                   one), not counting a call
                    made while another such call runs; when it exits normally it writes
                    {"calls", "instances", "outcome"} to a report file the program is not told
                    about (outcome: "X", "O", "DRAW" or None, from `winner()` / `is_draw()` of
@@ -46,6 +50,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any
 
 WINDOW_EXIT = 3
 
@@ -80,9 +85,35 @@ def _s1_attr(name):
         return _s1_loop
     return _Any()
 
+_S1_WIDGET = []
+
+def _s1_widget_names():
+    """Names a real tkinter or ttk widget has: methods and class attributes of every class in
+    their source, and every `self.<name> = ...` they make (empty when the source is missing)."""
+    if not _S1_WIDGET:
+        names = set()
+        for mod in ("tkinter", "tkinter.ttk"):
+            tree = _s1_source(mod)
+            for node in (_s1_ast.walk(tree) if tree is not None else ()):
+                if isinstance(node, _s1_ast.ClassDef):
+                    for item in node.body:
+                        if isinstance(item, (_s1_ast.FunctionDef, _s1_ast.AsyncFunctionDef)):
+                            names.add(item.name)
+                        elif isinstance(item, _s1_ast.Assign):
+                            names.update(x.id for x in item.targets if isinstance(x, _s1_ast.Name))
+                elif (isinstance(node, _s1_ast.Attribute) and isinstance(node.ctx, _s1_ast.Store)
+                      and isinstance(node.value, _s1_ast.Name) and node.value.id == "self"):
+                    names.add(node.attr)
+        _S1_WIDGET.append(names)
+    return _S1_WIDGET[0]
+
 class _Base:
     def __init__(self, *a, **k): pass
-    def __getattr__(self, name): return _s1_attr(name)
+    def __getattr__(self, name):
+        known = _s1_widget_names()
+        if known and not name.startswith("__") and name not in known:
+            raise AttributeError("%%r object has no attribute %%r" %% (type(self).__name__, name))
+        return _s1_attr(name)
 
 class _Any:
     def __init__(self, *a, **k): pass
@@ -125,7 +156,27 @@ class _Window(_Base):
         if _S1_WINDOW != "gui":
             _s1_window()
 
-_Base.__module__ = _Window.__module__ = "tkinter"
+class _ModalBase(_Base):
+    def __init__(self, *a, **k):
+        if _S1_WINDOW == "gui":
+            _s1_loop()
+
+class _Modal(_Any):
+    def __call__(self, *a, **k):
+        if _S1_WINDOW == "gui":
+            _s1_loop()
+        return _Any.__call__(self, *a, **k)
+    def __mro_entries__(self, bases): return (_ModalBase,)
+
+_Base.__module__ = _Window.__module__ = _ModalBase.__module__ = "tkinter"
+_S1_MODAL = ("tkinter.simpledialog", "tkinter.messagebox", "tkinter.filedialog", "tkinter.colorchooser",
+             "tkinter.commondialog", "tkinter.dialog")
+
+def _s1_modal_attr(name):
+    if name.startswith("__"):
+        raise AttributeError(name)
+    _s1_check()
+    return _Modal()
 
 def _s1_source(name):
     """The parsed source of the real module *name* (None when it is not there)."""
@@ -175,8 +226,19 @@ def _module(name):
     m.Tk = m.Toplevel = _Window
     m.TclError = type("TclError", (Exception,), {})
     m._s1_strict = _S1_STRICT
-    m.__getattr__ = _s1_attr
+    m.__getattr__ = _s1_modal_attr if name in _S1_MODAL else _s1_attr
+    if name == "tkinter":
+        m.__getattr__ = _s1_tkinter_attr
     return m
+
+_S1_SUBMODULES = ("colorchooser", "commondialog", "constants", "dialog", "dnd", "filedialog", "font",
+                  "messagebox", "scrolledtext", "simpledialog", "tix", "ttk")
+
+def _s1_tkinter_attr(name):
+    if name in _S1_SUBMODULES:
+        import importlib
+        return importlib.import_module("tkinter." + name)
+    return _s1_attr(name)
 
 class _Finder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path, target=None):
@@ -211,7 +273,7 @@ if _report != "-":
         if code.co_name != "cpu_move" or os.path.abspath(code.co_filename) != script:
             return
         if event == "call":
-            me = frame.f_locals.get("self")
+            me = frame.f_locals.get(code.co_varnames[0]) if code.co_argcount else None
             if _is_game(me):
                 if not _active:
                     _seen.append(me)
@@ -267,6 +329,7 @@ class _Group:
 
     def __init__(self, cmd: list[str], **popen: object) -> None:
         self._job = None
+        self._k32: Any = None
         if os.name != "nt":
             self.proc = subprocess.Popen(cmd, start_new_session=True, **popen)  # type: ignore[call-overload]
             return
