@@ -264,6 +264,7 @@ def test_without_timeout_s_a_slow_child_is_waited_for(repo, monkeypatch):
     def slow(agent):
         jumped.set()
         time.sleep(0.5)
+        (agent.cwd / "shared.txt").write_text("written by child1\n", encoding="utf-8")
         return "slow but done"
 
     FakeAgent.behaviour = {"child1": slow}

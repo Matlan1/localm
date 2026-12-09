@@ -120,8 +120,9 @@ ALL_TOOLS = frozenset(CONTRACTS)
 
 # Tools whose advertisement depends on a flag or a probe. Everything else is
 # always advertised.
-GATED = frozenset({"embed", "run_coder_task", "generate_image",
-                   "memory_recall", "memory_append"})
+GATED = frozenset({"embed", "run_coder_task", "start_coder_task", "coder_task_status",
+                   "cancel_coder_task", "generate_image", "memory_recall",
+                   "memory_append"})
 UNCONDITIONAL = ALL_TOOLS - GATED
 
 # Every annotated tool carries a human-readable title next to its hint.
@@ -421,6 +422,8 @@ def _complete_args(name, tmp_dir):
         "remove_model": {"model": "m"},
         "generate_image": {"prompt": "p"},
         "run_coder_task": {"task": "t", "cwd": tmp_dir},
+        "start_coder_task": {"task": "t", "cwd": tmp_dir},
+        "cancel_coder_task": {"task_id": "x"},
         "install_plugin": {"plugin": "p"},
         "enable_plugin": {"plugin": "p"},
         "disable_plugin": {"plugin": "p"},
@@ -804,7 +807,8 @@ FAMILIES = {
     "memory": {"memory_recall", "memory_append"},
     "models": {"list_models", "search_models", "list_model_files", "pull_model",
                "setup_embeddings", "remove_model"},
-    "media_coder": {"generate_image", "run_coder_task"},
+    "media_coder": {"generate_image", "run_coder_task", "start_coder_task",
+                    "coder_task_status", "cancel_coder_task"},
     "diagnostics": {"server_activity", "system_stats", "run_doctor"},
     "plugin_admin": {"list_plugins", "install_plugin", "enable_plugin", "disable_plugin",
                      "uninstall_plugin"},

@@ -885,7 +885,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                                                      "own tool-call timeout")},
                 },
             },
-            "annotations": {"readOnlyHint": True},
+            "annotations": {"readOnlyHint": True, "title": "Coder task status"},
             "handler": coder_task_status,
         },
         "cancel_coder_task": {

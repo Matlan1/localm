@@ -2638,7 +2638,7 @@ class TestRunCoderTaskInProcess:
         server, engines = _coder_server(_scripted_engine_factory(script))
         resp = _run_task(server, _project(tmp_path), max_turns=2)
         text = resp["result"]["content"][0]["text"]
-        assert "call run_coder_task again with a higher max_turns" in text
+        assert "call run_coder_task (or start_coder_task) again with a higher max_turns" in text
         assert "--max-turns" not in text
 
     def test_explicit_model_argument_selects_the_engine(self, coder_env, tmp_path):
@@ -2976,6 +2976,7 @@ _PATH_ARG_GUARDS = {
     ("generate_image", "output_path"): "new-image-in-media-folders",
     ("generate_image", "input_image"): "input-image-allowlist",
     ("run_coder_task", "cwd"): "unc-refused-and-coder-root",
+    ("start_coder_task", "cwd"): "unc-refused-and-coder-root",
 }
 
 
@@ -3006,11 +3007,13 @@ class TestToolTablePathArguments:
     @pytest.mark.parametrize("tool,arg", [
         ("generate_image", "output_path"),
         ("run_coder_task", "cwd"),
+        ("start_coder_task", "cwd"),
         ("pull_model", "repo"),
     ])
     def test_a_device_path_is_refused_by_the_guard(self, tool, arg, tmp_path):
         base = {"generate_image": {"prompt": "x"},
                 "run_coder_task": {"task": "x"},
+                "start_coder_task": {"task": "x"},
                 "pull_model": {"name": "m"}}[tool]
         server = MCPStdioServer(self._table())
         resp = _req(server, "tools/call",
@@ -3018,7 +3021,7 @@ class TestToolTablePathArguments:
         assert resp["result"]["isError"] is True, resp
         text = " ".join(c.get("text", "") for c in resp["result"]["content"])
         assert "not a directory" not in text, text
-        if tool in ("run_coder_task", "pull_model"):
+        if tool in ("run_coder_task", "start_coder_task", "pull_model"):
             assert "UNC or device" in text, text
 
 
