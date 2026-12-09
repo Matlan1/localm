@@ -525,6 +525,8 @@ def _wait_for_worker(worker: threading.Thread, timeout: Optional[float],
     next_tick = started + tick_s if tick is not None else None
     while True:
         now = time.monotonic()
+        if not worker.is_alive():
+            return None
         if cancel is not None and cancel.is_set():
             return "cancelled"
         if deadline is not None and now >= deadline:

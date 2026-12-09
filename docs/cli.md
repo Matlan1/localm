@@ -1299,7 +1299,7 @@ scheduled job without `--allow-shell`) never runs hooks.
 localm mcp --print-config     # JSON block for Claude Desktop and friends
 localm mcp                    # run as an MCP server over stdio (launched by the client)
 localm mcp --no-images        # do not expose generate_image
-localm mcp --no-coder         # do not expose run_coder_task
+localm mcp --no-coder         # do not expose the coder tools (run_coder_task, start_coder_task, coder_task_status, cancel_coder_task)
 localm mcp --no-memory        # do not expose memory_recall
 localm mcp --memory-write     # also expose memory_append (off by default; both memory tools refuse in privacy mode)
 localm mcp -m mymodel         # default model for chat/embed tools (default: LOCALM_MODEL env, else first registered)

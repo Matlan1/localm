@@ -1212,6 +1212,7 @@ class ModelRunner:
         raise RuntimeError(f"Unexpected response from the model-loading process: {result!r}")
 
     def chat_stream(self, *, first_chunk_timeout: Optional[float] = None,
+                    chunk_timeout: Optional[float] = None,
                     on_status: Optional[Callable[[str], None]] = None,
                     stop_on_request: bool = False,
                     on_logprobs: Optional[Callable[[list], None]] = None, **kwargs):
@@ -1241,7 +1242,10 @@ class ModelRunner:
 
         The FIRST envelope gets its own, much larger budget
         (*first_chunk_timeout*, default ``FIRST_TOKEN_TIMEOUT_DEFAULT``): it
-        waits for the whole prompt prefill, not for one token's decode. Keyword-
+        waits for the whole prompt prefill, not for one token's decode. Every
+        later envelope gets *chunk_timeout* (None: ``_STREAM_CHUNK_TIMEOUT``).
+        ``math.inf`` for either means no limit: only the child's exit ends the
+        wait. Keyword-
         only and popped here, so it is never mistaken for a generation
         parameter forwarded to the child in *kwargs*.
 
@@ -1270,11 +1274,14 @@ class ModelRunner:
         runs through :meth:`_chat_stream_mux` instead, beside other streams."""
         if self._mux:
             yield from self._chat_stream_mux(
-                first_chunk_timeout=first_chunk_timeout, on_status=on_status,
+                first_chunk_timeout=first_chunk_timeout, chunk_timeout=chunk_timeout,
+                on_status=on_status,
                 stop_on_request=stop_on_request, on_logprobs=on_logprobs, **kwargs)
             return
         from localm.debuglog import logger
         first_budget = first_chunk_timeout or FIRST_TOKEN_TIMEOUT_DEFAULT
+        if chunk_timeout is None:
+            chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
         _stream_t0 = time.monotonic()
@@ -1283,7 +1290,7 @@ class ModelRunner:
             try:
                 while True:
                     deadline = time.monotonic() + (
-                        first_budget if awaiting_first else _STREAM_CHUNK_TIMEOUT)
+                        first_budget if awaiting_first else chunk_timeout)
                     result = None
                     while result is None:
                         if stream_stop_requested():
@@ -1510,6 +1517,7 @@ class ModelRunner:
             "will reload on the next request.")
 
     def _chat_stream_mux(self, *, first_chunk_timeout: Optional[float] = None,
+                         chunk_timeout: Optional[float] = None,
                          on_status: Optional[Callable[[str], None]] = None,
                          stop_on_request: bool = False,
                          on_logprobs: Optional[Callable[[list], None]] = None, **kwargs):
@@ -1522,6 +1530,8 @@ class ModelRunner:
         in the child and ends this generator once the child confirms."""
         from localm.debuglog import logger
         first_budget = first_chunk_timeout or FIRST_TOKEN_TIMEOUT_DEFAULT
+        if chunk_timeout is None:
+            chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
         last_status = None
@@ -1539,7 +1549,7 @@ class ModelRunner:
                 "sid": sid, "kwargs": _forward_native_console_pause(kwargs)}))
             while True:
                 deadline = time.monotonic() + (
-                    first_budget if awaiting_first else _STREAM_CHUNK_TIMEOUT)
+                    first_budget if awaiting_first else chunk_timeout)
                 result = None
                 while result is None:
                     if stream_stop_requested():

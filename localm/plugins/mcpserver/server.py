@@ -107,6 +107,9 @@ def _log(msg: str) -> None:
 
 _progress_sink: Optional[Callable[[str], None]] = None
 _thread_progress = threading.local()
+# The progress sink (``sink``) and cancel event (``cancel``) of the tools/call
+# the current thread handles, set on the thread that handles it.
+_call_local = threading.local()
 
 
 @contextlib.contextmanager
@@ -121,12 +124,35 @@ def progress_to(sink: Callable[[str], None]):
         _thread_progress.sink = before
 
 
+def _current_call_sink() -> Optional[Callable[[str], None]]:
+    """The progress sink of the tools/call this thread handles, else the one
+    the dispatch thread handles."""
+    if hasattr(_call_local, "sink"):
+        return _call_local.sink
+    return _progress_sink
+
+
+def call_progress_reporter() -> Callable[[str], None]:
+    """``report_progress`` bound to the tools/call this thread handles now, to
+    hand to work that runs on other threads. Never raises."""
+    sink = _current_call_sink()
+
+    def report(text: str) -> None:
+        if sink is None:
+            return
+        try:
+            sink(text)
+        except Exception as e:
+            _log(f"warning: could not send a progress notification: {e}")
+    return report
+
+
 def report_progress(text: str) -> None:
     """Report *text* (what the tool call being handled is doing) to the
     client as an MCP progress notification, when the call asked for progress.
     No-op otherwise. On a thread inside ``progress_to``, calls that block's
     sink instead. Callable from any thread; never raises."""
-    sink = getattr(_thread_progress, "sink", None) or _progress_sink
+    sink = getattr(_thread_progress, "sink", None) or _current_call_sink()
     if sink is None:
         return
     try:
@@ -141,8 +167,10 @@ _call_cancel: Optional[threading.Event] = None
 def call_cancel_event() -> Optional[threading.Event]:
     """The event set when the client cancels the tool call being handled (an
     MCP ``notifications/cancelled`` for its request id), or None when no call
-    is being handled over the stdio transport. Read it on the protocol thread,
-    at the start of a handler."""
+    is being handled over the stdio transport. Read it on the thread that
+    handles the call, at the start of the handler."""
+    if hasattr(_call_local, "cancel"):
+        return _call_local.cancel
     return _call_cancel
 
 
@@ -1313,11 +1341,13 @@ class MCPStdioServer:
         self.tools = tools
         self._out = None
         self._write_lock = threading.Lock()
-        # The request id of the tools/call being handled and its cancel event;
+        # The cancel event of each tools/call being handled, by request id;
         # the ids of requests cancelled before they were handled; whether the
         # client closed stdin. All guarded by _inflight_lock.
         self._inflight_lock = threading.Lock()
-        self._inflight: Optional[tuple[Any, threading.Event]] = None
+        self._inflight: dict[Any, threading.Event] = {}
+        # The thread run_stdio reads and dispatches on; None outside run_stdio.
+        self._dispatch_thread: Optional[threading.Thread] = None
         self._cancelled_ahead: collections.deque = collections.deque(maxlen=_CANCELLED_AHEAD_MAX)
         self._client_gone = False
 
@@ -1401,11 +1431,15 @@ class MCPStdioServer:
             meta = params.get("_meta")
             token = meta.get("progressToken") if isinstance(meta, dict) else None
             global _progress_sink, _call_cancel
-            _progress_sink = self._progress_for(token)
+            sink = self._progress_for(token)
             cancel = threading.Event()
-            _call_cancel = cancel if self._out is not None else None
+            call_cancel = cancel if self._out is not None else None
+            on_dispatch = self._dispatch_thread in (None, threading.current_thread())
+            _call_local.sink, _call_local.cancel = sink, call_cancel
+            if on_dispatch:
+                _progress_sink, _call_cancel = sink, call_cancel
             with self._inflight_lock:
-                self._inflight = (mid, cancel)
+                self._inflight[mid] = cancel
                 if self._client_gone or mid in self._cancelled_ahead:
                     cancel.set()
                 if mid in self._cancelled_ahead:
@@ -1419,10 +1453,13 @@ class MCPStdioServer:
                 _log(f"tool {name} crashed: {e}")
                 result = _text_result(f"Tool failed: {e}", is_error=True)
             finally:
-                _progress_sink = None
-                _call_cancel = None
+                del _call_local.sink, _call_local.cancel
+                if on_dispatch:
+                    _progress_sink = None
+                    _call_cancel = None
                 with self._inflight_lock:
-                    self._inflight = None
+                    if self._inflight.get(mid) is cancel:
+                        del self._inflight[mid]
             return self._result(mid, result)
 
         return self._error(mid, -32601, f"Method not found: {method}")
@@ -1451,30 +1488,34 @@ class MCPStdioServer:
         if rid is None or isinstance(rid, bool) or not isinstance(rid, (str, int)):
             return True
         with self._inflight_lock:
-            inflight = self._inflight
-            if inflight is not None and inflight[0] == rid:
-                inflight[1].set()
+            inflight = self._inflight.get(rid)
+            if inflight is not None:
+                inflight.set()
             elif rid not in self._cancelled_ahead:
                 self._cancelled_ahead.append(rid)
         _log(f"the client cancelled request {rid!r}")
         return True
 
     def _client_closed(self) -> None:
-        """The client closed stdin (or it could not be read): cancel the call
+        """The client closed stdin (or it could not be read): cancel every call
         being handled and every call handled after this. Called on the stdin
         reader thread."""
         with self._inflight_lock:
             self._client_gone = True
-            if self._inflight is not None:
-                self._inflight[1].set()
+            for cancel in self._inflight.values():
+                cancel.set()
 
     def run_stdio(self, stdin=None, stdout=None) -> None:
         """Blocking loop: read newline-delimited JSON until EOF. A reader thread
         takes the lines off *stdin*, so a cancellation reaches the call being
-        handled while it runs; every other message is handled in order on the
-        calling thread. The end of *stdin* (the client is gone) cancels the call
-        being handled and every call still queued, which are then answered in
-        order. An error reading *stdin* is raised here, after the same cancel."""
+        handled while it runs. A lone ``tools/call`` of a tool in
+        ``RUNS_OFF_THREAD`` is handled on a thread of its own, which writes its
+        reply, so the loop goes on answering other messages (``ping``, the task
+        tools, a cancel) while it runs; every other message is handled in order
+        on the calling thread. The end of *stdin* (the client is gone) cancels
+        every call being handled and every call still queued, which are then
+        answered; the loop returns once the calls on threads of their own have
+        ended. An error reading *stdin* is raised here, after the same cancel."""
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         self._out = stdout
@@ -1510,6 +1551,38 @@ class MCPStdioServer:
             inbox.put(("eof", None))
 
         threading.Thread(target=_read, name="mcp-stdin", daemon=True).start()
+        self._dispatch_thread = threading.current_thread()
+        own_threads: list[threading.Thread] = []
+        try:
+            self._dispatch(inbox, own_threads)
+        finally:
+            for thread in own_threads:
+                thread.join()
+            self._dispatch_thread = None
+        _log("stdin closed - shutting down")
+
+    RUNS_OFF_THREAD = frozenset({"run_coder_task"})
+
+    def _runs_off_thread(self, msg) -> bool:
+        """Whether *msg* is a ``tools/call`` of a tool in ``RUNS_OFF_THREAD``."""
+        if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+            return False
+        params = msg.get("params")
+        return isinstance(params, dict) and params.get("name") in self.RUNS_OFF_THREAD
+
+    def _handle_and_reply(self, msg: dict) -> None:
+        """Handle *msg* and write its reply. Never raises."""
+        try:
+            response = self.handle(msg)
+            if response is not None:
+                self._write(response)
+        except Exception as e:
+            _log(f"warning: a tool call on its own thread failed: {e}")
+
+    def _dispatch(self, inbox: queue.Queue, own_threads: list) -> None:
+        """Handle what the reader puts in *inbox* until its end (see
+        :meth:`run_stdio`); a call that runs off this thread is started on a
+        thread of its own, added to *own_threads*."""
         while True:
             kind, msg = inbox.get()
             if kind == "eof":
@@ -1527,11 +1600,18 @@ class MCPStdioServer:
                 batch = msg or [None]      # empty batch -> one Invalid Request
             else:
                 batch = [msg]
+            if len(batch) == 1 and self._runs_off_thread(batch[0]):
+                thread = threading.Thread(target=self._handle_and_reply,
+                                          args=(batch[0],), name="mcp-tool-call",
+                                          daemon=True)
+                thread.start()
+                own_threads.append(thread)
+                own_threads[:] = [t for t in own_threads if t.is_alive()]
+                continue
             for one in batch:
                 response = self.handle(one)
                 if response is not None:
                     self._write(response)
-        _log("stdin closed - shutting down")
 
 
 def _private_stdin():

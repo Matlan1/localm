@@ -227,6 +227,10 @@ threading.Thread(target=src.readline, daemon=True).start()
 import time; time.sleep(0.5)
 subprocess.run([sys.executable, "-c", "pass"], timeout=20)
 print("child started", flush=True)
+captured = subprocess.run(
+    [sys.executable, "-c", "import sys; print(repr(sys.stdin.read()))"],
+    capture_output=True, text=True, timeout=20)
+print("captured child read", captured.stdout.strip(), flush=True)
 """
 
 
@@ -239,6 +243,9 @@ def test_a_child_process_starts_while_the_server_waits_for_input():
     try:
         out = proc.stdout.readline()
         assert "child started" in out, proc.stderr.read() if proc.poll() is not None else out
+        captured = proc.stdout.readline()
+        assert captured.strip() == "captured child read ''", (
+            captured, proc.stderr.read() if proc.poll() is not None else "")
     finally:
         proc.stdin.close()
         proc.wait(30)
@@ -479,3 +486,99 @@ def test_prints_during_shutdown_never_reach_the_protocol_stream(monkeypatch):
     assert lines, "the initialize reply never arrived"
     for line in lines:
         json.loads(line)
+
+
+class _Script:
+    """A stdin that yields each line once the event before it is set, then
+    ends once *done* is set."""
+
+    def __init__(self, steps, done):
+        self._steps, self._done = steps, done
+
+    def __iter__(self):
+        for ready, line in self._steps:
+            if ready is not None:
+                assert ready.wait(10), "a step of the script never became ready"
+            yield line
+        self._done.wait(30)
+
+
+def test_the_server_answers_other_requests_while_run_coder_task_runs(
+        tmp_path, no_project_scan):
+    gate, entered = threading.Event(), threading.Event()
+    server, _ = _coder_server(_scripted_engine_factory(["done"], gate=gate, entered=entered))
+    call = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                       "params": {"name": "run_coder_task",
+                                  "arguments": {"task": "t", "cwd": str(_project(tmp_path))}}})
+    ping = json.dumps({"jsonrpc": "2.0", "id": 10, "method": "ping"})
+    status = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                         "params": {"name": "coder_task_status", "arguments": {}}})
+    replies: dict = {}
+    got = {10: threading.Event(), 11: threading.Event(), 9: threading.Event()}
+
+    class _Out:
+        def write(self, text):
+            for line in text.splitlines():
+                msg = json.loads(line)
+                if msg.get("id") in got:
+                    replies[msg["id"]] = msg
+                    got[msg["id"]].set()
+
+        def flush(self):
+            pass
+
+    stdin = _Script([(None, call + "\n"), (entered, ping + "\n"), (None, status + "\n")],
+                    got[9])
+    worker = threading.Thread(target=server.run_stdio, args=(stdin, _Out()), daemon=True)
+    worker.start()
+    try:
+        assert got[10].wait(10), "ping was not answered while the task ran"
+        assert got[11].wait(10), "coder_task_status was not answered while the task ran"
+        assert not got[9].is_set()
+    finally:
+        gate.set()
+    assert got[9].wait(20), "the coder task never answered"
+    assert replies[10]["result"] == {}
+    assert replies[11]["result"]["isError"] is False
+    assert "done" in _text(replies[9]["result"])
+    worker.join(10)
+    assert not worker.is_alive()
+
+
+def test_the_loop_waits_for_a_running_coder_task_when_stdin_ends(tmp_path, no_project_scan):
+    gate, entered = threading.Event(), threading.Event()
+    server, _ = _coder_server(_scripted_engine_factory(["done"], gate=gate, entered=entered))
+    call = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                       "params": {"name": "run_coder_task",
+                                  "arguments": {"task": "t", "cwd": str(_project(tmp_path))}}})
+    lines: list = []
+
+    class _Out:
+        def write(self, text):
+            lines.append(text)
+
+        def flush(self):
+            pass
+
+    returned = threading.Event()
+
+    def run():
+        server.run_stdio([call + "\n"], _Out())
+        returned.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    assert entered.wait(10)
+    assert not returned.wait(0.5), "the loop returned while the coder task still ran"
+    gate.set()
+    assert returned.wait(20)
+    assert any('"id": 9' in line for line in lines)
+
+
+def test_a_run_that_ended_before_its_cancel_was_seen_keeps_its_result():
+    from localm.plugins.coder.runner import _wait_for_worker
+    worker = threading.Thread(target=lambda: None)
+    worker.start()
+    worker.join()
+    cancel = threading.Event()
+    cancel.set()
+    assert _wait_for_worker(worker, None, cancel, None, 60.0) is None

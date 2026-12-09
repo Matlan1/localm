@@ -762,8 +762,13 @@ DEFAULT_CONFIG: dict = {
     # is sized like the load timeout rather than the per-token ceiling: on CPU,
     # under heavy partial offload, or with a very long prompt, prefill can
     # legitimately take minutes. Raise this only if a genuinely slow box needs
-    # longer than the generous default.
+    # longer than the generous default. 0 means no limit. Coder requests never
+    # have this limit.
     "gguf_first_token_timeout_s": 900.0,
+    # How long a reply may go without a token once its first token came before
+    # the worker is treated as hung. 0 means no limit. Coder requests never have
+    # this limit.
+    "gguf_token_timeout_s": 120.0,
     # Ceiling (seconds) for an HF (HuggingFace-transformers) model load in its
     # isolated worker process (see backends/_hf_runner.py) before it is
     # treated as hung and killed. Same rationale as gguf_load_timeout_s: a

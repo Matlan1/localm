@@ -229,13 +229,15 @@ class SharedEngineBackend(BaseLLMBackend):
         """The engine's ``chat_stream`` pieces, each read with this backend's
         cancel published as the stream stop check
         (:func:`~localm.inference.backends.base.stream_stop_check`), so a cancel
-        stops the generation in flight, a prompt decode included."""
-        from localm.inference.backends.base import stream_stop_check
+        stops the generation in flight, a prompt decode included, and with no
+        stall limit (:func:`~localm.inference.backends.base.no_stall_limits`):
+        a slow model never ends the reply."""
+        from localm.inference.backends.base import no_stall_limits, stream_stop_check
         pieces = iter(self._engine.chat_stream(messages, **gen))
         stopped = lambda: self._cancel_reason is not None  # noqa: E731
         try:
             while True:
-                with stream_stop_check(stopped):
+                with stream_stop_check(stopped), no_stall_limits():
                     try:
                         piece = next(pieces)
                     except StopIteration:

@@ -271,10 +271,84 @@ def _lost_server_error(exc: BaseException, url: str, *,
         "to continue this session.")
 
 
+# Seconds between two checks for Ctrl+C while the main thread waits on the
+# network (see _interruptible_call).
+_INTERRUPT_SLICE_S = 0.5
+
+
+def _interruptible_call(fn: Callable[[], Any]) -> Any:
+    """``fn()``. On the main thread it runs on a worker thread while the main
+    thread waits in ``_INTERRUPT_SLICE_S`` slices, so Ctrl+C (which Windows
+    delivers only between such waits, never inside a blocking socket read)
+    raises KeyboardInterrupt at once; the worker then finishes on its own.
+    Returns what *fn* returns, or raises what it raises."""
+    if threading.current_thread() is not threading.main_thread():
+        return fn()
+    box: dict = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="coder-http-call", daemon=True).start()
+    while not done.wait(_INTERRUPT_SLICE_S):
+        pass
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _interruptible_lines(resp, lines: Iterator) -> Iterator:
+    """*lines* (read from *resp*), read on a worker thread and handed over
+    through a queue that the main thread waits on in ``_INTERRUPT_SLICE_S``
+    slices, so Ctrl+C ends the wait at once. An exception the reader raises is
+    raised here. When the consumer stops early (Ctrl+C, close), *resp* is
+    closed, which ends the reader and tells the server the reply is no longer
+    read."""
+    import queue
+
+    items: queue.SimpleQueue = queue.SimpleQueue()
+
+    def pump() -> None:
+        try:
+            for line in lines:
+                items.put(("line", line))
+            items.put(("end", None))
+        except BaseException as exc:  # noqa: BLE001
+            items.put(("error", exc))
+
+    threading.Thread(target=pump, name="coder-http-lines", daemon=True).start()
+    finished = False
+    try:
+        while True:
+            try:
+                kind, value = items.get(timeout=_INTERRUPT_SLICE_S)
+            except queue.Empty:
+                continue
+            if kind == "end":
+                finished = True
+                return
+            if kind == "error":
+                finished = True
+                raise value
+            yield value
+    finally:
+        if not finished:
+            resp.close()
+
+
 def _guarded_lines(resp, url: str) -> Iterator:
     """``resp.iter_lines()`` where a connection that breaks mid-reply raises
-    the CoderServerError of :func:`_lost_server_error`."""
+    the CoderServerError of :func:`_lost_server_error`. On the main thread the
+    lines are read through :func:`_interruptible_lines`."""
     lines = iter(resp.iter_lines())
+    if threading.current_thread() is threading.main_thread():
+        lines = _interruptible_lines(resp, lines)
     while True:
         try:
             line = next(lines)
@@ -310,14 +384,14 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
         try:
             if pinned:
                 from localm import netpolicy
-                resp = netpolicy.pinned_request(
+                resp = _interruptible_call(lambda: netpolicy.pinned_request(
                     "POST", url, headers=headers, json=json_body,
                     timeout=timeout, stream=stream, verify=verify,
-                    allow_redirects=False)
+                    allow_redirects=False))
             else:
-                resp = requests.post(url, headers=headers, json=json_body,
-                                     timeout=timeout, stream=stream,
-                                     verify=verify, allow_redirects=False)
+                resp = _interruptible_call(lambda: requests.post(
+                    url, headers=headers, json=json_body, timeout=timeout,
+                    stream=stream, verify=verify, allow_redirects=False))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:
@@ -999,16 +1073,16 @@ class HTTPBackend(BaseLLMBackend):
         url = f"{self._base_url}/models/load?{urlencode({'model': model})}"
         _note_server_entry(url)
         try:
+            headers, timeout = self._headers(), self._call_timeout()
             if self._pinned:
                 from localm import netpolicy
-                resp = netpolicy.pinned_request(
-                    "POST", url, headers=self._headers(),
-                    timeout=self._call_timeout(), verify=self._verify,
-                    allow_redirects=False)
+                resp = _interruptible_call(lambda: netpolicy.pinned_request(
+                    "POST", url, headers=headers, timeout=timeout,
+                    verify=self._verify, allow_redirects=False))
             else:
-                resp = requests.post(url, headers=self._headers(),
-                                     timeout=self._call_timeout(), verify=self._verify,
-                                     allow_redirects=False)
+                resp = _interruptible_call(lambda: requests.post(
+                    url, headers=headers, timeout=timeout, verify=self._verify,
+                    allow_redirects=False))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:

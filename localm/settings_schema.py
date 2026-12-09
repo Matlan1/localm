@@ -422,8 +422,15 @@ CORE_FIELDS: list = [
                  "GGUF first-token timeout (s)",
                  "How long a reply may go without progress, before its first token, "
                  "until the model is treated as hung. Reading each part of a long "
-                 "prompt counts as progress.",
-                 group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
+                 "prompt counts as progress. 0 means no limit. Coder tasks never "
+                 "have this limit.",
+                 group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
+    SettingField("gguf_token_timeout_s", Widget.NUMBER,
+                 "GGUF between-token timeout (s)",
+                 "How long a reply may go without a new token, once its first token "
+                 "came, until the model is treated as hung. 0 means no limit. Coder "
+                 "tasks never have this limit.",
+                 group="Timeouts", min=0, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("hf_load_timeout_s", Widget.NUMBER,
                  "HuggingFace load timeout (s)",
                  "How long a HuggingFace-format model load may run in its isolated "
@@ -434,8 +441,9 @@ CORE_FIELDS: list = [
                  "HuggingFace first-token timeout (s)",
                  "How long a HuggingFace-format model's reply may go without "
                  "progress, before its first token, until it is treated as hung. "
-                 "Each model layer the prompt passes counts as progress.",
-                 group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
+                 "Each model layer the prompt passes counts as progress. 0 means no "
+                 "limit. Coder tasks never have this limit.",
+                 group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("hf_embed_timeout_s", Widget.NUMBER,
                  "HuggingFace embed timeout (s)",
                  "How long a HuggingFace-format model's embedding or rerank call may run "

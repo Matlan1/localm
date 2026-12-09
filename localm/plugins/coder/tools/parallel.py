@@ -75,6 +75,28 @@ _CONFIRM_STOP_POLL_S = 0.25
 _CHANNEL_LOCKS_GUARD = threading.Lock()
 
 
+# Seconds between two checks for Ctrl+C while dispatch_parallel waits for a child.
+_WAIT_SLICE_S = 0.5
+
+
+def _wait_in_slices(fut, deadline: Optional[float]) -> None:
+    """Wait for *fut* until the ``time.monotonic()`` *deadline* (None: no
+    limit) in ``_WAIT_SLICE_S`` slices, so Ctrl+C (which Windows delivers only
+    between such waits) raises KeyboardInterrupt at once. Raises
+    ``concurrent.futures.TimeoutError`` at the deadline, and whatever *fut*
+    raised."""
+    while True:
+        left = None if deadline is None else deadline - time.monotonic()
+        if left is not None and left <= 0:
+            fut.result(timeout=0)
+            return
+        try:
+            fut.result(timeout=_WAIT_SLICE_S if left is None else min(left, _WAIT_SLICE_S))
+            return
+        except _FuturesTimeout:
+            continue
+
+
 def _confirm_channel_lock(parent: Any) -> threading.RLock:
     """The lock a child of *parent*'s run holds while it prompts at the
     terminal: one per root agent (the agent at the top of *parent*'s ``parent``
@@ -669,8 +691,7 @@ def tool_dispatch_parallel(
             deadline = None if timeout_s is None else time.monotonic() + timeout_s
             for fut, outcome in futures.items():
                 try:
-                    fut.result(timeout=None if deadline is None
-                               else max(0.0, deadline - time.monotonic()))
+                    _wait_in_slices(fut, deadline)
                 except _FuturesTimeout:
                     # cancel() SUCCEEDS only on a future that never started. With
                     # fewer slots than tasks the pool runs them in turn, so an

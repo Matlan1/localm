@@ -731,14 +731,14 @@ def build(engines: EngineCache, coder_shell: bool = False,
         # run abandoned at its timeout must not report into a later call.
         call_open = threading.Event()
         call_open.set()
+        report = _srv.call_progress_reporter()
         run.agent.report_progress = True
         run.agent.progress_sink = (
-            lambda text: _srv.report_progress(text) if call_open.is_set() else None)
+            lambda text: report(text) if call_open.is_set() else None)
 
         def _heartbeat(waited: float) -> None:
             if call_open.is_set():
-                _srv.report_progress(
-                    f"still working: {_minutes(waited)} so far, {run.agent.turns} turns")
+                report(f"still working: {_minutes(waited)} so far, {run.agent.turns} turns")
 
         try:
             text, is_error = _execute(run, cancel, _heartbeat)
@@ -907,8 +907,9 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 "sub-task instead of doing it turn-by-turn yourself. There is no "
                 "time limit unless you pass timeout_seconds; a slow model can take "
                 "a long time, so a client whose own tool-call timeout is short "
-                "should use start_coder_task instead. Cancelling the call stops "
-                "the task. Nobody can confirm a tool call during the run: a call "
+                "should use start_coder_task instead. The server answers other "
+                "requests while the task runs. Cancelling the call stops the task. "
+                "Nobody can confirm a tool call during the run: a call "
                 "the agent makes that needs a confirmation is denied, the result "
                 "names it and reports success=False."
             ),
