@@ -1150,13 +1150,17 @@ TypeScript), `tsconfig.json`, `.nvmrc`, `go.mod` and `Cargo.toml` (`edition`). A
 folder with no such signal gets no language line. Several languages are listed with
 the one with the most source files first.
 
-In a project with parts that have their own build files (`frontend/package.json`,
+In a project with parts that have their own project files (`frontend/package.json`,
 `services/api/pyproject.toml`, `native/CMakeLists.txt`), each file gets the language
-and version of the nearest build file above it. The session's first message lists the
+and version of the nearest project file above it. A `requirements.txt`,
+`.python-version`, `Makefile`, `tsconfig.json`, `.nvmrc` or `compile_commands.json`
+refines the project it sits in, and makes a folder a part only when no project file is
+above it. A part takes the languages and versions it does not declare itself from the
+project around it. The session's first message lists the
 parts ("Project parts: frontend/ TypeScript 5.6 (target ES2022, Node 22); services/api/
 Python 3.14 or newer."), and the first `read_file`, `write_file` or edit of a file in a
 part whose languages differ from the project folder's ends with a short note such as
-`[frontend/: TypeScript 5.6 (target ES2022, Node 22)]`, once per part until the
+`[frontend/: TypeScript 5.6 (target ES2022, Node 22)]` (naming only what differs), once per part until the
 conversation is compacted. A file with no build file above it gets no language. The
 syntax check uses the file's own version, and `run_tests path=frontend` runs that
 part's runner in that folder.
@@ -1172,7 +1176,8 @@ detection. The version is free text: the coder ships no version table.
 
 The interpreter or compiler comes from this machine: the Windows `py` launcher, PATH,
 the Pythons uv manages, and Pythons installed into localm's home folder. A program
-inside the project folder is never picked up by itself. Name one with `--toolchain
+inside the project folder is never picked up or run by itself, and PATH is searched
+only in its absolute folders, never the current folder. Name one with `--toolchain
 LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
 `toolchains` parameter (needs the server's `--coder-shell`), or a `[toolchains]` table
 in `.localcoder/config.toml` (`python = "/usr/bin/python3.13"`, or a
@@ -1188,21 +1193,29 @@ nothing of the project), or in-process when that is localm's own Python version.
 that check, and the JSON and TOML checks, can refuse an edit that breaks a file which
 parsed before. When no interpreter of the project's version is installed, the result
 says so, the tree-sitter parser and then localm's own Python give a note that never
-asks for working code to be rewritten, and an interactive `localm coder` (or the
+asks for working code to be rewritten (an edit that neither of them can parse is still
+refused), and an interactive `localm coder` (or the
 GUI's Install button) offers to install that Python with uv into localm's home folder,
-only with your yes and only when the network setting allows downloads. Java, C, C++,
+only with your yes and only when the network setting allows downloads (uv runs with its
+cache in that folder, without its own configuration files, links or registry entries,
+so nothing is written elsewhere). Java, C, C++,
 C#, TypeScript, JavaScript, Go and Rust files get a note from the tree-sitter parser
 (`gofmt -e` and `rustfmt` when installed); such a note never refuses a change, because
 tree-sitter knows only the newest grammar and can mistake macros for errors.
 
-**Test runners.** `run_tests` (and the verification check) detects, after Cargo, Go and
-npm/yarn: Maven (`mvnw` first, then `mvn -B -ntp test`), Gradle (`gradlew` first, then
-`gradle test`), `dotnet test`, CMake (the project's `CMakePresets.json` test preset; an
-existing build folder of the project, which is built and tested and never
-reconfigured or overwritten; or `cmake -S . -B build` when there is no `build` folder,
-said in the result), meson, and a Makefile `test` or `check` target; then Python. A
+**Test runners.** `run_tests` (and the verification check) tries, in order: Cargo, Go,
+npm/yarn (a `package.json` with a `test` script), Maven (`mvnw` first, then `mvn -B -ntp
+test`), Gradle (`gradlew` first, then `gradle test`), `dotnet test`, pytest for a Python
+project (a pyproject.toml, setup.py, setup.cfg, tox.ini, pytest.ini, conftest.py or
+Pipfile, or `test_*.py` files under `tests/`), then CMake (the project's
+`CMakePresets.json` test preset; an existing build folder of the project, which is
+built and tested and never reconfigured or overwritten; or `cmake -S . -B build` when
+there is no `build` folder, said in the result), meson, and a Makefile `test` or
+`check` target. A runner that is not installed passes on to the next; a `package.json`
+without a `test` script, or loose `.py` files, are used only when nothing else fits. A
 language you set puts its runners first. A project where none is recognised gets that
-answer instead of a pytest run. Build-tool runs may take 600 seconds; pick part of the
+answer instead of a pytest run. The verification check never configures a new build
+folder itself. Build-tool runs may take 600 seconds; pick part of the
 tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name`,
 `--filter Name`, `-R regex`).
 
