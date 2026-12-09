@@ -13,6 +13,7 @@ import os
 import os.path as _os_path
 import re
 import stat as _stat
+import sys
 import textwrap
 from collections import deque
 from dataclasses import dataclass
@@ -125,6 +126,105 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
         except Exception as e:
             return f"TOML syntax error: {e}"
     return None
+
+
+# A major.minor version in a .python-version line.
+_PY_VERSION_RE = re.compile(r"(\d+)\.(\d+)")
+# A lower bound in a requires-python or Poetry python specifier.
+_PY_LOWER_BOUND_RE = re.compile(r"(?:>=|~=|===|==|\^|~)\s*(\d+)\.(\d+)")
+
+
+def _python_version_file(path: Path) -> Optional[tuple[int, int]]:
+    """The major.minor version on the first line of the ``.python-version``
+    file *path* that is neither blank nor a comment, or None when that line
+    names none (``system``) or the file cannot be read."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = _PY_VERSION_RE.search(line)
+        return (int(m.group(1)), int(m.group(2))) if m else None
+    return None
+
+
+def _pyproject_python(path: Path) -> Optional[tuple[int, int]]:
+    """The highest lower bound in the ``pyproject.toml`` *path*'s
+    ``[project] requires-python``, else in its Poetry
+    ``[tool.poetry.dependencies] python``; None when neither names one or the
+    file cannot be read or parsed."""
+    import tomllib
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    project = data.get("project")
+    spec = project.get("requires-python") if isinstance(project, dict) else None
+    if not isinstance(spec, str):
+        tool = data.get("tool")
+        poetry = tool.get("poetry") if isinstance(tool, dict) else None
+        deps = poetry.get("dependencies") if isinstance(poetry, dict) else None
+        spec = deps.get("python") if isinstance(deps, dict) else None
+    if not isinstance(spec, str):
+        return None
+    bounds = [(int(a), int(b)) for a, b in _PY_LOWER_BOUND_RE.findall(spec)]
+    return max(bounds) if bounds else None
+
+
+def _project_python(path: Path) -> Optional[tuple[tuple[int, int], str]]:
+    """``((major, minor), file name)``: the Python version the project holding
+    *path* names, and the file that names it. Read from the folder of *path*
+    upward: in each folder a ``.python-version`` first, then a
+    ``pyproject.toml``. The search ends at the first folder holding a
+    ``pyproject.toml``, ``.git`` or ``.localcoder``, or at the drive root.
+    None when no such file names a version."""
+    for folder in (path.parent, *path.parent.parents):
+        version_file = folder / ".python-version"
+        if version_file.is_file():
+            version = _python_version_file(version_file)
+            if version is not None:
+                return version, ".python-version"
+        pyproject = folder / "pyproject.toml"
+        if pyproject.is_file():
+            version = _pyproject_python(pyproject)
+            return (version, "pyproject.toml") if version is not None else None
+        if (folder / ".git").exists() or (folder / ".localcoder").is_dir():
+            return None
+    return None
+
+
+def _checking_python() -> str:
+    """The major.minor version of the Python that compiles the syntax checks."""
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
+
+
+def _other_python(path: Path) -> Optional[str]:
+    """``"Python X.Y (named in <file>)"`` when the project holding the ``.py``
+    file *path* names a Python newer than the one that compiles the syntax
+    checks, or one of another major version (``_project_python``); None
+    otherwise, and for any other file type."""
+    if path.suffix.lower() != ".py":
+        return None
+    found = _project_python(path)
+    if found is None:
+        return None
+    (major, minor), source = found
+    ours = sys.version_info[:2]
+    if major == ours[0] and (major, minor) <= ours:
+        return None
+    return f"Python {major}.{minor} (named in {source})"
+
+
+def _other_python_caveat(other: str) -> str:
+    """The sentence that follows a syntax error of a file whose project names
+    *other* (``_other_python``)."""
+    ours = _checking_python()
+    return (f"This was checked with Python {ours}, the Python localm runs on; this "
+            f"project names {other}, whose syntax Python {ours} may not read. "
+            f"Change these lines only if they are wrong for that Python.")
 
 
 # Most lines of a Python file listed as not parsing in one syntax warning.
@@ -303,11 +403,13 @@ def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, 
     return None
 
 
-def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> str:
+def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None,
+                        instruct: bool = True) -> str:
     """For a ``.py`` *path*: the lines of *text* that do not parse, each with its
     number and its text, as lines to append to a syntax warning; "" for any
     other file type or when no line can be named. *rel* is *path* relative to
-    the working directory: a search_replace call is suggested only with it."""
+    the working directory: a search_replace call is suggested only with it.
+    With *instruct* False the lines are listed without a call to fix them."""
     if path.suffix.lower() != ".py":
         return ""
     file_glob = (_glob.escape(rel.as_posix())
@@ -324,8 +426,11 @@ def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> st
         complete = True
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         complete = False
-    head = ("These lines do not parse; fix every one of them in one change:"
-            if total > 1 else "This line does not parse:")
+    if total > 1:
+        head = ("These lines do not parse; fix every one of them in one change:"
+                if instruct else "These lines do not parse:")
+    else:
+        head = "This line does not parse:"
     rows = [f"  line {n}: `{_shorten_tail(line.strip())}`"
             for n, line in found[:_FAILING_LINES_LIMIT]]
     more = ""
@@ -359,6 +464,10 @@ def _syntax_warning(path: Path, before: Optional[str], after: str,
     warn = _verify_syntax(path, after)
     if not warn:
         return warn
+    other = _other_python(path)
+    if other:
+        return (f"{warn}\n({_other_python_caveat(other)})"
+                + _failing_lines_note(path, after, rel, instruct=False))
     old = (_verify_syntax(path, before)
            if before is not None and before.strip() else None)
     if not old or re.sub(r"\d+", "N", old) != re.sub(r"\d+", "N", warn):
@@ -537,15 +646,24 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
 
 def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
     """For a ``.py`` *path* whose whole text *raw* does not parse: the syntax
-    check and its failing-lines note (*rel* as for ``_failing_lines_note``), to
-    follow a read of the file; "" otherwise."""
+    check, naming the Python that compiled it, and its failing-lines note
+    (*rel* as for ``_failing_lines_note``) listed without a call to fix them,
+    to follow a read of the file; "" otherwise. When the project names another
+    Python (``_other_python``) the note says so; otherwise it says to leave a
+    file that is not meant for this Python as it is."""
     if path.suffix.lower() != ".py":
         return ""
     text = _EOL_RE.sub("\n", raw)
     warn = _verify_syntax(path, text)
     if not warn:
         return ""
-    return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text, rel)
+    other = _other_python(path)
+    after = (_other_python_caveat(other) if other else
+             f"If the file is not meant for Python {_checking_python()} (another "
+             "Python version, a template, a test fixture), leave it as it is.")
+    return (f"\n[syntax check] {path.name} does not parse with Python "
+            f"{_checking_python()}: {warn}\n{after}"
+            + _failing_lines_note(path, text, rel, instruct=False))
 
 
 def _written_bytes(content: str) -> bytes:
@@ -910,7 +1028,8 @@ def _refusal_reason(p: Path, before: Optional[str], after: str,
                 return warn
         else:
             warn = _verify_syntax(p, after)
-            if warn and (before is None or _verify_syntax(p, before) is None):
+            if (warn and (before is None or _verify_syntax(p, before) is None)
+                    and _other_python(p) is None):
                 return warn
     cut = _cut_off(p, after)
     if cut and (before is None or _cut_off(p, before) is None):
@@ -1061,7 +1180,7 @@ def syntax_problem(path: Path, text: str) -> str:
     the cure. Unlike :func:`_refusal_advice` it speaks of the file as it is, not
     of a change that was refused."""
     warn = _verify_syntax(path, text)
-    if not warn:
+    if not warn or _other_python(path):
         return ""
     parts = [f"It does not parse: {warn}."]
     m = _ERROR_LINE_RE.search(warn)
