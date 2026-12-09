@@ -11,6 +11,10 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- Knowledge collections index audio files (.mp3, .wav, .ogg, .opus, .flac, .m4a, .aac) by their transcript, through Whisper or an installed model that hears audio, in `localm rag add` and in the GUI. Audio was skipped before.
+
 ### Fixed
 
 - **The coder can repair a file full of the same syntax error.** After an edit it now shows the lines it changed as they read now, so the model's next edit does not copy text its own edit already replaced; an edit whose text is not in the file names the line that differs and the file's line; a file rewritten with an error it already had is no longer told it did not cause it; and the syntax note counts every line that does not parse. When a Python file has lost the dots between names on many lines (`self root title(...)` for `self.root.title(...)`), reading or writing it offers one `search_replace` call that puts them back, offered only when the file parses after it (checked on a copy) and never touching text inside strings or comments. A `search_replace` now shows the lines it changed and what in the file still does not parse.
@@ -29,6 +33,9 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - An edit of a large file with many repeated lines reports its changed lines at once; on a 25,000-line file this took 15 seconds for a one-line edit and more than 10 minutes for an edit of many lines.
 - A job log in the GUI (a Knowledge add, a model download) no longer loses or repeats lines when its connection drops and reconnects during a long job. Each job event now carries a number (`seq` on `GET /api/jobs/{id}/events`), a reconnect resumes after the last one received (`?after=<seq>`), and lines the server no longer kept are shown as a count instead of disappearing.
 - Adding a folder to a Knowledge collection no longer walks into program runtime folders (localm's llama.cpp runtime, the `runtimes` folder of a localm data directory, a Python environment's `site-packages`); each one is named once in the add's skipped list. The tool folders it leaves out (`.git`, `node_modules`, `__pycache__`, `build` and the like) are now counted there too, and a folder you pick inside one named like them (for example `work\build\project`) is indexed instead of being dropped without a word.
+- Describing images while indexing no longer takes the chat model away from you: when loading the vision model would unload a chat model that is answering or was used in the last two minutes, the job waits until it is idle and says so in its log, and a vision model that would read its weights from disk is not used.
+- A scanned PDF (pages that are only images) is now read through a vision model when one is installed. Without one, it is listed as "scanned PDF, no text layer" instead of being lumped in with empty files, and a PDF with some text names the scanned pages it could not read.
+- `localm rag add` with a file named on the command line that is not added (an audio file, an empty file) now prints "not added" with the reason and exits 1.
 
 ## [0.3.5] - 2026-12-03
 

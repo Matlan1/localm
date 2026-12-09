@@ -523,7 +523,8 @@ localm rag add NAME PATH... [--embed] [--force] [-y]   # index files/folders int
                                  # (--force without --embed asks before dropping a collection's embeddings;
                                  # with no embedder reachable it stops, exit 1, and drops nothing)
                                  # (prints a count of skipped files and runtime folders, by reason;
-                                 # exits 1 when a file failed, 0 when files were only skipped)
+                                 # exits 1 when a file failed or a file named on the command line
+                                 # was not added, 0 when files found in a folder were only skipped)
 localm rag list                  # collections with doc/chunk counts
 localm rag docs NAME             # list a collection's documents: path, chunks, status
 localm rag query NAME "text" [--embed] [-k N] [--relevant-only] [--context "previous message"] [--rerank|--no-rerank]   # show the top matching excerpts (-k: how many, default 4)

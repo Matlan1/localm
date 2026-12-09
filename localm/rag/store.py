@@ -74,7 +74,7 @@ from ._store.sidecar import (  # noqa: F401
     _MAX_REJECTED_KEPT, _REJECTED_VECTORS, _CollectionSidecar)
 from ._store.types import (  # noqa: F401
     ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
-    EmbedTextRefused, ProgressFn, not_indexed_summary)
+    EmbedTextRefused, ProgressFn, TranscribeAudioFn, not_indexed_summary)
 from ._store.vectors import (  # noqa: F401
     _NUMPY_DEGRADE_LOGGED, _NUMPY_IS_STUB, _cosine, _first_dim, _maxnorm, _numpy,
     _vectors_finite, _warn_numpy_degrade, _well_formed_vectors)
@@ -346,6 +346,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def add_paths(self, paths: list, *, embed_fn: Optional[EmbedFn] = None,
                   classify_fn: Optional[ClassifyFn] = None,
                   describe_image_fn: Optional[DescribeImageFn] = None,
+                  transcribe_audio_fn: Optional[TranscribeAudioFn] = None,
                   on_progress: Optional[ProgressFn] = None,
                   policy: Optional[dict] = None,
                   force: bool = False,
@@ -384,6 +385,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 return self._add_paths_locked(
                     paths, embed_fn=embed_fn, classify_fn=classify_fn,
                     describe_image_fn=describe_image_fn,
+                    transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, policy=policy, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name)
 
@@ -401,6 +403,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def resync(self, *, embed_fn: Optional[EmbedFn] = None,
                classify_fn: Optional[ClassifyFn] = None,
                describe_image_fn: Optional[DescribeImageFn] = None,
+               transcribe_audio_fn: Optional[TranscribeAudioFn] = None,
                on_progress: Optional[ProgressFn] = None,
                policy: Optional[dict] = None,
                force: bool = False,
@@ -447,13 +450,15 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             with self._unchanged_on_refusal():
                 return self._resync_locked(
                     embed_fn=embed_fn, classify_fn=classify_fn,
-                    describe_image_fn=describe_image_fn, on_progress=on_progress,
+                    describe_image_fn=describe_image_fn,
+                    transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                     policy=policy, force=force, prune_missing=prune_missing,
                     allow_vector_loss=allow_vector_loss, model_name=model_name)
 
     def add_uploads(self, uploads: list, *, embed_fn: Optional[EmbedFn] = None,
                     classify_fn: Optional[ClassifyFn] = None,
                     describe_image_fn: Optional[DescribeImageFn] = None,
+                    transcribe_audio_fn: Optional[TranscribeAudioFn] = None,
                     on_progress: Optional[ProgressFn] = None,
                     force: bool = False,
                     allow_vector_loss: bool = False,
@@ -484,6 +489,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 return self._add_uploads_locked(
                     uploads, embed_fn=embed_fn, classify_fn=classify_fn,
                     describe_image_fn=describe_image_fn,
+                    transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
                     allow_vector_loss=allow_vector_loss, model_name=model_name)
 

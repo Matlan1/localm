@@ -37,6 +37,8 @@ _ARCHIVE_NOT_READ_NOTE = "[{} archive member(s) not read: packed in a way localm
 # interruptible).
 MAX_PDF_PAGES = 5_000
 MAX_PDF_EXTRACT_SECONDS = 30.0
+MAX_PDF_DESCRIBED_PAGES = 200
+SCANNED_PDF_REASON = "scanned PDF, no text layer (needs a vision model)"
 
 # Hard cap on the total bytes an archive extractor may INFLATE, across every
 # member, whether or not that member yielded any text.
@@ -63,6 +65,12 @@ _PLAIN_SUFFIXES = {
 }
 
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+AUDIO_SUFFIXES = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac"}
+MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
+AUDIO_NO_TRANSCRIBER_REASON = "audio, not transcribed here (needs a speech model)"
+AUDIO_TOO_LARGE_REASON = "audio over 25 MB (not transcribed)"
+AUDIO_NO_SPEECH_REASON = "audio with no speech"
+AUDIO_NO_SPEECH_MODEL_REASON = "audio (no speech model installed)"
 _ARCHIVE_SUFFIXES = {".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz"}
 
 EXTRACTABLE_SUFFIXES = _PLAIN_SUFFIXES | {".pdf", ".docx", ".html", ".htm", ".ipynb"} | _IMAGE_SUFFIXES | _ARCHIVE_SUFFIXES
@@ -88,8 +96,8 @@ UNINDEXABLE_SUFFIXES = {
     ".exe", ".dll", ".so", ".dylib", ".bin", ".out", ".app", ".msi",
     # Unsupported Images (non-standard / non-multimodal target)
     ".bmp", ".ico", ".tiff",
-    # Audio / Video
-    ".mp3", ".wav", ".ogg", ".flac", ".m4a", ".mp4", ".mkv", ".avi", ".mov", ".wmv",
+    # Video
+    ".mp4", ".mkv", ".avi", ".mov", ".wmv",
     # Archives we don't want to expand as files directly (unsupported formats)
     ".7z", ".rar",
     # Fonts
@@ -585,23 +593,43 @@ def _strip_terminal_escapes(text: str) -> str:
 
 
 def extract_text(path: Path,
-                 describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None) -> str:
-    """Return the plain text of *path*. Raises ExtractError on failure."""
+                 describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
+                 transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None) -> str:
+    """Return the plain text of *path*. Raises ExtractError on failure. An
+    audio file over ``MAX_TRANSCRIBE_BYTES`` raises ``NoTextToIndex`` without
+    being read."""
     path = Path(path)
     if not path.is_file():
         raise ExtractError(f"Not a file: {path}")
+    if path.suffix.lower() in AUDIO_SUFFIXES:
+        try:
+            size = path.stat().st_size
+        except OSError as e:
+            raise ExtractError(f"Cannot read {path.name}: {e}") from e
+        if size > MAX_TRANSCRIBE_BYTES:
+            raise NoTextToIndex(f"{path.name} is audio over 25 MB; it is not transcribed.",
+                                AUDIO_TOO_LARGE_REASON)
     try:
         data = path.read_bytes()
     except OSError as e:
         raise ExtractError(f"Cannot read {path.name}: {e}") from e
-    return extract_bytes(data, path.name, describe_image_fn=describe_image_fn)
+    return extract_bytes(data, path.name, describe_image_fn=describe_image_fn,
+                         transcribe_audio_fn=transcribe_audio_fn)
 
 
 def extract_bytes(data: bytes, filename: str,
                   describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
-                  *, _depth: int = 0) -> str:
+                  *, transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None,
+                  _depth: int = 0) -> str:
     """Extract plain text from in-memory file content (chat attachments) -
     nothing is written to disk, so privacy mode stays trace-free.
+
+    An audio file (``AUDIO_SUFFIXES``) is indexed by its transcript from
+    ``transcribe_audio_fn(data, filename)``; without one, or over
+    ``MAX_TRANSCRIBE_BYTES``, or with an empty transcript, ``NoTextToIndex`` is
+    raised. ``transcribe_audio_fn`` may raise ``NoTextToIndex`` itself; any
+    other exception from it becomes an ``ExtractError``. Audio inside an
+    archive is not transcribed.
 
     ``_depth`` is an INTERNAL recursion counter: the archive/compression handlers
     re-enter this function on contained or decompressed bytes with ``_depth + 1``,
@@ -616,7 +644,7 @@ def extract_bytes(data: bytes, filename: str,
 
     # Determine type using sniffer if suffix is not known/supported
     inferred_ext = suffix
-    if suffix not in EXTRACTABLE_SUFFIXES:
+    if suffix not in EXTRACTABLE_SUFFIXES and suffix not in AUDIO_SUFFIXES:
         inferred = sniff_format(data, filename)
         if not inferred:
             listed = (EXTRACTABLE_SUFFIXES if describe_image_fn is not None
@@ -651,6 +679,22 @@ def extract_bytes(data: bytes, filename: str,
         if not desc or not desc.strip():
             raise ExtractError(f"Active model returned empty description for {filename}")
         text = desc
+    elif suffix in AUDIO_SUFFIXES:
+        if transcribe_audio_fn is None:
+            raise NoTextToIndex(f"{filename} is audio; it is indexed by its transcript "
+                                "when a speech model can transcribe it.",
+                                AUDIO_NO_TRANSCRIBER_REASON)
+        if len(data) > MAX_TRANSCRIBE_BYTES:
+            raise NoTextToIndex(f"{filename} is audio over 25 MB; it is not transcribed.",
+                                AUDIO_TOO_LARGE_REASON)
+        try:
+            text = transcribe_audio_fn(data, filename) or ""
+        except NoTextToIndex:
+            raise
+        except Exception as e:
+            raise ExtractError(f"Transcription of {filename} failed: {e}") from e
+        if not text.strip():
+            raise NoTextToIndex(f"No speech was heard in {filename}", AUDIO_NO_SPEECH_REASON)
     elif inferred_ext in _PLAIN_SUFFIXES:
         # The format label is derived separately by classify_format() at index
         # time and carried into chunk metadata.
@@ -668,7 +712,7 @@ def extract_bytes(data: bytes, filename: str,
     elif inferred_ext == ".ipynb":
         text = _extract_ipynb(data, filename)
     elif inferred_ext == ".pdf":
-        text = _extract_pdf(data, filename)
+        text = _extract_pdf(data, filename, describe_image_fn)
     else:
         raise NoTextToIndex(
             f"Unsupported file type '{suffix}' ({filename}). Supported: "
@@ -1107,7 +1151,42 @@ def _join_pdf(pages: list, note: Optional[str]) -> str:
     return out
 
 
-def _extract_pdf(data: bytes, filename: str) -> str:
+def _page_image(page) -> Optional[tuple[bytes, str]]:
+    """``(bytes, mime type)`` of the largest image drawn on PDF *page*: JPEG
+    bytes as stored, any other format converted to PNG. None when the page
+    has no image. Raises ``ValueError`` when that image cannot be decoded."""
+    import io
+    best = None
+    for img in page.images:
+        pic = img.image
+        area = pic.width * pic.height if pic is not None else 0
+        if best is None or area > best[0]:
+            best = (area, img, pic)
+    if best is None:
+        return None
+    _, img, pic = best
+    if img.name.lower().endswith((".jpg", ".jpeg")):
+        return img.data, "image/jpeg"
+    if pic is None:
+        raise ValueError(f"the page image {img.name} could not be decoded")
+    buf = io.BytesIO()
+    pic.save(buf, "PNG")
+    return buf.getvalue(), "image/png"
+
+
+def _extract_pdf(data: bytes, filename: str,
+                 describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None
+                 ) -> str:
+    """Text of PDF *data*, page by page. A page with no text layer and an image
+    is read through *describe_image_fn* when given (up to
+    ``MAX_PDF_DESCRIBED_PAGES`` pages; time spent describing does not count
+    against ``MAX_PDF_EXTRACT_SECONDS``), else it is left out and named in a
+    note. After the first failed description no further page is described and
+    the note names the failure. Raises ``NoTextToIndex`` with
+    ``SCANNED_PDF_REASON`` when no page has text, no description was tried or
+    every one came back empty, and at least one page is an image; raises
+    ``ExtractError`` when the PDF cannot be read or no page has text and a
+    description failed."""
     import io
     try:
         from pypdf import PdfReader
@@ -1121,6 +1200,9 @@ def _extract_pdf(data: bytes, filename: str) -> str:
         total_chars = 0
         deadline = _monotonic() + MAX_PDF_EXTRACT_SECONDS
         note = None
+        unread_scans: list[int] = []
+        described = 0
+        describe_error: Optional[str] = None
         # enumerate() calls len(reader.pages) once, up front, which walks
         # pypdf's whole page tree (capped by its own page_tree_maximum_entries,
         # raising past it - caught below). deadline is taken before this call
@@ -1138,13 +1220,64 @@ def _extract_pdf(data: bytes, filename: str) -> str:
                 note = "[pdf truncated: content budget reached]"
                 break
             txt = (page.extract_text() or "").strip()
-            if txt:
-                entry = f"[page {i + 1}]\n{txt}"
-                pages.append(entry)
-                total_chars += len(entry) + 2   # + the "\n\n" join separator
+            if not txt:
+                try:
+                    picture = _page_image(page)
+                except Exception as e:
+                    _archive_log().debug("rag: could not read the image on a PDF page: %s", e)
+                    unread_scans.append(i + 1)
+                    continue
+                if picture is None:
+                    continue
+                if (describe_image_fn is None or describe_error is not None
+                        or described >= MAX_PDF_DESCRIBED_PAGES):
+                    unread_scans.append(i + 1)
+                    continue
+                started = _monotonic()
+                try:
+                    txt = (describe_image_fn(*picture) or "").strip()
+                except Exception as e:
+                    describe_error = str(e) or type(e).__name__
+                    txt = ""
+                deadline += _monotonic() - started
+                described += 1
+                if not txt:
+                    unread_scans.append(i + 1)
+                    continue
+            entry = f"[page {i + 1}]\n{txt}"
+            pages.append(entry)
+            total_chars += len(entry) + 2   # + the "\n\n" join separator
+        if describe_error is not None and not pages:
+            raise _PageDescribeError(f"{filename} is a scanned PDF and reading its pages "
+                                     f"with a vision model failed: {describe_error}")
+        if unread_scans and not pages:
+            raise NoTextToIndex(f"{filename} is a scanned PDF with no text layer; "
+                                "it can be read with a vision model loaded.",
+                                SCANNED_PDF_REASON)
         if note:
             _archive_log().warning("rag: PDF extraction stopped early (%s)", note)
             _archive_identity_debug("%s PDF extraction stopped early (%s)", filename, note)
+        if unread_scans:
+            scans = (f"[pdf: {len(unread_scans)} scanned page(s) without a text layer "
+                     f"were not read: {_page_list(unread_scans)}"
+                     + (f"; reading them failed: {describe_error}" if describe_error else "")
+                     + "]")
+            _archive_log().warning("rag: PDF has scanned pages that were not read (%s)", scans)
+            _archive_identity_debug("%s has scanned pages that were not read (%s)", filename, scans)
+            note = scans if note is None else f"{note}\n{scans}"
         return _join_pdf(pages, note)
+    except (NoTextToIndex, _PageDescribeError):
+        raise
     except Exception as e:
         raise ExtractError(f"Cannot extract text from {filename}: {e}") from e
+
+
+class _PageDescribeError(ExtractError):
+    """A scanned PDF page whose image description failed."""
+
+
+def _page_list(numbers: list[int], limit: int = 20) -> str:
+    """*numbers* as "1, 2, 3", the first *limit* of them, with "and N more"."""
+    shown = ", ".join(str(n) for n in numbers[:limit])
+    rest = len(numbers) - limit
+    return f"{shown} and {rest} more" if rest > 0 else shown

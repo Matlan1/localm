@@ -21,6 +21,7 @@ from ..extract import (BLACKLISTED_SUFFIXES, UNINDEXABLE_SUFFIXES,
                        classify_format, extract_text, is_secret_index_name)
 from .confine import is_credential_path
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
+                    TranscribeAudioFn,
                     EmbedTextRefused, ProgressFn, count_noun)
 from .vectors import _first_dim, _vectors_finite
 
@@ -253,6 +254,7 @@ class _CollectionIndexing:
     def _add_paths_locked(self, paths: list, *, embed_fn: Optional[EmbedFn] = None,
                           classify_fn: Optional[ClassifyFn] = None,
                           describe_image_fn: Optional[DescribeImageFn] = None,
+                          transcribe_audio_fn: Optional[TranscribeAudioFn] = None,
                           on_progress: Optional[ProgressFn] = None,
                           policy: Optional[dict] = None,
                           force: bool = False,
@@ -340,7 +342,8 @@ class _CollectionIndexing:
                 continue
             say(f"[{index}/{len(files)}] reading {f.name}...")
             try:
-                text = extract_text(f, describe_image_fn=describe_image_fn)
+                text = extract_text(f, describe_image_fn=describe_image_fn,
+                                    transcribe_audio_fn=transcribe_audio_fn)
             except NoTextToIndex as e:
                 not_indexed.append({"path": key, "reason": e.reason})
                 _finished(index, f"skip {f.name}: {e.reason}")
@@ -394,6 +397,7 @@ class _CollectionIndexing:
                             embed_fn: Optional[EmbedFn] = None,
                             classify_fn: Optional[ClassifyFn] = None,
                             describe_image_fn: Optional[DescribeImageFn] = None,
+                            transcribe_audio_fn: Optional[TranscribeAudioFn] = None,
                             on_progress: Optional[ProgressFn] = None,
                             force: bool = False,
                             allow_vector_loss: bool = False,
@@ -436,7 +440,8 @@ class _CollectionIndexing:
                 continue
             say(f"[{n_done}/{n_total}] reading {filename}...")
             try:
-                text = _st.extract_bytes(data, filename, describe_image_fn=describe_image_fn)
+                text = _st.extract_bytes(data, filename, describe_image_fn=describe_image_fn,
+                                         transcribe_audio_fn=transcribe_audio_fn)
             except NoTextToIndex as e:
                 not_indexed.append({"path": key, "reason": e.reason})
                 _finished(n_done, f"skip {filename}: {e.reason}")

@@ -134,6 +134,44 @@ def _report_not_indexed(console, result):
         console.print(f"  [dim]{escape(line)}[/dim]")
 
 
+def _transcribe_audio(data: bytes, filename: str) -> str:
+    """The Whisper transcript of audio *data* (``localm.voice``). Raises
+    ``NoTextToIndex`` with ``AUDIO_NO_SPEECH_MODEL_REASON`` when faster-whisper
+    is not installed, ``VoiceError`` for any other failure."""
+    from localm.rag.extract import AUDIO_NO_SPEECH_MODEL_REASON, NoTextToIndex
+    from localm.voice import VoiceError, transcribe_detailed
+    try:
+        return str(transcribe_detailed(data).get("text") or "")
+    except VoiceError as e:
+        if getattr(e, "code", "") == "needs-faster-whisper":
+            raise NoTextToIndex(f"{filename} was not transcribed: {e}",
+                                AUDIO_NO_SPEECH_MODEL_REASON) from e
+        raise
+
+
+def _report_named_not_added(console, paths, result) -> bool:
+    """Print each file named in *paths* that *result* left out as having no text
+    to index, with its reason. Returns whether there was one."""
+    import os
+    from rich.markup import escape
+
+    from ..pathsafe import resolve_keeping_mapped_drive
+    named = {}
+    for p in paths:
+        path = Path(p).expanduser()
+        try:
+            if path.is_file():
+                named[os.path.normcase(str(resolve_keeping_mapped_drive(path)))] = p
+        except OSError:
+            continue
+    left_out = [(named[os.path.normcase(item["path"])], item.get("reason") or "")
+                for item in result.get("not_indexed") or []
+                if os.path.normcase(str(item.get("path", ""))) in named]
+    for p, reason in left_out:
+        console.print(f"[yellow]not added:[/yellow] {escape(str(p))}: {escape(reason)}")
+    return bool(left_out)
+
+
 def _report_not_found(console, name, result):
     """Say which named paths no longer exist, and what to do about the
     documents indexed from them."""
@@ -283,7 +321,7 @@ def rag_add(collection, paths, force, embed, url, yes):
         try:
             result = coll.add_paths(
                 list(paths), force=force, embed_fn=embed_fn, model_name=model_name,
-                allow_vector_loss=allow_loss,
+                allow_vector_loss=allow_loss, transcribe_audio_fn=_transcribe_audio,
                 on_progress=_progress_printer(console))
         except ValueError:
             if created_here:
@@ -293,11 +331,14 @@ def rag_add(collection, paths, force, embed, url, yes):
                   f"{result['skipped']} unchanged[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}'")
     _report_not_indexed(console, result)
+    named_left_out = _report_named_not_added(console, paths, result)
     _report_not_found(console, collection, result)
     if not force:
         _note_vector_gap(console, collection, had_vectors=had_vectors,
                          embedded=embed, result=result)
     _report_add_paths_result(result)
+    if named_left_out:
+        sys.exit(1)
 
 
 
@@ -403,7 +444,7 @@ def rag_repair(collection, embed, url, yes):
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.add_paths(
             paths, force=True, embed_fn=embed_fn, model_name=model_name,
-            allow_vector_loss=allow_loss,
+            allow_vector_loss=allow_loss, transcribe_audio_fn=_transcribe_audio,
             on_progress=_progress_printer(console))
     console.print(f"[green]repaired: {result['updated']} re-indexed, "
                   f"{result['added']} added[/green] - "
@@ -480,7 +521,7 @@ def rag_resync(collection, embed, url, prune_missing):
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.resync(
             embed_fn=embed_fn, policy=None, prune_missing=prune_missing,
-            model_name=model_name,
+            model_name=model_name, transcribe_audio_fn=_transcribe_audio,
             on_progress=_progress_printer(console))
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "

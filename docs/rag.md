@@ -61,8 +61,11 @@ Only folders below the one you picked are matched: a folder you pick inside one
 named `build` or `dist` is indexed.
 A file that could not be read or parsed (a corrupt document, a permission error)
 is **failed** and listed with its error. `localm rag add` and `localm rag repair`
-exit 1 when any file failed and 0 when files were only skipped, so a script can
-tell a real failure from a folder that holds files with nothing to index.
+exit 1 when any file failed and 0 when files found in a folder were only skipped, so
+a script can tell a real failure from a folder that holds files with nothing to
+index. A file you name on the `rag add` command line that is not added (an audio
+file, an empty file) is printed as "not added" with its reason, and the command
+exits 1.
 
 `rag repair` and `rag resync` say so when a document's source file is gone:
 `repair` lists the vanished sources and leaves their chunks in the index,
@@ -174,7 +177,11 @@ machine's terminal; the owner's own reach, and open mode
 - Plain text & code (stdlib): `.txt .md .rst .csv .json .yaml .toml .py .js
   .ts .java .c .cpp .go .rs .sh .sql …`
 - `.html` / `.htm` (tags stripped), `.docx` (stdlib zip+xml), `.ipynb` (cells)
-- `.pdf` - read with `pypdf`, part of the core install
+- `.pdf` - read with `pypdf`, part of the core install. A scanned page (no text
+  layer, only an image) is read like an image file below when a model that can
+  read images is installed, up to 200 scanned pages per PDF. Without one, a PDF
+  that is scanned throughout is skipped as "scanned PDF, no text layer", and a
+  PDF with some text keeps its text and notes which scanned pages were not read.
 - **Archives** `.zip` / `.tar` (and `.gz .bz2 .xz .tgz .tbz .txz`) are unpacked in
   memory and each text member is indexed.
 - **Images** `.png .jpg .jpeg .webp .gif` are indexed by their description: localm
@@ -182,7 +189,18 @@ machine's terminal; the owner's own reach, and open mode
   vision-capable model (or one with an mmproj projector) when the active one
   cannot read images. Only when no installed model can read images is the
   image skipped, with a message to pull a vision model or give a model its
-  projector.
+  projector. A vision model that would read its weights from disk is not used.
+  When loading the vision model would unload your chat model while you are
+  using it (it is answering, or answered in the last two minutes), the job
+  waits until it is idle and says so in its log; a reply is never cut off.
+- **Audio** `.mp3 .wav .ogg .oga .opus .flac .m4a .aac` is indexed by its
+  transcript, through Whisper or an installed model that hears audio (the same
+  engines as `/v1/audio/transcriptions`), up to 25 MB per file. Without a speech
+  model the file is skipped as "audio (no speech model installed)"; a recording
+  with no speech is skipped as "audio with no speech". As with images, the job
+  waits instead of unloading your chat model while you are using it. A scheduled
+  re-sync does not transcribe, and audio inside an archive is not transcribed.
+  Video files are not indexed.
 - A file with an unfamiliar extension is content-sniffed: if its bytes decode as
   text it is indexed as text, otherwise a genuinely binary file is refused rather
   than indexed as mojibake.
