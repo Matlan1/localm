@@ -203,3 +203,61 @@ def test_a_config_read_too_slow_keeps_the_configured_default(home, monkeypatch):
     engine = _engine("Qwen2.5-Coder-7B")
     assert code_sampling.request_repeat_penalty(None, engine, tools=True) is None
     assert code_sampling.request_repeat_penalty(1.2, engine, tools=True) == 1.2
+
+
+def _real_engine(name: str):
+    """An Engine over a mock backend that records the kwargs it is given."""
+    from localm.inference.engine import Engine
+    engine = object.__new__(Engine)
+    engine.model_path = f"/models/{name}.gguf"
+    engine.display_name = name
+    backend = MagicMock()
+    backend.calls = []
+
+    def _chat_stream(messages, **kwargs):
+        backend.calls.append(kwargs)
+        yield "hi"
+    backend.chat_stream.side_effect = _chat_stream
+    type(backend).loaded = property(lambda self: True)
+    engine._backend = backend
+    return engine
+
+
+def _sampling_lines(caplog) -> list:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("sampling: ")]
+
+
+
+@pytest.mark.parametrize("kwargs, line", [
+    ({}, "repeat_penalty=1.1 (server default)"),
+    ({"repeat_penalty": 1.2, "temperature": 0.3}, "repeat_penalty=1.2 (client)"),
+    ({"repeat_penalty": 1.0, "repeat_penalty_source": "coding default"},
+     "repeat_penalty=1.0 (coding default)"),
+])
+def test_each_generation_logs_the_sampling_it_got(home, caplog, kwargs, line):
+    engine = _real_engine("Llama-3.1-8B")
+    with caplog.at_level("DEBUG", logger="localm"):
+        list(engine.chat_stream([{"role": "user", "content": "hi"}], **kwargs))
+    applied = engine._backend.calls[-1]
+    assert _sampling_lines(caplog) == [
+        f"sampling: model=Llama-3.1-8B temperature={applied['temperature']} "
+        f"top_p={applied['top_p']} top_k={applied['top_k']} {line}"]
+    assert "repeat_penalty_source" not in applied
+    assert applied["temperature"] == kwargs.get("temperature", 0.8)
+    assert applied["top_p"] == 0.95 and applied["top_k"] == 40
+
+
+@pytest.mark.parametrize("path, body, source", [
+    ("/v1/chat/completions", {"model": "Llama-3.1-8B", "tools": TOOLS,
+                              "messages": [{"role": "user", "content": "hi"}]},
+     "coding default"),
+    ("/v1/chat/completions", {"model": "Llama-3.1-8B", "tools": TOOLS, "repeat_penalty": 1.2,
+                              "messages": [{"role": "user", "content": "hi"}]}, None),
+    ("/v1/chat/completions", {"model": "Llama-3.1-8B",
+                              "messages": [{"role": "user", "content": "hi"}]}, None),
+    ("/v1/completions", {"model": "Qwen2.5-Coder-7B", "prompt": "def f("}, "coding default"),
+])
+def test_the_route_names_the_coding_default_to_the_engine(home, path, body, source):
+    engine = _engine(body["model"])
+    assert _client(engine).post(path, json=body).status_code == 200
+    assert engine.seen[-1].get("repeat_penalty_source") == source

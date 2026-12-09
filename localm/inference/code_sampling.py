@@ -74,3 +74,11 @@ def request_repeat_penalty(requested: Optional[float], engine, *,
     logger.debug("repeat_penalty %s for a coding request (%s)", CODE_REPEAT_PENALTY,
                  "it carries tools" if tools else f"code model {model_id!r}")
     return CODE_REPEAT_PENALTY
+
+
+def coding_default_source(requested: Optional[float],
+                          applied: Optional[float]) -> Optional[str]:
+    """``"coding default"`` when ``request_repeat_penalty`` gave *applied* for a
+    request that sent no repeat penalty (*requested* None), else None, for
+    ``Engine.chat_stream``'s ``repeat_penalty_source``."""
+    return "coding default" if requested is None and applied is not None else None
