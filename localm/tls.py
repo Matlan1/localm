@@ -380,9 +380,19 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _new_ca_paths(home: Path) -> tuple[Path, Path]:
+    d = tls_dir(home)
+    return d / "ca.crt.new", d / "ca.key.new"
+
+
 def _make_ca(home: Path):
     """Create and persist a fresh local CA (cert + private key). Returns
-    ``(ca_cert, ca_key)``."""
+    ``(ca_cert, ca_key)``.
+
+    Both files are written in full as ``ca.crt.new`` and ``ca.key.new`` first,
+    then moved over ``ca.key`` and then ``ca.crt``. A failure while writing
+    removes the ``.new`` files and leaves the CA on disk as it was; a stop
+    between the two moves is finished by :func:`_finish_new_ca`."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -420,14 +430,61 @@ def _make_ca(home: Path):
     )
 
     _lock_down_dir(tls_dir(home))
-    ca_cert_path(home).write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    _write_private(_ca_key_path(home), key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.TraditionalOpenSSL,
-        encryption_algorithm=serialization.NoEncryption(),
-    ))
+    new_cert, new_key = _new_ca_paths(home)
+    try:
+        new_cert.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        _write_private(new_key, key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        ))
+    except BaseException:
+        for p in (new_cert, new_key):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("could not remove the unfinished %s: %s", p, e)
+        raise
+    os.replace(new_key, _ca_key_path(home))
+    os.replace(new_cert, ca_cert_path(home))
     return cert, key
 
+
+def _finish_new_ca(home: Path) -> None:
+    """Settle a CA change :func:`_make_ca` did not finish. With both ``.new``
+    files present nothing was moved yet: they are removed and the CA on disk
+    stays. With only ``ca.crt.new`` left, ``ca.key`` is already the new key: the
+    certificate is moved in when it belongs to that key, and left for
+    :func:`_load_or_make_ca` to refuse otherwise. A lone ``ca.key.new`` is
+    removed. Raises OSError when a file cannot be moved or removed."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    new_cert, new_key = _new_ca_paths(home)
+    if new_key.exists():
+        new_key.unlink()
+        new_cert.unlink(missing_ok=True)
+        return
+    if not new_cert.exists():
+        return
+    try:
+        cert = x509.load_pem_x509_certificate(new_cert.read_bytes())
+        key = serialization.load_pem_private_key(_ca_key_path(home).read_bytes(),
+                                                 password=None)
+    except (OSError, ValueError, TypeError):
+        return
+    if _same_public_key(cert, key):
+        os.replace(new_cert, ca_cert_path(home))
+        logger.warning("finished replacing the local CA in %s that an earlier start "
+                       "left half done; every device must trust the new CA",
+                       tls_dir(home))
+
+
+def _same_public_key(cert, key) -> bool:
+    from cryptography.hazmat.primitives import serialization
+    spki = serialization.PublicFormat.SubjectPublicKeyInfo
+    der = serialization.Encoding.DER
+    return key.public_key().public_bytes(der, spki) == cert.public_key().public_bytes(der, spki)
 
 class CAUnusable(RuntimeError):
     """The persisted local CA exists but cannot be used: a file is unreadable,
@@ -456,16 +513,25 @@ def _load_or_make_ca(home: Path):
     renewal window (more than ``_RENEW_MARGIN_DAYS`` before its expiry), a new
     CA when neither file exists or the persisted one is inside that window.
 
-    Raises :class:`CAUnusable`, and writes nothing, when either file cannot be
-    read, either is damaged, only one of the two exists, or the key does not
-    belong to the certificate."""
+    First settles a CA change an earlier start left unfinished
+    (:func:`_finish_new_ca`). Raises :class:`CAUnusable`, and changes nothing
+    more, when either file cannot be read, either is damaged, only one of the
+    two exists, or the key does not belong to the certificate. Caller holds
+    ``store_lock(ca_cert_path(home))``."""
     from cryptography import x509
     from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives import serialization
 
     cp, kp = ca_cert_path(home), _ca_key_path(home)
     d = tls_dir(home)
-    have_cert, have_key = cp.exists(), kp.exists()
+    try:
+        _finish_new_ca(home)
+        have_cert, have_key = cp.exists(), kp.exists()
+    except OSError as e:
+        raise CAUnusable(
+            f"localm cannot read its local CA ({e.strerror or e}: {e.filename or d}). "
+            f"Give this user account access to {d} and the files in it, then start "
+            "localm again. " + _start_over_hint(d)) from e
     if not have_cert and not have_key:
         return _make_ca(home)
     if not (have_cert and have_key):
@@ -489,9 +555,7 @@ def _load_or_make_ca(home: Path):
         key = serialization.load_pem_private_key(key_bytes, password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm) as e:
         raise _damaged(d, f"ca.key is not a readable private key: {e}") from e
-    spki = serialization.PublicFormat.SubjectPublicKeyInfo
-    der = serialization.Encoding.DER
-    if key.public_key().public_bytes(der, spki) != cert.public_key().public_bytes(der, spki):
+    if not _same_public_key(cert, key):
         raise _damaged(d, "ca.key does not belong to ca.crt")
     if cert.not_valid_after_utc - timedelta(days=_RENEW_MARGIN_DAYS) > _now():
         return cert, key
@@ -676,6 +740,9 @@ def ensure_cert(
     if _leaf_is_reusable(home, want_hosts, want_ips):
         return str(_leaf_cert_path(home)), str(_leaf_key_path(home))
 
-    ca_cert, ca_key = _load_or_make_ca(home)
-    _make_leaf(home, ca_cert, ca_key, want_hosts, want_ips)
+    from localm.storekit import store_lock
+    with store_lock(ca_cert_path(home)):
+        if not _leaf_is_reusable(home, want_hosts, want_ips):
+            ca_cert, ca_key = _load_or_make_ca(home)
+            _make_leaf(home, ca_cert, ca_key, want_hosts, want_ips)
     return str(_leaf_cert_path(home)), str(_leaf_key_path(home))

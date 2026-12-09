@@ -499,8 +499,9 @@ and search snippets are untrusted input to the model, and
 - **Regeneration.** The leaf is regenerated when it no longer covers a required
   name or address, nears expiry (about 30 days before), or no longer chains to
   the CA on disk. A CA that cannot be read, is damaged, is half missing or whose
-  key does not match its certificate is never replaced on its own: the network
-  bind refuses to start and names the problem and how to recover, since a
+  key does not match its certificate is never replaced on its own: an explicit
+  `-H` bind exits and a Settings bind falls back to loopback, each naming the
+  problem and how to recover, since a
   silently replaced CA leaves every device that trusted the old one failing
   with no explanation.
 - **Key file permissions.** The CA and leaf private keys are written 0600 from

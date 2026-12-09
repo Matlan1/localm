@@ -1416,8 +1416,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([Console]::IsInputRe
 if exist "%ASKF%" goto :ask_read
 if exist "%ASKF%.wait" goto :ask_stopped
 call :ask_cleanup
+setlocal EnableDelayedExpansion
+<nul set /p "=!ASKQ!"
+endlocal
 call :flush
-set /p "%~1=%ASKQ%"
+set /p "%~1="
 goto :eof
 :ask_read
 set "ASKCP="

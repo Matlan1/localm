@@ -74,8 +74,9 @@ if 8642 was busy - use the address it prints). Under the hood:
   fresh CA in those cases (the log says so when the old one expires), and every
   device that trusted the old one has to repeat the trust step below.
 - A CA that localm cannot read, that is damaged, or of which only one file is
-  left is never replaced on its own: a network bind refuses to start and says
-  what is wrong. Restore `ca.crt` and `ca.key` from a backup, or give your user
+  left is never replaced on its own. localm says what is wrong and does not
+  serve the network with it: started with `-H`, it exits; with a network
+  address from Settings, it serves this computer only (127.0.0.1). Restore `ca.crt` and `ca.key` from a backup, or give your user
   account access to them when they cannot be read; to start over with a new CA
   instead, move both files out of `<LOCALM_HOME>/tls/` (every device then trusts
   the new one again). On Windows the `tls` folder is limited to your user

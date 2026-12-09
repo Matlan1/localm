@@ -307,6 +307,62 @@ def test_an_unreadable_ca_is_refused_with_the_fix(tmp_path, monkeypatch):
     assert _ca_files(tmp_path) == before
 
 
+def test_a_failed_ca_write_leaves_no_half_ca(tmp_path, monkeypatch):
+    """A CA whose key cannot be written leaves nothing behind, so the next
+    start makes a whole CA instead of refusing a half one."""
+    real = tls._write_private
+
+    def full_disk(path, data):
+        if path.name.startswith("ca.key"):
+            raise OSError(28, "No space left on device", str(path))
+        return real(path, data)
+
+    monkeypatch.setattr(tls, "_write_private", full_disk)
+    with pytest.raises(OSError) as info:
+        tls.ensure_cert(tmp_path)
+    assert info.value.errno == 28
+    monkeypatch.undo()
+    assert sorted(p.name for p in tls.tls_dir(tmp_path).glob("ca.*")) == []
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
+def test_a_ca_change_stopped_before_its_moves_keeps_the_old_ca(tmp_path):
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    before = _ca_files(tmp_path)
+    other = tmp_path / "other"
+    tls.ensure_cert(other)
+    new_cert, new_key = tls._new_ca_paths(tmp_path)
+    new_cert.write_bytes(tls.ca_cert_path(other).read_bytes())
+    new_key.write_bytes(tls._ca_key_path(other).read_bytes())
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+
+    assert _ca_files(tmp_path) == before
+    assert not new_cert.exists() and not new_key.exists()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
+def test_a_ca_change_stopped_between_its_moves_is_finished(tmp_path):
+    """ca.key already holds the new key and ca.crt.new the new certificate:
+    the next start moves the certificate in rather than refusing a mismatch."""
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    other = tmp_path / "other"
+    tls.ensure_cert(other)
+    new_cert, _ = tls._new_ca_paths(tmp_path)
+    new_cert.write_bytes(tls.ca_cert_path(other).read_bytes())
+    tls._ca_key_path(tmp_path).write_bytes(tls._ca_key_path(other).read_bytes())
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+
+    assert tls.ca_cert_path(tmp_path).read_bytes() == tls.ca_cert_path(other).read_bytes()
+    assert not new_cert.exists()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(other)))
+
+
 def test_a_missing_ca_is_still_made(tmp_path):
     cert_path, _ = tls.ensure_cert(tmp_path)
     assert set(_ca_files(tmp_path)) == {"ca.crt", "ca.key"}
