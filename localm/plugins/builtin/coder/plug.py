@@ -2207,7 +2207,7 @@ async def coder_languages(request: Request, cwd: str = ""):
         parts = [{"folder": folder, "detected": _entries(detect_languages(root / folder))}
                  for folder in find_subprojects(root)]
         pythons = [{"language": "python", "version": tool.version, "path": tool.path,
-                    "origin": tool.origin} for tool in installed_pythons()]
+                    "origin": tool.origin} for tool in installed_pythons(exclude=root)]
         suggestions: list[str] = []
         for entry in detected + [e for part in parts for e in part["detected"]]:
             value = f"{entry['name']}@{entry['version']}" if entry["version"] else entry["name"]

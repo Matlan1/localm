@@ -161,7 +161,8 @@ def probe_version(language: str, path: str) -> str:
 # --------------------------------------------------------------------------- #
 
 _list_lock = threading.Lock()
-_python_list: tuple[float, tuple[Toolchain, ...]] = (0.0, ())
+# Scan results by excluded project folder ("" for none): (time, Pythons).
+_python_lists: dict[str, tuple[float, tuple[Toolchain, ...]]] = {}
 
 
 def _log():
@@ -179,11 +180,12 @@ def toolchains_home() -> Optional[Path]:
         return None
 
 
-def _which(name: str) -> Optional[str]:
+def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     """The full path of the program *name* in an absolute PATH folder
     (``sysprog.find_on_path``, which never looks in the current folder), or
     None; never a program in the current folder itself, even when that folder
-    is on PATH (compared as text, without resolving links)."""
+    is on PATH (compared as text, without resolving links), nor one inside
+    the folder *exclude* (:func:`_inside`)."""
     from localm import sysprog
     exe = sysprog.find_on_path(name)
     if exe is None:
@@ -191,14 +193,17 @@ def _which(name: str) -> Optional[str]:
     here = os.path.normcase(os.path.abspath(os.getcwd()))
     if os.path.normcase(os.path.dirname(os.path.abspath(exe))) == here:
         return None
+    if _inside(exe, exclude):
+        return None
     return exe
 
 
-def _py_launcher() -> list[tuple[str, str]]:
-    """``(version, path)`` pairs the Windows ``py`` launcher lists."""
+def _py_launcher(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
+    """``(version, path)`` pairs the Windows ``py`` launcher lists; a launcher
+    inside *exclude* is not run."""
     if sys.platform != "win32":
         return []
-    exe = _which("py")
+    exe = _which("py", exclude)
     if not exe:
         return []
     try:
@@ -218,7 +223,10 @@ def _py_launcher() -> list[tuple[str, str]]:
 
 
 def _uv_pythons() -> list[tuple[str, str]]:
-    """``(version, path)`` pairs uv lists as installed, via localm's own uv lookup."""
+    """``(version, path)`` pairs uv lists as installed, via localm's own uv
+    lookup. uv runs without its configuration files and with its cache in
+    localm's home folder (:func:`uv_list_argv`); with no home folder it is not
+    run."""
     try:
         from localm import uv_tool
         uv = uv_tool.find_uv(uv_tool.install_root())
@@ -227,9 +235,13 @@ def _uv_pythons() -> list[tuple[str, str]]:
         uv = None
     if not uv:
         return []
+    argv = uv_list_argv(uv)
+    if argv is None:
+        _log().debug("toolchains: localm's home folder is unknown; uv's Pythons are "
+                     "not listed")
+        return []
     try:
-        _code, out = _run([uv, "python", "list", "--only-installed",
-                           "--output-format", "json"], timeout=PROBE_TIMEOUT_S)
+        _code, out = _run(argv, timeout=PROBE_TIMEOUT_S)
     except (OSError, subprocess.TimeoutExpired) as e:
         _log().debug("toolchains: uv python list failed (%s); its Pythons are not listed", e)
         return []
@@ -248,6 +260,18 @@ def _uv_pythons() -> list[tuple[str, str]]:
     return found
 
 
+def uv_list_argv(uv: str) -> Optional[list[str]]:
+    """The ``uv python list`` command for the installed Pythons: without uv's
+    configuration files and with its cache in ``<home>/toolchains/uv-cache``,
+    as :func:`install_python` runs uv. None when localm's home folder is
+    unknown."""
+    base = toolchains_home()
+    if base is None:
+        return None
+    return [uv, "python", "list", "--only-installed", "--output-format", "json",
+            "--no-config", "--cache-dir", str(base / "uv-cache")]
+
+
 def _home_pythons() -> list[tuple[str, str]]:
     """Interpreters installed into ``<localm home>/toolchains/python``; their
     version is read from the binary."""
@@ -259,47 +283,57 @@ def _home_pythons() -> list[tuple[str, str]]:
     for exe in sorted((base / "python").glob(pattern)):
         try:
             found.append((probe_version("python", str(exe)), str(exe)))
-        except ToolchainError:
+        except ToolchainError as e:
+            _log().warning("toolchains: the Python localm installed at %s does not run "
+                           "(%s); it is left out. Install it again from the coder setup.",
+                           exe, e)
             continue
     return found
 
 
-def _path_pythons() -> list[tuple[str, str]]:
+def _path_pythons(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
+    """``(version, path)`` pairs of the Pythons on PATH, each version read from
+    the binary; one inside *exclude* is never run."""
     names = ["python3", "python"] + [f"python3.{n}" for n in range(6, 21)]
     if sys.platform != "win32":
         names.append("python2")
     found, seen = [], set()
     for name in names:
-        exe = _which(name)
+        exe = _which(name, exclude)
         if not exe or _store_alias(exe) or os.path.normcase(exe) in seen:
             continue
         seen.add(os.path.normcase(exe))
         try:
             found.append((probe_version("python", exe), exe))
-        except ToolchainError:
+        except ToolchainError as e:
+            _log().debug("toolchains: %s on PATH is left out (%s)", exe, e)
             continue
     return found
 
 
-def installed_pythons(refresh: bool = False) -> tuple[Toolchain, ...]:
+def installed_pythons(refresh: bool = False,
+                      exclude: Optional[Path] = None) -> tuple[Toolchain, ...]:
     """Every CPython found on the machine, newest first: the py launcher, uv,
-    localm's toolchains folder and PATH. Cached for ``LIST_TTL_S`` seconds;
-    *refresh* forces a new scan. Never raises."""
-    global _python_list
+    localm's toolchains folder and PATH. A program inside the folder *exclude*
+    (the project) is never run and never listed. Cached for ``LIST_TTL_S``
+    seconds per *exclude*; *refresh* forces a new scan. Never raises."""
+    key_ex = os.path.normcase(os.path.realpath(exclude)) if exclude is not None else ""
     with _list_lock:
-        stamp, cached = _python_list
+        stamp, cached = _python_lists.get(key_ex, (0.0, ()))
         if not refresh and cached and time.monotonic() - stamp < LIST_TTL_S:
             return cached
         found: dict[str, Toolchain] = {}
-        for origin, pairs in (("localm home", _home_pythons()), ("py launcher", _py_launcher()),
-                              ("uv-managed", _uv_pythons()), ("PATH", _path_pythons())):
+        for origin, pairs in (("localm home", _home_pythons()),
+                              ("py launcher", _py_launcher(exclude)),
+                              ("uv-managed", _uv_pythons()),
+                              ("PATH", _path_pythons(exclude))):
             for version, path in pairs:
-                if not os.path.isfile(path) or _store_alias(path):
+                if not os.path.isfile(path) or _store_alias(path) or _inside(path, exclude):
                     continue
                 key = os.path.normcase(os.path.dirname(os.path.realpath(path)))
                 found.setdefault(key, Toolchain("python", path, version, origin))
         result = tuple(sorted(found.values(), key=lambda t: t.minor(), reverse=True))
-        _python_list = (time.monotonic(), result)
+        _python_lists[key_ex] = (time.monotonic(), result)
         return result
 
 
@@ -609,30 +643,32 @@ class LanguageContext:
             if not adds_here and not any(lang.name == name for lang in detected):
                 continue
             tool = self.toolchain_for(scope_folder, name)
-            if tool is not None and not version:
+            if tool is not None and not version and name == "python":
                 version = _short_version(name, tool.version)
             label = source + (f" for {where}/" if where else "")
             found = next((lang for lang in detected if lang.name == name), None)
             if found is not None:
-                result.append(replace(found, version=version or found.version, source=label,
-                                      at_least=False if version else found.at_least,
-                                      below="" if version else found.below))
+                entry = replace(found, version=version or found.version, source=label,
+                                at_least=False if version else found.at_least,
+                                below="" if version else found.below)
             else:
-                result.append(ProjectLanguage(name, version, label))
+                entry = ProjectLanguage(name, version, label)
+            result.append(_with_toolchain(entry, tool))
             names.add(name)
         for lang in detected:
             if lang.name in names:
                 continue
             tool = self.toolchain_for(scope_folder, lang.name)
-            if tool is not None:
+            if tool is not None and lang.name == "python":
                 lang = replace(lang, version=_short_version(lang.name, tool.version),
                                source=_tool_source(tool), at_least=False, below="")
-            result.append(lang)
+            result.append(_with_toolchain(lang, tool))
             names.add(lang.name)
         for (where, name), tool in self.user_toolchains.items():
             if name not in names and where == scope_folder:
-                result.append(ProjectLanguage(name, _short_version(name, tool.version),
-                                              _tool_source(tool)))
+                version = _short_version(name, tool.version) if name == "python" else ""
+                result.append(_with_toolchain(
+                    ProjectLanguage(name, version, _tool_source(tool)), tool))
                 names.add(name)
         return tuple(result)
 
@@ -748,15 +784,15 @@ class LanguageContext:
         if want == _OWN:
             return PythonJudge("exact", None, shown)
         if not self.restricted:
-            for tool in installed_pythons():
-                if tool.minor() == want and not _inside(tool.path, self.cwd):
+            for tool in installed_pythons(exclude=self.cwd):
+                if tool.minor() == want:
                     return PythonJudge("exact", tool, shown)
         if lang.at_least:
             if ok(_OWN):
                 return PythonJudge("supported", None, shown)
             if not self.restricted:
-                supported = sorted((t for t in installed_pythons()
-                                    if ok(t.minor()) and not _inside(t.path, self.cwd)),
+                supported = sorted((t for t in installed_pythons(exclude=self.cwd)
+                                    if ok(t.minor())),
                                    key=lambda t: t.minor())
                 if supported:
                     return PythonJudge("supported", supported[0], shown)
@@ -817,6 +853,17 @@ def for_child(ctx: LanguageContext, cwd: Path, restricted: bool) -> LanguageCont
                            user_toolchains=dict(ctx.user_toolchains))
 
 
+def _with_toolchain(lang: ProjectLanguage, tool: Optional[Toolchain]) -> ProjectLanguage:
+    """*lang* with the compiler or runtime *tool* named in ``toolchain``
+    (``compiler g++ 13.2.0``); *lang* itself for Python, whose interpreter
+    version is the language version, and when *tool* is None."""
+    if tool is None or lang.name == "python":
+        return lang
+    kind = "runtime" if lang.name in ("javascript", "typescript") else "compiler"
+    program = Path(tool.path).stem or tool.language
+    return replace(lang, toolchain=f"{kind} {program} {tool.version}".strip())
+
+
 def _short_version(language: str, version: str) -> str:
     if language == "python":
         m = re.match(r"(\d+\.\d+)", version)
@@ -841,13 +888,19 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
     used raises :class:`ToolchainError` (the session must not start with it).
     A ``[toolchains]`` path from the project config is probed only when the
     project is trusted (*trusted*, else ``hook_trust.project_trusted``);
-    otherwise it is left out and a note says so. A version the user typed that
-    differs from what the binary reports is noted; the binary's wins. With
+    otherwise it is left out and a note says so. A *restricted* session runs
+    no toolchain program: a user path raises :class:`ToolchainError` and a
+    ``[toolchains]`` path is left out with a note. A Python version the user
+    typed that differs from what the interpreter reports is noted; the
+    interpreter's wins. With
     *announce* (a session start the user watches) the installed Pythons are
     scanned now and a project Python version that is not installed is noted."""
     settings = settings or LanguageSettings()
     ctx = LanguageContext(cwd=Path(cwd), settings=settings, restricted=restricted)
     user: dict[tuple[str, str], Toolchain] = {}
+    if restricted and settings.toolchains:
+        raise ToolchainError("a restricted session runs no program, so it cannot use "
+                             "a toolchain path")
     for folder, name, path in settings.toolchains:
         try:
             user[(folder, name)] = _probe_entry(Path(cwd), folder, name, path, "set by the user")
@@ -855,7 +908,12 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
             where = f"{folder}/" if folder else ""
             raise ToolchainError(f"--toolchain {where}{name}: {e}") from None
     project_chains = [(f, n, p) for f, n, p in settings.config_toolchains if (f, n) not in user]
-    if project_chains:
+    if project_chains and restricted:
+        names = ", ".join((f"{f}/" if f else "") + n for f, n, _ in project_chains)
+        ctx.notes.append(
+            f"The project's [toolchains] entry ({names}) in .localcoder/config.toml is "
+            "not used: a restricted session runs no program.")
+    elif project_chains:
         if trusted is None:
             from .hook_trust import project_trusted
             trusted = project_trusted(Path(cwd))
@@ -877,7 +935,7 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
     typed = {(f, n): v for f, n, v in settings.languages}
     for (folder, name), tool in user.items():
         want = typed.get((folder, name), "")
-        if want and not tool.version.startswith(want):
+        if name == "python" and want and not tool.version.startswith(want):
             ctx.notes.append(
                 f"--language {name}@{want} was given, but {tool.path} reports "
                 f"{tool.version}; the coder uses {tool.version}, read from the binary.")

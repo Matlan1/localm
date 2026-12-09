@@ -248,6 +248,15 @@ def check_verify(work_dir: Path, verify_cmd=None, *,
     return Check("verify", OK, f"`{shown}` resolves")
 
 
+def check_syntax() -> Check:
+    """Can the tree-sitter syntax check be loaded?"""
+    from .syntaxcheck import tree_sitter_problem
+    problem = tree_sitter_problem()
+    if problem:
+        return Check("syntax", WARN, problem)
+    return Check("syntax", OK, "the tree-sitter syntax check loads")
+
+
 def check_project_config(work_dir: Path) -> Check:
     """Does the project config parse? An unreadable one refuses the session."""
     from .project_config import (
@@ -326,6 +335,7 @@ def run_doctor(work_dir: Path, backend, *, verify_cmd=None,
     checks += _guard("verify", lambda: check_verify(work_dir, verify_cmd,
                                                  verify_off=verify_off,
                                                  language_context=language_context))
+    checks += _guard("syntax", check_syntax)
     checks += _guard("config", lambda: check_project_config(work_dir))
     if check_mcp_servers:
         checks += _guard("mcp", lambda: check_mcp(work_dir, trusted_mcp_servers))

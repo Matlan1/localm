@@ -77,7 +77,8 @@ _AUX_MANIFESTS = frozenset({
 
 # Most characters kept of each text field of a ProjectLanguage read from the
 # project; whitespace runs, line breaks included, become one space.
-_FIELD_LIMITS = {"version": 24, "source": 120, "below": 24, "runtime": 24, "target": 24}
+_FIELD_LIMITS = {"version": 24, "source": 120, "below": 24, "runtime": 24, "target": 24,
+                 "toolchain": 64}
 
 
 @dataclass(frozen=True)
@@ -91,7 +92,10 @@ class ProjectLanguage:
     ``below`` an exclusive upper bound from the same declaration ("" for
     none). ``source`` names where it came from. For TypeScript ``version`` is
     the TypeScript version, ``target`` the tsconfig target and ``runtime``
-    the Node version; for JavaScript the Node version is ``version``."""
+    the Node version; for JavaScript the Node version is ``version``.
+    ``toolchain`` names the compiler or runtime the user set and the version
+    it reports (``compiler g++ 13.2.0``), "" for none; it is never the
+    language version."""
     name: str
     version: str = ""
     source: str = ""
@@ -99,6 +103,7 @@ class ProjectLanguage:
     below: str = ""
     runtime: str = ""
     target: str = ""
+    toolchain: str = ""
 
     def __post_init__(self) -> None:
         for name, limit in _FIELD_LIMITS.items():
@@ -111,7 +116,12 @@ class ProjectLanguage:
 
     def label(self) -> str:
         """``Python 3.14``, ``C++20``, ``Rust (edition 2021)``, ``JavaScript
-        (Node 22)``, ``TypeScript 5.6 (target ES2022, Node 22)``, ``Java``."""
+        (Node 22)``, ``TypeScript 5.6 (target ES2022, Node 22)``, ``Java``;
+        with a toolchain, followed by it (``C++17, compiler g++ 13.2.0``)."""
+        head = self._language_label()
+        return f"{head}, {self.toolchain}" if self.toolchain else head
+
+    def _language_label(self) -> str:
         shown = DISPLAY_NAMES.get(self.name, self.name)
         if self.name == "javascript":
             return f"{shown} (Node {self.version})" if self.version else shown
@@ -480,7 +490,8 @@ def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
     if "Cargo.toml" not in names:
         return []
     cargo = _toml(root / "Cargo.toml")
-    package = cargo.get("package") if isinstance(cargo.get("package"), dict) else {}
+    raw = cargo.get("package")
+    package: dict = raw if isinstance(raw, dict) else {}
     edition = package.get("edition")
     if not isinstance(edition, str):
         workspace = cargo.get("workspace")
@@ -588,19 +599,66 @@ def has_build_file(folder: Path) -> bool:
     return bool(_signature(folder)[1])
 
 
-def has_project_file(folder: Path) -> bool:
+# A build file of a module of an enclosing build, mapped to the files that mark
+# that build's root folder: a CMakeLists.txt under a folder with a
+# CMakeLists.txt (add_subdirectory), a Gradle build under a settings.gradle
+# (a subproject), a pom.xml under a pom.xml (a Maven module).
+_MEMBER_ROOTS = {
+    "CMakeLists.txt": ("CMakeLists.txt",),
+    "build.gradle": ("settings.gradle", "settings.gradle.kts"),
+    "build.gradle.kts": ("settings.gradle", "settings.gradle.kts"),
+    "pom.xml": ("pom.xml",),
+}
+
+
+def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
+    """The folder above *folder*, up to *top* (included), whose build the build
+    file *name* in *folder* is a module of: the topmost folder holding a
+    ``CMakeLists.txt`` (for ``CMakeLists.txt``) or a ``pom.xml`` (for
+    ``pom.xml``), the nearest holding a ``settings.gradle(.kts)`` (for
+    ``build.gradle(.kts)``). None when *name* is no such file, *folder* holds a
+    ``settings.gradle(.kts)`` of its own (a Gradle build of its own), no folder
+    in between holds the root file, or *folder* is not below *top*."""
+    roots = _MEMBER_ROOTS.get(name)
+    if roots is None:
+        return None
+    try:
+        current = Path(os.path.abspath(folder))
+        stop = Path(os.path.abspath(top))
+        current.relative_to(stop)
+    except ValueError:
+        return None
+    gradle = name.startswith("build.gradle")
+    if gradle and any((current / r).is_file() for r in roots):
+        return None
+    found: Optional[Path] = None
+    while current != stop and current.parent != current:
+        current = current.parent
+        if any((current / r).is_file() for r in roots):
+            found = current
+            if gradle:
+                break
+    return found
+
+
+def has_project_file(folder: Path, top: Optional[Path] = None) -> bool:
     """True when *folder* holds a build file that makes it a project of its own
     (``pyproject.toml``, ``package.json``, ``pom.xml``...), not only one that
     refines a project's languages (``requirements.txt``, ``Makefile``,
-    ``tsconfig.json``...)."""
-    return any(p.name not in _AUX_MANIFESTS for p in _signature(folder)[1])
+    ``tsconfig.json``...). With *top*, a build file of a module of an
+    enclosing build below *top* (:func:`build_root`) does not count either."""
+    names = [p.name for p in _signature(folder)[1] if p.name not in _AUX_MANIFESTS]
+    if top is not None:
+        names = [n for n in names if build_root(folder, top, n) is None]
+    return bool(names)
 
 
 def manifest_root(folder: Path, top: Path) -> Optional[Path]:
     """The project folder of *folder*: the nearest folder from *folder* up to
-    *top* (both included) holding a project file (:func:`has_project_file`),
-    else the nearest one holding any build file. None when there is none in
-    between or *folder* is not inside *top*."""
+    *top* (both included) holding a project file (:func:`has_project_file`,
+    so a module of an enclosing CMake, Gradle or Maven build resolves to that
+    build's root), else the nearest one holding any build file. None when there
+    is none in between or *folder* is not inside *top*."""
     try:
         current = Path(os.path.abspath(folder))
         stop = Path(os.path.abspath(top))
@@ -609,7 +667,7 @@ def manifest_root(folder: Path, top: Path) -> Optional[Path]:
         return None
     nearest: Optional[Path] = None
     while True:
-        if has_project_file(current):
+        if has_project_file(current, stop):
             return current
         if nearest is None and has_build_file(current):
             nearest = current
@@ -631,6 +689,12 @@ def extension_language(path) -> Optional[str]:
 
 _PARTS_DEPTH = 3
 _PARTS_LIMIT = 24
+# Most folders find_subprojects lists before it stops looking.
+_PARTS_SCAN_LIMIT = 400
+# find_subprojects results by folder and its modification time: (time, parts),
+# kept _PARTS_TTL_S seconds.
+_PARTS_TTL_S = 5.0
+_parts_cache: dict[str, tuple[float, list[str]]] = {}
 
 
 def _project_file_between(folder: Path, top: Path) -> bool:
@@ -639,7 +703,7 @@ def _project_file_between(folder: Path, top: Path) -> bool:
     current = Path(os.path.abspath(folder))
     stop = Path(os.path.abspath(top))
     while True:
-        if has_project_file(current):
+        if has_project_file(current, stop):
             return True
         if current == stop or current.parent == current:
             return False
@@ -650,11 +714,39 @@ def find_subprojects(cwd: Path) -> list[str]:
     """The folders below *cwd* (at most ``_PARTS_DEPTH`` deep, at most
     ``_PARTS_LIMIT`` of them, skipping the folders the project map skips and
     hidden ones) that are projects of their own (see :func:`manifest_root`),
-    as project-relative POSIX paths."""
-    root = Path(cwd)
+    as project-relative POSIX paths. Empty for a drive or filesystem root; at
+    most ``_PARTS_SCAN_LIMIT`` folders are listed. The result is kept for
+    ``_PARTS_TTL_S`` seconds."""
+    root = Path(os.path.abspath(cwd))
+    if root.parent == root:
+        return []
+    try:
+        stamp = os.stat(root).st_mtime_ns
+    except OSError:
+        return []
+    key = f"{os.path.normcase(str(root))}|{stamp}"
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _parts_cache.get(key)
+        if hit is not None and now - hit[0] < _PARTS_TTL_S:
+            return list(hit[1])
+    found = _find_subprojects(root)
+    with _cache_lock:
+        _parts_cache[key] = (now, found)
+    return list(found)
+
+
+def _find_subprojects(root: Path) -> list[str]:
     found: list[str] = []
     queue = [(root, 0)]
+    scanned = 0
     while queue and len(found) < _PARTS_LIMIT:
+        if scanned >= _PARTS_SCAN_LIMIT:
+            from localm.debuglog import logger
+            logger.debug("language detection: stopped looking for project parts in %s "
+                         "after %d folders", root, scanned)
+            break
+        scanned += 1
         folder, depth = queue.pop(0)
         try:
             entries = sorted((e for e in os.scandir(folder) if e.is_dir(follow_symlinks=False)),
@@ -667,7 +759,7 @@ def find_subprojects(cwd: Path) -> list[str]:
                     or name in ("build", "out", "target", "dist")):
                 continue
             path = Path(entry.path)
-            if has_project_file(path) or (has_build_file(path)
+            if has_project_file(path, root) or (has_build_file(path)
                                           and not _project_file_between(path.parent, root)):
                 found.append(path.relative_to(root).as_posix())
                 if len(found) >= _PARTS_LIMIT:

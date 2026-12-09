@@ -343,6 +343,7 @@ class _ExecutionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         restricted: bool
+        language_context: Any
         _undo_stack: list
         @property
         def stop_pending(self) -> bool: ...

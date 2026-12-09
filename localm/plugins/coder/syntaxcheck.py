@@ -24,7 +24,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from localm.debuglog import logger
 
@@ -132,7 +132,9 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[
             return (f"Python {target} could not be checked here ({judge.reason}). "
                     f"localm's own Python {_OWN} could not parse line {e.lineno}: "
                     f"{e.msg}. Python {target} may accept it: check that line, and do "
-                    "not rewrite code that works.")
+                    "not rewrite code that works. The tree-sitter parser is not "
+                    "available, so this was not checked against the newest Python "
+                    "grammar and the change was not refused.")
         except (ValueError, RecursionError, MemoryError):
             return None
     return None
@@ -142,9 +144,10 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[
 #  tree-sitter                                                                  #
 # --------------------------------------------------------------------------- #
 
-_parsers: dict[str, object] = {}
+_parsers: dict[str, Any] = {}
 _parsers_lock = threading.Lock()
-_missing_logged = False
+# The grammars that failed to load, with the reason.
+_load_errors: dict[str, str] = {}
 
 
 def _grammar(key: str):
@@ -163,11 +166,11 @@ def _grammar(key: str):
         import tree_sitter_c_sharp as m
         return m.language()
     if key == "typescript":
-        import tree_sitter_typescript as m
-        return m.language_typescript()
+        import tree_sitter_typescript as typescript_grammar
+        return typescript_grammar.language_typescript()
     if key == "tsx":
-        import tree_sitter_typescript as m
-        return m.language_tsx()
+        import tree_sitter_typescript as typescript_grammar
+        return typescript_grammar.language_tsx()
     if key == "javascript":
         import tree_sitter_javascript as m
         return m.language()
@@ -188,10 +191,31 @@ def tree_sitter_available(key: str = "python") -> bool:
     return _parser(key) is not None
 
 
+def tree_sitter_problem() -> Optional[str]:
+    """Why the tree-sitter Python grammar cannot be loaded, with what stops
+    working; None when it loads."""
+    if _parser("python") is not None:
+        return None
+    return (f"tree-sitter cannot be loaded ({_load_errors.get('python', 'unknown error')}): "
+            + _LOST["python"])
+
+
+# What stops working when a grammar cannot be loaded.
+_LOST = {
+    "python": ("a Python edit that neither an interpreter of the project's version nor "
+               "localm's own Python can parse is no longer refused when no such "
+               "interpreter is installed, and the newest-grammar note is gone"),
+}
+
+
+def _lost(key: str) -> str:
+    return _LOST.get(key, f"{key} files get no syntax note after an edit")
+
+
 def _parser(key: str):
     """A tree-sitter parser for the grammar *key*, or None when tree-sitter or
-    the grammar is not installed (logged once per process at debug level)."""
-    global _missing_logged
+    the grammar cannot be loaded (logged once per grammar as a warning that
+    names what stops working)."""
     with _parsers_lock:
         if key in _parsers:
             return _parsers[key]
@@ -199,9 +223,10 @@ def _parser(key: str):
             import tree_sitter
             parser = tree_sitter.Parser(tree_sitter.Language(_grammar(key)))
         except (ImportError, OSError, ValueError, TypeError) as e:
-            if not _missing_logged:
-                _missing_logged = True
-                logger.debug("syntax check: tree-sitter grammar %s unavailable: %s", key, e)
+            _load_errors[key] = f"{type(e).__name__}: {e}"
+            logger.warning("syntax check: the tree-sitter grammar for %s cannot be loaded "
+                           "(%s): %s. Reinstall localm to restore it.", key,
+                           _load_errors[key], _lost(key))
             parser = None
         _parsers[key] = parser
         return parser
@@ -288,6 +313,9 @@ def _run_formatter(argv: list[str], text: str) -> tuple[Optional[str], Optional[
                   f"{first[:200] or 'no message'}")
 
 
+_RUST_EDITIONS = ("2015", "2018", "2021", "2024")
+
+
 def _toolchain_note(language: str, path: Path, text: str,
                     ctx: LanguageContext) -> Optional[str]:
     """The note from Go's ``gofmt -e`` or Rust's ``rustfmt``, "" when it parsed,
@@ -299,7 +327,8 @@ def _toolchain_note(language: str, path: Path, text: str,
     elif language == "rust":
         exe = ctx.tool("rust", "rustfmt", path)
         lang = ctx.language("rust", path)
-        edition = lang.version if lang is not None and lang.version else "2021"
+        edition = (lang.version if lang is not None and lang.version in _RUST_EDITIONS
+                   else "2021")
         argv = [exe, "--edition", edition, "--emit", "stdout"] if exe else None
         tool = "rustfmt"
     else:

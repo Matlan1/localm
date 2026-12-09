@@ -104,6 +104,7 @@ class _PlanModeMixin:
         cwd: Path
         restricted: bool
         verify_cmd: Any
+        language_context: Any
         _auto_approve: bool
 
         def _emit(self, event_type: str, **data) -> None: ...

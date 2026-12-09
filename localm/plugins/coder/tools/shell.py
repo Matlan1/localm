@@ -8,7 +8,7 @@ import re
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 from ..pyenv import find_any_python, find_project_python
 from .base import (
@@ -147,6 +147,16 @@ def _batch_command_line(program: str, args: list[str]) -> str:
             arg = '"' + arg + '"'
         parts.append(arg)
     return " ".join(parts)
+
+
+def _launch_form(cmd: list[str]) -> Union[list, str]:
+    """*cmd* as ``run_subprocess`` launches it: on Windows a ``.cmd``/``.bat``
+    program becomes its cmd.exe line (:func:`_batch_command_line`), so cmd.exe
+    reads every argument literally; any other *cmd* is returned unchanged.
+    Raises :class:`CommandNotRunnable` as that function does."""
+    if sys.platform == "win32" and cmd and cmd[0].lower().endswith((".cmd", ".bat")):
+        return platform_shell(_batch_command_line(cmd[0], cmd[1:]))
+    return cmd
 
 
 def executed_forms(command: str) -> list[str]:
@@ -823,6 +833,15 @@ def resolve_runner(name: str) -> str | None:
     return os.path.abspath(found) if found else None
 
 
+def resolve_tool(name: str, project: Optional[Path] = None) -> Optional[str]:
+    """The full path of the build tool *name* from the absolute folders on PATH
+    (never the current folder, which Windows ``shutil.which`` searches first),
+    or None; None too when it lies in the current folder or inside *project*
+    (``toolchains.find_tool``)."""
+    from ..toolchains import find_tool
+    return find_tool(name, project)
+
+
 # Test runners that actually HAVE a --passWithNoTests flag. An allowlist:
 # sending the flag to a runner that does not know it is at best inert and at
 # worst fatal (`node --test --passWithNoTests` exits 9 with "bad option"), so an
@@ -1053,7 +1072,7 @@ def _no_runner_message(cwd: Path) -> str:
             "set `verify` in .localcoder/config.toml.")
 
 
-def _detect_test(cwd: Path) -> tuple[str, object]:
+def _detect_test(cwd: Path) -> tuple[str, Any]:
     """The project's test run as ``(kind, value)``.
 
     *kind* is ``cargo``, ``go``, ``js`` or ``python`` with an argv list,
@@ -1301,7 +1320,11 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
     last = len(plan.steps) - 1
     for index, (label, argv) in enumerate(plan.steps):
         cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
-        result = run_subprocess(cmd, cwd, timeout=plan.timeout, env=env, cancel=cancel)
+        try:
+            launch = _launch_form(cmd)
+        except CommandNotRunnable as e:
+            return ToolResult.error(str(e))
+        result = run_subprocess(launch, cwd, timeout=plan.timeout, env=env, cancel=cancel)
         if result.not_found:
             return ToolResult.error(f"{label} step: {cmd[0]} was not found. Make sure "
                                     "it is installed and on PATH.")
@@ -1315,7 +1338,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
                 "longer timeout if it needs more time.")
         if result.error is not None:
             return ToolResult.error(result.error)
-        text = "\n".join(s for s in (result.stdout, result.stderr) if s).strip()
+        text = "\n".join(str(s) for s in (result.stdout, result.stderr) if s).strip()
         outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
         if result.returncode != 0:
             ok = False
@@ -1334,6 +1357,24 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         truncated=trunc,
         tests_ran=status == "passed",
     )
+
+
+def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
+               plan=None) -> ToolResult:
+    """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
+    A *path* inside a module folder of the build (``testrunners.module_of``)
+    runs only that module's tests from the root build."""
+    from ..testrunners import NotRunnable, build_plan, module_of
+    sub = module_of(cwd, kind, path)
+    try:
+        if sub:
+            plan = build_plan(kind, cwd, subdir=sub)
+            path = "."
+        elif plan is None:
+            plan = build_plan(kind, cwd)
+    except NotRunnable as e:
+        return ToolResult.error(str(e))
+    return _run_plan(cwd, plan, path, extra_args, cancel)
 
 
 def tool_run_tests(
@@ -1360,7 +1401,10 @@ def tool_run_tests(
         past its ``--`` separator, or npm would swallow anything flag-shaped).
 
     A *path* inside a part of the project with its own build file
-    (``frontend/``) runs that part's runner in that folder.
+    (``frontend/``) runs that part's runner in that folder. A *path* inside a
+    module of a Maven, Gradle or CMake build (a folder with its own pom.xml,
+    build.gradle or CMakeLists.txt under the root's) runs that module's tests
+    from the root build.
     """
     part = _part_of(cwd, path)
     if part is not None:
@@ -1370,18 +1414,14 @@ def tool_run_tests(
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
-        from ..testrunners import NotRunnable, build_plan
-        try:
-            plan = build_plan(_BUILD_RUNNERS[runner], cwd)
-        except NotRunnable as e:
-            return ToolResult.error(str(e))
-        return _run_plan(cwd, plan, path, extra_args, _cancel)
+        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel)
     if runner == "auto":
         kind, value = _detect_test(cwd)
         if kind in ("none", "blocked"):
             return ToolResult.error(str(value))
         if kind == "plan":
-            return _run_plan(cwd, value, path, extra_args, _cancel)
+            return _run_build(cwd, _BUILD_RUNNERS[value.runner], path, extra_args,
+                              _cancel, plan=value)
         cmd = value
         if _is_python_pytest(cmd):
             python = find_project_python(cwd)
@@ -1425,7 +1465,11 @@ def tool_run_tests(
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)
 
-    result = run_subprocess(cmd, cwd, timeout=120, cancel=_cancel)
+    try:
+        launch = _launch_form(cmd)
+    except CommandNotRunnable as e:
+        return ToolResult.error(str(e))
+    result = run_subprocess(launch, cwd, timeout=120, cancel=_cancel)
 
     if result.not_found:
         return ToolResult.error(

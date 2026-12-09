@@ -72,9 +72,11 @@ class NotRunnable(Exception):
     the message says why and what to do."""
 
 
-def _which(name: str) -> Optional[str]:
-    from .tools.shell import resolve_runner
-    return resolve_runner(name)
+def _which(name: str, cwd: Path) -> Optional[str]:
+    """*name* from PATH, never from the current folder or inside *cwd*
+    (``shell.resolve_tool``)."""
+    from .tools.shell import resolve_tool
+    return resolve_tool(name, cwd)
 
 
 def _wrapper(cwd: Path, name: str) -> Optional[str]:
@@ -251,29 +253,42 @@ def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str, Optional[Path
     return configure, build, test["name"], _binary_dir(cwd, configure, merged["configurePresets"])
 
 
-def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
-    cmake = _which("cmake")
-    ctest = _which("ctest")
+def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> TestPlan:
+    cmake = _which("cmake", cwd)
+    ctest = _which("ctest", cwd)
     if not cmake or not ctest:
         raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH).")
+    only = (f" Ran only the tests of {subdir}/ (ctest --test-dir <build folder>/{subdir})."
+            if subdir else "")
     presets = _presets(cwd)
     if presets is not None:
         configure, build, test, binary = presets
-        steps = [("configure", (cmake, "--preset", configure))]
+        steps: list[tuple[str, tuple[str, ...]]] = [("configure", (cmake, "--preset", configure))]
         if build:
             steps.append(("build", (cmake, "--build", "--preset", build)))
-        steps.append(("test", (ctest, "--preset", test, "--output-on-failure")))
+        if subdir:
+            if binary is None:
+                raise NotRunnable(
+                    "The project's CMake presets do not say where the build folder is, so "
+                    f"the tests of {subdir}/ cannot be picked by folder. Run run_tests "
+                    "without a path and pick tests with extra_args=\"-R <regex>\".")
+            steps.append(("test", (ctest, "--test-dir", str(binary / subdir),
+                                   "--output-on-failure")))
+        else:
+            steps.append(("test", (ctest, "--preset", test, "--output-on-failure")))
         return TestPlan("ctest", tuple(steps),
                         note=f"Used the project's CMake presets: configure '{configure}'"
-                             + (f", build '{build}'" if build else "") + f", test '{test}'.",
+                             + (f", build '{build}'" if build else "") + f", test '{test}'."
+                             + only,
                         fresh=not _configured(binary, cwd) if binary is not None
                         else not configured_cmake_dirs(cwd))
     dirs = configured_cmake_dirs(cwd)
     if dirs:
         rel = dirs[0].relative_to(cwd).as_posix()
+        test_dir = f"{rel}/{subdir}" if subdir else rel
         return TestPlan("ctest", (("build", (cmake, "--build", rel)),
-                                  ("test", (ctest, "--test-dir", rel, "--output-on-failure"))),
-                        note=f"Built and tested the existing build folder {rel}/.")
+                                  ("test", (ctest, "--test-dir", test_dir, "--output-on-failure"))),
+                        note=f"Built and tested the existing build folder {rel}/." + only)
     if (cwd / "build").exists():
         raise NotRunnable(
             "build/ exists but is not a CMake build folder of this project (no "
@@ -284,15 +299,16 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
         tool = ctx.toolchain_for(cwd, lang) if ctx is not None else None
         if tool is not None:
             configure_cmd.append(f"-D{var}={tool.path}")
+    test_dir = f"build/{subdir}" if subdir else "build"
     return TestPlan("ctest", (("configure", tuple(configure_cmd)),
                               ("build", (cmake, "--build", "build")),
-                              ("test", (ctest, "--test-dir", "build", "--output-on-failure"))),
-                    note="Configured the project into build/ (cmake -S . -B build).",
+                              ("test", (ctest, "--test-dir", test_dir, "--output-on-failure"))),
+                    note="Configured the project into build/ (cmake -S . -B build)." + only,
                     fresh=True)
 
 
 def _meson_plan(cwd: Path) -> TestPlan:
-    meson = _which("meson")
+    meson = _which("meson", cwd)
     if not meson:
         raise NotRunnable("meson is not installed (not on PATH).")
     for name in ("build", "builddir", "_build"):
@@ -314,36 +330,82 @@ def _meson_plan(cwd: Path) -> TestPlan:
 #  Plans                                                                        #
 # --------------------------------------------------------------------------- #
 
-def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None) -> TestPlan:
-    """The :class:`TestPlan` for the build-tool *kind* in *cwd*. Raises
-    :class:`NotRunnable` when its tests cannot be run as the project is."""
+# The kinds whose tests can be limited to one module folder of the build.
+MODULE_KINDS = {"maven": ("pom.xml",), "gradle": ("build.gradle", "build.gradle.kts"),
+                "cmake": ("CMakeLists.txt",)}
+
+
+def module_of(cwd: Path, kind: str, path: str) -> Optional[str]:
+    """The module folder of *path* in the *kind* build rooted at *cwd*: the
+    nearest folder from *path* up to *cwd* (excluded) holding the kind's build
+    file (:data:`MODULE_KINDS`), as a POSIX path relative to *cwd*. None when
+    there is none, *kind* has no modules, or *path* is not inside *cwd*."""
+    names = MODULE_KINDS.get(kind)
+    if not names or not path or path in (".", "./"):
+        return None
+    base = cwd.resolve()
+    target = (base / path).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        return None
+    folder = target if target.is_dir() else target.parent
+    while folder != base and folder.parent != folder:
+        if any((folder / n).is_file() for n in names):
+            return folder.relative_to(base).as_posix()
+        folder = folder.parent
+    return None
+
+
+def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
+               subdir: str = "") -> TestPlan:
+    """The :class:`TestPlan` for the build-tool *kind* in *cwd*; with *subdir*
+    (a module folder from :func:`module_of`), only that module's tests run
+    from the root build: ``mvn -pl <subdir> -am`` (which also builds the
+    modules it depends on), ``gradle :<sub>:<project>:test``, or ctest in that
+    folder of the build folder. Raises :class:`NotRunnable` when its tests
+    cannot be run as the project is."""
     ctx = ctx if ctx is not None else active_context()
+    if subdir and kind not in MODULE_KINDS:
+        raise ValueError(f"{kind} has no module folders")
     if kind == "maven":
-        exe = _wrapper(cwd, "mvnw") or _which("mvn")
+        exe = _wrapper(cwd, "mvnw") or _which("mvn", cwd)
         if not exe:
             raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
                               "project has no mvnw wrapper.")
+        if subdir:
+            return TestPlan("maven", (("test", (exe, "-B", "-ntp", "-pl", subdir, "-am",
+                                                "-Dsurefire.failIfNoSpecifiedTests=false",
+                                                "test")),),
+                            note=f"Ran module {subdir} from the root pom.xml (-pl {subdir} -am, "
+                                 "which also builds and tests the modules it depends on).",
+                            env=_java_env(ctx, cwd))
         return TestPlan("maven", (("test", (exe, "-B", "-ntp", "test")),),
                         env=_java_env(ctx, cwd))
     if kind == "gradle":
-        exe = _wrapper(cwd, "gradlew") or _which("gradle")
+        exe = _wrapper(cwd, "gradlew") or _which("gradle", cwd)
         if not exe:
             raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
                               "the project has no gradlew wrapper.")
+        if subdir:
+            task = ":" + ":".join(subdir.split("/")) + ":test"
+            return TestPlan("gradle", (("test", (exe, task, "--console=plain")),),
+                            note=f"Ran subproject {subdir} from the root build ({task}).",
+                            env=_java_env(ctx, cwd))
         return TestPlan("gradle", (("test", (exe, "test", "--console=plain")),),
                         env=_java_env(ctx, cwd))
     if kind == "dotnet":
-        exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet")
+        exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet", cwd)
         if not exe:
             raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
         return TestPlan("dotnet", (("test", (exe, "test")),))
     if kind == "cmake":
-        return _cmake_plan(cwd, ctx)
+        return _cmake_plan(cwd, ctx, subdir)
     if kind == "meson":
         return _meson_plan(cwd)
     if kind == "make":
         target = _makefile_target(cwd)
-        exe = _which("make") or (_which("mingw32-make") if sys.platform == "win32" else None)
+        exe = _which("make", cwd) or (_which("mingw32-make", cwd) if sys.platform == "win32" else None)
         if not target:
             raise NotRunnable("The Makefile has no test or check target.")
         if not exe:
@@ -385,7 +447,9 @@ def preferred_order(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[st
 def shell_join(argv) -> str:
     """*argv* as one command line for the platform shell (cmd on Windows)."""
     if sys.platform == "win32":
-        return " ".join(f'"{a}"' if (" " in a or not a) else a for a in argv)
+        special = set(" \t&|<>^(),;=!")
+        return " ".join(f'"{a}"' if (not a or any(c in special for c in a)) else a
+                        for a in argv)
     import shlex
     return shlex.join(argv)
 
