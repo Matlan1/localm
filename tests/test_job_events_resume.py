@@ -120,27 +120,19 @@ async def test_a_rebuilt_job_replays_its_whole_history_whatever_after_says(app):
     assert [(e["seq"], e["type"]) for e in events] == [(1, "line"), (2, "end")]
 
 
-@pytest.mark.anyio
-async def test_a_frame_carries_no_seq_and_does_not_take_a_number(app):
-    job = _job(app)
+def test_a_frame_carries_no_seq_and_does_not_take_a_number():
+    job = Job(id="j", kind="test", argv=[])
     job.push({"type": "line", "text": "a"})
     job.push({"type": jm.FRAME_EVENT, "mime": "image/png", "data": "AA=="})
     job.push({"type": "line", "text": "b"})
 
-    transport = httpx.ASGITransport(app=app)
-    seen = []
-    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        async with client.stream("GET", f"/api/jobs/{job.id}/events") as r:
-            async for line in r.aiter_lines():
-                if line.startswith("data: "):
-                    seen.append(json.loads(line[len("data: "):]))
-                if len(seen) == 3:
-                    break
+    async def preload():
+        q = job.subscribe_numbered()
+        return [q.get_nowait() for _ in range(q.qsize())]
 
-    by_type = {(e["type"], e.get("text")): e.get("seq") for e in seen}
-    assert by_type[("line", "a")] == 1
-    assert by_type[("line", "b")] == 2
-    assert by_type[(jm.FRAME_EVENT, None)] is None
+    items = asyncio.run(preload())
+    assert [(seq, e["type"], e.get("text")) for seq, e in items] == [
+        (1, "line", "a"), (2, "line", "b"), (None, jm.FRAME_EVENT, None)]
 
 
 def test_a_negative_after_is_refused(app):
