@@ -1237,7 +1237,7 @@ def test_an_interpreter_of_another_version_judges_edits_through_the_checker(tmp_
     real = pycheck.compile_with
     used = []
     monkeypatch.setattr(pycheck, "compile_with",
-                        lambda tool, *a, **k: used.append(tool.path) or real(tool, *a, **k))
+                        lambda exe, *a, **k: used.append(exe) or real(exe, *a, **k))
     ctx = _project(tmp_path, "==3.99.*")
     judge = ctx.python_judge()
     assert (judge.kind, judge.interpreter) == ("exact", fake)
