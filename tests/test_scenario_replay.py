@@ -433,6 +433,92 @@ def test_judge_passes_a_fix_with_its_own_test_once_reviewed(tmp_path, monkeypatc
     assert "Make double right." in (jd / "review-brief.md").read_text(encoding="utf-8")
 
 
+def test_judge_records_the_review_command_and_the_reviewer_it_names(tmp_path, monkeypatch):
+    replay = _replay()
+    review = f'"{sys.executable}" -c "print(\'reviewer: model=m1 prompt-sha256=abc\'); print(\'VERDICT: CLEAN\')"'
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, review_cmd=review)
+    got = report["checks"]["review"]
+    assert got["pass"] is True and got["cmd"] == review and got["reviewer"] == "reviewer: model=m1 prompt-sha256=abc"
+
+
+def test_judge_own_check_does_not_count_a_test_that_only_fails_to_import_without_the_fix(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def own_test_imports_a_new_helper(result):
+        (result / "tests" / "test_own.py").write_text("from pkg.extra import thing\n\n\ndef test_own():\n"
+                                                      "    assert thing() == 1\n", encoding="utf-8")
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=False, extra="def thing():\n    return 1\n",
+                        mutate=own_test_imports_a_new_helper)
+    own = report["checks"]["own"]
+    assert own["with_change"] == {"tests/test_own.py": "passed"}, own
+    assert own["without_change"] == {"tests/test_own.py": "failed"}, own
+    assert own["without_change_kind"] == {"tests/test_own.py": "import"}, own
+    assert own["pass"] is False
+
+
+def test_judge_own_check_counts_a_test_that_fails_on_a_check_without_the_fix(tmp_path, monkeypatch):
+    replay = _replay()
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True)
+    own = report["checks"]["own"]
+    assert own["without_change_kind"] == {"tests/test_own.py": "assertion"} and own["pass"] is True, own
+
+
+def test_junit_failure_kinds_tells_a_missing_import_from_a_failed_check(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_gone.py").write_text("import no_such_module_xyz\n\n\ndef test_a():\n    pass\n",
+                                                     encoding="utf-8")
+    (tmp_path / "tests" / "test_inside.py").write_text(
+        "def test_a():\n    from os import no_such_name_xyz\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_check.py").write_text("def test_a():\n    assert 1 == 2\n", encoding="utf-8")
+    import io
+    import os
+    kinds: dict = {}
+    got = replay.run_tests(tmp_path, ["tests/test_gone.py", "tests/test_inside.py", "tests/test_check.py"],
+                           dict(os.environ), log=io.StringIO(), kinds=kinds)
+    assert got == {"tests/test_gone.py": "failed", "tests/test_inside.py": "failed", "tests/test_check.py": "failed"}
+    assert kinds == {"tests/test_gone.py": "import", "tests/test_inside.py": "import",
+                     "tests/test_check.py": "assertion"}, kinds
+
+
+def test_summary_counts_hidden_passes_apart_from_passes(tmp_path, monkeypatch):
+    replay = _replay()
+    _summary_exit(replay, monkeypatch, tmp_path, [{"pass": False, "checks": {"hidden": True, "own": False}},
+                                                 {"pass": True, "checks": {"hidden": True, "own": True}}])
+    summary = json.loads((tmp_path / "w" / "replay-state" / "summary.json").read_text(encoding="utf-8"))
+    assert (summary["tasks"]["7"]["passed"], summary["tasks"]["7"]["hidden_passed"]) == (1, 2), summary
+
+
+def _review_module():
+    sys.path.insert(0, str(SCEN))
+    try:
+        import replay_review
+    finally:
+        sys.path.remove(str(SCEN))
+    return replay_review
+
+
+@pytest.mark.parametrize("answer,code", [("all good\nVERDICT: CLEAN", 0), ("bug at a.py:3\nVERDICT: DEFECTS", 1),
+                                         ("no verdict", 2)])
+def test_replay_review_exit_code_follows_the_last_verdict_and_names_model_and_prompt(tmp_path, monkeypatch, capsys,
+                                                                                    answer, code):
+    review = _review_module()
+    calls = []
+
+    def fake(claude, model):
+        calls.append(model)
+        return [sys.executable, "-c", f"import json; print(json.dumps({{'result': {answer!r}}}))"]
+    monkeypatch.setattr(review, "command", fake)
+    monkeypatch.setenv("REVIEW_DIR", str(tmp_path))
+    assert review.main(["--claude", "claude"]) == code
+    out = capsys.readouterr().out
+    import hashlib
+    assert out.splitlines()[0] == (f"reviewer: model={review.MODEL} "
+                                   f"prompt-sha256={hashlib.sha256(review.PROMPT.encode()).hexdigest()[:16]}")
+    assert calls == [review.MODEL] * (2 if code == 2 else 1)
+
+
 def test_judge_owes_a_review_without_a_reviewer(tmp_path, monkeypatch):
     replay = _replay()
     report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True)

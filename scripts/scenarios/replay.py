@@ -94,9 +94,11 @@ left out) before its tests run, and the copies are deleted after. All must hold 
   own      the agent changed or added at least one test file (tests/**/test_*.py or
            tests-js/**/*.test.mjs|js) and a product file (not a test, not under docs/, not
            .md/.rst/.txt), and at least one of its test files passes with its change and fails
-           (runs and fails, or does not import) with its product files put back to the parent's
-           text (its tests kept); a test file that reports nothing there (it hung, crashed or
-           collected no test) does not count;
+           with its product files put back to the parent's text (its tests kept), on a check: a
+           pytest file whose only failures there are that it, or a name it imports, is missing
+           (a collection failure, ImportError, ModuleNotFoundError, a missing module attribute)
+           does not count, nor does a test file that reports nothing there (it hung, crashed or
+           collected no test); a `node --test` file counts when it exits non-zero;
   lint     the CI lint gates (`ruff check .`, `basedpyright`, `scripts/check_hygiene.py`) exit
            0 on a copy of its tree committed over parent_sha (origin/master: the parent, so the
            hygiene CHANGELOG checks compare with it) with LINT_CONFIG and the ignore files as at
@@ -105,8 +107,9 @@ left out) before its tests run, and the copies are deleted after. All must hold 
            nothing the parent's run did not (findings without line numbers, each counted), and a
            red gate whose findings cannot be read (the hygiene gate) is recorded, not judged;
   review   a fresh-context review finds no correctness defect: the runner writes `diff.patch` and
-           `review-brief.md`; --review-cmd (run with REVIEW_DIR set to the attempt folder) must
-           exit 0; without --review-cmd, or when it times out, an attempt that holds every other
+           `review-brief.md`; --review-cmd (run with REVIEW_DIR set to the attempt folder; the
+           pinned reviewer is replay_review.py) must exit 0, and report.json records the command
+           and the first line of its output when that line starts with `reviewer:`; without --review-cmd, or when it times out, an attempt that holds every other
            check is REVIEW OWED and does not count as passed (one that fails another check is
            FAIL).
 Every test run (calibration and judge) is wrapped in --before-tests and --after-tests, commands
@@ -593,7 +596,7 @@ def _hook(cmd: str | None, what: str, log=None, tests: str = "", cwd: Path | Non
 
 def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = None, after: str | None = None,
               log=None, timeout: float = TEST_TIMEOUT_S, python: Path | None = None,
-              config: Path | None = None, excluded=()) -> dict[str, str]:
+              config: Path | None = None, excluded=(), kinds: dict | None = None) -> dict[str, str]:
     """{test: "passed" | "failed" | "missing"} for each of *nodes* run in *folder* with its venv.
     A pytest node id or a whole .py test file goes to one pytest run (a file, a class or a
     parametrized test fails when a test under it failed, passes when none failed and one passed,
@@ -605,7 +608,10 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     PYTHONPATH, so the code they import, in their own process and in the processes they start,
     is the code in *folder*; *python*'s venv is first on PATH and is VIRTUAL_ENV, so a bare
     `python`, `pytest` or `localm` a test starts is that venv's; with *config*, pytest reads its configuration from that file (rootdir
-    *folder*). RuntimeError when *before* fails."""
+    *folder*). Given *kinds*, it gets {pytest node: "assertion" | "import"} for each failed one: "import" when
+    the failure is only that its file, or a name it imports, is missing (a collection failure, or
+    every failed test under it failed with ImportError, ModuleNotFoundError or a missing module
+    attribute), else "assertion". RuntimeError when *before* fails."""
     python = python or venv_python(folder)
     env = _venv_env(env, python)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p)
@@ -626,6 +632,7 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                           "-o", "junit_family=xunit1", "--continue-on-collection-errors", f"--junitxml={xml}",
                           *ask], folder, env, timeout, log)
                 seen = _junit_outcomes(xml, log)
+                why = _junit_failure_kinds(xml)
                 gone = {n for n in ask for ln in (r.stdout or "").splitlines()
                         if ln.startswith("ERROR: not found:") and ln.replace("\\", "/").rstrip().endswith(n)}
                 if r.returncode != 4 or not gone:
@@ -642,6 +649,12 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                     mine = ["failed"]
                 out[n] = ("missing" if not mine else "failed" if "failed" in mine
                           else "passed" if "passed" in mine else "failed")
+                if kinds is not None and out[n] == "failed":
+                    mine_kinds = {k for node, k in why.items()
+                                  if (node.split("::")[0] == n if "::" not in n
+                                      else node == n or node.startswith((n + "[", n + "::")))
+                                  and not _excluded(node, excluded)}
+                    kinds[n] = "assertion" if "assertion" in mine_kinds else "import"
         for f in js:
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
             out[f] = "missing" if r.returncode == 124 else "passed" if r.returncode == 0 else "failed"
@@ -679,6 +692,37 @@ def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
         node = "::".join([file, *[c for c in rest.split(".") if c], case.get("name") or ""])
         bad = any(case.find(t) is not None for t in ("failure", "error"))
         out[node] = "failed" if bad else "skipped" if case.find("skipped") is not None else "passed"
+    return out
+
+
+_IMPORT_FAILURE = re.compile(r"(?:\w+\.)*(?:ImportError|ModuleNotFoundError)\b|"
+                             r"(?:\w+\.)*AttributeError: module '[^']+' has no attribute")
+
+
+def _junit_failure_kinds(xml: Path) -> dict[str, str]:
+    """{node id: "import" | "assertion"} of each failed test in a pytest junit file (node ids as
+    _junit_outcomes gives them): "import" for a file that did not import and for a test whose
+    failure message is an ImportError, a ModuleNotFoundError or a missing module attribute, else
+    "assertion". Empty when the file is missing or unreadable."""
+    out: dict[str, str] = {}
+    try:
+        root = ET.parse(xml).getroot()
+    except (OSError, ET.ParseError):
+        return out
+    for case in root.iter("testcase"):
+        file = (case.get("file") or "").replace("\\", "/")
+        bad = case.find("failure") if case.find("failure") is not None else case.find("error")
+        if bad is None:
+            continue
+        message = bad.get("message") or ""
+        if message.startswith("collection failure") and file:
+            out[file] = "import"
+            continue
+        classname = case.get("classname") or ""
+        module = file[:-3].replace("/", ".") if file.endswith(".py") else ""
+        rest = classname[len(module):] if module and classname.startswith(module) else ""
+        node = "::".join([file, *[c for c in rest.split(".") if c], case.get("name") or ""])
+        out[node] = "import" if _IMPORT_FAILURE.match(message) else "assertion"
     return out
 
 
@@ -1853,14 +1897,18 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
             _commit(mine, log)
             _commit(reverted, log)
             with_change = run_tests(mine, own_tests, env, args.before_tests, args.after_tests, log, python=vpy)
-            without = run_tests(reverted, own_tests, env, args.before_tests, args.after_tests, log, python=vpy)
-            proving = [f for f in own_tests if with_change.get(f) == "passed" and without.get(f) == "failed"]
+            why: dict = {}
+            without = run_tests(reverted, own_tests, env, args.before_tests, args.after_tests, log, python=vpy,
+                                kinds=why)
+            proving = [f for f in own_tests if with_change.get(f) == "passed" and without.get(f) == "failed"
+                       and why.get(f, "assertion") == "assertion"]
             report["checks"]["own"] = {
                 "pass": bool(proving), "tests": own_tests, "product": product, "with_change": with_change,
-                "without_change": without,
+                "without_change": without, "without_change_kind": why,
                 "detail": f"{len(proving)} of {len(own_tests)} of its test files pass with its product change and "
                           "fail without it" if proving else
-                          "none of its test files passes with its product change and fails without it"}
+                          "none of its test files passes with its product change and fails without it on a "
+                          "check (a failure that is only a missing import does not count)"}
 
         _lint_copy(repo, task.parent_sha, result, linted, log)
         found: dict = {}
@@ -1889,11 +1937,15 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
         try:
             r = _run(_argv(args.review_cmd), judge_dir, dict(env, REVIEW_DIR=str(judge_dir)), TEST_TIMEOUT_S, log)
             (judge_dir / "review.txt").write_text(r.stdout or "", encoding="utf-8")
+            first = (r.stdout or "").splitlines()[:1]
+            pinned = {"cmd": args.review_cmd,
+                      "reviewer": first[0] if first and first[0].startswith("reviewer:") else None}
             if r.returncode == 124:
                 report["checks"]["review"] = {
-                    "pass": None, "detail": f"REVIEW OWED: --review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)"}
+                    "pass": None, **pinned,
+                    "detail": f"REVIEW OWED: --review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)"}
             else:
-                report["checks"]["review"] = {"pass": r.returncode == 0,
+                report["checks"]["review"] = {"pass": r.returncode == 0, **pinned,
                                               "detail": "the reviewer found no defect" if r.returncode == 0
                                               else f"the reviewer found defects (exit {r.returncode}; see review.txt)"}
         except (OSError, ValueError) as e:
@@ -2255,6 +2307,7 @@ def main(argv: list[str] | None = None) -> int:
             e["runs"] = sorted(e.get("runs", []), key=lambda r: r.get("run", 0))
             judged = [r for r in e["runs"] if not {"leaked", "error", "errored"} & set(r)]
             e.update({"judged": len(judged), "passed": sum(1 for r in judged if r.get("pass")),
+                      "hidden_passed": sum(1 for r in judged if (r.get("checks") or {}).get("hidden") is True),
                       "review_owed": sum(1 for r in judged if r.get("review_owed")),
                       "failed": sum(1 for r in judged if not r.get("pass") and not r.get("review_owed")),
                       "leaked": sum(1 for r in e["runs"] if "leaked" in r),
