@@ -616,9 +616,10 @@ def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
     file *name* in *folder* is a module of: the topmost folder holding a
     ``CMakeLists.txt`` (for ``CMakeLists.txt``) or a ``pom.xml`` (for
     ``pom.xml``), the nearest holding a ``settings.gradle(.kts)`` (for
-    ``build.gradle(.kts)``). None when *name* is no such file, *folder* holds a
-    ``settings.gradle(.kts)`` of its own (a Gradle build of its own), no folder
-    in between holds the root file, or *folder* is not below *top*."""
+    ``build.gradle(.kts)``). None when *name* is no such file, no folder in
+    between holds the root file, or *folder* is not below *top*. A folder with
+    a ``settings.gradle(.kts)`` of its own stays a project: that file is a
+    project file that never belongs to an enclosing build."""
     roots = _MEMBER_ROOTS.get(name)
     if roots is None:
         return None
@@ -629,8 +630,6 @@ def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
     except ValueError:
         return None
     gradle = name.startswith("build.gradle")
-    if gradle and any((current / r).is_file() for r in roots):
-        return None
     found: Optional[Path] = None
     while current != stop and current.parent != current:
         current = current.parent

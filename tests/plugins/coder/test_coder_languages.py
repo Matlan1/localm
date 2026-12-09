@@ -1031,6 +1031,7 @@ def test_a_maven_module_runs_from_the_parent_pom(tmp_path, monkeypatch):
 
 def test_a_folder_with_a_build_of_its_own_stays_a_part(tmp_path):
     (tmp_path / "pom.xml").write_text("<project/>")
+    (tmp_path / "settings.gradle").write_text("include 'app'\n")
     (tmp_path / "tools").mkdir()
     (tmp_path / "tools" / "settings.gradle").write_text("")
     (tmp_path / "tools" / "build.gradle").write_text("")
