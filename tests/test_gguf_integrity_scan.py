@@ -383,7 +383,8 @@ def test_add_scans_the_model_it_registered(tmp_path, monkeypatch, capsys):
 
 
 def test_doctor_fails_on_a_poisoned_registered_model(tmp_path, monkeypatch):
-    from localm.cli import doctor as doc
+    import importlib
+    doc = importlib.import_module("localm.cli.doctor")
     p = write_gguf(tmp_path / "d.gguf", basic_tensors(), template=TRIGGERED_ATTACK)
     _register("d", p)
     doc._failures.clear()
@@ -393,7 +394,8 @@ def test_doctor_fails_on_a_poisoned_registered_model(tmp_path, monkeypatch):
 
 
 def test_doctor_passes_a_clean_model(tmp_path):
-    from localm.cli import doctor as doc
+    import importlib
+    doc = importlib.import_module("localm.cli.doctor")
     _register("c", write_gguf(tmp_path / "c.gguf", basic_tensors()))
     doc._failures.clear()
     doc._check_model_integrity()
@@ -422,7 +424,7 @@ def test_scan_command_exits_1_on_a_finding_and_sanitizes_on_request(tmp_path, mo
 def test_the_gui_model_list_carries_a_fresh_stored_result(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from localm.plugins.gui import attach_gui
+    from localm.plugins.gui.web import attach_gui
     p = write_gguf(tmp_path / "g.gguf", basic_tensors(), trailing=b"MZ" + b"\x00" * 10)
     _register("g", p)
     _register("h", write_gguf(tmp_path / "h.gguf", basic_tensors()))
@@ -565,7 +567,8 @@ def test_pull_at_a_terminal_asks_and_a_no_keeps_it_flagged(tmp_path, monkeypatch
 
 
 def test_doctor_shows_a_kept_model_as_kept_not_failed(tmp_path, capsys, monkeypatch):
-    from localm.cli import doctor as doc
+    import importlib
+    doc = importlib.import_module("localm.cli.doctor")
     from tests.conftest import make_console_wide_and_plain
     make_console_wide_and_plain(monkeypatch)
     p = write_gguf(tmp_path / "dk.gguf", basic_tensors(), template=TRIGGERED_ATTACK)
@@ -582,7 +585,7 @@ def test_doctor_shows_a_kept_model_as_kept_not_failed(tmp_path, capsys, monkeypa
 def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from localm.plugins.gui import attach_gui
+    from localm.plugins.gui.web import attach_gui
     p = write_gguf(tmp_path / "gk.gguf", basic_tensors(), trailing=b"MZ" + b"\x00" * 10)
     _register("gk", p)
     _register("gclean", write_gguf(tmp_path / "gclean.gguf", basic_tensors()))
