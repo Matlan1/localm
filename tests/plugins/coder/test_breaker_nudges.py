@@ -64,6 +64,7 @@ def test_the_note_for_an_indentation_error_names_the_line_and_not_an_edit(tmp_pa
     agent = _agent(tmp_path, *LLAMA, max_turns=10)
     _run(agent, TASK, [READ, READ, "I will stop here."])
     note = [u for u in _users(agent) if "<tool_result" in u][1]
+    assert "MARKER_ONLY_IN_THE_FULL_TEXT" not in note
     assert "unexpected indent" in note and "Line 4 reads: `y = 2`" in note
     assert "indentation against the lines around it" in note
     assert "`new`" not in note
