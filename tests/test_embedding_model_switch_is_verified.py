@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+import os
 from unittest.mock import MagicMock
 
 import pytest
@@ -239,7 +240,7 @@ def test_the_same_file_under_another_name_keeps_the_loaded_model(two_models):
     a, _b, configure = two_models
     first = emb.get_embedder()
 
-    configure(str(a.parent / "." / a.name))
+    configure(os.path.join(str(a.parent), ".", a.name))
 
     assert emb.get_embedder() is first
     assert not first.closed
