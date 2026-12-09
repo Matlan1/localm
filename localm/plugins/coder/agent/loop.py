@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from ..display import (
@@ -877,7 +877,11 @@ class _LoopMixin:
         gen_kwargs: dict
         on_event: Any
         name: str
-        turn_budget: int
+        turn_budget: Optional[int]
+        turn_limit_asker: Any
+        turn_limit_reader: str
+        _task_turn_cap: Optional[int]
+        _turn_limit_answer: Any
         _messages: list
         job_owner: Any
         _abort_write_loop: tuple | None
@@ -1167,7 +1171,6 @@ class _LoopMixin:
             self.report_deferred_mcp(interactive)
         # Live attribute lookup, so a patched agent.confirm / print_warning /
         # TOOL_REGISTRY is honoured (agent.parse_tool_calls: _read_reply_calls).
-        confirm = _agent.confirm
         print_warning = _agent.print_warning
         TOOL_REGISTRY = _agent.TOOL_REGISTRY
         final_response = ""
@@ -1199,6 +1202,9 @@ class _LoopMixin:
         self._files_read = set()           # per-run
         start_turns = self._turns          # turns used by *this* task only
         self._task_start_turns = start_turns
+        self._task_turn_cap = self.max_turns or None
+        self._turn_limit_answer = None
+        asker = self._turn_limit_asker_for(interactive)
         budget_escalated = False           # uncertainty escalation fires at most once per task
         # Per-task one-shot flags for the no-tool-calls handler: self-verification
         # and pre-done review fire once each, repair re-prompts are capped. Held on
@@ -1228,7 +1234,7 @@ class _LoopMixin:
                              declines_at_start=self._user_declines)
 
         try:
-            while self._task_turns_left():
+            while self._task_turns_left() or self._more_turns(asker):
                 if self.stop_pending:
                     self._stop_requested = False
                     final_response = self._stopped_text()
@@ -1293,39 +1299,32 @@ class _LoopMixin:
                 self._audit.set_turn(self._turns)
 
                 # ---- uncertainty escalation ------------------------------
-                # Past the turn budget: interactively ask the user whether to keep
-                # going; non-interactively tell the model to surface blockers.
+                # Past the turn budget the model is told to surface blockers.
+                # The user is asked only at the turn limit (_more_turns); a run
+                # with nobody to ask there also tells the model how many turns
+                # are left.
                 task_turns = self._turns - start_turns
-                if not budget_escalated and task_turns > self.turn_budget:
+                if (self.turn_budget is not None and not budget_escalated
+                        and task_turns > self.turn_budget):
                     budget_escalated = True
                     if interactive:
                         print_warning(
                             f"This task has used {task_turns} turns "
-                            f"(budget: {self.turn_budget})."
-                        )
-                        if not confirm("  Keep going?"):
-                            final_response = (
-                                f"[stopped by user after {task_turns} turns - "
-                                "task exceeded its turn budget]"
-                            )
-                            self._last_run_ok = False
-                            self._user_stopped = True
-                            break
-                    else:
-                        self._emit(
-                            "info",
-                            text=f"Turn budget exceeded ({task_turns}/{self.turn_budget}) - "
-                                 "asking the agent to surface blockers instead of guessing.",
-                        )
-                        self._add_user(
-                            f"[turn budget] You have used {task_turns} turns on this "
-                            f"task (budget: {self.turn_budget}). If you are stuck or "
-                            "uncertain, STOP guessing: summarise what you tried, state "
-                            "exactly what is blocking you, and ask for guidance instead "
-                            "of continuing to experiment. If you are genuinely close to "
-                            "done, finish with the minimal remaining steps."
-                        )
-                elif budget_escalated and not interactive:
+                            f"(budget: {self.turn_budget}).")
+                    self._emit(
+                        "info",
+                        text=f"Turn budget exceeded ({task_turns}/{self.turn_budget}) - "
+                             "asking the agent to surface blockers instead of guessing.",
+                    )
+                    self._add_user(
+                        f"[turn budget] You have used {task_turns} turns on this "
+                        f"task (budget: {self.turn_budget}). If you are stuck or "
+                        "uncertain, STOP guessing: summarise what you tried, state "
+                        "exactly what is blocking you, and ask for guidance instead "
+                        "of continuing to experiment. If you are genuinely close to "
+                        "done, finish with the minimal remaining steps."
+                    )
+                elif budget_escalated and asker is None:
                     self._remind_of_budget(task_turns, st)
 
                 # ---- context-budget check --------------------------------
@@ -1634,14 +1633,7 @@ class _LoopMixin:
                     break
 
             else:
-                msg = f"[max_turns={self.max_turns} reached]"
-                print_warning(msg)
-                self._last_run_ok = False
-                summary = self._closing_summary(interactive, st)
-                final_response = (f"{summary}\n\n{msg}{self._grounding_footer()}"
-                                  if summary else msg)
-                if summary and not interactive and self.on_event is None:
-                    print_assistant_response(final_response, name=self.name)
+                final_response = self._end_at_turn_limit(interactive, st)
 
         except KeyboardInterrupt:
             if interactive and self._messages:
@@ -1744,13 +1736,16 @@ class _LoopMixin:
         """Past the turn budget, tell the model how many turns are left: once
         when half of the turns after the budget are used, and once when three
         are left."""
-        left = self.max_turns - task_turns
-        over = max(1, (self.max_turns - self.turn_budget) // 2)
+        cap = self._task_turn_cap
+        if cap is None or self.turn_budget is None:
+            return
+        left = cap - task_turns
+        over = max(1, (cap - self.turn_budget) // 2)
         due = (2 if left <= 3 else 1 if left <= over else 0)
         if due <= st.budget_reminded or left < 0:
             return
         st.budget_reminded = due
-        self._emit("info", text=f"{left} turn(s) left of {self.max_turns}")
+        self._emit("info", text=f"{left} turn(s) left of {cap}")
         self._add_user(
             f"[turn budget] {left} more turn(s) after this one, then this run "
             "ends. Stop collecting. Write what you have so far with your tools "
@@ -1783,7 +1778,7 @@ class _LoopMixin:
             return ""
         self._disarm_forced_call()
         self._add_user(
-            f"[run ending] All {self.max_turns} turns of this run are used. No "
+            f"[run ending] All {self._task_turn_cap} turns of this run are used. No "
             "tool call will run any more. In plain text and in a few sentences: "
             "what you did, what is not done, and what you did not check.")
         try:
@@ -2167,11 +2162,87 @@ class _LoopMixin:
                 "edit_file.")
 
     def _task_turns_left(self) -> bool:
-        """True while the running task has used fewer than ``max_turns`` turns.
+        """True while the running task has used fewer turns than its turn
+        limit (``_task_turn_cap``), and always when it has none.
 
         Counts from ``_task_start_turns``, the session turn count when the task
         started, so turns earlier tasks in the session used do not count."""
-        return self._turns - self._task_start_turns < self.max_turns
+        cap = self._task_turn_cap
+        return cap is None or self._turns - self._task_start_turns < cap
+
+    def _turn_limit_asker_for(self, interactive: bool):
+        """Who is asked for more turns when this run reaches its turn limit:
+        the terminal of an interactive run, else ``turn_limit_asker``. None for
+        a sub-agent, which ends at its limit and reports to its parent."""
+        if self.parent is not None:
+            return None
+        if interactive:
+            from ..turn_limit import ask_on_terminal
+            return ask_on_terminal
+        return self.turn_limit_asker
+
+    def _more_turns(self, asker) -> bool:
+        """At the turn limit: ask *asker* for more turns. True when the user
+        gave the task more turns (the limit is raised, or lifted by an answer
+        of 0). False when there is nobody to ask, a stop is pending, the user
+        stopped the task, or nobody answered; ``_turn_limit_answer`` then holds
+        the answer (``turn_limit.STOP`` or None). A failing asker is logged and
+        counts as no answer."""
+        from ..turn_limit import STOP
+        self._turn_limit_answer = None
+        if asker is None or self.stop_pending:
+            return False
+        used = self._turns - self._task_start_turns
+        limit = self._task_turn_cap or used
+        try:
+            answer = asker(used, limit, self.max_turns or limit)
+        except Exception as e:                                  # noqa: BLE001
+            from localm.debuglog import logger
+            logger.warning("coder: the turn-limit question failed: %r", e)
+            answer = None
+        if isinstance(answer, bool) or not isinstance(answer, int) or answer < 0:
+            self._turn_limit_answer = STOP if answer == STOP else None
+            return False
+        if self.stop_pending:
+            return False
+        self._task_turn_cap = None if answer == 0 else limit + answer
+        note = ("no turn limit for the rest of this task" if answer == 0
+                else f"{answer} more turn(s): the limit is now {limit + answer}")
+        self._emit("info", text=f"turn limit raised by the user - {note}")
+        if self.on_event is None:
+            print_info(f"({note})")
+        return True
+
+    def _end_at_turn_limit(self, interactive: bool, st) -> str:
+        """The final response of a task that stopped at its turn limit: the
+        model's closing account (``_closing_summary``), then a user stop when
+        the user stopped it there, a stop already pending, or else the
+        ``[max_turns=N reached]`` failure with how to raise the limit."""
+        from ..turn_limit import FOR_PARENT, STOP, raise_hint
+        print_warning = _agent.print_warning
+        limit = self._task_turn_cap or 0
+        self._last_run_ok = False
+        if self.stop_pending:
+            self._stop_requested = False
+            self._user_stopped = True
+            return self._stopped_text()
+        stopped = self._turn_limit_answer == STOP
+        if stopped:
+            self._user_stopped = True
+            msg = f"[stopped by user at the turn limit ({limit} turns)]"
+            print_warning(msg)
+        else:
+            msg = f"[max_turns={limit} reached]"
+            hint = raise_hint(limit, FOR_PARENT if self.parent is not None
+                              else self.turn_limit_reader)
+            print_warning(f"{msg} {hint}")
+            msg = f"[turn limit: {hint}]\n\n{msg}"
+        summary = self._closing_summary(interactive, st)
+        final_response = (f"{summary}\n\n{msg}{self._grounding_footer()}"
+                          if summary else msg)
+        if summary and not interactive and self.on_event is None:
+            print_assistant_response(final_response, name=self.name)
+        return final_response
 
     def _handle_no_tool_calls(self, response, interactive, st,
                               examples: bool = False, nudge: str = "") -> tuple[bool, str]:
