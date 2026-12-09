@@ -126,8 +126,11 @@ attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`).
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
 and the checkout; each attempt's record holds `runner_commit` (the commit the runner, and so the
 coder's localm, ran from), `gated_runs` and `ungated_test_runs` (test runs seen in the agent's
-process tree that never reached the gate, see test_runs), `lost_dots` (see lost_dots) and, for
-the coder, `sampling` (what its localm servers applied, see applied_sampling); `replay-state/summary.json` per task, agent and model, with every attempt
+process tree that never reached the gate, see test_runs; a lower bound: the tree is polled every
+TreeRecord.INTERVAL seconds, so a test run that starts and ends between two polls is not seen),
+`lost_dots` (see lost_dots; every added line counts, comments and prose included) and, for the
+coder, `sampling` (what its localm servers applied, see applied_sampling);
+`replay-state/summary.json` per task, agent and model, with every attempt
 in --work: a rerun in the same --work (same agent and model, else refused) keeps the earlier
 attempts and the tasks it does not run, adds new attempts after them until a task has --repeat
 judged ones, and --rejudge replaces the attempts it judges again; --calibrate-only and
