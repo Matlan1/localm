@@ -297,6 +297,110 @@ class TestKnowledgeImageDescription:
         assert "pull a vision model" in msg
         assert _answering(engines) == []
 
+    @staticmethod
+    def _seer_unloads_plain(monkeypatch):
+        """Make routing measure that loading "seer" unloads "plain", the model the
+        user loaded, so routing asks before using it."""
+        monkeypatch.setattr(hs, "routing_fit_assessor", lambda peers=(): (
+            lambda names: {n: cr.Fit(cr.FIT_GPU, evicts_user=("plain",))
+                           for n in names}))
+
+    def test_a_vision_model_that_unloads_the_chat_model_describes_the_image(
+            self, live, monkeypatch):
+        import localm.selfclient as selfclient
+        from localm.plugins.builtin.rag import plug as ragplug
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        monkeypatch.setattr(selfclient, "get_api_key", lambda: None, raising=False)
+        self._seer_unloads_plain(monkeypatch)
+        notes = []
+        describe = ragplug._describer_with_notes(
+            ragplug._make_self_describe_image(base, lambda: "plain"), notes.append)
+        assert describe(b"\x89PNG\r\n\x1a\n" + b"0" * 16, "image/png") == "answered-by-seer"
+        describe(b"\x89PNG\r\n\x1a\n" + b"1" * 16, "image/png")
+        assert _answering(engines) == ["seer"]
+        assert notes == ["images are described by seer (loading it unloads plain)"]
+        assert hs._resolve_unnamed_model_name() == "plain"
+        assert "seer" in hs._routing_loaded, "nobody chose seer: routing may unload it"
+        assert "plain" not in hs._routing_loaded
+
+    def test_an_accepted_route_that_cannot_load_is_not_reported_as_accepted(
+            self, live, monkeypatch):
+        import json as _json
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+
+        class _Broken(_Engine):
+            def load(self):
+                raise OSError("projector file is corrupt")
+
+        engines["seer"] = _Broken("seer", images=True)
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False,
+                                    "route_without_asking": True})
+        assert reply.status_code == 400, reply.text
+        routing = _json.loads(reply.headers["X-Localm-Model-Routing"])
+        assert "accepted" not in routing and routing["routed"] is False
+        assert any("projector file is corrupt" in e for e in routing["load_errors"])
+
+    def test_a_chat_request_still_asks_before_unloading_the_chat_model(
+            self, live, monkeypatch):
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False})
+        assert reply.status_code == 400, reply.text
+        import json as _json
+        routing = _json.loads(reply.headers["X-Localm-Model-Routing"])
+        assert routing["suggested"] == "seer"
+        assert routing["ask_reason"] == "loading it unloads plain"
+        assert "accepted" not in routing
+        assert _answering(engines) == []
+
+    def test_an_accepted_route_says_so_in_the_header(self, live, monkeypatch):
+        import json as _json
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False,
+                                    "route_without_asking": True})
+        assert reply.status_code == 200, reply.text
+        routing = _json.loads(reply.headers["X-Localm-Model-Routing"])
+        assert (routing["resolved"], routing["routed"], routing["accepted"],
+                routing["ask_reason"]) == ("seer", True, True, "loading it unloads plain")
+        assert reply.json()["model"] == "seer"
+
+    def test_a_pinned_request_is_never_moved_by_route_without_asking(
+            self, live, monkeypatch):
+        import requests
+        base, engines, _ = live
+        self._seer_unloads_plain(monkeypatch)
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"model": "plain", "messages": _IMAGE,
+                                    "stream": False, "route_without_asking": True})
+        assert reply.status_code == 400, reply.text
+        assert _answering(engines) == []
+
+    def test_a_suggestion_that_was_not_used_is_named_with_its_reason(self, monkeypatch):
+        from localm.plugins.builtin.rag import plug as ragplug
+
+        class _Refused:
+            headers = {"X-Localm-Model-Routing":
+                       '{"suggested":"seer","ask_reason":"loading it unloads plain"}'}
+
+        monkeypatch.setattr("localm.model_manager.vision_capable_models",
+                            lambda: ["seer"])
+        msg = ragplug._image_refusal_message("plain", _Refused(), "text-only")
+        assert msg == ("plain cannot read images, and the installed vision models "
+                       "(seer) could not be used: seer was not loaded: loading it "
+                       "unloads plain")
+
     def test_the_fallback_message_leaves_out_the_chat_advice(self, monkeypatch):
         from localm.plugins.builtin.rag import plug as ragplug
 

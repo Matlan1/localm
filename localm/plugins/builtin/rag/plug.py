@@ -44,7 +44,7 @@ import base64
 import json
 from pathlib import Path
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -288,6 +288,8 @@ def _image_refusal_message(model: Optional[str], response, detail: str) -> str:
     problems = [str(e) for e in routing.get("load_errors") or []]
     problems += [f"{s.get('model')} was skipped because its last load failed ({s.get('reason')})"
                  for s in routing.get("skipped") or [] if isinstance(s, dict)]
+    if routing.get("suggested") and routing.get("ask_reason"):
+        problems.append(f"{routing['suggested']} was not loaded: {routing['ask_reason']}")
     names = ", ".join(installed)
     if problems:
         return (f"{head}, and the installed vision models ({names}) could not be "
@@ -297,13 +299,57 @@ def _image_refusal_message(model: Optional[str], response, detail: str) -> str:
             f"{reason}")
 
 
+def _routing_note(response) -> Optional[tuple[str, str]]:
+    """``(model, line)`` naming the model that described an image when routing
+    answered with a model other than the loaded one, from *response*'s
+    ``X-Localm-Model-Routing`` header; the line adds what using it cost when the
+    request accepted that in advance. None when the loaded model answered or the
+    header is absent or unreadable."""
+    try:
+        routing = json.loads(response.headers.get("X-Localm-Model-Routing") or "{}")
+    except (TypeError, ValueError, AttributeError, RecursionError):
+        return None
+    if not isinstance(routing, dict) or not routing.get("routed"):
+        return None
+    model = str(routing.get("resolved") or "")
+    if not model:
+        return None
+    line = f"images are described by {model}"
+    if routing.get("accepted") and routing.get("ask_reason"):
+        line += f" ({routing['ask_reason']})"
+    return model, line
+
+
+def _describer_with_notes(describe, say):
+    """*describe* (a ``_make_self_describe_image`` function) as a plain
+    ``DescribeImageFn`` that calls ``say(line)`` the first time each other model
+    describes an image (``_routing_note``)."""
+    if describe is None:
+        return None
+    seen: set = set()
+
+    def _note(model: str, line: str) -> None:
+        if model not in seen:
+            seen.add(model)
+            say(line)
+
+    def _describe(image_bytes: bytes, mime_type: str) -> Optional[str]:
+        return describe(image_bytes, mime_type, on_note=_note)
+    return _describe
+
+
 def _make_self_describe_image(self_url: str, active_model):
     """Describe image via this server's own /chat/completions (vision support).
 
     The active model is only preferred: when it cannot read images the server
     answers with an installed model that can, whatever the chat model autoswitch
-    setting is."""
-    def _self_describe_image(image_bytes: bytes, mime_type: str) -> Optional[str]:
+    setting is, and without asking when loading that model unloads the chat
+    model (``route_without_asking``); the chat model stays the one an unnamed
+    request resolves to. ``on_note(model, line)``, when given, is called with
+    ``_routing_note``'s answer when another model described the image."""
+    def _self_describe_image(image_bytes: bytes, mime_type: str,
+                             on_note: Optional[Callable[[str, str], None]] = None
+                             ) -> Optional[str]:
         from localm.selfclient import self_request
         from localm.audit import request_privacy_headers
         b64 = base64.b64encode(image_bytes).decode("utf-8")
@@ -314,6 +360,7 @@ def _make_self_describe_image(self_url: str, active_model):
                              "model": active_model() or "localm",
                              "pin_model": False,
                              "model_autoswitch": "image",
+                             "route_without_asking": True,
                              "messages": [{
                                  "role": "user",
                                  "content": [
@@ -329,6 +376,9 @@ def _make_self_describe_image(self_url: str, active_model):
         if r.ok:
             from localm.jsonreply import response_json
             body = response_json(r)["choices"][0]
+            note = _routing_note(r) if on_note is not None else None
+            if note is not None and on_note is not None:
+                on_note(*note)
             if body.get("finish_reason") == "error":
                 # The backend caught a generation crash (e.g. the vision worker
                 # died on undecodable image bytes) and rendered it as a normal
@@ -595,9 +645,10 @@ def _log_progress(text: str) -> None:
 
 
 def _job_progress(job):
-    """``on_progress`` for an indexing job: each line goes to the job's event
-    stream AND to the log, and any call that also carries done/total (reembed's
-    batch loop) additionally reports it through ``Job.progress``.
+    """``on_progress`` for an indexing job: each non-empty line goes to the job's
+    event stream AND to the log, and any call that also carries done/total
+    (reembed's batch loop, the per-file indexing loops) additionally reports it
+    through ``Job.progress``. An empty line is neither pushed nor logged.
 
     Both, not either. The stream is what a watching client sees live, with the
     document names, but it is ephemeral, per-job and bounded; the log carries
@@ -613,11 +664,44 @@ def _job_progress(job):
     saved."""
     def _cb(text: str, *, phase=None, done=None, total=None, unit=None) -> None:
         job.raise_if_cancelled()
-        job.push({"type": "line", "text": text})
-        _log_progress(text)
+        if text:
+            job.push({"type": "line", "text": text})
+            _log_progress(text)
         if done is not None or total is not None:
             job.progress(phase=phase, done=done, total=total, unit=unit)
     return _cb
+
+
+def _push_not_indexed(job, not_indexed: list) -> None:
+    """Push the files skipped for holding no text, counted by reason; nothing
+    when *not_indexed* is empty."""
+    from localm.rag.store import not_indexed_summary
+    if not not_indexed:
+        return
+    job.push({"type": "line",
+              "text": f"  skipped, no text to index ({len(not_indexed)}):"})
+    for line in not_indexed_summary(not_indexed):
+        job.push({"type": "line", "text": f"    {line}"})
+
+
+def _push_index_summary(job, result: dict) -> None:
+    """Push the closing lines of an add or upload job: the counts, then the
+    files skipped for holding no text (by reason), then up to ten failures."""
+    not_indexed = result.get("not_indexed") or []
+    job.push({"type": "line", "text": (
+        f"done: {result['added']} added, "
+        f"{result['updated']} updated, "
+        f"{result['skipped']} unchanged, "
+        f"{len(not_indexed)} skipped, "
+        f"{len(result['failed'])} failed - "
+        f"{_counted(result['chunks'], 'chunk')} total")})
+    _push_not_indexed(job, not_indexed)
+    for f in result["failed"][:10]:
+        job.push({"type": "line",
+                  "text": f"  failed: {f['path']}: {f['error']}"})
+    if len(result["failed"]) > 10:
+        job.push({"type": "line",
+                  "text": f"  ... and {len(result['failed']) - 10} more failed"})
 
 
 async def _write_off_loop(call):
@@ -869,7 +953,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
             result = coll.add_paths(
                 paths, embed_fn=embed_fn, classify_fn=self_classify,
                 model_name=model_name,
-                describe_image_fn=self_describe,
+                describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 policy=policy, force=req.reindex, allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
@@ -880,15 +964,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         # The indexing work itself is done: mark the outcome before the reporting
         # tail below, so a failure there cannot misreport a completed index.
         job.mark_outcome("done")
-        summary = (f"done: {result['added']} added, "
-                   f"{result['updated']} updated, "
-                   f"{result['skipped']} unchanged, "
-                   f"{len(result['failed'])} failed - "
-                   f"{_counted(result['chunks'], 'chunk')} total")
-        job.push({"type": "line", "text": summary})
-        for f in result["failed"][:10]:
-            job.push({"type": "line",
-                      "text": f"  failed: {f['path']}: {f['error']}"})
+        _push_index_summary(job, result)
         return True
 
     from localm.inference.http_server import principal_id
@@ -965,7 +1041,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
             result = coll.add_uploads(
                 uploads, embed_fn=embed_fn, classify_fn=self_classify,
                 model_name=model_name,
-                describe_image_fn=self_describe,
+                describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
@@ -976,15 +1052,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         # The upload work itself is done: mark the outcome before the reporting
         # tail below.
         job.mark_outcome("done")
-        summary = (f"done: {result['added']} added, "
-                   f"{result['updated']} updated, "
-                   f"{result['skipped']} unchanged, "
-                   f"{len(result['failed'])} failed - "
-                   f"{_counted(result['chunks'], 'chunk')} total")
-        job.push({"type": "line", "text": summary})
-        for f in result["failed"][:10]:
-            job.push({"type": "line",
-                      "text": f"  failed: {f['path']}: {f['error']}"})
+        _push_index_summary(job, result)
         return True
 
     from localm.inference.http_server import principal_id
@@ -1223,7 +1291,8 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         try:
             result = coll.add_paths(
                 sources, force=True, embed_fn=embed_fn,
-                classify_fn=self_classify, describe_image_fn=self_describe,
+                classify_fn=self_classify,
+                describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 model_name=model_name, policy=policy,
                 allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
@@ -1246,6 +1315,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 job.push({"type": "line", "text": f"  gone: {g}"})
             if len(gone) > 10:
                 job.push({"type": "line", "text": f"  ... and {len(gone) - 10} more"})
+        _push_not_indexed(job, result.get("not_indexed") or [])
         for f in result["failed"][:10]:
             job.push({"type": "line",
                       "text": f"  failed: {f['path']}: {f['error']}"})

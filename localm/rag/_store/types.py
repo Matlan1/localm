@@ -22,7 +22,7 @@ RerankFn = Callable[[str, list[str]], list[float]]
 # Called with a human-readable message as the sole positional argument. A call
 # site with an exact numerator/denominator additionally passes phase/done/total/
 # unit as keywords; any sink such a site can reach must accept and ignore them
-# (**_).
+# (**_). An empty message carries only those keywords: a sink shows no line for it.
 ProgressFn = Callable[..., None]
 
 
@@ -39,3 +39,20 @@ class EmbeddingLossRefused(ValueError):
 def count_noun(n: int, noun: str) -> str:
     """``"1 chunk"`` / ``"2 chunks"``: the count with the noun in the right number."""
     return f"{n} {noun}" if n == 1 else f"{n} {noun}s"
+
+
+def not_indexed_summary(items: list, limit: int = 8) -> list[str]:
+    """One line per reason among *items* (``{"path", "reason"}`` entries of an
+    indexing result's ``not_indexed``), most frequent first: ``"200 binary or
+    unsupported format (.opus)"``. At most *limit* lines; the rest are folded
+    into a last ``"N more for other reasons"`` line. Empty for no items."""
+    counts: dict[str, int] = {}
+    for item in items:
+        reason = str(item.get("reason") or "no text to index")
+        counts[reason] = counts.get(reason, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    lines = [f"{n} {reason}" for reason, n in ranked[:limit]]
+    rest = sum(n for _reason, n in ranked[limit:])
+    if rest:
+        lines.append(f"{rest} more for other reasons")
+    return lines

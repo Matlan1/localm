@@ -1194,6 +1194,14 @@ def _remember_evicted_active(prior: Optional[str], name: str) -> None:
         _last_active_model_name = prior
 
 
+def mark_routing_loaded(name: str) -> None:
+    """Record resident *name* in ``_routing_loaded``: loaded by capability
+    routing for a request, not chosen by the user. Nothing when *name* is not
+    resident or is the active model. Call on the event loop thread."""
+    if _is_reusable(_engines.get(name)) and _active_model_name != name:
+        _routing_loaded.add(name)
+
+
 def _is_reusable(engine) -> bool:
     """Whether *engine* is a loaded resident model that is not being unloaded."""
     return (engine is not None and engine.loaded
@@ -9767,6 +9775,8 @@ def _capability_route_header(route, placement=None) -> dict:
     answer if the user agreed (model autoswitch ``ask``, or a model that would
     run CPU-only, read from disk, be unsized or unload one the user chose),
     with ``"ask_reason"`` (cut to 300 characters) saying why it was not used,
+    or ``"accepted":true`` with that ``"ask_reason"`` when the request agreed in
+    advance and the model answered anyway,
     plus ``"fit"``, the fit class name of the model that answered or is
     suggested when one was measured, plus ``"load_errors":[...]`` (each cut to 200
     characters) when every capable model failed to load, and, when a model was
@@ -9792,7 +9802,10 @@ def _capability_route_header(route, placement=None) -> dict:
     if suggested:
         payload["suggested"] = suggested
     ask_reason = getattr(route, "ask_reason", "")
-    if suggested and ask_reason:
+    accepted = bool(getattr(route, "accepted", False))
+    if accepted:
+        payload["accepted"] = True
+    if (suggested or accepted) and ask_reason:
         payload["ask_reason"] = ask_reason[:300]
     fits = getattr(route, "fits", None) or {}
     measured = fits.get(suggested or route.resolved)

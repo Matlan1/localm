@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Callable, Optional, TypeGuard
 
 from localm.bugreport.logs import _recent_hang_traces, _recent_log_tail_result
-from localm.bugreport.assembly import FEEDBACK_KINDS, build_feedback, build_report, report_title
+from localm.bugreport.assembly import (
+    FEEDBACK_KINDS, build_feedback, build_feedback_edit, build_report, report_title,
+)
 import localm.bugreport as _br
 
 
@@ -224,17 +226,20 @@ def saved_report_kind(filename: object) -> str:
 
 
 def save_feedback(text: str, kind: str, *,
-                  scrub: Optional[Callable[[str], str]] = None) -> Optional[Path]:
+                  scrub: Optional[Callable[[str], str]] = None,
+                  edited: bool = False) -> Optional[Path]:
     """Save feedback or a suggestion (*kind*, one of ``FEEDBACK_KINDS``) as
     ``<kind>-<stamp>.md`` beside the bug reports and return its path (None on a
-    write failure). *scrub*, when given, is applied to the text before the report
-    is built and to the whole report before it is saved. Raises ValueError for any
-    other *kind*."""
+    write failure). *text* is the person's own text, rendered by
+    ``build_feedback``; with *edited*, it is the whole text they edited on
+    review, rendered by ``build_feedback_edit``. *scrub*, when given, is applied
+    to the text before the report is built and to the whole report before it is
+    saved. Raises ValueError for any other *kind*."""
     if kind not in FEEDBACK_KINDS:
         raise ValueError(f"not a feedback kind: {kind!r}")
     if scrub is not None:
         text = scrub(text or "")
-    report = build_feedback(text)
+    report = build_feedback_edit(text) if edited else build_feedback(text)
     if scrub is not None:
         report = scrub(report)
     return _br.save_report(report, kind=kind)

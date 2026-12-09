@@ -358,12 +358,29 @@ _STT_ALLOW_PATTERNS = ("config.json", "preprocessor_config.json", "model.bin",
                        "tokenizer.json", "vocabulary.*")
 
 
+def _no_bar_class() -> type:
+    """A huggingface_hub ``tqdm_class`` that draws nothing."""
+    from huggingface_hub.utils.tqdm import tqdm as hf_tqdm
+
+    class _NoBar(hf_tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs["disable"] = True
+            super().__init__(*args, **kwargs)
+
+    return _NoBar
+
+
 def prefetch_stt_model(allow_download: Optional[bool] = None,
-                       name: Optional[str] = None) -> tuple[bool, str]:
+                       name: Optional[str] = None,
+                       tqdm_class: Optional[type] = None) -> tuple[bool, str]:
     """Fetch the Whisper model *name* (default: the configured one, read once at
     the start) into localm's own cache, gated by the network policy. Returns
     ``(ok, reason)``: ok True when the model is present afterwards (already
     cached counts), reason says why when it is not.
+
+    *tqdm_class* is the class huggingface_hub reports the download's progress
+    to; the default draws nothing, so huggingface_hub's own progress bars never
+    show.
 
     The policy rule is bypass-ask-respect-off, with the same parameter shape as
     the embedder's ``_download_known``:
@@ -433,7 +450,7 @@ def prefetch_stt_model(allow_download: Optional[bool] = None,
         snapshot_download(repo, cache_dir=str(root),
                           allow_patterns=list(_STT_ALLOW_PATTERNS),
                           endpoint=_STT_HUB_ENDPOINT, token=get_hf_token(),
-                          **at_pin)
+                          tqdm_class=tqdm_class or _no_bar_class(), **at_pin)
     except Exception as e:
         reason = f"Whisper model '{name}' download failed ({e})"
         logger.warning(reason)

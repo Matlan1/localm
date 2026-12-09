@@ -621,6 +621,10 @@ def configured_model_path() -> Optional[str]:
     return None
 
 
+def _no_progress(_line: str) -> None:
+    """An ``on_progress`` that shows nothing."""
+
+
 def _download_progress_class(label: str, on_progress, every: float = 2.0):
     """A ``tqdm_class`` for ``hf_hub_download`` that draws no bar and passes
     ``on_progress`` a line naming *label* and the bytes received, at most
@@ -910,9 +914,8 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
         from localm.model_source_credentials import get_hf_token
         dest.parent.mkdir(parents=True, exist_ok=True)
         logger.info("downloading embedding model %s/%s (one-time)...", repo, filename)
-        extra: dict = ({"tqdm_class": _download_progress_class(
-                           f"the embedding model {name}", on_progress)}
-                       if on_progress is not None else {})
+        extra: dict = {"tqdm_class": _download_progress_class(
+            f"the embedding model {name}", on_progress or _no_progress)}
         pin = _EMBEDDING_PINS.get((repo, filename))
         if pin is not None:
             return _download_pinned(name, repo, filename, dest, pin, extra)

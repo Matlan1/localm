@@ -3382,9 +3382,11 @@ export async function issuesRefresh() {
 if ($("issues-refresh")) $("issues-refresh").onclick = issuesRefresh;
 
 // Settings > Feedback and Suggestion: one text box each. "Send to maintainer"
-// saves the text (with the localm version, nothing else) and shows it; nothing is
-// sent until "Send" is pressed, and what is sent is that saved text, named by its
-// file and digest. Without an upload endpoint the cards only save.
+// saves the text (with the localm version, nothing else) and shows it in an
+// editable box; nothing is sent until "Send" is pressed, and what is sent is a
+// saved text, named by its file and digest. An edited text is saved first and
+// sent only when the saved text is what was edited; otherwise the saved text is
+// shown for review again. Without an upload endpoint the cards only save.
 const _feedbackCards = [];
 
 /** Offer sending (true) or only saving (false) on the Feedback and Suggestion cards. */
@@ -3397,7 +3399,8 @@ function initFeedbackCard(kind) {
   const at = (part) => $(`${kind}-${part}`);
   const text = at("text"), result = at("result"), save = at("save"), upload = at("upload");
   if (!text) return;
-  // The saved text on review ({ filename, sha256, where }) and whether sending is offered.
+  // The saved text on review ({ filename, sha256, where, shown }) and whether
+  // sending is offered. ``shown`` is the text the review box was filled with.
   let reviewed = null;
   let canUpload = false;
   const buttons = ["save", "upload", "confirm", "cancel", "send-anyway"].map(at);
@@ -3406,6 +3409,7 @@ function initFeedbackCard(kind) {
     working = on;
     for (const b of buttons) b.disabled = on;
     text.readOnly = on || !!reviewed;
+    at("preview").readOnly = on;
   };
   const say = (message) => { result.hidden = false; result.textContent = message; };
   const layout = () => {
@@ -3436,7 +3440,8 @@ function initFeedbackCard(kind) {
       if (!r.ok) throw new Error(data.detail || r.statusText);
       const where = data.path || data.filename || t("settings.bug.unnamedReport");
       if (review && data.report_markdown && data.report_sha256 && data.filename) {
-        reviewed = { filename: data.filename, sha256: data.report_sha256, where };
+        reviewed = { filename: data.filename, sha256: data.report_sha256, where,
+          shown: data.report_markdown };
         at("preview").value = data.report_markdown;
         say(t("settings.feedback.reviewPrompt", { where }));
       } else if (review) {
@@ -3455,13 +3460,45 @@ function initFeedbackCard(kind) {
     }
   };
 
+  // Save the edited review text; ``reviewed`` and the box then hold the saved
+  // text. Returns true when the saved text is what was edited, false when it must
+  // be reviewed again. Throws when the save failed.
+  const saveEdit = async (edited) => {
+    const r = await fetch("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ kind, text: edited, edited: true }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || r.statusText);
+    if (!data.report_markdown || !data.report_sha256 || !data.filename) {
+      throw new Error(t("settings.bug.reviewUnavailable", {
+        where: data.path || data.filename || t("settings.bug.unnamedReport") }));
+    }
+    const where = data.path || data.filename;
+    reviewed = { filename: data.filename, sha256: data.report_sha256, where,
+      shown: data.report_markdown };
+    at("preview").value = data.report_markdown;
+    if (data.text_changed !== false) {
+      say(t("settings.feedback.editChanged", { where }));
+      return false;
+    }
+    return true;
+  };
+
   const send = async (anyway) => {
-    const rep = reviewed;
+    let rep = reviewed;
     if (!rep) return;
     busy(true);
     at("anyway").hidden = true;
     result.textContent = "";
     try {
+      const edited = at("preview").value;
+      if (edited !== rep.shown) {
+        if (!edited.trim()) { toast(t("settings.feedback.empty"), true); return; }
+        if (!(await saveEdit(edited))) return;
+        rep = reviewed;
+      }
       const payload = { filename: rep.filename, sha256: rep.sha256 };
       if (anyway) payload.send_anyway = true;
       const r = await fetch("/api/bug-report/send", {

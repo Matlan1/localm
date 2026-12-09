@@ -1199,10 +1199,10 @@
                 <button class="btn-primary" id="feedback-upload" hidden data-i18n="settings.bug.sendButton">Send to maintainer</button>
               </div>
               <div id="feedback-result" class="sub" role="status" aria-live="polite" hidden></div>
-              <!-- The saved text. Nothing is sent until feedback-confirm is pressed. -->
+              <!-- The saved text, editable. Nothing is sent until feedback-confirm is pressed. -->
               <div id="feedback-review" hidden>
-                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
-                <textarea id="feedback-preview" rows="10" readonly aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
+                <textarea id="feedback-preview" rows="10" aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
                 <div class="actions">
                   <button class="btn-primary" id="feedback-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
                   <button class="btn-secondary" id="feedback-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>
@@ -1230,10 +1230,10 @@
                 <button class="btn-primary" id="suggestion-upload" hidden data-i18n="settings.bug.sendButton">Send to maintainer</button>
               </div>
               <div id="suggestion-result" class="sub" role="status" aria-live="polite" hidden></div>
-              <!-- The saved text. Nothing is sent until suggestion-confirm is pressed. -->
+              <!-- The saved text, editable. Nothing is sent until suggestion-confirm is pressed. -->
               <div id="suggestion-review" hidden>
-                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
-                <textarea id="suggestion-preview" rows="10" readonly aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
+                <textarea id="suggestion-preview" rows="10" aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
                 <div class="actions">
                   <button class="btn-primary" id="suggestion-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
                   <button class="btn-secondary" id="suggestion-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>

@@ -1049,6 +1049,14 @@ export const I18N_EN = {
   "picker.unsupported": "unsupported",
   "picker.up": "Up one level",
 
+  // ---- Job logs ----
+  "jobLog.hidden": "({count} earlier lines not shown)",
+  "jobLog.progress": "Progress: {done} of {total} ({pct}%)",
+  "jobLog.progressUnit": "Progress: {done} of {total} {unit} ({pct}%)",
+  "jobLog.unit.chunks": "chunks",
+  "jobLog.unit.files": "files",
+  "jobLog.unit.vectors": "vectors",
+
   // ---- Knowledge page ----
   "knowledge.addDocs": "add docs",
   "knowledge.addDocs.pickerConfirm": "Add",
@@ -2910,7 +2918,8 @@ export const I18N_EN = {
   "settings.suggestion.placeholder": "Your suggestion",
   "settings.feedback.empty": "Write something first",
   "settings.feedback.saveButton": "Save",
-  "settings.feedback.reviewHelp": "This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.",
+  "settings.feedback.reviewHelp": "This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.",
+  "settings.feedback.editChanged": "Not sent. Your edited text is saved: {where}  -  something in it was removed (a secret or a path). Check the text below, then press Send again.",
   "settings.feedback.reviewPrompt": "Saved: {where}  -  review it below, then press Send.",
   "settings.feedback.previewLabel": "Text to send",
   "settings.feedback.confirmSendButton": "Send",

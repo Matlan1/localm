@@ -110,6 +110,30 @@ def _note_vector_gap(console, name, *, had_vectors, embedded, result):
         f"chunks. Close the gap with 'localm rag repair {escape(name)} --embed'.[/yellow]")
 
 
+def _progress_printer(console):
+    """An ``on_progress`` sink that prints each non-empty line dimmed and
+    ignores the structured keywords."""
+    from rich.markup import escape
+
+    def _say(text, **_):
+        if text:
+            console.print(f"  [dim]{escape(text)}[/dim]")
+    return _say
+
+
+def _report_not_indexed(console, result):
+    """Say how many files held no text to index, by reason."""
+    from rich.markup import escape
+    from localm.rag.store import not_indexed_summary
+    lines = not_indexed_summary(result.get("not_indexed") or [])
+    if not lines:
+        return
+    n = len(result["not_indexed"])
+    console.print(f"[dim]{n} file(s) skipped, no text to index:[/dim]")
+    for line in lines:
+        console.print(f"  [dim]{escape(line)}[/dim]")
+
+
 def _report_not_found(console, name, result):
     """Say which named paths no longer exist, and what to do about the
     documents indexed from them."""
@@ -260,7 +284,7 @@ def rag_add(collection, paths, force, embed, url, yes):
             result = coll.add_paths(
                 list(paths), force=force, embed_fn=embed_fn, model_name=model_name,
                 allow_vector_loss=allow_loss,
-                on_progress=lambda t, **_: console.print(f"  [dim]{escape(t)}[/dim]"))
+                on_progress=_progress_printer(console))
         except ValueError:
             if created_here:
                 _discard_if_empty(console, collection)
@@ -268,6 +292,7 @@ def rag_add(collection, paths, force, embed, url, yes):
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}'")
+    _report_not_indexed(console, result)
     _report_not_found(console, collection, result)
     if not force:
         _note_vector_gap(console, collection, had_vectors=had_vectors,
@@ -379,10 +404,11 @@ def rag_repair(collection, embed, url, yes):
         result = coll.add_paths(
             paths, force=True, embed_fn=embed_fn, model_name=model_name,
             allow_vector_loss=allow_loss,
-            on_progress=lambda t, **_: console.print(f"  [dim]{escape(t)}[/dim]"))
+            on_progress=_progress_printer(console))
     console.print(f"[green]repaired: {result['updated']} re-indexed, "
                   f"{result['added']} added[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}'")
+    _report_not_indexed(console, result)
     _report_not_found(console, collection, result)
     _report_add_paths_result(result)
 
@@ -455,7 +481,7 @@ def rag_resync(collection, embed, url, prune_missing):
         result = coll.resync(
             embed_fn=embed_fn, policy=None, prune_missing=prune_missing,
             model_name=model_name,
-            on_progress=lambda t, **_: console.print(f"  [dim]{escape(t)}[/dim]"))
+            on_progress=_progress_printer(console))
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}' over "
@@ -463,6 +489,7 @@ def rag_resync(collection, embed, url, prune_missing):
     if result["restored"]:
         console.print(f"[green]{len(result['restored'])} previously missing "
                       f"document(s) are back.[/green]")
+    _report_not_indexed(console, result)
     still_gone = sorted(set(result["missing"])
                         | set(result.get("still_missing") or ()))
     if still_gone:

@@ -321,6 +321,13 @@ class ChatRequest(SamplingFields):
     # setting applies. Like the setting, it only matters to a request that is not
     # pinned.
     model_autoswitch: Optional[str] = None
+    # True: when the model routing would use needs the user's yes first (loading
+    # it unloads a model the user chose, runs it on the CPU only, reads its
+    # weights from disk, or its fit cannot be measured), it is used without
+    # asking. For a caller with nobody to ask, such as a background indexing job.
+    # The model the user chose stays the one an unnamed request resolves to.
+    # Like model_autoswitch, it only matters to a request that is not pinned.
+    route_without_asking: Optional[bool] = None
     # Chat-template switches. Only ``enable_thinking`` is applied: false asks a
     # reasoning model to answer without its reasoning channel. Other keys are
     # accepted and ignored.
