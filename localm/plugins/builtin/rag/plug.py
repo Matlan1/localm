@@ -679,7 +679,7 @@ def _push_not_indexed(job, not_indexed: list) -> None:
     if not not_indexed:
         return
     job.push({"type": "line",
-              "text": f"  skipped, no text to index ({len(not_indexed)}):"})
+              "text": f"  skipped, nothing to index ({len(not_indexed)}):"})
     for line in not_indexed_summary(not_indexed):
         job.push({"type": "line", "text": f"    {line}"})
 

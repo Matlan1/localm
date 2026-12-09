@@ -62,6 +62,19 @@ class TestJobOwnerBinding:
             assert c.post(f"/api/jobs/{job.id}/cancel",
                           headers=_hdr(b)).status_code == 404
 
+    def test_noncreator_resuming_with_after_gets_404(self, scoped_app):
+        from localm import auth
+        a = auth.create_key("A", [S.MODELS_READ])["key"]
+        b = auth.create_key("B", [S.MODELS_READ])["key"]
+        job = _inject(scoped_app, owner=auth._hash_key(a))
+        with TestClient(scoped_app) as c:
+            for after in ("0", "1", "5000"):
+                r = c.get(f"/api/jobs/{job.id}/events?after={after}", headers=_hdr(b))
+                assert r.status_code == 404, (after, r.status_code)
+                assert '"seq"' not in r.text
+            assert c.get(f"/api/jobs/{job.id}/events?after=0",
+                         headers=_hdr(a)).status_code == 200
+
     def test_creator_reaches_its_own_job(self, scoped_app):
         from localm import auth
         a = auth.create_key("A", [S.MODELS_READ])["key"]

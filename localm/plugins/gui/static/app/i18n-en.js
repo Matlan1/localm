@@ -1056,6 +1056,7 @@ export const I18N_EN = {
 
   // ---- Job logs ----
   "jobLog.hidden": "({count} earlier lines not shown)",
+  "jobLog.missed": "({count} log entries were not kept by the server and are missing here)",
   "jobLog.progress": "Progress: {done} of {total} ({pct}%)",
   "jobLog.progressUnit": "Progress: {done} of {total} {unit} ({pct}%)",
   "jobLog.unit.chunks": "chunks",

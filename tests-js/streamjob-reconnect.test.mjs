@@ -27,13 +27,16 @@ import { loadApp, runScript } from "./harness.mjs";
 //                                     the "AbortError / network TypeError" drop
 //                                     shape (the one reproduced live).
 //   { notFound: true }             - a 404: the job is confirmed gone.
+//   { renumbered: true, ... }       - a job rebuilt after a restart: ?after= is
+//                                     ignored, as the server ignores it for one.
+// Like the server, a call with ?after=N sends only events numbered above N.
 // The LAST scenario in the array repeats for any call beyond its length.
 function makeReconnectableFetch(attempts) {
   let call = 0;
   const calls = [];
   const fetchImpl = async (url) => {
     const u = String(url);
-    if (!/\/api\/jobs\/[^/]+\/events$/.test(u)) {
+    if (!/\/api\/jobs\/[^/]+\/events(\?|$)/.test(u)) {
       return { ok: true, status: 200, json: async () => ({}) };
     }
     calls.push(u);   // only job-events calls - the harness's own app-init
@@ -44,7 +47,10 @@ function makeReconnectableFetch(attempts) {
     if (scenario.notFound) {
       return { ok: false, status: 404, statusText: "Not Found" };
     }
-    const frames = (scenario.events || []).map((ev) => `data: ${JSON.stringify(ev)}\n\n`);
+    const after = Number((/[?&]after=(\d+)/.exec(u) || [])[1] || 0);
+    const frames = (scenario.events || [])
+      .filter((ev) => scenario.renumbered || !Number.isInteger(ev.seq) || ev.seq > after)
+      .map((ev) => `data: ${JSON.stringify(ev)}\n\n`);
     let idx = 0;
     const enc = new TextEncoder();
     return {
@@ -84,10 +90,10 @@ function speedUpReconnect(win, { delayMs = 2, maxAttempts } = {}) {
 
 test("a stream that drops (thrown exception) before 'end' reconnects and returns the job's real outcome, not a false failure", async () => {
   const { fetchImpl, calls } = makeReconnectableFetch([
-    { events: [{ type: "line", text: "starting" }], thenThrow: true },
-    { events: [{ type: "line", text: "starting" },
-               { type: "line", text: "still going" },
-               { type: "end", status: "done", returncode: 0 }] },
+    { events: [{ type: "line", text: "starting", seq: 1 }], thenThrow: true },
+    { events: [{ type: "line", text: "starting", seq: 1 },
+               { type: "line", text: "still going", seq: 2 },
+               { type: "end", status: "done", returncode: 0, seq: 3 }] },
   ]);
   const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
   speedUpReconnect(win);
@@ -194,4 +200,87 @@ test("a permanently dropped connection eventually gives up and reports 'disconne
   assert.notEqual(win.__result.status, "failed",
     "giving up after exhausting retries is still not the same fact as the job failing");
   assert.equal(calls.length, 3, "retried exactly JOB_RECONNECT_MAX_ATTEMPTS times before giving up");
+});
+
+async function runStreamJob(win, jobId) {
+  const lines = [];
+  runScript(win, "window.__result = null;");
+  win.streamJob(jobId, (line) => lines.push(line)).then((r) => { win.__result = r; });
+  const deadline = Date.now() + 3000;
+  while (win.__result === null && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  return lines;
+}
+
+test("a reconnect asks the server for the events after the last seq received", async () => {
+  const { fetchImpl, calls } = makeReconnectableFetch([
+    { events: [{ type: "line", text: "a", seq: 1 }, { type: "line", text: "b", seq: 2 }],
+      thenThrow: true },
+    { events: [{ type: "line", text: "c", seq: 3 },
+               { type: "end", status: "done", returncode: 0, seq: 4 }] },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win);
+  const lines = await runStreamJob(win, "job6");
+  assert.equal(win.__result.status, "done");
+  assert.match(calls[0], /\/events$/);
+  assert.match(calls[1], /\/events\?after=2$/);
+  assert.deepEqual(lines, ["a", "b", "c"]);
+});
+
+test("a replay that starts past the events already shown loses no new line", async () => {
+  // The server keeps a bounded history: after the drop it replays from seq 11,
+  // past the 3 events this reader saw, so nothing in the replay was shown yet.
+  const replay = [];
+  for (let i = 11; i <= 20; i++) replay.push({ type: "line", text: `line ${i}`, seq: i });
+  replay.push({ type: "end", status: "done", returncode: 0, seq: 21 });
+  const { fetchImpl } = makeReconnectableFetch([
+    { events: [1, 2, 3].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
+      thenThrow: true },
+    { events: replay },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win);
+  const lines = await runStreamJob(win, "job7");
+  assert.equal(win.__result.status, "done");
+  const expected = ["line 1", "line 2", "line 3",
+                    "(7 log entries were not kept by the server and are missing here)"];
+  for (let i = 11; i <= 20; i++) expected.push(`line ${i}`);
+  assert.deepEqual(lines, expected);
+});
+
+test("a job renumbered after a server restart is read from its first event", async () => {
+  // A job rebuilt after a server restart numbers its events from 1 again.
+  const { fetchImpl } = makeReconnectableFetch([
+    { events: [1, 2].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
+      thenThrow: true },
+    { renumbered: true,
+      events: [{ type: "line", text: "Recovered after a server restart.", seq: 1 },
+               { type: "end", status: "interrupted", seq: 2 }] },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win, { delayMs: 2, maxAttempts: 4 });
+  const lines = await runStreamJob(win, "job8");
+  assert.equal(win.__result.status, "interrupted");
+  assert.deepEqual(lines, ["line 1", "line 2", "Recovered after a server restart."]);
+});
+
+test("a reconnect after more events than the replay holds still receives the end event", async () => {
+  // 12 events seen, then a drop; the server answers ?after=12 with only what
+  // came later: one line and "end".
+  const seen = [];
+  for (let i = 1; i <= 12; i++) seen.push({ type: "line", text: `line ${i}`, seq: i });
+  const { fetchImpl, calls } = makeReconnectableFetch([
+    { events: seen, thenThrow: true },
+    { events: [{ type: "line", text: "line 13", seq: 13 },
+               { type: "end", status: "done", returncode: 0, seq: 14 }] },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win, { delayMs: 2, maxAttempts: 4 });
+  const lines = await runStreamJob(win, "job9");
+  assert.equal(win.__result.status, "done", "the finished job must not read as disconnected");
+  assert.match(calls[1], /\/events\?after=12$/);
+  assert.equal(lines.length, 13);
+  assert.equal(lines[12], "line 13");
 });

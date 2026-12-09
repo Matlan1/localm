@@ -274,9 +274,13 @@ class TestLifecycle:
         c = Collection("kb", base=base).create()
         res = c.add_paths([folder], on_progress=lambda t, **_: t and said.append(t))
         assert res == {"added": 2, "updated": 0, "skipped": 0, "failed": [],
-                       "not_indexed": [{
-                           "path": str((folder / "w.gguf").resolve()),
-                           "reason": "binary or unsupported format (.gguf)"}],
+                       "not_indexed": [
+                           {"path": str((folder / "w.gguf").resolve()),
+                            "reason": "binary or unsupported format (.gguf)"},
+                           {"path": str(folder.resolve() / ".git"),
+                            "reason": ".git folder (not searched)"},
+                           {"path": str(folder.resolve() / "node_modules"),
+                            "reason": "node_modules folder (not searched)"}],
                        "not_found": [], "chunks": 2}
         rel = sorted(Path(d["path"]).relative_to(folder.resolve()).as_posix()
                      for d in c.docs())
@@ -1289,7 +1293,7 @@ FUNCTION_SIGNATURES = {
     '_plain_rows': "(vectors: 'list') -> 'list'",
     '_provenance_excludable': "(built_with: 'Optional[str]', mixed: 'bool', candidate_model: 'Optional[str]') -> 'bool'",
     '_vectors_finite': "(vectors) -> 'bool'",
-    '_walk_files': "(root: 'Path', *, max_depth: 'int' = 50)",
+    '_walk_files': "(root: 'Path', *, max_depth: 'int' = 50, on_pruned_dir: 'Optional[Callable[[Path, str], None]]' = None)",
     '_warn_numpy_degrade': "(exc: 'Exception', operation: 'str') -> 'None'",
     '_well_formed_vectors': "(vectors) -> 'bool'",
     'check_collection_name': "(name: 'str') -> 'str'",
