@@ -1287,3 +1287,43 @@ def test_a_project_folder_spelled_differently_on_path_is_still_skipped(tmp_path,
     if not _link_to(project, link):
         pytest.skip("this system does not allow a folder link")
     assert toolchains.find_tool("cmake", link) is None
+
+
+
+# --------------------------------------------------------------------------- #
+#  The 3.14 edit a small model was refused                                      #
+# --------------------------------------------------------------------------- #
+
+def test_the_314_except_form_is_applied_without_a_314_interpreter(tmp_path, monkeypatch):
+    _no_pythons(monkeypatch)
+    ctx = _project(tmp_path, ">=3.14")
+    assert ctx.python_judge().kind == "fallback"
+    with using_context(ctx):
+        result = tool_edit_file(tmp_path, "m.py", "    return 1\n", _PY314_ONLY)
+    assert result.ok, result.output
+    assert "except ValueError, TypeError:" in (tmp_path / "m.py").read_text()
+
+
+def test_a_refused_edit_says_the_file_is_unchanged_after_the_text_it_shows(tmp_path):
+    (tmp_path / "m.py").write_text("def f():\n    return 1\n")
+    with using_context(resolve_context(tmp_path)):
+        result = tool_edit_file(tmp_path, "m.py", "    return 1\n", "    return (1\n")
+    assert not result.ok
+    out = result.output
+    assert out.startswith("Edit NOT applied - m.py is unchanged")
+    assert "this text is NOT in the file" in out
+    assert out.rstrip().endswith(
+        "m.py still has its old text there. A next edit must match the old text, "
+        "not the text above.")
+    assert (tmp_path / "m.py").read_text() == "def f():\n    return 1\n"
+
+
+def test_the_repeat_breakers_file_check_uses_the_sessions_language(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.agent.execution import _ExecutionMixin
+    _no_pythons(monkeypatch)
+    ctx = _project(tmp_path, ">=3.14")
+    (tmp_path / "m.py").write_text("def f():\n" + _PY314_ONLY)
+    agent = SimpleNamespace(patch_mode=False, language_context=ctx)
+    assert _ExecutionMixin._file_problem(agent, tmp_path / "m.py") == ""

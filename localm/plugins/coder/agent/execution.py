@@ -1697,7 +1697,9 @@ class _ExecutionMixin:
         patch overlay in patch mode), in a few words for the model
         (``tools.files.syntax_problem``), or "" when it parses, is empty or
         cannot be read (an OSError, or a ValueError for a path with a NUL; logged
-        at DEBUG with the path)."""
+        at DEBUG with the path). The check runs with the session's language
+        context, also when called outside a tool call."""
+        from ..toolchains import using_context
         from ..tools.files import syntax_problem
         text = self._patch_overlay.current(path) if self.patch_mode else None
         if text is None:
@@ -1707,7 +1709,10 @@ class _ExecutionMixin:
                 from localm.debuglog import logger
                 logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
                 text = ""
-        return syntax_problem(path, text) if text else ""
+        if not text:
+            return ""
+        with using_context(self.language_context):
+            return syntax_problem(path, text)
 
     def _unchanged_read(self, call: ToolCall, result: ToolResult) -> ToolResult:
         """*result*, a successful read_file, as it goes to the model when this

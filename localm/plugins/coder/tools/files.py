@@ -1167,7 +1167,9 @@ def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
     state = "is unchanged" if existed else "was not created"
     return (
         f"write_file NOT applied - {rel} {state}: the content would have a "
-        f"{reason}. " + _refusal_advice(reason, content, "write"))
+        f"{reason}. " + _refusal_advice(reason, content, "write")
+        + f" Nothing was written: {rel} " + ("still has its old content."
+                                             if existed else "does not exist."))
 
 
 def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
@@ -1178,8 +1180,11 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     return (
         f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
         + _refusal_advice(warn, after, "edit")
-        + " The edited region would have read:\n"
+        + " The edited region would have read as below; this text is NOT in the "
+          "file:\n"
         + _numbered_region(after, line - 2, line + span + 2)
+        + f"\n{rel} still has its old text there. A next edit must match the old "
+          "text, not the text above."
     )
 
 
