@@ -232,7 +232,7 @@ def test_run_tests_reports_each_node_and_each_whole_file(tmp_path, monkeypatch):
     (tmp_path / "tests" / "test_z.py").write_text(
         "class TestOuter:\n    class TestInner:\n        def test_deep(self):\n            pass\n", encoding="utf-8")
     calls = []
-    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None: calls.append(cmd))
+    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None, tests="", cwd=None: calls.append((cmd, tests, cwd)))
     import io
     import os
     log = io.StringIO()
@@ -244,7 +244,235 @@ def test_run_tests_reports_each_node_and_each_whole_file(tmp_path, monkeypatch):
                    "tests/test_x.py::TestK::test_in": "passed", "tests/test_x.py::test_gone": "missing",
                    "tests/test_y.py": "passed", "tests/test_z.py::TestOuter::TestInner::test_deep": "passed"}, \
         log.getvalue()[-2000:]
-    assert calls == ["before", "after"]
+    assert [c[0] for c in calls] == ["before", "after"]
+    assert all(c[2] == tmp_path and " -m pytest tests/test_x.py::test_ok " in c[1] for c in calls), calls
+
+
+def _gate_script(tmp_path):
+    """A --before-tests/--after-tests stand-in: `<it> before|after|refuse <log>` appends its word and
+    REPLAY_TEST_COMMAND to <log>; refuse prints a reason and exits 3."""
+    script = tmp_path / "gate_stub.py"
+    script.write_text("import os, sys\n"
+                      "word, log = sys.argv[1], sys.argv[2]\n"
+                      "open(log, 'a').write(word + ' ' + os.environ.get('REPLAY_TEST_COMMAND', '') + ' pid='\n"
+                      "                      + os.environ.get('REPLAY_GATE_PID', '') + '\\n')\n"
+                      "if word == 'afterfail':\n"
+                      "    sys.exit(4)\n"
+                      "if word == 'refuse':\n"
+                      "    print('no turn for you')\n"
+                      "    sys.exit(3)\n", encoding="utf-8")
+    return lambda word, log: f'"{sys.executable}" "{script}" {word} "{log}"'
+
+
+def test_hook_gives_the_test_command_and_folder_to_the_before_command(tmp_path):
+    replay = _replay()
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    replay._hook(gate("before", log), "--before-tests", None, "python -m pytest tests/test_a.py", tmp_path)
+    assert log.read_text().splitlines() == ["before python -m pytest tests/test_a.py pid="]
+
+
+def _gated_project(tmp_path, gate, log, before="before", after="after"):
+    replay = _replay()
+    import os
+    (tmp_path / "proj" / "tests").mkdir(parents=True)
+    (tmp_path / "proj" / "tests" / "test_a.py").write_text(
+        f"def test_a():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "REPLAY_"))}
+    return replay.gate_env(base, tmp_path / "test-gate", gate(before, log), gate(after, log))
+
+
+def test_gate_env_wraps_an_agents_pytest_run_in_before_and_after(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert "-m pytest" in lines[0] and "tests/test_a.py" in lines[0], lines
+    assert lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
+
+
+def test_gate_env_stops_an_agents_pytest_run_the_before_command_refuses(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log, before="refuse")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "this test run was not started: no turn for you" in r.stdout + r.stderr
+    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["refuse"]
+
+
+def test_gate_env_waits_once_for_an_xdist_run_not_per_worker(tmp_path):
+    pytest.importorskip("xdist")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    (tmp_path / "proj" / "tests" / "test_b.py").write_text(
+        f"def test_b():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "tests"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    words = [ln.split(" ")[0] for ln in log.read_text().splitlines()]
+    assert words[0] == "before" and words[-1] == "after" and sorted(words[1:-1]) == ["test", "test"], words
+
+
+def test_gate_env_keeps_the_turn_through_a_nested_in_process_pytest_run(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    (tmp_path / "proj" / "tests" / "test_a.py").write_text(
+        "import os\n\nimport pytest\n\n\n"
+        "def test_a(tmp_path):\n"
+        "    (tmp_path / 'test_inner.py').write_text('def test_i():\\n    pass\\n')\n"
+        "    assert pytest.main(['-q', '-p', 'no:cacheprovider', str(tmp_path / 'test_inner.py')]) == 0\n"
+        f"    open(r'{log}', 'a').write('outer-after-inner ' + os.environ.get('REPLAY_GATE_HELD', '-') + '\\n')\n",
+        encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "outer-after-inner", "after"], lines
+    assert lines[1] == "outer-after-inner 1", lines
+
+
+def test_run_timeout_names_a_process_it_was_refused_to_end(tmp_path, monkeypatch):
+    replay = _replay()
+    real = replay.kill_tree
+    monkeypatch.setattr(replay, "kill_tree", lambda pid: (real(pid), ["stuck.exe(123)"])[1])
+    monkeypatch.setattr(replay, "DRAIN_S", 5)
+    r = replay._run([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, None, 2)
+    assert r.returncode == 124
+    assert "its process tree was killed, except stuck.exe(123) (access denied)" in r.stdout, r.stdout
+
+
+def _unittest_project(tmp_path, log, main=False):
+    (tmp_path / "proj" / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "proj" / "tests" / "test_u.py").write_text(
+        "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_u(self):\n"
+        f"        open(r'{log}', 'a').write('test\\n')\n"
+        + ("\n\nif __name__ == '__main__':\n    unittest.main()\n" if main else ""), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["-m unittest", "unittest.main()"])
+def test_gate_env_wraps_a_unittest_run_in_before_and_after(tmp_path, how):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    _unittest_project(tmp_path, log, main=how == "unittest.main()")
+    argv = ["-m", "unittest", "tests.test_u"] if how == "-m unittest" else ["tests/test_u.py"]
+    r = subprocess.run([sys.executable, *argv], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
+
+
+def test_gate_env_stops_a_unittest_run_the_before_command_refuses(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log, before="refuse")
+    _unittest_project(tmp_path, log)
+    r = subprocess.run([sys.executable, "-m", "unittest", "tests.test_u"], cwd=tmp_path / "proj", env=env,
+                       capture_output=True, text=True, creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 5 and "this test run was not started: no turn for you" in r.stderr, r.stderr
+    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["refuse"]
+
+
+def test_gate_env_wraps_a_js_test_runner_once_and_not_its_workers(tmp_path):
+    import shutil
+    if not shutil.which("node"):
+        pytest.skip("node is not on PATH")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    runner = tmp_path / "proj" / "node_modules" / "jest" / "bin" / "jest.js"
+    runner.parent.mkdir(parents=True)
+    worker = tmp_path / "proj" / "node_modules" / "jest-worker" / "worker.js"
+    worker.parent.mkdir(parents=True)
+    worker.write_text(f"require('fs').appendFileSync({json.dumps(str(log))}, 'test\\n');\n", encoding="utf-8")
+    runner.write_text(f"require('child_process').spawnSync(process.execPath, [{json.dumps(str(worker))}], "
+                      "{stdio: 'inherit'});\n", encoding="utf-8")
+    r = subprocess.run(["node", str(runner)], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert "jest.js" in lines[0], lines
+
+
+@pytest.mark.parametrize("kind", ["pytest", "unittest", "node"])
+def test_gate_env_logs_each_run_and_warns_when_the_after_command_fails(tmp_path, kind):
+    import shutil
+    if kind == "node" and not shutil.which("node"):
+        pytest.skip("node is not on PATH")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log, after="afterfail")
+    if kind == "unittest":
+        _unittest_project(tmp_path, log)
+        cmd = [sys.executable, "-m", "unittest", "tests.test_u"]
+    elif kind == "node":
+        (tmp_path / "proj" / "a.test.mjs").write_text("import test from 'node:test';\ntest('a', () => {});\n",
+                                                      encoding="utf-8")
+        cmd = ["node", "--test", str(tmp_path / "proj" / "a.test.mjs")]
+    else:
+        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"]
+    r = subprocess.run(cmd, cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = (tmp_path / "test-gate" / "gate.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and lines[0].startswith("before exit 0: "), lines
+    assert lines[1] == f"WARNING: --after-tests exited 4 after a {'node test' if kind == 'node' else kind} run", lines
+
+
+def test_one_attempt_reports_gated_runs_and_gate_warnings(tmp_path, monkeypatch):
+    replay = _replay()
+    monkeypatch.setattr(replay, "_hook", lambda *a, **k: None)
+
+    class Proc:
+        pid = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def start(cmd, **kw):
+        with open(kw["env"]["REPLAY_GATE_LOG"], "a", encoding="utf-8") as f:
+            f.write("before exit 0: python -m pytest tests/test_a.py\n"
+                    "WARNING: --after-tests exited 4 after a pytest run\n")
+        return Proc(), replay._TreeWatch(0)
+    monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(replay, "_start", start)
+    monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, work, args, base_env, log, record: record)
+    task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
+    args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="claude", mode="full", limit=10,
+                           claude_cmd="claude.exe", model_file=None, before_tests="take", after_tests="give")
+    import io
+    log = io.StringIO()
+    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, log)
+    assert r["gated_runs"] == 1 and r["gate_warnings"] == ["WARNING: --after-tests exited 4 after a pytest run"], r
+    assert "WARNING: --after-tests exited 4 after a pytest run (pr 7 run 1" in log.getvalue()
+
+
+def test_gate_env_wraps_a_node_test_run_once(tmp_path):
+    import shutil
+    if not shutil.which("node"):
+        pytest.skip("node is not on PATH")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    t = tmp_path / "proj" / "a.test.mjs"
+    t.write_text("import fs from 'node:fs';\nimport test from 'node:test';\n"
+                 f"test('a', () => {{ fs.appendFileSync({json.dumps(str(log))}, 'test\\n'); }});\n", encoding="utf-8")
+    r = subprocess.run(["node", "--test", str(t)], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert "--test" in lines[0] and lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
 
 
 def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tmp_path, monkeypatch):
@@ -315,6 +543,92 @@ def test_judge_passes_a_fix_with_its_own_test_once_reviewed(tmp_path, monkeypatc
     assert "x + x" in patch and "+    assert double(3) == 6" in patch and ".venv" not in patch
     assert not (jd / "judged").exists() and not (jd / "reverted").exists()
     assert "Make double right." in (jd / "review-brief.md").read_text(encoding="utf-8")
+
+
+def test_judge_records_the_review_command_and_the_reviewer_it_names(tmp_path, monkeypatch):
+    replay = _replay()
+    review = f'"{sys.executable}" -c "print(\'reviewer: model=m1 prompt-sha256=abc\'); print(\'VERDICT: CLEAN\')"'
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, review_cmd=review)
+    got = report["checks"]["review"]
+    assert got["pass"] is True and got["cmd"] == review and got["reviewer"] == "reviewer: model=m1 prompt-sha256=abc"
+
+
+def test_judge_own_check_does_not_count_a_test_that_only_fails_to_import_without_the_fix(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def own_test_imports_a_new_helper(result):
+        (result / "tests" / "test_own.py").write_text("from pkg.extra import thing\n\n\ndef test_own():\n"
+                                                      "    assert thing() == 1\n", encoding="utf-8")
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=False, extra="def thing():\n    return 1\n",
+                        mutate=own_test_imports_a_new_helper)
+    own = report["checks"]["own"]
+    assert own["with_change"] == {"tests/test_own.py": "passed"}, own
+    assert own["without_change"] == {"tests/test_own.py": "failed"}, own
+    assert own["without_change_kind"] == {"tests/test_own.py": "import"}, own
+    assert own["pass"] is False
+
+
+def test_judge_own_check_counts_a_test_that_fails_on_a_check_without_the_fix(tmp_path, monkeypatch):
+    replay = _replay()
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True)
+    own = report["checks"]["own"]
+    assert own["without_change_kind"] == {"tests/test_own.py": "assertion"} and own["pass"] is True, own
+
+
+def test_junit_failure_kinds_tells_a_missing_import_from_a_failed_check(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_gone.py").write_text("import no_such_module_xyz\n\n\ndef test_a():\n    pass\n",
+                                                     encoding="utf-8")
+    (tmp_path / "tests" / "test_inside.py").write_text(
+        "def test_a():\n    from os import no_such_name_xyz\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_check.py").write_text("def test_a():\n    assert 1 == 2\n", encoding="utf-8")
+    import io
+    import os
+    kinds: dict = {}
+    got = replay.run_tests(tmp_path, ["tests/test_gone.py", "tests/test_inside.py", "tests/test_check.py"],
+                           dict(os.environ), log=io.StringIO(), kinds=kinds)
+    assert got == {"tests/test_gone.py": "failed", "tests/test_inside.py": "failed", "tests/test_check.py": "failed"}
+    assert kinds == {"tests/test_gone.py": "import", "tests/test_inside.py": "import",
+                     "tests/test_check.py": "assertion"}, kinds
+
+
+def test_summary_counts_hidden_passes_apart_from_passes(tmp_path, monkeypatch):
+    replay = _replay()
+    _summary_exit(replay, monkeypatch, tmp_path, [{"pass": False, "checks": {"hidden": True, "own": False}},
+                                                 {"pass": True, "checks": {"hidden": True, "own": True}}])
+    summary = json.loads((tmp_path / "w" / "replay-state" / "summary.json").read_text(encoding="utf-8"))
+    assert (summary["tasks"]["7"]["passed"], summary["tasks"]["7"]["hidden_passed"]) == (1, 2), summary
+
+
+def _review_module():
+    sys.path.insert(0, str(SCEN))
+    try:
+        import replay_review
+    finally:
+        sys.path.remove(str(SCEN))
+    return replay_review
+
+
+@pytest.mark.parametrize("answer,code", [("all good\nVERDICT: CLEAN", 0), ("bug at a.py:3\nVERDICT: DEFECTS", 1),
+                                         ("no verdict", 2)])
+def test_replay_review_exit_code_follows_the_last_verdict_and_names_model_and_prompt(tmp_path, monkeypatch, capsys,
+                                                                                    answer, code):
+    review = _review_module()
+    calls = []
+
+    def fake(claude, model):
+        calls.append(model)
+        return [sys.executable, "-c", f"import json; print(json.dumps({{'result': {answer!r}}}))"]
+    monkeypatch.setattr(review, "command", fake)
+    monkeypatch.setenv("REVIEW_DIR", str(tmp_path))
+    assert review.main(["--claude", "claude"]) == code
+    out = capsys.readouterr().out
+    import hashlib
+    assert out.splitlines()[0] == (f"reviewer: model={review.MODEL} "
+                                   f"prompt-sha256={hashlib.sha256(review.PROMPT.encode()).hexdigest()[:16]}")
+    assert calls == [review.MODEL] * (2 if code == 2 else 1)
 
 
 def test_judge_owes_a_review_without_a_reviewer(tmp_path, monkeypatch):
@@ -525,7 +839,7 @@ def test_judge_reads_a_rename_the_agent_committed_and_puts_the_old_file_back(tmp
         (result / "pkg" / "calc.py").rename(result / "pkg" / "maths.py")
         (result / "pkg" / "maths.py").write_text("def double(x):\n    return x + x\n", encoding="utf-8")
         (result / "pkg" / "calc.py").write_text("from pkg.maths import double\n", encoding="utf-8")
-        (result / "tests" / "test_own.py").write_text("from pkg.maths import double\n\n\ndef test_own():\n"
+        (result / "tests" / "test_own.py").write_text("from pkg.calc import double\n\n\ndef test_own():\n"
                                                       "    assert double(3) == 6\n", encoding="utf-8")
         _commit_all(result, "agent")
     report, jd = _judged(replay, tmp_path, monkeypatch, fix=False, test=False, mutate=rename)
@@ -773,7 +1087,7 @@ def test_hook_that_cannot_be_parsed_cannot_start(monkeypatch):
         replay._hook("x", "--before-tests")
 
 
-def _attempt(replay, tmp_path, monkeypatch, agent):
+def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, **extra):
     seen = {}
 
     class Proc:
@@ -796,10 +1110,35 @@ def _attempt(replay, tmp_path, monkeypatch, agent):
     monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, *a, **k: {"run_dir": run_dir})
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent=agent, mode="full", limit=10,
-                           claude_cmd="claude.exe", model_file=tmp_path / "m.gguf")
+                           claude_cmd="claude.exe", model_file=tmp_path / "m.gguf",
+                           **{"before_tests": None, "after_tests": None, **extra})
     import io
     r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
-    return seen, r["run_dir"]
+    return (seen, r) if whole else (seen, r["run_dir"])
+
+
+def test_one_attempt_that_left_a_process_it_could_not_end_is_errored_and_names_it(tmp_path, monkeypatch):
+    replay = _replay()
+    monkeypatch.setattr(replay._TreeWatch, "end", lambda self: ["node.exe(5) NOT ENDED: access denied", "git.exe(6)"])
+    _, r = _attempt(replay, tmp_path, monkeypatch, "claude", whole=True)
+    assert r["errored"] and r["left_running"] == ["node.exe(5) NOT ENDED: access denied"], r
+    assert "run_dir" not in r and r["pass"] is False
+
+
+@pytest.mark.parametrize("agent", ["coder", "claude"])
+def test_one_attempt_gates_the_agents_test_runs_and_gives_back_the_turn_after_it(tmp_path, monkeypatch, agent):
+    import os
+    replay = _replay()
+    hooks = []
+    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None, tests="", cwd=None: hooks.append((cmd, what)))
+    seen, run_dir = _attempt(replay, tmp_path, monkeypatch, agent, before_tests="take", after_tests="give")
+    env = seen["env"]
+    assert env["REPLAY_GATE_BEFORE"] == "take" and env["REPLAY_GATE_AFTER"] == "give"
+    assert "replay_test_gate" in env["PYTEST_PLUGINS"].split(",")
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(run_dir / "test-gate")
+    assert (run_dir / "test-gate" / "replay_test_gate.py").is_file()
+    assert (run_dir / "test-gate" / "replay_test_gate.cjs").as_posix() in env["NODE_OPTIONS"]
+    assert hooks == [("give", "--after-tests")]
 
 
 def test_one_attempt_starts_the_coder_outside_the_checkout(tmp_path, monkeypatch):
@@ -1308,7 +1647,7 @@ def test_one_attempt_ends_the_agent_when_the_runner_is_interrupted(tmp_path, mon
     monkeypatch.setattr(replay, "kill_tree", killed.append)
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="coder", mode="full", limit=10,
-                           claude_cmd=None, model_file=tmp_path / "m.gguf")
+                           claude_cmd=None, model_file=tmp_path / "m.gguf", before_tests=None, after_tests=None)
     import io
     with pytest.raises(KeyboardInterrupt):
         replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
