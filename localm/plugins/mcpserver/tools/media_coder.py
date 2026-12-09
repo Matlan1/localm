@@ -17,6 +17,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from localm import pathsafe
 from localm.pathsafe import is_unc_or_device_path
@@ -255,10 +256,10 @@ class _CoderJob:
     """A coder task started by start_coder_task. ``cancel`` is set to give it
     up; ``ended`` is set once its result is in. Thread-safe."""
 
-    def __init__(self, job_id: str, run: _CoderRun) -> None:
+    def __init__(self, job_id: str, task: str) -> None:
         self.id = job_id
-        self.task = run.task
-        self._agent = run.agent
+        self.task = task
+        self._agent = None
         self._turns = 0
         self.started_at = time.monotonic()
         self._ended_at: float | None = None
@@ -273,12 +274,18 @@ class _CoderJob:
         with self._lock:
             self._progress = text
 
+    def attach(self, agent) -> None:
+        """The task's agent, once it is built; its turns count from then on."""
+        with self._lock:
+            self._agent = agent
+
     def finish(self, text: str, is_error: bool) -> None:
         """Record the result and let go of the agent."""
         with self._lock:
             self._text = text
             self.is_error = is_error
-            self._turns = self._agent.turns
+            if self._agent is not None:
+                self._turns = self._agent.turns
             self._agent = None
             self._ended_at = time.monotonic()
         self.ended.set()
@@ -325,7 +332,7 @@ class _CoderJobs:
         self._lock = threading.Lock()
         self._jobs: dict[str, _CoderJob] = {}
 
-    def add(self, run: _CoderRun) -> _CoderJob:
+    def add(self, task: str) -> _CoderJob:
         with self._lock:
             ended = [j for j in self._jobs.values() if j.ended.is_set()]
             for old in ended[:max(0, len(ended) - _KEPT_ENDED_JOBS + 1)]:
@@ -333,7 +340,7 @@ class _CoderJobs:
             job_id = secrets.token_hex(4)
             while job_id in self._jobs:
                 job_id = secrets.token_hex(4)
-            job = self._jobs[job_id] = _CoderJob(job_id, run)
+            job = self._jobs[job_id] = _CoderJob(job_id, task)
         return job
 
     def get(self, job_id: str):
@@ -514,10 +521,10 @@ def build(engines: EngineCache, coder_shell: bool = False,
                         "stops; copy it, or pass output_path, to keep it.")
         return _text_result(message, is_error=not ok)
 
-    def _prepare_coder_run(args: dict):
-        """Check *args*, pick and pin the engine and build the agent for one
-        coder task. Returns ``(run, None)``, or ``(None, error_result)`` when
-        the task cannot start; on that path nothing stays pinned."""
+    def _check_coder_args(args: dict):
+        """Check *args* of one coder task without loading anything. Returns
+        ``(checked, None)``, or ``(None, error_result)``; *checked* is what
+        :func:`_load_coder_run` takes."""
         task = args.get("task", "")
         if not task:
             return None, _text_result("'task' is required", is_error=True)
@@ -545,7 +552,6 @@ def build(engines: EngineCache, coder_shell: bool = False,
         # coder task, and no per-project server is spawned. The project's own
         # .localcoder/config.toml is honoured exactly as `localm coder` does.
         from localm.plugins.coder import runner as coder_runner
-        from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
         from localm.plugins.coder.project_config import ProjectConfigUnreadable
 
         work_dir = cwd_path.resolve()
@@ -579,9 +585,21 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     "'timeout_seconds' must be a number of seconds, or 0 for no "
                     "time limit", is_error=True)
             timeout = float(timeout) or None
-        # One deadline for the whole call: the model load and the agent's
-        # construction below spend from the same budget as the run.
+        # One deadline for the whole task: the model load and the agent's
+        # construction spend from the same budget as the run.
         started = time.monotonic()
+        return SimpleNamespace(task=task, work_dir=work_dir, cfg=cfg, timeout=timeout,
+                               started=started), None
+
+    def _load_coder_run(checked):
+        """Pick and pin the engine and build the agent for *checked* (from
+        :func:`_check_coder_args`). Returns ``(run, None)``, or
+        ``(None, error_result)`` when the task cannot start; on that path
+        nothing stays pinned."""
+        from localm.plugins.coder import runner as coder_runner
+        from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
+        task, work_dir, cfg = checked.task, checked.work_dir, checked.cfg
+        timeout, started = checked.timeout, checked.started
 
         # A model name from the client or the project config is registry-gated
         # by resolve_model; the operator's own --model default is the only path
@@ -662,6 +680,13 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 is_error=True)
         return run, None
 
+    def _prepare_coder_run(args: dict):
+        """:func:`_check_coder_args`, then :func:`_load_coder_run`."""
+        checked, error = _check_coder_args(args)
+        if error is not None:
+            return None, error
+        return _load_coder_run(checked)
+
     def _execute(run: _CoderRun, cancel, tick=None):
         """Run *run* to its end, its timeout or *cancel*; the result text and
         whether it is an error."""
@@ -715,14 +740,33 @@ def build(engines: EngineCache, coder_shell: bool = False,
     _srv.on_shutdown(jobs.cancel_all)
 
     def start_coder_task(args: dict) -> dict:
-        run, error = _prepare_coder_run(args)
+        checked, error = _check_coder_args(args)
         if error is not None:
             return error
-        job = jobs.add(run)
-        run.agent.report_progress = True
-        run.agent.progress_sink = job.note_progress
+        job = jobs.add(checked.task)
+        job.note_progress("loading the model")
 
         def _work() -> None:
+            try:
+                run, error = _load_coder_run(checked)
+            except Exception as e:
+                job.finish(f"coder task failed to start: {e}", True)
+                return
+            if error is not None:
+                job.finish(error["content"][0]["text"], True)
+                return
+            if job.cancel.is_set():
+                try:
+                    with _quiet_stdout():
+                        from localm.plugins.coder import runner as coder_runner
+                        coder_runner.finish_agent(run.agent)
+                finally:
+                    run.release()
+                job.finish("coder task cancelled by the caller before it started", True)
+                return
+            job.attach(run.agent)
+            run.agent.report_progress = True
+            run.agent.progress_sink = job.note_progress
             text, is_error = _execute(run, job.cancel)
             job.finish(text, is_error)
 
@@ -731,17 +775,11 @@ def build(engines: EngineCache, coder_shell: bool = False,
                              daemon=True).start()
         except Exception as e:
             jobs.drop(job.id)
-            try:
-                with _quiet_stdout():
-                    from localm.plugins.coder import runner as coder_runner
-                    coder_runner.finish_agent(run.agent)
-            finally:
-                run.release()
             return _text_result(f"coder task failed to start: {e}", is_error=True)
         return _text_result(
             f"Started coder task {job.id}. Ask coder_task_status with task_id "
             f"\"{job.id}\" for its progress and, once it has ended, its result; "
-            "cancel_coder_task stops it.")
+            "cancel_coder_task stops it. Loading the model counts as part of the task.")
 
     def coder_task_status(args: dict) -> dict:
         task_id = args.get("task_id")

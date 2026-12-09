@@ -1520,6 +1520,30 @@ class MCPStdioServer:
         _log("stdin closed - shutting down")
 
 
+def _private_stdin():
+    """The protocol's input: a non-inheritable copy of stdin, with the
+    process's own stdin (fd 0, and the standard input handle on Windows)
+    pointed at the null device. A child process (a model worker, a coder
+    tool's command) then inherits the null device, never the protocol pipe:
+    on Windows a child that inherits a pipe another thread is reading from
+    hangs at startup until that read returns. Returns ``sys.stdin`` itself,
+    with a warning, when it has no file descriptor to copy."""
+    import os
+    try:
+        fd = os.dup(sys.stdin.fileno())
+    except (AttributeError, OSError, ValueError) as e:
+        _log(f"warning: stdin could not be copied ({e}); a child process started "
+             "while the server waits for input may hang until the next message")
+        return sys.stdin
+    null = os.open(os.devnull, os.O_RDONLY)
+    try:
+        os.dup2(null, 0)
+    finally:
+        os.close(null)
+    return open(fd, encoding=getattr(sys.stdin, "encoding", None) or "utf-8",
+                errors="replace")
+
+
 def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
                  enable_coder: bool = True, enable_memory: bool = True,
                  enable_memory_write: bool = False,
@@ -1543,8 +1567,9 @@ def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
     sys.stdout = sys.stderr
     from localm.vram import register_embedder_evictor
     unregister_evictor = register_embedder_evictor(engines.evict_for_embedder)
+    protocol_in = _private_stdin()
     try:
-        server.run_stdio(stdout=protocol_out)
+        server.run_stdio(stdin=protocol_in, stdout=protocol_out)
     finally:
         _run_shutdown_hooks()
         unregister_evictor()

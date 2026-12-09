@@ -217,3 +217,56 @@ def test_a_cancel_that_arrives_before_its_call_is_handled_still_applies(tmp_path
     assert engines._engines["stub-model"].calls == []
     again = _call(server, "coder_task_status", {}, mid=7)
     assert again["isError"] is False
+
+
+_CHILD_WHILE_READING = r"""
+import subprocess, sys, threading
+from localm.plugins.mcpserver.server import _private_stdin
+src = _private_stdin()
+threading.Thread(target=src.readline, daemon=True).start()
+import time; time.sleep(0.5)
+subprocess.run([sys.executable, "-c", "pass"], timeout=20)
+print("child started", flush=True)
+"""
+
+
+def test_a_child_process_starts_while_the_server_waits_for_input():
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", _CHILD_WHILE_READING],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        out = proc.stdout.readline()
+        assert "child started" in out, proc.stderr.read() if proc.poll() is not None else out
+    finally:
+        proc.stdin.close()
+        proc.wait(30)
+
+
+def test_start_coder_task_returns_before_the_model_is_loaded(tmp_path, monkeypatch,
+                                                             no_project_scan):
+    from localm.plugins.mcpserver.server import EngineCache
+    real_get = EngineCache.get
+    loading = threading.Event()
+    release = threading.Event()
+
+    def slow_get(self, requested):
+        loading.set()
+        release.wait(20)
+        return real_get(self, requested)
+
+    monkeypatch.setattr(EngineCache, "get", slow_get)
+    server, _ = _coder_server(_scripted_engine_factory(["finished"]))
+    started = time.monotonic()
+    try:
+        task_id = _started_id(_call(server, "start_coder_task",
+                                    {"task": "t", "cwd": str(_project(tmp_path))}))
+        assert time.monotonic() - started < 2.0
+        assert loading.wait(10)
+        status = _text(_call(server, "coder_task_status", {"task_id": task_id}))
+        assert f"Coder task {task_id}: running" in status and "loading the model" in status
+    finally:
+        release.set()
+    done = _text(_call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20}))
+    assert f"Coder task {task_id}: done" in done and "finished" in done, done
