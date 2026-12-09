@@ -110,7 +110,7 @@ def test_every_provision_later_hint_uses_the_offered_list():
 # ------------------------------ plugin picker ------------------------------ #
 
 def _plugin_block() -> str:
-    return _block('if [ "$LOCALM_BIN_OK" = 1 ] && [ "$YES" = 1 ]; then\n', "\nfi\n")
+    return _block("PLUGINS_OK=1\n", "\nfi\n")
 
 
 @pytest.mark.parametrize("yes, expected", [
@@ -132,7 +132,8 @@ def test_a_failed_plugin_step_does_not_stop_setup(tmp_path):
     _mark_executable(stub)
     out = _run('say() { printf "%s\\n" "$*"; }\nYES=1\nLOCALM_BIN_OK=1\n'
                + _plugin_block(), tmp_path).stdout
-    assert "[!] Skipped - choose later with:  .venv/bin/localm plugin setup" in out
+    assert ("[!] The optional features did not finish installing. Finish them any time "
+            "with:  .venv/bin/localm plugin setup") in out
 
 
 # ------------------------ launcher and menu entry -------------------------- #

@@ -216,6 +216,74 @@ def test_the_reviewed_text_is_sent_with_its_type(open_mode, monkeypatch, kind):
                      "body": _expected("An idea", "An idea").split("\n\n---\n")[0]}]
 
 
+# --- editing on review ---------------------------------------------------
+
+_FOOTER = (f"For the localm maintainer ({bugreport.MAINTAINER_EMAIL}). "
+           "You can edit anything above before sending.")
+
+
+@pytest.mark.parametrize("kind", ["feedback", "suggestion"])
+def test_an_edited_text_is_saved_as_edited_and_sent(open_mode, monkeypatch, kind):
+    sent = _fake_server(monkeypatch)
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        first = _post(c, app, {"kind": kind, "text": "An idea"}).json()
+        edited = first["report_markdown"].replace("An idea", "A better idea", 1) + "\nOne more line.\n"
+        r = _post(c, app, {"kind": kind, "text": edited, "edited": True})
+        assert r.status_code == 200, r.text
+        second = r.json()
+        assert second["text_changed"] is False
+        assert second["filename"] != first["filename"]
+        send = _post(c, app, {"filename": second["filename"], "sha256": second["report_sha256"]},
+                     path="/api/bug-report/send")
+    assert send.json()["uploaded"] is True, send.text
+    body = f"# A better idea\n\nAn idea\n\nlocalm {read_version()}\n\nOne more line."
+    assert sent == [{"title": "A better idea", "type": kind, "body": body}]
+    assert second["report_markdown"] == f"{body}\n\n---\n{_FOOTER}\n"
+
+
+def test_an_edited_text_without_its_note_gets_it_back(open_mode):
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        r = _post(c, app, {"kind": "feedback", "text": "# Mine\n\nall mine\n", "edited": True})
+    assert r.json()["text_changed"] is False
+    (path,) = _saved()
+    assert path.read_text(encoding="utf-8") == f"# Mine\n\nall mine\n\n---\n{_FOOTER}\n"
+
+
+def test_a_secret_added_while_editing_is_scrubbed_and_reported(open_mode, monkeypatch):
+    sent = _fake_server(monkeypatch)
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        r = _post(c, app, {"kind": "feedback", "edited": True,
+                           "text": "# Idea\n\nkey sk-" + "Arch08OpenAiKey0123456789\n"})
+    data = r.json()
+    assert data["text_changed"] is True
+    assert "sk-Arch08" not in data["report_markdown"]
+    assert "sk-Arch08" not in _saved()[0].read_text(encoding="utf-8")
+    assert sent == []
+
+
+def test_an_edited_text_from_another_caller_is_path_scrubbed_and_reported(open_mode, monkeypatch):
+    from localm.inference import http_server
+    monkeypatch.setattr(http_server, "path_formatter",
+                        lambda request: lambda value: str(value).replace("SECRETPATH", "<path>"))
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        r = _post(c, app, {"kind": "feedback", "edited": True, "text": "# Why\n\nSECRETPATH"})
+    assert r.json()["text_changed"] is True
+    assert _saved()[0].read_text(encoding="utf-8") == f"# Why\n\n<path>\n\n---\n{_FOOTER}\n"
+
+
+@pytest.mark.parametrize("text", ["  ", f"\n\n---\n{_FOOTER}\n", "\ufeff", 5, None])
+def test_an_empty_edited_text_is_refused_and_saves_nothing(open_mode, text):
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        r = _post(c, app, {"kind": "feedback", "edited": True, "text": text})
+    assert r.status_code == 400, r.text
+    assert _saved() == []
+
+
 def test_a_bug_report_is_sent_without_a_type(open_mode, monkeypatch):
     sent = _fake_server(monkeypatch)
     app = create_app(_engine())

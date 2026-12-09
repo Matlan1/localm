@@ -80,6 +80,8 @@ def test_every_known_site_uses_the_double_caret_escape(bat):
         'echo  [^^!] Type a number from 1 to %~2.',
         'echo  [^^!] uv was not installed under .\\.uv, so Portable cannot go on (another uv on',
         'setup-done . || echo  [^^!] Setup goes on. Run it again to end the interrupted update.',
+        'if "%PLUGINS_OK%"=="0" echo  [^^!] The optional features did not finish installing. Finish them later with:',
+        'if "%PLUGINS_OK%"=="0" echo  [^^!] The optional features did not finish installing. Finish them any time with:',
     ]
     for site in sites:
         assert site in bat, site
