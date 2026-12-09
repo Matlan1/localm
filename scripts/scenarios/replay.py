@@ -1950,7 +1950,8 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     if args.agent == "coder":
         env = dict(env, LOCALM_HOME=str(home), LOCALM_DEBUG="1")
         cmd = [sys.executable, "-m", "localm", "coder", "-c", str(folder), "-m", MODEL_NAME, "--pin-model",
-               "--ci", "--yes", "--mode", args.mode, "--output-format", "jsonl", task.text]
+               "--ci", "--yes", "--max-turns", "0", "--mode", args.mode, "--output-format", "jsonl",
+               task.text]
         out_name, cwd = "events.jsonl", run_dir
     else:
         empty_mcp = run_dir / "mcp-empty.json"

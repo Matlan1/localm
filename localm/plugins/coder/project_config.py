@@ -8,7 +8,7 @@ Values are merged under CLI options - CLI flags always win.
 Supported keys
 --------------
 model           = "gemma4-4b"
-max_turns       = 20
+max_turns       = 20                      # turns per task; 0 is no turn limit
 auto_approve    = false
 always_confirm  = ["run_shell", "run_shell_background"]  # prompt even under auto_approve
 memory_file     = ".localcoder/memory.md" # replaces the default memory search order;
@@ -168,6 +168,16 @@ def _load_with_trust(cwd: Path, trusted: bool | None):
               "seed", "verify", "diagnostics", "auto_allow_read_only_shell",
               "compaction_flush", "model_refs"}
     cfg = {k: v for k, v in raw.items() if k in _KNOWN}
+    if "max_turns" in cfg:
+        from .turn_limit import validate_max_turns
+        try:
+            cfg["max_turns"] = validate_max_turns(cfg["max_turns"])
+        except ValueError:
+            from localm.debuglog import logger
+            logger.warning(
+                "project config %s: max_turns must be a whole number, 0 for no "
+                "turn limit, got %r; using the default", path, cfg["max_turns"])
+            del cfg["max_turns"]
     if "repeat_penalty" in cfg:
         rp = cfg["repeat_penalty"]
         if (isinstance(rp, bool) or not isinstance(rp, (int, float))
