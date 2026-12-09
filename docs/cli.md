@@ -413,6 +413,18 @@ localm unload [MODEL] [--force] # free VRAM on the running server: all models, o
 
 `localm rm` only deletes the file when the last alias pointing at it is removed and the file lives in `<data dir>/models`; a model registered in place is only unregistered. The confirmation prompt states exactly what will happen. When the removal would delete the file, it also refuses while a running localm server that uses this data directory (whichever folder it serves) still has that file loaded - checked regardless of `--yes`, before the confirmation prompt, since this one-shot process shares no memory with a server and has to ask over HTTP; a server it cannot reach counts as "cannot rule it out", not as a green light. `localm unload` talks to the server serving the current directory (or `LOCALM_URL`); with no argument it unloads every model that is not busy with a request and stops the image, video and music runtimes no job is using; a model still busy after a short wait is left loaded and named in the output (exit code 1 when nothing could be unloaded for that reason). A named model that is still busy after the wait is left loaded and the command exits 1. `--force` stops the requests running on a busy model (the reply being written is cut off) and unloads it. A named model that is not loaded is a no-op.
 
+### Scan models for hidden data and poisoned chat templates
+
+```bash
+localm scan                     # every registered model
+localm scan MODEL|PATH [--deep] [-v] [--json]
+localm scan MODEL --sanitize [--chat-template-file FILE | --drop-chat-template]
+```
+
+A downloaded GGUF can carry more than weights: data after the last tensor, data in the alignment padding or behind zero-scale Q8_0 blocks, and a chat template that makes the model print a command for you to run or tells a tool-using agent to download and run a script. `localm scan` checks every GGUF part for those hiding places and lints every chat template (in the GGUF, or a Hugging Face folder's `tokenizer_config.json` and `chat_template.jinja`) for commands, downloads, file access, decompression and injected directives, including directives that only appear when a message contains a trigger phrase. It reads the file header, the padding and a sample of the Q8_0 data, never the whole file; `--deep` reads every Q8_0 block and all padding. It runs on its own after `localm pull` and `localm add`, and `localm doctor` reports every registered model.
+
+A scan that cannot check everything (for example a tensor type this localm does not know) says so and is never reported as clean. Exit code 1 means a finding or an incomplete scan. Nothing is changed unless you pass `--sanitize`, which writes `<name>.sanitized.gguf` beside the file: the same weights, nothing after the last tensor, zeroed padding, hidden Q8_0 data cleared. When the chat template is suspicious, the copy takes the reviewed template you pass with `--chat-template-file` (for example the original model's), or none with `--drop-chat-template`. Register the copy with `localm add` and remove the old entry with `localm rm`. See [Model safety](models.md#model-safety).
+
 ---
 
 ## Media generation

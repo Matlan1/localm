@@ -85,6 +85,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.inference.backends.hf import uses_transformers_classes as _uses_transformers_classes
         from localm.model_manager import model_packages as _mpk
         from localm.model_manager.registry import entry_is_reranker as _entry_is_reranker
+        from localm.model_manager import model_scan as _model_scan
         registry = load_registry()
         _hs.prune_removed_models(registry)
         current = active_model()
@@ -148,6 +149,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             packages: dict = {}
             # Names of the embedding-type rows that are rerankers.
             rerankers: set = set()
+            # The stored integrity-scan result per NAME, present only while the
+            # model's files still match it.
+            integrity: dict = {}
             # The per-row resolve() has exactly one consumer, the resident-model
             # identity comparison below, so it is skipped entirely when neither an
             # embedder nor a reranker is loaded.
@@ -171,6 +175,16 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 tool_use[_n] = _caps.model_tool_use_capability(_n, reg=registry)
                 if _m == "embedding" and _entry_is_reranker(_n, _e):
                     rerankers.add(_n)
+                rec = _model_scan.stored_result(_e, p)
+                if rec is not None:
+                    integrity[_n] = {
+                        "verdict": rec.get("verdict"),
+                        "findings": [f.get("message", "") for f in rec.get("findings") or []
+                                     if isinstance(f, dict)],
+                        "incomplete": list(rec.get("incomplete") or []),
+                        "sampled": list(rec.get("sampled") or []),
+                        "scanned_at": rec.get("scanned_at"),
+                    }
                 if p.is_dir():
                     if _uses_transformers_classes(str(p)):
                         own_code_off.add(_n)
@@ -199,11 +213,11 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 except (OSError, ValueError):
                     resolved[ep] = None
             return (sizes, mtimes, missing, resolved, resident_resolved, vision,
-                    context_len, tool_use, audio, packages, rerankers)
+                    context_len, tool_use, audio, packages, rerankers, integrity)
 
         (sizes, mtimes, missing_flags, resolved_paths, resident_resolved, vision_caps,
          context_lens, tool_caps, audio_caps, package_needs,
-         reranker_names) = await loop.run_in_executor(
+         reranker_names, integrity_results) = await loop.run_in_executor(
             get_plugin_executor(), _probe_rows)
 
         adapter_info, attached_to, resident = await loop.run_in_executor(
@@ -270,6 +284,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # Present only when the folder ships code that does not run.
             if name in own_code_off:
                 row_out["own_code_off"] = True
+            # Present only when a stored integrity scan matches the model's files.
+            if name in integrity_results:
+                row_out["integrity"] = integrity_results[name]
             if context_lens.get(name) is not None:
                 row_out["context_length"] = context_lens[name]
             if tool_caps.get(name) is not None:

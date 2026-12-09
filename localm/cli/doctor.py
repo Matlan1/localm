@@ -924,6 +924,46 @@ def _check_installed_parts() -> None:
                   "Installed parts > Repair)[/dim]")
 
 
+def _check_model_integrity() -> None:
+    """Scan every registered GGUF model and Hugging Face model folder for hidden
+    data and a poisoned chat template (``model_scan.scan_registered``; a stored
+    result whose files are unchanged is reused). A model with a finding is a
+    failure line, a scan that could not check everything a warning; models with
+    nothing found are summed up in one line."""
+    from rich.markup import escape
+    try:
+        from localm.model_manager import model_scan
+        rows = model_scan.scan_registered(use_stored=True)
+    except Exception as e:  # noqa: BLE001 - a check must not fail doctor; surface why.
+        console.print(f"  {_WARN_SYM}  could not scan the registered models for hidden data "
+                      f"[dim]({escape(str(e))})[/dim]")
+        return
+    ok = sampled = 0
+    for names, _path, rec in rows:
+        label = escape(", ".join(names))
+        verdict = rec.get("verdict")
+        if verdict == "findings":
+            first = (rec.get("findings") or [{}])[0].get("message", "")
+            _line(_FAIL_SYM, f"model {label}: the integrity scan found "
+                             f"{rec.get('finding_count', 1)} problem(s): {escape(first)}")
+            console.print(f"       [dim]details and what to do: localm scan {escape(names[0])}[/dim]")
+        elif verdict == "incomplete":
+            why = "; ".join(rec.get("incomplete") or [])
+            console.print(f"  {_WARN_SYM}  model {label}: the integrity scan could not check "
+                          f"everything [dim]({escape(why)})[/dim]")
+        else:
+            ok += 1
+            sampled += verdict == "sampled"
+    if rows and ok:
+        note = (f" [dim]({sampled} with part of the Q8_0 data sampled; localm scan --deep reads "
+                "it all)[/dim]" if sampled else "")
+        console.print(f"  {_OK_SYM}  model integrity: no hidden data or suspicious chat template "
+                      f"in {ok} model(s){note}")
+    elif not rows:
+        console.print(f"  {_HINT_SYM}  model integrity: no GGUF model or model folder is "
+                      "registered")
+
+
 @main.command()
 def doctor():
     """Check system requirements and report any issues.
@@ -949,6 +989,8 @@ def doctor():
         the voice extra is installed)
       - Every part of the install (the venv's install record and dependencies,
         the native runtime, the components) is at the installed localm version
+      - No registered model hides data in its file or carries a suspicious
+        chat template (see `localm scan`)
     Also surfaces a one-line discovery hint for the opt-in managed ComfyUI.
 
     Exits with code 1 when any line is a failure (a red cross); warnings
@@ -987,5 +1029,6 @@ def doctor():
     _check_managed_comfy()
     _check_components()
     _check_installed_parts()
+    _check_model_integrity()
     if _failures:
         sys.exit(1)

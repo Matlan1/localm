@@ -602,6 +602,8 @@ export async function refreshModelsPage() {
     if (m.expert_count > 0) {
       nameLine.appendChild(el("span", "moe-badge moe-confirmed", t(MOE_LABEL.confirmed)));
     }
+    const integrityBadge = integrityBadgeFor(m);
+    if (integrityBadge) nameLine.appendChild(integrityBadge);
     const visBadge = visionBadge(m.vision);
     if (visBadge) nameLine.appendChild(visBadge);
     for (const b of adapterBadgeSpecs(m)) {
@@ -1080,6 +1082,22 @@ const CAP_TITLE = { vision: "models.cap.visionTitle" };
  *  truthiness: the server sends true, false, or no key at all, and the absent
  *  case means the model's files could not be inspected. false and absent both
  *  render nothing. */
+// The stored integrity-scan result of a model row (row.integrity, present only
+// while it matches the model's files): a red badge when the scan found a
+// problem, an amber one when it could not check everything, none otherwise.
+// The title lists what was found and how to act on it.
+function integrityBadgeFor(m) {
+  const res = m.integrity;
+  if (!res || (res.verdict !== "findings" && res.verdict !== "incomplete")) return null;
+  const found = res.verdict === "findings";
+  const badge = el("span", "job-state " + (found ? "st-error" : "st-warn"),
+    t(found ? "models.integrity.findings" : "models.integrity.incomplete"));
+  const lines = found ? (res.findings || []) : (res.incomplete || []);
+  badge.title = lines.join("\n") + "\n\n" + t(found ? "models.integrity.findingsHint"
+    : "models.integrity.incompleteHint", { name: m.name });
+  return badge;
+}
+
 function visionBadge(v) {
   if (v !== true) return null;
   const badge = el("span", "cap-badge cap-vision", t(CAP_LABEL.vision));

@@ -1075,6 +1075,37 @@ def pull_model(
     type_is_hint: bool = False,
     allow_local: bool = True,
 ) -> bool:
+    """Download a model from HuggingFace or a URL, then scan it.
+
+    Takes the arguments and returns the value of :func:`_pull_model_unscanned`.
+    When *register* is True, every registry entry the pull created or changed
+    is scanned for hidden data and a poisoned chat template and the result is
+    shown and stored on the entry (``model_scan.scan_after_change``); a result
+    never changes what the pull returns."""
+    from . import model_scan
+    snapshot = model_scan.registry_snapshot() if register else None
+    ok = _pull_model_unscanned(
+        model_spec, name, expected_sha256=expected_sha256, redownload=redownload,
+        mmproj_spec=mmproj_spec, model_type=model_type, store=store, dest_dir=dest_dir,
+        register=register, type_is_hint=type_is_hint, allow_local=allow_local)
+    if snapshot is not None:
+        model_scan.scan_after_change(snapshot)
+    return ok
+
+
+def _pull_model_unscanned(
+    model_spec: str,
+    name: Optional[str] = None,
+    expected_sha256: Optional[str] = None,
+    redownload: bool = False,
+    mmproj_spec: Optional[str] = None,
+    model_type: str = "auto",
+    store: Optional[str] = None,
+    dest_dir: Optional[Path] = None,
+    register: bool = True,
+    type_is_hint: bool = False,
+    allow_local: bool = True,
+) -> bool:
     """Download a model from HuggingFace or a URL.
 
     Returns True on success or a benign no-op (already present / aliased /
