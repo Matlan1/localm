@@ -180,21 +180,14 @@ class TestRagResyncMarkupEscaping:
 class TestRagAddFailureMarkupEscaping:
     def test_failed_path_report_shows_bracketed_path_verbatim(
             self, runner, ragcli, tmp_path):
-        """A file with an unindexable suffix (.bin: binary/media/model weights)
-        is a real add_paths() failure, and _report_add_paths_result
-        (localm/cli/errors.py) prints its path and error message.
-
-        Passed as an EXPLICIT file path, not a folder to recurse: a folder walk
-        drops .bin via BLACKLISTED_SUFFIXES in Collection._expand() before
-        add_paths sees it, while an explicitly-named file goes through
-        _expand's `if p.is_file()` branch and reaches the UNINDEXABLE_SUFFIXES
-        check inside _add_paths_locked, which is what populates
-        result["failed"]."""
+        """A .docx that is not a valid archive is a real add_paths() failure, and
+        _report_add_paths_result (localm/cli/errors.py) prints its path and
+        error message."""
         d = tmp_path / "docs"
         d.mkdir()
-        bad_name = "firmware[legacy].bin"
+        bad_name = "firmware[legacy].docx"
         bad_file = d / bad_name
-        bad_file.write_bytes(b"\x00\x01\x02binary")
+        bad_file.write_bytes(b"PK\x03\x04 not a real archive")
 
         r = runner.invoke(ragcli.rag_group, ["add", "kb", str(bad_file)])
         assert r.exit_code == 1, r.output

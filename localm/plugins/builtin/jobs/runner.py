@@ -827,6 +827,11 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     for r in result["unavailable_roots"] + result["blocked_roots"]:
         out.append(f"skipped folder {r['root']}: {r['reason']} "
                    f"(nothing under it was indexed or flagged)")
+    not_indexed = result.get("not_indexed") or []
+    if not_indexed:
+        from localm.rag._store.types import not_indexed_summary
+        out.append(f"{len(not_indexed)} file(s) skipped, no text to index:")
+        out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
     if result["failed"]:
         out.append(f"{len(result['failed'])} file(s) failed:")
         out.extend(f"  {f['path']}: {f['error']}" for f in result["failed"][:10])

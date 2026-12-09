@@ -1090,6 +1090,25 @@ class TestAutoswitchModes:
         assert d.candidates == ()
         assert "tooly would answer if you switch" in d.describe()
 
+    def test_accepting_a_suggestion_answers_with_it_and_keeps_the_reason(self):
+        evicts = lambda names: {n: cr.Fit(cr.FIT_GPU, evicts_user=("plain",))  # noqa: E731
+                                for n in names}
+        asked = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY,
+                               mode="auto", fit=evicts)
+        assert (asked.resolved, asked.suggested) == ("plain", "tooly")
+        d = asked.accept_suggestion()
+        assert (d.resolved, d.routed, d.accepted, d.candidates, d.suggested) == (
+            "tooly", True, True, ("tooly",), None)
+        assert d.ask_reason == "loading it unloads plain"
+        assert d.describe() == ("routed plain -> tooly (tool_use=absent); used "
+                                "without asking: loading it unloads plain")
+
+    def test_accepting_changes_nothing_without_a_suggestion_or_when_pinned(self):
+        plain = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY, mode="auto")
+        assert plain.accept_suggestion() is plain
+        pinned = _rf.plan_route("plain", TOOLS, pinned=True, reg=TOOLS_ONLY, mode="ask")
+        assert pinned.accept_suggestion() is pinned
+
     def test_ask_has_no_suggestion_when_nothing_qualifies(self):
         reg = _reg(a={"tool_use": False}, b={"tool_use": False})
         d = _rf.plan_route("a", TOOLS, pinned=False, reg=reg, mode="ask")
