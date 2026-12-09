@@ -272,8 +272,11 @@ class TestLifecycle:
     def test_add_a_folder(self, base, folder):
         said = []
         c = Collection("kb", base=base).create()
-        res = c.add_paths([folder], on_progress=said.append)
+        res = c.add_paths([folder], on_progress=lambda t, **_: t and said.append(t))
         assert res == {"added": 2, "updated": 0, "skipped": 0, "failed": [],
+                       "not_indexed": [{
+                           "path": str((folder / "w.gguf").resolve()),
+                           "reason": "binary or unsupported format (.gguf)"}],
                        "not_found": [], "chunks": 2}
         rel = sorted(Path(d["path"]).relative_to(folder.resolve()).as_posix()
                      for d in c.docs())
@@ -299,24 +302,25 @@ class TestLifecycle:
         assert (res["updated"], res["skipped"]) == (1, 1)
         assert c.add_paths([folder], force=True)["updated"] == 2
 
-    def test_an_explicit_binary_pick_is_a_per_file_failure(self, base, folder):
+    def test_an_explicit_binary_pick_is_a_per_file_skip(self, base, folder):
         said = []
         c = Collection("kb", base=base).create()
         res = c.add_paths([folder / "w.gguf", folder / "a.txt"],
-                          on_progress=said.append)
+                          on_progress=lambda t, **_: t and said.append(t))
         assert res["added"] == 1
-        assert res["failed"] == [{
+        assert res["failed"] == []
+        assert res["not_indexed"] == [{
             "path": str((folder / "w.gguf").resolve()),
-            "error": "w.gguf: no extractable text (binary, media, or model weights)"}]
-        assert said[0] == ("skip w.gguf: no extractable text (binary, media, or "
-                           "model weights)")
+            "reason": "binary or unsupported format (.gguf)"}]
+        assert said[0] == "skip w.gguf: binary or unsupported format (.gguf)"
 
     def test_a_folder_with_nothing_indexable_still_records_its_root(self, base, tmp_path):
         empty = tmp_path / "empty"
         empty.mkdir()
         c = Collection("kb", base=base).create()
         assert c.add_paths([empty]) == {"added": 0, "updated": 0, "skipped": 0,
-                                        "failed": [], "not_found": [], "chunks": 0}
+                                        "failed": [], "not_indexed": [],
+                                        "not_found": [], "chunks": 0}
         assert Collection("kb", base=base).roots() == [str(empty.resolve())]
 
     def test_query_hybrid_and_lexical(self, base, folder):
@@ -366,9 +370,10 @@ class TestResync:
         (folder / "new.txt").write_text("cherry notes", encoding="utf-8")
         (folder / "a.txt").write_text("alpha turbine notes, edited", encoding="utf-8")
         (folder / "sub" / "b.md").unlink()
-        res = c.resync(on_progress=said.append)
+        res = c.resync(on_progress=lambda t, **_: t and said.append(t))
         assert sorted(res) == sorted([
-            "added", "updated", "skipped", "failed", "not_found", "chunks", "roots",
+            "added", "updated", "skipped", "failed", "not_indexed", "not_found",
+            "chunks", "roots",
             "unavailable_roots", "blocked_roots", "missing", "still_missing",
             "restored", "pruned", "missing_total", "vector_degrade_reason"])
         b_key = str((folder / "sub" / "b.md").resolve())

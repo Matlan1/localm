@@ -1043,6 +1043,10 @@ export const I18N_EN = {
   "picker.unsupported": "unsupported",
   "picker.up": "Up one level",
 
+  // ---- Job logs ----
+  "jobLog.hidden": "({count} earlier lines not shown)",
+  "jobLog.progress": "Progress: {done} of {total} ({pct}%)",
+
   // ---- Knowledge page ----
   "knowledge.addDocs": "add docs",
   "knowledge.addDocs.pickerConfirm": "Add",

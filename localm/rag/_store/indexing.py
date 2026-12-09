@@ -17,8 +17,8 @@ from localm.rag import store as _st
 
 from ..chunk import chunk_text
 from ..extract import (BLACKLISTED_SUFFIXES, UNINDEXABLE_SUFFIXES,
-                       ExtractError, classify_format, extract_text,
-                       is_secret_index_name)
+                       ExtractError, NoTextToIndex, binary_skip_reason,
+                       classify_format, extract_text, is_secret_index_name)
 from .confine import is_credential_path
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -111,14 +111,19 @@ class _CollectionIndexing:
 
     @staticmethod
     def _expand(paths: list,
-                policy: Optional[dict] = None) -> list[Path]:
+                policy: Optional[dict] = None,
+                not_indexed: Optional[list] = None) -> list[Path]:
         """Resolve files + recursive folder contents to indexable files.
 
         When *policy* is given, files that fail confinement (system paths,
         credential dirs, denied roots, symlinks escaping an allowed folder, or a
         model-weight / binary / credential FILE) are dropped by the confine loop
         below. With no policy (the CLI) only files under a credential folder
-        are dropped; other explicit picks are unfiltered."""
+        are dropped; other explicit picks are unfiltered.
+
+        A file a folder walk leaves out for its binary, media or model-weight
+        extension is appended to *not_indexed*, when given, as
+        ``{"path", "reason"}``. A secret file is left out without a record."""
         out: list[Path] = []
         for p in paths:
             p = Path(p).expanduser()
@@ -133,6 +138,12 @@ class _CollectionIndexing:
                             and not is_secret_index_name(f.name)
                             and not any(part in _SKIP_DIRS for part in f.parts)):
                         out.append(resolve_keeping_mapped_drive(f))
+                    elif (not_indexed is not None
+                            and f.suffix.lower() in UNINDEXABLE_SUFFIXES
+                            and not is_secret_index_name(f.name)):
+                        not_indexed.append({
+                            "path": str(f),
+                            "reason": binary_skip_reason(f.suffix.lower())})
         # de-dup, keep order
         seen: set = set()
         deduped = [p for p in out if not (p in seen or seen.add(p))]
@@ -204,34 +215,42 @@ class _CollectionIndexing:
         # the folder.
         roots_changed = self._record_roots(paths)
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
-        files = self._expand(paths, policy)
+        not_indexed: list = []
+        files = self._expand(paths, policy, not_indexed)
         if not files:
             if roots_changed:
                 self._save_meta()   # metadata only: this add indexed nothing
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
+                    "not_indexed": not_indexed,
                     "not_found": not_found, "chunks": len(self._chunks)}
 
         added = updated = skipped = 0
         meta_dirty = False
         failed: list = []
         embed_broken = embed_fn is None
+        n_total = len(files)
+
+        def _finished(n: int, text: str = "") -> None:
+            """Report file *n* of *n_total* done, whatever its outcome, with
+            *text* as its line."""
+            if on_progress is not None:
+                on_progress(text, phase="indexing", done=n, total=n_total,
+                            unit="files")
 
         for index, f in enumerate(files, 1):
             key = str(f)
-            # An EXPLICITLY-NAMED non-secret binary; a folder walk already filters
-            # these out in _expand, so only a direct pick reaches here. Reported as
-            # an ordinary per-file failure, the same shape an ExtractError below
-            # produces, and BEFORE stat/read_bytes.
+            # An EXPLICITLY-NAMED non-secret binary (a folder walk records these
+            # in _expand), skipped before stat/read_bytes.
             if f.suffix.lower() in UNINDEXABLE_SUFFIXES:
-                msg = (f"{f.name}: no extractable text (binary, media, or model "
-                       f"weights)")
-                failed.append({"path": key, "error": msg})
-                say(f"skip {msg}")
+                reason = binary_skip_reason(f.suffix.lower())
+                not_indexed.append({"path": key, "reason": reason})
+                _finished(index, f"skip {f.name}: {reason}")
                 continue
             try:
                 stat = f.stat()
             except OSError as e:
                 failed.append({"path": key, "error": str(e)})
+                _finished(index, f"failed {f.name}: {e}")
                 continue
             known = self._meta["docs"].get(key)
             # Size and content hash decide, not mtime: a same-size edit with an
@@ -242,6 +261,7 @@ class _CollectionIndexing:
                 digest = hashlib.sha256(f.read_bytes()).hexdigest()
             except OSError as e:
                 failed.append({"path": key, "error": str(e)})
+                _finished(index, f"failed {f.name}: {e}")
                 continue
             if not force and known \
                     and known.get("size") == stat.st_size \
@@ -250,13 +270,18 @@ class _CollectionIndexing:
                     known.pop("missing_since", None)
                     meta_dirty = True
                 skipped += 1
+                _finished(index)
                 continue
             say(f"[{index}/{len(files)}] reading {f.name}...")
             try:
                 text = extract_text(f, describe_image_fn=describe_image_fn)
+            except NoTextToIndex as e:
+                not_indexed.append({"path": key, "reason": e.reason})
+                _finished(index, f"skip {f.name}: {e.reason}")
+                continue
             except ExtractError as e:
                 failed.append({"path": key, "error": str(e)})
-                say(f"skip {f.name}: {e}")
+                _finished(index, f"failed {f.name}: {e}")
                 continue
             new_chunks = chunk_text(text)
             # Heuristic-first format label; the LLM tie-break is consulted only
@@ -283,7 +308,7 @@ class _CollectionIndexing:
                 "hash": digest,
                 "chunks": len(new_chunks),
             }
-            say(f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
+            _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
         if added or updated:
             self._save(on_progress)
@@ -296,8 +321,8 @@ class _CollectionIndexing:
             # return above.
             self._save_meta()
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "not_found": not_found,
-                "chunks": len(self._chunks)}
+                "failed": failed, "not_indexed": not_indexed,
+                "not_found": not_found, "chunks": len(self._chunks)}
 
     def _add_uploads_locked(self, uploads: list, *,
                             embed_fn: Optional[EmbedFn] = None,
@@ -317,6 +342,7 @@ class _CollectionIndexing:
         say = on_progress or (lambda _t, **_: None)
         added = updated = skipped = 0
         failed: list = []
+        not_indexed: list = []
         embed_broken = embed_fn is None
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
@@ -345,9 +371,13 @@ class _CollectionIndexing:
             say(f"[{n_done}/{n_total}] reading {filename}...")
             try:
                 text = _st.extract_bytes(data, filename, describe_image_fn=describe_image_fn)
+            except NoTextToIndex as e:
+                not_indexed.append({"path": key, "reason": e.reason})
+                _finished(n_done, f"skip {filename}: {e.reason}")
+                continue
             except ExtractError as e:
                 failed.append({"path": key, "error": str(e)})
-                _finished(n_done, f"skip {filename}: {e}")
+                _finished(n_done, f"failed {filename}: {e}")
                 continue
             new_chunks = chunk_text(text)
             # Same heuristic-first labeling as add_paths (see there).
@@ -375,7 +405,8 @@ class _CollectionIndexing:
 
         self._save(on_progress)
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "chunks": len(self._chunks)}
+                "failed": failed, "not_indexed": not_indexed,
+                "chunks": len(self._chunks)}
 
     def _embed_doc(self, new_chunks: list, position: str, label: str, *,
                    embed_fn: Optional[EmbedFn], embed_broken: bool,

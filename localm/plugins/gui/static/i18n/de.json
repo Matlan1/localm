@@ -933,6 +933,8 @@
   "images.title": "Bilderstellung",
   "images.useAsInput": "als Eingabe verwenden",
   "images.useAsInputTitle": "Dieses Bild als img2img-Eingabe verwenden",
+  "jobLog.hidden": "({count} frühere Zeilen nicht angezeigt)",
+  "jobLog.progress": "Fortschritt: {done} von {total} ({pct}%)",
   "knowledge.addDocs": "Dokumente hinzufügen",
   "knowledge.addDocs.pickerConfirm": "Hinzufügen",
   "knowledge.addDocs.pickerHint": "Ordner werden rekursiv indiziert. Unterstützt: Text- und Code-Dateien, pdf, docx, html, Notebooks, Bilder (von einem Vision-Modell beschrieben) und Archive.",

@@ -1996,6 +1996,75 @@ export async function cancelJob(jobId) {
   } catch { /* best-effort - the stream will still end */ }
 }
 
+// Lines a job log keeps on screen; earlier ones are counted, not shown.
+export const JOB_LOG_MAX_LINES = 500;
+
+/** A job's log in the element *pre* that stays responsive however many lines a
+ *  job sends: `line(text)` only buffers, the element is rewritten at most once
+ *  per animation frame, only the last JOB_LOG_MAX_LINES lines are shown after
+ *  a line counting the hidden ones, and `progress(ev)` (a streamJob progress
+ *  event with done/total) keeps one "N of M" line above them. The text *pre*
+ *  holds when this is called stays at the top. `flush()` writes any buffered
+ *  lines now; call it before writing to *pre* directly. `sawError()` is true
+ *  once a line starting with "error:" arrived. */
+export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
+  const head = pre.textContent;
+  let lines = [];
+  let hidden = 0;
+  let status = "";
+  let queued = false;
+  let errorSeen = false;
+  const render = () => {
+    queued = false;
+    if (lines.length > maxLines) {
+      hidden += lines.length - maxLines;
+      lines = lines.slice(-maxLines);
+    }
+    pre.textContent = head
+      + (status ? status + "\n" : "")
+      + (hidden ? t("jobLog.hidden", { count: hidden }) + "\n" : "")
+      + (lines.length ? lines.join("\n") + "\n" : "");
+    pre.scrollTop = pre.scrollHeight;
+  };
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { if (queued) render(); });
+  };
+  return {
+    line(text) {
+      if (/^error:/i.test(text)) errorSeen = true;
+      lines.push(text);
+      if (lines.length > 2 * maxLines) {
+        hidden += lines.length - maxLines;
+        lines = lines.slice(-maxLines);
+      }
+      schedule();
+    },
+    progress(ev) {
+      if (!ev || ev.done == null || !ev.total) return;
+      status = t("jobLog.progress", {
+        done: ev.done, total: ev.total,
+        pct: Math.floor((ev.done * 100) / ev.total),
+      });
+      schedule();
+    },
+    flush() { if (queued) render(); },
+    sawError() { return errorSeen; },
+  };
+}
+
+/** streamJob(*jobId*) into the element *pre* through createJobLog, flushed
+ *  when the job ends. Resolves with streamJob's end event. */
+export async function streamJobToLog(jobId, pre) {
+  const log = createJobLog(pre);
+  try {
+    return await streamJob(jobId, log.line, log.progress);
+  } finally {
+    log.flush();
+  }
+}
+
 // Reconnect tuning for streamJob, below - overridable by a test so it does not
 // have to wait out the real delay. Same 1500ms shape as coder.js's
 // streamSession, the proven precedent for this exact reconnect pattern.

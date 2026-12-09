@@ -252,7 +252,11 @@ class RoutingDecision:
     ``resolved`` staying ``current``: under ``ask`` always, and under any other
     mode when the best candidate needs the user's yes (``Fit.needs_ask``), with
     ``ask_reason`` saying why. ``candidates`` only ever holds models routing may
-    use without asking. ``fits`` maps each ranked candidate to its ``Fit``."""
+    use without asking. ``fits`` maps each ranked candidate to its ``Fit``.
+
+    ``accepted`` is True when the caller agreed in advance to what routing would
+    ask about (``accept_suggestion``): the suggested model answers, and
+    ``ask_reason`` still says what using it costs."""
 
     current: Optional[str]
     resolved: Optional[str]
@@ -268,6 +272,18 @@ class RoutingDecision:
     suggested: Optional[str] = None
     ask_reason: str = ""
     fits: dict[str, Fit] = field(default_factory=dict)
+    accepted: bool = False
+
+    def accept_suggestion(self) -> RoutingDecision:
+        """This decision with ``suggested`` answering as if the user had said
+        yes: ``resolved`` and the only candidate name it, ``unmet`` is what it
+        lacks, ``ask_reason`` is kept and ``accepted`` is True. Unchanged when
+        nothing is suggested or the request is pinned."""
+        if not self.suggested or self.pinned:
+            return self
+        return replace(self, resolved=self.suggested, candidates=(self.suggested,),
+                       unmet=self.candidate_unmet.get(self.suggested, ()),
+                       suggested=None, accepted=True)
 
     def answered_by(self, name: str) -> RoutingDecision:
         """This decision with candidate *name* answering: ``resolved`` names it and
@@ -327,11 +343,13 @@ class RoutingDecision:
         gap_text = ", ".join(parts)
         skipped = f"; {_skipped_text(self.skipped)}" if self.skipped else ""
         if self.routed:
+            asked = (f"; used without asking: {self.ask_reason}"
+                     if self.accepted and self.ask_reason else "")
             if self.unmet:
                 return (f"routed {self.current} -> {self.resolved} ({gap_text}); "
                         f"no installed model also provides "
-                        f"{', '.join(self.unmet)}{skipped}")
-            return f"routed {self.current} -> {self.resolved} ({gap_text}){skipped}"
+                        f"{', '.join(self.unmet)}{asked}{skipped}")
+            return f"routed {self.current} -> {self.resolved} ({gap_text}){asked}{skipped}"
         if self.pinned:
             return f"kept pinned {self.current} ({gap_text})"
         if self.suggested:
@@ -597,7 +615,9 @@ def plan_route(current: Optional[str], needs: CapabilityNeeds, *,
     decision = replace(decision, policy=mode)
     if mode == AUTOSWITCH_ASK and decision.routed:
         return replace(decision, resolved=current, suggested=decision.resolved,
-                       candidates=(), candidate_unmet={})
+                       candidates=(),
+                       candidate_unmet=({decision.resolved: decision.unmet}
+                                        if decision.unmet else {}))
     return decision
 
 
@@ -652,6 +672,7 @@ def _plan_unpinned(current, needs, gaps, reg, dir_cache, resident, skip, fit,
         return RoutingDecision(
             current=current, resolved=current, pinned=False, needs=needs, gaps=gaps,
             unmet=tuple(sorted(gaps)), skipped=skipped, suggested=best,
+            candidate_unmet={best: unmet_of[best]} if best in unmet_of else {},
             ask_reason=fits[best].ask_reason(), fits=fits)
 
     qualified, skipped = split_skipped(

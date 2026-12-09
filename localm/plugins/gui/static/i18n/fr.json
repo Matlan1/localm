@@ -965,6 +965,8 @@
   "images.upscaledToast": "Image agrandie enregistrée.",
   "images.useAsInput": "utiliser comme entrée",
   "images.useAsInputTitle": "Utiliser cette image comme entrée img2img",
+  "jobLog.hidden": "({count} lignes précédentes non affichées)",
+  "jobLog.progress": "Progression : {done} sur {total} ({pct} %)",
   "knowledge.addDocs": "ajouter des docs",
   "knowledge.addDocs.pickerConfirm": "Ajouter",
   "knowledge.addDocs.pickerHint": "Les dossiers sont indexés récursivement. Formats pris en charge : fichiers texte et code, pdf, docx, html, notebooks, images (décrites par un modèle de vision) et archives.",

@@ -965,6 +965,8 @@
   "images.upscaledToast": "Imagen escalada guardada.",
   "images.useAsInput": "usar como entrada",
   "images.useAsInputTitle": "Usar esta imagen como entrada de img2img",
+  "jobLog.hidden": "({count} líneas anteriores no mostradas)",
+  "jobLog.progress": "Progreso: {done} de {total} ({pct}%)",
   "knowledge.addDocs": "añadir documentos",
   "knowledge.addDocs.pickerConfirm": "Añadir",
   "knowledge.addDocs.pickerHint": "Las carpetas se indexan de forma recursiva. Compatibles: archivos de texto y código, pdf, docx, html, notebooks, imágenes (descritas por un modelo de visión) y archivos comprimidos.",

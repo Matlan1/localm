@@ -182,9 +182,12 @@ def register(app: FastAPI, ctx) -> None:
                     # request resolves to. skip_if_latched: a load that failed
                     # while this request waited for the model is not repeated.
                     # routed: only models routing loaded may be unloaded for
-                    # it, and a load that would need the user's yes is refused.
+                    # it, and a load that would need the user's yes is refused;
+                    # a route the request accepted in advance loads like a
+                    # model the user picked, under the unload_for_room setting.
                     engine = await _hs.get_engine(_cand, activate=False,
-                                                  skip_if_latched=True, routed=True,
+                                                  skip_if_latched=True,
+                                                  routed=not route.accepted,
                                                   on_status=_say_routed)
                 except _hs.LoadSkipped as e:
                     skipped_now.append(e.skipped)
@@ -623,6 +626,8 @@ def register(app: FastAPI, ctx) -> None:
                 _hs.plan_capability_route, req.model, messages,
                 req.required_capabilities, pin_model=req.pin_model,
                 min_context=req.min_context, autoswitch=req.model_autoswitch))
+        if req.route_without_asking:
+            route = route.accept_suggestion()
 
         # An empty model means "no preference" and resolves the same way the None
         # default does. Still a 400 when there is nothing to resolve to.

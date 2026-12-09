@@ -433,7 +433,7 @@ with an installed model that has it when it does not. **A model you named is
 never swapped out from under you** - naming one pins it, gap or no gap, unless
 you also send `"pin_model": false`.
 
-Four localm extensions on the request body steer this:
+Five localm extensions on the request body steer this:
 
 | Field | Meaning |
 |---|---|
@@ -441,6 +441,7 @@ Four localm extensions on the request body steer this:
 | `required_capabilities` | Capabilities the answering model must have, any of `vision`, `audio_input`, `tool_use`, `reasoning`. Vision, audio input and context length never need listing: an image part, an audio part and the prompt's size already say so. |
 | `min_context` | Tokens the answering model's trained context window must hold. The larger of this and what the prompt's own size implies applies. |
 | `model_autoswitch` | One of `off`, `image`, `ask`, `loaded`, `auto`, `eager`: the autoswitch mode this one request is routed under, in place of the `model_autoswitch` setting. Unset: the setting applies. A pinned request is never moved whatever the mode. |
+| `route_without_asking` | `true`: when the model routing would use needs your yes first (loading it unloads a model you chose, it would run on the CPU only or read its weights from disk, or its fit cannot be measured), it answers without asking, loaded under the `unload_for_room` setting. Meant for a client with nobody to ask, such as a background job. The model you chose stays the one an unnamed request resolves to. Ignored for a pinned request. |
 
 Only installed chat models whose file is present are candidates (never an
 embedding, diffusion, VAE, LoRA or projector entry), a candidate is only
@@ -473,8 +474,12 @@ missing something the request needed - the response also carries an
 model that has not been inspected yet); `unmet` lists what the model that
 answered still lacks because no installed model could provide it, or none
 could be loaded, in which case `load_errors` says why. A pinned request
-reports its gaps with `"pinned": true` and an empty `unmet`. The header is
-omitted entirely when nothing needs explaining.
+reports its gaps with `"pinned": true` and an empty `unmet`. When a capable
+model needs your yes first, the request keeps its model and the header names
+the other one in `suggested`, with `ask_reason` saying why; with
+`route_without_asking` that model answers and the header carries
+`"accepted": true` with the same `ask_reason`. The header is omitted entirely
+when nothing needs explaining.
 
 A request that resolves to a model with an accepted peer route (see
 [Using a model another instance has loaded](#using-a-model-another-instance-has-loaded))

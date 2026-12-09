@@ -9400,6 +9400,8 @@ def _capability_route_header(route, placement=None) -> dict:
     answer if the user agreed (model autoswitch ``ask``, or a model that would
     run CPU-only, read from disk, be unsized or unload one the user chose),
     with ``"ask_reason"`` (cut to 300 characters) saying why it was not used,
+    or ``"accepted":true`` with that ``"ask_reason"`` when the request agreed in
+    advance and the model answered anyway,
     plus ``"fit"``, the fit class name of the model that answered or is
     suggested when one was measured, plus ``"load_errors":[...]`` (each cut to 200
     characters) when every capable model failed to load, and, when a model was
@@ -9425,7 +9427,10 @@ def _capability_route_header(route, placement=None) -> dict:
     if suggested:
         payload["suggested"] = suggested
     ask_reason = getattr(route, "ask_reason", "")
-    if suggested and ask_reason:
+    accepted = bool(getattr(route, "accepted", False))
+    if accepted:
+        payload["accepted"] = True
+    if (suggested or accepted) and ask_reason:
         payload["ask_reason"] = ask_reason[:300]
     fits = getattr(route, "fits", None) or {}
     measured = fits.get(suggested or route.resolved)
