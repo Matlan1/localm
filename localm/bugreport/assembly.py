@@ -289,6 +289,41 @@ def build_feedback(text: str) -> str:
     ])
 
 
+def edited_feedback_text(markdown: str) -> str:
+    """*markdown*, a feedback or suggestion text the person edited on review, as
+    it is saved and sent: :func:`without_edit_note`, with secrets scrubbed like a
+    bug report's; "" when nothing is left."""
+    return _br._scrub_secrets(without_edit_note(markdown))
+
+
+def without_edit_note(markdown: str) -> str:
+    """*markdown* without byte order marks, surrounding whitespace and the edit
+    note (a note line, with the ``---`` line and the blank lines around it,
+    wherever it stands); "" when nothing is left. Never scrubs."""
+    footer = _report_footer()
+    notes = {footer, footer.replace("For the", "Sent to the", 1)}
+    kept: list[str] = []
+    for line in feedback_text(markdown).splitlines():
+        if line.strip() in notes:
+            while kept and not kept[-1].strip():
+                kept.pop()
+            if kept and kept[-1].strip() == "---":
+                kept.pop()
+                while kept and not kept[-1].strip():
+                    kept.pop()
+            continue
+        kept.append(line)
+    return feedback_text("\n".join(kept))
+
+
+def build_feedback_edit(markdown: str) -> str:
+    """Render *markdown*, an edited feedback or suggestion text, as the saved
+    file: :func:`edited_feedback_text` and the edit note. The text keeps the
+    person's own headings and lines; the issue title is its first ``# ``
+    heading."""
+    return "\n".join([edited_feedback_text(markdown), "", "---", _report_footer(), ""])
+
+
 def _report_footer() -> str:
     """The in-app disclaimer build_report() appends: true for a human reading
     the saved file or a downloaded copy (they genuinely can still edit it),
