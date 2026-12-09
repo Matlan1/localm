@@ -395,6 +395,10 @@ class TestRunTests:
         return patch_launch(return_value=self._make_proc(**kwargs),
         )
 
+    @pytest.fixture(autouse=True)
+    def _python_project(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
+
     def test_auto_runner_runs_tests(self, tmp_path):
         with self._patch_run(stdout="1 passed\n", returncode=0):
             r = tool_run_tests(tmp_path, runner="auto")

@@ -171,6 +171,11 @@ def _same_folder(a: str, b: Path) -> bool:
         return False
 
 
+def _configured(build: Path, cwd: Path) -> bool:
+    """True when *build* holds a ``CMakeCache.txt`` whose source folder is *cwd*."""
+    return build.is_dir() and (src := _cache_source(build)) is not None and _same_folder(src, cwd)
+
+
 def configured_cmake_dirs(cwd: Path) -> list[Path]:
     """Build folders of *cwd*'s CMake project that are configured for it
     (``build``, ``cmake-build-*``, ``out/build/*`` holding a ``CMakeCache.txt``
@@ -186,14 +191,43 @@ def configured_cmake_dirs(cwd: Path) -> list[Path]:
             candidates += sorted(p for p in out.iterdir() if p.is_dir())
         except OSError:
             pass
-    return [p for p in candidates
-            if p.is_dir() and (src := _cache_source(p)) is not None and _same_folder(src, cwd)]
+    return [p for p in candidates if _configured(p, cwd)]
 
 
-def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str]]:
-    """``(configure preset, build preset or None, test preset)`` from the
-    project's CMake presets: the first visible test preset and the presets it
-    names. None when there is no usable test preset."""
+def _binary_dir(cwd: Path, name: str, configures: list) -> Optional[Path]:
+    """The ``binaryDir`` of the configure preset *name* (looked up through its
+    ``inherits``), with ``${sourceDir}``, ``${sourceParentDir}``,
+    ``${sourceDirName}`` and ``${presetName}`` filled in and a relative path
+    taken from *cwd*. None when no preset in the chain sets one or it uses
+    another macro."""
+    by_name = {p.get("name"): p for p in configures}
+    queue, seen = [name], set()
+    while queue:
+        current = queue.pop(0)
+        if current in seen or current not in by_name:
+            continue
+        seen.add(current)
+        preset = by_name[current]
+        value = preset.get("binaryDir")
+        if isinstance(value, str) and value:
+            for macro, text in (("${sourceDir}", str(cwd)), ("${sourceParentDir}", str(cwd.parent)),
+                                ("${sourceDirName}", cwd.name), ("${presetName}", name)):
+                value = value.replace(macro, text)
+            if "${" in value or "$env{" in value or "$penv{" in value:
+                return None
+            path = Path(value)
+            return path if path.is_absolute() else cwd / path
+        parents = preset.get("inherits")
+        queue += [parents] if isinstance(parents, str) else [
+            x for x in parents or [] if isinstance(x, str)]
+    return None
+
+
+def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str, Optional[Path]]]:
+    """``(configure preset, build preset or None, test preset, its build
+    folder or None)`` from the project's CMake presets: the first visible test
+    preset, the presets it names, and the configure preset's ``binaryDir``
+    (:func:`_binary_dir`). None when there is no usable test preset."""
     merged: dict[str, list] = {"configurePresets": [], "buildPresets": [], "testPresets": []}
     for name in ("CMakePresets.json", "CMakeUserPresets.json"):
         try:
@@ -214,7 +248,7 @@ def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str]]:
     build = next((p["name"] for p in merged["buildPresets"]
                   if not p.get("hidden") and p.get("configurePreset") == configure
                   and isinstance(p.get("name"), str)), None)
-    return configure, build, test["name"]
+    return configure, build, test["name"], _binary_dir(cwd, configure, merged["configurePresets"])
 
 
 def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
@@ -224,7 +258,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
         raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH).")
     presets = _presets(cwd)
     if presets is not None:
-        configure, build, test = presets
+        configure, build, test, binary = presets
         steps = [("configure", (cmake, "--preset", configure))]
         if build:
             steps.append(("build", (cmake, "--build", "--preset", build)))
@@ -232,7 +266,8 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
         return TestPlan("ctest", tuple(steps),
                         note=f"Used the project's CMake presets: configure '{configure}'"
                              + (f", build '{build}'" if build else "") + f", test '{test}'.",
-                        fresh=not configured_cmake_dirs(cwd))
+                        fresh=not _configured(binary, cwd) if binary is not None
+                        else not configured_cmake_dirs(cwd))
     dirs = configured_cmake_dirs(cwd)
     if dirs:
         rel = dirs[0].relative_to(cwd).as_posix()
