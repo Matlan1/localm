@@ -83,7 +83,7 @@ with code 6.
                    None when no report was written.
 Every Python process the child starts gets the stand-in from a `sitecustomize.py` on its
 PYTHONPATH, so its windows are refused too; one started with -I, -E or -S, or with an
-environment without that PYTHONPATH entry, does not read it and is not covered. The child and every process it starts run in one group (a job object on Windows, a process group
+environment without that PYTHONPATH entry, does not read it and is not covered. The child and every process it starts run in one group (a TreeRecord on Windows, a process group
 elsewhere): a timeout kills the whole group, and anything of it still running when
 `run_headless` returns is killed then. The report file lives in a temporary folder beside *cwd*,
 removed before `run_headless` returns.
@@ -105,7 +105,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
 
 WINDOW_EXIT = 3
 EMPTY_EXIT = 5
@@ -901,77 +900,104 @@ def _wait_gone(procs: list, timeout: float) -> None:
             time.sleep(0.02)
 
 
-class _Group:
-    """A child process started with every process it starts kept in one group: on Windows a job
-    object whose processes all die when it is closed (the child starts suspended and runs once
-    it is in the job), elsewhere a new session whose process group is killed.
+class TreeRecord:
+    """Records every process below the direct child *pid* while it runs, so that what it leaves
+    running can be ended (end). A thread samples the process table every `INTERVAL` seconds and
+    records each process whose parent is *pid* or a recorded process started no later than it
+    (its start time), repeated until a pass adds nothing: a process started detached is recorded
+    while its parent is known, also after that parent has exited. A process whose parent ran
+    for less than one sample and was never recorded is not seen. Records nothing when *pid* is
+    not a child of this process. Never ends pid 0 or 4, this process, one of its ancestors, or a
+    console host (conhost.exe, which ends with its console's last process)."""
 
-    Raises OSError when the job object cannot be made or the child cannot join it (the child
-    is killed first)."""
+    INTERVAL = 0.05
+
+    def __init__(self, pid: int) -> None:
+        import threading
+
+        import psutil
+        self._psutil = psutil
+        self._seen: dict[int, float] = {}
+        self._stop = threading.Event()
+        self._keep = {0, 4, os.getpid()}
+        try:
+            self._keep |= {a.pid for a in psutil.Process().parents()}
+            root = psutil.Process(pid)
+            if pid not in self._keep and root.ppid() == os.getpid():
+                self._seen[pid] = root.create_time()
+        except psutil.Error:
+            pass
+        self._thread = threading.Thread(target=self._sample, daemon=True)
+        self._thread.start()
+
+    def _adopt(self) -> None:
+        """Record every running process whose parent is recorded and started no later than it,
+        until a pass over the process table adds nothing."""
+        while True:
+            added = False
+            for p in self._psutil.process_iter(["pid", "ppid", "create_time"]):
+                info = p.info
+                pid, parent, made = info.get("pid"), info.get("ppid"), info.get("create_time")
+                if pid in self._seen or pid in self._keep or parent not in self._seen or made is None:
+                    continue
+                if made >= self._seen[parent]:
+                    self._seen[pid] = made
+                    added = True
+            if not added:
+                return
+
+    def _sample(self) -> None:
+        while self._seen and not self._stop.is_set():
+            try:
+                self._adopt()
+            except self._psutil.Error:
+                pass
+            self._stop.wait(self.INTERVAL)
+
+    def end(self) -> list[str]:
+        """Stop sampling, record once more, and end every recorded process still running (the
+        same process: its start time matches) with its descendants; return their `name(pid)`."""
+        self._stop.set()
+        self._thread.join(timeout=5)
+        try:
+            self._adopt()
+        except self._psutil.Error:
+            pass
+        ended = []
+        for pid, made in list(self._seen.items()):
+            if pid in self._keep:
+                continue
+            try:
+                p = self._psutil.Process(pid)
+                if p.create_time() != made or not p.is_running():
+                    continue
+                name = p.name()
+            except self._psutil.Error:
+                continue
+            if name.lower() == "conhost.exe":
+                continue
+            kill_tree(pid)
+            ended.append(f"{name}({pid})")
+        return ended
+
+
+class _Group:
+    """A child process started with every process it starts kept in one group: on Windows a
+    TreeRecord of it, elsewhere a new session whose process group is killed."""
 
     def __init__(self, cmd: list[str], **popen: object) -> None:
-        self._job = None
-        self._k32: Any = None
+        self._record: TreeRecord | None = None
         if os.name != "nt":
             self.proc = subprocess.Popen(cmd, start_new_session=True, **popen)  # type: ignore[call-overload]
             return
-        import ctypes
-        from ctypes import wintypes
-
-        import psutil
-        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        k32.CreateJobObjectW.restype = wintypes.HANDLE
-        k32.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
-        k32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
-        k32.OpenProcess.restype = wintypes.HANDLE
-        k32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-        k32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
-        k32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
-        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        self._k32 = k32
-
-        class _Basic(ctypes.Structure):
-            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
-                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                        ("SchedulingClass", wintypes.DWORD)]
-
-        class _Extended(ctypes.Structure):
-            _fields_ = [("BasicLimitInformation", _Basic), ("IoInfo", ctypes.c_ulonglong * 6),
-                        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-        flags = int(popen.pop("creationflags", 0) or 0) | 0x00000004  # CREATE_SUSPENDED
-        self.proc = subprocess.Popen(cmd, creationflags=flags, **popen)  # type: ignore[call-overload]
-        handle = None
-        try:
-            job = k32.CreateJobObjectW(None, None)
-            if not job:
-                raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
-            self._job = job
-            info = _Extended()
-            info.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
-                raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
-            handle = k32.OpenProcess(0x0100 | 0x0001, False, self.proc.pid)  # SET_QUOTA | TERMINATE
-            if not handle or not k32.AssignProcessToJobObject(job, handle):
-                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
-        except OSError:
-            self.proc.kill()
-            self.proc.wait()
-            self.close()
-            raise
-        finally:
-            if handle:
-                k32.CloseHandle(handle)
-        psutil.Process(self.proc.pid).resume()
+        self.proc = subprocess.Popen(cmd, **popen)  # type: ignore[call-overload]
+        self._record = TreeRecord(self.proc.pid)
 
     def kill(self) -> None:
         """Kill every process of the group and wait (at most 15 s on POSIX) until each one has
         exited or is a zombie."""
-        if self._job is not None:
-            self._k32.TerminateJobObject(self._job, 124)
+        if self._record is not None:
+            self._record.end()
         elif os.name != "nt":
             import signal
             members = _group_members(self.proc.pid)
@@ -983,12 +1009,8 @@ class _Group:
         kill_tree(self.proc.pid)
 
     def close(self) -> None:
-        """Kill whatever of the group still runs and release the group."""
-        if self._job is not None:
-            self._k32.CloseHandle(self._job)
-            self._job = None
-        elif os.name != "nt":
-            self.kill()
+        """Kill whatever of the group still runs."""
+        self.kill()
 
 
 def run_headless(script: Path, args: list[str], cwd: Path, timeout: float = 30.0,
@@ -1000,7 +1022,7 @@ def run_headless(script: Path, args: list[str], cwd: Path, timeout: float = 30.0
     (see the module doc). Returns the CompletedProcess (text mode) with a `game` attribute. A
     timeout kills the whole process group and is reported as returncode 124 with `HEADLESS:
     timed out` appended to stderr; it never raises for the child's own failures. Raises
-    OSError when the process group cannot be made (see `_Group`)."""
+    OSError when the child cannot be started."""
     cwd = Path(cwd)
     report_dir = Path(tempfile.mkdtemp(prefix="_s1_game_", dir=str(cwd.resolve().parent)))
     report = str(report_dir / "game.json") if track_game else "-"

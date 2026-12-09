@@ -76,7 +76,8 @@ in a program the agent did not write as text, or in a script whose writing the s
 see) is not seen. Shell commands keep their network access (blocking it would take a
 machine-level firewall rule); the agent's own fetch tools refuse the hosts and no GitHub token
 reaches it. Processes the agent leaves running, detached ones included, are ended after its
-run (a job object on Windows, its process group elsewhere). A coder attempt whose
+run (every process recorded below the agent, see TreeRecord in _headless.py, and on POSIX its
+process group). A coder attempt whose
 inference worker died (the WORKER_DEATH lines of s1_run.py in its home's logs), or an agent that
 exited with an error and changed no file, is ERRORED, an infrastructure fault: not judged, not
 counted, replaced at most --max-errored times.
@@ -143,11 +144,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _headless import kill_tree  # noqa: E402
+from _headless import TreeRecord, kill_tree  # noqa: E402
 from s1_run import _log_marks, _worker_deaths  # noqa: E402
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-CREATE_SUSPENDED = 0x4
 # Git settings for a run that reads the source repository with a work tree: no fsmonitor daemon
 # started for it, no untracked cache written into it.
 GIT_QUIET = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
@@ -380,23 +380,13 @@ def _cmdline(cmd: list[str] | str) -> str:
 
 
 def _start(cmd: list[str] | str, **popen) -> tuple[subprocess.Popen, _TreeWatch]:
-    """Start *cmd* (subprocess.Popen with *popen*, no window) watched by a _TreeWatch that holds it
-    from its first instruction: on Windows it is created suspended, put in the watch's job object
-    and then resumed; elsewhere it starts a new session (its process group)."""
+    """Start *cmd* (subprocess.Popen with *popen*, no window) watched by a _TreeWatch; on POSIX
+    it starts a new session (its process group)."""
     if os.name != "nt":
         proc = subprocess.Popen(cmd, start_new_session=True, **popen)
-        return proc, _TreeWatch(proc.pid)
-    proc = subprocess.Popen(cmd, creationflags=NO_WINDOW | CREATE_SUSPENDED, **popen)
-    import psutil
-    try:
-        tree = _TreeWatch(proc.pid)
-    finally:
-        try:
-            psutil.Process(proc.pid).resume()
-        except psutil.Error as e:
-            kill_tree(proc.pid)
-            raise RuntimeError(f"{_cmdline(cmd)} could not be resumed after its start: {e}") from e
-    return proc, tree
+    else:
+        proc = subprocess.Popen(cmd, creationflags=NO_WINDOW, **popen)
+    return proc, _TreeWatch(proc.pid)
 
 
 def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeout: float = 600,
@@ -1842,176 +1832,34 @@ def _coder_setup(home: Path, args, env: dict, log) -> str | None:
 
 
 class _TreeWatch:
-    """Records every process below *pid* while it runs (a thread samples it every second), so the
-    processes it leaves running when it exits can be ended (end). It watches only a direct child
-    of this process (any other *pid* records nothing), and never ends pid 0 or 4, this process,
-    one of its ancestors, or a console host (conhost.exe, which ends with its console's last
-    process). On Windows *pid* is also put in a job object (which a process may leave only by
-    asking to: breakaway is allowed; _start puts it there before it runs), on POSIX its process
-    group is used (started with start_new_session), so that processes started detached, whose
-    parent exited before a sample, end too; `note` says when that could not be set up."""
+    """Records every process below *pid* while it runs (a TreeRecord, see _headless.py), so the
+    processes it leaves running when it exits, detached ones included, can be ended (end). It
+    watches only a direct child of this process (any other *pid* records nothing). On POSIX its
+    process group (started with start_new_session) is killed as well. `note` says what could not
+    be set up ("" when nothing)."""
 
     def __init__(self, pid: int):
-        import threading
-        import psutil
-        self._psutil = psutil
-        self._seen: dict[int, float] = {}
-        self._stop = threading.Event()
-        self._keep = {0, 4, os.getpid()}
-        try:
-            self._keep |= {a.pid for a in psutil.Process().parents()}
-            root = psutil.Process(pid)
-            self._root = root if pid not in self._keep and root.ppid() == os.getpid() else None
-        except psutil.Error:
-            self._root = None
         self.note = ""
-        self._job = None
+        self._record = TreeRecord(pid)
+        self._root = pid if self._record._seen else None
         self._group = None
-        if self._root is not None:
-            if os.name == "nt":
-                self._job, self.note = _job_for(pid)
-            else:
-                try:
-                    if os.getpgid(pid) == pid:
-                        self._group = pid
-                except OSError as e:
-                    self.note = f"its process group could not be read: {e}"
-        self._thread = threading.Thread(target=self._sample, daemon=True)
-        self._thread.start()
-
-    def _sample(self) -> None:
-        while not self._stop.is_set() and self._root is not None:
+        if self._root is not None and os.name != "nt":
             try:
-                for c in self._root.children(recursive=True):
-                    self._seen.setdefault(c.pid, c.create_time())
-            except self._psutil.Error:
-                return
-            self._stop.wait(1.0)
+                if os.getpgid(pid) == pid:
+                    self._group = pid
+            except OSError as e:
+                self.note = f"its process group could not be read: {e}"
 
     def end(self) -> list[str]:
         """End every recorded process still running (the same process: its start time matches);
         return their `name(pid)`."""
-        self._stop.set()
-        self._thread.join(timeout=5)
-        ended = []
-        for pid in _job_members(self._job) if self._job is not None else self._group_members():
-            if pid not in self._seen and pid not in self._keep:
-                try:
-                    self._seen[pid] = self._psutil.Process(pid).create_time()
-                except self._psutil.Error:
-                    continue
-        for pid, created in self._seen.items():
-            if pid in self._keep:
-                continue
-            try:
-                p = self._psutil.Process(pid)
-                if p.create_time() != created or not p.is_running():
-                    continue
-                name = p.name()
-            except self._psutil.Error:
-                continue
-            if name.lower() == "conhost.exe":
-                continue
-            kill_tree(pid)
-            ended.append(f"{name}({pid})")
-        if self._job is not None:
-            _job_end(self._job)
-            self._job = None
+        ended = self._record.end()
         if self._group is not None:
             try:
                 os.killpg(self._group, 9)
             except OSError:
                 pass
         return ended
-
-    def _group_members(self) -> list[int]:
-        if self._group is None:
-            return []
-        out = []
-        for p in self._psutil.process_iter():
-            try:
-                if os.getpgid(p.pid) == self._group:
-                    out.append(p.pid)
-            except OSError:
-                continue
-        return out
-
-
-def _job_for(pid: int):
-    """(a job object handle holding process *pid*, "") on Windows, or (None, why not)."""
-    if sys.platform != "win32":
-        return None, "job objects exist on Windows only"
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateJobObjectW.restype = wintypes.HANDLE
-    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    k32.OpenProcess.restype = wintypes.HANDLE
-    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-
-    class Limits(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class Counters(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
-
-    class Extended(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", Limits), ("IoInfo", Counters),
-                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
-    job = k32.CreateJobObjectW(None, None)
-    if not job:
-        return None, f"no job object (error {ctypes.get_last_error()})"
-    info = Extended()
-    info.BasicLimitInformation.LimitFlags = 0x2000 | 0x800
-    proc = k32.OpenProcess(0x0100 | 0x0001, False, pid)
-    ok = bool(k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))) and bool(proc) \
-        and bool(k32.AssignProcessToJobObject(job, proc))
-    error = ctypes.get_last_error()
-    if proc:
-        k32.CloseHandle(proc)
-    if not ok:
-        k32.CloseHandle(job)
-        return None, f"the job object could not take it (error {error})"
-    return job, ""
-
-
-def _job_members(job) -> list[int]:
-    """The process ids in *job*."""
-    if sys.platform != "win32":
-        return []
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
-                                              ctypes.c_void_p]
-
-    class Ids(ctypes.Structure):
-        _fields_ = [("Assigned", wintypes.DWORD), ("InList", wintypes.DWORD), ("Ids", ctypes.c_size_t * 4096)]
-    ids = Ids()
-    if not k32.QueryInformationJobObject(job, 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
-        return []
-    return [int(ids.Ids[i]) for i in range(ids.InList)]
-
-
-def _job_end(job) -> None:
-    """End every process in *job* and close it."""
-    if sys.platform != "win32":
-        return
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-    k32.CloseHandle.argtypes = [wintypes.HANDLE]
-    k32.TerminateJobObject(job, 1)
-    k32.CloseHandle(job)
 
 
 _LOCALM_HOME: list[Path] = []
