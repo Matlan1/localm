@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A context grow that would take the process past its Windows video memory
-budget keeps the full window with the KV cache in system RAM.
+"""A context grow that would take the process within its margin
+(_vram_margin, VRAM_MARGIN_BYTES unless a larger one was given or learned) of
+the lowest Windows video memory budget it has read keeps the full window with
+the KV cache in system RAM.
 
 GgufBackend._check_context_fit is the one check every grow path asks (the slot
 scheduler's admission, extension and promised extension, the single-reply
@@ -21,6 +23,8 @@ from tests.test_context_rightsize import _capacity_api, _generate
 from tests.test_slot_scheduler import (
     PROMPTS, _collect, _reference, _Sampler, _SimContext, _take_step)
 from localm.inference.backends.llamacpp._slots import SlotScheduler
+
+from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES as MARGIN
 
 GB = 1024 ** 3
 BUDGET = "localm.gpu_usage.process_vram_budget"
@@ -57,15 +61,35 @@ class TestTheGate:
 
     def test_a_growth_within_the_budget_keeps_the_kv_cache_in_vram(self, tmp_path):
         b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(10 * GB, 8 * GB)):
+        with patch(BUDGET, return_value=(10 * GB, 7 * GB)):
             assert b._check_context_fit(8192, current_ctx=4096) is True
 
     def test_a_growth_just_past_the_room_is_refused(self, tmp_path):
         b = _backend(tmp_path, per_token=1000)
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB - 4096 * 1000 + 1)):
+        room = 10 * GB - 4096 * 1000 - MARGIN
+        with patch(BUDGET, return_value=(10 * GB, room + 1)):
             assert b._check_context_fit(8192, current_ctx=4096) is False
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB - 4096 * 1000)):
+        with patch(BUDGET, return_value=(10 * GB, room)):
             assert b._check_context_fit(8192, current_ctx=4096) is True
+
+    def test_the_lowest_budget_read_is_kept(self, tmp_path):
+        b = _backend(tmp_path, per_token=1000)
+        room = 10 * GB - 4096 * 1000 - MARGIN
+        with patch(BUDGET, return_value=(10 * GB, room)):
+            assert b._check_context_fit(8192, current_ctx=4096) is True
+        with patch(BUDGET, return_value=(10 * GB - 1, room)):
+            b._check_context_fit(8192, current_ctx=4096)
+        with patch(BUDGET, return_value=(12 * GB, room)):
+            assert b._check_context_fit(8192, current_ctx=4096) is False
+
+    def test_a_larger_margin_given_to_the_load_is_used(self, tmp_path):
+        b = _backend(tmp_path, per_token=1000)
+        b.vram_margin = MARGIN + GB
+        room = 10 * GB - 4096 * 1000 - MARGIN
+        with patch(BUDGET, return_value=(10 * GB, room - GB)):
+            assert b._check_context_fit(8192, current_ctx=4096) is True
+        with patch(BUDGET, return_value=(10 * GB, room - GB + 1)):
+            assert b._check_context_fit(8192, current_ctx=4096) is False
 
     def test_a_process_over_its_budget_still_shrinks_in_vram_without_asking(self, tmp_path):
         b = _backend(tmp_path)
@@ -93,9 +117,9 @@ class TestTheGate:
         b = _backend(tmp_path, per_token=1000)
         b._llm = SimpleNamespace(_offload_kqv=False)
         whole = 8192 * 1000
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB - whole + 1)):
+        with patch(BUDGET, return_value=(10 * GB, 10 * GB - whole - MARGIN + 1)):
             assert b._check_context_fit(8192, 8192, hint=False) is False
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB - whole)):
+        with patch(BUDGET, return_value=(10 * GB, 10 * GB - whole - MARGIN)):
             assert b._check_context_fit(8192, 8192, hint=False) is True
 
     def test_free_vram_still_decides_first(self, tmp_path, monkeypatch):
@@ -122,7 +146,7 @@ class TestTheGate:
             b._check_context_fit(8192, current_ctx=4096, hint=False)
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
-        assert f"budget={10 * GB} usage={10 * GB}" in line
+        assert f"budget={10 * GB} lowest={10 * GB} usage={10 * GB} margin={MARGIN}" in line
         assert line.endswith("-> KV in system RAM (past the video memory budget)")
 
 
@@ -200,7 +224,7 @@ def gated(tmp_path):
     def make(**kw):
         b = _backend(tmp_path, n_ctx=kw.get("capacity", 256), per_token=PER_TOKEN)
         sim = _GatedSim(b, **kw)
-        usage = _Budget(b, sim, 10 * GB, 10 * GB + ROOM_TOKENS * PER_TOKEN, PER_TOKEN)
+        usage = _Budget(b, sim, 10 * GB, 10 * GB + ROOM_TOKENS * PER_TOKEN + MARGIN, PER_TOKEN)
         p = patch(BUDGET, side_effect=usage)
         p.start()
         sched = SlotScheduler(sim, 2, timer=sim.timer)

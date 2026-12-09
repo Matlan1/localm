@@ -965,6 +965,7 @@ def _torch_pci_bus(index) -> Optional[int]:
 _BUDGET_ADAPTER_MIN_USAGE = 256 * 1024 ** 2
 _DXGI_ADAPTER_FLAG_SOFTWARE = 2
 _DXGI_MEMORY_SEGMENT_GROUP_LOCAL = 0
+_DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL = 1
 # Vtable slots: IUnknown::QueryInterface, IUnknown::Release,
 # IDXGIFactory1::EnumAdapters1, IDXGIAdapter1::GetDesc1,
 # IDXGIAdapter3::QueryVideoMemoryInfo.
@@ -1017,7 +1018,14 @@ def _com_method(obj, slot: int, *argtypes):
 
 def _dxgi_local_memory() -> list[tuple[int, int]]:
     """``(budget, current_usage)`` bytes of the LOCAL (dedicated VRAM) segment
-    group for THIS process, one entry per hardware DXGI adapter, from
+    group for THIS process, one entry per hardware DXGI adapter
+    (:func:`_dxgi_memory`). Raises as it does."""
+    return _dxgi_memory(_DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+
+
+def _dxgi_memory(group: int) -> list[tuple[int, int]]:
+    """``(budget, current_usage)`` bytes of segment group *group* (LOCAL or
+    NON_LOCAL) for THIS process, one entry per hardware DXGI adapter, from
     ``IDXGIAdapter3::QueryVideoMemoryInfo``. Software adapters are skipped.
     Raises OSError when DXGI cannot be opened, when a call on an adapter
     fails, and on every platform other than Windows."""
@@ -1061,7 +1069,7 @@ def _dxgi_local_memory() -> list[tuple[int, int]]:
                     hr = _com_method(adapter3, _VT_QUERY_VIDEO_MEMORY_INFO, ctypes.c_uint,
                                      ctypes.c_int,
                                      ctypes.POINTER(_DxgiQueryVideoMemoryInfo))(
-                        adapter3, 0, _DXGI_MEMORY_SEGMENT_GROUP_LOCAL, ctypes.byref(info))
+                        adapter3, 0, group, ctypes.byref(info))
                     if hr != 0:
                         raise OSError("IDXGIAdapter3::QueryVideoMemoryInfo failed "
                                       f"(0x{hr & 0xFFFFFFFF:08x})")
@@ -1073,6 +1081,27 @@ def _dxgi_local_memory() -> list[tuple[int, int]]:
     finally:
         _com_method(factory, _VT_RELEASE)(factory)
     return out
+
+
+def shared_video_memory_room() -> Optional[int]:
+    """The bytes of shared system memory Windows still lets THIS process use
+    as video memory: the smallest ``budget - current_usage`` of the NON_LOCAL
+    segment group over the hardware DXGI adapters
+    (``IDXGIAdapter3::QueryVideoMemoryInfo``). Pinned host memory a GPU
+    backend allocates counts against it.
+
+    Windows only: None on every other platform, when DXGI cannot be queried
+    (logged at DEBUG), and when no hardware adapter is found. Never raises."""
+    if sys.platform != "win32":
+        return None
+    try:
+        readings = _dxgi_memory(_DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL)
+    except Exception as e:
+        logger.debug("gpu_usage: DXGI shared video memory budget unavailable: %s", e)
+        return None
+    if not readings:
+        return None
+    return min(max(0, budget - usage) for budget, usage in readings)
 
 
 def process_vram_budget() -> Optional[tuple[int, int]]:

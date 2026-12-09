@@ -1008,3 +1008,24 @@ def _load_mapped_ordered(backend, order):
          patch("localm.inference.backends.llamacpp._runner.ModelRunner."
                "spawn_and_load", side_effect=_spawn):
         backend._load_native()
+
+    def test_the_pinning_decision_and_the_learned_margin_reach_the_worker(self, tmp_path):
+        import sys
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        b.vram_margin = 2000 * 1024 ** 2
+        with _ram(64 * GIB, 32 * GIB), \
+                patch.object(sys, "platform", "win32"), \
+                patch("localm.gpu_usage.shared_video_memory_room", return_value=1):
+            params = _load(b, None)
+        assert params["no_host"] is True
+        assert b.last_host_pinning.reason == "exceeds_shared_budget"
+        assert params["vram_margin"] == 2000 * 1024 ** 2
+
+    def test_a_load_that_fits_both_budgets_stays_pinned(self, tmp_path):
+        import sys
+        b = _backend(_moe_model(tmp_path), n_cpu_moe=2)
+        with _ram(64 * GIB, 32 * GIB), \
+                patch.object(sys, "platform", "win32"), \
+                patch("localm.gpu_usage.shared_video_memory_room", return_value=64 * GIB):
+            params = _load(b, None)
+        assert params["no_host"] is False and b.last_host_pinning.reason == "fits"

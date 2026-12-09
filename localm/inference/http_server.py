@@ -1125,10 +1125,12 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                               fit.ask_reason())
                     raise RouteRefused(name, fit)
             _refuse_while_stopping()
+            load_started = time.monotonic()
             interrupted = await _switch_load(loop, name, new_engine, preempt=preempt,
                                              reading=reading)
             if interrupted is not None:
                 return interrupted
+            _record_load_seconds(new_engine, time.monotonic() - load_started)
             if _stopping():
                 # A stop began while this load ran: the stop's unload loop may
                 # have passed before this engine was registered, so free it here.
@@ -1637,7 +1639,18 @@ def _context_grow_due(engine, tokens: int, own_pins: int = 0) -> bool:
     capacity = engine.context_capacity()
     if isinstance(capacity, int) and 0 < capacity < tokens:
         return True
-    return _experts_move_due(engine)
+    return _experts_move_due(engine) or _eviction_reload_due(engine)
+
+
+def _eviction_reload_due(engine) -> bool:
+    """Whether *engine*'s loaded model had memory pushed out of VRAM by a
+    context creation (``Engine.live_context`` ``evicted`` above 0) and no
+    reload for that eviction failed (``eviction_reload_failed``). Reads state
+    only."""
+    live = getattr(engine, "live_context", None)
+    evicted = live.get("evicted") if isinstance(live, dict) else None
+    return (isinstance(evicted, int) and evicted > 0
+            and not getattr(engine, "eviction_reload_failed", False))
 
 
 def _experts_move_due(engine) -> bool:
@@ -9043,6 +9056,32 @@ _vram_budget_low: dict = {}
 _vram_budget_low_lock = threading.Lock()
 
 
+# Seconds the last completed load of each model file took, keyed by the
+# backend's ``model_path``. Guarded by _load_seconds_lock.
+_load_seconds: dict = {}
+_load_seconds_lock = threading.Lock()
+
+
+def _record_load_seconds(engine, seconds: float) -> None:
+    """Remember *seconds* as the time the last load of *engine*'s model file
+    took (:func:`_last_load_seconds`). Nothing is kept for an engine whose
+    backend has no ``model_path``."""
+    key = getattr(getattr(engine, "_backend", None), "model_path", None)
+    if isinstance(key, str):
+        with _load_seconds_lock:
+            _load_seconds[key] = seconds
+
+
+def _last_load_seconds(engine) -> Optional[float]:
+    """The seconds the last completed load of *engine*'s model file took
+    (:func:`_record_load_seconds`), or None when none was recorded."""
+    key = getattr(getattr(engine, "_backend", None), "model_path", None)
+    if not isinstance(key, str):
+        return None
+    with _load_seconds_lock:
+        return _load_seconds.get(key)
+
+
 def _planning_budget(backend, budget: int) -> int:
     """The budget a move is planned against: the lowest of *budget* and every
     budget a worker of *backend*'s model file reported before, which this call
@@ -9085,8 +9124,11 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     chooses its own n_cpu_moe (``_trades_experts_for_context``) the floor is
     the loaded n_cpu_moe plus the fewest further layers whose expert bytes
     (``_moe_expert_bytes_by_layer``) cover the shortfall plus
-    ``_EXPERT_MOVE_MARGIN``; None when every expert layer does not cover it,
-    or for any other load. Reads the model file's header; never raises."""
+    ``_EXPERT_MOVE_MARGIN`` or the report's ``vram_margin``, whichever is
+    larger; None when every expert layer does not cover it,
+    when the weights that load holds in system RAM would not fit it
+    (:func:`_experts_fit_ram`), or for any other load. Reads the model file's
+    header and the RAM reading; never raises."""
     live = getattr(engine, "live_context", None)
     if not isinstance(live, dict) or not all(
             isinstance(live.get(k), int) for k in ("vram_budget", "vram_usage",
@@ -9118,7 +9160,9 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     trades = getattr(backend, "_trades_experts_for_context", None)
     if not callable(trades) or not trades():
         return None
-    short = charge - room + _EXPERT_MOVE_MARGIN
+    learned = live.get("vram_margin")
+    margin = max(_EXPERT_MOVE_MARGIN, learned if isinstance(learned, int) else 0)
+    short = charge - room + margin
     layer = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
     freed = 0
     while freed < short and layer in by_layer:
@@ -9126,7 +9170,43 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
         layer += 1
     if freed < short:
         return None
+    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
+    if not _experts_fit_ram(backend, loaded, layer):
+        return None
     return ExpertMove(target, layer, 0)
+
+
+def _experts_fit_ram(backend, loaded: int, floor: int) -> bool:
+    """Whether a load of *backend*'s model with the routed experts of *floor*
+    layers in system RAM keeps the weights it holds there
+    (``_mmap_byte_counts``) within the available RAM (``_ram_reading``) plus
+    what the load with *loaded* such layers holds, with
+    ``HOST_RAM_HEADROOM_BYTES`` to spare: the test a full-offload load passes
+    to read its weights into memory instead of memory-mapping the model file.
+    True when a byte count or the RAM reading is unavailable; logs a refusal
+    at INFO."""
+    from localm.debuglog import logger as _dbg
+    from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+    try:
+        layers = getattr(backend, "effective_gpu_layers", None) or backend._DEFAULT_GPU_LAYERS
+        held = backend._mmap_byte_counts(layers, True, loaded)[0]
+        needed = backend._mmap_byte_counts(layers, True, floor)[0]
+        available = backend._ram_reading()[1]
+    except Exception as exc:
+        _dbg.debug("expert move: RAM check unavailable (%s)", type(exc).__name__)
+        return True
+    if not all(isinstance(v, int) for v in (held, needed, available)):
+        return True
+    if needed + HOST_RAM_HEADROOM_BYTES <= available + held:
+        return True
+    gib = 1024 ** 3
+    _dbg.info("expert move: not moving the routed experts of %s layers to system RAM: "
+              "the %.1f GB of weights that load holds there do not fit %.1f GB of RAM "
+              "(%.1f GB available, %.1f GB held now) with %.0f GB to spare; the KV cache "
+              "goes to system RAM instead", floor, needed / gib,
+              (available + held) / gib, available / gib, held / gib,
+              HOST_RAM_HEADROOM_BYTES / gib)
+    return False
 
 
 async def move_experts_for_context(engine, tokens: int, *,
@@ -9136,8 +9216,12 @@ async def move_experts_for_context(engine, tokens: int, *,
     *tokens* tokens would otherwise take its worker past the Windows video
     memory budget (:func:`expert_move_plan`), so the KV cache stays in VRAM.
 
-    Returns the engine that answers now, holding the request's pin. Sends
-    *on_status* ``protocol.moving_experts_status`` before such a reload, or
+    First reloads *engine* when a context creation pushed its memory out of
+    VRAM (:func:`reload_after_eviction`). Returns the engine that answers
+    now, holding the request's pin. Sends
+    *on_status* ``protocol.moving_experts_status``, with the time the model's
+    last load took (:func:`_last_load_seconds`), before such a reload, and
+    not the reload's ``GROWING_CONTEXT_STATUS``; or
     ``protocol.kv_in_ram_moe_set_status`` when a configured n_cpu_moe leaves
     no room (nothing is reloaded then; said once per engine for each larger
     window, ``moe_set_said``). Nothing is reloaded when another
@@ -9150,6 +9234,7 @@ async def move_experts_for_context(engine, tokens: int, *,
     reload time at INFO."""
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol
+    engine = await reload_after_eviction(engine, on_status=on_status)
     loop = asyncio.get_running_loop()
     plan = await loop.run_in_executor(None, expert_move_plan, engine, tokens)
     if plan is None:
@@ -9172,7 +9257,8 @@ async def move_experts_for_context(engine, tokens: int, *,
     loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
     previous = int(getattr(backend, "moe_cpu_floor", 0) or 0)
     if on_status is not None:
-        on_status(protocol.moving_experts_status(plan.floor - loaded, plan.target))
+        on_status(protocol.moving_experts_status(plan.floor - loaded, plan.target,
+                                                 _last_load_seconds(engine)))
     _dbg.info("context: '%s' needs a %s-token window past its video memory budget; "
               "reloading it with the routed experts of %s layers (it has %s) in system RAM",
               name, plan.target, plan.floor, loaded)
@@ -9181,7 +9267,8 @@ async def move_experts_for_context(engine, tokens: int, *,
     started = time.monotonic()
     try:
         await switch_engine(name, None, preempt=False, activate=False,
-                            reserve_ctx=plan.target, on_status=on_status, own_pins=1)
+                            reserve_ctx=plan.target, on_status=_without_growing(on_status),
+                            own_pins=1)
     except LoadBusyError:
         engine.reserve_experts(previous)
         if _engines.get(name) is engine and engine.loaded:
@@ -9217,6 +9304,85 @@ async def move_experts_for_context(engine, tokens: int, *,
         _dbg.info("context: reloaded '%s' with the routed experts of %s layers in system "
                   "RAM in %.1f s", name, now, time.monotonic() - started)
     return answering
+
+
+async def reload_after_eviction(engine, *,
+                                on_status: Optional[Callable[[str], None]] = None):
+    """Reload resident *engine*, which the calling request holds pinned, when
+    a context creation pushed its memory out of VRAM
+    (:func:`_eviction_reload_due`), at its current context window: the new
+    load brings the weights back to VRAM and carries the larger margin the
+    worker learned (``GgufBackend.vram_margin``).
+
+    Returns the engine that answers now, holding the request's pin. Nothing
+    is reloaded when another request holds *engine*, nor when the weights the
+    load holds in system RAM would not fit the RAM a reload has
+    (:func:`_experts_fit_ram`, which then sets ``eviction_reload_failed``):
+    such a reload would memory-map the model file. Sends *on_status*
+    ``protocol.evicted_reload_status``, with the time the model's last load
+    took, before the reload, and not the reload's ``GROWING_CONTEXT_STATUS``.
+    A reload that raises sets ``eviction_reload_failed`` on *engine* (it is
+    not reloaded for an eviction again) and loads it again as before. Logs at
+    INFO."""
+    if not _eviction_reload_due(engine) or getattr(engine, "active_requests", 0) > 1:
+        return engine
+    name = next((n for n, e in _engines.items() if e is engine), None)
+    if name is None:
+        return engine
+    backend = getattr(engine, "_backend", None)
+    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
+    loop = asyncio.get_running_loop()
+    if not await loop.run_in_executor(None, _experts_fit_ram, backend, loaded, loaded):
+        engine.eviction_reload_failed = True
+        return engine
+    from localm.debuglog import logger as _dbg
+    from localm.inference import protocol
+    evicted = engine.live_context["evicted"]
+    if on_status is not None:
+        on_status(protocol.evicted_reload_status(evicted // 1024 ** 2,
+                                                 _last_load_seconds(engine)))
+    _dbg.info("context: a context creation pushed %d MiB of '%s' out of VRAM; reloading it",
+              evicted // 1024 ** 2, name)
+    was_active = _active_model_name == name
+    capacity = engine.context_capacity()
+    reserve = capacity if isinstance(capacity, int) and capacity > 0 else None
+    try:
+        await switch_engine(name, None, preempt=False, activate=False, reserve_ctx=reserve,
+                            on_status=_without_growing(on_status), own_pins=1)
+    except LoadBusyError:
+        if _engines.get(name) is engine and engine.loaded:
+            return engine
+        raise
+    except Exception as exc:
+        _dbg.warning("context: reloading '%s' after memory was pushed out of VRAM failed "
+                     "(%s: %s); loading it again as before", name, type(exc).__name__,
+                     getattr(exc, "detail", exc))
+        engine.eviction_reload_failed = True
+        if _engines.get(name) is None:
+            engine.unloading = False
+            _engines[name] = engine
+        await switch_engine(name, None, preempt=False,
+                            activate=was_active and _active_model_name in (None, name),
+                            on_status=on_status)
+    answering = _engines.get(name)
+    if answering is None or not answering.loaded:
+        raise HTTPException(503, f"'{name}' could not be reloaded; retry the request.")
+    if answering is not engine:
+        _unpin(engine)
+        _pin(answering)
+    return answering
+
+
+def _without_growing(on_status):
+    """*on_status* with ``GROWING_CONTEXT_STATUS`` left out, or None when
+    *on_status* is None."""
+    if on_status is None:
+        return None
+
+    def forward(status):
+        if status is not GROWING_CONTEXT_STATUS:
+            on_status(status)
+    return forward
 
 
 def _resolve_disconnect_poll(request):

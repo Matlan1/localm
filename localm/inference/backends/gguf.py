@@ -294,6 +294,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # {"n_ctx", "kv_in_vram"} of the worker's live context, from the load
         # report and each reply's done envelope. None before a load reports it.
         self.live_context: Optional[dict] = None
+        # The largest margin below its video memory budget a worker of this
+        # backend reported (live_context "vram_margin"), passed to every load.
+        self.vram_margin: Optional[int] = None
         # The n_cpu_moe the last load used: the configured value, or the one
         # automatic GPU sizing chose. None before the first sizing.
         self.effective_n_cpu_moe: Optional[int] = None
@@ -969,6 +972,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Whether the worker memory-maps the model file (VramSizingMixin.
         # _resolve_use_mmap): forced on, forced off, or the build's default.
         mmap_decision = self._resolve_use_mmap(gpu_layers, vram_before)
+        pinning = self._resolve_host_pinning(gpu_layers, mmap_decision)
         self.mmap_ram_short_note = self._warn_unmapped_weights_exceed_ram(mmap_decision)
         self.mmap_disk_note = self._warn_cpu_reads_from_disk(mmap_decision)
 
@@ -1025,6 +1029,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             n_cpu_moe=self._load_n_cpu_moe(),
             mtp_enabled=self.mtp_enabled,
             use_mmap=mmap_decision.use_mmap,
+            no_host=not pinning.pinned,
+            vram_margin=self.vram_margin,
         )
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
@@ -1121,6 +1127,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # offload. Static model metadata, written regardless of privacy mode.
         context = meta.get("context")
         self.live_context = context if isinstance(context, dict) else None
+        self._keep_vram_margin(self.live_context)
         n_layers = meta.get("n_layers")
         if isinstance(n_layers, int) and n_layers > 0:
             from localm.model_meta import store_n_layers
@@ -1398,6 +1405,13 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                          "number (%r); using the default %.0fs",
                          raw, FIRST_TOKEN_TIMEOUT_DEFAULT)
             return FIRST_TOKEN_TIMEOUT_DEFAULT
+
+    def _keep_vram_margin(self, context: Optional[dict]) -> None:
+        """Raise ``vram_margin`` to *context*'s ``vram_margin`` (a worker's
+        live_context) when that is larger."""
+        margin = context.get("vram_margin") if isinstance(context, dict) else None
+        if isinstance(margin, int) and margin > (self.vram_margin or 0):
+            self.vram_margin = margin
 
     def unload(self) -> None:
         # Ask the isolated worker to close cleanly, killing it if it does not exit
@@ -1806,6 +1820,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             context = done.get("context")
             if isinstance(context, dict):
                 self.live_context = context
+                self._keep_vram_margin(context)
             grammar_failed = self._note_grammar_fault(done, grammar, grammar_lazy)
             if done.get("chatml_fallback_reason") and not self._chatml_fallback:
                 # First time this model has needed the ChatML fallback: latch it and

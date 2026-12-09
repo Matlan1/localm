@@ -73,6 +73,8 @@ class GgufWorker(VramSizingMixin):
         spec_draft_model: Optional[str] = None,
         spec_draft_gpu: bool = True,
         use_mmap: Optional[bool] = None,
+        no_host: bool = False,
+        vram_margin: Optional[int] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -119,6 +121,8 @@ class GgufWorker(VramSizingMixin):
         # The parent's mmap decision: True or False forces it, None keeps the
         # build's default.
         self.use_mmap = use_mmap
+        self.no_host = bool(no_host)
+        self.vram_margin = vram_margin
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
@@ -199,6 +203,27 @@ class GgufWorker(VramSizingMixin):
         """Why the last call could not draft at all ("grammar", "image"), or ""."""
         return str(getattr(self._llm, "mtp_skipped", "") or "") if self._llm is not None else ""
 
+    def _vram_margin(self) -> int:
+        """VramSizingMixin._vram_margin, after raising ``vram_margin`` by
+        ``learned_vram_margin`` when the loaded model's last context creation
+        pushed memory out of VRAM (``LlamaCpp.memory_pushed_out``) and the
+        budget reading taken right after it is known. Logs a raise at INFO."""
+        from localm.inference.backends.llamacpp._sizing import (
+            VRAM_MARGIN_BYTES, learned_vram_margin)
+        llm = self._llm
+        reading = getattr(llm, "pushed_out_reading", None) if llm is not None else None
+        if getattr(llm, "memory_pushed_out", 0) and isinstance(reading, tuple):
+            old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
+            new = learned_vram_margin(old, reading[0], reading[1])
+            if new > old:
+                from localm.debuglog import logger as _dbg
+                _dbg.info("gguf worker: a context creation pushed memory out of VRAM at "
+                          "%.2f GB used of a %.2f GB budget; keeping %.2f GB free below "
+                          "the budget from now on (was %.2f GB)", reading[1] / 1024 ** 3,
+                          reading[0] / 1024 ** 3, new / 1024 ** 3, old / 1024 ** 3)
+                self.vram_margin = new
+        return super()._vram_margin()
+
     @property
     def live_context(self) -> Optional[dict]:
         """``{"n_ctx": int, "kv_in_vram": bool}`` for the loaded model's live
@@ -210,13 +235,19 @@ class GgufWorker(VramSizingMixin):
         KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
         them), and, when this process's Windows video memory budget is
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
-        ``vram_usage`` in bytes."""
+        ``vram_usage`` in bytes.
+
+        It always carries ``vram_margin`` (:meth:`_vram_margin`) and
+        ``evicted``, the bytes a context creation of this load pushed out of
+        VRAM (``LlamaCpp.memory_pushed_out``, 0 when none)."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
         live: dict = {"n_ctx": int(getattr(llm, "_ctx_capacity", 0) or 0),
                       "kv_in_vram": (self.effective_gpu_layers != 0
-                                     and getattr(llm, "_offload_kqv", True) is not False)}
+                                     and getattr(llm, "_offload_kqv", True) is not False),
+                      "vram_margin": self._vram_margin(),
+                      "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0)}
         gpu_layers = (self.effective_gpu_layers if self.effective_gpu_layers is not None
                       else self.n_gpu_layers)
         if gpu_layers:
@@ -349,6 +380,7 @@ class GgufWorker(VramSizingMixin):
             n_cpu_moe=self.n_cpu_moe,
             mtp_enabled=self.mtp_enabled,
             use_mmap=self.use_mmap,
+            no_host=self.no_host,
             verbose=False,
             adapters=self.adapters or None,
             spec_draft_gpu=self._draft_gpu,

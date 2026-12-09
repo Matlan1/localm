@@ -149,6 +149,104 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
     return MmapDecision(None, "exceeds_ram", *reading)
 
 
+# Shared video memory a load must leave free beyond the weights it keeps in
+# pinned host memory for them to be pinned.
+PINNED_HOST_MARGIN_BYTES = 1536 * 1024 ** 2
+
+# Dedicated video memory a context must leave free below the lowest Windows
+# video memory budget its process has read, until a context creation that
+# pushed memory out of VRAM raises it (VramSizingMixin._vram_margin).
+VRAM_MARGIN_BYTES = 1536 * 1024 ** 2
+
+# Added to the gap between the budget and the usage read right after a context
+# creation that pushed memory out of VRAM, to give the learned margin.
+VRAM_MARGIN_STEP_BYTES = 256 * 1024 ** 2
+
+
+def learned_vram_margin(margin: int, budget: int, usage: int) -> int:
+    """*margin* raised, when it is smaller, to the gap between *budget* and
+    *usage* (the Windows video memory budget and this process's usage read
+    right after a context creation that pushed memory out of VRAM) plus
+    :data:`VRAM_MARGIN_STEP_BYTES`."""
+    return max(int(margin), int(budget) - int(usage) + VRAM_MARGIN_STEP_BYTES)
+
+
+class HostPinning(NamedTuple):
+    """Whether a load keeps the weights it holds in system RAM in the GPU
+    backend's pinned host buffer (:func:`decide_host_pinning`).
+
+    ``pinned`` False means the load sets ``llama_model_params.no_host``.
+    ``reason`` is one of ``"not_windows"``, ``"no_gpu"``, ``"nothing_held"``,
+    ``"mmap"``, ``"unknown"``, ``"exceeds_shared_budget"``, ``"exceeds_ram"``
+    or ``"fits"``. ``host_bytes``, ``shared_room`` and ``ram_available`` are
+    the readings it was decided on, None when not known or not needed."""
+    pinned: bool
+    reason: str
+    host_bytes: Optional[int] = None
+    shared_room: Optional[int] = None
+    ram_available: Optional[int] = None
+
+
+def decide_host_pinning(windows: bool, gpu_layers: int, use_mmap: Optional[bool],
+                        host_bytes: Optional[int], shared_room: Optional[int],
+                        ram_available: Optional[int]) -> HostPinning:
+    """Whether a load keeps the weights it holds in system RAM pinned.
+
+    Off Windows (*windows* False), for a load with no GPU layers, and for a
+    load that holds no weights in system RAM (*host_bytes* 0), the runtime's
+    default (pinned) is kept. On Windows a load is pinned only when it reads
+    its weights into memory (*use_mmap* False) and its *host_bytes* plus
+    :data:`PINNED_HOST_MARGIN_BYTES` fit *shared_room* (the shared system
+    memory Windows lets the process use as video memory, which pinned memory
+    counts against and cannot be paged out of) and its *host_bytes* plus
+    :data:`HOST_RAM_HEADROOM_BYTES` fit *ram_available*. A memory-mapped
+    load, an unknown reading and a load that does not fit are not pinned."""
+    reading = (host_bytes, shared_room, ram_available)
+    if not windows:
+        return HostPinning(True, "not_windows", *reading)
+    if gpu_layers == 0:
+        return HostPinning(True, "no_gpu", *reading)
+    if host_bytes == 0:
+        return HostPinning(True, "nothing_held", *reading)
+    if use_mmap is not False:
+        return HostPinning(False, "mmap", *reading)
+    if host_bytes is None or shared_room is None or ram_available is None:
+        return HostPinning(False, "unknown", *reading)
+    if host_bytes + PINNED_HOST_MARGIN_BYTES > shared_room:
+        return HostPinning(False, "exceeds_shared_budget", *reading)
+    if host_bytes + HOST_RAM_HEADROOM_BYTES > ram_available:
+        return HostPinning(False, "exceeds_ram", *reading)
+    return HostPinning(True, "fits", *reading)
+
+
+def describe_host_pinning(pinning: HostPinning) -> str:
+    """One plain line saying whether a load pins the weights it holds in
+    system RAM and why, for the log. Sizes are in GB of 1024**3 bytes."""
+    gib = 1024 ** 3
+
+    def gb(n: Optional[int]) -> str:
+        return "unknown" if n is None else f"{n / gib:.1f} GB"
+
+    held = f"{gb(pinning.host_bytes)} of weights in system RAM"
+    why = {
+        "not_windows": "not Windows",
+        "no_gpu": "no layers on a GPU",
+        "nothing_held": "no weights held in system RAM",
+        "mmap": "the model file is memory-mapped, and a pinned copy would take the "
+                "weights out of the file cache",
+        "unknown": "the shared video memory or RAM reading is unavailable",
+        "exceeds_shared_budget": f"{held} plus {gb(PINNED_HOST_MARGIN_BYTES)} do not fit "
+                                 f"the {gb(pinning.shared_room)} of shared video memory "
+                                 f"Windows allows",
+        "exceeds_ram": f"{held} plus {gb(HOST_RAM_HEADROOM_BYTES)} do not fit "
+                       f"{gb(pinning.ram_available)} of available RAM",
+        "fits": f"{held} fit {gb(pinning.shared_room)} of shared video memory and "
+                f"{gb(pinning.ram_available)} of available RAM",
+    }[pinning.reason]
+    mode = "pinned (faster prompt processing)" if pinning.pinned else "plain memory (no_host)"
+    return f"host weights: {mode}: {why} [{pinning.reason}]"
+
+
 def describe_mmap_decision(setting, decision: MmapDecision) -> str:
     """One plain line saying what *decision* does with memory-mapping and why,
     for the debug log. Sizes are in GB of 1024**3 bytes."""
@@ -2002,6 +2100,22 @@ class VramSizingMixin:
                 return n
         return None
 
+    def _vram_margin(self) -> int:
+        """The dedicated video memory a context must leave free below the
+        lowest budget (:meth:`_lowest_vram_budget`): the ``vram_margin`` this
+        load was given or learned since (``learned_vram_margin``), at least
+        :data:`VRAM_MARGIN_BYTES`."""
+        given = getattr(self, "vram_margin", None)
+        return max(VRAM_MARGIN_BYTES, given if isinstance(given, int) else 0)
+
+    def _lowest_vram_budget(self, budget: int) -> int:
+        """The lowest Windows video memory budget this object has read,
+        *budget* included, kept as ``_vram_budget_low``."""
+        low = getattr(self, "_vram_budget_low", None)
+        if not isinstance(low, int) or budget < low:
+            self._vram_budget_low = low = int(budget)
+        return low
+
     def _check_context_fit(self, n_ctx: int, current_ctx: int = 0,
                            hint: bool = True) -> Optional[bool]:
         """Decide WHERE the KV cache for a context of *n_ctx* tokens must live -
@@ -2018,8 +2132,9 @@ class VramSizingMixin:
 
         A growth (charge above zero) that fits free VRAM is also checked against
         this process's Windows video memory budget
-        (``gpu_usage.process_vram_budget``): when usage + charge exceeds the
-        budget, the answer is False, also for a process already over its budget.
+        (``gpu_usage.process_vram_budget``): when usage + charge comes within
+        :meth:`_vram_margin` of the lowest budget read (:meth:`_lowest_vram_budget`),
+        the answer is False, also for a process already over its budget.
         A charge of zero or less (a shrink, or a same-size recreate with the KV
         cache in VRAM) answers True without reading the budget. No budget
         reading (not Windows, DXGI unreadable) leaves the free-VRAM answer.
@@ -2061,14 +2176,18 @@ class VramSizingMixin:
         if debug or 0 < charge <= free:
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
+        margin = self._vram_margin()
+        low = None
+        if budget is not None:
+            low = self._lowest_vram_budget(budget[0])
         past_budget = (0 < charge <= free and budget is not None
-                       and charge > budget[0] - budget[1])
+                       and charge > low - budget[1] - margin)
         in_vram = charge <= free and not past_budget
         if debug:
-            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s usage=%s per_token=%d "
-                       "charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
-                       budget[0] if budget else None, budget[1] if budget else None,
-                       per_token, charge, kv_in_ram,
+            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s lowest=%s usage=%s "
+                       "margin=%d per_token=%d charge=%d kv_in_ram=%s -> KV in %s", n_ctx,
+                       free, budget[0] if budget else None, low,
+                       budget[1] if budget else None, margin, per_token, charge, kv_in_ram,
                        "VRAM" if in_vram else
                        "system RAM (past the video memory budget)" if past_budget else
                        "system RAM")
@@ -2081,12 +2200,12 @@ class VramSizingMixin:
             if past_budget:
                 _dbg.warning(
                     "large context (%s tokens): growing the KV cache in VRAM by %.2f GB "
-                    "would take this process past its Windows video memory budget "
-                    "(%.2f GB budget, %.2f GB in use), where Windows pages its GPU memory "
+                    "would take this process within %.2f GB of its Windows video memory "
+                    "budget (%.2f GB budget, %.2f GB in use), where Windows pages its GPU memory "
                     "and the GPU driver can fail, so the KV cache is kept in system RAM and "
                     "generation will be slower. Close other programs that use the GPU or "
                     "lower n_ctx_max for full-speed GPU KV cache.",
-                    f"{n_ctx:,}", charge / 1024**3, budget[0] / 1024**3,
+                    f"{n_ctx:,}", charge / 1024**3, margin / 1024**3, low / 1024**3,
                     budget[1] / 1024**3)
             else:
                 # The quoted GB figure can still be the raw, cross-process-blind
@@ -2999,6 +3118,30 @@ class VramSizingMixin:
                    describe_mmap_decision(setting, decision), decision.host_bytes,
                    decision.cpu_read_bytes, decision.ram_available, decision.ram_total)
         return decision
+
+    def _resolve_host_pinning(self, gpu_layers: int, decision: MmapDecision) -> HostPinning:
+        """This load's :class:`HostPinning` for *gpu_layers* and its mmap
+        *decision* (whose ``host_bytes`` it reuses, counting them when the
+        decision did not), stored as ``last_host_pinning`` and logged at INFO
+        (:func:`describe_host_pinning`). Never raises."""
+        import sys
+        from localm.debuglog import logger as _dbg
+        windows = sys.platform == "win32"
+        host = decision.host_bytes
+        room = ram = None
+        if windows and gpu_layers != 0 and decision.use_mmap is False:
+            if host is None:
+                host = self._mmap_byte_counts(gpu_layers, True, self._load_n_cpu_moe())[0]
+            from localm.gpu_usage import shared_video_memory_room
+            room = shared_video_memory_room()
+            ram = decision.ram_available
+            if ram is None:
+                ram = self._ram_reading()[1]
+        pinning = decide_host_pinning(windows, gpu_layers, decision.use_mmap, host, room, ram)
+        self.last_host_pinning = pinning
+        if windows:
+            _dbg.info(describe_host_pinning(pinning))
+        return pinning
 
     def _effective_gpu_layers(self) -> int:
         """The n_gpu_layers this load will actually use, and the n_cpu_moe it

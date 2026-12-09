@@ -126,6 +126,18 @@ class TestLoad:
         _, kwargs = fake_llamacpp_module.LlamaCpp.call_args
         assert "use_mmap" in kwargs and kwargs["use_mmap"] is use_mmap
 
+    @pytest.mark.parametrize("no_host", [True, False])
+    def test_load_passes_the_parents_pinning_decision_verbatim(self, tmp_path, no_host):
+        w = _worker(str(tmp_path / "m.gguf"), no_host=no_host)
+        fake_llamacpp_module = MagicMock()
+        fake_llamacpp_module.LlamaCpp.return_value = _StubLlm()
+        with patch("localm.inference.backends.llamacpp._loader.load_lib"), \
+                patch.dict(sys.modules,
+                           {"localm.inference.backends.llamacpp": fake_llamacpp_module}):
+            w.load()
+        _, kwargs = fake_llamacpp_module.LlamaCpp.call_args
+        assert kwargs["no_host"] is no_host
+
     def test_load_reports_whether_the_model_was_memory_mapped(self, tmp_path):
         w = _worker(str(tmp_path / "m.gguf"))
         stub = _StubLlm()

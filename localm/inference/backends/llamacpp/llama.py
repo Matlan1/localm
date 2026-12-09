@@ -1272,17 +1272,6 @@ class _GrammarSampler:
             api.llama_sampler_free(self.grammar)
 
 
-def _host_weights_unpinned(use_mmap: Optional[bool], n_gpu_layers: int) -> bool:
-    """Whether a load keeps the weights it holds in system RAM in plain memory
-    (``llama_model_params.no_host``) instead of the GPU backend's pinned host
-    buffer: True on Windows for a load with GPU layers that reads its weights
-    into memory (*use_mmap* False), else False. Pinned host memory counts
-    toward the process's WDDM non-local video memory budget and cannot be
-    paged. See test_a_windows_gpu_load_read_into_memory_keeps_host_weights_unpinned."""
-    import sys
-    return sys.platform == "win32" and use_mmap is False and n_gpu_layers != 0
-
-
 def _shared_gpu_bytes() -> Optional[int]:
     """This process's shared GPU memory in bytes
     (``gpu_usage.process_gpu_memory``), or None on platforms other than
@@ -1510,6 +1499,7 @@ class LlamaCpp:
         spec_draft_model: Optional[str] = None,
         spec_draft_gpu: bool = True,
         use_mmap: Optional[bool] = None,
+        no_host: bool = False,
         adapters: Optional[list[tuple[str, float]]] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -1598,6 +1588,8 @@ class LlamaCpp:
         # Cells of a context created with the KV cache in system RAM after the
         # previous one held it in VRAM, until take_kv_ram_notice() reads it.
         self._kv_ram_notice: Optional[int] = None
+        self.memory_pushed_out = 0
+        self.pushed_out_reading: Optional[tuple[int, int]] = None
         self._kv_supported: Optional[bool] = None   # lazy llama_memory_* probe
         self._checkpoints_wanted = None
         self._checkpoints = []
@@ -1622,7 +1614,9 @@ class LlamaCpp:
             # whichever this build has. Assigning mp.use_mmap directly would
             # land in check_tensors on those builds - same size, no error.
             set_use_mmap(mp, bool(use_mmap))
-        if _host_weights_unpinned(use_mmap, n_gpu_layers):
+        # no_host True keeps the weights held in system RAM out of the GPU
+        # backend's pinned host buffer.
+        if no_host:
             mp.no_host = True
         # Multi-GPU: honour the configured main_gpu_index (validated against
         # the devices actually visible right now), or the parent's main_gpu in
@@ -4135,10 +4129,8 @@ class LlamaCpp:
             cp.kv_unified = True
 
     # Growth of this process's shared GPU memory over a context rebuild past
-    # which the new KV cache counts as placed in system memory, and how many
-    # more rebuilds a context with its KV cache meant for VRAM gets.
+    # which the new context counts as having pushed memory out of VRAM.
     _KV_SPILL_BYTES = 512 * 1024 ** 2
-    _KV_SPILL_RETRIES = 2
 
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
@@ -4149,33 +4141,27 @@ class LlamaCpp:
         With *offload_kqv* on Windows, a new context after which this
         process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
         ``_KV_SPILL_BYTES`` above its reading before the old context was freed
-        is rebuilt at the same size, up to ``_KV_SPILL_RETRIES`` more times;
-        each rebuild is logged at INFO, and a context still placed so after the
-        last one is kept and logged at WARNING."""
+        is logged at WARNING: Windows moved part of the model's memory to
+        system RAM, and replies run slower. The bytes moved are kept as
+        ``memory_pushed_out`` and the video memory budget and usage read
+        right after (``gpu_usage.process_vram_budget``, None when unreadable)
+        as ``pushed_out_reading``, until the model is reloaded."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
         self._consume_decode_refresh()
         before = _shared_gpu_bytes() if offload_kqv else None
-        tries = 1 + (self._KV_SPILL_RETRIES if before is not None else 0)
-        for attempt in range(1, tries + 1):
-            self._new_slots_context(model, target, offload_kqv)
-            if before is None:
-                break
-            after = _shared_gpu_bytes()
-            if after is None or after - before <= self._KV_SPILL_BYTES:
-                break
+        self._new_slots_context(model, target, offload_kqv)
+        after = _shared_gpu_bytes() if before is not None else None
+        if after is not None and after - before > self._KV_SPILL_BYTES:
+            from localm.gpu_usage import process_vram_budget
+            self.memory_pushed_out = max(self.memory_pushed_out, after - before)
+            self.pushed_out_reading = process_vram_budget()
             from localm.debuglog import logger as _dbg
-            grew = (after - before) // 1024 ** 2
-            if attempt < tries:
-                _dbg.info("gguf slots: the KV cache of the %d-token context landed in system "
-                          "memory (shared GPU memory +%d MiB); creating the context again",
-                          target, grew)
-            else:
-                _dbg.warning("gguf slots: the KV cache of the %d-token context is still in "
-                             "system memory after %d attempts (shared GPU memory +%d MiB); "
-                             "replies run slower until the context is next rebuilt",
-                             target, tries, grew)
+            _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
+                         "process's GPU memory to system RAM (shared GPU memory); replies "
+                         "run slower until the model is reloaded", target,
+                         (after - before) // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
 

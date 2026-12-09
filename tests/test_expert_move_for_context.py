@@ -40,9 +40,22 @@ class _MoeBackend(_GrowableBackend):
         self.live_n_ctx = n_ctx
         self.budget = budget
         self.base = base
+        self.evicted = 0
+        self.vram_margin_reported = None
+
+    ram_available = 64 * 1024 * MIB
+    _DEFAULT_GPU_LAYERS = 99
+    effective_gpu_layers = 99
 
     def _moe_expert_bytes_by_layer(self):
         return {i: LAYER for i in range(LAYERS)}
+
+    def _mmap_byte_counts(self, gpu_layers, on_gpu, n_cpu_moe):
+        host = 1024 * MIB + n_cpu_moe * LAYER
+        return host, host, n_cpu_moe > 0
+
+    def _ram_reading(self):
+        return 64 * 1024 * MIB, self.ram_available
 
     def _trades_experts_for_context(self):
         return self.n_cpu_moe <= 0
@@ -53,20 +66,24 @@ class _MoeBackend(_GrowableBackend):
             self.effective_n_cpu_moe = max(self.effective_n_cpu_moe, self.moe_cpu_floor)
         if self.ctx_reserve:
             self.live_n_ctx = max(self.live_n_ctx, self.ctx_reserve)
+        self.evicted = 0
 
     @property
     def live_context(self):
         usage = (self.base - (self.effective_n_cpu_moe - 29) * LAYER
                  + self.live_n_ctx * PER_TOKEN)
-        return {"n_ctx": self.live_n_ctx, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
-                "vram_budget": self.budget, "vram_usage": usage}
+        live = {"n_ctx": self.live_n_ctx, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
+                "vram_budget": self.budget, "vram_usage": usage, "evicted": self.evicted}
+        if self.vram_margin_reported is not None:
+            live["vram_margin"] = self.vram_margin_reported
+        return live
 
 
 @pytest.fixture(autouse=True)
 def _clean_registries():
     yield
     for d in (hs._engines, hs._engines_lru, hs._inference_sems, hs._requested_context,
-              hs._vram_budget_low):
+              hs._vram_budget_low, hs._load_seconds):
         d.clear()
 
 
@@ -121,6 +138,26 @@ class TestThePlan:
         assert hs.expert_move_plan(engine, 24000) is not None
         assert hs._vram_budget_low["moe.gguf"] == 14200 * MIB
 
+    def test_a_move_whose_experts_do_not_fit_ram_is_not_planned(self):
+        backend = _MoeBackend()
+        engine = _engine(backend)
+        floor = hs.expert_move_plan(engine, 24000).floor
+        held = 1024 * MIB + 29 * LAYER
+        needed = 1024 * MIB + floor * LAYER
+        backend.ram_available = needed + 2048 * MIB - held - 1
+        assert hs.expert_move_plan(engine, 24000) is None
+        backend.ram_available += 1
+        assert hs.expert_move_plan(engine, 24000).floor == floor
+
+    def test_a_learned_margin_larger_than_the_default_is_planned_against(self):
+        backend = _MoeBackend()
+        engine = _engine(backend)
+        backend.vram_margin_reported = hs._EXPERT_MOVE_MARGIN + 3 * LAYER
+        plan = hs.expert_move_plan(engine, 24000)
+        short = ((24576 - 20480) * PER_TOKEN - (backend.budget - _usage(backend))
+                 + backend.vram_margin_reported)
+        assert plan.floor == 29 + -(-short // LAYER)
+
     def test_no_report_of_the_budget_plans_nothing(self):
         class _NoBudget(_MoeBackend):
             live_context = {"n_ctx": 20480, "kv_in_vram": True}
@@ -154,6 +191,73 @@ class TestTheMove:
         assert len(moved) == 1
         assert moved[0].args == {"layers": str(backend.effective_n_cpu_moe - 29),
                                  "tokens": "24,576"}
+
+    def test_the_move_says_how_long_the_last_load_took_and_nothing_replaces_it(self):
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=1)
+        hs._record_load_seconds(engine, 61.6)
+        said = []
+        _move(engine, 24000, said)
+        codes = [getattr(s, "code", None) for s in said]
+        assert codes.count("moving_experts_timed") == 1
+        timed = said[codes.index("moving_experts_timed")]
+        assert timed.args["seconds"] == "62" and timed.endswith("took 62 s")
+        assert hs.GROWING_CONTEXT_STATUS not in said
+
+    def test_the_reload_records_its_own_load_time(self):
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=1)
+        _move(engine, 24000, [])
+        assert hs._last_load_seconds(engine) is not None
+
+    def test_a_model_whose_memory_was_pushed_out_is_reloaded_and_says_so(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.evicted = 1600 * MIB
+        engine = _engine(backend, busy=1)
+        hs._record_load_seconds(engine, 40.2)
+        said = []
+        answering = _move(engine, 16000, said)
+        assert answering is engine and backend.loads == 1
+        assert engine.live_context["evicted"] == 0
+        reload = [s for s in said if getattr(s, "code", None) == "evicted_reload_timed"]
+        assert len(reload) == 1
+        assert reload[0].args == {"mib": "1,600", "seconds": "40"}
+        assert hs.GROWING_CONTEXT_STATUS not in said
+
+    def test_a_model_held_by_another_request_is_not_reloaded_for_a_push_out(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.evicted = 1600 * MIB
+        engine = _engine(backend, busy=2)
+        said = []
+        assert _move(engine, 16000, said) is engine
+        assert backend.loads == 0 and said == []
+
+    def test_a_push_out_reload_that_would_not_fit_ram_is_not_made(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.evicted = 1600 * MIB
+        backend.ram_available = 2048 * MIB - 1
+        engine = _engine(backend, busy=1)
+        said = []
+        assert _move(engine, 16000, said) is engine
+        assert backend.loads == 0 and engine.eviction_reload_failed is True
+        assert not [s for s in said if "evicted" in str(getattr(s, "code", ""))]
+
+    def test_a_failed_reload_for_a_push_out_is_not_repeated(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.evicted = 1600 * MIB
+        original = _MoeBackend.load
+        calls = []
+
+        def _load_failing_once(self=backend):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("load failed")
+            original(self)
+        backend.load = _load_failing_once
+        engine = _engine(backend, busy=1)
+        _move(engine, 16000, [])
+        assert engine.eviction_reload_failed is True
+        assert hs._eviction_reload_due(engine) is False
 
     def test_another_request_mid_stream_keeps_the_placement(self):
         backend = _MoeBackend()
@@ -291,8 +395,10 @@ class TestTheWorkerReport:
              patch("localm.gpu_usage.process_vram_budget",
                    return_value=(14200 * MIB, 13900 * MIB)):
             live = w.live_context
+        from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES
         assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
-                        "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB}
+                        "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB,
+                        "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0}
 
     def test_no_budget_reading_leaves_the_budget_out(self):
         from types import SimpleNamespace
@@ -307,3 +413,12 @@ class TestTheWorkerReport:
              patch("localm.gpu_usage.process_vram_budget", return_value=None):
             live = w.live_context
         assert "vram_budget" not in live and live["kv_per_token"] == PER_TOKEN
+
+
+@pytest.mark.parametrize("status", [
+    lambda p: p.moving_experts_status(5, 24576, 61.6),
+    lambda p: p.evicted_reload_status(1600),
+    lambda p: p.evicted_reload_status(1600, 40.2)])
+def test_the_reload_statuses_are_warnings_a_stream_keeps(status):
+    from localm.inference import protocol
+    assert protocol.is_warn_status(status(protocol))
