@@ -179,6 +179,16 @@ families: an id from one returns 404 on the other, exactly as an id that does
 not exist does, and the two kinds of id look identical, so the path you call is
 what decides which registry answers.
 
+`GET /api/jobs/{id}/events` streams server-sent events: the operation's kept
+history (its last 10,000 events), then each new event, until an `end` event.
+Every event except a live-view `frame` carries `seq`, its number within the
+operation, counting from 1. To resume after a dropped connection, pass the last
+`seq` you received as `?after=<seq>`: the stream then starts with the next
+event. A jump in `seq` means the events in between were not kept (they fell out
+of the history, or the reader fell too far behind), so they cannot be shown. An
+operation rebuilt after a server restart numbers its events from 1 again, and an
+`after` above its last number replays its whole history.
+
 `GET /api/activity` is how you find those in-flight operations without already
 holding an id. It answers `{"now": <server clock>, "operations": [...], "stalls": [...]}`, where
 each entry carries `id`, `kind`, `status`, `created_at`, `finished_at` (null

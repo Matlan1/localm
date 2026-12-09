@@ -102,8 +102,12 @@ class Job:
     # gets its OWN asyncio.Queue in _subscribers, fed live by push().
     _history: collections.deque = field(
         default_factory=lambda: collections.deque(maxlen=_HISTORY_MAX))
+    # (queue, loop, numbered): a numbered subscriber receives (seq, event) pairs.
     _subscribers: list = field(default_factory=list)
     _sub_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Number of the last non-frame event pushed; events are numbered from 1.
+    # Written under _sub_lock in push().
+    _seq: int = 0
     # The most recent {"type": "progress", ...} event. Written under _sub_lock in
     # push(), alongside the history append it is derived from.
     _last_progress: Optional[dict] = None
@@ -243,20 +247,20 @@ class Job:
         """Record *event* and hand it to every subscriber. A subscriber whose event
         loop is closed is dropped."""
         with self._sub_lock:
+            seq: Optional[int] = None
             if event.get("type") == FRAME_EVENT:
-                # A live-view frame REPLACES the last one instead of joining the
-                # history: frames are large and arrive many times a second, and a
-                # new subscriber wants the current picture, not a replay of every
-                # picture since the job started.
+                # A live-view frame replaces the last one and is not numbered.
                 self._last_frame = event
             else:
+                self._seq += 1
+                seq = self._seq
                 self._history.append(event)
                 if event.get("type") == "progress":
                     self._last_progress = event
             subs = list(self._subscribers)
-        for q, loop in subs:
+        for q, loop, numbered in subs:
             try:
-                loop.call_soon_threadsafe(_safe_put, q, event)
+                loop.call_soon_threadsafe(_safe_put, q, (seq, event) if numbered else event)
             except RuntimeError:
                 self.unsubscribe(q)
 
@@ -309,14 +313,40 @@ class Job:
             backlog = list(self._history)
             if self._last_frame is not None:
                 backlog.append(self._last_frame)
-            self._subscribers.append((q, loop))
+            self._subscribers.append((q, loop, False))
         for event in backlog:
             q.put_nowait(event)
         return q
 
+    def subscribe_numbered(self, after: int = 0) -> asyncio.Queue:
+        """Like ``subscribe``, for a stream that resumes: the queue holds
+        ``(seq, event)`` pairs. ``seq`` numbers the job's non-frame events from
+        1 in push order and is None for a frame. The preload holds the kept
+        events numbered above *after*, then the latest frame; an *after* above
+        the last number pushed (a job rebuilt after a restart numbers from 1
+        again) preloads every kept event.
+
+        Events older than the kept history are not in the preload, and a
+        subscriber that falls ``_HISTORY_MAX`` events behind loses the oldest
+        queued ones: a gap in ``seq`` is how a reader sees either loss."""
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX)
+        with self._sub_lock:
+            if after > self._seq:
+                after = 0
+            first = self._seq - len(self._history) + 1
+            backlog = [(first + i, e) for i, e in enumerate(self._history)
+                       if first + i > after]
+            if self._last_frame is not None:
+                backlog.append((None, self._last_frame))
+            self._subscribers.append((q, loop, True))
+        for item in backlog:
+            q.put_nowait(item)
+        return q
+
     def unsubscribe(self, q: asyncio.Queue) -> None:
         with self._sub_lock:
-            self._subscribers[:] = [(sq, sl) for sq, sl in self._subscribers if sq is not q]
+            self._subscribers[:] = [sub for sub in self._subscribers if sub[0] is not q]
 
     def cancel(self) -> None:
         """Request cancellation. Sets the cooperative flag (polled by in-thread

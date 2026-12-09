@@ -9,7 +9,7 @@ import os
 import stat as _stat
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from localm.debuglog import logger as _log
 from localm.pathsafe import resolve_keeping_mapped_drive
@@ -31,6 +31,33 @@ _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__",
               ".vscode"}
 
 
+# Folder names a walk never enters because they hold program runtimes:
+# localm's llama.cpp runtime package and a Python environment's installed packages.
+_RUNTIME_DIRS = {"localm_llama_runtime", "site-packages"}
+
+# The sub-folders that mark a "runtimes" folder as a localm home's runtime store.
+_HOME_RUNTIMES = ("sdcpp", "koboldcpp")
+
+
+def _is_runtime_dir(path: str, name: str) -> bool:
+    """True for a folder of program runtimes a folder walk does not enter: a name
+    in ``_RUNTIME_DIRS``, or a ``runtimes`` folder holding a localm runtime
+    (``_HOME_RUNTIMES``)."""
+    if name in _RUNTIME_DIRS:
+        return True
+    if name != "runtimes":
+        return False
+    try:
+        return any(os.path.isdir(os.path.join(path, r)) for r in _HOME_RUNTIMES)
+    except OSError:
+        return False
+
+
+def runtime_dir_reason(path) -> str:
+    """The ``not_indexed`` reason for a runtime folder a walk did not enter."""
+    return f"runtime folder not searched: {path}"
+
+
 # Cap the folder-walk recursion depth, bounding a pathological directory cycle.
 _MAX_WALK_DEPTH = 50
 
@@ -47,13 +74,16 @@ def _is_file_or_dir(p) -> bool:
         return False
 
 
-def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH):
+def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
+                on_runtime_dir: Optional[Callable[[Path], None]] = None):
     """Yield files under *root* without following linked DIRECTORIES, bounded by
     depth and a visited-realpath set.
 
     Never descends into a linked directory (junction OR bind-mount OR symlink)
     and refuses to revisit a resolved directory, so no directory cycle can hang
-    indexing. ``_SKIP_DIRS`` are pruned during descent.
+    indexing. ``_SKIP_DIRS`` and runtime folders (``_is_runtime_dir``) below
+    *root* are pruned during descent; *on_runtime_dir*, when given, is called
+    with each pruned runtime folder.
 
     A linked FILE **is** yielded. Confinement (a link escaping an allowed root)
     is enforced by ``_expand``'s confine loop, not here."""
@@ -99,6 +129,10 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH):
                 if e.is_dir(follow_symlinks=False):
                     if e.name in _SKIP_DIRS:
                         continue                   # prune .git/node_modules/etc.
+                    if _is_runtime_dir(e.path, e.name):
+                        if on_runtime_dir is not None:
+                            on_runtime_dir(Path(e.path))
+                        continue
                     stack.append((Path(e.path), depth + 1))
                 elif e.is_file(follow_symlinks=False):
                     yield Path(e.path)
@@ -126,8 +160,9 @@ class _CollectionIndexing:
         are dropped; other explicit picks are unfiltered.
 
         A file a folder walk leaves out for its binary, media or model-weight
-        extension is appended to *not_indexed*, when given, as
-        ``{"path", "reason"}``. A secret file is left out without a record."""
+        extension, and a runtime folder it does not enter, is appended to
+        *not_indexed*, when given, as ``{"path", "reason"}``. A secret file is
+        left out without a record."""
         out: list[Path] = []
         for p in paths:
             p = Path(p).expanduser()
@@ -137,7 +172,8 @@ class _CollectionIndexing:
                 # _walk_files (NOT rglob): it bounds directory-link loops, branches
                 # on the resolved type of a link, and prunes _SKIP_DIRS during
                 # descent.
-                for f in sorted(_walk_files(p)):
+                pruned: list[Path] = []
+                for f in sorted(_walk_files(p, on_runtime_dir=pruned.append)):
                     if (f.suffix.lower() not in BLACKLISTED_SUFFIXES
                             and not is_secret_index_name(f.name)
                             and not any(part in _SKIP_DIRS for part in f.parts)):
@@ -148,6 +184,10 @@ class _CollectionIndexing:
                         not_indexed.append({
                             "path": str(f),
                             "reason": binary_skip_reason(f.suffix.lower())})
+                if not_indexed is not None:
+                    for d in sorted(pruned):
+                        not_indexed.append({"path": str(d),
+                                            "reason": runtime_dir_reason(d)})
         # de-dup, keep order
         seen: set = set()
         deduped = [p for p in out if not (p in seen or seen.add(p))]

@@ -934,6 +934,7 @@
   "images.useAsInput": "als Eingabe verwenden",
   "images.useAsInputTitle": "Dieses Bild als img2img-Eingabe verwenden",
   "jobLog.hidden": "({count} frühere Zeilen nicht angezeigt)",
+  "jobLog.missed": "({count} Protokolleinträge hat der Server nicht aufbewahrt; sie fehlen hier)",
   "jobLog.progress": "Fortschritt: {done} von {total} ({pct}%)",
   "jobLog.progressUnit": "Fortschritt: {done} von {total} {unit} ({pct}%)",
   "jobLog.unit.chunks": "Abschnitte",

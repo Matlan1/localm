@@ -22,7 +22,7 @@ import asyncio
 import json
 import time
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from starlette.concurrency import run_in_threadpool
 
 from localm.inference.http_server import (
@@ -87,31 +87,36 @@ def register(app: FastAPI, jobs) -> None:
         return activity_snapshot(request, jobs)
 
     @app.get("/api/jobs/{job_id}/events", dependencies=[Depends(_require_auth)])
-    async def job_events(request: Request, job=Depends(owned_job)):
-        """Stream one job's events as server-sent events. Every connection
-        receives the job's full event history, then each new event. For a caller
+    async def job_events(request: Request, job=Depends(owned_job),
+                         after: int = Query(0, ge=0)):
+        """Stream one job's events as server-sent events: the kept history
+        numbered above *after*, then each new event. Every event but a frame
+        carries ``seq``, its number in the job (from 1, in push order); a
+        reconnecting client passes the last ``seq`` it received as *after*. A
+        jump in ``seq`` means the events between were not kept. For a caller
         other than the local operator every string in an event is
         path-scrubbed."""
         show = path_formatter(request)
 
         async def _stream():
-            # Each connection gets its own subscriber queue (fed the full history
-            # plus every event pushed from here on) so concurrent viewers of the
-            # same job each see the complete stream, instead of racing to drain
-            # one shared queue between them.
+            # Each connection gets its own subscriber queue, fed the kept history
+            # numbered above `after` plus every event pushed from here on.
             # Imported lazily, not at module scope: these routes are mounted from
             # attach_engine, and a top-level import would drag the whole GUI web
             # module into a headless `localm serve` that never attaches a GUI.
             import localm.plugins.gui.web as _web
-            q = job.subscribe()
+            q = job.subscribe_numbered(after)
             try:
                 while True:
                     try:
-                        event = await asyncio.wait_for(q.get(), timeout=_web._KEEPALIVE_S)
+                        seq, event = await asyncio.wait_for(q.get(),
+                                                            timeout=_web._KEEPALIVE_S)
                     except TimeoutError:
                         yield ": keepalive\n\n"
                         continue
                     shown = event if show is str else map_strings(event, show)
+                    if seq is not None:
+                        shown = {**shown, "seq": seq}
                     yield f"data: {json.dumps(shown, ensure_ascii=False)}\n\n"
                     if event.get("type") == "end":
                         return

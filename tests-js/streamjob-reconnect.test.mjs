@@ -33,7 +33,7 @@ function makeReconnectableFetch(attempts) {
   const calls = [];
   const fetchImpl = async (url) => {
     const u = String(url);
-    if (!/\/api\/jobs\/[^/]+\/events$/.test(u)) {
+    if (!/\/api\/jobs\/[^/]+\/events(\?|$)/.test(u)) {
       return { ok: true, status: 200, json: async () => ({}) };
     }
     calls.push(u);   // only job-events calls - the harness's own app-init
@@ -84,10 +84,10 @@ function speedUpReconnect(win, { delayMs = 2, maxAttempts } = {}) {
 
 test("a stream that drops (thrown exception) before 'end' reconnects and returns the job's real outcome, not a false failure", async () => {
   const { fetchImpl, calls } = makeReconnectableFetch([
-    { events: [{ type: "line", text: "starting" }], thenThrow: true },
-    { events: [{ type: "line", text: "starting" },
-               { type: "line", text: "still going" },
-               { type: "end", status: "done", returncode: 0 }] },
+    { events: [{ type: "line", text: "starting", seq: 1 }], thenThrow: true },
+    { events: [{ type: "line", text: "starting", seq: 1 },
+               { type: "line", text: "still going", seq: 2 },
+               { type: "end", status: "done", returncode: 0, seq: 3 }] },
   ]);
   const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
   speedUpReconnect(win);
@@ -194,4 +194,67 @@ test("a permanently dropped connection eventually gives up and reports 'disconne
   assert.notEqual(win.__result.status, "failed",
     "giving up after exhausting retries is still not the same fact as the job failing");
   assert.equal(calls.length, 3, "retried exactly JOB_RECONNECT_MAX_ATTEMPTS times before giving up");
+});
+
+async function runStreamJob(win, jobId) {
+  const lines = [];
+  runScript(win, "window.__result = null;");
+  win.streamJob(jobId, (line) => lines.push(line)).then((r) => { win.__result = r; });
+  const deadline = Date.now() + 3000;
+  while (win.__result === null && Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  return lines;
+}
+
+test("a reconnect asks the server for the events after the last seq received", async () => {
+  const { fetchImpl, calls } = makeReconnectableFetch([
+    { events: [{ type: "line", text: "a", seq: 1 }, { type: "line", text: "b", seq: 2 }],
+      thenThrow: true },
+    { events: [{ type: "line", text: "c", seq: 3 },
+               { type: "end", status: "done", returncode: 0, seq: 4 }] },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win);
+  const lines = await runStreamJob(win, "job6");
+  assert.equal(win.__result.status, "done");
+  assert.match(calls[0], /\/events\?after=0$/);
+  assert.match(calls[1], /\/events\?after=2$/);
+  assert.deepEqual(lines, ["a", "b", "c"]);
+});
+
+test("a replay that starts past the events already shown loses no new line", async () => {
+  // The server keeps a bounded history: after the drop it replays from seq 11,
+  // past the 3 events this reader saw, so nothing in the replay was shown yet.
+  const replay = [];
+  for (let i = 11; i <= 20; i++) replay.push({ type: "line", text: `line ${i}`, seq: i });
+  replay.push({ type: "end", status: "done", returncode: 0, seq: 21 });
+  const { fetchImpl } = makeReconnectableFetch([
+    { events: [1, 2, 3].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
+      thenThrow: true },
+    { events: replay },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win);
+  const lines = await runStreamJob(win, "job7");
+  assert.equal(win.__result.status, "done");
+  const expected = ["line 1", "line 2", "line 3",
+                    "(7 log entries were not kept by the server and are missing here)"];
+  for (let i = 11; i <= 20; i++) expected.push(`line ${i}`);
+  assert.deepEqual(lines, expected);
+});
+
+test("an end event numbered below the last seq still ends the stream", async () => {
+  // A job rebuilt after a server restart numbers its events from 1 again.
+  const { fetchImpl } = makeReconnectableFetch([
+    { events: [5, 6].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
+      thenThrow: true },
+    { events: [{ type: "line", text: "Recovered after a server restart.", seq: 1 },
+               { type: "end", status: "interrupted", seq: 2 }] },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win, { delayMs: 2, maxAttempts: 4 });
+  const lines = await runStreamJob(win, "job8");
+  assert.equal(win.__result.status, "interrupted");
+  assert.deepEqual(lines, ["line 5", "line 6"]);
 });
