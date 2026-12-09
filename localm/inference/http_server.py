@@ -9034,7 +9034,7 @@ async def grow_context_window(engine, tokens: int, *,
 
 # VRAM a reload that moves routed experts to system RAM leaves free under the
 # Windows video memory budget beyond the KV cache it makes room for.
-_EXPERT_MOVE_MARGIN = 256 * 1024 ** 2
+_EXPERT_MOVE_MARGIN = 1536 * 1024 ** 2
 
 # The lowest Windows video memory budget a worker of each model file reported,
 # keyed by the backend's ``model_path``. Guarded by _vram_budget_low_lock.
