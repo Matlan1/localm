@@ -123,6 +123,39 @@ class _CoderCommand(click.Command):
             return jobs.invoke(sub)
 
 
+def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
+                       interactive: bool):
+    """The session's language context (``toolchains.session_context``), its
+    notes printed as warnings. A bad --language/--toolchain value, a toolchain
+    path that cannot be used, or an unreadable project config ends the run with
+    the reason. In an interactive session, a project Python version that is not
+    installed is offered for install with uv; nothing is installed without a
+    yes."""
+    from ..project_config import ProjectConfigUnreadable
+    from ..toolchains import (ToolchainError, install_python, missing_python,
+                              python_install_refusal, session_context)
+    try:
+        ctx = session_context(work_dir, languages, toolchains)
+    except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+        print_error(f"Language settings: {e}")
+        sys.exit(2 if ci else 1)
+    for note in ctx.notes:
+        print_warning(note)
+    version = missing_python(ctx) if interactive else None
+    if version and python_install_refusal() is None and click.confirm(
+            f"Python {version} is not installed, so .py files cannot be checked "
+            f"against it. Install it with uv (a download of about 30 MB, into "
+            f"localm's home folder)?", default=False):
+        try:
+            tool = install_python(version)
+        except ToolchainError as e:
+            print_warning(str(e))
+        else:
+            print_warning(f"Installed Python {tool.version}; .py files are now "
+                          f"checked against it.")
+    return ctx
+
+
 @click.command("coder", cls=_CoderCommand,
                context_settings={"help_option_names": ["-h", "--help"]})
 @click.argument("task", default="", required=False, metavar="[TASK]")
@@ -293,39 +326,6 @@ class _CoderCommand(click.Command):
                    "system.md, memory.md and skills) as it is now, and remember "
                    "that until it changes. Without it, none of those is used "
                    "while untrusted; an interactive session asks.")
-def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
-                       interactive: bool):
-    """The session's language context (``toolchains.session_context``), its
-    notes printed as warnings. A bad --language/--toolchain value, a toolchain
-    path that cannot be used, or an unreadable project config ends the run with
-    the reason. In an interactive session, a project Python version that is not
-    installed is offered for install with uv; nothing is installed without a
-    yes."""
-    from ..project_config import ProjectConfigUnreadable
-    from ..toolchains import (ToolchainError, install_python, missing_python,
-                              python_install_refusal, session_context)
-    try:
-        ctx = session_context(work_dir, languages, toolchains)
-    except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
-        print_error(f"Language settings: {e}")
-        sys.exit(2 if ci else 1)
-    for note in ctx.notes:
-        print_warning(note)
-    version = missing_python(ctx) if interactive else None
-    if version and python_install_refusal() is None and click.confirm(
-            f"Python {version} is not installed, so .py files cannot be checked "
-            f"against it. Install it with uv (a download of about 30 MB, into "
-            f"localm's home folder)?", default=False):
-        try:
-            tool = install_python(version)
-        except ToolchainError as e:
-            print_warning(str(e))
-        else:
-            print_warning(f"Installed Python {tool.version}; .py files are now "
-                          f"checked against it.")
-    return ctx
-
-
 def main(
     task, model, pin_model, url, api_key, port, cwd,
     no_server, force_new, max_turns, temperature, max_tokens, seed,
