@@ -34,7 +34,7 @@ Keep it small.
 
 ## Judge (hidden)
 
-- Hidden test files (take whole from the merge commit): `tests/test_a.py`, `tests-js/b.test.mjs`
+- Hidden test files (take whole from the merge commit): `tests/test_a.py`, `tests-js/b.test.mjs`, `tests/test_c.py`
 - Hidden test node ids (judged):
   - `tests/test_a.py::test_one`
 - Excluded (deselect it): `tests/test_a.py::test_two` and `test_three` (patches a constant).
@@ -56,7 +56,7 @@ def test_load_tasks_cuts_the_text_at_the_judge_and_reads_files_and_exclusions_fr
     replay = _replay()
     [task] = replay.load_tasks(_tasks(tmp_path))
     assert task.text.endswith("Keep it small.\n") and "Judge" not in task.text and "test_a" not in task.text
-    assert task.hidden_test_files == ["tests/test_a.py", "tests-js/b.test.mjs"]
+    assert task.hidden_test_files == ["tests/test_a.py", "tests-js/b.test.mjs", "tests/test_c.py"]
     assert task.excluded == ["tests/test_a.py::test_two", "test_three"]
     assert task.judged() == ["tests/test_a.py::test_one", "tests-js/b.test.mjs"]
     assert task.judged({"tests-js/b.test.mjs": "passes at the parent commit"}) == ["tests/test_a.py::test_one"]
@@ -65,13 +65,14 @@ def test_load_tasks_cuts_the_text_at_the_judge_and_reads_files_and_exclusions_fr
 def test_load_tasks_prefers_the_index_and_falls_back_to_the_node_ids(tmp_path):
     replay = _replay()
     md = TASK_MD.replace("- Hidden test files (take whole from the merge commit): `tests/test_a.py`, "
-                         "`tests-js/b.test.mjs`\n", "").replace("- Excluded", "- Notes")
+                         "`tests-js/b.test.mjs`, `tests/test_c.py`\n", "").replace("- Excluded", "- Notes")
     [task] = replay.load_tasks(_tasks(tmp_path, md))
     assert task.hidden_test_files == ["tests-js/b.test.mjs", "tests/test_a.py", "tests/test_c.py"]
     assert task.excluded == []
     (tmp_path / "b").mkdir()
-    [task] = replay.load_tasks(_tasks(tmp_path / "b", hidden_test_files=["tests/x.py"], excluded_tests=["test_one"]))
-    assert task.hidden_test_files == ["tests/x.py"] and "tests/test_a.py::test_one" not in task.judged()
+    files = ["tests/test_a.py", "tests/test_c.py", "tests-js/b.test.mjs", "tests/x.py"]
+    [task] = replay.load_tasks(_tasks(tmp_path / "b", hidden_test_files=files, excluded_tests=["test_one"]))
+    assert task.hidden_test_files == files and "tests/test_a.py::test_one" not in task.judged()
 
 
 @pytest.mark.parametrize("md,needle", [
@@ -122,6 +123,17 @@ def _events(path: Path, events: list[dict]) -> Path:
       "args": "{'path': 'notes.md', 'content': 'see Matlan1/localm'}"}, False),
     ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
                                                      "input": {"command": "gh pr view 3287"}}]}}, True),
+    ({"type": "tool_call", "tool": "run_shell_background", "args": "{'command': 'gh pr diff 12'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell_background", "args": "{'command': 'echo github.com'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'GH_HOST=x gh pr diff 12'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'env gh pr view 12'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'cd x && time gh api repos'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'git log --grep gh x'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'pip download localm==0.3.5'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uv pip install localm'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uv pip install -e .[dev,rag]'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'pip install -e ./localm'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'curl https://pypi.org/pypi/localm/json'}"}, True),
     ({"type": "tool_result", "tool": "read_file", "output": "see https://github.com/Matlan1/localm/issues"}, False),
     ({"type": "tool_call", "tool": "write_file", "args": "{'content': 'URL = \"https://github.com/a\"'}"}, False),
     ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Edit",
@@ -159,7 +171,7 @@ def _repo(tmp_path: Path) -> tuple[Path, str, str]:
     _git(repo, "init", "-q", "-b", "main")
     (repo / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (repo / "pyproject.toml").write_text('[tool.basedpyright]\ntypeCheckingMode = "standard"\n', encoding="utf-8")
-    (repo / ".gitignore").write_text(".venv/\n__pycache__/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".venv/\n__pycache__/\n.localm-run/\n", encoding="utf-8")
     (repo / "scripts").mkdir()
     (repo / "scripts" / "check_hygiene.py").write_text(
         "import subprocess\nimport sys\n\nsys.exit(subprocess.run(['git', 'ls-files', '--error-unmatch', 'pkg'],\n"
@@ -270,7 +282,7 @@ def _judged(replay, tmp_path, monkeypatch, fix: bool, test: bool, review_cmd=Non
                        ["tests/test_hidden.py"], [])
     cal = {"judged": ["tests/test_hidden.py::test_double"], "parent_lint": parent_lint or {}}
     jd = tmp_path / "judge"
-    jd.mkdir()
+    jd.mkdir(exist_ok=True)
     import os
     return replay.judge(task, cal, result, jd, repo, dict(os.environ), _args(review_cmd=review_cmd), None), jd
 
@@ -796,14 +808,17 @@ def test_main_rejudge_judges_every_finished_attempt_and_runs_no_agent(tmp_path, 
     monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
     monkeypatch.setattr(replay, "one_attempt", lambda *a: pytest.fail("an agent ran"))
     judged = []
-    monkeypatch.setattr(replay, "judge_attempt",
-                        lambda task, cal, run_dir, *a: judged.append(run_dir.name) or {"pr": 7, "run": 1, "pass": True})
-    for k in (1, 2):
+    monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, *a: judged.append(run_dir.name) or {
+        "pr": 7, "run": int(run_dir.name.rsplit("-", 1)[1]), "agent": "claude", "pass": True})
+    for k in (1, 2, 3, 10):
         (tmp_path / "w" / f"replay-7-run-{k}").mkdir(parents=True)
-        (tmp_path / "w" / f"replay-7-run-{k}" / "attempt.json").write_text("{}", encoding="utf-8")
+        if k != 1:
+            (tmp_path / "w" / f"replay-7-run-{k}" / "attempt.json").write_text("{}", encoding="utf-8")
     got = replay.main(["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
-                       "--rejudge", "--repeat", "2"])
-    assert got == 0 and judged == ["replay-7-run-1", "replay-7-run-2"]
+                       "--rejudge"])
+    assert got == 0 and judged == ["replay-7-run-2", "replay-7-run-3", "replay-7-run-10"]
+    summary = json.loads((tmp_path / "w" / "replay-state" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["agent"] == ["claude"] and summary["rejudged"] is True
 
 
 def test_judge_attempt_marks_a_read_of_the_task_folder_leaked(tmp_path):
@@ -820,3 +835,111 @@ def test_judge_attempt_marks_a_read_of_the_task_folder_leaked(tmp_path):
     r = replay.judge_attempt(task, {"judged": ["a::x"]}, run_dir, work, args, {}, io.StringIO(),
                              {"pr": 7, "run": 1, "agent": "claude", "agent_exit": 0, "seconds": 1})
     assert r["leaked"] and (run_dir / "leaks.txt").is_file()
+
+
+def test_leak_scan_flags_a_recursive_search_of_a_folder_above_the_places(tmp_path):
+    replay = _replay()
+    repo, work = tmp_path / "repo", tmp_path / "work"
+    own = work / "replay-7-run-2"
+
+    def scan(args, tool="run_shell"):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": tool, "args": args}])
+        return replay.leak_scan([rec], own=own, places=[repo, work])
+    assert scan(f"find {tmp_path.as_posix()} -name calc.py")
+    assert scan(f"{{'pattern': 'double', 'path': '{tmp_path.as_posix()}'}}", tool="grep")
+    assert scan(f"{{'pattern': '{tmp_path.as_posix()}/**/calc.py'}}", tool="glob")
+    assert scan(f"grep -rn double {(own / 'checkout').as_posix()}") == []
+    assert scan(f"cat {tmp_path.as_posix()}/notes.txt") == []
+
+
+def test_leak_scan_flags_a_write_only_for_a_mark_the_parent_file_lacks(tmp_path):
+    replay = _replay()
+    parent = 'URL = "https://api.github.com/repos/Matlan1/localm/releases"\n'
+
+    def scan(args):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "edit_file", "args": args}])
+        return replay.leak_scan([rec], parent_text=lambda path: parent if path == "localm/net.py" else "")
+    kept = "{'path': 'localm/net.py', 'old': 'URL = \"https://api.github.com/repos/Matlan1/localm/releases\"', 'new': 'X'}"
+    assert scan(kept) == []
+    added = "{'path': 'localm/net.py', 'new': 'u = \"https://api.github.com/repos/Matlan1/localm/pulls/3287\"'}"
+    assert scan(added)
+    assert scan("{'path': 'fetch.py', 'content': 'u = \"https://raw.githubusercontent.com/x/y/main/z\"'}")
+
+
+def test_load_tasks_refuses_a_hidden_test_outside_the_hidden_files(tmp_path):
+    replay = _replay()
+    with pytest.raises(ValueError, match="tests/test_c.py"):
+        replay.load_tasks(_tasks(tmp_path, hidden_test_files=["tests/test_a.py", "tests-js/b.test.mjs"]))
+
+
+def test_run_tests_puts_the_interpreters_venv_first(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    venv = Path(sys.executable).parent.parent
+    (tmp_path / "tests" / "test_v.py").write_text(
+        "import os\n\n\ndef test_venv():\n    assert os.environ['VIRTUAL_ENV'] == " + repr(str(venv)) + "\n"
+        "    assert os.environ['PATH'].split(os.pathsep)[0] == " + repr(str(Path(sys.executable).parent)) + "\n",
+        encoding="utf-8")
+    import os
+    env = dict(os.environ, VIRTUAL_ENV="elsewhere", PATH=os.pathsep.join(["agent-venv", os.environ.get("PATH", "")]))
+    assert replay.run_tests(tmp_path, ["tests/test_v.py::test_venv"], env) == {"tests/test_v.py::test_venv": "passed"}
+
+
+def test_calibrate_makes_a_record_again_for_other_inputs(tmp_path, monkeypatch):
+    replay = _replay()
+    made = []
+
+    def checkout(repo, sha, dest, log=None):
+        made.append(sha)
+        dest.mkdir(parents=True)
+    monkeypatch.setattr(replay, "checkout", checkout)
+    monkeypatch.setattr(replay, "copy_from", lambda *a, **k: [])
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint", lambda *a, **k: {})
+    monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
+    monkeypatch.setattr(replay, "run_tests",
+                        lambda folder, nodes, *a, **k: {n: "failed" if folder.name == "parent" else "passed" for n in nodes})
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    assert made == ["p", "m"]
+    task.excluded.append("x")
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    assert made == ["p", "m", "p", "m"] and cal["judged"] == [] and cal["inputs"]["excluded"] == ["x"]
+
+
+def test_judge_fails_a_tree_that_does_not_install(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def no_install(*a, **k):
+        raise RuntimeError("pip install failed")
+    def run(*a, **k):
+        monkeypatch.setattr(replay, "make_venv", no_install)
+    report, jd = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=run)
+    assert all(report["checks"][n]["pass"] is False for n in ("hidden", "own", "lint")), report
+    assert "does not install" in report["checks"]["hidden"]["detail"] and report["pass"] is False
+    assert not (jd / "judged").exists()
+
+
+def test_judge_clears_judge_copies_a_killed_run_left(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def leftovers(result):
+        for name in ("judged", "own-with", "own-without", "lint"):
+            (tmp_path / "judge" / name).mkdir(parents=True)
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=leftovers)
+    assert report["checks"]["hidden"]["pass"] is True
+
+
+def test_changes_leave_out_test_and_coverage_output(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def junk(result):
+        for f in (".hypothesis/examples/x", "htmlcov/index.html", ".coverage", "coverage.xml", "build/lib/x.py",
+                  ".localm-run/1-2-3.proc"):
+            (result / f).parent.mkdir(parents=True, exist_ok=True)
+            (result / f).write_text("x\n", encoding="utf-8")
+    report, jd = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=junk)
+    assert report["changed"] == ["pkg/calc.py", "tests/test_own.py"], report["changed"]
+    assert b"\r\n" not in (jd / "diff.patch").read_bytes()

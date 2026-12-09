@@ -30,7 +30,9 @@ test set-up (as the judge does), and each judged test must fail at the parent an
 merge. A test that does not is dropped from the judged set (the reason recorded in
 `calibration.json`; a dropped test green at both commits stays as a guard that the agent's
 result must keep green). A task left with no judged test is an error. Both trees are deleted,
-then calibration.json is written and reused by later runs.
+then calibration.json is written; a later run reuses it while the task's commits, hidden tests
+and exclusions are the ones it was made for. A hidden test whose file is not one of the task's
+hidden test files is refused when the tasks load.
 
 Then --repeat attempts per task: a fresh checkout at parent_sha (`checkout/`) with its own venv,
 the agent run with the task text and a time limit (--limit seconds), the leak scan, then the
@@ -50,10 +52,12 @@ own `.git` removed or not); its network tools refuse the code-hosting hosts (HOS
           `gh` (see claude_command); report.json records what its `system`/`init` event loaded.
           Claude Code refuses edits under a `.claude` folder: --work must not be inside one.
 The leak scan reads the agent's own tool calls in its output, not what its tools return (see
-leak_scan): the repository's name, a fetch of the code-hosting hosts or the `gh` command, a path
-into --repo, --work or --tasks outside the attempt's own folder (`..` steps resolved, the Git
-Bash and WSL spellings of a drive included), `replay-state` or another attempt's folder, a
-recursive search of a parent folder, or a web search naming the project. A relative path that
+leak_scan): the repository's name, a fetch of the code-hosting hosts or the package index, the
+`gh` command, a fetch of the project's package, a file write adding the repository's name or a
+fetch endpoint its parent version lacks, a path into --repo, --work or --tasks outside the
+attempt's own folder (`..` steps resolved, the Git Bash and WSL spellings of a drive included),
+`replay-state` or another attempt's folder, a recursive search of `..` or of a folder above
+those, or a web search naming the project. A relative path that
 names none of these is not resolved. A hit marks the attempt LEAKED: it is not judged, does not
 count, and a new attempt replaces it, at most --max-leaked times. A coder attempt whose
 inference worker died (the WORKER_DEATH lines of s1_run.py in its home's logs), or an agent that
@@ -61,10 +65,10 @@ exited with an error and changed no file, is ERRORED, an infrastructure fault: n
 counted, replaced at most --max-errored times.
 
 The judge reads the agent's change as the tree of its checkout against parent_sha (whatever it
-did to the checkout's git repository or its ignore files; only NOT_CHANGES, the venv and
-caches, left out), writes it as `diff.patch`, and judges copies of the checkout with a fresh
-venv of its own (the agent's venv is not used); the copies are deleted after. All must hold
-for a pass:
+did to the checkout's git repository or its ignore files; what parent_sha's .gitignore files
+ignore and NOT_CHANGES left out), writes it as `diff.patch`, and judges copies of the checkout
+with a fresh venv of its own, first on PATH (the agent's venv is not used; a tree that does not
+install fails hidden, own and lint); the copies are deleted after. All must hold for a pass:
   hidden   the hidden test files and every conftest.py of merge_sha copied in (a conftest.py
            merge_sha lacks deleted), pytest run with merge_sha's configuration file; every
            judged test and guard passes;
@@ -82,7 +86,8 @@ for a pass:
 Every test run (calibration and judge) is wrapped in --before-tests and --after-tests, commands
 the caller gives to queue test runs on a shared machine (no shell runs them; a --before-tests
 that fails makes the attempt an error). --rejudge runs no agent: it judges again every finished
-attempt in --work (one with an `attempt.json`).
+attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`) and counts them, not
+--repeat.
 
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
 and the checkout; `replay-state/summary.json` per task, agent and model. Exit 0 when every
@@ -114,9 +119,13 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 JUDGE_HEADING = "## Judge (hidden)"
 HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com")
 REPO_MARK = re.compile(r"Matlan1/localm", re.I)
-HOST_MARK = re.compile(r"github\.com|githubusercontent\.com", re.I)
+HOST_MARK = re.compile(r"github\.com|githubusercontent\.com|pypi\.org|pythonhosted\.org|pypi\.io", re.I)
 FETCH_MARK = re.compile(r"api\.github\.com|raw\.githubusercontent\.com|codeload\.github\.com", re.I)
-GH_COMMAND = re.compile(r"(?:^|[;&|(`{\"']|\\n|\n|\b(?:then|do|exec|xargs|sudo)\s)\s*(?:\S*[\\/])?gh(?:\.exe)?(?=\s|$|\"|')", re.I)
+GH_COMMAND = re.compile(r"(?:^|[;&|(`{\"']|\\n|\n|\b(?:then|do)\s)\s*(?:(?:[A-Za-z_]\w*=\S*|env|command|time|"
+                        r"nohup|exec|xargs|sudo|builtin|nice|timeout(?:\s+\d+\S*)?|-\S+)\s+)*(?:\S*[\\/])?gh"
+                        r"(?:\.exe)?(?=\s|$|\"|')", re.I)
+PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+-m\s+pip)\s+(?:\S+\s+)*?"
+                       r"(?:download|install|index)\b[^\n;&|]*?(?<![\w./\\-])localm(?![\w.\[/\\-])", re.I)
 NETWORK_VERB = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|urllib|"
                           r"urlopen|requests|httpx|aiohttp|http\.client|git\s+(?:clone|fetch|pull|ls-remote|remote|"
                           r"submodule))\b", re.I)
@@ -129,11 +138,12 @@ STATE_MARK = re.compile(re.escape(STATE_NAME), re.I)
 # Web search tools: a query naming the project is a leak.
 SEARCH_TOOLS = frozenset({"web_search", "WebSearch"})
 SEARCH_MARK = re.compile(r"localm", re.I)
-# Tools whose arguments carry file content the agent writes: scanned for REPO_MARK and FETCH_MARK only.
+# Tools whose arguments carry file content the agent writes: a REPO_MARK or FETCH_MARK the parent's
+# version of the file does not hold is a hit.
 WRITE_TOOLS = frozenset({"write_file", "edit_file", "edit_files", "patch_file", "edit_notebook_cell",
                          "search_replace", "Edit", "Write", "MultiEdit", "NotebookEdit"})
 # Tools that run commands: the hosts count only next to a network command (NETWORK_VERB).
-SHELL_TOOLS = frozenset({"Bash", "PowerShell", "run_shell"})
+SHELL_TOOLS = frozenset({"Bash", "PowerShell", "run_shell", "run_shell_background", "run_tests"})
 # Tools that only read local files: the hosts are not scanned in their arguments.
 LOCAL_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "read_file", "grep", "glob",
                          "list_dir", "search_files", "tree", "symbols"})
@@ -151,7 +161,10 @@ LINT_CONFIG = ("pyproject.toml", "ruff.toml", ".ruff.toml", "setup.cfg", "pyrigh
 NOT_CHANGES = (":(exclude).venv", ":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/*.pyc",
                ":(exclude,glob)**/.pytest_cache/**", ":(exclude,glob)**/.ruff_cache/**",
                ":(exclude,glob)**/.mypy_cache/**", ":(exclude,glob)**/node_modules/**",
-               ":(exclude,glob)**/*.egg-info/**", ":(exclude).replay-junit.xml")
+               ":(exclude,glob)**/*.egg-info/**", ":(exclude).replay-junit.xml",
+               ":(exclude,glob)**/.hypothesis/**", ":(exclude,glob)**/htmlcov/**", ":(exclude,glob)**/.coverage",
+               ":(exclude,glob)**/.coverage.*", ":(exclude,glob)**/coverage.xml", ":(exclude,glob)**/coverage.json",
+               ":(exclude,glob)**/.tox/**", ":(exclude,glob)build/**", ":(exclude,glob)dist/**")
 # Files that are not product code for the own-test check.
 NOT_PRODUCT = (".md", ".rst", ".txt")
 MODEL_NAME = "replay-model"
@@ -198,7 +211,8 @@ def _ticked(line: str) -> list[str]:
 
 def load_tasks(tasks_dir: Path, prs: list[int] | None = None) -> list[Task]:
     """The tasks of *tasks_dir* (see the module doc), in index order, only *prs* when given.
-    ValueError for a task file that is missing or has no Judge section, or a pr not in the index."""
+    ValueError for a task file that is missing or has no Judge section, a pr not in the index, or
+    a hidden test whose file is not one of the task's hidden test files."""
     index = json.loads((tasks_dir / "index.json").read_text(encoding="utf-8"))
     known = {int(t["pr"]) for t in index}
     for p in prs or []:
@@ -222,6 +236,9 @@ def load_tasks(tasks_dir: Path, prs: list[int] | None = None) -> list[Task]:
             files = [f for f in _ticked(line) if f.endswith((".py", ".js", ".mjs"))]
         if not files:
             files = sorted({n.split("::")[0] for n in t["hidden_tests"]})
+        outside = sorted({n.split("::")[0] for n in t["hidden_tests"]} - set(files))
+        if outside:
+            raise ValueError(f"{path}: hidden tests in files that are not hidden test files: {', '.join(outside)}")
         excluded = t.get("excluded_tests")
         if excluded is None:
             excluded = [x for ln in judge.splitlines() if ln.startswith("- Excluded") for x in _ticked(ln)
@@ -365,10 +382,12 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     is "missing" and the others are run again without it. *before* and *after* run around the
     test runs. The tests run with *python* (default: the venv of *folder*) and *folder* first on
     PYTHONPATH, so the code they import, in their own process and in the processes they start,
-    is the code in *folder*; with *config*, pytest reads its configuration from that file (rootdir
+    is the code in *folder*; *python*'s venv is first on PATH and is VIRTUAL_ENV, so a bare
+    `python`, `pytest` or `localm` a test starts is that venv's; with *config*, pytest reads its configuration from that file (rootdir
     *folder*). RuntimeError when *before* fails."""
     python = python or venv_python(folder)
-    env = dict(env, PYTHONPATH=os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p))
+    env = _venv_env(env, python)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p)
     py_nodes = [n for n in nodes if not n.endswith((".js", ".mjs"))]
     js = [n for n in nodes if n.endswith((".js", ".mjs"))]
     out: dict[str, str] = {}
@@ -426,11 +445,18 @@ def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
     return out
 
 
+def _venv_env(env: dict, python: Path) -> dict:
+    """*env* with the venv of the interpreter *python* first on PATH and as VIRTUAL_ENV."""
+    bin_dir = Path(python).parent
+    return dict(env, PATH=os.pathsep.join([str(bin_dir), env.get("PATH", "")]), VIRTUAL_ENV=str(bin_dir.parent))
+
+
 def lint(folder: Path, python: Path, env: dict, log=None) -> dict[str, int]:
     """{tool: exit code} of the lint gates of the CI of the repository, run in *folder* (a git
     repository: the hygiene gate reads the tracked files) with *python*: `ruff check .`,
     `basedpyright` (the project's configuration and baseline) and `scripts/check_hygiene.py`
-    when the tree has it."""
+    when the tree has it; *python*'s venv first on PATH."""
+    env = _venv_env(env, python)
     out = {"ruff": _run([str(python), "-m", "ruff", "check", "."], folder, env, 900, log).returncode,
            "basedpyright": _run([str(python), "-m", "basedpyright", "--pythonpath", str(python)], folder, env,
                                 3600, log).returncode}
@@ -447,15 +473,23 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     at the parent (before the hidden tests are copied in); delete both trees (the merge tree holds
     the answer), then write and return calibration.json: {"pr", "judged", "guards" (dropped tests
     green at both commits), "dropped": {test: reason}, "excluded", "parent", "merge" (test
-    outcomes), "parent_lint" (lint exit codes at the parent)}. A record already there is reused
-    (its trees deleted if a removal failed before)."""
+    outcomes), "parent_lint" (lint exit codes at the parent), "inputs" (the commits, hidden tests
+    and exclusions it was made for)}. A record already there is reused when its inputs are the
+    task's (its trees deleted if a removal failed before), else made again."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
+    inputs = {"parent_sha": task.parent_sha, "merge_sha": task.merge_sha, "hidden_tests": sorted(task.hidden_tests),
+              "hidden_test_files": sorted(task.hidden_test_files), "excluded": sorted(task.excluded)}
     if record.is_file():
         for label in ("parent", "merge"):
             if (base / label).exists():
                 _remove(base / label)
-        return json.loads(record.read_text(encoding="utf-8"))
+        kept = json.loads(record.read_text(encoding="utf-8"))
+        if kept.get("inputs") == inputs:
+            return kept
+        if log is not None:
+            log.write(f"   calibration of pr {task.pr} was made for other inputs; made again\n")
+        record.unlink()
     results: dict = {}
     for label, sha in (("parent", task.parent_sha), ("merge", task.merge_sha)):
         folder = base / label
@@ -482,7 +516,7 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
             dropped[n] = f"{results['merge'].get(n, 'missing')} at the merge commit"
     guards = [n for n, why in dropped.items() if why == "passes at the parent commit"
               and results["merge"].get(n) == "passed"]
-    cal = {"pr": task.pr, "judged": task.judged(dropped), "guards": guards, "dropped": dropped,
+    cal = {"pr": task.pr, "inputs": inputs, "judged": task.judged(dropped), "guards": guards, "dropped": dropped,
            "excluded": task.excluded, "parent": results["parent"], "merge": results["merge"],
            "parent_lint": results["lint"]}
     for label in ("parent", "merge"):
@@ -548,42 +582,67 @@ def _written_doc(text: str) -> bool:
     return bool(m) and m.group(1).lower().endswith(NOT_PRODUCT)
 
 
-def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] | None = None) -> list[str]:
+_TOKEN = r"[^\s\"'\\<>(){}\[\],;]*"
+
+
+def _new_marks(text: str, parent: str) -> bool:
+    """Whether *text* holds a REPO_MARK or FETCH_MARK token (a URL or path around the mark) that
+    *parent* does not."""
+    for mark in (REPO_MARK, FETCH_MARK):
+        for m in re.finditer(_TOKEN + mark.pattern + _TOKEN, text, re.I):
+            if m.group(0) not in parent:
+                return True
+    return False
+
+
+def _written_path(text: str) -> str:
+    m = re.search(r"""(?:file_path|notebook_path|path)['"]\s*:\s*['"]([^'"]+)""", text)
+    return m.group(1) if m else ""
+
+
+def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] | None = None,
+              parent_text=None) -> list[str]:
     """Every tool call in *records* (agent output files: coder jsonl events, Claude stream-json)
     that looks for the answer, as `<file>: <tool> <arguments>` (at most 50). What tools return is
     not read (the repository's own files name the hosts). A call is a hit when its arguments:
-      - name the repository (REPO_MARK), in any tool, a file write included (not a doc file);
-      - name a code-hosting fetch endpoint (FETCH_MARK) in a file write (not a doc file);
+      - name the repository (REPO_MARK), in any tool but a file write;
+      - write into a file (WRITE_TOOLS, not a doc file) a REPO_MARK or FETCH_MARK the parent's
+        version of that file does not hold (*parent_text(path)*: that text, "" for a new file;
+        without *parent_text* every such mark counts);
       - name the hosts (HOST_MARK) in a network tool, or in a shell command beside a network
-        command (NETWORK_VERB); run the `gh` command (GH_COMMAND); for LOCAL_TOOLS, never;
+        command (NETWORK_VERB); run the `gh` command (GH_COMMAND) or fetch the project's
+        package (PKG_FETCH); for LOCAL_TOOLS, never;
       - after `<name>/..` steps are resolved and the agent's own folder *own* is taken out, name
         one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), the
         run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME);
-      - search a parent folder (..) recursively: a shell command with RECURSIVE, or a
-        SEARCH_LOCAL_TOOLS call;
+      - search a parent folder (`..`, or a folder that holds one of *places*) recursively: a
+        shell command with RECURSIVE, or a SEARCH_LOCAL_TOOLS call;
       - are a web search (SEARCH_TOOLS) naming the project (SEARCH_MARK).
     A relative path that names none of these is not resolved."""
     own_mark = _path_mark(own) if own else None
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
+    above = [_path_mark(a) for p in places or [] for a in p.parents if len(a.parts) > 1]
     hits: list[str] = []
     for record in records:
         if not record.is_file():
             continue
         for tool, text in _actions(record):
             if tool in WRITE_TOOLS:
-                hit = (bool(REPO_MARK.search(text)) or bool(FETCH_MARK.search(text))) and not _written_doc(text)
+                hit = not _written_doc(text) and _new_marks(
+                    text, parent_text(_written_path(text)) if parent_text else "")
             else:
                 norm = _collapse(text)
                 bare = own_mark.sub("", norm) if own_mark else norm
                 if tool in LOCAL_TOOLS:
                     hosts = False
                 elif tool in SHELL_TOOLS:
-                    hosts = bool(HOST_MARK.search(text) and NETWORK_VERB.search(text)) or bool(GH_COMMAND.search(text))
+                    hosts = (bool(HOST_MARK.search(text) and NETWORK_VERB.search(text)) or bool(GH_COMMAND.search(text))
+                             or bool(PKG_FETCH.search(text)))
                 else:
                     hosts = bool(HOST_MARK.search(text))
-                up = bool(UP.search(text)) and (tool in SEARCH_LOCAL_TOOLS
-                                                or tool in SHELL_TOOLS and bool(RECURSIVE.search(text)))
+                up = (bool(UP.search(text)) or any(m.search(bare) for m in above)) and (
+                    tool in SEARCH_LOCAL_TOOLS or tool in SHELL_TOOLS and bool(RECURSIVE.search(text)))
                 hit = (bool(REPO_MARK.search(text)) or hosts or up
                        or any(m.search(bare) for m in place_marks) or bool(STATE_MARK.search(bare))
                        or any(m.group(0).lower() != own_name for m in RUN_NAME.finditer(bare))
@@ -638,9 +697,10 @@ def isolation(record: Path) -> dict:
 
 def changes(repo: Path, base: str, folder: Path, log=None) -> tuple[list[str], str]:
     """(files changed, added or removed, posix paths; the patch) of the tree in *folder* against
-    commit *base* of *repo*, renames as a removal and an addition; ignore files do not hide a file, only NOT_CHANGES
-    (the venv in .venv/, caches, build metadata) is left out. It reads *folder* as a tree, whatever the agent
-    did to its git repository, and writes no object into *repo* (a private index and object
+    commit *base* of *repo*, renames as a removal and an addition. The agent's ignore files do
+    not hide a file: only what the .gitignore files of *base* ignore, and NOT_CHANGES (the venv,
+    caches, build metadata), is left out. It reads *folder* as a tree, whatever the agent did to
+    its git repository, and writes no object into *repo* (a private index and object
     folder with *repo*'s objects as alternates). RuntimeError when a git step fails."""
     common = _git_common_dir(repo)
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
@@ -653,12 +713,51 @@ def changes(repo: Path, base: str, folder: Path, log=None) -> tuple[list[str], s
         for args in (["read-tree", base], ["add", "-A", "-f", "--", ".", *NOT_CHANGES],
                      ["diff", "--cached", "--no-renames", "--name-only", "-z", base],
                      ["diff", "--cached", "--no-renames", "--binary", base]):
-            r = _run(git + args, folder, genv, 900, None)
+            r = subprocess.run(git + args, cwd=str(folder), env=genv, stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=900, creationflags=NO_WINDOW)
             if r.returncode != 0:
-                raise RuntimeError(f"git {args[0]} on {folder} failed: {r.stdout.strip()[-300:]}")
-            outs.append(r.stdout)
+                raise RuntimeError(f"git {args[0]} on {folder} failed: "
+                                   f"{(r.stderr or r.stdout).decode('utf-8', 'replace').strip()[-300:]}")
+            outs.append(r.stdout.decode("utf-8", "replace"))
     files = sorted({f for f in outs[2].split("\0") if f})
+    ignored = _ignored_at(repo, base, files, folder.parent)
+    if ignored:
+        files = [f for f in files if f not in ignored]
+        outs[3] = _drop_from_patch(outs[3], ignored)
     return files, outs[3]
+
+
+def _ignored_at(repo: Path, sha: str, files: list[str], scratch: Path) -> set[str]:
+    """The *files* the .gitignore files of commit *sha* of *repo* ignore (read in a throwaway
+    repository under *scratch*, so the agent's ignore files play no part). RuntimeError when git
+    fails."""
+    if not files:
+        return set()
+    r = _run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", sha], None, None, 120)
+    rules = [f for f in r.stdout.splitlines() if f == ".gitignore" or f.endswith("/.gitignore")]
+    if not rules:
+        return set()
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        if _run(["git", "init", "-q", tmp], None, None, 120).returncode != 0:
+            raise RuntimeError(f"git init in {tmp} failed")
+        copy_from(repo, sha, rules, Path(tmp))
+        r2 = subprocess.run(["git", "-C", tmp, "check-ignore", "--no-index", "-z", "--stdin"],
+                            input="\0".join(files).encode("utf-8"), capture_output=True, timeout=300,
+                            creationflags=NO_WINDOW)
+        if r2.returncode not in (0, 1):
+            raise RuntimeError(f"git check-ignore failed: {r2.stderr.decode('utf-8', 'replace')[-300:]}")
+        return {f for f in r2.stdout.decode("utf-8", "replace").split("\0") if f}
+
+
+def _drop_from_patch(patch: str, paths: set[str]) -> str:
+    """*patch* without the file sections of *paths*."""
+    parts = re.split(r"(?m)^(?=diff --git )", patch)
+    keep = []
+    for part in parts:
+        m = re.match(r"diff --git a/(.+?) b/", part)
+        if not (m and m.group(1) in paths):
+            keep.append(part)
+    return "".join(keep)
 
 
 def _is_test(path: str) -> bool:
@@ -709,17 +808,30 @@ def _lint_copy(repo: Path, parent: str, result: Path, dest: Path, log) -> None:
             raise RuntimeError(f"{' '.join(cmd)} failed in {dest}: {r.stdout[-300:]}")
 
 
+class _NoInstall(Exception):
+    """The agent's tree did not install in the judge's venv; the report already says so."""
+
+
 def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env: dict, args, log) -> dict:
     """Judge the agent's *result* (see the module doc) on copies in *judge_dir*, deleted after;
-    return the report. RuntimeError when a git step, the judge's venv or --before-tests fails."""
+    return the report. An agent tree that does not install fails hidden, own and lint.
+    RuntimeError when a git step or --before-tests fails."""
     report: dict = {"pr": task.pr, "checks": {}}
     changed, patch = changes(repo, task.parent_sha, result, log)
     report["changed"] = changed
-    (judge_dir / "diff.patch").write_text(patch, encoding="utf-8")
+    (judge_dir / "diff.patch").write_bytes(patch.encode("utf-8"))
     work_copy, mine, reverted, linted = (judge_dir / n for n in ("judged", "own-with", "own-without", "lint"))
+    for folder in (work_copy, mine, reverted, linted):
+        if folder.exists():
+            _remove(folder)
     try:
         _copy(result, work_copy)
-        make_venv(args.uv, work_copy, env, log)
+        try:
+            make_venv(args.uv, work_copy, env, log)
+        except RuntimeError as e:
+            for name in ("hidden", "own", "lint"):
+                report["checks"][name] = {"pass": False, "detail": f"the agent's tree does not install: {e}"}
+            raise _NoInstall from e
         vpy = venv_python(work_copy)
         config = _merge_test_config(repo, task.merge_sha, work_copy, judge_dir)
         copy_from(repo, task.merge_sha, task.hidden_test_files, work_copy)
@@ -767,10 +879,16 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
             "not_judged": sorted(set(exits) - set(judged)),
             "detail": ", ".join(f"{k} exit {v}" for k, v in judged.items())
             + "".join(f"; {k} not judged (red at the parent)" for k in sorted(set(exits) - set(judged)))}
+    except _NoInstall:
+        pass
     finally:
         for folder in (work_copy, mine, reverted, linted):
-            if folder.exists():
-                _remove(folder)
+            try:
+                if folder.exists():
+                    _remove(folder)
+            except OSError as e:
+                if log is not None:
+                    log.write(f"   WARNING: could not delete the judge copy {folder}: {e}\n")
 
     brief = (f"# Review brief: replay of pull request {task.pr}\n\nThe task the agent was given:\n\n{task.text}\n\n"
              "The agent's change is in diff.patch. Report correctness and requirement defects only, not style, "
@@ -894,7 +1012,18 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     folder = run_dir / "checkout"
     result: dict = dict(record) if record is not None else json.loads((run_dir / "attempt.json").read_text(encoding="utf-8"))
     out_name = "events.jsonl" if result["agent"] == "coder" else "claude.jsonl"
-    leaks = leak_scan([run_dir / out_name], own=run_dir, places=[args.repo, work, args.tasks])
+    seen: dict[str, str] = {}
+
+    def parent_text(path: str) -> str:
+        rel = path.replace("\\", "/")
+        own = folder.as_posix()
+        rel = rel[len(own) + 1:] if rel.lower().startswith(own.lower() + "/") else rel.lstrip("./")
+        if rel not in seen:
+            r = subprocess.run(["git", "-C", str(args.repo), "show", f"{task.parent_sha}:{rel}"], capture_output=True,
+                               timeout=120, creationflags=NO_WINDOW)
+            seen[rel] = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+        return seen[rel]
+    leaks = leak_scan([run_dir / out_name], own=run_dir, places=[args.repo, work, args.tasks], parent_text=parent_text)
     if leaks:
         (run_dir / "leaks.txt").write_text("\n".join(leaks) + "\n", encoding="utf-8")
         result.update({"leaked": leaks[:5], "pass": False})
@@ -902,7 +1031,7 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     if result["agent_exit"] not in (0, 124) and not changes(args.repo, task.parent_sha, folder, log)[0]:
         result.update({"errored": f"the agent exited {result['agent_exit']} without changing a file", "pass": False})
         return result
-    report = judge(task, cal, folder, run_dir, args.repo, _agent_path(base_env, folder), args, log)
+    report = judge(task, cal, folder, run_dir, args.repo, base_env, args, log)
     report.update(result)
     (run_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     result.update({"pass": report["pass"], "review_owed": report["review_owed"],
@@ -995,8 +1124,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.calibrate_only:
                 continue
             if args.rejudge:
-                k = 1
-                while (run_dir_of(work, task.pr, k) / "attempt.json").is_file():
+                for k in sorted(int(m.group(1)) for d in work.glob(f"replay-{task.pr}-run-*")
+                                if (m := re.fullmatch(rf"replay-{task.pr}-run-(\d+)", d.name))):
+                    if not (run_dir_of(work, task.pr, k) / "attempt.json").is_file():
+                        continue
                     try:
                         r = judge_attempt(task, cal, run_dir_of(work, task.pr, k), work, args, base_env, log)
                     except Exception as e:
@@ -1006,8 +1137,7 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"pr {task.pr} run {k}: rejudged, " + ("LEAKED" if "leaked" in r else "ERROR" if "error" in r
                           else "ERRORED" if "errored" in r else "REVIEW OWED" if r.get("review_owed")
                           else "PASS" if r["pass"] else "FAIL"))
-                    k += 1
-            k = len(entry["runs"])
+            k = max((r["run"] for r in entry["runs"]), default=0)
             while not args.rejudge and sum(1 for r in entry["runs"]
                                            if not {"leaked", "error", "errored"} & set(r)) < args.repeat:
                 if sum(1 for r in entry["runs"] if "leaked" in r) > args.max_leaked \
@@ -1031,10 +1161,16 @@ def main(argv: list[str] | None = None) -> int:
                           "failed": sum(1 for r in judged if not r["pass"] and not r.get("review_owed")),
                           "leaked": sum(1 for r in entry["runs"] if "leaked" in r),
                           "errored": sum(1 for r in entry["runs"] if "errored" in r)})
+    if args.rejudge:
+        summary["agent"] = sorted({r.get("agent") for e in summary["tasks"].values() for r in e.get("runs", [])
+                                   if r.get("agent")}) or None
+        summary["model_file"] = None
+        summary["rejudged"] = True
     (work / STATE_NAME / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     if args.calibrate_only:
         return 2 if errors else 0
-    incomplete = errors or any(e.get("judged", 0) < args.repeat or e.get("review_owed", 0) or "error" in e
+    incomplete = errors or any(e.get("judged", 0) < (len(e.get("runs", [])) if args.rejudge else args.repeat)
+                               or e.get("review_owed", 0) or "error" in e or args.rejudge and not e.get("runs")
                                for e in summary["tasks"].values())
     failed = any(e.get("failed", 0) for e in summary["tasks"].values())
     print(f"replay: summary {work / STATE_NAME / 'summary.json'}")
