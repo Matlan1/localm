@@ -75,7 +75,12 @@ def test_bugreport_token_goes_to_an_update_url_on_its_own_host(monkeypatch, upda
 def test_update_token_is_not_sent_to_the_bugreport_host(monkeypatch):
     set_config(monkeypatch, lambda: {
         "bugreport_upload_url": "https://bug.example", "update_token": "ut"})
+    warned = []
+    monkeypatch.setattr(updater, "_UNSENT_UPDATE_TOKEN_WARNED", False)
+    monkeypatch.setattr(updater, "_apply_warn", lambda msg, *a: warned.append(msg))
     assert updater.endpoint() == ("https://bug.example", None)
+    assert updater.endpoint() == ("https://bug.example", None)
+    assert len(warned) == 1 and "update_url is blank" in warned[0]
 
 
 def test_check_sends_no_bugreport_token_to_another_update_host(monkeypatch):
