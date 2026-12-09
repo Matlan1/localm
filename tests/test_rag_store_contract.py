@@ -1289,7 +1289,7 @@ FUNCTION_SIGNATURES = {
     '_plain_rows': "(vectors: 'list') -> 'list'",
     '_provenance_excludable': "(built_with: 'Optional[str]', mixed: 'bool', candidate_model: 'Optional[str]') -> 'bool'",
     '_vectors_finite': "(vectors) -> 'bool'",
-    '_walk_files': "(root: 'Path', *, max_depth: 'int' = 50)",
+    '_walk_files': "(root: 'Path', *, max_depth: 'int' = 50, on_runtime_dir: 'Optional[Callable[[Path], None]]' = None)",
     '_warn_numpy_degrade': "(exc: 'Exception', operation: 'str') -> 'None'",
     '_well_formed_vectors': "(vectors) -> 'bool'",
     'check_collection_name': "(name: 'str') -> 'str'",
