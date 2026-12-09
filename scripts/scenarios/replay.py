@@ -624,7 +624,7 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     try:
         if py_nodes:
             xml = folder / ".replay-junit.xml"
-            ask, seen = list(py_nodes), {}
+            ask, seen, why = list(py_nodes), {}, {}
             for _ in range(len(py_nodes) + 1):
                 xml.unlink(missing_ok=True)
                 conf = ["-c", str(config), f"--rootdir={folder}"] if config else []
