@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 SCEN = Path(__file__).resolve().parent.parent / "scripts" / "scenarios"
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 GIT_ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@localhost", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t@localhost"}
 
@@ -172,7 +173,7 @@ def test_leak_scan_goes_red_on_a_planted_line_in_a_real_shaped_record(tmp_path):
 def _git(cwd: Path, *args: str) -> str:
     import os
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True,
-                          env=dict(os.environ, **GIT_ENV)).stdout.strip()
+                          env=dict(os.environ, **GIT_ENV), creationflags=NO_WINDOW).stdout.strip()
 
 
 def _repo(tmp_path: Path) -> tuple[Path, str, str]:
@@ -694,9 +695,11 @@ def test_agent_env_keeps_git_inside_the_attempt(tmp_path):
     inner.mkdir(parents=True)
     import os
     env = replay.agent_env(dict(os.environ), tmp_path / "gh", ceiling=outer / "run")
-    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=inner, env=env, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=inner, env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW)
     assert r.returncode != 0 and "not a git repository" in r.stderr
-    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=inner, capture_output=True, text=True)
+    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=inner, capture_output=True, text=True,
+                       creationflags=NO_WINDOW)
     assert r.returncode == 0
 
 
@@ -1066,7 +1069,7 @@ def test_tree_watch_ends_what_the_agent_left_running(tmp_path):
     replay = _replay()
     child = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']);"
              " print(p.pid, flush=True); time.sleep(3)")
-    proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True, creationflags=NO_WINDOW)
     watch = replay._TreeWatch(proc.pid)
     grandchild = int(proc.stdout.readline())
     proc.wait(timeout=30)
@@ -1198,7 +1201,8 @@ def test_judge_runs_the_hidden_tests_in_a_committed_copy(tmp_path, monkeypatch):
 
     def run_tests(folder, nodes, *a, **k):
         if folder.name == "judged":
-            seen["files"] = subprocess.run(["git", "ls-files"], cwd=folder, capture_output=True, text=True).stdout
+            seen["files"] = subprocess.run(["git", "ls-files"], cwd=folder, capture_output=True, text=True,
+                                           creationflags=NO_WINDOW).stdout
         return real(folder, nodes, *a, **k)
     monkeypatch.setattr(replay, "run_tests", run_tests)
     _judged(replay, tmp_path, monkeypatch, fix=True, test=True)
@@ -2195,7 +2199,8 @@ def test_user_places_leaves_this_process_environment_alone(tmp_path):
             "places = replay.user_places(); "
             "print({k: os.environ.get(k) for k in before} == before, 'localm.config' in sys.modules, len(places))")
     env = {k: v for k, v in os.environ.items() if k != "LOCALM_HOME"}
-    r = subprocess.run([sys.executable, "-c", code, str(SCEN)], capture_output=True, text=True, env=env, timeout=300)
+    r = subprocess.run([sys.executable, "-c", code, str(SCEN)], capture_output=True, text=True, env=env, timeout=300,
+                       creationflags=NO_WINDOW)
     assert r.stdout.split()[-3:] == ["True", "False", "2"], (r.stdout, r.stderr[-2000:])
 
 
