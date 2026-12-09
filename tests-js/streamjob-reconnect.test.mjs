@@ -244,7 +244,7 @@ test("a replay that starts past the events already shown loses no new line", asy
   assert.deepEqual(lines, expected);
 });
 
-test("an end event numbered below the last seq still ends the stream", async () => {
+test("a job renumbered after a server restart is read from its first event", async () => {
   // A job rebuilt after a server restart numbers its events from 1 again.
   const { fetchImpl } = makeReconnectableFetch([
     { events: [5, 6].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
@@ -256,5 +256,5 @@ test("an end event numbered below the last seq still ends the stream", async () 
   speedUpReconnect(win, { delayMs: 2, maxAttempts: 4 });
   const lines = await runStreamJob(win, "job8");
   assert.equal(win.__result.status, "interrupted");
-  assert.deepEqual(lines, ["line 5", "line 6"]);
+  assert.deepEqual(lines, ["line 5", "line 6", "Recovered after a server restart."]);
 });

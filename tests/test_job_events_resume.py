@@ -159,3 +159,18 @@ async def test_a_live_subscriber_gets_numbered_events_in_push_order(app):
 
     assert [e["seq"] for e in loop_events] == [4, 5, 6, 7]
     assert [e.get("text") for e in loop_events[:3]] == ["line 4", "line 5", "line 6"]
+
+
+def test_push_hands_each_event_to_subscribers_while_holding_the_lock():
+    job = Job(id="j", kind="test", argv=[])
+    held = []
+
+    class Loop:
+        def call_soon_threadsafe(self, fn, q, item):
+            held.append((job._sub_lock.locked(), item))
+
+    job._subscribers.append((object(), Loop(), True))
+    job.push({"type": "line", "text": "a"})
+    job.push({"type": "line", "text": "b"})
+    assert held == [(True, (1, {"type": "line", "text": "a"})),
+                    (True, (2, {"type": "line", "text": "b"}))]

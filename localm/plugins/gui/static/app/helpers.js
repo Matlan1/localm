@@ -2073,9 +2073,11 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
   // Reads GET /api/jobs/{id}/events until the job's "end" event. A stream that
   // ends without one (a dropped connection) is reopened after
   // JOB_RECONNECT_DELAY_MS with ?after=<last seq received>, so the server
-  // replays only later events. An event whose seq is not above the last one is
-  // a repeat and is skipped, except "end". A jump in seq is shown as a line
-  // saying how many lines were not kept. Returns the "end" event, or
+  // replays only later events. A connection whose first event is numbered at or
+  // below the last seq is a job renumbered from 1 (rebuilt after a server
+  // restart) and is read from that event on. Otherwise an event whose seq is not
+  // above the last one is a repeat and is skipped, except "end". A jump in seq is
+  // shown as a line saying how many lines were not kept. Returns the "end" event, or
   // {status: "disconnected"} after a 404 or JOB_RECONNECT_MAX_ATTEMPTS failed
   // attempts; never "failed", which only the job's own "end" event reports.
   let lastSeq = 0;
@@ -2086,11 +2088,14 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
                             { headers: authHeaders() });
       if (r.status === 404) return { status: "disconnected", reason: "job not found" };
       if (!r.ok) throw new Error(r.statusText);
+      let firstNumbered = true;
       await readSSE(r, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
         if (ev.type === "frame") { if (onFrame) onFrame(ev); return; }
         if (Number.isInteger(ev.seq)) {
+          if (firstNumbered && ev.seq <= lastSeq) lastSeq = ev.seq - 1;
+          firstNumbered = false;
           if (ev.seq <= lastSeq && ev.type !== "end") return;
           const missed = ev.seq - lastSeq - 1;
           if (missed > 0 && onLine) onLine(t("jobLog.missed", { count: missed }));

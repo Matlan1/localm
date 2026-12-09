@@ -257,12 +257,16 @@ class Job:
                 self._history.append(event)
                 if event.get("type") == "progress":
                     self._last_progress = event
-            subs = list(self._subscribers)
-        for q, loop, numbered in subs:
-            try:
-                loop.call_soon_threadsafe(_safe_put, q, (seq, event) if numbered else event)
-            except RuntimeError:
-                self.unsubscribe(q)
+            closed = []
+            # Handed over under the lock, so every subscriber gets events in seq order.
+            for q, loop, numbered in self._subscribers:
+                try:
+                    loop.call_soon_threadsafe(_safe_put, q,
+                                              (seq, event) if numbered else event)
+                except RuntimeError:
+                    closed.append(q)
+        for q in closed:
+            self.unsubscribe(q)
 
     def progress(self, *, phase: Optional[str] = None,
                  done: Optional[int] = None, total: Optional[int] = None,
