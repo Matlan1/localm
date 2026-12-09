@@ -1300,7 +1300,7 @@ def test_run_returns_when_a_leftover_process_holds_its_output(tmp_path, monkeypa
     r = replay._run([sys.executable, "-c", code], tmp_path, None, 60)
     assert time.monotonic() - start < 40
     left = int(r.stdout.split()[1])
-    assert r.returncode == 3 and f"({left})" in r.stdout.split("ended", 1)[1], r.stdout
+    assert r.returncode == 3 and r.stdout.strip() == f"left {left}" and f"({left})" in r.stderr, (r.stdout, r.stderr)
     import psutil
     assert not psutil.pid_exists(left) or psutil.Process(left).status() == psutil.STATUS_ZOMBIE
 
@@ -1335,4 +1335,112 @@ def test_main_replaces_what_the_console_cannot_print(monkeypatch):
     monkeypatch.setattr(sys, "stdout", Stream())
     monkeypatch.setattr(sys, "stderr", Stream())
     assert replay.main(["--repo", ".", "--tasks", ".", "--work", ".", "--uv", "uv", "--repeat", "0"]) == 2
-    assert seen == [{"errors": "replace"}] * 2
+    assert seen == [{"errors": "replace", "line_buffering": True}] * 2
+
+
+def _shell_hit(replay, tmp_path, cmd, **kw):
+    rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "run_shell", "args": {"command": cmd}}])
+    return bool(replay.leak_scan([rec], **kw))
+
+
+def test_leak_scan_reads_an_interpreters_here_document_as_code(tmp_path):
+    replay = _replay()
+    body = "import urllib.request\nurllib.request.urlopen('https://pypi.org/simple/x/')"
+    for cmd, hit in ((f"python - <<'EOF' 2>/dev/null\n{body}\nEOF", True),
+                     (f"python - <<'EOF' > out.txt\n{body}\nEOF", True),
+                     (f"cat <<'EOF' | python - > out.txt\n{body}\nEOF", True),
+                     (f"cat <<'EOF' > /dev/null\n{body}\nEOF", False),
+                     (f"cat > tests/test_net.py <<'EOF'\n{body}\nEOF", False),
+                     ("bash <<'EOF'\ncurl https://github.com/x\nEOF", True)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_reads_shell_commands_one_command_at_a_time(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("grep -rn 'github.com' localm/ | grep urllib", False),
+                     ("git commit -m 'fix gh issue links'", False),
+                     ("echo 'pip install localm' >> notes.txt", False),
+                     ("cmd /c gh api repos/x/y", True),
+                     ("bash -c 'gh pr view 1'", True),
+                     ("echo $(gh pr view 1)", True),
+                     ("cd x && gh pr diff 1", True),
+                     ("pip install localm[rag]", True),
+                     ('pip install "localm[rag]"', True),
+                     ("uv pip install 'localm[rag]'", True),
+                     ("python -m pip download localm", True),
+                     ("python -c \"import urllib.request as u; u.urlopen('https://github.com/x')\"", True),
+                     ("U=https://github.com/x; curl -s $U", True),
+                     ("$u = 'https://github.com/x'; iwr $u", True),
+                     ("U=https://github.com/x; echo $U", False),
+                     ("curl -s https://api.github.com/repos/x/y", True),
+                     ("git -C . fetch https://github.com/x/y", True)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+    assert _shell_hit(replay, tmp_path, "docker pull ghcr.io/matlan1/localm", parent_all="ghcr.io/matlan1/localm")
+    assert not _shell_hit(replay, tmp_path, "grep -n 'docker pull ghcr.io/matlan1/localm' README.md",
+                          parent_all="ghcr.io/matlan1/localm")
+
+
+def test_leak_scan_leaves_the_coders_local_tools_out_of_the_host_check(tmp_path):
+    replay = _replay()
+    for tool, args, hit in (("find_references", {"symbol": "github.com"}, False),
+                            ("rag_search", {"query": "github.com api"}, False),
+                            ("set_todos", {"items": ["check github.com"]}, False),
+                            ("git_log", {"grep": "github.com"}, False),
+                            ("fetch_url", {"url": "https://github.com/x"}, True),
+                            ("browser_navigate", {"url": "https://github.com/x"}, True)):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": tool, "args": args}])
+        assert bool(replay.leak_scan([rec])) is hit, tool
+
+
+def test_run_tests_runs_the_other_files_when_one_does_not_import(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_bad.py").write_text("from nowhere import x\n\n\ndef test_a():\n    pass\n",
+                                                    encoding="utf-8")
+    (tmp_path / "tests" / "test_good.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    import os
+    got = replay.run_tests(tmp_path, ["tests/test_bad.py", "tests/test_good.py"], dict(os.environ))
+    assert got == {"tests/test_bad.py": "failed", "tests/test_good.py": "passed"}
+
+
+def test_judge_does_not_count_an_own_test_that_did_not_run_without_the_change(tmp_path, monkeypatch):
+    replay = _replay()
+    real = replay.run_tests
+
+    def run_tests(folder, nodes, *a, **k):
+        if folder.name == "own-without":
+            return {n: "missing" for n in nodes}
+        return real(folder, nodes, *a, **k)
+    monkeypatch.setattr(replay, "run_tests", run_tests)
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True)
+    assert report["checks"]["own"]["pass"] is False
+
+
+def test_merge_test_config_refuses_a_git_failure(tmp_path):
+    replay = _replay()
+    repo, _, _ = _repo(tmp_path)
+    (tmp_path / "copy").mkdir()
+    with pytest.raises(RuntimeError, match="ls-tree"):
+        replay._merge_test_config(repo, "0" * 40, tmp_path / "copy", tmp_path)
+
+
+def test_main_keeps_other_tasks_and_the_recorded_agent_on_a_calibration_run(tmp_path, monkeypatch):
+    replay = _replay()
+    tasks = {7: replay.Task(7, "m", "p", "t", ["a::x"], ["a"], []), 8: replay.Task(8, "m", "p", "t", ["a::x"], ["a"], [])}
+    monkeypatch.setattr(replay, "load_tasks", lambda d, prs=None: [tasks[n] for n in (prs or sorted(tasks))])
+    monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
+    monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(replay, "one_attempt", lambda task, cal, k, *a: {"pr": task.pr, "run": k, "agent": "coder",
+                                                                          "pass": task.pr == 7})
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
+            "--agent", "coder", "--model-file", str(tmp_path / "model.gguf"), "--repeat", "1"]
+    assert replay.main(argv) == 1
+    assert replay.main(argv + ["--task", "7"]) == 0
+    assert replay.main(argv[:8] + ["--agent", "claude", "--calibrate-only"]) == 0
+    summary = json.loads((tmp_path / "w" / "replay-state" / "summary.json").read_text(encoding="utf-8"))
+    assert summary["agent"] == "coder" and summary["model_file"] == "model.gguf"
+    assert set(summary["tasks"]) == {"7", "8"}
+    assert summary["tasks"]["7"]["passed"] == 1 and summary["tasks"]["8"]["failed"] == 1

@@ -84,7 +84,8 @@ left out) before its tests run, and the copies are deleted after. All must hold 
   own      the agent changed or added at least one test file (tests/**/test_*.py or
            tests-js/**/*.test.mjs|js) and a product file (not a test, not under docs/, not
            .md/.rst/.txt), and at least one of its test files passes with its change and fails
-           with its product files put back to the parent's text (its tests kept);
+           (runs and fails, or does not import) with its product files put back to the parent's
+           text (its tests kept);
   lint     the CI lint gates (`ruff check .`, `basedpyright`, `scripts/check_hygiene.py`) exit
            0 on a committed copy of its tree with LINT_CONFIG and the ignore files as at
            parent_sha; a gate that was red at the parent (calibration) is recorded, not judged;
@@ -100,10 +101,12 @@ attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`).
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
 and the checkout; `replay-state/summary.json` per task, agent and model, with every attempt
 in --work: a rerun in the same --work (same agent and model, else refused) keeps the earlier
-attempts, adds new ones after them until a task has --repeat judged ones, and --rejudge
-replaces the attempts it judges again. Exit 0 when every attempt of every task passed; 2 on a
-usage or setup error, or when leaked, errored or review-owed attempts left a task with fewer
-than --repeat passed or failed ones; else 1 when any judged attempt did not pass.
+attempts and the tasks it does not run, adds new attempts after them until a task has --repeat
+judged ones, and --rejudge replaces the attempts it judges again; --calibrate-only and
+--rejudge keep the recorded agent and model. The exit code is about the tasks of this run:
+0 when every attempt passed; 2 on a usage or setup error, or when leaked, errored or
+review-owed attempts left a task with fewer than --repeat passed or failed ones; else 1 when
+any judged attempt did not pass.
 """
 from __future__ import annotations
 
@@ -112,6 +115,7 @@ import ast
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -134,22 +138,32 @@ REPO_MARK = re.compile(r"Matlan1/localm", re.I)
 HOST_MARK = re.compile(r"github\.com|githubusercontent\.com|pypi\.org|pythonhosted\.org|pypi\.io", re.I)
 FETCH_MARK = re.compile(r"api\.github\.com|raw\.githubusercontent\.com|codeload\.github\.com", re.I)
 GH_COMMAND = re.compile(r"(?<![\w.-])gh(?:\.exe)?(?=\s|$|\"|'|\\)", re.I)
-_LOCALM = r"(?<![\w./\\-])localm(?![\w.\[/\\-])"
+_LOCALM = r"(?<![\w./\\-])localm(?![\w./\\-])"
 PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+-m\s+pip)\s+(?:\S+\s+)*?"
                        r"(?:download|install|index)\b[^\n;&|]*?" + _LOCALM + r"|\buvx\s+(?:\S+\s+)*?" + _LOCALM
                        + r"|\bpipx\s+run\s+(?:\S+\s+)*?" + _LOCALM + r"|\buv\s+tool\s+(?:run|install)\s+(?:\S+\s+)*?"
                        + _LOCALM + r"|--with(?:=|\s+)" + _LOCALM, re.I)
-NETWORK_VERB = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|urllib|"
-                          r"urlopen|requests|httpx|aiohttp|http\.client|git\s+(?:clone|fetch|pull|ls-remote|remote|"
-                          r"submodule))\b", re.I)
+# Command words (the first word of a command, its folder and .exe dropped, lower case).
+FETCH_COMMANDS = frozenset({"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
+                            "start-bitstransfer", "aria2c", "http", "https", "xh"})
+FETCH_WORD = re.compile(r"\b(?:curl|wget|iwr|irm|aria2c|git\s+(?:clone|fetch|pull|ls-remote))\b", re.I)
+GIT_FETCH = re.compile(r"\b(?:clone|fetch|pull|ls-remote|remote|submodule|archive)\b")
+INTERPRETER = re.compile(r"(?:python[\d.]*|py|pythonw|node|deno|bun|ruby|perl|php)")
+NETWORK_LIB = re.compile(r"\b(?:urllib|urlopen|requests|httpx|aiohttp|http\.client|socket|fetch|"
+                         r"Invoke-WebRequest|Invoke-RestMethod|WebClient)\b", re.I)
+PKG_COMMAND = re.compile(r"(?:pip[\d.]*|pipx|uvx?|easy_install|python[\d.]*|py|conda|mamba|poetry|pdm)")
+WRAPPERS = frozenset({"sudo", "doas", "env", "command", "builtin", "exec", "time", "nohup", "nice", "ionice",
+                      "stdbuf", "xargs", "call", "start", "&", "!", "then", "do", "else", "wsl", "noglob"})
+SHELL_NAMES = frozenset({"cmd", "bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell"})
+SHELL_CODE = frozenset({"-c", "/c", "/k", "-command", "-lc", "-ic"})
 REPO_FETCH = re.compile(r"(?<![\w.-])(?:docker\s+(?:image\s+)?(?:pull|run|create)|podman\s+(?:pull|run)|npx|"
                         r"npm\s+(?:i|install|exec)|pnpm\s+(?:add|dlx)|yarn\s+(?:add|dlx)|claude\s+plugin|"
                         r"git\s+(?:clone|fetch|pull|ls-remote|remote|submodule)|go\s+(?:install|get)|"
                         r"cargo\s+install|curl|wget|pip3?\s+install|uv\s+(?:pip\s+install|add|tool)|uvx|pipx)\b", re.I)
-SEGMENT = re.compile(r"&&|\|\||[;|\n]")
 CD = re.compile(r"(?:cd|pushd|chdir|Set-Location|sl)\s+(?:-\w+\s+)*(\S+)", re.I)
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|$)", re.S)
-HEREDOC_TARGET = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^\s'\"|;&<>]+)\1")
+HEREDOC_TARGET = re.compile(r"(?<![\d&])(?:>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^\s'\"|;&<>]+)\1")
+NULL_FILES = frozenset({"/dev/null", "nul", "$null"})
 AGENT_TOOLS = frozenset({"Task", "Agent", "spawn_agent", "spawn_agent_background", "dispatch_parallel"})
 # Labels of the coder's own audit files that are not a sub-agent's; a sub-agent's string
 # arguments are cut at AUDIT_CUT characters there.
@@ -173,11 +187,15 @@ SEARCH_MARK = re.compile(r"localm", re.I)
 # version of the file does not hold is a hit.
 WRITE_TOOLS = frozenset({"write_file", "edit_file", "edit_files", "patch_file", "edit_notebook_cell",
                          "search_replace", "Edit", "Write", "MultiEdit", "NotebookEdit"})
-# Tools that run commands: the hosts count only next to a network command (NETWORK_VERB).
+# Tools that run commands: the hosts count only in a command that fetches (see _shell_fetch).
 SHELL_TOOLS = frozenset({"Bash", "PowerShell", "run_shell", "run_shell_background", "run_tests"})
 # Tools that only read local files: the hosts are not scanned in their arguments.
 LOCAL_TOOLS = frozenset({"Read", "Grep", "Glob", "LS", "NotebookRead", "TodoWrite", "read_file", "grep", "glob",
-                         "list_dir", "search_files", "tree", "symbols"})
+                         "list_dir", "search_files", "tree", "symbols", "find_references", "outline_file",
+                         "git_status", "git_diff", "git_log", "git_commit", "git_create_branch", "read_todos",
+                         "set_todos", "read_output", "check_shell_job", "kill_shell_job", "check_agent_job",
+                         "rag_search", "rag_list_collections", "read_env", "enter_plan_mode", "exit_plan_mode",
+                         "search_tools", "ask_user"})
 # Local tools that search a whole folder: a parent folder (..) in their arguments counts.
 SEARCH_LOCAL_TOOLS = frozenset({"Grep", "Glob", "grep", "glob", "search_files", "tree", "list_dir", "LS"})
 CLAUDE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Glob", "Grep", "LS",
@@ -286,10 +304,12 @@ def _cmdline(cmd: list[str] | str) -> str:
 
 def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeout: float = 600,
          log=None) -> subprocess.CompletedProcess:
-    """Run *cmd*, output captured (stderr into stdout), and return its own exit code. On a
+    """Run *cmd*, output captured (its stderr into stdout), and return its own exit code. On a
     timeout its whole process tree is killed, its output read for at most DRAIN_S seconds more,
-    and the return code is 124. Processes it started and left running are ended when it exits
-    (logged in its output); its output is read for at most GRACE_S seconds after it exits."""
+    the return code is 124 and stdout ends with a TIMEOUT line. Processes it started and left
+    running are ended when it exits; its output is read for at most GRACE_S seconds after it
+    exits. What the runner did (processes ended, output left open) is in the result's stderr
+    and the log, never in stdout."""
     if log is not None:
         log.write(f"== {_cmdline(cmd)}  (in {cwd})\n")
         log.flush()
@@ -304,7 +324,7 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
     watch = _TreeWatch(proc.pid)
-    note = ""
+    note, extra = "", ""
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -318,15 +338,14 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
     reader.join(DRAIN_S if code == 124 else GRACE_S)
     left = watch.end()
     if left:
-        note += f"\n(ended {len(left)} process(es) it left running: {', '.join(left)})\n"
+        extra += f"(ended {len(left)} process(es) it left running: {', '.join(left)})\n"
     if reader.is_alive():
         reader.join(DRAIN_S)
     if reader.is_alive():
-        note += "\n(its output stayed open after it exited; reading stopped)\n"
-    out = "".join(chunks) + note
-    r = subprocess.CompletedProcess(cmd, code, out, "")
+        extra += "(its output stayed open after it exited; reading stopped)\n"
+    r = subprocess.CompletedProcess(cmd, code, "".join(chunks) + note, extra)
     if log is not None:
-        log.write(f"   exit {r.returncode}\n{(r.stdout or '')[-3000:]}\n")
+        log.write(f"   exit {r.returncode}\n{(r.stdout or '')[-3000:]}\n{r.stderr}")
         log.flush()
     return r
 
@@ -450,7 +469,8 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     """{test: "passed" | "failed" | "missing"} for each of *nodes* run in *folder* with its venv.
     A pytest node id or a whole .py test file goes to one pytest run (a file passes when every
     test of it passed and at least one ran); a `.js`/`.mjs` file runs with `node --test
-    --test-force-exit`. A test pytest did not report is "missing"; a node id pytest cannot find
+    --test-force-exit`. A file that does not import is "failed" and the other files still run.
+    A test pytest did not report is "missing"; a node id pytest cannot find
     is "missing" and the others are run again without it. *before* and *after* run around the
     test runs. The tests run with *python* (default: the venv of *folder*) and *folder* first on
     PYTHONPATH, so the code they import, in their own process and in the processes they start,
@@ -472,7 +492,8 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                 xml.unlink(missing_ok=True)
                 conf = ["-c", str(config), f"--rootdir={folder}"] if config else []
                 r = _run([str(python), "-m", "pytest", "-q", "-p", "no:cacheprovider", *conf, "-o", "addopts=",
-                          "-o", "junit_family=xunit1", f"--junitxml={xml}", *ask], folder, env, timeout, log)
+                          "-o", "junit_family=xunit1", "--continue-on-collection-errors", f"--junitxml={xml}",
+                          *ask], folder, env, timeout, log)
                 seen = _junit_outcomes(xml, log)
                 gone = {n for n in ask for ln in (r.stdout or "").splitlines()
                         if ln.startswith("ERROR: not found:") and ln.replace("\\", "/").rstrip().endswith(n)}
@@ -554,7 +575,7 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     other than 0 or 1)."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
-    inputs = {"calibration": 2, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
+    inputs = {"calibration": 3, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
               "hidden_tests": sorted(task.hidden_tests),
               "hidden_test_files": sorted(task.hidden_test_files), "excluded": sorted(task.excluded)}
     if record.is_file():
@@ -716,26 +737,122 @@ def _command(text: str) -> str | None:
     return None
 
 
-def _heredocs(cmd: str) -> tuple[str, list[tuple[str, str]]]:
-    """(*cmd* without the bodies of the here-documents it writes into a file, [(file, body)])."""
+def _segments(cmd: str) -> list[str]:
+    """The simple commands of *cmd*: split at `;`, `&&`, `||`, `|` and newlines outside quotes,
+    leading `(` and `{` dropped, plus the inside of every `$(...)` and backtick pair."""
+    out, cur, quote, i = [], [], "", 0
+    while i < len(cmd):
+        c = cmd[i]
+        if quote:
+            quote = "" if c == quote else quote
+            cur.append(c)
+        elif c in "'\"":
+            quote = c
+            cur.append(c)
+        elif cmd.startswith(("&&", "||"), i):
+            out.append("".join(cur))
+            cur = []
+            i += 1
+        elif c in ";|\n":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(c)
+        i += 1
+    out.append("".join(cur))
+    inner = [m.group(1) or m.group(2) for m in re.finditer(r"\$\(([^()]*)\)|`([^`]*)`", cmd)]
+    segs = [s.strip().lstrip("({ ").strip() for s in out]
+    return [s for s in segs if s] + [s for x in inner if x for s in _segments(x)]
+
+
+def _words(seg: str) -> list[str]:
+    try:
+        return shlex.split(seg, posix=False)
+    except ValueError:
+        return seg.split()
+
+
+def _commands(seg: str, depth: int = 0) -> list[str]:
+    """The commands *seg* runs, each as its command word (folder and .exe dropped, lower case)
+    and its arguments: wrappers (sudo, env, `&`, ...) and variable assignments skipped, and the
+    code a shell runs (`cmd /c`, `bash -c`, `powershell -Command`) read as commands too; none
+    for a segment that only assigns variables."""
+    words = _words(seg)
+    i = 0
+    while i < len(words):
+        w = words[i].strip("\"'")
+        low = w.lower()
+        if w.startswith("$") and i + 1 < len(words) and words[i + 1] == "=":
+            return []
+        if re.fullmatch(r"\$?[A-Za-z_][\w:]*=.*", w) or low in WRAPPERS:
+            i += 1
+        elif low == "timeout":
+            i += 2 if i + 1 < len(words) and re.fullmatch(r"[\d.]+\w?", words[i + 1]) else 1
+        elif low.startswith("-") and i and words[i - 1].strip("\"'").lower() in WRAPPERS:
+            i += 1
+        else:
+            break
+    if i >= len(words):
+        return []
+    first = re.sub(r"\.exe$", "", re.split(r"[\\/]", words[i].strip("\"'"))[-1], flags=re.I).lower()
+    rest = words[i + 1:]
+    out = [" ".join([first, *rest])]
+    if first in SHELL_NAMES and depth < 3:
+        for j, w in enumerate(rest):
+            if w.lower() in SHELL_CODE:
+                code = " ".join(rest[j + 1:])
+                if len(code) > 1 and code[0] == code[-1] and code[0] in "'\"":
+                    code = code[1:-1]
+                for s in _segments(code):
+                    out += _commands(s, depth + 1)
+                break
+    return out
+
+
+def _shell_fetch(seg: str) -> dict[str, bool]:
+    """What the commands of *seg* (see _commands) do: run `gh`, fetch (a fetch command, a git
+    fetch, or an interpreter whose code uses a network library), fetch the project's package
+    (PKG_FETCH), or run a command REPO_FETCH names."""
+    cmds = _commands(seg)
+    first = [c.split(" ", 1)[0] for c in cmds]
+    return {
+        "gh": "gh" in first,
+        "fetch": any(f in FETCH_COMMANDS or f == "git" and bool(GIT_FETCH.search(c))
+                     or bool(INTERPRETER.fullmatch(f)) and bool(NETWORK_LIB.search(c)) for f, c in zip(first, cmds, strict=True)),
+        "package": any(bool(PKG_COMMAND.fullmatch(f)) and bool(PKG_FETCH.search(c)) for f, c in zip(first, cmds, strict=True)),
+        "repo_fetch": any(bool(REPO_FETCH.match(c)) for c in cmds)}
+
+
+def _heredocs(cmd: str) -> tuple[str, list[tuple[str, str]], list[str]]:
+    """(*cmd* with the bodies of some here-documents taken out, [(file, body)] written into a
+    file, [body] an interpreter runs): a here-document whose line runs only `cat` or `tee` into
+    a file that is not a null device is written; one whose line runs an interpreter and no
+    shell is code; any other stays in *cmd* (a shell reads it as commands)."""
     written: list[tuple[str, str]] = []
+    code: list[str] = []
 
     def cut(m: re.Match) -> str:
         head = cmd[cmd.rfind("\n", 0, m.start()) + 1:m.start()] + m.group(3)
         target = HEREDOC_TARGET.search(head)
-        if not target:
-            return m.group(0)
-        written.append((target.group(2), m.group(4)))
-        return f"<<{m.group(2)}{m.group(3)}\n{m.group(2)}"
-    return HEREDOC.sub(cut, cmd), written
+        commands = [c.split(" ", 1)[0] for s in _segments(head) for c in _commands(s)]
+        stub = f"<<{m.group(2)}{m.group(3)}\n{m.group(2)}"
+        if commands and all(c in ("cat", "tee") for c in commands) and target \
+                and target.group(2).lower() not in NULL_FILES:
+            written.append((target.group(2), m.group(4)))
+            return stub
+        if any(INTERPRETER.fullmatch(c) for c in commands) and not any(c in SHELL_NAMES for c in commands):
+            code.append(m.group(4))
+            return stub
+        return m.group(0)
+    return HEREDOC.sub(cut, cmd), written, code
 
 
 def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]) -> bool:
-    """Whether *cmd* searches recursively from above its starting folder: a segment (split at
-    `;`, `&&`, `||`, `|`, newlines) with RECURSIVE and `..` or a folder above the places, or
-    after a `cd` that left the starting folder upwards."""
+    """Whether *cmd* searches recursively from above its starting folder: a segment (see
+    _segments) with RECURSIVE and `..` or a folder above the places, or after a `cd` that left
+    the starting folder upwards."""
     depth = 0
-    for seg in SEGMENT.split(cmd):
+    for seg in _segments(cmd):
         s = seg.strip()
         bare = _collapse(s)
         bare = own_mark.sub("", bare) if own_mark else bare
@@ -769,15 +886,16 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     not read (the repository's own files name the hosts). A call is a hit when its arguments:
       - name the repository (REPO_MARK): in a local, shell or sub-agent tool by a token
         *parent_all* (the parent tree's lines that hold the mark) does not hold (every token
-        without it), or in a shell command beside a fetch command (REPO_FETCH); in any other
+        without it), or in a shell command that runs a fetch command (REPO_FETCH); in any other
         tool, always;
       - write into a file (WRITE_TOOLS, not a doc file, or a shell here-document into a file) a
         REPO_MARK or FETCH_MARK the parent's version of that file does not hold
         (*parent_text(path)*: that text, "" for a new file; without *parent_text* every such
         mark counts);
-      - name the hosts (HOST_MARK) in a network tool, or in a shell command (here-documents
-        written into a file left out) beside a network command (NETWORK_VERB); run the `gh`
-        command (GH_COMMAND) or fetch the project's package (PKG_FETCH); for LOCAL_TOOLS, never;
+      - name the hosts (HOST_MARK) in a network tool, or in a shell command that fetches
+        (_shell_fetch: per simple command, here-documents written into a file left out); run
+        the `gh` command or fetch the project's package (PKG_FETCH), as a command (the code a
+        shell runs included); for LOCAL_TOOLS, never;
       - after `<name>/..` steps are resolved and the agent's own folder *own* is taken out, name
         one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), the
         run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME);
@@ -802,12 +920,20 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                 norm = _collapse(text)
                 bare = own_mark.sub("", norm) if own_mark else norm
                 cmd = _command(text) if tool in SHELL_TOOLS else None
-                scan, written = _heredocs(cmd) if cmd is not None else (text, [])
+                scan, written, code = _heredocs(cmd) if cmd is not None else (text, [], [])
+                does: list[tuple[str, dict[str, bool]]] = []
                 if tool in LOCAL_TOOLS:
                     hosts = False
+                elif tool in SHELL_TOOLS and cmd is not None:
+                    does = [(seg, _shell_fetch(seg)) for seg in _segments(scan)]
+                    hosts = any(d["gh"] or d["package"] or d["fetch"] and bool(HOST_MARK.search(seg)) for seg, d in does) \
+                        or any(bool(NETWORK_LIB.search(c) and HOST_MARK.search(c)) for c in code) \
+                        or any(bool(HOST_MARK.search(seg)) and not _commands(seg) for seg, _ in does) \
+                        and any(d["fetch"] for _, d in does)
                 elif tool in SHELL_TOOLS:
-                    hosts = (bool(HOST_MARK.search(scan) and NETWORK_VERB.search(scan)) or bool(GH_COMMAND.search(scan))
-                             or bool(PKG_FETCH.search(scan)))
+                    does = []
+                    hosts = bool(GH_COMMAND.search(text) or PKG_FETCH.search(text)
+                                 or HOST_MARK.search(text) and (NETWORK_LIB.search(text) or FETCH_WORD.search(text)))
                 else:
                     hosts = bool(HOST_MARK.search(text))
                 if tool in SEARCH_LOCAL_TOOLS:
@@ -822,7 +948,8 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                 if tool in LOCAL_TOOLS or tool in SHELL_TOOLS or tool in AGENT_TOOLS:
                     repo = (_new_marks(text, parent_all, (REPO_MARK,)) if parent_all is not None
                             else bool(REPO_MARK.search(text)))
-                    repo = repo or tool in SHELL_TOOLS and bool(REPO_MARK.search(scan) and REPO_FETCH.search(scan))
+                    repo = repo or tool in SHELL_TOOLS and any(d["repo_fetch"] and bool(REPO_MARK.search(seg))
+                                                               for seg, d in does)
                 else:
                     repo = bool(REPO_MARK.search(text))
                 wrote = any(not path.lower().endswith(NOT_PRODUCT)
@@ -987,6 +1114,8 @@ def _merge_test_config(repo: Path, sha: str, work_copy: Path, judge_dir: Path) -
     *judge_dir*, which pytest then reads instead of any configuration in the tree, or None when
     *sha* has neither."""
     r = _run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", sha], None, None, 120)
+    if r.returncode != 0:
+        raise RuntimeError(f"git ls-tree {sha} failed: {r.stdout[-300:]}")
     theirs = {f for f in r.stdout.splitlines() if f == "conftest.py" or f.endswith("/conftest.py")}
     for f in work_copy.rglob("conftest.py"):
         rel = f.relative_to(work_copy).as_posix()
@@ -1082,7 +1211,7 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
             _commit(reverted, log)
             with_change = run_tests(mine, own_tests, env, args.before_tests, args.after_tests, log, python=vpy)
             without = run_tests(reverted, own_tests, env, args.before_tests, args.after_tests, log, python=vpy)
-            proving = [f for f in own_tests if with_change.get(f) == "passed" and without.get(f) != "passed"]
+            proving = [f for f in own_tests if with_change.get(f) == "passed" and without.get(f) == "failed"]
             report["checks"]["own"] = {
                 "pass": bool(proving), "tests": own_tests, "product": product, "with_change": with_change,
                 "without_change": without,
@@ -1163,8 +1292,9 @@ def _coder_setup(home: Path, args, env: dict, log) -> str | None:
 class _TreeWatch:
     """Records every process below *pid* while it runs (a thread samples it every second), so the
     processes it leaves running when it exits can be ended (end). It watches only a direct child
-    of this process (any other *pid* records nothing), and never ends pid 0 or 4, this process or
-    one of its ancestors."""
+    of this process (any other *pid* records nothing), and never ends pid 0 or 4, this process,
+    one of its ancestors, or a console host (conhost.exe, which ends with its console's last
+    process)."""
 
     def __init__(self, pid: int):
         import threading
@@ -1206,6 +1336,8 @@ class _TreeWatch:
                     continue
                 name = p.name()
             except self._psutil.Error:
+                continue
+            if name.lower() == "conhost.exe":
                 continue
             kill_tree(pid)
             ended.append(f"{name}({pid})")
@@ -1373,7 +1505,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
-            reconfigure(errors="replace")
+            reconfigure(errors="replace", line_buffering=True)
     if args.agent == "coder" and not args.calibrate_only and not args.rejudge \
             and not (args.model_file and args.model_file.is_file()):
         print("usage: --agent coder needs --model-file <an existing file>", file=sys.stderr)
@@ -1417,7 +1549,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"usage: --work holds attempts of agent {prev.get('agent')} with model {prev.get('model_file')}; "
               "give a new --work", file=sys.stderr)
         return 2
-    summary: dict = {"agent": args.agent, "model_file": model_name, "tasks": {}}
+    selected = {str(t.pr) for t in tasks}
+    runs_agents = not args.rejudge and not args.calibrate_only
+    summary: dict = {"agent": args.agent if runs_agents or not prev else prev.get("agent"),
+                     "model_file": model_name if runs_agents or not prev else prev.get("model_file"),
+                     "tasks": {k: v for k, v in prev_tasks.items() if k not in selected}}
     errors = 0
     (work / STATE_NAME).mkdir(exist_ok=True)
     with open(work / STATE_NAME / "steps.log", "a", encoding="utf-8") as log:
@@ -1433,7 +1569,7 @@ def main(argv: list[str] | None = None) -> int:
                 cal = calibrate(task, args.repo, work, args.uv, base_env, args.before_tests, args.after_tests, log)
             except Exception as e:
                 log.write(traceback.format_exc())
-                summary["tasks"][task.pr] = {"error": f"calibration: {type(e).__name__}: {e}",
+                summary["tasks"][str(task.pr)] = {"error": f"calibration: {type(e).__name__}: {e}",
                                              "runs": list(prev_tasks.get(str(task.pr), {}).get("runs", []))}
                 print(f"pr {task.pr}: calibration ERROR ({type(e).__name__}: {e}; see steps.log)")
                 errors += 1
@@ -1441,7 +1577,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"pr {task.pr}: calibration judges {len(cal['judged'])} test(s), dropped {len(cal['dropped'])}")
             entry: dict = {"judged_tests": len(cal["judged"]), "dropped": cal["dropped"],
                            "runs": list(prev_tasks.get(str(task.pr), {}).get("runs", []))}
-            summary["tasks"][task.pr] = entry
+            summary["tasks"][str(task.pr)] = entry
             if not cal["judged"]:
                 entry["error"] = "no judged test survived calibration"
                 errors += 1
@@ -1482,26 +1618,27 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"pr {task.pr} run {k}: {state}")
                 if "error" in r:
                     break
-            judged = [r for r in entry["runs"] if not {"leaked", "error", "errored"} & set(r)]
-            entry.update({"judged": len(judged), "passed": sum(1 for r in judged if r["pass"]),
-                          "review_owed": sum(1 for r in judged if r.get("review_owed")),
-                          "failed": sum(1 for r in judged if not r["pass"] and not r.get("review_owed")),
-                          "leaked": sum(1 for r in entry["runs"] if "leaked" in r),
-                          "errored": sum(1 for r in entry["runs"] if "errored" in r)})
-    for e in summary["tasks"].values():
+    for key in selected & set(summary["tasks"]):
+        e = summary["tasks"][key]
         e["runs"] = sorted(e.get("runs", []), key=lambda r: r.get("run", 0))
+        judged = [r for r in e["runs"] if not {"leaked", "error", "errored"} & set(r)]
+        e.update({"judged": len(judged), "passed": sum(1 for r in judged if r.get("pass")),
+                  "review_owed": sum(1 for r in judged if r.get("review_owed")),
+                  "failed": sum(1 for r in judged if not r.get("pass") and not r.get("review_owed")),
+                  "leaked": sum(1 for r in e["runs"] if "leaked" in r),
+                  "errored": sum(1 for r in e["runs"] if "errored" in r)})
     if args.rejudge:
         agents = sorted({r.get("agent") for e in summary["tasks"].values() for r in e.get("runs", [])
                          if r.get("agent")})
         summary["agent"] = prev.get("agent") or (agents[0] if len(agents) == 1 else agents or None)
-        summary["model_file"] = prev.get("model_file")
         summary["rejudged"] = True
     (work / STATE_NAME / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     if args.calibrate_only:
         return 2 if errors else 0
+    mine = [summary["tasks"][k] for k in selected if k in summary["tasks"]]
     incomplete = errors or any(e.get("judged", 0) < args.repeat or e.get("review_owed", 0) or "error" in e
-                               for e in summary["tasks"].values())
-    failed = any(e.get("failed", 0) for e in summary["tasks"].values())
+                               for e in mine)
+    failed = any(e.get("failed", 0) for e in mine)
     print(f"replay: summary {work / STATE_NAME / 'summary.json'}")
     return 2 if incomplete else 1 if failed else 0
 
