@@ -1441,7 +1441,7 @@ def test_one_attempt_ends_the_agent_when_the_runner_is_interrupted(tmp_path, mon
     monkeypatch.setattr(replay, "kill_tree", killed.append)
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="coder", mode="full", limit=10,
-                           claude_cmd=None, model_file=tmp_path / "m.gguf")
+                           claude_cmd=None, model_file=tmp_path / "m.gguf", before_tests=None, after_tests=None)
     import io
     with pytest.raises(KeyboardInterrupt):
         replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
