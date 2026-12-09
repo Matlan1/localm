@@ -190,10 +190,10 @@ class Agent(
         self.max_turns      = validate_max_turns(max_turns)
         # The running task's turn limit, None for none: max_turns when a task
         # starts, raised when the user gives the task more turns.
-        self._task_turn_cap: Optional[int] = max_turns or None
+        self._task_turn_cap = max_turns or None
         # Asks the user for more turns when a non-interactive run of this
         # agent reaches its turn limit (see turn_limit.py); None: nobody to ask.
-        self.turn_limit_asker = None
+        self.turn_limit_asker: Any = None
         self.verbose        = verbose
         self._auto_approve  = auto_approve
         self.always_confirm = always_confirm or set()
@@ -294,7 +294,7 @@ class Agent(
         # max_turns, and no budget when there is no turn limit.
         if turn_budget is None and max_turns:
             turn_budget = max(3, (max_turns * 2) // 3)
-        self.turn_budget: Optional[int] = turn_budget
+        self.turn_budget = turn_budget
         # Structured event sink (GUI/web sessions). Called with a dict per event:
         # token, reasoning, tool_call, tool_result, turn, info. None -> terminal-only
         # display. "reasoning" is a thinking model's reasoning text, kept

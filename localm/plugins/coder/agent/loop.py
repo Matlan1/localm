@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 import localm.plugins.coder.agent as _agent
 from ..display import (
@@ -877,7 +877,10 @@ class _LoopMixin:
         gen_kwargs: dict
         on_event: Any
         name: str
-        turn_budget: int
+        turn_budget: Optional[int]
+        turn_limit_asker: Any
+        _task_turn_cap: Optional[int]
+        _turn_limit_answer: Any
         _messages: list
         job_owner: Any
         _abort_write_loop: tuple | None
