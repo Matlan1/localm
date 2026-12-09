@@ -780,7 +780,7 @@ def test_judge_reads_a_rename_the_agent_committed_and_puts_the_old_file_back(tmp
         (result / "pkg" / "calc.py").rename(result / "pkg" / "maths.py")
         (result / "pkg" / "maths.py").write_text("def double(x):\n    return x + x\n", encoding="utf-8")
         (result / "pkg" / "calc.py").write_text("from pkg.maths import double\n", encoding="utf-8")
-        (result / "tests" / "test_own.py").write_text("from pkg.maths import double\n\n\ndef test_own():\n"
+        (result / "tests" / "test_own.py").write_text("from pkg.calc import double\n\n\ndef test_own():\n"
                                                       "    assert double(3) == 6\n", encoding="utf-8")
         _commit_all(result, "agent")
     report, jd = _judged(replay, tmp_path, monkeypatch, fix=False, test=False, mutate=rename)
