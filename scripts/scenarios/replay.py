@@ -1549,6 +1549,13 @@ def _cmd(text):
     return text if os.name == "nt" else shlex.split(text)
 
 
+def _note(text):
+    log = os.environ.get("REPLAY_GATE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(text + "\\n")
+
+
 def pytest_configure(config):
     before = os.environ.get("REPLAY_GATE_BEFORE")
     if not before or os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("REPLAY_GATE_HELD"):
@@ -1559,6 +1566,7 @@ def pytest_configure(config):
                REPLAY_GATE_PID=str(os.getpid()))
     r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
                        errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _note(f"before exit {r.returncode}: {env['REPLAY_TEST_COMMAND']}")
     if r.returncode != 0:
         raise pytest.UsageError("this test run was not started: " + (r.stdout or "").strip())
     config._replay_gate_held = True
@@ -1572,8 +1580,10 @@ def pytest_unconfigure(config):
     os.environ.pop("REPLAY_GATE_HELD", None)
     after = os.environ.get("REPLAY_GATE_AFTER")
     if after:
-        subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        r = subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _note(f"after exit {r.returncode}" if r.returncode == 0 else
+              f"WARNING: --after-tests exited {r.returncode} after a pytest run")
 """
 GATE_NODE = """\
 // Replay runner gate for a node test run (`node --test`, or node running a JS test runner such
@@ -1587,6 +1597,7 @@ const RUNNERS = new Set(["jest", "jest-cli", "vitest", "mocha", "mocha-cli", "ja
                          "cypress", "playwright", "wdio", "karma"]);
 const RUNNER_PATH = /[\\\\/]node_modules[\\\\/](\\.bin[\\\\/])?(jest|vitest|mocha|jasmine|ava|tape|cypress|playwright|\\.bin[\\\\/]wdio)/i;
 const script = process.argv[1] || "";
+const note = (text) => { if (env.REPLAY_GATE_LOG) require("fs").appendFileSync(env.REPLAY_GATE_LOG, text + "\\n"); };
 const isRunner = (process.execArgv.includes("--test") && !env.NODE_TEST_CONTEXT)
   || RUNNERS.has(path.basename(script).replace(/\\.(c|m)?js$/, "")) || RUNNER_PATH.test(script);
 if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
@@ -1595,6 +1606,7 @@ if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
     env: Object.assign({}, env, {REPLAY_TEST_COMMAND: ["node", ...process.execArgv, ...process.argv.slice(1)].join(" "),
                                  REPLAY_TEST_CWD: process.cwd(), REPLAY_GATE_PID: String(process.pid)}),
   });
+  note("before exit " + r.status + ": " + ["node", ...process.execArgv, ...process.argv.slice(1)].join(" "));
   if (r.status !== 0) {
     process.stderr.write("this test run was not started: " + (r.stdout || "").trim() + "\\n");
     process.exit(1);
@@ -1602,7 +1614,8 @@ if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
   env.REPLAY_GATE_HELD = "1";
   process.on("exit", () => {
     if (env.REPLAY_GATE_AFTER) {
-      cp.spawnSync(env.REPLAY_GATE_AFTER, {shell: true, windowsHide: true, stdio: "ignore"});
+      const done = cp.spawnSync(env.REPLAY_GATE_AFTER, {shell: true, windowsHide: true, stdio: "ignore"});
+      note(done.status === 0 ? "after exit 0" : "WARNING: --after-tests exited " + done.status + " after a node test run");
     }
   });
 }
@@ -1625,6 +1638,13 @@ def _cmd(text):
     return text if os.name == "nt" else shlex.split(text)
 
 
+def _note(text):
+    log = os.environ.get("REPLAY_GATE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(text + "\\n")
+
+
 def _wrap(program):
     real = program.runTests
 
@@ -1637,6 +1657,7 @@ def _wrap(program):
                    else shlex.join(argv), REPLAY_TEST_CWD=os.getcwd(), REPLAY_GATE_PID=str(os.getpid()))
         r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
                            errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _note(f"before exit {r.returncode}: {env['REPLAY_TEST_COMMAND']}")
         if r.returncode != 0:
             sys.stderr.write("this test run was not started: " + (r.stdout or "").strip() + "\\n")
             raise SystemExit(5)
@@ -1647,8 +1668,10 @@ def _wrap(program):
             os.environ.pop("REPLAY_GATE_HELD", None)
             after = os.environ.get("REPLAY_GATE_AFTER")
             if after:
-                subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                done = subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                _note(f"after exit {done.returncode}" if done.returncode == 0 else
+                      f"WARNING: --after-tests exited {done.returncode} after a unittest run")
     program.runTests = runTests
 
 
@@ -1686,7 +1709,9 @@ def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
     node test run (`node --test`, or a JS test runner such as jest, vitest or mocha) through a
     --require module (NODE_OPTIONS), and a unittest run (`python -m unittest`, `unittest.main()`)
     through a `sitecustomize` module, all written into *folder*. Test runs it starts by other
-    means (pytest with that plugin disabled, an interpreter started isolated) are not wrapped. A test run ended before it ran *after* (the agent's processes ended at its time
+    means (pytest with that plugin disabled, an interpreter started isolated) are not wrapped.
+    Each wrapped run appends to `gate.log` in *folder* (REPLAY_GATE_LOG): `before exit <code>:
+    <command>`, then `after exit 0`, or a `WARNING:` line when *after* fails. A test run ended before it ran *after* (the agent's processes ended at its time
     limit) is followed by one run of *after* once the agent's processes are ended."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "replay_test_gate.py").write_text(GATE_PLUGIN, encoding="utf-8")
@@ -1695,7 +1720,8 @@ def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
     plugins = ",".join(p for p in (env.get("PYTEST_PLUGINS", ""), "replay_test_gate") if p)
     node = " ".join(p for p in (env.get("NODE_OPTIONS", ""), f'--require "{(folder / "replay_test_gate.cjs").as_posix()}"') if p)
     out = dict(env, PYTHONPATH=os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p),
-               PYTEST_PLUGINS=plugins, NODE_OPTIONS=node, REPLAY_GATE_BEFORE=before)
+               PYTEST_PLUGINS=plugins, NODE_OPTIONS=node, REPLAY_GATE_BEFORE=before,
+               REPLAY_GATE_LOG=str(folder / "gate.log"))
     out.pop("REPLAY_GATE_HELD", None)
     if after:
         out["REPLAY_GATE_AFTER"] = after
@@ -2231,6 +2257,14 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took)}
     if args.agent == "claude":
         result["isolation"] = isolation(run_dir / out_name)
+    gate_log = run_dir / "test-gate" / "gate.log"
+    gate_lines = gate_log.read_text(encoding="utf-8", errors="replace").splitlines() if gate_log.is_file() else []
+    result["gated_runs"] = sum(1 for ln in gate_lines if ln.startswith("before exit "))
+    warnings = [ln for ln in gate_lines if ln.startswith("WARNING:")]
+    if warnings:
+        result["gate_warnings"] = warnings
+        for ln in warnings:
+            log.write(f"   {ln} (pr {task.pr} run {k}, the agent's test gate)\\n")
     not_ended = [e for e in left if e.endswith("NOT ENDED: access denied")]
     if not_ended:
         result["left_running"] = not_ended

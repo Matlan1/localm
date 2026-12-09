@@ -256,6 +256,8 @@ def _gate_script(tmp_path):
                       "word, log = sys.argv[1], sys.argv[2]\n"
                       "open(log, 'a').write(word + ' ' + os.environ.get('REPLAY_TEST_COMMAND', '') + ' pid='\n"
                       "                      + os.environ.get('REPLAY_GATE_PID', '') + '\\n')\n"
+                      "if word == 'afterfail':\n"
+                      "    sys.exit(4)\n"
                       "if word == 'refuse':\n"
                       "    print('no turn for you')\n"
                       "    sys.exit(3)\n", encoding="utf-8")
@@ -269,14 +271,14 @@ def test_hook_gives_the_test_command_and_folder_to_the_before_command(tmp_path):
     assert log.read_text().splitlines() == ["before python -m pytest tests/test_a.py pid="]
 
 
-def _gated_project(tmp_path, gate, log, before="before"):
+def _gated_project(tmp_path, gate, log, before="before", after="after"):
     replay = _replay()
     import os
     (tmp_path / "proj" / "tests").mkdir(parents=True)
     (tmp_path / "proj" / "tests" / "test_a.py").write_text(
         f"def test_a():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
     base = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "REPLAY_"))}
-    return replay.gate_env(base, tmp_path / "test-gate", gate(before, log), gate("after", log))
+    return replay.gate_env(base, tmp_path / "test-gate", gate(before, log), gate(after, log))
 
 
 def test_gate_env_wraps_an_agents_pytest_run_in_before_and_after(tmp_path):
@@ -397,6 +399,63 @@ def test_gate_env_wraps_a_js_test_runner_once_and_not_its_workers(tmp_path):
     lines = log.read_text().splitlines()
     assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
     assert "jest.js" in lines[0], lines
+
+
+@pytest.mark.parametrize("kind", ["pytest", "unittest", "node"])
+def test_gate_env_logs_each_run_and_warns_when_the_after_command_fails(tmp_path, kind):
+    import shutil
+    if kind == "node" and not shutil.which("node"):
+        pytest.skip("node is not on PATH")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log, after="afterfail")
+    if kind == "unittest":
+        _unittest_project(tmp_path, log)
+        cmd = [sys.executable, "-m", "unittest", "tests.test_u"]
+    elif kind == "node":
+        (tmp_path / "proj" / "a.test.mjs").write_text("import test from 'node:test';\ntest('a', () => {});\n",
+                                                      encoding="utf-8")
+        cmd = ["node", "--test", str(tmp_path / "proj" / "a.test.mjs")]
+    else:
+        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"]
+    r = subprocess.run(cmd, cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = (tmp_path / "test-gate" / "gate.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2 and lines[0].startswith("before exit 0: "), lines
+    assert lines[1] == f"WARNING: --after-tests exited 4 after a {'node test' if kind == 'node' else kind} run", lines
+
+
+def test_one_attempt_reports_gated_runs_and_gate_warnings(tmp_path, monkeypatch):
+    replay = _replay()
+    monkeypatch.setattr(replay, "_hook", lambda *a, **k: None)
+
+    class Proc:
+        pid = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def poll(self):
+            return 0
+
+    def start(cmd, **kw):
+        with open(kw["env"]["REPLAY_GATE_LOG"], "a", encoding="utf-8") as f:
+            f.write("before exit 0: python -m pytest tests/test_a.py\n"
+                    "WARNING: --after-tests exited 4 after a pytest run\n")
+        return Proc(), replay._TreeWatch(0)
+    monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    monkeypatch.setattr(replay, "_start", start)
+    monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, work, args, base_env, log, record: record)
+    task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
+    args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="claude", mode="full", limit=10,
+                           claude_cmd="claude.exe", model_file=None, before_tests="take", after_tests="give")
+    import io
+    log = io.StringIO()
+    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, log)
+    assert r["gated_runs"] == 1 and r["gate_warnings"] == ["WARNING: --after-tests exited 4 after a pytest run"], r
+    assert "WARNING: --after-tests exited 4 after a pytest run (pr 7 run 1" in log.getvalue()
 
 
 def test_gate_env_wraps_a_node_test_run_once(tmp_path):
