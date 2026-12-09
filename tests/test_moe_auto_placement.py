@@ -527,6 +527,8 @@ class TestMultiGpu:
                 GgufBackend, "_split_free_total_bytes",
                 return_value=(sum(frees), sum(frees) + 10 * len(frees), len(frees))))
             st.enter_context(patch.object(GgufBackend, "_VRAM_OVERHEAD_BYTES", 1_000))
+            st.enter_context(patch.object(GgufBackend, "_compute_floor_bytes",
+                                          return_value=0))
             st.enter_context(patch.object(discover, "implicit_split_devices",
                                           return_value=devices if readable else None))
             st.enter_context(patch.object(discover, "runtime_split_devices_match",
