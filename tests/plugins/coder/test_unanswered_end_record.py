@@ -170,15 +170,17 @@ def test_repeated_response_breaker_carries_both(home, work):
     _assert_carries_both(out)
 
 
-def test_turn_budget_stop_carries_both(home, work, monkeypatch):
+def test_turn_limit_stop_carries_both(home, work, monkeypatch):
     import localm.plugins.coder.agent as agent_pkg
-    monkeypatch.setattr(agent_pkg, "confirm", lambda *a, **k: False)
+    from localm.plugins.coder import turn_limit
+    monkeypatch.setattr(turn_limit, "ask_on_terminal", lambda *a: turn_limit.STOP)
     shown = []
     monkeypatch.setattr(agent_pkg, "print_warning", lambda m, *a, **k: shown.append(m))
     agent = _agent(work, [_WRITE_TEST] + [_tc("list_files", path=str(i)) for i in range(8)],
-                   max_turns=10, turn_budget=2)
+                   max_turns=3, turn_budget=2)
     out = agent.run_task("add a test", interactive=True)
-    assert "stopped by user" in out and "turn budget" in out
+    assert "stopped by user at the turn limit (3 turns)" in out
+    assert agent._user_stopped is True
     _assert_carries_both(out)
     # the console showed the notice once, at the end of the run
     assert sum(NOTICE in m for m in shown) == 1
