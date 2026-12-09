@@ -9036,6 +9036,26 @@ async def grow_context_window(engine, tokens: int, *,
 # Windows video memory budget beyond the KV cache it makes room for.
 _EXPERT_MOVE_MARGIN = 256 * 1024 ** 2
 
+# The lowest Windows video memory budget a worker of each model file reported,
+# keyed by the backend's ``model_path``. Guarded by _vram_budget_low_lock.
+_vram_budget_low: dict = {}
+_vram_budget_low_lock = threading.Lock()
+
+
+def _planning_budget(backend, budget: int) -> int:
+    """The budget a move is planned against: the lowest of *budget* and every
+    budget a worker of *backend*'s model file reported before, which this call
+    records. *budget* itself when the backend has no ``model_path``."""
+    key = getattr(backend, "model_path", None)
+    if not isinstance(key, str):
+        return budget
+    with _vram_budget_low_lock:
+        low = _vram_budget_low.get(key)
+        if low is None or budget < low:
+            _vram_budget_low[key] = budget
+            return budget
+        return low
+
 
 class ExpertMove(NamedTuple):
     """What a request's context asks of a resident MoE model's expert
@@ -9051,12 +9071,14 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     """How resident *engine* keeps the KV cache of a *tokens*-token context in
     VRAM within the Windows video memory budget its worker reported after its
     last load or reply (``Engine.live_context``: ``vram_budget``,
-    ``vram_usage``, ``kv_per_token``, ``n_ctx``, ``kv_in_vram``).
+    ``vram_usage``, ``kv_per_token``, ``n_ctx``, ``kv_in_vram``), or within
+    the lowest budget a worker of the same model file reported before
+    (:func:`_planning_budget`, which records this report's budget).
 
     The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
     most ``Engine.context_capacity``. Its charge is the KV growth over the
     live context while its KV cache is in VRAM, else the whole target. None
-    when the charge fits ``vram_budget - vram_usage``, when the report lacks a
+    when the charge fits that budget less ``vram_usage``, when the report lacks a
     budget, or when the model has no routed experts. For a configured
     n_cpu_moe (above 0) the plan has no floor and names it. For a load that
     chooses its own n_cpu_moe (``_trades_experts_for_context``) the floor is
@@ -9070,6 +9092,7 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
                                                     "kv_per_token", "n_ctx")):
         return None
     backend = getattr(engine, "_backend", None)
+    budget = _planning_budget(backend, live["vram_budget"])
     try:
         by_layer = backend._moe_expert_bytes_by_layer()
     except Exception as exc:
@@ -9085,7 +9108,7 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     per_token = live["kv_per_token"]
     charge = ((target - live["n_ctx"]) * per_token if live.get("kv_in_vram")
               else target * per_token)
-    room = live["vram_budget"] - live["vram_usage"]
+    room = budget - live["vram_usage"]
     if charge <= 0 or charge <= room:
         return None
     configured = int(getattr(backend, "n_cpu_moe", 0) or 0)

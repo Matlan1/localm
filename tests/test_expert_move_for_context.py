@@ -29,6 +29,8 @@ class _MoeBackend(_GrowableBackend):
     expert layer per n_cpu_moe step) plus its KV cache; a load applies the
     ``moe_cpu_floor`` the way the automatic placement does."""
 
+    model_path = "moe.gguf"
+
     def __init__(self, *, capacity=65536, n_ctx=20480, loaded_moe=29, budget=14200 * MIB,
                  configured=0, base=12000 * MIB):
         super().__init__(capacity)
@@ -63,7 +65,8 @@ class _MoeBackend(_GrowableBackend):
 @pytest.fixture(autouse=True)
 def _clean_registries():
     yield
-    for d in (hs._engines, hs._engines_lru, hs._inference_sems, hs._requested_context):
+    for d in (hs._engines, hs._engines_lru, hs._inference_sems, hs._requested_context,
+              hs._vram_budget_low):
         d.clear()
 
 
@@ -99,6 +102,24 @@ class TestThePlan:
     def test_no_move_when_every_expert_layer_does_not_cover_it(self):
         backend = _MoeBackend(loaded_moe=47)
         assert hs.expert_move_plan(_engine(backend), 65536) is None
+
+    def test_the_plan_keeps_the_lowest_budget_a_worker_of_the_model_reported(self):
+        backend = _MoeBackend(budget=14200 * MIB)
+        engine = _engine(backend)
+        assert hs.expert_move_plan(engine, 16000) is None
+        backend.budget = 16200 * MIB
+        plan = hs.expert_move_plan(engine, 24000)
+        short = ((24576 - 20480) * PER_TOKEN - (14200 * MIB - _usage(backend))
+                 + hs._EXPERT_MOVE_MARGIN)
+        assert plan is not None and plan.floor == 29 + -(-short // LAYER)
+
+    def test_a_lower_budget_replaces_the_remembered_one(self):
+        backend = _MoeBackend(budget=16200 * MIB)
+        engine = _engine(backend)
+        assert hs.expert_move_plan(engine, 24000) is None
+        backend.budget = 14200 * MIB
+        assert hs.expert_move_plan(engine, 24000) is not None
+        assert hs._vram_budget_low["moe.gguf"] == 14200 * MIB
 
     def test_no_report_of_the_budget_plans_nothing(self):
         class _NoBudget(_MoeBackend):
