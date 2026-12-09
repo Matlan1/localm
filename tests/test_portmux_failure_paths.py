@@ -272,7 +272,7 @@ def test_a_spawn_failure_whose_warning_also_fails_still_never_raises(spawn, monk
 
 
 def _expected_watchdog_argv(root, *, scheme, history=None):
-    relaunch = [sys.executable, "-m", "localm", "serve", "--no-browser", "-p", "8443"]
+    relaunch = [sys.executable, "-P", "-m", "localm", "serve", "--no-browser", "-p", "8443"]
     argv = [sys.executable, str(root / "scripts" / "crash_recovery_watchdog.py"),
             "--pid", "4242",
             "--host", "192.0.2.5",
@@ -393,4 +393,4 @@ def test_the_watchdog_relaunch_of_a_relaunched_process_has_one_port_option(spawn
                         ["localm", "serve", "-p", "8443", "-p", "8443", "-p", "8443"])
     _spawn()
     relaunch = json.loads(_arg(calls[0][0], "--relaunch-argv"))
-    assert relaunch[3:] == ["serve", "-p", "8443"]
+    assert relaunch[4:] == ["serve", "-p", "8443"]

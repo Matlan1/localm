@@ -14,7 +14,6 @@ from __future__ import annotations
 import os
 import socket
 import subprocess
-import sys
 import time
 from typing import Optional
 
@@ -82,13 +81,10 @@ class ManagedServer:
 
         print_server_starting(self.model, self.port)
 
-        # Launch the SAME localm/venv that is running the coder, not a bare
-        # "localm" resolved via PATH. In the self-contained-clone model the
-        # venv's Scripts dir is not on PATH, so a bare name finds a different (or
-        # broken) global localm, or nothing at all. sys.executable + "-m localm"
-        # names this interpreter's localm.
+        # This interpreter's localm (selfcmd.argv), never a bare "localm" from PATH.
+        from localm import selfcmd
         cmd = [
-            sys.executable, "-m", "localm", "serve", self.model,
+            *selfcmd.argv("serve", self.model),
             "--new",
             "--host", self.host,
             "--port", str(self.port),
