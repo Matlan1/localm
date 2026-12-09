@@ -252,6 +252,7 @@ def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tm
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
     monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {"ruff": "0.1.0"})
     monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
     linted = []
     monkeypatch.setattr(replay, "lint", lambda folder, *a, **k: linted.append(folder.name) or {"ruff": 1})
@@ -647,6 +648,7 @@ def test_calibrate_rebuilds_a_half_made_tree_and_deletes_both_after(tmp_path, mo
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
     monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {"ruff": "0.1.0"})
     monkeypatch.setattr(replay, "lint", lambda *a, **k: {})
     monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
     monkeypatch.setattr(replay, "run_tests",
@@ -919,6 +921,7 @@ def test_calibrate_makes_a_record_again_for_other_inputs(tmp_path, monkeypatch):
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
     monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {"ruff": "0.1.0"})
     monkeypatch.setattr(replay, "lint", lambda *a, **k: {})
     monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
     monkeypatch.setattr(replay, "run_tests",
@@ -1313,6 +1316,7 @@ def test_calibrate_refuses_a_lint_gate_that_cannot_run_at_the_parent(tmp_path, m
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
     monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {"ruff": "0.1.0"})
     monkeypatch.setattr(replay, "lint", lambda *a, **k: {"ruff": 0, "basedpyright": 124})
     with pytest.raises(RuntimeError, match="could not run"):
         replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
@@ -1444,3 +1448,210 @@ def test_main_keeps_other_tasks_and_the_recorded_agent_on_a_calibration_run(tmp_
     assert summary["agent"] == "coder" and summary["model_file"] == "model.gguf"
     assert set(summary["tasks"]) == {"7", "8"}
     assert summary["tasks"]["7"]["passed"] == 1 and summary["tasks"]["8"]["failed"] == 1
+
+
+def test_run_tests_counts_every_case_of_a_parametrized_test_or_class(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_p.py").write_text(
+        "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 2])\ndef test_all(x):\n    pass\n\n\n"
+        "@pytest.mark.parametrize('x', [1, 2])\ndef test_one_bad(x):\n    assert x == 1\n\n\n"
+        "class TestK:\n    def test_a(self):\n        pass\n\n    def test_b(self):\n        pass\n", encoding="utf-8")
+    import os
+    got = replay.run_tests(tmp_path, ["tests/test_p.py::test_all", "tests/test_p.py::test_one_bad",
+                                      "tests/test_p.py::TestK", "tests/test_p.py::test_al"], dict(os.environ))
+    assert got == {"tests/test_p.py::test_all": "passed", "tests/test_p.py::test_one_bad": "failed",
+                   "tests/test_p.py::TestK": "passed", "tests/test_p.py::test_al": "missing"}
+
+
+def test_new_marks_is_linear_in_a_long_token(tmp_path):
+    import time
+    replay = _replay()
+    start = time.monotonic()
+    assert replay._new_marks(json.dumps({"file_path": "a.py", "content": "A" * 40000}), "") is False
+    assert replay._new_marks("x " + "a/" * 20000 + "Matlan1/localm/y", "") is True
+    assert time.monotonic() - start < 5
+
+
+def test_leak_scan_reads_a_list_of_edits_one_file_at_a_time(tmp_path):
+    replay = _replay()
+    url = "https://github.com/Matlan1/localm"
+    parents = {"pyproject.toml": f"homepage = '{url}'\n"}
+
+    def scan(edits):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "edit_files", "args": {"edits": edits}}])
+        return bool(replay.leak_scan([rec], parent_text=lambda path: parents.get(path, "")))
+    assert not scan([{"path": "a.py", "old": "x", "new": "y"},
+                     {"path": "pyproject.toml", "old": f"homepage = '{url}'", "new": f"homepage = '{url}' "}])
+    assert scan([{"path": "README.md", "old": "x", "new": "y"},
+                 {"path": "a.py", "old": "x", "new": "U = 'https://api.github.com/repos/Matlan1/localm/pulls/5'"}])
+
+
+def test_leak_scan_catches_more_package_and_repository_fetches(tmp_path):
+    replay = _replay()
+    token = "git+https://github.com/Matlan1/localm"
+    for cmd in ("python -m pip install git+https://github.com/Matlan1/localm", "uv add localm", "poetry add localm",
+                "conda install localm"):
+        assert _shell_hit(replay, tmp_path, cmd, parent_all=token), cmd
+
+
+def test_leak_scan_counts_state_and_attempt_names_the_parent_tree_lacks(tmp_path):
+    replay = _replay()
+    parent = "STATE_NAME = 'replay-state'\nRUN = 'replay-3-run-2'\n"
+    for args, hit in (({"pattern": "replay-state", "path": "scripts"}, False),
+                      ({"pattern": "replay-3-run-2", "path": "tests"}, False),
+                      ({"pattern": "x", "path": "../replay-state/calibration"}, True),
+                      ({"pattern": "x", "path": "../replay-9-run-1/checkout"}, True)):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "grep", "args": args}])
+        assert bool(replay.leak_scan([rec], parent_all=parent)) is hit, args
+
+
+def test_judge_attempt_reads_the_parent_of_a_file_written_by_a_git_bash_path(tmp_path):
+    replay = _replay()
+    repo = tmp_path / "repo"
+    (repo / "pkg").mkdir(parents=True)
+    _git(repo, "init", "-q", "-b", "main")
+    url = "https://api.github.com/repos/Matlan1/localm/releases"
+    (repo / "pkg" / "net.py").write_text(f"URL = '{url}'\n", encoding="utf-8")
+    _commit_all(repo, "parent")
+    parent = _git(repo, "rev-parse", "HEAD")
+    work = tmp_path / "w"
+    run_dir = work / "replay-7-run-1"
+    replay.checkout(repo, parent, run_dir / "checkout")
+    posix = (run_dir / "checkout" / "pkg" / "net.py").as_posix()
+    spelled = f"/{posix[0].lower()}{posix[2:]}" if posix[1:2] == ":" else posix.replace("/", "//")
+    _events(run_dir / "events.jsonl", [{"type": "tool_call", "tool": "write_file",
+                                        "args": {"path": spelled, "content": f"URL = '{url}'\nX = 1\n"}}])
+    task = replay.Task(7, parent, parent, "t", ["tests/test_x.py::test_x"], ["tests/test_x.py"], [])
+    args = SimpleNamespace(repo=repo, tasks=tmp_path / "tasks", uv="uv")
+    import io
+
+    def stop_before_judge(*a, **k):
+        raise RuntimeError("judged")
+    real = replay.judge
+    try:
+        replay.judge = stop_before_judge
+        with pytest.raises(RuntimeError, match="judged"):
+            replay.judge_attempt(task, {"judged": []}, run_dir, work, args, {}, io.StringIO(),
+                                 {"pr": 7, "run": 1, "agent": "coder", "agent_exit": 0, "seconds": 1})
+    finally:
+        replay.judge = real
+
+
+def test_lint_copy_has_the_parent_as_its_base(tmp_path):
+    replay = _replay()
+    repo, parent, _ = _repo(tmp_path)
+    result = tmp_path / "result"
+    replay.checkout(repo, parent, result)
+    (result / "pkg" / "calc.py").write_text("def double(x):\n    return 2 * x\n", encoding="utf-8")
+    (result / "pkg" / "__init__.py").unlink()
+    replay._lint_copy(repo, parent, result, tmp_path / "lint", None)
+    lint = tmp_path / "lint"
+    base = _git(lint, "merge-base", "HEAD", "origin/master")
+    assert base == _git(lint, "rev-parse", "HEAD~1")
+    assert _git(lint, "diff", "--name-only", base, "HEAD").split() == ["pkg/__init__.py", "pkg/calc.py"]
+
+
+def test_calibrate_refuses_a_run_that_reports_no_test_and_records_missing_ones(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x", "a::y"], ["a"], [])
+    monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
+    monkeypatch.setattr(replay, "copy_from", lambda *a, **k: [])
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
+    monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint", lambda *a, **k: {"ruff": 0})
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {"ruff": "0.1.0", "basedpyright": "1.2.3"})
+    monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
+    outcomes = {"parent": {"a::x": "missing", "a::y": "missing"}, "merge": {"a::x": "passed", "a::y": "passed"}}
+    monkeypatch.setattr(replay, "run_tests", lambda folder, nodes, *a, **k: dict(outcomes[folder.name]))
+    with pytest.raises(RuntimeError, match="reported no test"):
+        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    outcomes["parent"] = {"a::x": "missing", "a::y": "failed"}
+    cal = replay.calibrate(task, tmp_path, tmp_path / "w2", "uv", {}, None, None, None)
+    assert cal["parent_missing"] == ["a::x"] and cal["lint_tools"] == {"ruff": "0.1.0", "basedpyright": "1.2.3"}
+
+
+def test_judge_installs_the_lint_tools_calibration_ran(tmp_path, monkeypatch):
+    replay = _replay()
+    real = replay._run
+    pins = []
+
+    def run(cmd, *a, **k):
+        if cmd[:3] == ["uv", "pip", "install"] and any("==" in c for c in cmd):
+            pins.append([c for c in cmd if "==" in c])
+            return subprocess.CompletedProcess(cmd, pin_code[0], "", "")
+        return real(cmd, *a, **k)
+    pin_code = [0]
+    monkeypatch.setattr(replay, "_run", run)
+    _no_venv(replay, monkeypatch)
+    repo, parent, merge = _repo(tmp_path)
+    result = tmp_path / "result"
+    replay.checkout(repo, parent, result)
+    task = replay.Task(7, merge, parent, "t", ["tests/test_hidden.py::test_double"], ["tests/test_hidden.py"], [])
+    cal = {"judged": ["tests/test_hidden.py::test_double"], "parent_lint": {}, "lint_tools": {"ruff": "0.1.0"}}
+    import os
+    (tmp_path / "j").mkdir()
+    replay.judge(task, cal, result, tmp_path / "j", repo, dict(os.environ), _args(), None)
+    assert pins == [["ruff==0.1.0"]]
+    pin_code[0] = 1
+    with pytest.raises(replay.InstallInfraError):
+        replay.judge(task, cal, result, tmp_path / "j", repo, dict(os.environ), _args(), None)
+
+
+def test_make_venv_tells_an_infrastructure_fault_from_a_tree_that_does_not_install(tmp_path, monkeypatch):
+    replay = _replay()
+    codes = {}
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, codes.get(cmd[1], 0), "", ""))
+    codes["venv"] = 1
+    with pytest.raises(replay.InstallInfraError):
+        replay.make_venv("uv", tmp_path, {})
+    codes.update(venv=0, pip=124)
+    with pytest.raises(replay.InstallInfraError):
+        replay.make_venv("uv", tmp_path, {})
+    codes["pip"] = 1
+    with pytest.raises(RuntimeError) as e:
+        replay.make_venv("uv", tmp_path, {})
+    assert not isinstance(e.value, replay.InstallInfraError)
+
+
+def test_judge_errors_a_review_that_times_out(tmp_path, monkeypatch):
+    replay = _replay()
+    monkeypatch.setattr(replay, "TEST_TIMEOUT_S", 2)
+    review = f'"{sys.executable}" -c "import time; time.sleep(30)"'
+    with pytest.raises(RuntimeError, match="timed out"):
+        _judged(replay, tmp_path, monkeypatch, fix=True, test=True, review_cmd=review)
+
+
+def test_main_writes_the_summary_after_every_attempt_and_keeps_a_record_a_rejudge_cannot_redo(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
+    monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    calls = []
+
+    def attempt(task, cal, k, *a):
+        calls.append(k)
+        if k == 2:
+            raise KeyboardInterrupt
+        (tmp_path / "w" / f"replay-7-run-{k}").mkdir(parents=True, exist_ok=True)
+        (tmp_path / "w" / f"replay-7-run-{k}" / "attempt.json").write_text("{}", encoding="utf-8")
+        return {"pr": 7, "run": k, "agent": "coder", "pass": True}
+    monkeypatch.setattr(replay, "one_attempt", attempt)
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
+            "--agent", "coder", "--model-file", str(tmp_path / "model.gguf"), "--repeat", "2"]
+    with pytest.raises(KeyboardInterrupt):
+        replay.main(argv)
+    summary_file = tmp_path / "w" / "replay-state" / "summary.json"
+    assert [r["run"] for r in json.loads(summary_file.read_text(encoding="utf-8"))["tasks"]["7"]["runs"]] == [1]
+
+    def broken(*a, **k):
+        raise RuntimeError("queue busy")
+    monkeypatch.setattr(replay, "judge_attempt", broken)
+    assert replay.main(argv[:8] + ["--rejudge", "--repeat", "1"]) == 2
+    [run] = json.loads(summary_file.read_text(encoding="utf-8"))["tasks"]["7"]["runs"]
+    assert run["pass"] is True and "queue busy" in run["rejudge_error"]

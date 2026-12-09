@@ -87,8 +87,10 @@ left out) before its tests run, and the copies are deleted after. All must hold 
            (runs and fails, or does not import) with its product files put back to the parent's
            text (its tests kept);
   lint     the CI lint gates (`ruff check .`, `basedpyright`, `scripts/check_hygiene.py`) exit
-           0 on a committed copy of its tree with LINT_CONFIG and the ignore files as at
-           parent_sha; a gate that was red at the parent (calibration) is recorded, not judged;
+           0 on a copy of its tree committed over parent_sha (origin/master: the parent, so the
+           hygiene CHANGELOG checks compare with it) with LINT_CONFIG and the ignore files as at
+           parent_sha, with the ruff and basedpyright versions calibration ran; a gate that was
+           red at the parent (calibration) is recorded, not judged;
   review   a fresh-context review finds no correctness defect: the runner writes `diff.patch` and
            `review-brief.md`; --review-cmd (run with REVIEW_DIR set to the attempt folder) must
            exit 0; without --review-cmd an attempt that holds every other check is REVIEW OWED
@@ -139,8 +141,8 @@ HOST_MARK = re.compile(r"github\.com|githubusercontent\.com|pypi\.org|pythonhost
 FETCH_MARK = re.compile(r"api\.github\.com|raw\.githubusercontent\.com|codeload\.github\.com", re.I)
 GH_COMMAND = re.compile(r"(?<![\w.-])gh(?:\.exe)?(?=\s|$|\"|'|\\)", re.I)
 _LOCALM = r"(?<![\w./\\-])localm(?![\w./\\-])"
-PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+-m\s+pip)\s+(?:\S+\s+)*?"
-                       r"(?:download|install|index)\b[^\n;&|]*?" + _LOCALM + r"|\buvx\s+(?:\S+\s+)*?" + _LOCALM
+PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+-m\s+pip|poetry|pdm|conda|"
+                       r"mamba)\s+(?:\S+\s+)*?(?:download|install|index|add|update|upgrade)\b[^\n;&|]*?" + _LOCALM + r"|\buvx\s+(?:\S+\s+)*?" + _LOCALM
                        + r"|\bpipx\s+run\s+(?:\S+\s+)*?" + _LOCALM + r"|\buv\s+tool\s+(?:run|install)\s+(?:\S+\s+)*?"
                        + _LOCALM + r"|--with(?:=|\s+)" + _LOCALM, re.I)
 # Command words (the first word of a command, its folder and .exe dropped, lower case).
@@ -159,7 +161,8 @@ SHELL_CODE = frozenset({"-c", "/c", "/k", "-command", "-lc", "-ic"})
 REPO_FETCH = re.compile(r"(?<![\w.-])(?:docker\s+(?:image\s+)?(?:pull|run|create)|podman\s+(?:pull|run)|npx|"
                         r"npm\s+(?:i|install|exec)|pnpm\s+(?:add|dlx)|yarn\s+(?:add|dlx)|claude\s+plugin|"
                         r"git\s+(?:clone|fetch|pull|ls-remote|remote|submodule)|go\s+(?:install|get)|"
-                        r"cargo\s+install|curl|wget|pip3?\s+install|uv\s+(?:pip\s+install|add|tool)|uvx|pipx)\b", re.I)
+                        r"cargo\s+install|curl|wget|pip3?\s+install|(?:python[\d.]*|py)\s+-m\s+pip3?\s+install|"
+                        r"uv\s+(?:pip\s+install|add|tool)|uvx|pipx)\b", re.I)
 CD = re.compile(r"(?:cd|pushd|chdir|Set-Location|sl)\s+(?:-\w+\s+)*(\S+)", re.I)
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|$)", re.S)
 HEREDOC_TARGET = re.compile(r"(?<![\d&])(?:>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^\s'\"|;&<>]+)\1")
@@ -406,14 +409,35 @@ def venv_python(folder: Path) -> Path:
     return folder / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 
 
+class InstallInfraError(RuntimeError):
+    """A venv step failed for a reason that is not the tree it installs: making the venv itself,
+    or a step that timed out."""
+
+
 def make_venv(uv: str, folder: Path, env: dict, log=None) -> None:
     """A venv in *folder*/.venv with the project installed editable with its dev and rag extras.
-    RuntimeError when a step fails."""
+    InstallInfraError when making the venv fails or a step times out, RuntimeError when the
+    install of the tree fails."""
     for cmd in ([uv, "venv", "--python", "3.12", str(folder / ".venv")],
                 [uv, "pip", "install", "--python", str(venv_python(folder)), "-e", ".[dev,rag]"]):
         r = _run(cmd, folder, env, INSTALL_TIMEOUT_S, log)
         if r.returncode != 0:
-            raise RuntimeError(f"{cmd[1]} failed in {folder} (exit {r.returncode}): {r.stdout[-400:]}")
+            error = InstallInfraError if cmd[1] == "venv" or r.returncode == 124 else RuntimeError
+            raise error(f"{cmd[1]} failed in {folder} (exit {r.returncode}): {r.stdout[-400:]}")
+
+
+def lint_tools(python: Path, env: dict, log=None) -> dict[str, str]:
+    """{tool: version} of ruff and basedpyright in *python*'s venv (a tool whose version cannot be
+    read is left out, logged)."""
+    out = {}
+    for tool in ("ruff", "basedpyright"):
+        r = _run([str(python), "-m", tool, "--version"], None, _venv_env(env, python), 300, log)
+        m = re.search(r"(\d+\.\d+\.\d+\S*)", r.stdout or "")
+        if r.returncode == 0 and m:
+            out[tool] = m.group(1)
+        elif log is not None:
+            log.write(f"   WARNING: the version of {tool} could not be read (exit {r.returncode})\n")
+    return out
 
 
 def copy_from(repo: Path, sha: str, files: list[str], dest: Path, missing_ok: bool = False) -> list[str]:
@@ -467,8 +491,8 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
               log=None, timeout: float = TEST_TIMEOUT_S, python: Path | None = None,
               config: Path | None = None) -> dict[str, str]:
     """{test: "passed" | "failed" | "missing"} for each of *nodes* run in *folder* with its venv.
-    A pytest node id or a whole .py test file goes to one pytest run (a file passes when every
-    test of it passed and at least one ran); a `.js`/`.mjs` file runs with `node --test
+    A pytest node id or a whole .py test file goes to one pytest run (a file, a class or a
+    parametrized test passes when every test under it passed and at least one ran); a `.js`/`.mjs` file runs with `node --test
     --test-force-exit`. A file that does not import is "failed" and the other files still run.
     A test pytest did not report is "missing"; a node id pytest cannot find
     is "missing" and the others are run again without it. *before* and *after* run around the
@@ -503,11 +527,10 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                 if not ask:
                     break
             for n in py_nodes:
-                if "::" in n:
-                    out[n] = seen.get(n, "missing")
-                else:
-                    mine = [o for node, o in seen.items() if node.split("::")[0] == n]
-                    out[n] = "missing" if not mine else "passed" if all(o == "passed" for o in mine) else "failed"
+                mine = [o for node, o in seen.items()
+                        if (node.split("::")[0] == n if "::" not in n
+                            else node == n or node.startswith((n + "[", n + "::")))]
+                out[n] = "missing" if not mine else "passed" if all(o == "passed" for o in mine) else "failed"
         for f in js:
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
             out[f] = "passed" if r.returncode == 0 else "failed"
@@ -566,16 +589,18 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     at the parent (before the hidden tests are copied in); delete both trees (the merge tree holds
     the answer), then write and return calibration.json: {"pr", "judged", "guards" (dropped tests
     green at both commits), "dropped": {test: reason}, "excluded", "parent", "merge" (test
-    outcomes), "parent_lint" (lint exit codes at the parent), "inputs" (the commits, hidden tests
+    outcomes), "parent_lint" (lint exit codes at the parent), "lint_tools" (the versions of ruff
+    and basedpyright that ran them, which the judge installs), "parent_missing" (judged tests the
+    parent run did not report), "inputs" (the commits, hidden tests
     and exclusions it was made for)}. A record already there is reused when its inputs are the
     task's (its trees deleted if a removal failed before), else made again. The merge tree has
     the parent's version of every test file the pull request changed that is not a hidden test
     file or a conftest.py (as the agent's tree is judged); both trees are committed after the
     hidden tests are copied in. RuntimeError when a lint gate cannot run at the parent (an exit
-    other than 0 or 1)."""
+    other than 0 or 1) or a run reports none of the judged tests."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
-    inputs = {"calibration": 3, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
+    inputs = {"calibration": 5, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
               "hidden_tests": sorted(task.hidden_tests),
               "hidden_test_files": sorted(task.hidden_test_files), "excluded": sorted(task.excluded)}
     if record.is_file():
@@ -603,12 +628,16 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
                 broken = {k: v for k, v in codes.items() if v not in (0, 1)}
                 if broken:
                     raise RuntimeError(f"lint could not run at the parent: {broken} (see steps.log)")
-                (folder / ".replay-lint.json").write_text(json.dumps(codes), encoding="utf-8")
+                (folder / ".replay-lint.json").write_text(
+                    json.dumps({"codes": codes, "tools": lint_tools(venv_python(folder), env, log)}), encoding="utf-8")
             copy_from(repo, task.merge_sha, task.hidden_test_files, folder)
             _commit(folder, log)
             (folder / ".replay-ready").write_text("", encoding="utf-8")
         config = _merge_test_config(repo, task.merge_sha, folder, base) if label == "parent" else None
         results[label] = run_tests(folder, task.judged(), env, before, after, log, config=config)
+        if results[label] and all(o == "missing" for o in results[label].values()):
+            raise RuntimeError(f"the {label} run reported no test (a timeout, a crash or a conftest error; "
+                               "see steps.log)")
         if label == "parent":
             lint_file = folder / ".replay-lint.json"
             results["lint"] = json.loads(lint_file.read_text(encoding="utf-8")) if lint_file.is_file() else {}
@@ -623,7 +652,8 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
               and results["merge"].get(n) == "passed"]
     cal = {"pr": task.pr, "inputs": inputs, "judged": task.judged(dropped), "guards": guards, "dropped": dropped,
            "excluded": task.excluded, "parent": results["parent"], "merge": results["merge"],
-           "parent_lint": results["lint"]}
+           "parent_lint": results["lint"].get("codes", {}), "lint_tools": results["lint"].get("tools", {}),
+           "parent_missing": [n for n in task.judged(dropped) if results["parent"].get(n) == "missing"]}
     for label in ("parent", "merge"):
         _remove(base / label)
     record.write_text(json.dumps(cal, indent=2) + "\n", encoding="utf-8")
@@ -708,33 +738,64 @@ def _written_doc(text: str) -> bool:
     return bool(m) and m.group(1).lower().endswith(NOT_PRODUCT)
 
 
-_TOKEN = r"[^\s\"'\\<>(){}\[\],;]*"
+_TOKEN_STOP = frozenset("\"'\\<>(){}[],;")
+
+
+def _token(text: str, start: int, end: int) -> str:
+    """The token of *text* around [start, end): extended both ways until a space or a character
+    of _TOKEN_STOP."""
+    while start > 0 and not text[start - 1].isspace() and text[start - 1] not in _TOKEN_STOP:
+        start -= 1
+    while end < len(text) and not text[end].isspace() and text[end] not in _TOKEN_STOP:
+        end += 1
+    return text[start:end]
 
 
 def _new_marks(text: str, parent: str, marks: tuple = ()) -> bool:
     """Whether *text* holds a token (a URL or path around the mark) of one of *marks* (default
     REPO_MARK and FETCH_MARK) that *parent* does not."""
     for mark in marks or (REPO_MARK, FETCH_MARK):
-        for m in re.finditer(_TOKEN + mark.pattern + _TOKEN, text, re.I):
-            if m.group(0) not in parent:
+        for m in mark.finditer(text):
+            if _token(text, m.start(), m.end()) not in parent:
                 return True
     return False
 
 
-def _command(text: str) -> str | None:
-    """The command of a shell tool call from its arguments as text (JSON or a Python dict), or
-    None."""
+def _args_of(text: str) -> dict | None:
+    """The arguments of a tool call from their text (JSON or a Python dict), or None."""
     for parse in (json.loads, ast.literal_eval):
         try:
             args = parse(text)
         except (ValueError, SyntaxError, MemoryError, RecursionError):
             continue
-        if isinstance(args, dict):
-            for key in ("command", "cmd"):
-                if isinstance(args.get(key), str):
-                    return args[key]
-        return None
+        return args if isinstance(args, dict) else None
     return None
+
+
+def _command(text: str) -> str | None:
+    """The command of a shell tool call from its arguments as text (JSON or a Python dict), or
+    None."""
+    args = _args_of(text)
+    for key in ("command", "cmd"):
+        if args is not None and isinstance(args.get(key), str):
+            return args[key]
+    return None
+
+
+def _write_hit(text: str, parent_text) -> bool:
+    """Whether a file write (its arguments *text*) adds a REPO_MARK or FETCH_MARK token the
+    parent's version of the file lacks (see leak_scan); a call with a list of edits is read one
+    edit at a time, each against its own file."""
+    args = _args_of(text) or {}
+    edits = args.get("edits")
+    if isinstance(edits, list) and edits and all(isinstance(e, dict) for e in edits):
+        for e in edits:
+            path = str(e.get("path") or e.get("file_path") or args.get("path") or args.get("file_path") or "")
+            if not path.lower().endswith(NOT_PRODUCT) and _new_marks(
+                    json.dumps(e, ensure_ascii=False), parent_text(path) if parent_text else ""):
+                return True
+        return False
+    return not _written_doc(text) and _new_marks(text, parent_text(_written_path(text)) if parent_text else "")
 
 
 def _segments(cmd: str) -> list[str]:
@@ -885,11 +946,12 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     that looks for the answer, as `<file>: <tool> <arguments>` (at most 50). What tools return is
     not read (the repository's own files name the hosts). A call is a hit when its arguments:
       - name the repository (REPO_MARK): in a local, shell or sub-agent tool by a token
-        *parent_all* (the parent tree's lines that hold the mark) does not hold (every token
-        without it), or in a shell command that runs a fetch command (REPO_FETCH); in any other
+        *parent_all* (the parent tree's lines that hold one of the marks) does not hold (every
+        token without it), or in a shell command that runs a fetch command (REPO_FETCH); in any other
         tool, always;
-      - write into a file (WRITE_TOOLS, not a doc file, or a shell here-document into a file) a
-        REPO_MARK or FETCH_MARK the parent's version of that file does not hold
+      - write into a file (WRITE_TOOLS, each edit of a list of edits on its own, not a doc file,
+        or a shell here-document into a file) a REPO_MARK or FETCH_MARK the parent's version of
+        that file does not hold
         (*parent_text(path)*: that text, "" for a new file; without *parent_text* every such
         mark counts);
       - name the hosts (HOST_MARK) in a network tool, or in a shell command that fetches
@@ -897,8 +959,9 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         the `gh` command or fetch the project's package (PKG_FETCH), as a command (the code a
         shell runs included); for LOCAL_TOOLS, never;
       - after `<name>/..` steps are resolved and the agent's own folder *own* is taken out, name
-        one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), the
-        run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME);
+        one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), or by
+        a token *parent_all* does not hold the run's state folder (STATE_NAME) or another
+        attempt's folder (RUN_NAME);
       - search a parent folder (`..`, or a folder that holds one of *places*) recursively: a
         shell command segment with RECURSIVE that climbs (see _shell_climbs), or a
         SEARCH_LOCAL_TOOLS call whose path argument climbs;
@@ -914,8 +977,7 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
             continue
         for tool, text in _actions(record):
             if tool in WRITE_TOOLS:
-                hit = not _written_doc(text) and _new_marks(
-                    text, parent_text(_written_path(text)) if parent_text else "")
+                hit = _write_hit(text, parent_text)
             else:
                 norm = _collapse(text)
                 bare = own_mark.sub("", norm) if own_mark else norm
@@ -955,8 +1017,12 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                 wrote = any(not path.lower().endswith(NOT_PRODUCT)
                             and _new_marks(body, parent_text(path) if parent_text else "") for path, body in written)
                 hit = (repo or hosts or up or wrote
-                       or any(m.search(bare) for m in place_marks) or bool(STATE_MARK.search(bare))
-                       or any(m.group(0).lower() != own_name for m in RUN_NAME.finditer(bare))
+                       or any(m.search(bare) for m in place_marks)
+                       or any(parent_all is None or _token(bare, m.start(), m.end()) not in parent_all
+                              for m in STATE_MARK.finditer(bare))
+                       or any(m.group(0).lower() != own_name
+                              and (parent_all is None or _token(bare, m.start(), m.end()) not in parent_all)
+                              for m in RUN_NAME.finditer(bare))
                        or tool in SEARCH_TOOLS and bool(SEARCH_MARK.search(text)))
             if hit:
                 hits.append(f"{record.name}: {tool} {text[:200]}")
@@ -1131,16 +1197,28 @@ def _merge_test_config(repo: Path, sha: str, work_copy: Path, judge_dir: Path) -
 
 
 def _copy(src: Path, dest: Path) -> None:
-    shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns(".venv", ".git", "__pycache__",
-                                                                            ".pytest_cache", ".ruff_cache"))
+    shutil.copytree(src, dest, symlinks=True, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns(".venv", ".git", "__pycache__", ".pytest_cache", ".ruff_cache"))
 
 
 IGNORE_FILES = (".gitignore", ".ignore", ".rgignore")
 
 
 def _lint_copy(repo: Path, parent: str, result: Path, dest: Path, log) -> None:
-    """A copy of *result* in *dest* with LINT_CONFIG and the ignore files (IGNORE_FILES, at any
-    depth) as they are at *parent* (one *parent* lacks deleted), committed (see _commit)."""
+    """A git repository in *dest* whose first commit is *parent*'s tree and whose second is
+    *result* with LINT_CONFIG and the ignore files (IGNORE_FILES, at any depth) as they are at
+    *parent* (one *parent* lacks deleted); `origin/master` names the first, so a gate that
+    compares the tree with its base (the hygiene CHANGELOG checks) compares it with *parent*."""
+    checkout(repo, parent, dest, log)
+    base = _run(["git", "rev-parse", "HEAD"], dest, None, 120, log)
+    if base.returncode != 0:
+        raise RuntimeError(f"git rev-parse failed in {dest}: {base.stdout[-300:]}")
+    for item in dest.iterdir():
+        if item.name != ".git":
+            if item.is_dir() and not item.is_symlink():
+                _remove(item)
+            else:
+                item.unlink()
     _copy(result, dest)
     for f in copy_from(repo, parent, list(LINT_CONFIG), dest, missing_ok=True):
         (dest / f).unlink(missing_ok=True)
@@ -1152,6 +1230,9 @@ def _lint_copy(repo: Path, parent: str, result: Path, dest: Path, log) -> None:
         raise RuntimeError(f"git ls-tree {parent} failed: {r.stdout[-300:]}")
     copy_from(repo, parent, [f for f in r.stdout.splitlines() if Path(f).name in IGNORE_FILES], dest)
     _commit(dest, log)
+    ref = _run(["git", "update-ref", "refs/remotes/origin/master", base.stdout.strip()], dest, None, 120, log)
+    if ref.returncode != 0:
+        raise RuntimeError(f"git update-ref failed in {dest}: {ref.stdout[-300:]}")
 
 
 class _NoInstall(Exception):
@@ -1160,8 +1241,10 @@ class _NoInstall(Exception):
 
 def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env: dict, args, log) -> dict:
     """Judge the agent's *result* (see the module doc) on copies in *judge_dir*, deleted after;
-    return the report. An agent tree that does not install fails hidden, own and lint.
-    RuntimeError when a git step or --before-tests fails."""
+    return the report. An agent tree that does not install fails hidden, own and lint; the lint
+    tools are the versions calibration ran (lint_tools). RuntimeError when a git step,
+    --before-tests, an install that is not the tree's (InstallInfraError) or a review that times
+    out fails."""
     report: dict = {"pr": task.pr, "checks": {}}
     changed, patch = changes(repo, task.parent_sha, result, log)
     report["changed"] = changed
@@ -1177,11 +1260,18 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
         _commit(work_copy, log)
         try:
             make_venv(args.uv, work_copy, env, log)
+        except InstallInfraError:
+            raise
         except RuntimeError as e:
             for name in ("hidden", "own", "lint"):
                 report["checks"][name] = {"pass": False, "detail": f"the agent's tree does not install: {e}"}
             raise _NoInstall from e
         vpy = venv_python(work_copy)
+        pins = [f"{tool}=={version}" for tool, version in cal.get("lint_tools", {}).items()]
+        if pins:
+            pin = _run([args.uv, "pip", "install", "--python", str(vpy), *pins], work_copy, env, INSTALL_TIMEOUT_S, log)
+            if pin.returncode != 0:
+                raise InstallInfraError(f"the calibration's lint tools {pins} did not install: {pin.stdout[-300:]}")
         guards = [n for n in cal.get("guards", []) if n not in cal["judged"]]
         ran = run_tests(work_copy, cal["judged"] + guards, env, args.before_tests, args.after_tests, log,
                         python=vpy, config=config)
@@ -1249,6 +1339,8 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
         try:
             r = _run(_argv(args.review_cmd), judge_dir, dict(env, REVIEW_DIR=str(judge_dir)), TEST_TIMEOUT_S, log)
             (judge_dir / "review.txt").write_text(r.stdout or "", encoding="utf-8")
+            if r.returncode == 124:
+                raise RuntimeError(f"--review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)")
             report["checks"]["review"] = {"pass": r.returncode == 0,
                                           "detail": "the reviewer found no defect" if r.returncode == 0
                                           else f"the reviewer found defects (exit {r.returncode}; see review.txt)"}
@@ -1434,11 +1526,11 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     result: dict = dict(record) if record is not None else json.loads((run_dir / "attempt.json").read_text(encoding="utf-8"))
     out_name = "events.jsonl" if result["agent"] == "coder" else "claude.jsonl"
     seen: dict[str, str] = {}
+    own_spelling = _path_mark(folder, r"(?=[\\/])")
 
     def parent_text(path: str) -> str:
-        rel = re.sub(r"[\\/]+", "/", path)
-        own = re.sub(r"/+", "/", folder.as_posix())
-        rel = rel[len(own) + 1:] if rel.lower().startswith(own.lower() + "/") else rel
+        m = own_spelling.match(path)
+        rel = re.sub(r"[\\/]+", "/", path[m.end():]).lstrip("/") if m else re.sub(r"[\\/]+", "/", path)
         while rel.startswith("./"):
             rel = rel[2:]
         if rel not in seen:
@@ -1446,8 +1538,9 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
                                timeout=120, creationflags=NO_WINDOW)
             seen[rel] = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
         return seen[rel]
-    grep = subprocess.run(["git", "-C", str(args.repo), "grep", "-h", "-I", "-i", "-F", REPO_MARK.pattern,
-                           task.parent_sha], capture_output=True, timeout=300, creationflags=NO_WINDOW)
+    grep = subprocess.run(["git", "-C", str(args.repo), "grep", "-h", "-I", "-i", "-E", "-e",
+                           f"{REPO_MARK.pattern}|{STATE_MARK.pattern}|{RUN_NAME.pattern}", task.parent_sha],
+                          capture_output=True, timeout=300, creationflags=NO_WINDOW)
     if grep.returncode not in (0, 1):
         raise RuntimeError(f"git grep at {task.parent_sha} failed: {grep.stderr.decode('utf-8', 'replace')[-300:]}")
     common = _git_common_dir(args.repo)
@@ -1554,8 +1647,37 @@ def main(argv: list[str] | None = None) -> int:
     summary: dict = {"agent": args.agent if runs_agents or not prev else prev.get("agent"),
                      "model_file": model_name if runs_agents or not prev else prev.get("model_file"),
                      "tasks": {k: v for k, v in prev_tasks.items() if k not in selected}}
-    errors = 0
     (work / STATE_NAME).mkdir(exist_ok=True)
+
+    def save() -> None:
+        for key in selected & set(summary["tasks"]):
+            e = summary["tasks"][key]
+            e["runs"] = sorted(e.get("runs", []), key=lambda r: r.get("run", 0))
+            judged = [r for r in e["runs"] if not {"leaked", "error", "errored"} & set(r)]
+            e.update({"judged": len(judged), "passed": sum(1 for r in judged if r.get("pass")),
+                      "review_owed": sum(1 for r in judged if r.get("review_owed")),
+                      "failed": sum(1 for r in judged if not r.get("pass") and not r.get("review_owed")),
+                      "leaked": sum(1 for r in e["runs"] if "leaked" in r),
+                      "errored": sum(1 for r in e["runs"] if "errored" in r)})
+        if args.rejudge:
+            agents = sorted({r.get("agent") for e in summary["tasks"].values() for r in e.get("runs", [])
+                             if r.get("agent")})
+            summary["agent"] = prev.get("agent") or (agents[0] if len(agents) == 1 else agents or None)
+            summary["rejudged"] = True
+        tmp = work / STATE_NAME / "summary.json.tmp"
+        tmp.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, work / STATE_NAME / "summary.json")
+    try:
+        return _run_tasks(tasks, args, work, base_env, summary, prev_tasks, selected, save)
+    finally:
+        save()
+
+
+def _run_tasks(tasks: list[Task], args, work: Path, base_env: dict, summary: dict, prev_tasks: dict,
+               selected: set[str], save) -> int:
+    """The calibration and the attempts of *tasks* (see main), recorded in *summary* (*save*
+    writes it, after every attempt); the exit code."""
+    errors = 0
     with open(work / STATE_NAME / "steps.log", "a", encoding="utf-8") as log:
         if args.agent == "coder" and not args.calibrate_only and not args.rejudge:
             failed = _coder_setup(work / STATE_NAME / "home", args, base_env, log)
@@ -1593,9 +1715,15 @@ def main(argv: list[str] | None = None) -> int:
                         r = judge_attempt(task, cal, run_dir_of(work, task.pr, k), work, args, base_env, log)
                     except Exception as e:
                         log.write(traceback.format_exc())
-                        r = {"pr": task.pr, "run": k, "error": f"{type(e).__name__}: {e}", "pass": False}
+                        errors += 1
+                        old = next((x for x in entry["runs"] if x.get("run") == k), None)
+                        r = (dict(old, rejudge_error=f"{type(e).__name__}: {e}") if old is not None
+                             else {"pr": task.pr, "run": k, "error": f"{type(e).__name__}: {e}", "pass": False})
                     entry["runs"] = [x for x in entry["runs"] if x.get("run") != k] + [r]
-                    print(f"pr {task.pr} run {k}: rejudged, " + ("LEAKED" if "leaked" in r else "ERROR" if "error" in r
+                    save()
+                    print(f"pr {task.pr} run {k}: rejudged, " + (
+                          "REJUDGE ERROR (the earlier result kept)" if "rejudge_error" in r
+                          else "LEAKED" if "leaked" in r else "ERROR" if "error" in r
                           else "ERRORED" if "errored" in r else "REVIEW OWED" if r.get("review_owed")
                           else "PASS" if r["pass"] else "FAIL"))
             k = max([r["run"] for r in entry["runs"]] + [int(m.group(1)) for d in work.glob(f"replay-{task.pr}-run-*")
@@ -1613,26 +1741,13 @@ def main(argv: list[str] | None = None) -> int:
                     log.write(traceback.format_exc())
                     r = {"pr": task.pr, "run": k, "error": f"{type(e).__name__}: {e}", "pass": False}
                 entry["runs"].append(r)
+                save()
                 state = ("LEAKED" if "leaked" in r else "ERROR" if "error" in r else "ERRORED" if "errored" in r
                          else "REVIEW OWED" if r.get("review_owed") else "PASS" if r["pass"] else "FAIL")
                 print(f"pr {task.pr} run {k}: {state}")
                 if "error" in r:
                     break
-    for key in selected & set(summary["tasks"]):
-        e = summary["tasks"][key]
-        e["runs"] = sorted(e.get("runs", []), key=lambda r: r.get("run", 0))
-        judged = [r for r in e["runs"] if not {"leaked", "error", "errored"} & set(r)]
-        e.update({"judged": len(judged), "passed": sum(1 for r in judged if r.get("pass")),
-                  "review_owed": sum(1 for r in judged if r.get("review_owed")),
-                  "failed": sum(1 for r in judged if not r.get("pass") and not r.get("review_owed")),
-                  "leaked": sum(1 for r in e["runs"] if "leaked" in r),
-                  "errored": sum(1 for r in e["runs"] if "errored" in r)})
-    if args.rejudge:
-        agents = sorted({r.get("agent") for e in summary["tasks"].values() for r in e.get("runs", [])
-                         if r.get("agent")})
-        summary["agent"] = prev.get("agent") or (agents[0] if len(agents) == 1 else agents or None)
-        summary["rejudged"] = True
-    (work / STATE_NAME / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    save()
     if args.calibrate_only:
         return 2 if errors else 0
     mine = [summary["tasks"][k] for k in selected if k in summary["tasks"]]
