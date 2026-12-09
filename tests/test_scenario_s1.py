@@ -1587,7 +1587,13 @@ def test_check_names_imports_no_module_outside_its_list(tmp_path, monkeypatch):
 def test_check_names_is_an_error_when_ruff_does_not_run(tmp_path, monkeypatch):
     check = _check_module()
     (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "No module named ruff"))
+    real_run = check.subprocess.run
+
+    def no_ruff(cmd, *a, **k):
+        if "ruff" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "No module named ruff")
+        return real_run(cmd, *a, **k)
+    monkeypatch.setattr(check.subprocess, "run", no_ruff)
     with pytest.raises(RuntimeError, match="ruff did not run"):
         check.check_names(tmp_path, ["m.py"])
 
