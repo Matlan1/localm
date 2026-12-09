@@ -246,8 +246,8 @@ def is_owner_only(path: Path) -> Optional[bool]:
     :func:`restrict_file_perms` leaves it: on POSIX no group or other mode
     bits; on Windows every allow entry of its ACL names the process token's
     user, SYSTEM or Administrators. False for an ACL that lets anyone else in,
-    or none at all (a NULL DACL, as on a FAT or exFAT volume). None when it
-    cannot be read."""
+    a NULL DACL, or a volume that keeps no permissions (no
+    FILE_PERSISTENT_ACLS, as on FAT or exFAT). None when it cannot be read."""
     try:
         if os.name == "posix":
             import stat
@@ -262,11 +262,19 @@ def _windows_owner_only(path: Path) -> Optional[bool]:
     import ctypes
     from ctypes import wintypes
 
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    root = ctypes.create_unicode_buffer(1024)
+    flags = wintypes.DWORD()
+    if not (kernel32.GetVolumePathNameW(str(path), root, 1024)
+            and kernel32.GetVolumeInformationW(root, None, 0, None, None,
+                                               ctypes.byref(flags), None, 0)):
+        return None
+    if not flags.value & 0x8:
+        return False
     user = current_user_sid()
     if not user:
         return None
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     advapi32.GetNamedSecurityInfoW.argtypes = [
         wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
