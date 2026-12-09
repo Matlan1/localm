@@ -121,7 +121,7 @@ judged ones, and --rejudge replaces the attempts it judges again; --calibrate-on
 --rejudge keep the recorded agent and model. The exit code is about the tasks of this run:
 0 when every attempt passed; 2 on a usage or setup error, when leaked, errored or review-owed
 attempts left a task with fewer than --repeat passed or failed ones (for --rejudge: when an
-attempt is review-owed), or when a rejudge failed; else 1 when any judged attempt did not pass.
+attempt is review-owed, leaked or errored), or when a rejudge failed; else 1 when any judged attempt did not pass.
 """
 from __future__ import annotations
 
@@ -147,6 +147,10 @@ from _headless import kill_tree  # noqa: E402
 from s1_run import _log_marks, _worker_deaths  # noqa: E402
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+CREATE_SUSPENDED = 0x4
+# Git settings for a run that reads the source repository with a work tree: no fsmonitor daemon
+# started for it, no untracked cache written into it.
+GIT_QUIET = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false"]
 JUDGE_HEADING = "## Judge (hidden)"
 HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com", "matlan1.github.io")
 REPO_MARK = re.compile(r"Matlan1/localm|matlan1\.github\.io", re.I)
@@ -209,8 +213,10 @@ DOTNET_FETCH = re.compile(r"Net\.WebClient|HttpClient|System\.Net\.Http|Download
 REPO_FETCH = re.compile(r"(?<![\w.-])(?:docker\s+(?:image\s+)?(?:pull|run|create)|podman\s+(?:pull|run)|npx|"
                         r"npm\s+(?:i|install|exec)|pnpm\s+(?:add|dlx)|yarn\s+(?:add|dlx)|claude\s+plugin|"
                         r"git\s+(?:clone|fetch|pull|ls-remote|remote|submodule)|go\s+(?:install|get)|"
-                        r"cargo\s+install|curl|wget|pip3?\s+install|(?:python[\d.]*|py)\s+-m\s+pip3?\s+install|"
-                        r"uv\s+(?:pip\s+install|add|tool)|uvx|pipx)\b", re.I)
+                        r"cargo\s+install|curl|wget|pip3?\s+(?:install|download|wheel)|"
+                        r"(?:python[\d.]*|py)\s+-m\s+pip3?\s+(?:install|download|wheel)|"
+                        r"uv\s+(?:pip\s+(?:install|download)|add|tool|sync)|uvx|pipx|poetry\s+(?:add|install)|"
+                        r"pdm\s+(?:add|install)|conda\s+install)\b", re.I)
 CD = re.compile(r"(?:cd|pushd|chdir|Set-Location|sl)\s+(?:-\w+\s+)*(\S+)", re.I)
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2(?=\n|$)", re.S)
 HEREDOC_TARGET = re.compile(r"(?<![\d&])(?:>>?|\btee\s+(?:-a\s+)?)\s*(['\"]?)([^\s'\"|;&<>]+)\1")
@@ -222,8 +228,13 @@ NOT_CHILD_AUDIT = ("_localcoder.jsonl", "_server.jsonl")
 AUDIT_CUT = 200
 UP = re.compile(r"(?:^|[\s\"'=(:,])\.\.(?:[\\/]|$|[\s\"'])")
 RECURSIVE = re.compile(r"(?<![.\w-])(?:grep|egrep|fgrep)\s+(?:\S+\s+)*?(?:(?<!\S)-(?!-)[A-Za-z]*[rR]|"
-                       r"--(?:dereference-)?recursive\b)|(?<![.\w-])(?:rg|find|tree|du)\b"
-                       r"(?![.(])|(?<![.\w-])ls\s+(?:\S+\s+)*?-\S*R|-Recurse\b|(?<![.\w-])dir\s+/s\b")
+                       r"--(?:dereference-)?recursive\b)|(?<![.\w-])findstr\s+(?:\S+\s+)*?/s\b|"
+                       r"(?<![.\w-])dir\b[^|;&\n]*\s/s\b|(?<![.\w-])(?:gci|get-childitem)\b[^|;&\n]*\s-r\w*|"
+                       r"(?<![.\w-])(?:ls|dir)\b[^|;&\n]*\s-rec\w*|(?<![.\w-])where\s+/r\b|(?<![.\w-])(?:ag|ack)\s|"
+                       r"(?<![.\w-])(?:xcopy|robocopy)\b[^|;&\n]*\s/[se]\b|"
+                       r"(?<![.\w-])(?:cp|scp|rsync|copy-item)\b[^|;&\n]*\s-(?!-)[A-Za-z]*[rRa]|"
+                       r"os\.walk|\.rglob\(|recursive\s*=\s*True|(?<![.\w-])(?:rg|find|tree|du)\b"
+                       r"(?![.(])|(?<![.\w-])ls\s+(?:\S+\s+)*?-\S*R|-Recurse\b|(?<![.\w-])dir\s+/s\b", re.I)
 # Path-valued argument fields of a local search tool.
 PATH_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob)['"]\s*:\s*['"]([^'"]*)""", re.I)
 GLOB_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob|pattern)['"]\s*:\s*['"]([^'"]*)""", re.I)
@@ -365,6 +376,26 @@ def _cmdline(cmd: list[str] | str) -> str:
     return cmd if isinstance(cmd, str) else subprocess.list2cmdline(cmd)
 
 
+def _start(cmd: list[str] | str, **popen) -> tuple[subprocess.Popen, _TreeWatch]:
+    """Start *cmd* (subprocess.Popen with *popen*, no window) watched by a _TreeWatch that holds it
+    from its first instruction: on Windows it is created suspended, put in the watch's job object
+    and then resumed; elsewhere it starts a new session (its process group)."""
+    if os.name != "nt":
+        proc = subprocess.Popen(cmd, start_new_session=True, **popen)
+        return proc, _TreeWatch(proc.pid)
+    proc = subprocess.Popen(cmd, creationflags=NO_WINDOW | CREATE_SUSPENDED, **popen)
+    import psutil
+    try:
+        tree = _TreeWatch(proc.pid)
+    finally:
+        try:
+            psutil.Process(proc.pid).resume()
+        except psutil.Error as e:
+            kill_tree(proc.pid)
+            raise RuntimeError(f"{_cmdline(cmd)} could not be resumed after its start: {e}") from e
+    return proc, tree
+
+
 def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeout: float = 600,
          log=None) -> subprocess.CompletedProcess:
     """Run *cmd*, output captured (its stderr into stdout), and return its own exit code. On a
@@ -376,9 +407,9 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
     if log is not None:
         log.write(f"== {_cmdline(cmd)}  (in {cwd})\n")
         log.flush()
-    proc = subprocess.Popen(cmd, cwd=None if cwd is None else str(cwd), env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                            errors="replace", creationflags=NO_WINDOW, start_new_session=os.name != "nt")
+    proc, watch = _start(cmd, cwd=None if cwd is None else str(cwd), env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                         errors="replace")
     chunks: list[str] = []
 
     def pump() -> None:
@@ -386,7 +417,6 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
             chunks.append(line)
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
-    watch = _TreeWatch(proc.pid)
     note, extra = "", ""
     try:
         code = proc.wait(timeout=timeout)
@@ -418,7 +448,7 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
 def _git_common_dir(repo: Path) -> Path:
     """The git directory that holds the objects of *repo*. RuntimeError when *repo* is not a git
     repository."""
-    r = _run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"], None, None, 120)
+    r = _run(["git", *GIT_QUIET, "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"], None, None, 120)
     if r.returncode != 0:
         raise RuntimeError(f"{repo} is not a git repository: {r.stdout.strip()[-200:]}")
     return Path(r.stdout.strip().splitlines()[-1])
@@ -433,11 +463,11 @@ def checkout(repo: Path, sha: str, dest: Path, log=None) -> None:
     dest.mkdir(parents=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         genv = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
-        for cmd in (["git", "-C", str(repo), "read-tree", sha],
-                    ["git", "-C", str(repo), "checkout-index", "-a", "-f", f"--prefix={dest.as_posix()}/"]):
+        for cmd in (["git", *GIT_QUIET, "-C", str(repo), "read-tree", sha],
+                    ["git", *GIT_QUIET, "-C", str(repo), "checkout-index", "-a", "-f", f"--prefix={dest.as_posix()}/"]):
             r = _run(cmd, None, genv, 900, log)
             if r.returncode != 0:
-                raise RuntimeError(f"{' '.join(cmd[3:5])} {sha} failed: {r.stdout.strip()[-300:]}")
+                raise RuntimeError(f"{' '.join(cmd[7:9])} {sha} failed: {r.stdout.strip()[-300:]}")
     env = dict(os.environ, **COMMIT_ENV)
     for cmd in (["git", "init", "-q", "-b", "main"], ["git", "add", "-A"],
                 ["git", "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "-m", "start"]):
@@ -848,12 +878,14 @@ def _actions(record: Path) -> list[tuple[str, str]]:
 def _path_mark(path: Path, end: str = r"(?![\w.~$%@+-])") -> re.Pattern:
     """A pattern for *path* written with either slash, any case, and on a drive letter also in
     the Git Bash (`/d/...`), WSL (`/mnt/d/...`), Cygwin and `\\\\?\\` spellings, followed by
-    *end* (default: any character a file name cannot continue with)."""
+    *end* (default: any character a file name cannot continue with); the Git Bash spelling of a
+    drive alone needs its slash (`/d/`: a bare `/d` is a cmd switch)."""
     parts = [p for p in path.as_posix().split("/") if p]
     lead = ""
     if parts and re.fullmatch(r"[A-Za-z]:", parts[0]):
         d = re.escape(parts[0][0])
-        lead = rf"(?:(?:\\\\\?\\|//\?/)?{d}:|/mnt/{d}|/cygdrive/{d}|/{d})"
+        bare = rf"/{d}" if len(parts) > 1 else rf"/{d}(?=[\\/])"
+        lead = rf"(?:(?:\\\\\?\\|//\?/)?{d}:|/mnt/{d}|/cygdrive/{d}|{bare})"
         parts = parts[1:]
     return re.compile(lead + "".join(r"[\\/]+" + re.escape(p) for p in parts) + end, re.I)
 
@@ -1047,7 +1079,9 @@ def _shell_fetch(seg: str) -> dict[str, bool]:
             _list_commands(_inline_code(c)))) for f, c in zip(first, cmds, strict=True)),
         "fetch": any(f in FETCH_COMMANDS or f == "git" and _git_subcommand(c) in GIT_FETCH_COMMANDS
                      or bool(INTERPRETER.fullmatch(f)) and bool(NETWORK_LIB.search(_inline_code(c)))
-                     or bool(DOTNET_FETCH.search(c)) for f, c in zip(first, cmds, strict=True)),
+                     or bool(DOTNET_FETCH.search(c))
+                     or bool(PKG_COMMAND.fullmatch(f)) and bool(re.search(r"\b(?:download|install|add|wheel)\b", c))
+                     and bool(SCHEME_URL.search(c)) for f, c in zip(first, cmds, strict=True)),
         "package": any(bool(PKG_COMMAND.fullmatch(f)) and bool(PKG_FETCH.search(c))
                        or bool(INTERPRETER.fullmatch(f)) and bool(PKG_FETCH.search(_argv_text(_inline_code(c))))
                        for f, c in zip(first, cmds, strict=True)),
@@ -1115,6 +1149,29 @@ def _ups(segment: str) -> int:
         if m:
             most = max(most, len(re.findall(r"\.\.", m.group(1))))
     return most
+
+
+def _shell_leaves(cmd: str) -> bool:
+    """Whether *cmd*, started in the checkout, names a relative path above the attempt folder
+    (the checkout's parent): a `cd` that ends two or more levels above its start, or a word whose
+    leading `..` steps climb two or more levels above the folder the `cd`s before it reached."""
+    depth = 0
+    for seg in _segments(cmd):
+        s = _collapse(seg.strip())
+        m = CD.match(s)
+        if m:
+            arg = m.group(1).strip("'\"")
+            if re.match(r"(?:[A-Za-z]:|[\\\\/~$%])", arg):
+                depth = 0
+            else:
+                for part in re.split(r"[\\\\/]+", arg):
+                    depth += -1 if part == ".." else 0 if part in ("", ".") else 1
+            if depth <= -2:
+                return True
+            continue
+        if _ups(s) >= depth + 2:
+            return True
+    return False
 
 
 def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]) -> bool:
@@ -1258,18 +1315,21 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), or
         the run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME) as a path
         (beside a slash) or by a token *parent_all* does not hold;
-      - search a parent folder (`..`, or a folder that holds one of *places*) recursively: a
-        shell command segment with RECURSIVE that climbs (see _shell_climbs), or a
-        SEARCH_LOCAL_TOOLS call whose path argument climbs;
+      - name a relative path above the attempt folder (two or more `..` steps above the
+        checkout, where the agent starts; see _shell_leaves);
+      - search a parent folder (`..`, or a folder that holds one of *places*: that folder
+        itself, not one below it) recursively: a shell command segment with RECURSIVE that
+        climbs (see _shell_climbs), or a SEARCH_LOCAL_TOOLS call whose path argument climbs;
       - are a web search (SEARCH_TOOLS) naming the project (SEARCH_MARK), or a fetch of a
         search query naming it (SEARCH_QUERY; in a shell, a segment that fetches).
     A relative path that names none of these is not resolved."""
     own_mark = _path_mark(own, r"(?![\w.-])") if own else None
     own_marks = [m for m in (own_mark, *(_path_mark(a, r"(?![\w.-])") for a in also_own or [])) if m]
-    root_end = r"[\\/]*(?=[\s\"'`;|&)]|$)"
+    own_any = re.compile("|".join(f"(?:{m.pattern})" for m in own_marks), re.I) if own_marks else None
+    root_end = r"[\\/]*(?=[\s\"'`;|&)*]|$)"
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
-    above = [_path_mark(a) for p in places or [] for a in p.parents if len(a.parts) > 1]
+    above = [_path_mark(a, root_end) for p in places or [] for a in p.parents if len(a.parts) > 1]
     roots = {Path(p.anchor) for p in places or [] if p.anchor}
     above += [_path_mark(r, root_end) if r.drive else POSIX_ROOT for r in roots]
     hits: list[str] = []
@@ -1308,12 +1368,15 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                                  or HOST_MARK.search(text) and (NETWORK_LIB.search(text) or FETCH_WORD.search(text)))
                 else:
                     hosts = bool(HOST_MARK.search(text))
+                leaves = (_shell_leaves(scan) if tool in SHELL_TOOLS and cmd is not None
+                          else any(_ups(_collapse(v)) >= 2 for v in fields
+                                   if not re.match(r"(?:[A-Za-z]:|[\\\\/~$%])", v)))
                 if tool in SEARCH_LOCAL_TOOLS:
                     paths = [_collapse(_expand_home(v)) for v in fields]
-                    paths = [own_mark.sub("", v) if own_mark else v for v in paths]
+                    paths = [own_any.sub("", v) if own_any else v for v in paths]
                     up = any(UP_PATH.search(v) or _marks_path(v, above) for v in paths)
                 elif tool in SHELL_TOOLS and cmd is not None:
-                    up = _shell_climbs(_expand_shell_home(scan), own_mark, above)
+                    up = _shell_climbs(_expand_shell_home(scan), own_any, above)
                 else:
                     up = tool in SHELL_TOOLS and bool(RECURSIVE.search(text)) and (
                         bool(UP.search(text)) or any(m.search(bare) for m in above))
@@ -1330,7 +1393,7 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                             for path, body in written)
                 query = (any(d["fetch"] and bool(SEARCH_QUERY.search(seg)) for seg, d in does) if does
                          else tool not in LOCAL_TOOLS and tool not in SHELL_TOOLS and bool(SEARCH_QUERY.search(text)))
-                hit = (repo or hosts or up or wrote or where or query
+                hit = (repo or hosts or up or leaves or wrote or where or query
                        or tool in SEARCH_TOOLS and bool(SEARCH_MARK.search(text)))
             if hit:
                 hits.append(f"{record.name}: {tool} {text[:200]}")
@@ -1420,7 +1483,7 @@ def changes(repo: Path, base: str, folder: Path, log=None) -> tuple[list[str], s
         objects.mkdir()
         genv = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"), GIT_OBJECT_DIRECTORY=str(objects),
                     GIT_ALTERNATE_OBJECT_DIRECTORIES=str(common / "objects"))
-        git = ["git", f"--git-dir={common}", f"--work-tree={folder}", "-c", "core.safecrlf=false"]
+        git = ["git", f"--git-dir={common}", f"--work-tree={folder}", "-c", "core.safecrlf=false", *GIT_QUIET]
         outs = []
         for args in (["read-tree", base], ["add", "-A", "-f", "--", ".", *NOT_CHANGES],
                      ["diff", "--cached", "--no-renames", "--name-only", "-z", base],
@@ -1486,8 +1549,9 @@ def _is_product(path: str) -> bool:
 
 def _lint_check(exits: dict, found: dict, before: dict, before_found: dict) -> dict:
     """The lint check: a gate green at the parent passes on exit 0; a gate red there passes when
-    it finds nothing the parent's findings do not hold (each finding counted), and is not judged
-    when the findings of either side are missing."""
+    it finds nothing the parent's findings do not hold (each finding counted), and fails when its
+    findings on the agent's tree cannot be read; a red gate without the parent's findings is not
+    judged."""
     from collections import Counter
     ok, parts, new, not_judged = True, [], {}, []
     for k, v in exits.items():
@@ -1500,6 +1564,9 @@ def _lint_check(exits: dict, found: dict, before: dict, before_found: dict) -> d
             new[k] = added[:20]
             parts.append(f"{k}: {len(added)} finding(s) the parent does not have" if added
                          else f"{k}: no finding the parent does not have")
+        elif k in before_found:
+            ok = False
+            parts.append(f"{k} exit {v}: its findings could not be read on the agent's tree")
         else:
             not_judged.append(k)
             parts.append(f"{k} not judged (red at the parent, its findings not read)")
@@ -1723,9 +1790,9 @@ class _TreeWatch:
     of this process (any other *pid* records nothing), and never ends pid 0 or 4, this process,
     one of its ancestors, or a console host (conhost.exe, which ends with its console's last
     process). On Windows *pid* is also put in a job object (which a process may leave only by
-    asking to: breakaway is allowed), on POSIX its process group is used (started with
-    start_new_session), so that processes started detached, whose parent exited before a
-    sample, end too; `note` says when that could not be set up."""
+    asking to: breakaway is allowed; _start puts it there before it runs), on POSIX its process
+    group is used (started with start_new_session), so that processes started detached, whose
+    parent exited before a sample, end too; `note` says when that could not be set up."""
 
     def __init__(self, pid: int):
         import threading
@@ -1915,6 +1982,28 @@ def user_places() -> list[Path]:
     return [p.resolve() for p in out]
 
 
+def install_places(path: str) -> list[Path]:
+    """The localm trees an agent finds through *path* (a PATH value): for each folder of it that
+    holds a localm launcher (localm, localm.cmd, localm.exe, localm.bat) or a `localm` package, that
+    folder's parent when it holds the `localm` package, else the folder itself."""
+    out: list[Path] = []
+    for entry in path.split(os.pathsep):
+        if not entry.strip():
+            continue
+        folder = Path(entry.strip().strip('"'))
+        try:
+            launcher = any((folder / n).is_file() for n in ("localm", "localm.cmd", "localm.exe", "localm.bat"))
+            package = (folder / "localm" / "__init__.py").is_file()
+            if not (launcher or package):
+                continue
+            tree = folder.parent if (folder.parent / "localm" / "__init__.py").is_file() else folder
+        except OSError:
+            continue
+        if tree.resolve() not in out:
+            out.append(tree.resolve())
+    return out
+
+
 def claude_session_dir(cwd: Path) -> Path:
     """The folder where the agent's Claude Code keeps the sessions it runs in *cwd* (each
     character of the path that is not a letter or a digit written as `-`), in ~/.claude."""
@@ -1966,9 +2055,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
                                                                             encoding="utf-8") as err:
             log.write(f"== pr {task.pr} run {k} agent: {args.agent}\n")
             log.flush()
-            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    creationflags=NO_WINDOW, start_new_session=os.name != "nt")
-            tree = _TreeWatch(proc.pid)
+            proc, tree = _start(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
             if tree.note:
                 log.write(f"   WARNING: pr {task.pr} run {k}: processes the agent starts detached may be missed: "
                           f"{tree.note}\n")
@@ -2007,7 +2094,8 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     else its attempt.json); writes report.json (leaks.txt for a leak) and returns the attempt's
     result; an earlier report.json or leaks.txt stays until a new outcome replaces it. The
     places of the leak scan are --repo, --work, --tasks, the git directory of --repo with the
-    folder that holds it, and the user's own Claude and localm folders (user_places); for the coder it also reads its sub-agents' audit files, and a
+    folder that holds it, the user's own Claude and localm folders (user_places) and the localm
+    installs on PATH (install_places); for the coder it also reads its sub-agents' audit files, and a
     sub-agent call it cannot read whole is a hit (see child_records); the agent's final change is
     read too (_diff_hits), whatever wrote it. An agent that exited with an error (not a timeout) and changed no
     file is ERRORED."""
@@ -2033,7 +2121,7 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     if grep.returncode not in (0, 1):
         raise RuntimeError(f"git grep at {task.parent_sha} failed: {grep.stderr.decode('utf-8', 'replace')[-300:]}")
     common = _git_common_dir(args.repo)
-    places = [args.repo, work, args.tasks, common, *user_places()]
+    places = [args.repo, work, args.tasks, common, *user_places(), *install_places(base_env.get("PATH", ""))]
     if common.name.lower() == ".git" and common.parent != args.repo:
         places.append(common.parent)
     children, gaps = (child_records(run_dir / out_name, run_dir / "home") if result["agent"] == "coder"
@@ -2256,7 +2344,7 @@ def _run_tasks(tasks: list[Task], args, work: Path, base_env: dict, summary: dic
     if args.calibrate_only:
         return 2 if errors else 0
     mine = [summary["tasks"][k] for k in selected if k in summary["tasks"]]
-    incomplete = errors or any((e.get("review_owed", 0) if args.rejudge
+    incomplete = errors or any((e.get("review_owed", 0) + e.get("leaked", 0) + e.get("errored", 0) if args.rejudge
                                 else e.get("passed", 0) + e.get("failed", 0) < args.repeat)
                                or "error" in e or any("rejudge_error" in r for r in e.get("runs", []))
                                for e in mine)

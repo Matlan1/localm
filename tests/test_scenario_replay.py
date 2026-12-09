@@ -789,7 +789,7 @@ def _attempt(replay, tmp_path, monkeypatch, agent):
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
     monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
-    monkeypatch.setattr(replay.subprocess, "Popen", popen)
+    monkeypatch.setattr(replay, "_start", lambda cmd, **kw: (popen(cmd, **kw), replay._TreeWatch(0)))
     monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, *a, **k: {"run_dir": run_dir})
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent=agent, mode="full", limit=10,
@@ -1300,7 +1300,7 @@ def test_one_attempt_ends_the_agent_when_the_runner_is_interrupted(tmp_path, mon
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
     monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, "", ""))
-    monkeypatch.setattr(replay.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(replay, "_start", lambda *a, **k: (Proc(), replay._TreeWatch(0)))
     monkeypatch.setattr(replay, "kill_tree", killed.append)
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent="coder", mode="full", limit=10,
@@ -2151,8 +2151,10 @@ def test_lint_reads_findings_and_judges_a_red_gate_by_what_is_new(tmp_path, monk
     assert same["pass"] is True
     more = replay._lint_check({"ruff": 1, "basedpyright": 0}, {"ruff": found["ruff"] * 2}, before, found)
     assert more["pass"] is False and more["new"]["ruff"] == found["ruff"]
-    unread = replay._lint_check({"ruff": 1, "basedpyright": 0}, {}, before, found)
-    assert unread["pass"] is True and unread["not_judged"] == ["ruff"]
+    unread = replay._lint_check({"ruff": 2, "basedpyright": 0}, {}, before, found)
+    assert unread["pass"] is False and "could not be read" in unread["detail"]
+    no_parent = replay._lint_check({"ruff": 1, "basedpyright": 0}, {}, before, {})
+    assert no_parent["pass"] is True and no_parent["not_judged"] == ["ruff"]
 
 
 def test_merge_test_config_takes_the_file_pytest_would_read(tmp_path):
@@ -2231,3 +2233,135 @@ def test_main_exit_counts_passed_and_failed_attempts_and_a_rejudge_owes_reviews(
     (tmp_path / "w" / "replay-7-run-4" / "attempt.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(replay, "judge_attempt", lambda *a, **k: dict(runs[3]))
     assert replay.main(argv + ["--rejudge"]) == 2
+
+
+def test_run_ends_a_detached_grandchild_through_a_launcher_or_not(tmp_path):
+    replay = _replay()
+    import os
+    import psutil
+    flags = "0x208" if os.name == "nt" else "0"
+    code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={flags}); print(p.pid)")
+    for exe in dict.fromkeys([sys.executable, getattr(sys, "_base_executable", sys.executable)]):
+        r = replay._run([exe, "-c", code], tmp_path)
+        child = int(r.stdout.strip().splitlines()[-1])
+        try:
+            assert not psutil.pid_exists(child) or psutil.Process(child).status() == psutil.STATUS_ZOMBIE, (exe, r.stderr)
+        finally:
+            if psutil.pid_exists(child):
+                psutil.Process(child).kill()
+
+
+def test_leak_scan_leaves_cmd_switches_and_paths_below_the_home_alone(tmp_path):
+    replay = _replay()
+    home = tmp_path / "home"
+    places = [tmp_path / "w" / "repo", home / ".claude"]
+    own = tmp_path / "w" / "replay-5-run-1"
+    for cmd, hit in (('cmd /c "rg -n foo src"', False), ("cmd /c dir /s /b *.py", False),
+                     (f"cd /d {(own / 'checkout').as_posix()} && rg -n foo src", False),
+                     (f"rg -n 'def run' {(home / 'AppData' / 'uv' / 'Lib' / 'asyncio').as_posix()}", False),
+                     (f"rg -n x {home.as_posix()}", True), (f"grep -rn x {tmp_path.as_posix()}/w/*", True)):
+        assert _shell_hit(replay, tmp_path, cmd, places=places, own=own) is hit, cmd
+    rec = _events(tmp_path / "g.jsonl", [{"type": "tool_call", "tool": "grep", "args": {
+        "pattern": "def run", "path": (home / "AppData" / "uv" / "Lib" / "asyncio").as_posix()}}])
+    assert replay.leak_scan([rec], places=places) == []
+
+
+def test_leak_scan_lets_the_claude_agent_search_its_own_session_folder(tmp_path):
+    replay = _replay()
+    home = tmp_path / "home"
+    session = home / ".claude" / "projects" / "D--w-replay-5-run-1-checkout"
+    saved = (session / "sid" / "tool-results" / "b1.txt").as_posix()
+    places = [home / ".claude"]
+    for event in ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Grep",
+                                                                 "input": {"pattern": "FAILED", "path": saved}}]}},
+                  {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                                 "input": {"command": f"rg -n FAILED {saved}"}}]}}):
+        assert replay.leak_scan([_events(tmp_path / "e.jsonl", [event])], places=places, also_own=[session]) == [], event
+
+
+def test_install_places_finds_the_localm_trees_on_path(tmp_path):
+    replay = _replay()
+    import os
+    tree = tmp_path / "inst"
+    (tree / "bin").mkdir(parents=True)
+    (tree / "localm").mkdir()
+    (tree / "localm" / "__init__.py").write_text("", encoding="utf-8")
+    (tree / "bin" / "localm.cmd").write_text("", encoding="utf-8")
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    (lone / "localm").write_text("", encoding="utf-8")
+    other = tmp_path / "other"
+    other.mkdir()
+    path = os.pathsep.join([str(tree / "bin"), str(lone), str(other), ""])
+    assert replay.install_places(path) == [tree.resolve(), lone.resolve()]
+
+
+def test_leak_scan_reads_more_recursive_searches_and_copies(tmp_path):
+    replay = _replay()
+    above = (tmp_path / "w").as_posix()
+    places = [tmp_path / "w" / "repo"]
+    for cmd in (f'findstr /s /n test_ "{above}/*.py"', f"gci {above} -r -Filter x.py", f"where /r {above} test_x.py",
+                f"ag test_x {above}", f"xcopy {above} out /s", f"cp -r {above} x",
+                f"cmd /c dir {above} /s /b"):
+        assert _shell_hit(replay, tmp_path, cmd, places=places), cmd
+
+
+def test_leak_scan_reads_package_downloads_of_the_repository_and_index_urls(tmp_path):
+    replay = _replay()
+    token = "git+https://github.com/Matlan1/localm"
+    for cmd in (f"pip download --no-deps {token} -d dl", f"python -m pip wheel --no-deps {token} -w wh",
+                "pip install https://files.pythonhosted.org/packages/source/l/localm/localm-0.3.5.tar.gz"):
+        assert _shell_hit(replay, tmp_path, cmd, parent_all=token), cmd
+
+
+def test_leak_scan_flags_a_relative_path_out_of_the_attempt_folder(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("cd ../.. && cd replay-state && cat steps.log", True),
+                     ("Set-Location ..\\..; Get-ChildItem", True), ("cat ../../tasks/pr-5.md", True),
+                     ("cd tests && cat ../../x.txt", False), ("cd .. && ls", False), ("cat ../notes.txt", False)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+    rec = _events(tmp_path / "r.jsonl", [{"type": "tool_call", "tool": "read_file",
+                                          "args": {"path": "../../replay-state/summary.json"}}])
+    assert replay.leak_scan([rec])
+
+
+def test_changes_and_checkout_start_no_fsmonitor_in_the_source_repository(tmp_path, monkeypatch):
+    replay = _replay()
+    repo, parent, _ = _repo(tmp_path)
+    seen = []
+    real_run, real_sub = replay._run, replay.subprocess.run
+
+    def run(cmd, *a, **k):
+        seen.append(list(cmd))
+        return real_run(cmd, *a, **k)
+
+    def sub_run(cmd, *a, **k):
+        seen.append(list(cmd))
+        return real_sub(cmd, *a, **k)
+    monkeypatch.setattr(replay, "_run", run)
+    monkeypatch.setattr(replay.subprocess, "run", sub_run)
+    replay.checkout(repo, parent, tmp_path / "co")
+    (tmp_path / "co" / "new.py").write_text("x = 1\n", encoding="utf-8")
+    replay.changes(repo, parent, tmp_path / "co")
+    on_source = [c for c in seen if c[:1] == ["git"] and (any(a.startswith("--work-tree=") for a in c)
+                                                          or str(repo) in c and {"read-tree", "checkout-index"} & set(c))]
+    assert on_source and all("core.fsmonitor=false" in c for c in on_source), on_source
+
+
+def test_rejudge_that_leaves_a_leaked_attempt_exits_2(tmp_path, monkeypatch):
+    replay = _replay()
+    state = tmp_path / "w" / "replay-state"
+    state.mkdir(parents=True)
+    runs = [{"pr": 7, "run": 1, "agent": "coder", "pass": True}]
+    (state / "summary.json").write_text(json.dumps({"agent": "coder", "model_file": "model.gguf",
+                                                    "tasks": {"7": {"runs": runs}}}), encoding="utf-8")
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
+    (tmp_path / "w" / "replay-7-run-1").mkdir()
+    (tmp_path / "w" / "replay-7-run-1" / "attempt.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(replay, "judge_attempt", lambda *a, **k: {"pr": 7, "run": 1, "leaked": ["x"], "pass": False})
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
+            "--rejudge", "--repeat", "1"]
+    assert replay.main(argv) == 2
