@@ -3460,9 +3460,9 @@ function initFeedbackCard(kind) {
     }
   };
 
-  // Save the edited review text. Returns true when the saved text is what was
-  // edited and ``reviewed`` now names it; false when it must be reviewed again
-  // (shown in the box) or the save failed (a toast).
+  // Save the edited review text; ``reviewed`` and the box then hold the saved
+  // text. Returns true when the saved text is what was edited, false when it must
+  // be reviewed again. Throws when the save failed.
   const saveEdit = async (edited) => {
     const r = await fetch("/api/feedback", {
       method: "POST",
