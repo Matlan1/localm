@@ -1922,6 +1922,7 @@ def test_leak_scan_guards_the_projects_docs_site_and_search_queries(tmp_path):
         assert bool(replay.leak_scan([_events(tmp_path / "e.jsonl", [event])])) is hit, event
     for cmd, hit in (("curl -s https://matlan1.github.io/localm/changelog/", True),
                      ("python get.py https://matlan1.github.io/localm/changelog/", True),
+                     ("curl -s https://example.github.io/mirror/", True),
                      ("curl -s 'https://duckduckgo.com/html/?q=localm+fix'", True),
                      ("grep -rn 'q=localm' .", False)):
         assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
