@@ -321,6 +321,29 @@ class TestKnowledgeImageDescription:
         assert _answering(engines) == ["seer"]
         assert notes == ["images are described by seer (loading it unloads plain)"]
         assert hs._resolve_unnamed_model_name() == "plain"
+        assert "seer" in hs._routing_loaded, "nobody chose seer: routing may unload it"
+        assert "plain" not in hs._routing_loaded
+
+    def test_an_accepted_route_that_cannot_load_is_not_reported_as_accepted(
+            self, live, monkeypatch):
+        import json as _json
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+
+        class _Broken(_Engine):
+            def load(self):
+                raise OSError("projector file is corrupt")
+
+        engines["seer"] = _Broken("seer", images=True)
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False,
+                                    "route_without_asking": True})
+        assert reply.status_code == 400, reply.text
+        routing = _json.loads(reply.headers["X-Localm-Model-Routing"])
+        assert "accepted" not in routing and routing["routed"] is False
+        assert any("projector file is corrupt" in e for e in routing["load_errors"])
 
     def test_a_chat_request_still_asks_before_unloading_the_chat_model(
             self, live, monkeypatch):

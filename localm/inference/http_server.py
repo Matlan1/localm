@@ -1192,6 +1192,14 @@ def _remember_evicted_active(prior: Optional[str], name: str) -> None:
         _last_active_model_name = prior
 
 
+def mark_routing_loaded(name: str) -> None:
+    """Record resident *name* in ``_routing_loaded``: loaded by capability
+    routing for a request, not chosen by the user. Nothing when *name* is not
+    resident or is the active model. Call on the event loop thread."""
+    if _is_reusable(_engines.get(name)) and _active_model_name != name:
+        _routing_loaded.add(name)
+
+
 def _is_reusable(engine) -> bool:
     """Whether *engine* is a loaded resident model that is not being unloaded."""
     return (engine is not None and engine.loaded

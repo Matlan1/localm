@@ -185,10 +185,13 @@ def register(app: FastAPI, ctx) -> None:
                     # it, and a load that would need the user's yes is refused;
                     # a route the request accepted in advance loads like a
                     # model the user picked, under the unload_for_room setting.
+                    loaded_before = _hs._is_reusable(_hs._engines.get(_cand))
                     engine = await _hs.get_engine(_cand, activate=False,
                                                   skip_if_latched=True,
                                                   routed=not route.accepted,
                                                   on_status=_say_routed)
+                    if route.accepted and not loaded_before:
+                        _hs.mark_routing_loaded(_cand)
                 except _hs.LoadSkipped as e:
                     skipped_now.append(e.skipped)
                     continue

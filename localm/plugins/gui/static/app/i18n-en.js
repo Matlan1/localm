@@ -1046,6 +1046,10 @@ export const I18N_EN = {
   // ---- Job logs ----
   "jobLog.hidden": "({count} earlier lines not shown)",
   "jobLog.progress": "Progress: {done} of {total} ({pct}%)",
+  "jobLog.progressUnit": "Progress: {done} of {total} {unit} ({pct}%)",
+  "jobLog.unit.chunks": "chunks",
+  "jobLog.unit.files": "files",
+  "jobLog.unit.vectors": "vectors",
 
   // ---- Knowledge page ----
   "knowledge.addDocs": "add docs",

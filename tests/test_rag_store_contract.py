@@ -1313,7 +1313,7 @@ COLLECTION_METHODS = {
     '_doc_is_host_path': ('staticmethod', "(doc_key: 'str') -> 'bool'"),
     '_docs_from_meta': ('staticmethod', "(meta: 'dict') -> 'list[dict]'"),
     '_docs_within_roots': ('classmethod', "(doc_keys, key_roots: 'list') -> 'bool'"),
-    '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None) -> 'list[Path]'"),
+    '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None, not_indexed: 'Optional[list]' = None) -> 'list[Path]'"),
     '_file_fingerprint': ('function', "(self, save: 'Optional[StagedSave]' = None) -> 'dict'"),
     '_fingerprint_matches': ('staticmethod', "(coll_dir: 'Path', recorded) -> 'bool'"),
     '_free_rejected_name': ('function', '(self)'),

@@ -56,7 +56,7 @@ test("only the last lines stay on screen, after a count of the hidden ones", asy
   assert.equal(lines[lines.length - 1], `line ${max * 3 + 6}`);
 });
 
-test("progress keeps one line above the log, and an error line is noticed", () => {
+test("progress keeps one line above the log, in the unit it counts", () => {
   const { window: win } = loadApp();
   const el = pre(win);
   const log = win.createJobLog(el);
@@ -64,8 +64,10 @@ test("progress keeps one line above the log, and an error line is noticed", () =
   log.progress({ type: "progress", done: 413, total: 4280, unit: "files" });
   log.line("error: collection is locked");
   log.flush();
-  assert.equal(el.textContent, "Progress: 413 of 4280 (9%)\nerror: collection is locked\n");
-  assert.equal(log.sawError(), true);
+  assert.equal(el.textContent, "Progress: 413 of 4280 files (9%)\nerror: collection is locked\n");
+  log.progress({ type: "progress", done: 3, total: 4 });
+  log.flush();
+  assert.match(el.textContent, /^Progress: 3 of 4 \(75%\)\n/);
 });
 
 test("the Knowledge add streams many lines without writing the log per line",
@@ -96,7 +98,7 @@ test("the Knowledge add streams many lines without writing the log per line",
     for (let i = 0; i < 20; i++) await tick();
     assert.ok(writes.n < 10, `the log was written ${writes.n} times`);
     const text = el.textContent;
-    assert.match(text, /Progress: 6000 of 6000 \(100%\)/);
+    assert.match(text, /Progress: 6000 of 6000 files \(100%\)/);
     assert.match(text, /done: 6000 added/);
     assert.ok(text.split("\n").length < win.eval("JOB_LOG_MAX_LINES") + 10);
   });

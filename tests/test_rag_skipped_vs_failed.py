@@ -70,7 +70,10 @@ class TestAddFolder:
             "song.mp3": "binary or unsupported format (.mp3)",
         }
 
-    def test_every_file_reports_its_place_in_the_run(self, tmp_path, mixed):
+    def test_every_file_reports_its_place_in_the_run(self, tmp_path, mixed,
+                                                     monkeypatch):
+        from localm.rag._store import indexing
+        monkeypatch.setattr(indexing, "_PROGRESS_EVERY_S", 0.0)
         coll = _coll(tmp_path)
         coll.add_paths([mixed])
         calls = []
@@ -82,6 +85,20 @@ class TestAddFolder:
         assert {kw["unit"] for _t, kw in calls if "done" in kw} == {"files"}
         unchanged = [t for t, kw in calls if kw.get("done") and not t]
         assert len(unchanged) == 1, "notes.md is unchanged and carries no line"
+
+    def test_progress_reports_are_spaced_and_the_last_file_always_reported(
+            self, tmp_path, monkeypatch):
+        from localm.rag._store import indexing
+        monkeypatch.setattr(indexing, "_PROGRESS_EVERY_S", 3600.0)
+        d = tmp_path / "many"
+        d.mkdir()
+        for i in range(20):
+            (d / f"n{i:02d}.txt").write_text(f"note {i} gearbox", encoding="utf-8")
+        calls = []
+        _coll(tmp_path).add_paths([d], on_progress=lambda t, **kw: calls.append((t, kw)))
+        assert [kw["done"] for _t, kw in calls if "done" in kw] == [1, 20]
+        assert sum(1 for t, _kw in calls if t.startswith("indexed ")) == 20
+        assert all(t for t, _kw in calls), "no empty line without numbers"
 
     def test_the_summary_groups_by_reason_most_frequent_first(self):
         items = ([{"path": "a", "reason": "empty file"}] * 3
@@ -107,7 +124,7 @@ def test_the_job_summary_counts_skipped_apart_from_failed(tmp_path, mixed):
     ragplug._push_index_summary(job, res)
     assert job.lines[0].startswith("done: 1 added, 0 updated, 0 unchanged, "
                                    "5 skipped, 1 failed")
-    assert job.lines[1] == "  skipped, no text to index:"
+    assert job.lines[1] == "  skipped, no text to index (5):"
     assert job.lines[2:6] == ["    2 empty file",
                               "    1 binary or unsupported format (.kpack)",
                               "    1 binary or unsupported format (.mp3)",

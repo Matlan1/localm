@@ -7,7 +7,7 @@
 
 // --- ES module imports ---
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
-import { t } from "./i18n.js";
+import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
 
 export const $ = (id) => document.getElementById(id);
@@ -2003,17 +2003,16 @@ export const JOB_LOG_MAX_LINES = 500;
  *  job sends: `line(text)` only buffers, the element is rewritten at most once
  *  per animation frame, only the last JOB_LOG_MAX_LINES lines are shown after
  *  a line counting the hidden ones, and `progress(ev)` (a streamJob progress
- *  event with done/total) keeps one "N of M" line above them. The text *pre*
- *  holds when this is called stays at the top. `flush()` writes any buffered
- *  lines now; call it before writing to *pre* directly. `sawError()` is true
- *  once a line starting with "error:" arrived. */
+ *  event with done/total, and the unit it counts in) keeps one "N of M" line
+ *  above them. The text *pre* holds when this is called stays at the top.
+ *  `flush()` writes any buffered lines now; call it before writing to *pre*
+ *  directly. */
 export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
   const head = pre.textContent;
   let lines = [];
   let hidden = 0;
   let status = "";
   let queued = false;
-  let errorSeen = false;
   const render = () => {
     queued = false;
     if (lines.length > maxLines) {
@@ -2033,7 +2032,6 @@ export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
   };
   return {
     line(text) {
-      if (/^error:/i.test(text)) errorSeen = true;
       lines.push(text);
       if (lines.length > 2 * maxLines) {
         hidden += lines.length - maxLines;
@@ -2043,14 +2041,14 @@ export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
     },
     progress(ev) {
       if (!ev || ev.done == null || !ev.total) return;
-      status = t("jobLog.progress", {
-        done: ev.done, total: ev.total,
-        pct: Math.floor((ev.done * 100) / ev.total),
-      });
+      const params = { done: ev.done, total: ev.total,
+                       pct: Math.floor((ev.done * 100) / ev.total) };
+      status = ev.unit
+        ? t("jobLog.progressUnit", { ...params, unit: tOr(`jobLog.unit.${ev.unit}`, ev.unit) })
+        : t("jobLog.progress", params);
       schedule();
     },
     flush() { if (queued) render(); },
-    sawError() { return errorSeen; },
   };
 }
 

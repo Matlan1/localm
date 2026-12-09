@@ -671,10 +671,21 @@ def _job_progress(job):
     return _cb
 
 
+def _push_not_indexed(job, not_indexed: list) -> None:
+    """Push the files skipped for holding no text, counted by reason; nothing
+    when *not_indexed* is empty."""
+    from localm.rag.store import not_indexed_summary
+    if not not_indexed:
+        return
+    job.push({"type": "line",
+              "text": f"  skipped, no text to index ({len(not_indexed)}):"})
+    for line in not_indexed_summary(not_indexed):
+        job.push({"type": "line", "text": f"    {line}"})
+
+
 def _push_index_summary(job, result: dict) -> None:
     """Push the closing lines of an add or upload job: the counts, then the
     files skipped for holding no text (by reason), then up to ten failures."""
-    from localm.rag.store import not_indexed_summary
     not_indexed = result.get("not_indexed") or []
     job.push({"type": "line", "text": (
         f"done: {result['added']} added, "
@@ -683,10 +694,7 @@ def _push_index_summary(job, result: dict) -> None:
         f"{len(not_indexed)} skipped, "
         f"{len(result['failed'])} failed - "
         f"{_counted(result['chunks'], 'chunk')} total")})
-    if not_indexed:
-        job.push({"type": "line", "text": "  skipped, no text to index:"})
-        for line in not_indexed_summary(not_indexed):
-            job.push({"type": "line", "text": f"    {line}"})
+    _push_not_indexed(job, not_indexed)
     for f in result["failed"][:10]:
         job.push({"type": "line",
                   "text": f"  failed: {f['path']}: {f['error']}"})
@@ -1306,6 +1314,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 job.push({"type": "line", "text": f"  gone: {g}"})
             if len(gone) > 10:
                 job.push({"type": "line", "text": f"  ... and {len(gone) - 10} more"})
+        _push_not_indexed(job, result.get("not_indexed") or [])
         for f in result["failed"][:10]:
             job.push({"type": "line",
                       "text": f"  failed: {f['path']}: {f['error']}"})

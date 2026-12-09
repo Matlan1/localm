@@ -293,10 +293,10 @@ class RoutingDecision:
 
     def without_route(self, load_errors: Sequence[str] = ()) -> RoutingDecision:
         """This decision with the route withdrawn: *current* answers, every gap
-        is unmet, and *load_errors* records why each candidate could not be
-        used."""
+        is unmet, *load_errors* records why each candidate could not be used,
+        and ``accepted`` is False."""
         return replace(self, resolved=self.current, unmet=tuple(sorted(self.gaps)),
-                       load_errors=tuple(load_errors))
+                       load_errors=tuple(load_errors), accepted=False)
 
     def asked(self, name: str, fit: Fit,
               load_errors: Sequence[str] = ()) -> RoutingDecision:
@@ -307,7 +307,7 @@ class RoutingDecision:
         return replace(self, resolved=self.current, suggested=name,
                        ask_reason=fit.ask_reason(), candidates=(), candidate_unmet={},
                        unmet=tuple(sorted(self.gaps)), fits={**self.fits, name: fit},
-                       load_errors=tuple(load_errors))
+                       load_errors=tuple(load_errors), accepted=False)
 
     def with_skipped(self, more: Sequence[SkippedCandidate]) -> RoutingDecision:
         """This decision with *more* added to ``skipped``: models found to be

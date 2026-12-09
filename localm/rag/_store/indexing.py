@@ -34,6 +34,10 @@ _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__",
 # Cap the folder-walk recursion depth, bounding a pathological directory cycle.
 _MAX_WALK_DEPTH = 50
 
+# Least seconds between two done/total reports of one add_paths run; the last
+# file is always reported.
+_PROGRESS_EVERY_S = 0.25
+
 
 def _is_file_or_dir(p) -> bool:
     """False when *p* is neither a file nor a folder now (gone, or unreadable)."""
@@ -229,13 +233,22 @@ class _CollectionIndexing:
         failed: list = []
         embed_broken = embed_fn is None
         n_total = len(files)
+        last_report = [float("-inf")]
 
         def _finished(n: int, text: str = "") -> None:
             """Report file *n* of *n_total* done, whatever its outcome, with
-            *text* as its line."""
-            if on_progress is not None:
+            *text* as its line: with done/total when ``_PROGRESS_EVERY_S`` has
+            passed since the last such report or *n* is the last file, else the
+            line alone (nothing for an empty *text*)."""
+            if on_progress is None:
+                return
+            now = time.monotonic()
+            if n == n_total or now - last_report[0] >= _PROGRESS_EVERY_S:
+                last_report[0] = now
                 on_progress(text, phase="indexing", done=n, total=n_total,
                             unit="files")
+            elif text:
+                on_progress(text)
 
         for index, f in enumerate(files, 1):
             key = str(f)
