@@ -120,3 +120,14 @@ test("a refusal of earlier text says so and marks nothing", async () => {
   assert.ok(toasts.some((m) => m.includes("earlier in this chat")),
     `the toast names where the refused text is: ${JSON.stringify(toasts)}`);
 });
+
+test("a refused message is not used as the knowledge-search context", async () => {
+  const { window } = await setup("input-latest");
+  const conv = { id: "c1", title: "t", messages: [
+    { role: "user", content: "what is a tokenizer" },
+    { role: "assistant", content: "It splits text." },
+    { role: "user", content: RUN, refused: DETAIL },
+    { role: "user", content: "hi" },
+  ] };
+  assert.equal(window.previousUserText(conv, "hi"), "what is a tokenizer");
+});

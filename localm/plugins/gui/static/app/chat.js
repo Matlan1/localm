@@ -546,7 +546,7 @@ export async function compactConversation(conv, signal = null) {
   // A summary left by an earlier compaction seeds the rolling passes instead of
   // being re-summarised as one more turn.
   const { summary: earlier, skip } = leadingBridgeSummary(older);
-  const fresh = older.slice(skip);
+  const fresh = older.slice(skip).filter((m) => !m.refused);
   const entries = fresh.map((m) =>
     `${isToolEvent(m) ? "WEB" : m.role.toUpperCase()}: ` +
     truncateAtWord(compactionText(m), 1200));

@@ -3668,7 +3668,7 @@ function messageText(m) {
  *  document or tool row), cut to KB_CONTEXT_CHARS; "" when there is none. */
 export function previousUserText(conv, query) {
   const typed = ((conv && conv.messages) || []).filter(
-    (m) => m.role === "user" && !m.tag && m.origin !== "tool");
+    (m) => m.role === "user" && !m.tag && m.origin !== "tool" && !m.refused);
   const last = typed[typed.length - 1];
   const current = last ? messageText(last) : "";
   const prev = last && query && current.includes(query)
