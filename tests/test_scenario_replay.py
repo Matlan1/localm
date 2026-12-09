@@ -2069,6 +2069,7 @@ def test_args_of_returns_none_for_text_literal_eval_cannot_hash():
 def test_leak_scan_reads_fetches_inside_assignments_conditions_eval_and_ssh(tmp_path):
     replay = _replay()
     for cmd, hit in (("$r = Invoke-RestMethod -Uri https://pypi.org/pypi/localm/json", True),
+                     ("$r = python -c \"import urllib.request as u; u.urlopen('https://api.github.com/x')\"", True),
                      ("if curl -s https://github.com/x | grep -q v; then echo y; fi", True),
                      ('eval "curl -s https://github.com/x"', True),
                      ("ssh -p 22 host curl -s https://github.com/x", True),
