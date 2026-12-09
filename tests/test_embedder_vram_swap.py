@@ -309,7 +309,7 @@ def test_get_embedder_swap_check_does_not_deadlock_cross_thread_lock_use(monkeyp
                         lambda: {"embedding_model": str(p), "n_gpu_layers": 99,
                                  "net_mode": "off"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None: str(p))
+                        lambda *, allow_download=None, spec=None: str(p))
     monkeypatch.setattr("localm.vram.decide_embedder_swap", lambda *a, **k: True)
 
     cross_thread_completed = threading.Event()

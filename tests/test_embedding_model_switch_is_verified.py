@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import math
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -192,6 +193,9 @@ class _Loaded:
         self.stopped = False
         type(self).instances.append(self)
 
+    def embed(self, texts):
+        return [[0.1, 0.2, 0.3] for _ in texts]
+
     def close(self):
         self.closed = True
 
@@ -268,3 +272,100 @@ def test_reset_with_expected_leaves_another_embedder_alone(two_models):
     assert emb.get_embedder() is first and not first.closed
     assert emb.reset_embedder(expected=first) is True
     assert first.closed
+
+
+# --------------------------------------------------------------------------- #
+#  The label a batch gets is the model that produced its vectors               #
+# --------------------------------------------------------------------------- #
+
+def test_embed_texts_names_the_model_that_produced_the_vectors(two_models):
+    a, b, configure = two_models
+    first = emb.embed_texts(["x"])
+    assert first.model == str(a)
+
+    configure(str(b))
+    second = emb.embed_texts(["x"])
+    assert second.model == str(b), "the switched-to model labels its own vectors"
+
+
+def _docs(tmp_path, n):
+    out = []
+    for i in range(n):
+        f = tmp_path / f"doc{i}.txt"
+        f.write_text(f"document number {i} about embeddings", encoding="utf-8")
+        out.append(str(f))
+    return out
+
+
+def test_a_switch_before_the_embed_labels_the_batch_with_the_new_model(two_models, tmp_path):
+    from localm.rag.store import Collection, rag_dir
+    a, b, configure = two_models
+    emb.get_embedder()                    # model A is loaded when the add starts
+
+    def embed_fn(texts):
+        configure(str(b))                 # the setting changes after the add began
+        return emb.embed_texts(texts)
+
+    c = Collection("kb", base=rag_dir()).create()
+    c.add_paths(_docs(tmp_path, 1), embed_fn=embed_fn)
+
+    assert c.embedding_model() == str(b), "labelled with the model that embedded it"
+    assert not c.embedding_model_mixed()
+
+
+def test_a_switch_between_documents_marks_the_collection_mixed(two_models, tmp_path):
+    from localm.rag.store import Collection, rag_dir
+    a, b, configure = two_models
+    calls = []
+
+    def embed_fn(texts):
+        calls.append(1)
+        if len(calls) == 2:
+            configure(str(b))
+        return emb.embed_texts(texts)
+
+    c = Collection("kb", base=rag_dir()).create()
+    c.add_paths(_docs(tmp_path, 2), embed_fn=embed_fn)
+
+    assert len(calls) == 2
+    assert c.embedding_model() == str(a)
+    assert c.embedding_model_mixed(), "the second document's vectors came from model B"
+
+
+def test_a_switch_during_reembed_leaves_the_index_untouched(two_models, tmp_path):
+    from localm.rag.store import Collection, rag_dir
+    a, b, configure = two_models
+    c = Collection("kb", base=rag_dir()).create()
+    c.add_paths(_docs(tmp_path, 3), embed_fn=emb.embed_texts)
+    before = list(c._vectors)
+    calls = []
+
+    def embed_fn(texts):
+        calls.append(1)
+        if len(calls) == 2:
+            configure(str(b))
+        return emb.embed_texts(texts)
+
+    with pytest.raises(RuntimeError, match="changed from .* while re-embedding"):
+        c.reembed(embed_fn=embed_fn, batch=1)
+    assert c._vectors == before and c.embedding_model() == str(a)
+
+
+def test_v1_embeddings_answers_with_the_model_that_produced_the_vectors(two_models, monkeypatch):
+    from fastapi.testclient import TestClient
+    from localm.inference.http_server import create_app
+    a, b, configure = two_models
+    emb.get_embedder()
+    real = emb.get_embedder
+
+    def switching(**kw):
+        configure(str(b))
+        return real(**kw)
+    monkeypatch.setattr(emb, "get_embedder", switching)
+    engine = MagicMock()
+    engine.display_name = "chat"
+    with TestClient(create_app(engine)) as client:
+        r = client.post("/v1/embeddings", json={"model": str(a), "input": "hi"})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["model"] == str(b)

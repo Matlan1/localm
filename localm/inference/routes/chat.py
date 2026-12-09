@@ -867,10 +867,11 @@ def register(app: FastAPI, ctx) -> None:
                     {"object": "embedding", "index": i, "embedding": _enc_emb(vec)}
                     for i, vec in enumerate(vecs_emb)
                 ],
-                # resolved_model is truthy here: both branches leading into this
-                # block require an explicit match against it. req.model is None on
-                # the omitted-model-resolved-to-the-configured-embedder path.
-                "model": resolved_model,
+                # The configured embedder's vectors name the embedding_model it was
+                # loaded for (EmbeddedVectors.model). Otherwise resolved_model, which
+                # is truthy here: both branches leading into this block require an
+                # explicit match against it.
+                "model": getattr(vecs_emb, "model", None) or resolved_model,
                 "usage": {"prompt_tokens": _est_tokens, "total_tokens": _est_tokens},
             }
 

@@ -1472,6 +1472,10 @@ class IsolatedEmbedder(VramSizingMixin):
     effective_pooling: Optional[int] = None
     # Set by stop(): no call starts, respawns or falls back to CPU afterwards.
     _stopped: bool = False
+    # The embedding_model config value (stripped) this embedder was loaded for,
+    # set by get_embedder. get_embedder compares it with the config on every
+    # call; vectors it produces are labelled with it (EmbeddedVectors).
+    loaded_spec: Optional[str] = None
 
     def __init__(self, model_path: str, *, n_gpu_layers: int = 99,
                  n_ctx: Optional[int] = None,
@@ -1913,10 +1917,6 @@ _LOCK = threading.RLock()
 PEEK_TIMEOUT_S = 2.0
 READ_TIMEOUT_S = 660.0
 _EMBEDDER: Optional[IsolatedEmbedder] = None
-# The embedding_model config value (stripped) _EMBEDDER was resolved from, or
-# None when nothing is loaded. get_embedder compares it with the config on every
-# call and switches to the configured model when they differ.
-_EMBEDDER_SPEC: Optional[str] = None
 # A model that is present on disk but fails to LOAD (corrupt or OOM) is cached as
 # failed, so the expensive load is not retried on every call. A MISSING model is
 # NOT cached: `localm setup-embeddings` can install one into a running server, and
@@ -2083,13 +2083,15 @@ def _same_file(a: str, b: str) -> bool:
 
 def _loaded_embedder_is(configured: str) -> bool:
     """Whether the loaded embedder is the file *configured* resolves to now
-    (without downloading); when it is, records *configured* as its spec.
-    Caller must hold ``_LOCK`` with an embedder loaded."""
-    global _EMBEDDER_SPEC
+    (without downloading); when it is, records *configured* as its
+    ``loaded_spec``. Caller must hold ``_LOCK`` with an embedder loaded."""
+    emb = _EMBEDDER
+    if emb is None:
+        return False
     path = resolve_embedding_model_path(allow_download=False, spec=configured)
-    loaded = getattr(_EMBEDDER, "model_path", None)
+    loaded = getattr(emb, "model_path", None)
     if path and loaded and _same_file(path, loaded):
-        _EMBEDDER_SPEC = configured
+        emb.loaded_spec = configured
         return True
     return False
 
@@ -2131,17 +2133,18 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     :class:`~localm.inference.load_lease.LoadBusyError`, latching nothing,
     when the lease or ``_LOAD_LOCK`` is still held elsewhere after
     ``load_lease.LOAD_WAIT_TIMEOUT_S``."""
-    global _EMBEDDER, _EMBEDDER_SPEC, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD, _LAST_ERROR
+    global _EMBEDDER, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD, _LAST_ERROR
     configured = _current_spec_if_readable()
     cur_spec = configured if configured is not None else _current_spec()
-    stale = None
+    stale = stale_spec = None
     with _LOCK:
         if _EMBEDDER is not None:
-            if configured is None or configured == _EMBEDDER_SPEC:
+            if configured is None or configured == getattr(_EMBEDDER, "loaded_spec", None):
                 return _EMBEDDER
             if _loaded_embedder_is(configured):
                 return _EMBEDDER
-            stale, stale_spec = _EMBEDDER, _EMBEDDER_SPEC
+            stale = _EMBEDDER
+            stale_spec = getattr(stale, "loaded_spec", None)
     if stale is not None and reset_embedder(expected=stale):
         logger.info("embedding_model changed from %s to %s: unloaded the old "
                     "embedding model", stale_spec, configured)
@@ -2158,7 +2161,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
         _emit_stage(on_progress, "Resolving the embedding model...")
         # Cheap filesystem-only re-check every call (NO download): finds a model a
         # user just installed into this running server.
-        path = resolve_embedding_model_path(allow_download=False)
+        path = resolve_embedding_model_path(allow_download=False, spec=cur_spec)
         from localm.netpolicy import automatic_download_allowed
         automatic = automatic_download_allowed()
         if not path and not _TRIED_DOWNLOAD and automatic:
@@ -2170,7 +2173,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
             _emit_stage(on_progress, "Not found locally - attempting a download...")
             path = resolve_embedding_model_path(
                 on_progress=(lambda t: _emit_stage(on_progress, t))
-                if on_progress is not None else None)
+                if on_progress is not None else None, spec=cur_spec)
         if not path:
             if not automatic:
                 _note_download_skipped()
@@ -2240,7 +2243,7 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                             "embedding model: it scores query and document pairs "
                             "(POST /v1/rerank). Choose an embedding model for "
                             "embedding_model.")
-                    _EMBEDDER_SPEC = cur_spec
+                    _EMBEDDER.loaded_spec = cur_spec
                     # getattr, not attribute access: this line runs inside the try,
                     # so anything it raised would be caught as a LOAD failure.
                     logger.info("embedding model ready: %s (dim=%d, pooling=%s)", path,
@@ -2304,14 +2307,33 @@ def probe_embedding_model(path: str) -> int:
         emb.close()
 
 
-def embed_texts(texts: list[str]) -> Optional[list[list[float]]]:
-    """Embed *texts* with the shared embedder, or None when unavailable.
-    Raises :class:`~localm.inference.load_lease.LoadBusyError` as
-    :func:`get_embedder`."""
+class EmbeddedVectors(list):
+    """A list of vectors that knows which embedding model produced them:
+    ``model`` is the ``embedding_model`` value the embedder was loaded for, or
+    None when that is not known. A RAG collection labels the vectors it stores
+    with ``model``."""
+
+    def __init__(self, vectors=(), model: Optional[str] = None) -> None:
+        super().__init__(vectors)
+        self.model = model
+
+
+def embed_with(emb, texts: list[str]) -> EmbeddedVectors:
+    """``emb.embed(texts)`` as :class:`EmbeddedVectors` labelled with the
+    ``loaded_spec`` *emb* had when the call started."""
+    spec = getattr(emb, "loaded_spec", None)
+    return EmbeddedVectors(emb.embed(list(texts)), model=spec)
+
+
+def embed_texts(texts: list[str]) -> Optional[EmbeddedVectors]:
+    """Embed *texts* with the shared embedder, or None when unavailable. The
+    result carries the name of the model that produced it
+    (:class:`EmbeddedVectors`). Raises
+    :class:`~localm.inference.load_lease.LoadBusyError` as :func:`get_embedder`."""
     emb = get_embedder()
     if emb is None:
         return None
-    return emb.embed(list(texts))
+    return embed_with(emb, texts)
 
 
 def loaded_dim() -> Optional[int]:
@@ -2458,7 +2480,7 @@ def reset_embedder(*, force: bool = True, expected: object = None) -> bool:
     ``_LAST_ERROR``/``_LAST_RESOLVE_WARNED`` are always cleared alongside
     ``_EMBEDDER``, even when no embedder was loaded at all and only a cached
     load FAILURE was latched, so the next ``get_embedder()`` retries fresh."""
-    global _EMBEDDER, _EMBEDDER_SPEC, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD
+    global _EMBEDDER, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD
     global _LAST_ERROR, _LAST_RESOLVE_WARNED
     with _LOCK:
         if expected is not None and _EMBEDDER is not expected:
@@ -2471,7 +2493,6 @@ def reset_embedder(*, force: bool = True, expected: object = None) -> bool:
             current._stopped = True
             current.close()
         _EMBEDDER = None
-        _EMBEDDER_SPEC = None
         _LOAD_FAILED_SPEC = None
         _TRIED_DOWNLOAD = False
         _LAST_ERROR = None
