@@ -115,7 +115,7 @@ def register(app: FastAPI, jobs) -> None:
                         yield ": keepalive\n\n"
                         continue
                     shown = event if show is str else map_strings(event, show)
-                    if seq is not None:
+                    if seq is not None and isinstance(shown, dict):
                         shown = {**shown, "seq": seq}
                     yield f"data: {json.dumps(shown, ensure_ascii=False)}\n\n"
                     if event.get("type") == "end":

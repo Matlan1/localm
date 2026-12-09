@@ -339,8 +339,8 @@ class Job:
             if after > self._seq:
                 after = 0
             first = self._seq - len(self._history) + 1
-            backlog = [(first + i, e) for i, e in enumerate(self._history)
-                       if first + i > after]
+            backlog: list[tuple[Optional[int], dict]] = [
+                (first + i, e) for i, e in enumerate(self._history) if first + i > after]
             if self._last_frame is not None:
                 backlog.append((None, self._last_frame))
             self._subscribers.append((q, loop, True))
