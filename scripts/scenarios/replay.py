@@ -80,7 +80,8 @@ run (every process recorded below the agent, see TreeRecord in _headless.py, and
 process group). A coder attempt whose
 inference worker died (the WORKER_DEATH lines of s1_run.py in its home's logs), or an agent that
 exited with an error and changed no file, is ERRORED, an infrastructure fault: not judged, not
-counted, replaced at most --max-errored times.
+counted, replaced at most --max-errored times; so is an attempt that left a process the runner
+was refused to end (its `left_running` in summary.json names them).
 
 The judge reads the agent's change as the tree of its checkout against parent_sha (whatever it
 did to the checkout's git repository or its ignore files; what parent_sha's .gitignore files
@@ -2114,6 +2115,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     proc: subprocess.Popen | None = None
     tree: _TreeWatch | None = None
     code, took = 124, 0.0
+    left: list[str] = []
     try:
         with open(run_dir / out_name, "w", encoding="utf-8") as out, open(run_dir / "console.txt", "w",
                                                                             encoding="utf-8") as err:
@@ -2138,13 +2140,23 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
             if stop.returncode != 0:
                 log.write(f"   WARNING: localm stop --all exited {stop.returncode} after pr {task.pr} run {k}\n")
         left = tree.end() if tree is not None else []
-        if left:
-            log.write(f"   pr {task.pr} run {k}: ended {len(left)} process(es) the agent left running: {left}\n")
+        ended = [e for e in left if not e.endswith("NOT ENDED: access denied")]
+        if ended:
+            log.write(f"   pr {task.pr} run {k}: ended {len(ended)} process(es) the agent left running: {ended}\n")
+        if len(ended) < len(left):
+            log.write(f"   WARNING: pr {task.pr} run {k}: could not end {len(left) - len(ended)} process(es) the agent "
+                      f"left running: {[e for e in left if e not in ended]}\n")
         if args.before_tests:
             _hook(args.after_tests, "--after-tests", log)
     result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took)}
     if args.agent == "claude":
         result["isolation"] = isolation(run_dir / out_name)
+    not_ended = [e for e in left if e.endswith("NOT ENDED: access denied")]
+    if not_ended:
+        result["left_running"] = not_ended
+        log.write(f"   pr {task.pr} run {k} ERRORED: processes the agent left could not be ended\n")
+        result.update({"errored": "processes the agent left running could not be ended", "pass": False})
+        return result
     deaths = _worker_deaths(home, marks) if args.agent == "coder" else []
     if deaths:
         log.write(f"   pr {task.pr} run {k} ERRORED: the inference worker died\n" + "\n".join(deaths[:12]) + "\n")

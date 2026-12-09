@@ -975,7 +975,7 @@ def test_hook_that_cannot_be_parsed_cannot_start(monkeypatch):
         replay._hook("x", "--before-tests")
 
 
-def _attempt(replay, tmp_path, monkeypatch, agent, **extra):
+def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, **extra):
     seen = {}
 
     class Proc:
@@ -1002,7 +1002,15 @@ def _attempt(replay, tmp_path, monkeypatch, agent, **extra):
                            **{"before_tests": None, "after_tests": None, **extra})
     import io
     r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
-    return seen, r["run_dir"]
+    return (seen, r) if whole else (seen, r["run_dir"])
+
+
+def test_one_attempt_that_left_a_process_it_could_not_end_is_errored_and_names_it(tmp_path, monkeypatch):
+    replay = _replay()
+    monkeypatch.setattr(replay._TreeWatch, "end", lambda self: ["node.exe(5) NOT ENDED: access denied", "git.exe(6)"])
+    _, r = _attempt(replay, tmp_path, monkeypatch, "claude", whole=True)
+    assert r["errored"] and r["left_running"] == ["node.exe(5) NOT ENDED: access denied"], r
+    assert "run_dir" not in r and r["pass"] is False
 
 
 @pytest.mark.parametrize("agent", ["coder", "claude"])
