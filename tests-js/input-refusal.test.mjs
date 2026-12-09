@@ -140,7 +140,7 @@ test("a refused turn ending in a web result marks both, and neither is resent", 
     { role: "user", content: "/search letters" },
   ] };
   runScript(window, `window.__ev = newToolEvent({ tool: "search", status: "done",
-    query: "letters", results: [{ title: "r", url: "https://example.com", snippet: "${RUN}" }] });`);
+    query: "letters", text: "${RUN}" });`);
   conv.messages.push(window.__ev);
   activate(window, conv);
   await window.runCompletion(conv);
