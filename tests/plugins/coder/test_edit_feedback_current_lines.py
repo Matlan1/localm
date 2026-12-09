@@ -166,6 +166,27 @@ def test_no_call_is_offered_that_would_change_a_string(tmp_path):
     assert "one call fixes them all" not in out
 
 
+def test_no_call_is_offered_that_would_change_a_comment(tmp_path):
+    source = BROKEN + "    def say(self):\n        # the self test below\n        return 1\n"
+    out = tool_write_file(tmp_path, "game.py", source).output
+    assert "[syntax check]" in out
+    assert "one call fixes them all" not in out
+
+
+def test_no_call_is_offered_that_would_change_a_trailing_comment(tmp_path):
+    source = BROKEN.replace("self status = 'done'", "self status = 'done'  # self check")
+    out = tool_write_file(tmp_path, "game.py", source).output
+    assert "[syntax check]" in out
+    assert "one call fixes them all" not in out
+
+
+def test_a_comment_on_a_failing_line_names_no_candidate(tmp_path):
+    from localm.plugins.coder.tools.files import _dot_repair
+    source = "def f():\n    x = 1  # note value\n    y = 2  # note value\n"
+    assert _dot_repair(source, [(2, "    x = 1  # note value"),
+                                (3, "    y = 2  # note value")]) is None
+
+
 def test_the_offered_call_names_a_file_below_the_project_root_by_its_path(tmp_path):
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "game.py").write_text(BROKEN, encoding="utf-8")

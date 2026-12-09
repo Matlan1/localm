@@ -210,15 +210,16 @@ def _dot_pattern(text: str, names: list[str]) -> str:
     return rf"\b({head}) {guard}(?=[A-Za-z_])"
 
 
-def _literal_spans(text: str) -> Optional[list[tuple[int, int]]]:
+def _string_and_comment_spans(text: str) -> Optional[list[tuple[int, int]]]:
     """The ``(start, end)`` offsets in *text* of its string literals (f-string
-    text included), from the tokenizer; None when *text* cannot be tokenized."""
+    text included) and its comments, from the tokenizer; None when *text*
+    cannot be tokenized."""
     import io
     import tokenize
     starts = [0]
     for line in text.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
-    kinds = {tokenize.STRING}
+    kinds = {tokenize.STRING, tokenize.COMMENT}
     kinds |= {getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
     spans = []
     try:
@@ -240,18 +241,18 @@ def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, 
     Python source *text* parse by putting a dot back between a name and the
     name after it (``self x`` -> ``self.x``), or None. The candidate names are
     those that stand before a space and another name outside a string literal
-    on the failing lines *found*, keywords and ``_REPAIR_SKIP_NAMES`` left out,
+    or comment on the failing lines *found*, keywords and ``_REPAIR_SKIP_NAMES`` left out,
     the ``_REPAIR_CANDIDATES`` most frequent first. Each round adds one name to
     the pattern: the first candidate whose pattern moves the first syntax error
     of the repaired text later, else the first one usable at all (so the names
     of a chain such as ``self root title`` are kept one per round). At most
     ``_REPAIR_NAMES_LIMIT`` names. A pattern that matches inside a string literal
-    is never used. The call is returned only when applying it to *text* gives a
+    or a comment is never used. The call is returned only when applying it to *text* gives a
     source that parses. Never raises."""
     import keyword
     if not found:
         return None
-    spans = _literal_spans(text)
+    spans = _string_and_comment_spans(text)
     if spans is None:
         return None
     starts = [0]
