@@ -1631,11 +1631,12 @@ def test_main_writes_the_summary_after_every_attempt_and_keeps_a_record_a_rejudg
     monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
     monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
     monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
-    calls = []
+    on_disk = []
+    summary_file = tmp_path / "w" / "replay-state" / "summary.json"
 
     def attempt(task, cal, k, *a):
-        calls.append(k)
         if k == 2:
+            on_disk.extend(r["run"] for r in json.loads(summary_file.read_text(encoding="utf-8"))["tasks"]["7"]["runs"])
             raise KeyboardInterrupt
         (tmp_path / "w" / f"replay-7-run-{k}").mkdir(parents=True, exist_ok=True)
         (tmp_path / "w" / f"replay-7-run-{k}" / "attempt.json").write_text("{}", encoding="utf-8")
@@ -1646,7 +1647,7 @@ def test_main_writes_the_summary_after_every_attempt_and_keeps_a_record_a_rejudg
             "--agent", "coder", "--model-file", str(tmp_path / "model.gguf"), "--repeat", "2"]
     with pytest.raises(KeyboardInterrupt):
         replay.main(argv)
-    summary_file = tmp_path / "w" / "replay-state" / "summary.json"
+    assert on_disk == [1]
     assert [r["run"] for r in json.loads(summary_file.read_text(encoding="utf-8"))["tasks"]["7"]["runs"]] == [1]
 
     def broken(*a, **k):
