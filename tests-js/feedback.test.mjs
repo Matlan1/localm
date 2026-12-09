@@ -8,7 +8,8 @@ import { loadAppWithPages } from "./harness.mjs";
 const SAVED = { saved: true, filename: "feedback-1.md", path: "/home/bug-reports/feedback-1.md",
   maintainer: "owner@example.com", report_markdown: "# hi\n\nhi\n", report_sha256: "ab".repeat(32) };
 
-function boot({ saved = SAVED, sends = [], saveStatus = 200, gate = null, upload = true } = {}) {
+function boot({ saved = SAVED, saves = [], sends = [], saveStatus = 200, gate = null,
+  upload = true } = {}) {
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
@@ -17,7 +18,7 @@ function boot({ saved = SAVED, sends = [], saveStatus = 200, gate = null, upload
     if (u === "/api/feedback") {
       calls.push({ url: u, body: JSON.parse(opts.body) });
       if (gate) await gate;
-      return reply(saveStatus < 400 ? saved : { detail: "disk full" }, saveStatus);
+      return reply(saveStatus < 400 ? (saves.shift() || saved) : { detail: "disk full" }, saveStatus);
     }
     if (u.startsWith("/api/bug-report")) {
       calls.push({ url: u, body: JSON.parse(opts.body) });
@@ -62,6 +63,64 @@ for (const kind of ["feedback", "suggestion"]) {
     assert.equal($(`${kind}-upload`).hidden, false);
   });
 }
+
+const EDITED = { saved: true, filename: "feedback-2.md", path: "/home/bug-reports/feedback-2.md",
+  maintainer: "owner@example.com", report_markdown: "# better\n\nbetter\n", report_sha256: "cd".repeat(32),
+  text_changed: false };
+
+for (const kind of ["feedback", "suggestion"]) {
+  test(`${kind}: the text under review can be edited, and the edited text is what is sent`, async () => {
+    const { $, calls } = boot({ saves: [SAVED, EDITED] });
+    await review($, kind);
+    assert.equal($(`${kind}-preview`).readOnly, false, "the review box takes edits");
+    assert.equal($(`${kind}-preview`).hasAttribute("readonly"), false);
+    $(`${kind}-preview`).value = "# better\n\nbetter\n";
+    $(`${kind}-confirm`).click();
+    await flush();
+    assert.deepEqual(calls[1], { url: "/api/feedback",
+      body: { kind, text: "# better\n\nbetter\n", edited: true } });
+    assert.deepEqual(calls[2], { url: "/api/bug-report/send",
+      body: { filename: EDITED.filename, sha256: EDITED.report_sha256 } });
+    assert.equal(calls.length, 3);
+    assert.equal($(`${kind}-review`).hidden, true);
+  });
+}
+
+test("an edited text the server changed is shown again and not sent", async () => {
+  const changed = { ...EDITED, report_markdown: "# better\n\n[redacted]\n", text_changed: true };
+  const { $, calls } = boot({ saves: [SAVED, changed, EDITED] });
+  await review($, "feedback");
+  $("feedback-preview").value = "# better\n\nsk-secret\n";
+  $("feedback-confirm").click();
+  await flush();
+  assert.equal(calls.length, 2, "nothing is sent");
+  assert.equal($("feedback-preview").value, changed.report_markdown);
+  assert.equal($("feedback-review").hidden, false);
+  assert.match($("feedback-result").textContent, /Not sent\..*feedback-2\.md.*removed/);
+  $("feedback-confirm").click();
+  await flush();
+  assert.equal(calls.length, 3, "the shown text is sent as it is, without another save");
+  assert.deepEqual(calls[2].body, { filename: changed.filename, sha256: changed.report_sha256 });
+});
+
+test("an edited text that is empty is neither saved nor sent", async () => {
+  const { $, calls } = boot();
+  await review($, "feedback");
+  $("feedback-preview").value = "   ";
+  $("feedback-confirm").click();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal($("feedback-review").hidden, false);
+  assert.equal($("feedback-confirm").disabled, false);
+});
+
+test("the review box is locked while a send runs", async () => {
+  const { $ } = boot();
+  await review($, "feedback");
+  $("feedback-confirm").click();
+  assert.equal($("feedback-preview").readOnly, true);
+  await flush();
+});
 
 test("the two cards do not share state", async () => {
   const { $, calls } = boot();
