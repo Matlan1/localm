@@ -130,8 +130,12 @@ models), `loading_routed` (capability routing loads another model for this reque
 current one lacks what it needs; its delta also carries `status_args` with `model`, the model being
 loaded, `current`, the model that lacks it, and `needs`, what it lacks in words),
 `load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
-carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all) and
-`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted). A streaming request that is compacted
+carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all),
+`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted),
+`kv_in_ram` (the KV cache of a context of `status_args` `tokens` tokens is kept in system RAM, so replies run slower),
+`moving_experts` and `moving_experts_timed` (a Mixture-of-Experts model reloads with the routed experts of `layers` more layers in system RAM so the KV cache of a `tokens`-token context stays in VRAM; the timed form also carries `seconds`, how long the model's last load took),
+`kv_in_ram_moe_set` (a configured `n_cpu_moe` leaves no room, so the KV cache of a `tokens`-token context goes to system RAM) and
+`evicted_reload` and `evicted_reload_timed` (Windows moved `mib` MB of the model's GPU memory to system RAM and the model reloads to bring it back; the timed form also carries `seconds`). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
 `finish_reason: "error"` instead of an HTTP 413.
