@@ -999,6 +999,7 @@
   "images.useAsInput": "usar como entrada",
   "images.useAsInputTitle": "Usar esta imagen como entrada de img2img",
   "jobLog.hidden": "({count} líneas anteriores no mostradas)",
+  "jobLog.missed": "({count} entradas del registro no las conservó el servidor y faltan aquí)",
   "jobLog.progress": "Progreso: {done} de {total} ({pct}%)",
   "jobLog.progressUnit": "Progreso: {done} de {total} {unit} ({pct}%)",
   "jobLog.unit.chunks": "fragmentos",

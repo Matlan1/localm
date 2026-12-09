@@ -122,14 +122,14 @@ def _progress_printer(console):
 
 
 def _report_not_indexed(console, result):
-    """Say how many files held no text to index, by reason."""
+    """Say how many files and runtime folders were skipped, by reason."""
     from rich.markup import escape
     from localm.rag.store import not_indexed_summary
     lines = not_indexed_summary(result.get("not_indexed") or [])
     if not lines:
         return
     n = len(result["not_indexed"])
-    console.print(f"[dim]{n} file(s) skipped, no text to index:[/dim]")
+    console.print(f"[dim]{n} skipped (nothing to index):[/dim]")
     for line in lines:
         console.print(f"  [dim]{escape(line)}[/dim]")
 
