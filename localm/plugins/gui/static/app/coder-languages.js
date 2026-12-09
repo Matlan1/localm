@@ -10,7 +10,7 @@ import { $, authHeaders, toast } from "./helpers.js";
 import { t } from "./i18n.js";
 import { pickFile } from "./picker.js";
 
-const state = { detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
+const languageState = { detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
 
 /** The first project-wide language typed in the language field (entries
  *  for one folder, ``frontend/=typescript``, are skipped), else the first
@@ -19,7 +19,7 @@ function primaryLanguage() {
   const typed = ($("setup-language")?.value || "").split(",")
     .map((one) => one.trim()).find((one) => one && !one.includes("/="));
   if (typed) return typed.split("@")[0].trim().toLowerCase();
-  return state.detected.length ? state.detected[0].name : "";
+  return languageState.detected.length ? languageState.detected[0].name : "";
 }
 
 function renderToolchainLabel() {
@@ -40,10 +40,10 @@ export async function refreshLanguages() {
   const list = $("setup-language-list");
   const install = $("setup-install-python");
   if (!input || !info || !list) return;
-  const seq = ++state.seq;
-  state.detected = [];
+  const seq = ++languageState.seq;
+  languageState.detected = [];
   renderParts([]);
-  state.missing = null;
+  languageState.missing = null;
   if (install) install.style.display = "none";
   info.textContent = "";
   input.placeholder = t("coder.setup.languagePlaceholder");
@@ -57,26 +57,26 @@ export async function refreshLanguages() {
   } catch {
     return;
   }
-  if (seq !== state.seq || !d || !d.authorized) return;
-  state.detected = Array.isArray(d.detected) ? d.detected : [];
+  if (seq !== languageState.seq || !d || !d.authorized) return;
+  languageState.detected = Array.isArray(d.detected) ? d.detected : [];
   list.replaceChildren(...(d.suggestions || []).map((value) => {
     const opt = document.createElement("option");
     opt.value = value;
     return opt;
   }));
-  if (state.detected.length) {
-    const first = state.detected[0];
+  if (languageState.detected.length) {
+    const first = languageState.detected[0];
     input.placeholder = t("coder.setup.languageDetected", {
       value: first.version ? `${first.name}@${first.version}` : first.name });
     info.textContent = t("coder.setup.languageDetectedList", {
-      list: state.detected.map((l) => `${l.label} (${l.source})`).join("; ") });
+      list: languageState.detected.map((l) => `${l.label} (${l.source})`).join("; ") });
   } else {
     info.textContent = t("coder.setup.languageNoneDetected");
   }
   for (const note of d.notes || []) info.textContent += " " + note;
   renderParts(Array.isArray(d.parts) ? d.parts : []);
   if (d.missing_python && install) {
-    state.missing = d.missing_python;
+    languageState.missing = d.missing_python;
     install.textContent = t("coder.setup.installPython", { version: d.missing_python });
     install.disabled = !d.install_allowed;
     install.title = d.install_allowed ? "" : t("coder.setup.installPythonOff");
@@ -123,11 +123,11 @@ async function probeToolchain() {
   if (!out) return;
   out.textContent = "";
   out.classList.remove("warn");
-  state.toolchainOk = true;
+  languageState.toolchainOk = true;
   if (!path) return;
   const language = primaryLanguage();
   if (!language) {
-    state.toolchainOk = false;
+    languageState.toolchainOk = false;
     out.textContent = t("coder.setup.toolchainNeedsLanguage");
     out.classList.add("warn");
     return;
@@ -140,14 +140,14 @@ async function probeToolchain() {
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
-      state.toolchainOk = false;
+      languageState.toolchainOk = false;
       out.textContent = d.detail || t("coder.setup.toolchainFailed");
       out.classList.add("warn");
       return;
     }
     out.textContent = t("coder.setup.toolchainVersion", { language: d.language, version: d.version });
   } catch (e) {
-    state.toolchainOk = false;
+    languageState.toolchainOk = false;
     out.textContent = t("coder.setup.toolchainFailed") + " " + e.message;
     out.classList.add("warn");
   }
@@ -176,8 +176,8 @@ export function languageRequestFields() {
 
 async function installPython() {
   const button = $("setup-install-python");
-  if (!button || !state.missing) return;
-  const version = state.missing;
+  if (!button || !languageState.missing) return;
+  const version = languageState.missing;
   button.disabled = true;
   button.textContent = t("coder.setup.installingPython", { version });
   try {
@@ -203,8 +203,8 @@ export function initCoderLanguages() {
   if (!input) return;
   input.addEventListener("input", () => {
     renderToolchainLabel();
-    clearTimeout(state.timer);
-    state.timer = setTimeout(probeToolchain, 400);
+    clearTimeout(languageState.timer);
+    languageState.timer = setTimeout(probeToolchain, 400);
   });
   $("setup-toolchain")?.addEventListener("change", probeToolchain);
   $("setup-toolchain-browse")?.addEventListener("click", async () => {
