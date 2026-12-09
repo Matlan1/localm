@@ -300,6 +300,11 @@ def stream_stop_check(check: Callable[[], bool]):
         _STREAM_STOP.reset(token)
 
 
+def published_stream_stop_check() -> Optional[Callable[[], bool]]:
+    """The check :func:`stream_stop_check` published on this thread, or None."""
+    return _STREAM_STOP.get()
+
+
 def stream_stop_requested() -> bool:
     """True when the check published by :func:`stream_stop_check` asks the
     current stream to stop. False when none is published; a check that raises

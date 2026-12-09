@@ -221,7 +221,8 @@ class SlotScheduler:
     ``target_ctx(n)``, ``vram_fit(n)``, ``recreate(n, offload_kqv)``,
     ``rightsize(need, others)``, ``step_reserve(need, step, others)``,
     ``note_decode(steps, seconds, depth)``,
-    ``n_batch()``, ``decode(entries)``, ``sample(sampler, row)``,
+    ``n_batch()``, ``decode(entries)`` and ``decode(entries, stop)``,
+    ``sample(sampler, row)``,
     ``is_eog(tok)``, ``seq_rm(seq, p0, p1)``, ``clear_memory()``,
     ``checkpoints_wanted()``, ``state_get(seq)``, ``state_set(seq, data)``,
     ``state_copy_limit()``, ``state_get_all(seq, limit)``, ``state_set_all(seq, data)``,
@@ -466,8 +467,12 @@ class SlotScheduler:
             solo = self._solo()
             depth = sum(len(s.kv) for s in self._slots) if solo is not None else 0
             t0 = self._timer() if solo is not None else 0.0
-            rc = self._decode(entries, len(entries) > len(plan))
-            if rc == 0:
+            heavy = len(entries) > len(plan)
+            stop = self._all_cancelled(plan) if heavy else None
+            rc = self._decode(entries, heavy, stop)
+            if rc != 0 and stop is not None and stop():
+                self._end_stopped(plan)
+            elif rc == 0:
                 offset = 0
                 rows = {}
                 for seq, (part, row) in plan.items():
@@ -500,14 +505,36 @@ class SlotScheduler:
             return None
         return slot
 
-    def _decode(self, entries: list[Entry], heavy: bool) -> int:
+    def _decode(self, entries: list[Entry], heavy: bool,
+                stop: Optional[Callable[[], bool]] = None) -> int:
         """``ops.decode(entries)``, recorded for :meth:`_beat`. *heavy* marks a
-        decode that carries prompt or cached tokens."""
+        decode that carries prompt or cached tokens. With *stop*, the decode
+        is ``ops.decode(entries, stop)``, which ends early once *stop* returns
+        True."""
         self._native = (time.monotonic(), heavy)
         try:
-            return self._ops.decode(entries)
+            if stop is None:
+                return self._ops.decode(entries)
+            return self._ops.decode(entries, stop)
         finally:
             self._native = (None, False)
+
+    def _all_cancelled(self, plan: dict) -> Callable[[], bool]:
+        """A check that is True once every reply with a part in *plan* is
+        cancelled."""
+        streams = [self._slots[seq].stream for seq in plan]
+        return lambda: all(s is None or s.cancelled.is_set() for s in streams)
+
+    def _end_stopped(self, plan: dict) -> None:
+        """End every reply of *plan*, whose decode stopped because all of them
+        were cancelled, and drop their caches."""
+        from localm.debuglog import logger
+        logger.info("gguf slots: a prompt decode of %d cancelled repl%s stopped early",
+                    len(plan), "y" if len(plan) == 1 else "ies")
+        for seq in plan:
+            slot = self._slots[seq]
+            slot.rate_ok = False
+            self._end(slot, "stop", drop=True)
 
     def _beat(self) -> None:
         """Beat thread: every ``STEP_BEAT_S`` while one native decode has run
@@ -1282,7 +1309,10 @@ class LlamaSlotOps:
     def n_batch(self) -> int:
         return min(self.capacity() or BATCH_CAP, BATCH_CAP)
 
-    def decode(self, entries: list[Entry]) -> int:
+    def decode(self, entries: list[Entry],
+               stop: Optional[Callable[[], bool]] = None) -> int:
+        """``llama_decode`` of *entries*; with *stop*, ends early (code 2) once
+        *stop* returns True (``LlamaCpp.abortable_decode``)."""
         from . import _api as api
         from ._structs import llama_token
         llm = self._llm
@@ -1303,7 +1333,8 @@ class LlamaSlotOps:
                 n_seq[i] = 1
                 seq[i][0] = s
                 logits[i] = 1 if want else 0
-            return int(api.llama_decode(llm._ctx_ptr, batch))
+            with llm.stopping_decodes(stop), llm.abortable_decode():
+                return int(api.llama_decode(llm._ctx_ptr, batch))
         finally:
             api.llama_batch_free(batch)
 

@@ -451,3 +451,31 @@ def test_a_caller_cancel_names_itself_when_the_run_fails_while_winding_down(
     lines = [r.getMessage() for r in caplog.records if "winding down" in r.getMessage()]
     assert lines and lines[0].startswith("coder task cancelled by the caller, then failed"), lines
     assert "timeout" not in lines[0], lines
+
+
+def test_prints_during_shutdown_never_reach_the_protocol_stream(monkeypatch):
+    import io
+    import sys
+
+    import localm.plugins.mcpserver.server as srv
+    from localm.plugins.coder.display import print_warning
+
+    protocol = io.StringIO()
+    request = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                          "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                                     "clientInfo": {"name": "t", "version": "0"}}})
+    monkeypatch.setattr(sys, "stdin", io.StringIO(request + "\n"))
+    monkeypatch.setattr(sys, "stdout", protocol)
+    monkeypatch.setattr(srv, "_redirect_consoles_to_stderr", lambda: None)
+    monkeypatch.setattr(srv, "build_tools", lambda *a, **k: {})
+    monkeypatch.setattr(srv.EngineCache, "unload_all",
+                        lambda self: print_warning("printed while unloading"))
+    srv.on_shutdown(lambda: print("printed by a shutdown hook"))
+    try:
+        srv.serve_stdio(model="chat-a")
+    finally:
+        srv._shutdown_hooks.clear()
+    lines = [line for line in protocol.getvalue().splitlines() if line.strip()]
+    assert lines, "the initialize reply never arrived"
+    for line in lines:
+        json.loads(line)

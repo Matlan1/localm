@@ -225,6 +225,27 @@ class SharedEngineBackend(BaseLLMBackend):
             raise CoderServerError(f"Invalid grammar: {e}") from e
         return gen
 
+    def _engine_pieces(self, messages: list[dict], gen: dict) -> Iterator[str]:
+        """The engine's ``chat_stream`` pieces, each read with this backend's
+        cancel published as the stream stop check
+        (:func:`~localm.inference.backends.base.stream_stop_check`), so a cancel
+        stops the generation in flight, a prompt decode included."""
+        from localm.inference.backends.base import stream_stop_check
+        pieces = iter(self._engine.chat_stream(messages, **gen))
+        stopped = lambda: self._cancel_reason is not None  # noqa: E731
+        try:
+            while True:
+                with stream_stop_check(stopped):
+                    try:
+                        piece = next(pieces)
+                    except StopIteration:
+                        return
+                yield piece
+        finally:
+            close = getattr(pieces, "close", None)
+            if close is not None:
+                close()
+
     def _check_cancelled(self) -> None:
         if self._cancel_reason is not None:
             raise CoderServerError(
@@ -263,12 +284,13 @@ class SharedEngineBackend(BaseLLMBackend):
             self._check_cancelled()
             self._claim()
             try:
-                for piece in self._engine.chat_stream(messages, **gen):
+                for piece in self._engine_pieces(messages, gen):
                     parts.append(piece)
                     if self._cancel_reason is not None:
                         break
                 else:
-                    self._record_finish()
+                    if self._cancel_reason is None:
+                        self._record_finish()
             finally:
                 try:
                     self._record_usage(messages, "".join(parts))
@@ -306,7 +328,7 @@ class SharedEngineBackend(BaseLLMBackend):
             self._check_cancelled()
             self._claim()
             try:
-                for piece in self._engine.chat_stream(messages, **gen):
+                for piece in self._engine_pieces(messages, gen):
                     parts.append(piece)
                     content = _split(piece)
                     if content:
@@ -314,7 +336,8 @@ class SharedEngineBackend(BaseLLMBackend):
                     if self._cancel_reason is not None:
                         break
                 else:
-                    self._record_finish()
+                    if self._cancel_reason is None:
+                        self._record_finish()
                 content, reasoning = splitter.flush()
                 if reasoning:
                     reasoning_parts.append(reasoning)

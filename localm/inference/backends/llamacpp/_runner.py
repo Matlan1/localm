@@ -311,13 +311,16 @@ def _forward_native_console_pause(kwargs: dict) -> dict:
 
 
 def _serve_stream(worker, payload: dict, emit: Callable, cancel_event) -> None:
-    """Child side of one stream: :func:`_serve_stream_body` with the native
-    console paused when *payload* carries the pause the caller forwarded with
+    """Child side of one stream: :func:`_serve_stream_body` with *cancel_event*
+    published as the thread's stream stop check, and the native console paused
+    when *payload* carries the pause the caller forwarded with
     :func:`_forward_native_console_pause`. That key is not passed to *worker*."""
     from localm.debuglog import native_console_paused
+    from localm.inference.backends.base import stream_stop_check
     payload = dict(payload)
     paused = payload.pop(_NATIVE_CONSOLE_PAUSED_KEY, False)
-    with native_console_paused() if paused else contextlib.nullcontext():
+    with native_console_paused() if paused else contextlib.nullcontext(), \
+            stream_stop_check(cancel_event.is_set):
         _serve_stream_body(worker, payload, emit, cancel_event)
 
 
@@ -1224,12 +1227,13 @@ class ModelRunner:
         ``_STREAM_CHUNK_TIMEOUT`` of genuine native decode time per token
         before treating it as stalled.
 
-        With *stop_on_request* (a child that stops between the steps of a long
-        call, a diffusion model), the stop check the caller published with
+        The stop check the caller published with
         :func:`~localm.inference.backends.base.stream_stop_check` is polled on
         every envelope and every poll interval; once it asks to stop, the
-        generation in the child is cancelled, its confirmation awaited for up to
-        ``_STREAM_CHUNK_TIMEOUT``, and this stream ends without yielding more.
+        generation in the child is cancelled (a prompt decode included), its
+        confirmation awaited for up to ``_STREAM_CHUNK_TIMEOUT``, and this
+        stream ends without yielding more. *stop_on_request* marks a child that
+        stops between the steps of a long call (a diffusion model).
         A ``KeyboardInterrupt`` raised while this waits cancels and drains the
         child the same way (``_STREAM_CHUNK_TIMEOUT`` with *stop_on_request*,
         else ``_CANCEL_DRAIN_TIMEOUT``) before propagating, so the next request
@@ -1282,7 +1286,7 @@ class ModelRunner:
                         first_budget if awaiting_first else _STREAM_CHUNK_TIMEOUT)
                     result = None
                     while result is None:
-                        if stop_on_request and stream_stop_requested():
+                        if stream_stop_requested():
                             logger.info("gguf worker: generation stopped by caller "
                                         "after %d token(s)", chunks_received)
                             self._cancel_stream_and_drain(_STREAM_CHUNK_TIMEOUT)

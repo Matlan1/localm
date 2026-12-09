@@ -883,6 +883,22 @@ def _process(ctx, batch: LlamaBatch, encode: bool) -> Optional[int]:
 #  Inference
 # ---------------------------------------------------------------------------
 
+# ``ggml_abort_callback``: called with its user data while a graph computes on
+# the CPU backend; returning True stops the computation.
+LLAMA_ABORT_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p)
+
+
+def llama_set_abort_callback(ctx: ctypes.c_void_p, callback) -> bool:
+    """Install *callback* (a :data:`LLAMA_ABORT_CALLBACK`, or None to remove
+    it) as *ctx*'s abort callback. A ``llama_decode`` it stops returns 2.
+    False when the runtime does not export ``llama_set_abort_callback``."""
+    if not hasattr(load_lib(), "llama_set_abort_callback"):
+        return False
+    _bind("llama_set_abort_callback", None, LlamaContext, LLAMA_ABORT_CALLBACK,
+          ctypes.c_void_p)(ctx, callback, None)
+    return True
+
+
 def llama_decode(ctx: ctypes.c_void_p, batch: LlamaBatch) -> int:
     """
     Run the model on *batch*.  Returns 0 on success, 1 if no KV slot available,

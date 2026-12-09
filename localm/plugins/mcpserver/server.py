@@ -1593,10 +1593,13 @@ def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
         protocol_in = _private_stdin()
         server.run_stdio(stdin=protocol_in, stdout=protocol_out)
     finally:
-        _run_shutdown_hooks()
-        unregister_evictor()
-        sys.stdout = protocol_out
-        # Every resident engine, not just the most recent one: freeing one of N
-        # would leave the rest holding VRAM past exit.
-        engines.unload_all()
-        held.discard_all()
+        try:
+            _run_shutdown_hooks()
+            unregister_evictor()
+            # Every resident engine, not just the most recent one: freeing one of N
+            # would leave the rest holding VRAM past exit.
+            engines.unload_all()
+            held.discard_all()
+        finally:
+            # Prints during the shutdown steps above go to stderr.
+            sys.stdout = protocol_out
