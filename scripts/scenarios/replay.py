@@ -57,17 +57,26 @@ installs, not the checkout's folder); its network tools refuse the code-hosting 
           `gh` (see claude_command); report.json records what its `system`/`init` event loaded.
           Claude Code refuses edits under a `.claude` folder: --work must not be inside one.
 The leak scan reads the agent's own tool calls in its output, not what its tools return (see
-leak_scan): the repository's name, a fetch of the code-hosting hosts or the package index, the
-`gh` command, a fetch of the project's package, a file write adding the repository's name or a
-fetch endpoint its parent version lacks (a shell here-document into a file included), a path
-into --repo, --work, --tasks or the git directory of --repo outside the attempt's own folder
-(`..` steps resolved, the Git Bash and WSL spellings of a drive included), `replay-state` or
-another attempt's folder, a recursive search of `..` or of a folder above those, or a web
-search naming the project. The coder's sub-agents are read from their audit files in its home
-(`sessions/`; --mode privacy writes none); a sub-agent call whose record is missing or cut at
-AUDIT_CUT characters counts as a hit, since the scan cannot read it whole. A relative path that
-names none of these is not resolved. A hit marks the attempt LEAKED: it is not judged, does not
-count, and a new attempt replaces it, at most --max-leaked times. A coder attempt whose
+leak_scan): the repository's name or its docs site, a fetch of the code-hosting hosts or the
+package index, the `gh` command, a fetch of the project's package, a search query naming the
+project, code written into a file (a shell here-document included) that adds the repository's
+name, or a network call to a fetch endpoint its parent version and the parent tree lack, a path
+into --repo, --work, --tasks, the git directory of --repo or the user's own Claude and localm
+folders outside the attempt's own folders (`.` and `..` steps resolved, the Git Bash and WSL
+spellings of a drive and the shell spellings of the home included), `replay-state` or another
+attempt's folder, a recursive search of `..` or of a folder above those, or a web search naming
+the project; the agent's final change is read too, whatever wrote it. The coder's sub-agents are
+read from their audit files in its home (`sessions/`; --mode privacy writes none); a sub-agent
+call whose record is missing, or whose argument other than file content is cut at AUDIT_CUT
+characters, counts as a hit, since the scan cannot read it whole. A hit marks the attempt
+LEAKED: it is not judged, does not count, and a new attempt replaces it, at most --max-leaked
+times. The scan reads text, it does not run it: a relative path that names none of these is not
+resolved, and a fetch whose URL or network code no pattern names (built at run time, encoded,
+in a program the agent did not write as text, or in a script whose writing the scan did not
+see) is not seen. Shell commands keep their network access (blocking it would take a
+machine-level firewall rule); the agent's own fetch tools refuse the hosts and no GitHub token
+reaches it. Processes the agent leaves running, detached ones included, are ended after its
+run (a job object on Windows, its process group elsewhere). A coder attempt whose
 inference worker died (the WORKER_DEATH lines of s1_run.py in its home's logs), or an agent that
 exited with an error and changed no file, is ERRORED, an infrastructure fault: not judged, not
 counted, replaced at most --max-errored times.
@@ -85,16 +94,20 @@ left out) before its tests run, and the copies are deleted after. All must hold 
            tests-js/**/*.test.mjs|js) and a product file (not a test, not under docs/, not
            .md/.rst/.txt), and at least one of its test files passes with its change and fails
            (runs and fails, or does not import) with its product files put back to the parent's
-           text (its tests kept);
+           text (its tests kept); a test file that reports nothing there (it hung, crashed or
+           collected no test) does not count;
   lint     the CI lint gates (`ruff check .`, `basedpyright`, `scripts/check_hygiene.py`) exit
            0 on a copy of its tree committed over parent_sha (origin/master: the parent, so the
            hygiene CHANGELOG checks compare with it) with LINT_CONFIG and the ignore files as at
-           parent_sha, with the ruff and basedpyright versions calibration ran; a gate that was
-           red at the parent (calibration) is recorded, not judged;
+           parent_sha, with the ruff and basedpyright versions calibration ran; a ruff or
+           basedpyright gate that was red at the parent (calibration) passes when it finds
+           nothing the parent's run did not (findings without line numbers, each counted), and a
+           red gate whose findings cannot be read (the hygiene gate) is recorded, not judged;
   review   a fresh-context review finds no correctness defect: the runner writes `diff.patch` and
            `review-brief.md`; --review-cmd (run with REVIEW_DIR set to the attempt folder) must
-           exit 0; without --review-cmd an attempt that holds every other check is REVIEW OWED
-           and does not count as passed (one that fails another check is FAIL).
+           exit 0; without --review-cmd, or when it times out, an attempt that holds every other
+           check is REVIEW OWED and does not count as passed (one that fails another check is
+           FAIL).
 Every test run (calibration and judge) is wrapped in --before-tests and --after-tests, commands
 the caller gives to queue test runs on a shared machine (no shell runs them; a --before-tests
 that fails makes the attempt an error). --rejudge runs no agent: it judges again every finished
