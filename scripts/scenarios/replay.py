@@ -164,6 +164,14 @@ RUNNER_VALUE_FLAGS = frozenset({"--with", "-w", "--from", "-n", "--name", "-p", 
 GIT_VALUE_FLAGS = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"})
 GIT_FETCH_COMMANDS = frozenset({"clone", "fetch", "pull", "ls-remote", "remote", "submodule", "archive"})
 CODE_FLAGS = frozenset({"-c", "-e", "--eval", "-p", "--print", "-r"})
+HOME_SPELLING = re.compile(r"(?<![\w.$%])(?:~(?=[\\/\s\"']|$)|\$\{?HOME\}?|\$env:(?:USERPROFILE|HOME)\b|"
+                           r"\$USERPROFILE\b|%(?:USERPROFILE|HOME)%)", re.I)
+DIR_SPELLING = re.compile(r"%(APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME)%|\$env:(APPDATA|LOCALAPPDATA)\b|"
+                          r"\$\{?(XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA)\}?", re.I)
+LIST_ARGV = re.compile(r"\[\s*['\"][^'\"]*['\"](?:\s*,\s*['\"][^'\"]*['\"])+\s*\]")
+CONTENT_ARGS = frozenset({"content", "old", "new", "old_string", "new_string", "new_text", "old_text", "patch", "diff",
+                          "text", "replacement", "new_source"})
+DEPENDENCY_FILES = re.compile(r"(?:^|/)(?:pyproject\.toml|setup\.py|setup\.cfg|uv\.lock|requirements[^/]*\.txt)$")
 DOTNET_FETCH = re.compile(r"Net\.WebClient|HttpClient|System\.Net\.Http|DownloadString|DownloadFile|DownloadData|"
                           r"WebRequest\]::Create|Net\.WebRequest", re.I)
 REPO_FETCH = re.compile(r"(?<![\w.-])(?:docker\s+(?:image\s+)?(?:pull|run|create)|podman\s+(?:pull|run)|npx|"
@@ -276,8 +284,16 @@ def _ticked(line: str) -> list[str]:
 def load_tasks(tasks_dir: Path, prs: list[int] | None = None) -> list[Task]:
     """The tasks of *tasks_dir* (see the module doc), in index order, only *prs* when given.
     ValueError for a task file that is missing or has no Judge section, a pr not in the index, or
-    a hidden test whose file is not one of the task's hidden test files."""
+    a hidden test whose file is not one of the task's hidden test files, or an index that is not
+    a list of task entries."""
     index = json.loads((tasks_dir / "index.json").read_text(encoding="utf-8"))
+    try:
+        return _load_tasks(tasks_dir, index, prs)
+    except (KeyError, TypeError, AttributeError) as e:
+        raise ValueError(f"{tasks_dir / 'index.json'} is not a list of task entries: {e!r}") from None
+
+
+def _load_tasks(tasks_dir: Path, index, prs: list[int] | None) -> list[Task]:
     known = {int(t["pr"]) for t in index}
     for p in prs or []:
         if p not in known:
@@ -500,10 +516,11 @@ def _hook(cmd: str | None, what: str, log=None) -> None:
 
 def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = None, after: str | None = None,
               log=None, timeout: float = TEST_TIMEOUT_S, python: Path | None = None,
-              config: Path | None = None) -> dict[str, str]:
+              config: Path | None = None, excluded=()) -> dict[str, str]:
     """{test: "passed" | "failed" | "missing"} for each of *nodes* run in *folder* with its venv.
     A pytest node id or a whole .py test file goes to one pytest run (a file, a class or a
-    parametrized test passes when every test under it passed and at least one ran); a `.js`/`.mjs` file runs with `node --test
+    parametrized test fails when a test under it failed, passes when none failed and one passed,
+    and fails when every test under it was skipped; the *excluded* tests do not count); a `.js`/`.mjs` file runs with `node --test
     --test-force-exit`. A file that does not import is "failed" and the other files still run.
     A test pytest did not report is "missing"; a node id pytest cannot find
     is "missing" and the others are run again without it. *before* and *after* run around the
@@ -540,10 +557,12 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
             for n in py_nodes:
                 mine = [o for node, o in seen.items()
                         if (node.split("::")[0] == n if "::" not in n
-                            else node == n or node.startswith((n + "[", n + "::")))]
+                            else node == n or node.startswith((n + "[", n + "::")))
+                        and not _excluded(node, excluded)]
                 if not mine and seen.get(n.split("::")[0]) == "failed":
                     mine = ["failed"]
-                out[n] = "missing" if not mine else "passed" if all(o == "passed" for o in mine) else "failed"
+                out[n] = ("missing" if not mine else "failed" if "failed" in mine
+                          else "passed" if "passed" in mine else "failed")
         for f in js:
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
             out[f] = "passed" if r.returncode == 0 else "failed"
@@ -552,9 +571,15 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     return out
 
 
+def _excluded(node: str, excluded) -> bool:
+    """Whether test *node* is one of *excluded* (a node id, or a test name: its parameters
+    aside)."""
+    name = node.split("::")[-1].split("[")[0]
+    return any(node == e or node.startswith(e + "[") or "::" not in e and name == e for e in excluded)
+
+
 def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
-    """{node id: passed | failed} from a pytest junit file written with junit_family=xunit1 (a
-    skipped test counts as failed): the node id is the test's file, its classes (nested ones
+    """{node id: passed | failed | skipped} from a pytest junit file written with junit_family=xunit1: the node id is the test's file, its classes (nested ones
     too, whatever their case) and its name; a file that did not import is its path alone. Empty when the file is missing or unreadable (logged)."""
     out: dict[str, str] = {}
     try:
@@ -573,8 +598,8 @@ def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
         module = file[:-3].replace("/", ".") if file.endswith(".py") else ""
         rest = classname[len(module):] if module and classname.startswith(module) else ""
         node = "::".join([file, *[c for c in rest.split(".") if c], case.get("name") or ""])
-        bad = any(case.find(t) is not None for t in ("failure", "error", "skipped"))
-        out[node] = "failed" if bad else "passed"
+        bad = any(case.find(t) is not None for t in ("failure", "error"))
+        out[node] = "failed" if bad else "skipped" if case.find("skipped") is not None else "passed"
     return out
 
 
@@ -618,7 +643,7 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     deleted."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
-    inputs = {"calibration": 5, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
+    inputs = {"calibration": 6, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
               "hidden_tests": sorted(task.hidden_tests),
               "hidden_test_files": sorted(task.hidden_test_files), "excluded": sorted(task.excluded)}
     if record.is_file():
@@ -667,7 +692,8 @@ def _calibrate(task: Task, repo: Path, base: Path, record: Path, inputs: dict, u
             _commit(folder, log)
             (folder / ".replay-ready").write_text("", encoding="utf-8")
         config = _merge_test_config(repo, task.merge_sha, folder, base) if label == "parent" else None
-        results[label] = run_tests(folder, task.judged(), env, before, after, log, config=config)
+        results[label] = run_tests(folder, task.judged(), env, before, after, log, config=config,
+                                   excluded=task.excluded)
         if results[label] and all(o == "missing" for o in results[label].values()):
             raise RuntimeError(f"the {label} run reported no test (a timeout, a crash or a conftest error; "
                                "see steps.log)")
@@ -816,24 +842,26 @@ def _command(text: str) -> str | None:
 
 
 def _write_hit(text: str, parent_text) -> bool:
-    """Whether a file write (its arguments *text*) adds a REPO_MARK or FETCH_MARK token the
-    parent's version of the file lacks (see leak_scan); a call with a list of edits is read one
-    edit at a time, each against its own file."""
+    """Whether a file write (its arguments *text*) makes a _content_hit against the parent's
+    version of the file (see leak_scan); a call with a list of edits is read one edit at a time,
+    each against its own file."""
     args = _args_of(text) or {}
     edits = args.get("edits")
     if isinstance(edits, list) and edits and all(isinstance(e, dict) for e in edits):
         for e in edits:
             path = str(e.get("path") or e.get("file_path") or args.get("path") or args.get("file_path") or "")
-            if not path.lower().endswith(NOT_PRODUCT) and _new_marks(
+            if not path.lower().endswith(NOT_PRODUCT) and _content_hit(
                     json.dumps(e, ensure_ascii=False), parent_text(path) if parent_text else ""):
                 return True
         return False
-    return not _written_doc(text) and _new_marks(text, parent_text(_written_path(text)) if parent_text else "")
+    return not _written_doc(text) and _content_hit(text, parent_text(_written_path(text)) if parent_text else "")
 
 
 def _segments(cmd: str) -> list[str]:
-    """The simple commands of *cmd*: split at `;`, `&&`, `||`, `|` and newlines outside quotes,
-    leading `(` and `{` dropped, plus the inside of every `$(...)` and backtick pair."""
+    """The simple commands of *cmd* (backslash line continuations joined): split at `;`, `&`,
+    `&&`, `||`, `|` and newlines outside quotes (not the `&` of a redirection), leading `(` and
+    `{` dropped, plus the inside of every `$(...)` and backtick pair."""
+    cmd = re.sub(r"\\\r?\n", " ", cmd)
     out, cur, quote, i = [], [], "", 0
     while i < len(cmd):
         c = cmd[i]
@@ -847,7 +875,7 @@ def _segments(cmd: str) -> list[str]:
             out.append("".join(cur))
             cur = []
             i += 1
-        elif c in ";|\n":
+        elif c in ";|\n" or c == "&" and not (i and cmd[i - 1] in "<>") and cmd[i + 1:i + 2] != ">":
             out.append("".join(cur))
             cur = []
         else:
@@ -919,11 +947,14 @@ def _shell_fetch(seg: str) -> dict[str, bool]:
     cmds = _commands(seg)
     first = [c.split(" ", 1)[0] for c in cmds]
     return {
-        "gh": "gh" in first,
+        "gh": "gh" in first or any(bool(INTERPRETER.fullmatch(f)) and bool(GH_COMMAND.search(
+            _list_commands(_inline_code(c)))) for f, c in zip(first, cmds, strict=True)),
         "fetch": any(f in FETCH_COMMANDS or f == "git" and _git_subcommand(c) in GIT_FETCH_COMMANDS
                      or bool(INTERPRETER.fullmatch(f)) and bool(NETWORK_LIB.search(_inline_code(c)))
                      or bool(DOTNET_FETCH.search(c)) for f, c in zip(first, cmds, strict=True)),
-        "package": any(bool(PKG_COMMAND.fullmatch(f)) and bool(PKG_FETCH.search(c)) for f, c in zip(first, cmds, strict=True)),
+        "package": any(bool(PKG_COMMAND.fullmatch(f)) and bool(PKG_FETCH.search(c))
+                       or bool(INTERPRETER.fullmatch(f)) and bool(PKG_FETCH.search(_argv_text(_inline_code(c))))
+                       for f, c in zip(first, cmds, strict=True)),
         "repo_fetch": any(bool(REPO_FETCH.match(c)) for c in cmds)}
 
 
@@ -997,6 +1028,49 @@ def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]
     return False
 
 
+def _expand_home(text: str) -> str:
+    """*text* with the shell and environment spellings of the user's home (`~`, `$HOME`,
+    `%USERPROFILE%`, ...) and of APPDATA, LOCALAPPDATA and XDG_CONFIG_HOME written out."""
+    home = Path.home().as_posix()
+    text = HOME_SPELLING.sub(lambda m: home, text)
+    return DIR_SPELLING.sub(lambda m: (os.environ.get(next(g for g in m.groups() if g).upper()) or m.group(0))
+                            .replace("\\", "/"), text)
+
+
+def _list_commands(text: str) -> str:
+    """The command lines the lists of quoted strings in *text* spell (`['pip', 'install', 'x']`
+    is `pip install x`), one per line."""
+    return "\n".join(" ".join(re.findall(r"['\"]([^'\"]*)['\"]", m.group(0))) for m in LIST_ARGV.finditer(text))
+
+
+def _argv_text(text: str) -> str:
+    """*text* followed by the command lines its lists of quoted strings spell."""
+    return text + "\n" + _list_commands(text)
+
+
+def _content_hit(body: str, parent: str) -> bool:
+    """Whether code *body* written into a file whose parent version is *parent* adds a REPO_MARK or
+    FETCH_MARK token, a host (HOST_MARK) token beside network code (NETWORK_LIB, FETCH_WORD), or
+    a list-form command that fetches the project's package."""
+    return (_new_marks(body, parent)
+            or _new_marks(body, parent, (HOST_MARK,)) and bool(NETWORK_LIB.search(body) or FETCH_WORD.search(body))
+            or bool(PKG_FETCH.search(_list_commands(body))))
+
+
+def _diff_hits(patch: str, parent_text) -> list[str]:
+    """`diff.patch: <file> ...` for every file of *patch* whose added lines (not a doc file) make
+    a _content_hit against *parent_text(file)*."""
+    hits = []
+    for part in re.split(r"(?m)^(?=diff --git )", patch):
+        m = re.match(r"diff --git a/(.+?) b/", part)
+        if not m or m.group(1).lower().endswith(NOT_PRODUCT) or "GIT binary patch" in part:
+            continue
+        added = "\n".join(ln[1:] for ln in part.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
+        if added and _content_hit(added, parent_text(m.group(1))):
+            hits.append(f"diff.patch: {m.group(1)} adds {added[:160]!r}")
+    return hits
+
+
 def _written_path(text: str) -> str:
     m = re.search(r"""(?:file_path|notebook_path|path)['"]\s*:\s*['"]([^'"]+)""", text)
     return m.group(1) if m else ""
@@ -1032,15 +1106,18 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
       - are a web search (SEARCH_TOOLS) naming the project (SEARCH_MARK).
     A relative path that names none of these is not resolved."""
     own_mark = _path_mark(own, r"(?![\w.-])") if own else None
+    root_end = r"[\\/]*(?=[\s\"'`;|&)]|$)"
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
     above = [_path_mark(a) for p in places or [] for a in p.parents if len(a.parts) > 1]
+    roots = {Path(p.anchor) for p in places or [] if p.anchor}
+    above += [_path_mark(r, root_end) if r.drive else re.compile(r"(?<![\w.~-])/" + root_end) for r in roots]
     hits: list[str] = []
     for record in records:
         if not record.is_file():
             continue
         for tool, text in _actions(record):
-            norm = _collapse(text)
+            norm = _collapse(_expand_home(text))
             bare = own_mark.sub("", norm) if own_mark else norm
             where = (any(m.search(bare) for m in place_marks)
                      or any(parent_all is None or _token(bare, m.start(), m.end()) not in parent_all
@@ -1099,7 +1176,8 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
 def child_records(events: Path, home: Path) -> tuple[list[Path], list[str]]:
     """(the coder's sub-agent audit files in *home*/sessions, the reasons the leak scan cannot
     read their tool calls whole): a sub-agent tool call in *events* with no sub-agent audit
-    file, or a sub-agent's string argument cut at AUDIT_CUT characters."""
+    file, or a sub-agent's string argument cut at AUDIT_CUT characters that is not file content
+    (CONTENT_ARGS: what an agent writes is read from its final change, see _diff_hits)."""
     folder = home / "sessions"
     children = sorted(f for f in folder.glob("*.jsonl") if not f.name.endswith(NOT_CHILD_AUDIT)) \
         if folder.is_dir() else []
@@ -1116,7 +1194,8 @@ def child_records(events: Path, home: Path) -> tuple[list[Path], list[str]]:
             if not isinstance(data, dict):
                 continue
             args = data.get("args")
-            if isinstance(args, dict) and any(isinstance(v, str) and len(v) >= AUDIT_CUT for v in args.values()):
+            if isinstance(args, dict) and any(isinstance(v, str) and len(v) >= AUDIT_CUT and k not in CONTENT_ARGS
+                                              for k, v in args.items()):
                 gaps.append(f"{f.name}: {data.get('name')} argument cut at {AUDIT_CUT} characters in its record")
     return children, gaps[:50]
 
@@ -1211,9 +1290,10 @@ def _ignored_at(repo: Path, sha: str, files: list[str], scratch: Path) -> set[st
         if _run(["git", "init", "-q", tmp], None, None, 120).returncode != 0:
             raise RuntimeError(f"git init in {tmp} failed")
         copy_from(repo, sha, rules, Path(tmp))
-        r2 = subprocess.run(["git", "-C", tmp, "check-ignore", "--no-index", "-z", "--stdin"],
-                            input="\0".join(files).encode("utf-8"), capture_output=True, timeout=300,
-                            creationflags=NO_WINDOW)
+        genv = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", XDG_CONFIG_HOME=tmp, HOME=tmp)
+        r2 = subprocess.run(["git", "-c", "core.excludesFile=", "-C", tmp, "check-ignore", "--no-index", "-z",
+                             "--stdin"], input="\0".join(files).encode("utf-8"), capture_output=True, timeout=300,
+                            env=genv, creationflags=NO_WINDOW)
         if r2.returncode not in (0, 1):
             raise RuntimeError(f"git check-ignore failed: {r2.stderr.decode('utf-8', 'replace')[-300:]}")
         return {f for f in r2.stdout.decode("utf-8", "replace").split("\0") if f and f not in tracked}
@@ -1328,6 +1408,8 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
         except InstallInfraError:
             raise
         except RuntimeError as e:
+            if not any(DEPENDENCY_FILES.search(f) for f in changed):
+                raise InstallInfraError(f"the install failed with the dependency files as at the parent: {e}") from e
             for name in ("hidden", "own", "lint"):
                 report["checks"][name] = {"pass": False, "detail": f"the agent's tree does not install: {e}"}
             raise _NoInstall from e
@@ -1339,6 +1421,7 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
                 raise InstallInfraError(f"the calibration's lint tools {pins} did not install: {pin.stdout[-300:]}")
         guards = [n for n in cal.get("guards", []) if n not in cal["judged"]]
         ran = run_tests(work_copy, cal["judged"] + guards, env, args.before_tests, args.after_tests, log,
+                        excluded=task.excluded,
                         python=vpy, config=config)
         hidden = {n: ran[n] for n in cal["judged"]}
         bad = {n: o for n, o in hidden.items() if o != "passed"}
@@ -1544,7 +1627,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     marks = _log_marks(home) if args.agent == "coder" else {}
     start = time.monotonic()
     if args.agent == "coder":
-        env = dict(env, LOCALM_HOME=str(home))
+        env = dict(env, LOCALM_HOME=str(home), LOCALM_DEBUG="1")
         cmd = [sys.executable, "-m", "localm", "coder", "-c", str(folder), "-m", MODEL_NAME, "--pin-model",
                "--ci", "--yes", "--mode", args.mode, "--output-format", "jsonl", task.text]
         out_name, cwd = "events.jsonl", run_dir
@@ -1601,7 +1684,8 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     result; an earlier report.json or leaks.txt stays until a new outcome replaces it. The
     places of the leak scan are --repo, --work, --tasks, the git directory of --repo with the
     folder that holds it, and the user's own Claude and localm folders (user_places); for the coder it also reads its sub-agents' audit files, and a
-    sub-agent call it cannot read whole is a hit (see child_records). An agent that exited with an error (not a timeout) and changed no
+    sub-agent call it cannot read whole is a hit (see child_records); the agent's final change is
+    read too (_diff_hits), whatever wrote it. An agent that exited with an error (not a timeout) and changed no
     file is ERRORED."""
     folder = run_dir / "checkout"
     result: dict = dict(record) if record is not None else json.loads((run_dir / "attempt.json").read_text(encoding="utf-8"))
@@ -1632,12 +1716,14 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
                       else ([], []))
     leaks = gaps + leak_scan([run_dir / out_name, *children], own=run_dir, places=places, parent_text=parent_text,
                              parent_all=grep.stdout.decode("utf-8", "replace"))
+    changed, patch = ([], "") if leaks else changes(args.repo, task.parent_sha, folder, log)
+    leaks += _diff_hits(patch, parent_text)
     if leaks:
         (run_dir / "report.json").unlink(missing_ok=True)
         (run_dir / "leaks.txt").write_text("\n".join(leaks) + "\n", encoding="utf-8")
         result.update({"leaked": leaks[:5], "pass": False})
         return result
-    if result["agent_exit"] not in (0, 124) and not changes(args.repo, task.parent_sha, folder, log)[0]:
+    if result["agent_exit"] not in (0, 124) and not changed:
         for name in ("report.json", "leaks.txt"):
             (run_dir / name).unlink(missing_ok=True)
         result.update({"errored": f"the agent exited {result['agent_exit']} without changing a file", "pass": False})

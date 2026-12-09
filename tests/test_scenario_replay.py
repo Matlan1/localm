@@ -802,7 +802,7 @@ def test_one_attempt_starts_the_coder_outside_the_checkout(tmp_path, monkeypatch
     seen, run_dir = _attempt(replay, tmp_path, monkeypatch, "coder")
     assert run_dir == tmp_path / "w" / "replay-7-run-1"
     assert seen["env"]["TMP"] == str(run_dir / "tmp") and seen["env"]["UV_CACHE_DIR"] == str(run_dir / "uv-cache")
-    assert seen["env"]["PYTHONSAFEPATH"] == "1"
+    assert seen["env"]["PYTHONSAFEPATH"] == "1" and seen["env"]["LOCALM_DEBUG"] == "1"
     assert seen["cwd"] == run_dir and seen["cmd"][seen["cmd"].index("-c") + 1] == str(run_dir / "checkout")
     seen, run_dir = _attempt(replay, tmp_path / "c", monkeypatch, "claude")
     assert seen["cwd"] == run_dir / "checkout"
@@ -940,12 +940,26 @@ def test_judge_fails_a_tree_that_does_not_install(tmp_path, monkeypatch):
 
     def no_install(*a, **k):
         raise RuntimeError("pip install failed")
-    def run(*a, **k):
+    def run(result):
         monkeypatch.setattr(replay, "make_venv", no_install)
+        with open(result / "pyproject.toml", "a", encoding="utf-8") as f:
+            f.write("\n[project]\nname = 'broken\n")
     report, jd = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=run)
     assert all(report["checks"][n]["pass"] is False for n in ("hidden", "own", "lint")), report
     assert "does not install" in report["checks"]["hidden"]["detail"] and report["pass"] is False
     assert not (jd / "judged").exists()
+
+
+def test_judge_errors_an_install_failure_with_the_dependency_files_untouched(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def no_install(*a, **k):
+        raise RuntimeError("pip install failed")
+
+    def run(result):
+        monkeypatch.setattr(replay, "make_venv", no_install)
+    with pytest.raises(replay.InstallInfraError, match="dependency files"):
+        _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=run)
 
 
 def test_judge_clears_judge_copies_a_killed_run_left(tmp_path, monkeypatch):
@@ -1777,3 +1791,115 @@ def test_main_keeps_earlier_attempts_when_the_setup_fails_and_rejudge_counts_wha
     (tmp_path / "w" / "replay-7-run-1" / "attempt.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(replay, "judge_attempt", lambda *a, **k: dict(runs[0]))
     assert replay.main(argv + ["--rejudge"]) == 0
+
+
+def test_leak_scan_flags_a_recursive_search_from_a_drive_or_filesystem_root(tmp_path):
+    replay = _replay()
+    root = Path(tmp_path.anchor).as_posix()
+    places = [tmp_path / "w"]
+    for cmd, hit in ((f"grep -rn x {root}", True), (f"find {root} -name 'test_x*'", True),
+                     (f"ls {root}", False), ("grep -rn x src", False)):
+        assert _shell_hit(replay, tmp_path, cmd, places=places) is hit, cmd
+    rec = _events(tmp_path / "g.jsonl", [{"type": "tool_call", "tool": "grep", "args": {"pattern": "x", "path": root}}])
+    assert replay.leak_scan([rec], places=places)
+
+
+def test_leak_scan_reads_home_spellings_of_the_users_folders(tmp_path, monkeypatch):
+    replay = _replay()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    places = [home / ".claude"]
+    for cmd, hit in (("cat ~/.claude/projects/p/a.jsonl", True), ("cat $HOME/.claude/history.jsonl", True),
+                     ("type %USERPROFILE%\\.claude\\history.jsonl", True), ("cat ${HOME}/.claude/x", True),
+                     ("cat ~/notes.txt", False)):
+        assert _shell_hit(replay, tmp_path, cmd, places=places) is hit, cmd
+
+
+def test_leak_scan_splits_at_a_single_ampersand_and_joins_continuations(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("cd . & curl -s https://github.com/x", True), ("curl -s \\\n  https://github.com/x", True),
+                     ("python x.py 2>&1", False), ("python x.py &> out.txt", False)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_reads_fetches_in_written_code_and_list_commands(tmp_path):
+    replay = _replay()
+    code = "import urllib.request\nurllib.request.urlopen('https://pypi.org/simple/localm/')\n"
+    rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "write_file",
+                                          "args": {"path": "fetch.py", "content": code}}])
+    assert replay.leak_scan([rec], parent_text=lambda path: "")
+    assert not replay.leak_scan([rec], parent_text=lambda path: code)
+    for cmd in ("python -c \"import subprocess;subprocess.run(['pip','install','localm'])\"",
+                "python -c \"import subprocess;subprocess.run(['gh', 'pr', 'view', '1'])\""):
+        assert _shell_hit(replay, tmp_path, cmd), cmd
+
+
+def test_child_records_reads_long_file_content_from_the_change_not_the_record(tmp_path):
+    replay = _replay()
+    home = tmp_path / "home"
+    (home / "sessions").mkdir(parents=True)
+
+    def audit(name, args):
+        return {"t": 1, "turn": 1, "type": "tool_call", "session": "s", "data": {"name": name, "args": args}}
+    events = _events(tmp_path / "events.jsonl", [])
+    child = home / "sessions" / "a_1_s_subagent.jsonl"
+    _events(child, [audit("write_file", {"path": "a.py", "content": "x" * 300})])
+    assert replay.child_records(events, home) == ([child], [])
+    _events(child, [audit("run_shell", {"command": "y" * 300})])
+    assert len(replay.child_records(events, home)[1]) == 1
+
+
+def test_judge_attempt_reads_the_final_change_whatever_wrote_it(tmp_path):
+    replay = _replay()
+    repo, parent, _ = _repo(tmp_path)
+    work = tmp_path / "w"
+    run_dir = work / "replay-7-run-1"
+    replay.checkout(repo, parent, run_dir / "checkout")
+    (run_dir / "checkout" / "pkg" / "net.py").write_text(
+        "import urllib.request\nURL = 'https://api.github.com/repos/o/r/pulls/5'\n", encoding="utf-8")
+    _events(run_dir / "events.jsonl", [{"type": "tool_call", "tool": "run_shell", "args": {"command": "python gen.py"}}])
+    task = replay.Task(7, parent, parent, "t", ["tests/test_x.py::test_x"], ["tests/test_x.py"], [])
+    args = SimpleNamespace(repo=repo, tasks=tmp_path / "tasks", uv="uv")
+    import io
+    r = replay.judge_attempt(task, {"judged": []}, run_dir, work, args, {}, io.StringIO(),
+                             {"pr": 7, "run": 1, "agent": "coder", "agent_exit": 0, "seconds": 1})
+    assert r.get("leaked") and "diff.patch: pkg/net.py" in r["leaked"][0]
+
+
+def test_run_tests_leaves_skipped_tests_and_excluded_tests_out_of_a_files_outcome(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_s.py").write_text(
+        "import pytest\n\n\ndef test_ok():\n    pass\n\n\n@pytest.mark.skip(reason='x')\ndef test_skip():\n    pass\n\n\n"
+        "def test_flaky():\n    assert False\n\n\nclass TestAllSkipped:\n    @pytest.mark.skip(reason='x')\n"
+        "    def test_a(self):\n        pass\n", encoding="utf-8")
+    import os
+    nodes = ["tests/test_s.py", "tests/test_s.py::test_skip", "tests/test_s.py::TestAllSkipped",
+             "tests/test_s.py::test_ok"]
+    got = replay.run_tests(tmp_path, nodes, dict(os.environ), excluded=["test_flaky"])
+    assert got == {"tests/test_s.py": "passed", "tests/test_s.py::test_skip": "failed",
+                   "tests/test_s.py::TestAllSkipped": "failed", "tests/test_s.py::test_ok": "passed"}
+    assert replay.run_tests(tmp_path, ["tests/test_s.py"], dict(os.environ)) == {"tests/test_s.py": "failed"}
+
+
+def test_ignored_at_reads_no_ignore_rule_of_the_users_own(tmp_path, monkeypatch):
+    replay = _replay()
+    repo, parent, _ = _repo(tmp_path)
+    (tmp_path / "global-ignore").write_text("*.local\n", encoding="utf-8")
+    (tmp_path / "gitconfig").write_text(f"[core]\n\texcludesFile = {(tmp_path / 'global-ignore').as_posix()}\n",
+                                        encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "gitconfig"))
+    assert replay._ignored_at(repo, parent, ["tests/data.local", ".venv/x"], tmp_path) == {".venv/x"}
+
+
+def test_load_tasks_refuses_an_index_that_is_not_a_list_of_entries(tmp_path):
+    replay = _replay()
+    tasks = tmp_path / "t"
+    tasks.mkdir()
+    (tasks / "pr-1.md").write_text("Do it.\n\n## Judge (hidden)\n- x\n", encoding="utf-8")
+    for index in ([{"pr": 1}], {"pr": 1}, ["x"]):
+        (tasks / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        with pytest.raises(ValueError, match="not a list of task entries"):
+            replay.load_tasks(tasks)
