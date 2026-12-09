@@ -949,28 +949,89 @@ def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
     return cmd + args
 
 
-def _detect_test_runner(cwd: Path) -> list[str]:
-    """Return the command list for the most appropriate test runner in *cwd*.
+_PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
+                         "tox.ini", "pytest.ini", "conftest.py")
 
-    Always returns a command (pytest is the fallback), so callers that want
-    positive evidence of a runnable check must gate separately - the verify
-    oracle does exactly that in ``verify._has_project_check``. When a runner is
-    not on PATH the bare name is kept, so the caller's "runner not found"
-    message names something the user recognises."""
-    if (cwd / "Cargo.toml").exists():
-        return [resolve_runner("cargo") or "cargo", "test", "--color=never"]
-    if (cwd / "go.mod").exists():
-        return [resolve_runner("go") or "go", "test", "./..."]
-    if (cwd / "package.json").exists():
-        lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _js_test_command(cwd, lock)
-    kind = _python_runner_kind(cwd)
+
+def _is_python_project(cwd: Path) -> bool:
+    """True when *cwd* holds a Python project: a Python packaging or test file,
+    or a ``.py`` file in the folder itself or its ``src``, ``tests`` or
+    ``test`` folder."""
+    if any((cwd / name).is_file() for name in _PYTHON_PROJECT_FILES):
+        return True
+    for sub in ("", "src", "tests", "test"):
+        folder = cwd / sub if sub else cwd
+        try:
+            if folder.is_dir() and any(e.suffix == ".py" for e in folder.iterdir()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _no_runner_message(cwd: Path) -> str:
+    return ("No test runner was recognised for this project (looked for Cargo.toml, "
+            "go.mod, package.json, pom.xml, build.gradle, a .NET project, "
+            "CMakeLists.txt, meson.build, a Makefile test or check target, and "
+            "Python files). Run the project's own test command with run_shell, or "
+            "set `verify` in .localcoder/config.toml.")
+
+
+def _detect_test(cwd: Path) -> tuple[str, object]:
+    """The project's test run as ``(kind, value)``.
+
+    *kind* is ``cargo``, ``go``, ``js`` or ``python`` with an argv list,
+    ``plan`` with a ``testrunners.TestPlan``, ``blocked`` with a message (the
+    project's build tool is recognised but its tests cannot run as it is), or
+    ``none`` with a message (nothing recognised). The user's language choice
+    decides which kinds are tried first (``testrunners.preferred_order``)."""
+    from ..testrunners import NotRunnable, build_plan, preferred_order, present_kinds
+    build = present_kinds(cwd)
+    for kind in preferred_order(cwd):
+        if kind == "cargo" and (cwd / "Cargo.toml").exists():
+            return kind, [resolve_runner("cargo") or "cargo", "test", "--color=never"]
+        if kind == "go" and (cwd / "go.mod").exists():
+            return kind, [resolve_runner("go") or "go", "test", "./..."]
+        if kind == "js" and (cwd / "package.json").exists():
+            lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
+            return kind, _js_test_command(cwd, lock)
+        if kind in build:
+            try:
+                return "plan", build_plan(kind, cwd)
+            except NotRunnable as e:
+                return "blocked", str(e)
+        if kind == "python" and _is_python_project(cwd):
+            return kind, _python_test_command(cwd)
+    return "none", _no_runner_message(cwd)
+
+
+def _python_test_command(cwd: Path) -> list[str]:
+    runner = _python_runner_kind(cwd)
     pytest_python = find_project_python(cwd).python
-    if kind == "unittest" or (kind == "either" and pytest_python is None):
+    if runner == "unittest" or (runner == "either" and pytest_python is None):
         unittest_python = find_any_python(cwd).python
         if unittest_python is not None:
             return _unittest_command(unittest_python)
     return _pytest_command(pytest_python or sys.executable)
+
+
+def _detect_test_runner(cwd: Path):
+    """The command for the most appropriate test runner in *cwd*: an argv list,
+    a command string for the platform shell (a build-tool plan of several steps,
+    joined with ``&&``), or None when no runner is recognised or the
+    recognised one cannot run (see :func:`_detect_test`).
+
+    Callers that want positive evidence of a runnable check gate separately -
+    the verify oracle does exactly that in ``verify._has_project_check``. When a
+    runner is not on PATH the bare name is kept, so the caller's "runner not
+    found" message names something the user recognises."""
+    kind, value = _detect_test(cwd)
+    if kind == "plan":
+        from ..testrunners import plan_as_command
+        return plan_as_command(value)
+    if kind in ("none", "blocked"):
+        return None
+    return value
 
 
 def _pytest_command(python: str) -> list[str]:
@@ -1118,6 +1179,61 @@ def _runner_label(cmd: list[str]) -> str:
     return name
 
 
+_BUILD_RUNNERS = {"maven": "maven", "gradle": "gradle", "dotnet": "dotnet",
+                  "ctest": "cmake", "cmake": "cmake", "meson": "meson", "make": "make"}
+
+
+def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult:
+    """Run a build-tool ``TestPlan``: its steps in order, stopping at the first
+    that fails; *extra_args* go to the last (test) step. A *path* other than
+    the whole project is refused with the runner's own way to pick tests."""
+    from ..testrunners import FILTER_HINTS, run_env
+    if path and path not in (".", "./"):
+        return ToolResult.error(
+            f"{plan.runner} does not take a path. To run part of the tests, use "
+            f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
+    env = run_env(plan)
+    outputs: list[str] = []
+    status = "passed"
+    ok = True
+    last = len(plan.steps) - 1
+    for index, (label, argv) in enumerate(plan.steps):
+        cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
+        result = run_subprocess(cmd, cwd, timeout=plan.timeout, env=env, cancel=cancel)
+        if result.not_found:
+            return ToolResult.error(f"{label} step: {cmd[0]} was not found. Make sure "
+                                    "it is installed and on PATH.")
+        if result.cancelled:
+            return ToolResult.error(f"Test run killed during the {label} step: the run "
+                                    f"was stopped or cancelled{_partial_on_timeout(result)}")
+        if result.timed_out:
+            return ToolResult.error(
+                f"The {label} step timed out after {plan.timeout:g}s"
+                f"{_partial_on_timeout(result)}. Run the command with run_shell and a "
+                "longer timeout if it needs more time.")
+        if result.error is not None:
+            return ToolResult.error(result.error)
+        text = "\n".join(s for s in (result.stdout, result.stderr) if s).strip()
+        outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
+        if result.returncode != 0:
+            ok = False
+            status = (f"{label} failed (exit {result.returncode})" if index != last
+                      else f"failed (exit {result.returncode})")
+            break
+        if index == last and plan.runner == "ctest" and "No tests were found" in text:
+            status = "no tests found"
+    output, trunc = _truncate("\n\n".join(outputs))
+    note = f"\n<note>{plan.note}</note>" if plan.note else ""
+    return ToolResult(
+        ok=ok,
+        output=f"<runner>{plan.runner}</runner>\n<status>{status}</status>{note}\n"
+               f"<output>\n{output}\n</output>",
+        summary=f"tests {status}",
+        truncated=trunc,
+        tests_ran=status == "passed",
+    )
+
+
 def tool_run_tests(
     cwd: Path,
     runner: str = "auto",
@@ -1131,16 +1247,30 @@ def tool_run_tests(
     Parameters
     ----------
     runner:
-        ``auto`` (default) detects from project files; or specify
-        ``pytest``, ``unittest``, ``cargo``, ``go``, ``npm``, ``yarn`` explicitly.
+        ``auto`` (default) detects from project files, the user's language
+        choice first; or specify ``pytest``, ``unittest``, ``cargo``, ``go``,
+        ``npm``, ``yarn``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
+        ``meson`` or ``make`` explicitly.
     path:
         Subdirectory or file to limit the test run (default: whole project).
     extra_args:
         Additional arguments appended verbatim to the test command (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
     """
+    if runner in _BUILD_RUNNERS:
+        from ..testrunners import NotRunnable, build_plan
+        try:
+            plan = build_plan(_BUILD_RUNNERS[runner], cwd)
+        except NotRunnable as e:
+            return ToolResult.error(str(e))
+        return _run_plan(cwd, plan, path, extra_args, _cancel)
     if runner == "auto":
-        cmd = _detect_test_runner(cwd)
+        kind, value = _detect_test(cwd)
+        if kind in ("none", "blocked"):
+            return ToolResult.error(str(value))
+        if kind == "plan":
+            return _run_plan(cwd, value, path, extra_args, _cancel)
+        cmd = value
         if _is_python_pytest(cmd):
             python = find_project_python(cwd)
             if python.python is None:
@@ -1166,8 +1296,8 @@ def tool_run_tests(
         cmd = _js_test_command(cwd, runner)
     else:
         return ToolResult.error(
-            f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, yarn"
-        )
+            f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
+            "yarn, maven, gradle, dotnet, ctest, meson, make")
 
     caller_args: list[str] = []
     if _is_python_unittest(cmd):

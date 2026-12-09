@@ -11,6 +11,12 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+### Added
+
+- **The coder knows the project's language and version.** It reads them from the project's files (pyproject `requires-python`, `.python-version`, a project venv, pom.xml, build.gradle, CMakeLists.txt, meson.build, csproj, package.json, tsconfig.json, go.mod, Cargo.toml), tells the model, and uses them for its syntax check and test runner. Set them with `localm coder --language python@3.13`, the Language field in the GUI coder setup, the MCP `language` parameter, or `language` in `.localcoder/config.toml`.
+- Coder: `--toolchain LANG=PATH`, the GUI interpreter field with a browse button, the MCP `toolchains` parameter and a trusted project's `[toolchains]` table name the interpreter or compiler to use; its version is read from the program. When the project's Python version is not installed, the coder says it could not check against it and offers to install it with uv (only with your yes, and only when downloads are allowed).
+- Coder: Java, C, C++, C#, TypeScript, JavaScript, Go and Rust files get a syntax note after an edit (tree-sitter, or `gofmt`/`rustfmt` when installed); the note never refuses a change.
+
 ### Fixed
 
 - **The coder can repair a file full of the same syntax error.** After an edit it now shows the lines it changed as they read now, so the model's next edit does not copy text its own edit already replaced; an edit whose text is not in the file names the line that differs and the file's line; a file rewritten with an error it already had is no longer told it did not cause it; and the syntax note counts every line that does not parse. When a Python file has lost the dots between names on many lines (`self root title(...)` for `self.root.title(...)`), reading or writing it offers one `search_replace` call that puts them back, offered only when the file parses after it (checked on a copy) and never touching text inside strings. A `search_replace` now shows the lines it changed and what in the file still does not parse.
@@ -23,6 +29,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **Adding a large folder to a Knowledge collection no longer freezes the GUI.** The page wrote the whole job log again for every streamed line, which froze the tab for minutes on a folder of thousands of files; it now writes at most once per frame, keeps the last 500 lines on screen, and shows how many files of the total are done.
 - Adding a folder to a Knowledge collection reports files with no text to index (binary files such as `.opus`, unsupported formats, empty files such as `__init__.py`) as skipped, counted by reason, instead of as failures that each listed every supported type. A file that could not be read is still a failure, and `localm rag add` no longer exits with an error when files were only skipped.
 - Indexing images into a Knowledge collection uses an installed vision model when the loaded chat model cannot read images, also when loading the vision model unloads the chat model; the job log says which model described the images and what loading it cost, and the chat model stays the one chat uses. With no vision model installed the message says so. API clients can ask for the same with `route_without_asking` on `/v1/chat/completions`.
+- **The coder no longer refuses correct edits in projects on a newer Python than localm's own.** It checked `.py` files with localm's Python 3.12, so valid Python 3.14 code (`except A, B:`, t-strings) was refused as a syntax error and reported as broken on every read, while code too new for an older project passed. Python files are now checked by an interpreter of the project's version.
+- `run_tests` in a Java, C, C++ or .NET project no longer runs pytest: it runs Maven, Gradle, `dotnet test`, CMake/ctest, meson or `make test`, and a project with no recognised runner gets that answer instead of a pytest run.
 
 ## [0.3.5] - 2026-12-03
 

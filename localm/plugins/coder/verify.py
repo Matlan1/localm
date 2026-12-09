@@ -226,25 +226,31 @@ def detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
 def _has_project_check(cwd: Path) -> bool:
     """Positive evidence that *cwd* has a RUNNABLE test setup.
 
-    The branch ORDER mirrors ``_detect_test_runner`` exactly, so whichever branch
-    accepts here is the same one that will pick the command. Any change to that
-    function's precedence must be mirrored here.
+    Asks the same detection ``_detect_test_runner`` uses (``tools.shell._detect_test``),
+    so whichever runner is accepted here is the one whose command is run.
 
     Runnable, not merely present: a project file proves the project's SHAPE, not
     that its runner is installed. A check that cannot run is not a check, so the
-    answer is no oracle rather than one that returns 125 on every gated turn."""
-    if (cwd / "Cargo.toml").is_file():
-        # `cargo test` also compiles, so it is never vacuous.
-        return _runner_available("cargo")
-    if (cwd / "go.mod").is_file():
-        return _runner_available("go")     # likewise `go test ./...`
-    if (cwd / "package.json").is_file():
-        # .exists(), not .is_file(), to match _detect_test_runner's own
-        # yarn.lock test exactly: the runner checked here has to be the runner
-        # that will be picked there.
+    answer is no oracle rather than one that returns 125 on every gated turn. A
+    build-tool project whose run would first have to configure a new build
+    folder is not a check either (the oracle runs every gated turn)."""
+    from .tools.shell import _detect_test
+    kind, value = _detect_test(cwd)
+    if kind in ("cargo", "go"):
+        # `cargo test` and `go test ./...` also compile, so they are never vacuous.
+        return _runner_available(kind)
+    if kind == "js":
         lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
         return _npm_has_test_script(cwd) and _runner_available(lock)
-    return _has_python_tests(cwd) and _project_pytest_available(cwd)
+    if kind == "python":
+        return _has_python_tests(cwd) and _project_pytest_available(cwd)
+    if kind == "plan":
+        if value.fresh:
+            _log_no_oracle("%s needs a build folder configured first" % value.runner)
+            return False
+        return True
+    _log_no_oracle(str(value))
+    return False
 
 
 def _runner_available(name: str) -> bool:
@@ -271,14 +277,21 @@ def _project_pytest_available(cwd: Path) -> bool:
 
 
 def no_check_reason(cwd: Path) -> Optional[str]:
-    """Why a project that HAS a Python test setup gets no automatic check, or
-    None when that is not the reason (no setup, another language, or a check
-    was found).
+    """Why a project that HAS a test setup gets no automatic check, or None
+    when that is not the reason (no setup, or a check was found): a build tool
+    that cannot run, a build folder not configured yet, or no Python that can
+    run the project's pytest.
 
     Lets a "no check found" message say what to fix instead of implying the
     test setup itself is missing."""
-    if (cwd / "Cargo.toml").is_file() or (cwd / "go.mod").is_file() \
-            or (cwd / "package.json").is_file():
+    from .tools.shell import _detect_test
+    kind, value = _detect_test(cwd)
+    if kind == "blocked":
+        return str(value)
+    if kind == "plan" and value.fresh:
+        return (f"the {value.runner} project has no configured build folder yet; "
+                "run_tests configures one into build/ on its first run")
+    if kind != "python":
         return None
     if not _has_python_tests(cwd):
         return None

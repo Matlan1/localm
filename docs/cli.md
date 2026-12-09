@@ -940,6 +940,7 @@ localm coder doctor --model mymodel                       # check the model serv
 - `--estimate` plans only and exits (it needs a TASK, and refuses without one before it attaches to a server); `--patch-mode FILE` captures all file writes as a unified diff written to FILE (`-` for stdout); `--native-tools` uses the OpenAI-compatible tools API (automatic for `--online` and `--anthropic`).
 - `--mode privacy|log|full` (default: the project's `.localcoder/config.toml` `mode`, then the `coder_mode` or `mode` setting, else `full`; see [docs/privacy.md](privacy.md)); `--output-format text|json|jsonl` for non-interactive runs; `-r/--resume [ID]` resumes the last saved session or the one named by ID. A run that ended normally is kept as a finished session, so `localm coder "also add X" --resume` continues that conversation (the next message goes into it), and an interrupted run resumes where it stopped; `/sessions` marks each as finished or interrupted. A project keeps its five most recent finished sessions (a session open in the GUI is never removed), and interrupted ones stay until resumed or deleted. A run without `--resume` always starts a new conversation. In `privacy` mode nothing is saved, so there is nothing to resume.
 - `--output-format jsonl` writes each agent event (`tool_call`, `tool_result`, `token`, `turn`, `info`, ...) to stdout as one JSON object per line as it happens (a sub-agent's events too, each with an `"agent"` key naming it: `"reviewer"`, or `"reviewer/helper"` for a sub-agent of a sub-agent), then a closing `{"type": "final", "success", "response", "turns", "total_tokens", "denied"}` line; everything else the CLI prints goes to stderr, and so it does for `--output-format json`, whose stdout is exactly the one result document. `jsonl` needs a TASK.
+- `--language NAME[@VERSION]` sets the project's language and version (`python@3.13`, `cpp@20`, `java@17`, `rust@2021`; repeatable for a mixed project) and `--toolchain LANG=PATH` the interpreter or compiler to use for one (`python=/usr/bin/python3.13`; repeatable). See [Project language and version](#project-language-and-version) below.
 - `localm coder doctor` (also `/doctor` in a session) checks the model server is reachable and accepts the key, which tool-call protocol the session uses (native tools API, or XML calls the server holds to a grammar once a call opens), the context window against the repo map, the git state, whether the verify command resolves, the project config, and that each configured MCP server starts. It starts no server of its own; it attaches to the one running for the project or to `--url`/`--port`. Exit 1 when a check fails. `--output-format json|jsonl` for scripts.
 
 Every request the agent makes needs structured tool calls. When `--model`
@@ -984,7 +985,7 @@ terminal offers; its plan-mode tools work through the plan card (see [gui.md](gu
 | `patch_file` | Apply a unified diff, more reliable than `edit_file` for multi-hunk | yes | yes |
 | `search_replace` | Regex search and replace across many files | yes | yes |
 | `read_env` | Read `.env` and environment, with secret-looking values masked | no | no |
-| `run_tests` | Run the detected suite (pytest, unittest, cargo, go, npm/yarn) | yes | no |
+| `run_tests` | Run the detected suite (pytest, unittest, cargo, go, npm/yarn, Maven, Gradle, dotnet, CMake/ctest, meson, make) | yes | no |
 | `run_shell` | Execute a shell command | yes | no |
 | `run_shell_background` | Start a shell command in the background, returning a job id (see "Background jobs" below) | yes | no |
 | `check_shell_job` | Check a background shell job's state, the addresses it listens on, whether you kept it, and its output | no | no |
@@ -1098,7 +1099,9 @@ the command exits 0, and a run that never gets there exits non-zero rather than
 claiming success. Interactive sessions (the REPL and the GUI coder) run the same check
 at the moment the agent would otherwise finish a turn that changed files. The command
 defaults to the project's obvious one - `cargo test`, `go test ./...`, `npm test` when
-package.json defines a test script, or pytest when the project has a pytest setup -
+package.json defines a test script, Maven, Gradle, `dotnet test`, CMake/ctest or meson
+with a configured build folder, `make test`, or pytest when the project has a pytest
+setup -
 and only when that runner is actually installed: a Rust project on a machine without
 cargo gets no check rather than one that can only fail. A project with no detectable
 check simply runs without one. If the command cannot be started at all, that is
@@ -1133,6 +1136,59 @@ a question with `ask_user`, offering numbered options or taking a typed answer. 
 is a terminal feature: the GUI coder and one-shot tasks do not offer it. Plan mode is in the
 terminal and on the GUI Coder page, where the plan arrives on a card (see [gui.md](gui.md));
 one-shot tasks do not offer it.
+
+### Project language and version
+
+The coder detects each project's languages and versions from its own files and says
+them to the model on the line after the working directory ("Project language: Python
+3.14 (pyproject.toml requires-python >=3.14). Write code this version accepts."). It
+reads, without running anything: a project virtual environment's `pyvenv.cfg`,
+`.python-version`, `requires-python` (pyproject.toml, setup.cfg, setup.py), `pom.xml`,
+`build.gradle(.kts)`, `CMakeLists.txt`, `meson.build`, a Makefile's or
+`compile_commands.json`'s `-std=`, `*.csproj`/`*.fsproj`, `package.json` (`engines`,
+TypeScript), `tsconfig.json`, `.nvmrc`, `go.mod` and `Cargo.toml` (`edition`). A
+folder with no such signal gets no language line. Several languages are listed with
+the one with the most source files first.
+
+Set it yourself with `--language` (CLI), the Language field in the GUI coder setup
+form, the `language` parameter of the MCP `run_coder_task` tool, or `language =
+"python@3.13"` (a list for several) in `.localcoder/config.toml`. The version is free
+text: the coder ships no version table.
+
+The interpreter or compiler comes from this machine: the Windows `py` launcher, PATH,
+the Pythons uv manages, and Pythons installed into localm's home folder. A program
+inside the project folder is never picked up by itself. Name one with `--toolchain
+LANG=PATH`, the GUI's interpreter field (it shows the version it reads), the MCP
+`toolchains` parameter (needs the server's `--coder-shell`), or a `[toolchains]` table
+in `.localcoder/config.toml` (`python = "/usr/bin/python3.13"`), which is used only
+once the project is trusted and otherwise reported as ignored. The version is always
+read from the program itself; a path that does not run or reports another language
+stops the session from starting, with the reason.
+
+**Syntax check by version.** After a write or edit, and when a `.py` file is read,
+Python code is checked by an interpreter of the project's version (a long-lived
+checker process started with `-I -S`, which compiles the text in memory and runs
+nothing of the project), or in-process when that is localm's own Python version. Only
+that check, and the JSON and TOML checks, can refuse an edit that breaks a file which
+parsed before. When no interpreter of the project's version is installed, the result
+says so, the tree-sitter parser and then localm's own Python give a note that never
+asks for working code to be rewritten, and an interactive `localm coder` (or the
+GUI's Install button) offers to install that Python with uv into localm's home folder,
+only with your yes and only when the network setting allows downloads. Java, C, C++,
+C#, TypeScript, JavaScript, Go and Rust files get a note from the tree-sitter parser
+(`gofmt -e` and `rustfmt` when installed); such a note never refuses a change, because
+tree-sitter knows only the newest grammar and can mistake macros for errors.
+
+**Test runners.** `run_tests` (and the verification check) detects, after Cargo, Go and
+npm/yarn: Maven (`mvnw` first, then `mvn -B -ntp test`), Gradle (`gradlew` first, then
+`gradle test`), `dotnet test`, CMake (the project's `CMakePresets.json` test preset; an
+existing build folder of the project, which is built and tested and never
+reconfigured or overwritten; or `cmake -S . -B build` when there is no `build` folder,
+said in the result), meson, and a Makefile `test` or `check` target; then Python. A
+language you set puts its runners first. A project where none is recognised gets that
+answer instead of a pytest run. Build-tool runs may take 600 seconds; pick part of the
+tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name`,
+`--filter Name`, `-R regex`).
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs

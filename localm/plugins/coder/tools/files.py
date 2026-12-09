@@ -31,6 +31,9 @@ from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
+from ..pycheck import CheckUnavailable
+from ..syntaxcheck import (CHECKED_SUFFIXES, MAX_TREE_SITTER_BYTES, compile_python,
+                           current_python_judge, other_syntax_note, python_fallback_note)
 
 def _render_notebook(nb: dict) -> str:
     """Convert a parsed .ipynb dict to a human-readable text representation."""
@@ -103,11 +106,17 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
     """
     suffix = path.suffix.lower()
     if suffix == ".py":
-        # compile() parses to a code object in memory and writes nothing to disk.
+        judge = current_python_judge()
+        if not judge.refuses:
+            return None
         try:
-            compile(content, str(path), "exec")
+            compile_python(content, str(path), judge)
         except SyntaxError as e:
             return f"Python syntax error: {e}"
+        except CheckUnavailable as e:
+            from localm.debuglog import logger
+            logger.warning("syntax check of %s skipped: %s", path.name, e)
+            return None
     elif suffix == ".json":
         try:
             json.loads(content)
@@ -426,10 +435,16 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
 
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
                       restricted: bool) -> ToolResult:
-    """*result* with the ruff block for the Python files in *paths* appended.
+    """*result* with the syntax notes for *paths* (:func:`_syntax_notes`) and
+    the ruff block for the Python files among them appended.
 
-    Unchanged for a restricted session (no process may be spawned) and when there is
-    nothing to report."""
+    The ruff block is left out for a restricted session (no process may be
+    spawned). Unchanged when there is nothing to report."""
+    notes = _syntax_notes(paths)
+    if notes:
+        result = ToolResult.success(result.output + "\n\n" + "\n".join(notes),
+                                    summary=result.summary + " ⚠ syntax note",
+                                    changes=result.changes)
     if restricted:
         return result
     block = run_diagnostics(cwd, paths)
@@ -439,6 +454,35 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
     return ToolResult.success(result.output + "\n\n" + block,
                               summary=result.summary + flag,
                               changes=result.changes)
+
+
+def _syntax_notes(paths: list[Path]) -> list[str]:
+    """Notes for the written files in *paths* whose syntax check cannot refuse
+    a change: a ``.py`` file of a project whose Python version is not installed
+    (:func:`python_fallback_note`), and other source files
+    (:func:`other_syntax_note`). The text is read from disk; a file that cannot
+    be read gets no note."""
+    notes: list[str] = []
+    judge = None
+    for p in paths:
+        if p.suffix.lower() not in CHECKED_SUFFIXES:
+            continue
+        try:
+            if p.stat().st_size > MAX_TREE_SITTER_BYTES:
+                continue
+            text = _EOL_RE.sub("\n", p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if p.suffix.lower() == ".py":
+            judge = judge or current_python_judge()
+            note = None if judge.refuses else python_fallback_note(p, text, judge)
+            if note:
+                notes.append(f"[syntax check] {note}")
+        else:
+            note = other_syntax_note(p, text)
+            if note:
+                notes.append(note)
+    return notes
 
 
 def _truncation_note(text: str, first_line: int, total_lines: int,
@@ -541,6 +585,10 @@ def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
     if path.suffix.lower() != ".py":
         return ""
     text = _EOL_RE.sub("\n", raw)
+    judge = current_python_judge()
+    if not judge.refuses:
+        note = python_fallback_note(path, text, judge)
+        return f"\n[syntax check] {note}" if note else ""
     warn = _verify_syntax(path, text)
     if not warn:
         return ""

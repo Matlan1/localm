@@ -277,12 +277,54 @@ class _CoderCommand(click.Command):
                    "finishes, even if the project has an obvious one.")
 @click.option("--resume", "-r", "resume", default=None, is_flag=False, flag_value="",
               help="Resume the last saved session (or specify checkpoint ID) with the chosen model.")
+@click.option("--language", "languages", multiple=True, metavar="NAME[@VERSION]",
+              help="The project's language and version, for example python@3.13 or "
+                   "cpp@20 (repeatable; default: detected from the project's files). "
+                   "It goes into the model's context and picks the syntax check "
+                   "and test runner.")
+@click.option("--toolchain", "toolchains", multiple=True, metavar="LANG=PATH",
+              help="The interpreter or compiler to use for a language, for example "
+                   "python=/usr/bin/python3.13 (repeatable). Its version is read from "
+                   "the binary.")
 @click.option("--trust-hooks", "trust_hooks", is_flag=True,
               help="Trust this project's .localcoder folder (its tool hooks, MCP "
                    "servers, auto_approve, verify, model and mode settings, "
                    "system.md, memory.md and skills) as it is now, and remember "
                    "that until it changes. Without it, none of those is used "
                    "while untrusted; an interactive session asks.")
+def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
+                       interactive: bool):
+    """The session's language context (``toolchains.session_context``), its
+    notes printed as warnings. A bad --language/--toolchain value, a toolchain
+    path that cannot be used, or an unreadable project config ends the run with
+    the reason. In an interactive session, a project Python version that is not
+    installed is offered for install with uv; nothing is installed without a
+    yes."""
+    from ..project_config import ProjectConfigUnreadable
+    from ..toolchains import (ToolchainError, install_python, missing_python,
+                              python_install_refusal, session_context)
+    try:
+        ctx = session_context(work_dir, languages, toolchains)
+    except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+        print_error(f"Language settings: {e}")
+        sys.exit(2 if ci else 1)
+    for note in ctx.notes:
+        print_warning(note)
+    version = missing_python(ctx) if interactive else None
+    if version and python_install_refusal() is None and click.confirm(
+            f"Python {version} is not installed, so .py files cannot be checked "
+            f"against it. Install it with uv (a download of about 30 MB, into "
+            f"localm's home folder)?", default=False):
+        try:
+            tool = install_python(version)
+        except ToolchainError as e:
+            print_warning(str(e))
+        else:
+            print_warning(f"Installed Python {tool.version}; .py files are now "
+                          f"checked against it.")
+    return ctx
+
+
 def main(
     task, model, pin_model, url, api_key, port, cwd,
     no_server, force_new, max_turns, temperature, max_tokens, seed,
@@ -290,7 +332,8 @@ def main(
     native_tools, provider, mode, scope, system_instructions,
     show_episodes, forget_episodes, forget_episode_id, show_archive,
     restore_episode_id, consolidate_episodes,
-    until_cmd, goal_max_iters, verify_cmd, no_verify, resume, trust_hooks,
+    until_cmd, goal_max_iters, verify_cmd, no_verify, resume, languages, toolchains,
+    trust_hooks,
 ):
     """
     Offline AI coding agent powered by local LLMs.
@@ -381,6 +424,9 @@ def main(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
     _warn_if_url_leaves_machine(session_mode, provider, url)
+    language_context = _resolve_languages(
+        work_dir, languages, toolchains, ci,
+        interactive=(not task and not ci and sys.stdin.isatty() and sys.stdout.isatty()))
 
     # The in-loop exit-code oracle is for INTERACTIVE sessions (this REPL and the
     # GUI). A one-shot TASK keeps its own outer loop (--until, below), so the two
@@ -472,6 +518,7 @@ def main(
         max_tokens_explicit=max_tokens_explicit,
         on_event=events,
         allow_network=allow_network,
+        language_context=language_context,
     )
     if events is not None:
         # The close-time reflection runs synchronously, so a one-shot process

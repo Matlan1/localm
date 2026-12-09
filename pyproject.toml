@@ -112,6 +112,21 @@ dependencies = [
     "pillow>=12.3.0",
     # PDF text extraction for chat/coder attachments and Knowledge. Pure Python.
     "pypdf>=7.1.1",
+    # The coder's syntax check for languages without a parse-only toolchain on
+    # the machine (Java, C, C++, C#, TypeScript, JavaScript, Go, Rust, and
+    # Python when no interpreter of the project's version is installed).
+    # Grammar wheels bundle their parser; nothing is downloaded at run time.
+    # See localm/plugins/coder/syntaxcheck.py.
+    "tree-sitter>=0.27.0",
+    "tree-sitter-c>=0.24.2",
+    "tree-sitter-c-sharp>=0.24.0",
+    "tree-sitter-cpp>=0.23.4",
+    "tree-sitter-go>=0.25.0",
+    "tree-sitter-java>=0.23.5",
+    "tree-sitter-javascript>=0.25.0",
+    "tree-sitter-python>=0.25.0",
+    "tree-sitter-rust>=0.24.2",
+    "tree-sitter-typescript>=0.23.2",
 ]
 
 [project.optional-dependencies]

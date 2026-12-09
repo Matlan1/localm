@@ -178,7 +178,18 @@ def inherited_child_kwargs(
         role=role,
         verify_cmd=verify_cmd,
         patch_mode=getattr(parent, "patch_mode", False) is True,
+        language_context=_child_language_context(parent, cwd),
     )
+
+
+def _child_language_context(parent: Any, cwd: Path):
+    """The parent's language settings and toolchains for a child in *cwd*, or
+    None when the parent has none (the child then resolves its own)."""
+    ctx = getattr(parent, "language_context", None)
+    if ctx is None:
+        return None
+    from ..toolchains import for_child
+    return for_child(ctx, cwd, bool(getattr(parent, "restricted", False)))
 
 
 def patch_mode_refusal(parent: Any, tool: str) -> Optional[ToolResult]:

@@ -412,6 +412,23 @@ def build(engines: EngineCache, coder_shell: bool = False,
             return _text_result(f"Project config could not be read: {e}", is_error=True)
         except coder_runner.InvalidSessionMode as e:
             return _text_result(str(e), is_error=True)
+        toolchains = args.get("toolchains")
+        if toolchains is not None and not isinstance(toolchains, dict):
+            return _text_result("'toolchains' must be an object mapping a language to a "
+                                "path", is_error=True)
+        if toolchains and not coder_shell:
+            return _text_result(
+                "'toolchains' runs the named programs, so it needs the server to allow "
+                "the coder's shell (--coder-shell).", is_error=True)
+        language = args.get("language")
+        if language is not None and not isinstance(language, (str, list)):
+            return _text_result("'language' must be a string such as \"python@3.13\"",
+                                is_error=True)
+        from localm.plugins.coder.toolchains import ToolchainError, session_context
+        try:
+            language_context = session_context(work_dir, language or (), toolchains)
+        except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+            return _text_result(f"Language settings: {e}", is_error=True)
         timeout = args.get("timeout_seconds") or 900
         if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
                 or timeout <= 0):
@@ -485,7 +502,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     session_mode=cfg.session_mode, gen_kw=cfg.gen_kw,
                     browser_enabled=coder_runner.browser_enabled(),
                     max_tokens_explicit=cfg.max_tokens_explicit,
-                    server_side=True)
+                    server_side=True, language_context=language_context)
         except Exception as e:
             _release()
             return _text_result(f"coder task failed to start: {e}", is_error=True)
@@ -579,6 +596,18 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     "max_turns": {"type": "integer",
                                   "description": "Safety cap on agent iterations (default: 40)"},
                     "yes": {"type": "boolean", "description": yes_description},
+                    "language": {"type": "string",
+                                 "description": ("The project's language and version, "
+                                                 "such as python@3.13 or cpp@20; several "
+                                                 "comma separated. Default: detected from "
+                                                 "the project's files.")},
+                    "toolchains": {"type": "object",
+                                   "additionalProperties": {"type": "string"},
+                                   "description": ("Interpreter or compiler path per "
+                                                   "language, such as {\"python\": "
+                                                   "\"/usr/bin/python3.13\"}; its version is "
+                                                   "read from the binary. Needs the "
+                                                   "server's --coder-shell.")},
                     "timeout_seconds": {"type": "integer",
                                         "description": ("Give up after this long (default 900, "
                                                         "at most 3600). Loading the model and "

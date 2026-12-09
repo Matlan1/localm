@@ -1,0 +1,358 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Test commands for build-tool projects: Maven, Gradle, .NET, CMake/ctest,
+meson and make.
+
+A :class:`TestPlan` is the ordered steps ``run_tests`` runs (configure, build,
+test), stopping at the first that fails. A wrapper script the project ships
+(``mvnw``, ``gradlew``) comes before the tool on PATH: it is the project's own
+pinned build tool, and ``run_tests`` runs project code anyway.
+
+CMake uses, in order: the project's ``CMakePresets.json`` test preset, an
+existing configured build folder of this source folder (built and tested, never
+reconfigured, deleted or overwritten), or a fresh ``cmake -S . -B build`` when
+no ``build`` folder exists. meson does the same with its build folders.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional, Union
+
+from .toolchains import LanguageContext, active_context
+
+BUILD_TIMEOUT_S = 600
+
+# The runner kinds, in auto-detection order after the user's language.
+BUILD_KINDS = ("maven", "gradle", "dotnet", "cmake", "meson", "make")
+
+# Which kinds serve which language, for an explicit language choice.
+LANGUAGE_KINDS = {
+    "java": ("maven", "gradle"), "kotlin": ("gradle", "maven"),
+    "csharp": ("dotnet",), "fsharp": ("dotnet",),
+    "cpp": ("cmake", "meson", "make"), "c": ("cmake", "meson", "make"),
+    "rust": ("cargo",), "go": ("go",), "javascript": ("js",), "typescript": ("js",),
+    "python": ("python",),
+}
+
+# How to pick one test with extra_args, per runner.
+FILTER_HINTS = {
+    "maven": "extra_args=\"-Dtest=ClassName#method\"",
+    "gradle": "extra_args=\"--tests ClassName\"",
+    "dotnet": "extra_args=\"--filter FullyQualifiedName~Name\"",
+    "ctest": "extra_args=\"-R <regex>\"",
+    "meson": "extra_args=\"<test name>\"",
+    "make": "a target of the Makefile",
+}
+
+
+@dataclass(frozen=True)
+class TestPlan:
+    """What ``run_tests`` runs for a build-tool project.
+
+    ``steps`` are ``(label, argv)`` pairs run in order; the last one runs the
+    tests and receives ``extra_args``. ``note`` is said in the tool result
+    (what was configured, and where). ``env`` holds variables to add to the
+    environment (``JAVA_HOME``). ``fresh`` marks a plan whose first step
+    configures a new build folder."""
+    runner: str
+    steps: tuple
+    note: str = ""
+    fresh: bool = False
+    env: dict = field(default_factory=dict)
+    timeout: float = BUILD_TIMEOUT_S
+
+
+class NotRunnable(Exception):
+    """The project has this kind of build but its tests cannot be run as it is;
+    the message says why and what to do."""
+
+
+def _which(name: str) -> Optional[str]:
+    from .tools.shell import resolve_runner
+    return resolve_runner(name)
+
+
+def _wrapper(cwd: Path, name: str) -> Optional[str]:
+    """The project's wrapper script *name* (``mvnw``, ``gradlew``) for this OS."""
+    candidates = ((name + ".cmd", name + ".bat") if sys.platform == "win32" else (name,))
+    for candidate in candidates:
+        path = cwd / candidate
+        if path.is_file():
+            return str(path.resolve())
+    return None
+
+
+def _java_env(ctx: Optional[LanguageContext]) -> dict:
+    """``JAVA_HOME`` for the user's java/javac toolchain path, else {}."""
+    if ctx is None:
+        return {}
+    tool = ctx.user_toolchains.get("java") or ctx.user_toolchains.get("kotlin")
+    if tool is None:
+        return {}
+    folder = Path(tool.path).resolve().parent
+    home = folder.parent if folder.name.lower() == "bin" else folder
+    return {"JAVA_HOME": str(home)}
+
+
+def _makefile_target(cwd: Path) -> Optional[str]:
+    for name in ("GNUmakefile", "makefile", "Makefile"):
+        path = cwd / name
+        if not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for target in ("test", "check"):
+            if re.search(rf"^{target}\s*:(?!=)", text, re.M):
+                return target
+    return None
+
+
+def _has_dotnet_project(cwd: Path) -> bool:
+    try:
+        entries = list(cwd.iterdir())
+    except OSError:
+        return False
+    if any(p.suffix in (".sln", ".slnx", ".csproj", ".fsproj") for p in entries):
+        return True
+    for sub in entries:
+        try:
+            if sub.is_dir() and not sub.name.startswith(".") and any(
+                    p.suffix in (".csproj", ".fsproj") for p in sub.iterdir()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def present_kinds(cwd: Path) -> list[str]:
+    """The build-tool kinds whose project files are in *cwd*, in
+    :data:`BUILD_KINDS` order."""
+    found = []
+    if (cwd / "pom.xml").is_file():
+        found.append("maven")
+    if (cwd / "build.gradle").is_file() or (cwd / "build.gradle.kts").is_file():
+        found.append("gradle")
+    if _has_dotnet_project(cwd):
+        found.append("dotnet")
+    if (cwd / "CMakeLists.txt").is_file():
+        found.append("cmake")
+    if (cwd / "meson.build").is_file():
+        found.append("meson")
+    if _makefile_target(cwd):
+        found.append("make")
+    return found
+
+
+# --------------------------------------------------------------------------- #
+#  CMake                                                                        #
+# --------------------------------------------------------------------------- #
+
+def _cache_source(build: Path) -> Optional[str]:
+    """The source folder recorded in *build*'s ``CMakeCache.txt``, or None."""
+    try:
+        text = (build / "CMakeCache.txt").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    m = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$", text, re.M)
+    return m.group(1).strip() if m else None
+
+
+def _same_folder(a: str, b: Path) -> bool:
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except OSError:
+        return False
+
+
+def configured_cmake_dirs(cwd: Path) -> list[Path]:
+    """Build folders of *cwd*'s CMake project that are configured for it
+    (``build``, ``cmake-build-*``, ``out/build/*`` holding a ``CMakeCache.txt``
+    whose source folder is *cwd*)."""
+    candidates = [cwd / "build"]
+    try:
+        candidates += sorted(p for p in cwd.iterdir() if p.name.startswith("cmake-build-"))
+    except OSError:
+        pass
+    out = cwd / "out" / "build"
+    if out.is_dir():
+        try:
+            candidates += sorted(p for p in out.iterdir() if p.is_dir())
+        except OSError:
+            pass
+    return [p for p in candidates
+            if p.is_dir() and (src := _cache_source(p)) is not None and _same_folder(src, cwd)]
+
+
+def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str]]:
+    """``(configure preset, build preset or None, test preset)`` from the
+    project's CMake presets: the first visible test preset and the presets it
+    names. None when there is no usable test preset."""
+    merged: dict[str, list] = {"configurePresets": [], "buildPresets": [], "testPresets": []}
+    for name in ("CMakePresets.json", "CMakeUserPresets.json"):
+        try:
+            data = json.loads((cwd / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            for key in merged:
+                if isinstance(data.get(key), list):
+                    merged[key] += [p for p in data[key] if isinstance(p, dict)]
+    tests = [p for p in merged["testPresets"] if not p.get("hidden") and p.get("name")]
+    if not tests:
+        return None
+    test = tests[0]
+    configure = test.get("configurePreset")
+    if not isinstance(configure, str):
+        return None
+    build = next((p["name"] for p in merged["buildPresets"]
+                  if not p.get("hidden") and p.get("configurePreset") == configure
+                  and isinstance(p.get("name"), str)), None)
+    return configure, build, test["name"]
+
+
+def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
+    cmake = _which("cmake")
+    ctest = _which("ctest")
+    if not cmake or not ctest:
+        raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH).")
+    presets = _presets(cwd)
+    if presets is not None:
+        configure, build, test = presets
+        steps = [("configure", (cmake, "--preset", configure))]
+        if build:
+            steps.append(("build", (cmake, "--build", "--preset", build)))
+        steps.append(("test", (ctest, "--preset", test, "--output-on-failure")))
+        return TestPlan("ctest", tuple(steps),
+                        note=f"Used the project's CMake presets: configure '{configure}'"
+                             + (f", build '{build}'" if build else "") + f", test '{test}'.")
+    dirs = configured_cmake_dirs(cwd)
+    if dirs:
+        rel = dirs[0].relative_to(cwd).as_posix()
+        return TestPlan("ctest", (("build", (cmake, "--build", rel)),
+                                  ("test", (ctest, "--test-dir", rel, "--output-on-failure"))),
+                        note=f"Built and tested the existing build folder {rel}/.")
+    if (cwd / "build").exists():
+        raise NotRunnable(
+            "build/ exists but is not a CMake build folder of this project (no "
+            "CMakeCache.txt for it), so it was left alone. Configure a build folder "
+            "yourself (cmake -S . -B <folder>), then run run_tests again.")
+    configure_cmd = [cmake, "-S", ".", "-B", "build"]
+    for lang, var in (("cpp", "CMAKE_CXX_COMPILER"), ("c", "CMAKE_C_COMPILER")):
+        tool = ctx.user_toolchains.get(lang) if ctx is not None else None
+        if tool is not None:
+            configure_cmd.append(f"-D{var}={tool.path}")
+    return TestPlan("ctest", (("configure", tuple(configure_cmd)),
+                              ("build", (cmake, "--build", "build")),
+                              ("test", (ctest, "--test-dir", "build", "--output-on-failure"))),
+                    note="Configured the project into build/ (cmake -S . -B build).",
+                    fresh=True)
+
+
+def _meson_plan(cwd: Path) -> TestPlan:
+    meson = _which("meson")
+    if not meson:
+        raise NotRunnable("meson is not installed (not on PATH).")
+    for name in ("build", "builddir", "_build"):
+        folder = cwd / name
+        if (folder / "meson-private").is_dir():
+            return TestPlan("meson", (("test", (meson, "test", "-C", name)),),
+                            note=f"Tested the existing build folder {name}/.")
+    if (cwd / "build").exists():
+        raise NotRunnable(
+            "build/ exists but is not a meson build folder, so it was left alone. "
+            "Set one up yourself (meson setup <folder>), then run run_tests again.")
+    return TestPlan("meson", (("configure", (meson, "setup", "build")),
+                              ("test", (meson, "test", "-C", "build"))),
+                    note="Set up the project into build/ (meson setup build).",
+                    fresh=True)
+
+
+# --------------------------------------------------------------------------- #
+#  Plans                                                                        #
+# --------------------------------------------------------------------------- #
+
+def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None) -> TestPlan:
+    """The :class:`TestPlan` for the build-tool *kind* in *cwd*. Raises
+    :class:`NotRunnable` when its tests cannot be run as the project is."""
+    ctx = ctx if ctx is not None else active_context()
+    if kind == "maven":
+        exe = _wrapper(cwd, "mvnw") or _which("mvn")
+        if not exe:
+            raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
+                              "project has no mvnw wrapper.")
+        return TestPlan("maven", (("test", (exe, "-B", "-ntp", "test")),), env=_java_env(ctx))
+    if kind == "gradle":
+        exe = _wrapper(cwd, "gradlew") or _which("gradle")
+        if not exe:
+            raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
+                              "the project has no gradlew wrapper.")
+        return TestPlan("gradle", (("test", (exe, "test", "--console=plain")),),
+                        env=_java_env(ctx))
+    if kind == "dotnet":
+        exe = (ctx.tool("csharp", "dotnet") if ctx is not None else None) or _which("dotnet")
+        if not exe:
+            raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
+        return TestPlan("dotnet", (("test", (exe, "test")),))
+    if kind == "cmake":
+        return _cmake_plan(cwd, ctx)
+    if kind == "meson":
+        return _meson_plan(cwd)
+    if kind == "make":
+        target = _makefile_target(cwd)
+        exe = _which("make") or (_which("mingw32-make") if sys.platform == "win32" else None)
+        if not target:
+            raise NotRunnable("The Makefile has no test or check target.")
+        if not exe:
+            raise NotRunnable("make is not installed (not on PATH).")
+        return TestPlan("make", (("test", (exe, target)),))
+    raise ValueError(f"unknown build kind {kind!r}")
+
+
+def preferred_order(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
+    """Every runner kind, the user's chosen language's kinds first: the kinds
+    of each language the user set (``--language``, GUI, MCP, config), then the
+    rest in the default order (cargo, go, js, the build kinds, python)."""
+    ctx = ctx if ctx is not None else active_context()
+    default = ["cargo", "go", "js", *BUILD_KINDS, "python"]
+    first: list[str] = []
+    if ctx is not None:
+        chosen = [name for name, _ in ctx.settings.languages]
+        chosen += [name for name, _ in ctx.settings.config_languages]
+        for name in chosen:
+            for kind in LANGUAGE_KINDS.get(name, ()):
+                if kind not in first:
+                    first.append(kind)
+    return first + [k for k in default if k not in first]
+
+
+def shell_join(argv) -> str:
+    """*argv* as one command line for the platform shell (cmd on Windows)."""
+    if sys.platform == "win32":
+        return " ".join(f'"{a}"' if (" " in a or not a) else a for a in argv)
+    import shlex
+    return shlex.join(argv)
+
+
+def plan_as_command(plan: TestPlan) -> Union[list, str]:
+    """*plan* as one verify command: the argv of a single step, else the steps
+    joined with ``&&`` for the platform shell."""
+    if len(plan.steps) == 1:
+        return list(plan.steps[0][1])
+    return " && ".join(shell_join(step) for _, step in plan.steps)
+
+
+def run_env(plan: TestPlan) -> Optional[dict]:
+    """The environment for *plan*'s steps, or None for the inherited one."""
+    if not plan.env:
+        return None
+    env = dict(os.environ)
+    env.update(plan.env)
+    return env
+

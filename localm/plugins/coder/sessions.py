@@ -256,6 +256,9 @@ class CoderSession:
         # backend object at the reporting site. None keeps the pre-selection
         # shape for the CLI, which builds its own backend from its own flags.
         backend_info: Optional[dict] = None,
+        # The session's toolchains.LanguageContext (toolchains.session_context);
+        # None resolves it from the project on first use.
+        language_context=None,
         **gen_kwargs,
     ) -> None:
         from localm.plugins.coder.agent import Agent
@@ -392,6 +395,7 @@ class CoderSession:
             disabled_tools=frozenset(disabled_tools or ()) | {"ask_user"},
             restricted=restricted,
             browser_enabled=browser_enabled,
+            language_context=language_context,
             # None -> Agent reads .localcoder/system.md; a GUI-supplied string
             # (setup form) overrides it, mirroring the CLI --system flag.
             custom_instructions=custom_instructions,

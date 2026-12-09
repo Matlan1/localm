@@ -887,8 +887,10 @@ class _ExecutionMixin:
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
         _CALL_CONTEXT.call_id = f"c{next(_CALL_SEQUENCE)}"
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
+        from ..toolchains import using_context
         try:
-            result = self._execute_tool_body(call, interactive)
+            with using_context(self.language_context):
+                result = self._execute_tool_body(call, interactive)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
                                         f"aborted: {type(exc).__name__}")

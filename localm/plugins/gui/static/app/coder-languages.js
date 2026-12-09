@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* localm GUI - coder setup form: the project's language and version, and the
+   interpreter or compiler to use for it. Shows what the server detects for
+   the chosen folder (GET /api/coder/languages), reads the version of a
+   toolchain path the user gives (POST /api/coder/languages/probe), and offers
+   to install a missing Python (POST /api/coder/languages/install-python). */
+"use strict";
+
+import { $, authHeaders, toast } from "./helpers.js";
+import { t } from "./i18n.js";
+import { pickFile } from "./picker.js";
+
+const state = { detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
+
+function primaryLanguage() {
+  const typed = ($("setup-language")?.value || "").split(",")[0].trim();
+  if (typed) return typed.split("@")[0].trim().toLowerCase();
+  return state.detected.length ? state.detected[0].name : "";
+}
+
+function renderToolchainLabel() {
+  const label = $("setup-toolchain-label");
+  if (!label) return;
+  const lang = primaryLanguage();
+  label.textContent = lang
+    ? t("coder.setup.toolchainLabelFor", { language: lang })
+    : t("coder.setup.toolchainLabel");
+}
+
+/** Re-read what the server detects for the folder in the setup form. Never
+ *  throws; on any failure the field keeps its plain "auto" placeholder. */
+export async function refreshLanguages() {
+  const cwd = ($("setup-cwd")?.value || "").trim();
+  const input = $("setup-language");
+  const info = $("setup-language-detected");
+  const list = $("setup-language-list");
+  const install = $("setup-install-python");
+  if (!input || !info || !list) return;
+  const seq = ++state.seq;
+  state.detected = [];
+  state.missing = null;
+  if (install) install.style.display = "none";
+  info.textContent = "";
+  input.placeholder = t("coder.setup.languagePlaceholder");
+  if (!cwd) { renderToolchainLabel(); return; }
+  let d;
+  try {
+    const r = await fetch("/api/coder/languages?cwd=" + encodeURIComponent(cwd),
+                          { headers: authHeaders() });
+    if (!r.ok) return;
+    d = await r.json();
+  } catch {
+    return;
+  }
+  if (seq !== state.seq || !d || !d.authorized) return;
+  state.detected = Array.isArray(d.detected) ? d.detected : [];
+  list.replaceChildren(...(d.suggestions || []).map((value) => {
+    const opt = document.createElement("option");
+    opt.value = value;
+    return opt;
+  }));
+  if (state.detected.length) {
+    const first = state.detected[0];
+    input.placeholder = t("coder.setup.languageDetected", {
+      value: first.version ? `${first.name}@${first.version}` : first.name });
+    info.textContent = t("coder.setup.languageDetectedList", {
+      list: state.detected.map((l) => `${l.label} (${l.source})`).join("; ") });
+  } else {
+    info.textContent = t("coder.setup.languageNoneDetected");
+  }
+  for (const note of d.notes || []) info.textContent += " " + note;
+  if (d.missing_python && install) {
+    state.missing = d.missing_python;
+    install.textContent = t("coder.setup.installPython", { version: d.missing_python });
+    install.disabled = !d.install_allowed;
+    install.title = d.install_allowed ? "" : t("coder.setup.installPythonOff");
+    install.style.display = "";
+  }
+  renderToolchainLabel();
+}
+
+async function probeToolchain() {
+  const path = ($("setup-toolchain")?.value || "").trim();
+  const out = $("setup-toolchain-version");
+  if (!out) return;
+  out.textContent = "";
+  out.classList.remove("warn");
+  state.toolchainOk = true;
+  if (!path) return;
+  const language = primaryLanguage();
+  if (!language) {
+    state.toolchainOk = false;
+    out.textContent = t("coder.setup.toolchainNeedsLanguage");
+    out.classList.add("warn");
+    return;
+  }
+  try {
+    const r = await fetch("/api/coder/languages/probe", {
+      method: "POST",
+      headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ language, path }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      state.toolchainOk = false;
+      out.textContent = d.detail || t("coder.setup.toolchainFailed");
+      out.classList.add("warn");
+      return;
+    }
+    out.textContent = t("coder.setup.toolchainVersion", { language: d.language, version: d.version });
+  } catch (e) {
+    state.toolchainOk = false;
+    out.textContent = t("coder.setup.toolchainFailed") + " " + e.message;
+    out.classList.add("warn");
+  }
+}
+
+/** The language fields of the create-session request: ``language`` and
+ *  ``toolchains`` when the user set them, else nothing (auto). */
+export function languageRequestFields() {
+  const fields = {};
+  const language = ($("setup-language")?.value || "").trim();
+  if (language) fields.language = language;
+  const path = ($("setup-toolchain")?.value || "").trim();
+  const lang = primaryLanguage();
+  if (path && lang) fields.toolchains = { [lang]: path };
+  return fields;
+}
+
+async function installPython() {
+  const button = $("setup-install-python");
+  if (!button || !state.missing) return;
+  const version = state.missing;
+  button.disabled = true;
+  button.textContent = t("coder.setup.installingPython", { version });
+  try {
+    const r = await fetch("/api/coder/languages/install-python", {
+      method: "POST",
+      headers: { ...authHeaders(), "Content-Type": "application/json" },
+      body: JSON.stringify({ version }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      toast(d.detail || t("coder.setup.installPythonFailed"), true);
+    } else {
+      toast(t("coder.setup.installedPython", { version: d.version }));
+    }
+  } catch (e) {
+    toast(t("coder.setup.installPythonFailed") + " " + e.message, true);
+  }
+  await refreshLanguages();
+}
+
+export function initCoderLanguages() {
+  const input = $("setup-language");
+  if (!input) return;
+  input.addEventListener("input", () => {
+    renderToolchainLabel();
+    clearTimeout(state.timer);
+    state.timer = setTimeout(probeToolchain, 400);
+  });
+  $("setup-toolchain")?.addEventListener("change", probeToolchain);
+  $("setup-toolchain-browse")?.addEventListener("click", async () => {
+    const path = await pickFile(t("coder.setup.toolchainPickTitle"),
+                                ($("setup-toolchain").value || "").trim());
+    if (path) {
+      $("setup-toolchain").value = path;
+      probeToolchain();
+    }
+  });
+  $("setup-install-python")?.addEventListener("click", installPython);
+  renderToolchainLabel();
+}
