@@ -2,9 +2,9 @@
 """Starting and killing the KoboldCpp process so it never outlives localm.
 
 A small watcher process ends the server once localm's process is gone, for any
-reason. Windows: the watcher opens the server, waits on localm's process and
-the server, and when localm's ends first while the server runs, stops the
-server and everything it started (taskkill /T). POSIX:
+reason. Windows: the watcher holds every process the server starts and, when
+localm's process or the server ends, stops the server's tree and each of those
+still running, so a child the server leaves behind ends too. POSIX:
 the process leads its own session, and the watcher kills that session when
 localm's PID goes away. :func:`kill` stops the server and its descendants. Only
 the process localm started is ever signalled.
@@ -48,36 +48,117 @@ while group_alive():
 """
 
 # Windows: argv is localm's pid, the server's pid and the taskkill program. The
-# watcher opens the server, then localm's process, waits on both, and when
-# localm's ends first and the server still runs, stops the server's whole tree.
-# It exits when the server cannot be opened. See
-# test_the_watcher_kills_the_server_when_localm_is_killed.
+# watcher opens the server and localm's process and, every 0.5 s until either
+# ends, opens each new process whose parent it holds and that started no earlier
+# than that parent. When either ends it stops the server's live tree (taskkill /T)
+# and every process it holds that still runs, then exits. It exits without
+# stopping anything when the server cannot be opened (code 0), localm's process
+# cannot be opened for a reason other than having exited (code 3), or the wait
+# fails (code 4). See test_the_watcher_kills_the_server_when_localm_is_killed and
+# test_the_watcher_ends_what_the_server_left_running.
 _WIN_WATCHER = r"""
 import ctypes, signal, subprocess, sys
 from ctypes import wintypes
 signal.signal(signal.SIGINT, signal.SIG_IGN)
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-k32.OpenProcess.restype = wintypes.HANDLE
+H = wintypes.HANDLE
+k32.OpenProcess.restype = H
 k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 k32.WaitForMultipleObjects.restype = wintypes.DWORD
-k32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
-                                       wintypes.BOOL, wintypes.DWORD]
+k32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(H), wintypes.BOOL,
+                                       wintypes.DWORD]
 k32.WaitForSingleObject.restype = wintypes.DWORD
-k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+k32.WaitForSingleObject.argtypes = [H, wintypes.DWORD]
+k32.GetProcessTimes.argtypes = [H] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+k32.TerminateProcess.argtypes = [H, wintypes.UINT]
+k32.CreateToolhelp32Snapshot.restype = H
+k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+k32.CloseHandle.argtypes = [H]
+
+
+class Entry(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+
+k32.Process32FirstW.argtypes = [H, ctypes.POINTER(Entry)]
+k32.Process32NextW.argtypes = [H, ctypes.POINTER(Entry)]
+ACCESS = 0x00100000 | 0x0001 | 0x1000
+WAIT_TIMEOUT, INVALID = 0x102, ctypes.c_void_p(-1).value
 parent, child, taskkill = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
-SYNCHRONIZE, QUERY_LIMITED = 0x00100000, 0x1000
-server = k32.OpenProcess(SYNCHRONIZE | QUERY_LIMITED, False, child)
+
+
+def started(h):
+    t = [wintypes.FILETIME() for _ in range(4)]
+    if not k32.GetProcessTimes(h, *[ctypes.byref(x) for x in t]):
+        return None
+    return (t[0].dwHighDateTime << 32) | t[0].dwLowDateTime
+
+
+def running(h):
+    return k32.WaitForSingleObject(h, 0) == WAIT_TIMEOUT
+
+
+server = k32.OpenProcess(ACCESS, False, child)
 if not server:
     sys.exit(0)
-owner = k32.OpenProcess(SYNCHRONIZE, False, parent)
-first = 0
+owner = k32.OpenProcess(0x00100000, False, parent)
+if not owner and ctypes.get_last_error() != 87:
+    sys.exit(3)
+held = {child: (server, started(server))}
+
+
+def record():
+    snap = k32.CreateToolhelp32Snapshot(2, 0)
+    if snap in (None, INVALID):
+        return
+    rows = []
+    try:
+        e = Entry()
+        e.dwSize = ctypes.sizeof(Entry)
+        ok = k32.Process32FirstW(snap, ctypes.byref(e))
+        while ok:
+            rows.append((e.th32ProcessID, e.th32ParentProcessID))
+            ok = k32.Process32NextW(snap, ctypes.byref(e))
+    finally:
+        k32.CloseHandle(snap)
+    added = True
+    while added:
+        added = False
+        for pid, ppid in rows:
+            if pid in held or ppid not in held:
+                continue
+            h = k32.OpenProcess(ACCESS, False, pid)
+            if not h:
+                continue
+            made, above = started(h), held[ppid][1]
+            if made is None or above is None or made < above:
+                k32.CloseHandle(h)
+                continue
+            held[pid] = (h, made)
+            added = True
+
+
 if owner:
-    both = (wintypes.HANDLE * 2)(owner, server)
-    first = k32.WaitForMultipleObjects(2, both, False, 0xFFFFFFFF)
-if first != 1 and k32.WaitForSingleObject(server, 0) != 0:
+    both = (H * 2)(owner, server)
+    while True:
+        record()
+        first = k32.WaitForMultipleObjects(2, both, False, 500)
+        if first != WAIT_TIMEOUT:
+            break
+    if first not in (0, 1):
+        sys.exit(4)
+record()
+if running(server):
     subprocess.run([taskkill, "/F", "/T", "/PID", str(child)], stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
                    creationflags=0x08000000)
+for h, _ in held.values():
+    if running(h):
+        k32.TerminateProcess(h, 1)
 """
 
 
@@ -156,7 +237,8 @@ def kill(mp: ManagedProcess, *, grace: float = 5.0) -> None:
             try:
                 if taskkill:
                     subprocess.run([taskkill, "/F", "/T", "/PID", str(proc.pid)],
-                                   capture_output=True, timeout=15)
+                                   capture_output=True, timeout=15,
+                                   creationflags=subprocess.CREATE_NO_WINDOW)
             except (OSError, subprocess.SubprocessError):
                 pass
     else:

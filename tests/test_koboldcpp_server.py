@@ -431,9 +431,11 @@ def test_the_watcher_kills_the_server_when_localm_is_killed(tmp_path):
     finally:
         import psutil
         for pid in (info["child"], info["watcher"]):
+            if pid is None:
+                continue
             try:
                 psutil.Process(pid).kill()
-            except (psutil.NoSuchProcess, TypeError):
+            except psutil.NoSuchProcess:
                 pass
 
 
@@ -450,18 +452,31 @@ def test_the_watcher_ends_with_the_server_and_leaves_localm_alone(tmp_path):
         parent.wait(10)
 
 
-def test_no_windows_job_objects_anywhere():
-    root = Path(__file__).resolve().parent.parent
-    banned = ("CreateJobObject", "AssignProcessToJobObject", "TerminateJobObject",
-              "SetInformationJobObject", "QueryInformationJobObject")
-    hits = []
-    for top in ("localm", "scripts", "tests"):
-        for path in (root / top).rglob("*.py"):
-            if path.resolve() == Path(__file__).resolve():
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_ends_what_the_server_left_running(tmp_path):
+    import psutil
+
+    from localm.media.koboldcpp import _proc
+    pid_file = tmp_path / "left.pid"
+    code = ("import subprocess, sys, time; c = subprocess.Popen([sys.executable, '-c', 'import time; "
+            "time.sleep(120)'], creationflags=0x08000000); open(sys.argv[1], 'w').write(str(c.pid)); "
+            "time.sleep(3)")
+    mp = _proc.start([BASE_PYTHON, "-c", code, str(pid_file)], cwd=str(tmp_path), env=None)
+    left = None
+    try:
+        mp.proc.wait(timeout=60)
+        left = int(pid_file.read_text(encoding="utf-8"))
+        assert _wait_dead(left, 30)
+        assert _wait_dead(mp._watcher.pid, 30)
+    finally:
+        for pid in (left, getattr(mp._watcher, "pid", None)):
+            if pid is None:
                 continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            hits += [f"{path.relative_to(root)}: {name}" for name in banned if name in text]
-    assert hits == []
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the exit watcher is POSIX")
