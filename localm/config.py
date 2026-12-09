@@ -1093,8 +1093,9 @@ DEFAULT_CONFIG: dict = {
     # cosine/keyword floor for any other reranker.
     "rag_rerank_min_score": None,
     # Seconds a GUI coder approval card may sit unanswered before it is
-    # auto-rejected and the agent moves on.
-    "coder_confirm_timeout": 600,
+    # rejected and the agent moves on; 0 waits until it is answered or the
+    # session is stopped or closed.
+    "coder_confirm_timeout": 0,
     # Wall-clock cap on the coder's startup project-map scan. <= 0 disables
     # the deadline (scan to completion however long it takes).
     "coder_index_timeout": 20,

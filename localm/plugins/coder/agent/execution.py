@@ -1929,14 +1929,15 @@ class _ExecutionMixin:
             return False
         return self._hook_run_gate() == "confirm"
 
-    def _may_need_terminal_confirm(self, calls, interactive: bool) -> bool:
-        """Whether a call in *calls* may be asked about at this session's own
-        terminal: it is interactive with no confirm handler, and a call is gated
-        (ask-by-default or code-running tool), reaches the network, or touches
-        localm's own data. Such calls run one at a time with *interactive*
-        passed on, so the prompt is shown instead of the call being denied as
-        unconfirmable."""
-        if not interactive or self.confirm_handler is not None:
+    def _may_ask_for_approval(self, calls, interactive: bool) -> bool:
+        """Whether a call in *calls* may be asked about, at this session's own
+        terminal (*interactive*) or through its confirm handler (a GUI card, a
+        parent's channel): a call is gated (ask-by-default or code-running
+        tool), reaches the network, or touches localm's own data. Such calls
+        run one at a time with *interactive* passed on, so the question is
+        shown instead of the call being denied as unconfirmable, and it waits
+        for its answer outside any parallel batch deadline."""
+        if not interactive and self.confirm_handler is None:
             return False
         registry = _agent.TOOL_REGISTRY
         for call in calls:

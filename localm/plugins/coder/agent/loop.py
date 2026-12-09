@@ -963,7 +963,7 @@ class _LoopMixin:
         # Set by Agent (core.py) through _ExecutionMixin.
         def _hooks_may_ask(self, calls) -> bool: ...
 
-        def _may_need_terminal_confirm(self, calls, interactive: bool) -> bool: ...
+        def _may_ask_for_approval(self, calls, interactive: bool) -> bool: ...
 
         def _verify_refusal(self, label: str, interactive: bool) -> str | None: ...
 
@@ -3606,7 +3606,7 @@ class _LoopMixin:
                 self._abandoned_peers = abandoned
                 still_live = abandoned
             if (destructive or len(group) == 1 or self._hooks_may_ask(group)
-                    or self._may_need_terminal_confirm(group, interactive)):
+                    or self._may_ask_for_approval(group, interactive)):
                 # Serial execution
                 for call in group:
                     if still_live:

@@ -95,8 +95,14 @@ CONTRACTS = {
         ("prompt",), None),
     "run_coder_task": (
         {"task": _STR, "cwd": _STR, "model": _MODEL, "max_turns": _INT, "yes": _BOOL,
-         "timeout_seconds": _INT},
+         "timeout_seconds": _NUM},
         ("task", "cwd"), None),
+    "start_coder_task": (
+        {"task": _STR, "cwd": _STR, "model": _MODEL, "max_turns": _INT, "yes": _BOOL,
+         "timeout_seconds": _NUM},
+        ("task", "cwd"), None),
+    "coder_task_status": ({"task_id": _STR, "wait_seconds": _NUM}, None, _READ_ONLY),
+    "cancel_coder_task": ({"task_id": _STR}, ("task_id",), None),
     "server_activity": ({}, None, _READ_ONLY),
     "run_doctor": ({}, None, _READ_ONLY),
     "list_plugins": ({}, None, _READ_ONLY),
@@ -545,30 +551,14 @@ class TestClientSuppliedStringsAreGuarded:
         assert reply["isError"] is True
         assert "not a directory" in _text(reply)
 
-    def test_run_coder_task_refuses_a_timeout_above_the_cap(self, all_tools, tmp_path):
-        reply = _call(all_tools, "run_coder_task",
-                      {"task": "x", "cwd": str(tmp_path),
-                       "timeout_seconds": srv.MAX_CODER_TIMEOUT_SECONDS + 1})
-        assert reply["isError"] is True
-        assert "at most" in _text(reply)
-        assert all_tools["_engines"]._engines == {}, "nothing may be loaded first"
-
-    def test_the_coder_timeout_cap_is_the_servers_current_value(
-            self, all_tools, monkeypatch, tmp_path):
-        """The cap is read from the server module on every call."""
-        monkeypatch.setattr(srv, "MAX_CODER_TIMEOUT_SECONDS", 1.0)
-        reply = _call(all_tools, "run_coder_task",
-                      {"task": "x", "cwd": str(tmp_path), "timeout_seconds": 2})
-        assert reply["isError"] is True
-        assert "at most 1" in _text(reply)
-        assert all_tools["_engines"]._engines == {}
-
     @pytest.mark.parametrize("bad", [-1, True, "soon"])
-    def test_run_coder_task_refuses_a_non_positive_timeout(self, all_tools, tmp_path, bad):
+    def test_run_coder_task_refuses_a_negative_or_non_number_timeout(
+            self, all_tools, tmp_path, bad):
         reply = _call(all_tools, "run_coder_task",
                       {"task": "x", "cwd": str(tmp_path), "timeout_seconds": bad})
         assert reply["isError"] is True
-        assert "positive number" in _text(reply)
+        assert "number of seconds" in _text(reply)
+        assert all_tools["_engines"]._engines == {}, "nothing may be loaded first"
 
     @pytest.mark.parametrize("arg_key", ["output_path", "input_image"])
     def test_generate_image_keeps_paths_out_of_the_filesystem_at_large(

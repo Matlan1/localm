@@ -958,8 +958,10 @@ CORE_FIELDS: list = [
     # ---- Coder (plugin) ----
     SettingField("coder_confirm_timeout", Widget.NUMBER,
                  "Coder approval timeout (s)",
-                 "Seconds a coder approval card waits for an answer before it is "
-                 "auto-rejected and the agent moves on (0 = wait forever).",
+                 "How long a coder approval card waits for an answer. 0 (the "
+                 "default) waits until you answer it, however long that takes; "
+                 "stopping or closing the session ends the wait. A number of "
+                 "seconds rejects the card after that long and the agent moves on.",
                  group="Coder", owner="coder", min=0, step=10, tier=Tier.CONFIG_WRITE),
     SettingField("coder_index_timeout", Widget.NUMBER,
                  "Coder project-scan timeout (s)",

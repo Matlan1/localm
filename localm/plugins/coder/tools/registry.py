@@ -839,7 +839,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         params={
             "tasks":     {"type": "array",  "description": "1 or 2 sub-tasks: strings, or objects with task/name/model", "required": True},
             "max_turns": {"type": "int",    "description": "Per-child iteration cap (default 10)", "required": False},
-            "timeout_s": {"type": "int",    "description": "Wall-clock budget in seconds for the whole batch, shared by every child (default 600)", "required": False},
+            "timeout_s": {"type": "int",    "description": "Wall-clock budget in seconds for the whole batch, shared by every child; a child still running then is abandoned. Default: no limit (each child ends at max_turns)", "required": False},
         },
         # Destructive so _execute_tools runs it ALONE: the tool manages its own
         # internal 2-way concurrency, and the batch executor running it alongside

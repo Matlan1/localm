@@ -383,21 +383,64 @@ def test_the_console_announcement_still_names_the_child(monkeypatch):
     assert order == ["announce", "prompt"], "attribution must precede the prompt"
 
 
-def test_the_wrapper_still_denies_when_the_channel_stays_busy(monkeypatch):
-    """The fail-closed timeout branch is untouched by the labelling."""
-    monkeypatch.setattr(par, "_CONFIRM_WAIT_S", 0.05)
+def test_a_busy_channel_waits_for_the_other_answer_then_asks():
+    """A child behind another child's open question waits for it, however
+    long, and then asks its own."""
+    asked: list[str] = []
 
+    class _Parent:
+        confirm_handler = staticmethod(lambda call, agent=None: asked.append(agent) or True)
+        _interactive = False
+        stop_pending = False
+
+    parent = _Parent()
+    handler = par._serialised_confirm_handler(parent, "child1")
+    lock = par._confirm_channel_lock(parent)
+    lock.acquire()
+    try:
+        done: list[bool] = []
+        t = threading.Thread(target=lambda: done.append(handler(_Call())), daemon=True)
+        t.start()
+        t.join(timeout=1.0)
+        assert t.is_alive() and done == [], "a busy channel must wait, not deny"
+    finally:
+        lock.release()
+    t.join(timeout=10)
+    assert done == [True] and asked == ["child1"]
+
+
+def test_a_child_waiting_for_the_channel_is_denied_when_the_run_stops():
     class _Parent:
         confirm_handler = staticmethod(lambda call, agent=None: True)
         _interactive = False
+        stop_pending = False
 
-    handler = par._serialised_confirm_handler(_Parent(), "child1")
-    par._CONFIRM_LOCK.acquire()
+    parent = _Parent()
+    handler = par._serialised_confirm_handler(parent, "child1")
+    lock = par._confirm_channel_lock(parent)
+    lock.acquire()
     try:
         done: list[bool] = []
-        t = threading.Thread(target=lambda: done.append(handler(_Call())))
+        t = threading.Thread(target=lambda: done.append(handler(_Call())), daemon=True)
         t.start()
+        t.join(timeout=0.5)
+        assert t.is_alive()
+        parent.stop_pending = True
         t.join(timeout=10)
-        assert done == [False], "a busy channel must DENY, not approve"
+        assert done == [False], "a stopped run must DENY, not approve"
     finally:
-        par._CONFIRM_LOCK.release()
+        lock.release()
+
+
+def test_children_of_separate_runs_do_not_share_the_channel():
+    class _Root:
+        parent = None
+
+    class _Child:
+        def __init__(self, parent):
+            self.parent = parent
+
+    a, b = _Root(), _Root()
+    assert par._confirm_channel_lock(_Child(a)) is par._confirm_channel_lock(a)
+    assert par._confirm_channel_lock(_Child(_Child(a))) is par._confirm_channel_lock(a)
+    assert par._confirm_channel_lock(a) is not par._confirm_channel_lock(b)

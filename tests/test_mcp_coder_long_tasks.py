@@ -1,0 +1,181 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""MCP coder tasks with no time limit: a client's cancellation stops a running
+run_coder_task, and start_coder_task / coder_task_status / cancel_coder_task
+run a task in the background and report on it."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from unittest.mock import patch
+
+import pytest
+
+from tests.test_mcpserver import (  # noqa: F401
+    _coder_server, _project, _scripted_engine_factory, _wait_until, coder_env)
+
+pytestmark = pytest.mark.usefixtures("coder_env")
+
+
+@pytest.fixture
+def no_project_scan():
+    with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        MockPM.build.return_value.file_count.return_value = 0
+        yield
+
+
+def _call(server, name, args, mid=1):
+    return server.handle({"jsonrpc": "2.0", "id": mid, "method": "tools/call",
+                          "params": {"name": name, "arguments": args}})["result"]
+
+
+def _text(result):
+    return result["content"][0]["text"]
+
+
+def _started_id(result):
+    text = _text(result)
+    assert result["isError"] is False, text
+    return text.split("Started coder task ", 1)[1].split(".", 1)[0]
+
+
+class _Lines:
+    """A stdin that yields *first*, waits for *ready*, yields *then*, then ends
+    once *done* is set."""
+
+    def __init__(self, first, ready, then, done):
+        self._first, self._ready, self._then, self._done = first, ready, then, done
+
+    def __iter__(self):
+        yield self._first
+        assert self._ready.wait(10), "the run never started generating"
+        yield self._then
+        self._done.wait(30)
+
+
+def test_a_cancelled_run_coder_task_call_stops_the_run(tmp_path, monkeypatch, no_project_scan):
+    from localm.plugins.coder import runner as coder_runner
+    monkeypatch.setattr(coder_runner, "STOP_GRACE_SECONDS", 0.5)
+    gate, entered = threading.Event(), threading.Event()
+    factory = _scripted_engine_factory(["done"], gate=gate, entered=entered)
+    server, _ = _coder_server(factory)
+    call = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                       "params": {"name": "run_coder_task",
+                                  "arguments": {"task": "t", "cwd": str(_project(tmp_path))}}})
+    cancel = json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                         "params": {"requestId": 9, "reason": "client timeout"}})
+    out_lines: list[str] = []
+    answered = threading.Event()
+
+    class _Out:
+        def write(self, text):
+            out_lines.append(text)
+            if '"id": 9' in text:
+                answered.set()
+
+        def flush(self):
+            pass
+
+    stdin = _Lines(call + "\n", entered, cancel + "\n", answered)
+    worker = threading.Thread(target=server.run_stdio, args=(stdin, _Out()), daemon=True)
+    started = time.monotonic()
+    worker.start()
+    try:
+        assert answered.wait(20), "the cancelled call never answered"
+    finally:
+        gate.set()
+    assert time.monotonic() - started < 15
+    reply = json.loads("".join(out_lines).splitlines()[-1])
+    assert reply["id"] == 9
+    assert "cancelled by the caller" in _text(reply["result"])
+    worker.join(10)
+
+
+def test_a_cancel_for_another_request_is_ignored(tmp_path, no_project_scan):
+    factory = _scripted_engine_factory(["done"])
+    server, _ = _coder_server(factory)
+    server._out = object()
+    cancel = threading.Event()
+    server._inflight = (3, cancel)
+    assert server._take_cancel({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": 4}})
+    assert not cancel.is_set()
+    assert server._take_cancel({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": 3}})
+    assert cancel.is_set()
+    assert not server._take_cancel({"jsonrpc": "2.0", "id": 1, "method": "ping"})
+
+
+def test_a_started_task_reports_its_result(tmp_path, no_project_scan):
+    factory = _scripted_engine_factory(["all done here"])
+    server, engines = _coder_server(factory)
+    task_id = _started_id(_call(server, "start_coder_task",
+                                {"task": "t", "cwd": str(_project(tmp_path))}))
+    status = _call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20})
+    text = _text(status)
+    assert f"Coder task {task_id}: done" in text, text
+    assert "all done here" in text and "success=True" in text
+    assert status["isError"] is False
+    engine = engines._engines["stub-model"]
+    assert _wait_until(lambda: engine.active_requests == 0)
+    listing = _text(_call(server, "coder_task_status", {}))
+    assert task_id in listing and "done" in listing
+
+
+def test_a_started_task_can_be_cancelled(tmp_path, monkeypatch, no_project_scan):
+    from localm.plugins.coder import runner as coder_runner
+    monkeypatch.setattr(coder_runner, "STOP_GRACE_SECONDS", 0.5)
+    gate, entered = threading.Event(), threading.Event()
+    factory = _scripted_engine_factory(["done"], gate=gate, entered=entered)
+    server, _ = _coder_server(factory)
+    try:
+        task_id = _started_id(_call(server, "start_coder_task",
+                                    {"task": "t", "cwd": str(_project(tmp_path))}))
+        assert entered.wait(10)
+        running = _text(_call(server, "coder_task_status", {"task_id": task_id}))
+        assert f"Coder task {task_id}: running" in running, running
+        assert "is being cancelled" in _text(
+            _call(server, "cancel_coder_task", {"task_id": task_id}))
+        ended = _call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20})
+    finally:
+        gate.set()
+    assert f"Coder task {task_id}: cancelled" in _text(ended), _text(ended)
+    assert "cancelled by the caller" in _text(ended)
+    assert ended["isError"] is True
+
+
+def test_an_unknown_task_id_is_an_error(tmp_path):
+    server, _ = _coder_server(_scripted_engine_factory(["done"]))
+    for tool in ("coder_task_status", "cancel_coder_task"):
+        result = _call(server, tool, {"task_id": "nope"})
+        assert result["isError"] is True and "No coder task" in _text(result)
+
+
+def test_a_bad_start_is_refused_and_lists_no_task(tmp_path):
+    server, _ = _coder_server(_scripted_engine_factory(["done"]))
+    result = _call(server, "start_coder_task", {"task": "t", "cwd": str(tmp_path / "missing")})
+    assert result["isError"] is True and "not a directory" in _text(result)
+    assert "No coder tasks" in _text(_call(server, "coder_task_status", {}))
+
+
+def test_the_server_stop_cancels_running_tasks(tmp_path, monkeypatch,
+                                               no_project_scan):
+    import localm.plugins.mcpserver.server as srv
+    from localm.plugins.coder import runner as coder_runner
+    monkeypatch.setattr(coder_runner, "STOP_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(srv, "_shutdown_hooks", [])
+    gate, entered = threading.Event(), threading.Event()
+    factory = _scripted_engine_factory(["done"], gate=gate, entered=entered)
+    server, _ = _coder_server(factory)
+    try:
+        task_id = _started_id(_call(server, "start_coder_task",
+                                    {"task": "t", "cwd": str(_project(tmp_path))}))
+        assert entered.wait(10)
+        srv._run_shutdown_hooks()
+        status = _text(_call(server, "coder_task_status", {"task_id": task_id}))
+    finally:
+        gate.set()
+    assert f"Coder task {task_id}: cancelled" in status, status

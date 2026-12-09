@@ -63,26 +63,44 @@ from .git import (
 # a scheduler.
 MAX_PARALLEL_TASKS = 2
 
-# Wall-clock budget for one child. A hung child must be reported, never allowed to
-# hang the parent or its sibling.
-DEFAULT_CHILD_TIMEOUT_S = 600
+# Wall-clock budget for the whole batch when the caller gives none: None, no
+# limit. The children end at their turn limit, or when the parent run stops.
+DEFAULT_CHILD_TIMEOUT_S: Optional[float] = None
 
-# How long a child waits for the confirmation channel to free up before giving
-# up. Bounded, so one unanswered prompt cannot hang the whole dispatch. Giving up
-# DENIES (fail closed) and says so.
-_CONFIRM_WAIT_S = 120
+# Seconds between two checks, while a child waits for the confirmation channel,
+# that the run has not been stopped.
+_CONFIRM_STOP_POLL_S = 0.25
 
-# Serialises human confirmation across concurrently running children: two
-# prompting on one terminal at the same time would interleave their questions and
-# leave the answers unattributable. Only one child may hold the channel at a time.
-_CONFIRM_LOCK = threading.RLock()
+# Guards the creation of each root agent's confirmation-channel lock.
+_CHANNEL_LOCKS_GUARD = threading.Lock()
+
+
+def _confirm_channel_lock(parent: Any) -> threading.RLock:
+    """The lock that serialises human confirmation across the concurrently
+    running children of *parent*'s run: one per root agent (the agent at the top
+    of *parent*'s ``parent`` chain), so two prompts never share one terminal or
+    one GUI session at once, and separate sessions never wait on each other."""
+    root = parent
+    while getattr(root, "parent", None) is not None:
+        root = root.parent
+    with _CHANNEL_LOCKS_GUARD:
+        lock = getattr(root, "_confirm_channel_lock", None)
+        if lock is None:
+            lock = threading.RLock()
+            root._confirm_channel_lock = lock
+    return lock
+
+
+def _run_stopped(parent: Any) -> bool:
+    """Whether *parent*'s run was stopped or cancelled."""
+    return bool(getattr(parent, "stop_pending", False))
 
 
 def _serialised_confirm_handler(parent: Any, child_label: str):
     """The confirmation channel for one concurrent child.
 
-    Wraps the parent's real channel so that (a) only one child can prompt at a
-    time, and (b) the human is told WHICH child is asking before the prompt - on
+    Wraps the parent's real channel so that (a) only one child of the run can
+    prompt at a time, the others waiting for it until the run is stopped, and (b) the human is told WHICH child is asking before the prompt - on
     the terminal by the announcement line below, and in the GUI by the ``agent``
     keyword this relays to the parent's handler (../confirm.py).
 
@@ -103,25 +121,24 @@ def _serialised_confirm_handler(parent: Any, child_label: str):
         # child's Agent supplies its own name there, so this relays it; the
         # child_label fallback covers a caller that invokes the wrapper directly.
         agent = agent or child_label
-        acquired = _CONFIRM_LOCK.acquire(timeout=_CONFIRM_WAIT_S)
-        if not acquired:
-            # Another child has held the human's attention past the budget: deny,
-            # and say why.
-            try:
-                from ..display import console, safe_markup
-                console.print(
-                    f"    [yellow]sub-agent '{safe_markup(child_label)}': "
-                    f"confirmation channel busy for {_CONFIRM_WAIT_S}s - denying "
-                    f"{safe_markup(getattr(call, 'name', 'tool'))}[/yellow]"
-                )
-            except Exception:
-                pass
-            return False
+        lock = _confirm_channel_lock(parent)
+        while not lock.acquire(timeout=_CONFIRM_STOP_POLL_S):
+            if _run_stopped(parent):
+                try:
+                    from ..display import console, safe_markup
+                    console.print(
+                        f"    [yellow]sub-agent '{safe_markup(child_label)}': the run "
+                        f"was stopped - not asking about "
+                        f"{safe_markup(getattr(call, 'name', 'tool'))}[/yellow]"
+                    )
+                except Exception:
+                    pass
+                return False
         try:
             _announce_asker(agent, call)
             return invoke_confirm(base, call, agent=agent)
         finally:
-            _CONFIRM_LOCK.release()
+            lock.release()
 
     return handler
 
@@ -430,7 +447,7 @@ def tool_dispatch_parallel(
     cwd: Path,
     tasks: Any = None,
     max_turns: int = 10,
-    timeout_s: int = DEFAULT_CHILD_TIMEOUT_S,
+    timeout_s: Optional[float] = DEFAULT_CHILD_TIMEOUT_S,
     _parent_agent: Optional[Any] = None,
 ) -> ToolResult:
     """
@@ -449,10 +466,12 @@ def tool_dispatch_parallel(
     max_turns:
         Per-child iteration cap (default 10).
     timeout_s:
-        Wall-clock budget for the WHOLE batch (default 600), not per child: one
+        Wall-clock budget in seconds for the WHOLE batch, not per child: one
         shared deadline for every child together. A child still running when it
         expires is abandoned and reported; a child that never got a slot is
-        reported as never started.
+        reported as never started. None or 0 (the default): no limit, the batch
+        waits for every child, each bounded by max_turns and by a stop of the
+        parent run.
 
     Notes
     -----
@@ -472,6 +491,18 @@ def tool_dispatch_parallel(
     refusal = child_turns_refusal(max_turns, "dispatch_parallel")
     if refusal is not None:
         return refusal
+
+    if timeout_s is not None:
+        try:
+            timeout_s = float(timeout_s)
+        except (TypeError, ValueError):
+            return ToolResult.error(
+                f"timeout_s must be a number of seconds, or 0 for no limit; got {timeout_s!r}")
+        if timeout_s < 0:
+            return ToolResult.error(
+                f"timeout_s must be 0 (no limit) or more; got {timeout_s:g}")
+        timeout_s = timeout_s or None
+
     specs, err = _normalise_tasks(tasks)
     if err:
         return ToolResult.error(err)
@@ -619,10 +650,11 @@ def tool_dispatch_parallel(
             # ONE shared deadline for the whole batch, not a fresh timeout per
             # future: waiting `timeout_s` on each in turn would let two hung
             # children block the parent for twice the budget the caller asked for.
-            deadline = time.monotonic() + timeout_s
+            deadline = None if timeout_s is None else time.monotonic() + timeout_s
             for fut, outcome in futures.items():
                 try:
-                    fut.result(timeout=max(0.0, deadline - time.monotonic()))
+                    fut.result(timeout=None if deadline is None
+                               else max(0.0, deadline - time.monotonic()))
                 except _FuturesTimeout:
                     # cancel() SUCCEEDS only on a future that never started. With
                     # fewer slots than tasks the pool runs them in turn, so an
@@ -632,7 +664,7 @@ def tool_dispatch_parallel(
                     # reported as never started and torn down normally.
                     if fut.cancel():
                         outcome.seal("not_started", (
-                            f"never started: the batch's {timeout_s}s budget was "
+                            f"never started: the batch's {timeout_s:g}s budget was "
                             "already spent by the other child(ren) before a slot "
                             "freed up. It ran no turns and changed nothing. Re-run "
                             "it on its own, or raise timeout_s."
@@ -647,7 +679,7 @@ def tool_dispatch_parallel(
                         # holding this object, so a bare assignment here is a write
                         # it can overwrite a moment later.
                         outcome.seal("timeout", (
-                            f"exceeded the {timeout_s}s batch budget and was "
+                            f"exceeded the {timeout_s:g}s batch budget and was "
                             "abandoned. Its worktree is still held by the running "
                             "thread, so it was left in place rather than "
                             "force-removed."

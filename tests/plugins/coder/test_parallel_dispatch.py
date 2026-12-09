@@ -249,6 +249,39 @@ def test_a_hung_child_is_bounded_and_reported(repo):
         time.sleep(0.2)
 
 
+def test_without_timeout_s_a_slow_child_is_waited_for(repo, monkeypatch):
+    """With no timeout_s the batch has no deadline: a child still working long
+    past the old 600 s default is waited for and its work comes back."""
+    real = time.monotonic
+    jumped = threading.Event()
+
+    def clock():
+        return real() + (1000.0 if jumped.is_set() else 0.0)
+
+    import types
+    monkeypatch.setattr(par, "time", types.SimpleNamespace(monotonic=clock))
+
+    def slow(agent):
+        jumped.set()
+        time.sleep(0.5)
+        return "slow but done"
+
+    FakeAgent.behaviour = {"child1": slow}
+    parent = DummyParent(repo)
+    res = par.tool_dispatch_parallel(repo, tasks=["slow", "fine"], _parent_agent=parent)
+    assert jumped.is_set()
+    assert "budget" not in res.output.lower() and "abandoned" not in res.output.lower()
+    assert "written by child1" in res.output and "written by child2" in res.output
+
+
+def test_timeout_s_zero_means_no_limit_and_a_negative_one_is_refused(repo):
+    parent = DummyParent(repo)
+    res = par.tool_dispatch_parallel(repo, tasks=["a"], timeout_s=0, _parent_agent=parent)
+    assert res.ok and "written by child1" in res.output
+    res = par.tool_dispatch_parallel(repo, tasks=["a"], timeout_s=-1, _parent_agent=parent)
+    assert not res.ok and "timeout_s" in res.output
+
+
 def test_two_hung_children_do_not_double_the_parents_wait(repo, monkeypatch):
     """Both children hanging still cost ONE budget, not one budget each: the
     wait shares a single deadline instead of restarting per future.

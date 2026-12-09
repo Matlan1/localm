@@ -491,6 +491,19 @@ class HTTPBackend(BaseLLMBackend):
         self._local_server = bool(value)
         self._identify_armed = False
 
+    def _call_timeout(self):
+        """The ``requests`` timeout of a model call (a chat, a stream, a model
+        load): ``(connect, None)`` for a server on this machine (a loopback
+        address), which is waited on however long its model takes to answer,
+        and the constructor's ``timeout`` seconds (connect, and each read) for
+        a server elsewhere."""
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if is_loopback_host(urlsplit(self._base_url).hostname or ""):
+            return (self._timeout, None)
+        return self._timeout
+
     @property
     def supports_model_override(self) -> bool:
         """Whether a sub-agent may run on another model of this backend's
@@ -989,11 +1002,11 @@ class HTTPBackend(BaseLLMBackend):
                 from localm import netpolicy
                 resp = netpolicy.pinned_request(
                     "POST", url, headers=self._headers(),
-                    timeout=self._timeout, verify=self._verify,
+                    timeout=self._call_timeout(), verify=self._verify,
                     allow_redirects=False)
             else:
                 resp = requests.post(url, headers=self._headers(),
-                                     timeout=self._timeout, verify=self._verify,
+                                     timeout=self._call_timeout(), verify=self._verify,
                                      allow_redirects=False)
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
@@ -1355,7 +1368,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=False, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             verify=self._verify,
             retry_503=not self._is_local_server,
             pinned=self._pinned,
@@ -1421,7 +1434,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=True, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             stream=True,
             verify=self._verify,
             retry_503=not self._is_local_server,
@@ -1538,7 +1551,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=True, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             stream=True,
             verify=self._verify,
             retry_503=not self._is_local_server,

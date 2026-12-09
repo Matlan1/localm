@@ -2898,18 +2898,42 @@ class TestRunCoderTaskInProcess:
         time.sleep(1.0)
         assert beat.stat().st_size == size, "the shell command outlived the timeout"
 
-    def test_a_timeout_above_the_cap_is_refused_before_anything_is_pinned(
-            self, coder_env, tmp_path):
-        import localm.plugins.mcpserver.server as srv
+    def test_without_timeout_seconds_the_run_has_no_time_limit(
+            self, coder_env, tmp_path, monkeypatch):
+        from localm.plugins.coder import runner as coder_runner
         factory = _scripted_engine_factory(["done"])
-        server, engines = _coder_server(factory)
-        engine = engines._engines["stub-model"]
-        resp = _run_task(server, _project(tmp_path),
-                         timeout_seconds=srv.MAX_CODER_TIMEOUT_SECONDS + 1)
-        assert resp["result"]["isError"] is True
-        assert "at most" in resp["result"]["content"][0]["text"]
-        assert engine.active_requests == 0
-        assert engine.calls == []
+        server, _ = _coder_server(factory)
+        seen = {}
+        real_run = coder_runner.run_task_with_timeout
+
+        def recording(agent, task, timeout, **kw):
+            seen["timeout"] = timeout
+            return real_run(agent, task, timeout, **kw)
+
+        monkeypatch.setattr(coder_runner, "run_task_with_timeout", recording)
+        resp = _run_task(server, _project(tmp_path))
+        assert resp["result"]["isError"] is False, resp
+        assert seen["timeout"] is None
+        resp = _run_task(server, _project(tmp_path, "zero"), timeout_seconds=0)
+        assert resp["result"]["isError"] is False, resp
+        assert seen["timeout"] is None
+
+    def test_a_timeout_far_above_the_old_cap_is_taken(
+            self, coder_env, tmp_path, monkeypatch):
+        from localm.plugins.coder import runner as coder_runner
+        factory = _scripted_engine_factory(["done"])
+        server, _ = _coder_server(factory)
+        seen = {}
+        real_run = coder_runner.run_task_with_timeout
+
+        def recording(agent, task, timeout, **kw):
+            seen["timeout"] = timeout
+            return real_run(agent, task, timeout, **kw)
+
+        monkeypatch.setattr(coder_runner, "run_task_with_timeout", recording)
+        resp = _run_task(server, _project(tmp_path), timeout_seconds=7 * 24 * 3600)
+        assert resp["result"]["isError"] is False, resp
+        assert seen["timeout"] > 3600
 
 
 # Every client-supplied argument whose name says it is a path, a file, a folder

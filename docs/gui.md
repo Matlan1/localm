@@ -90,7 +90,7 @@ Pair with an AI agent on code tasks. Point it at a project directory and give it
 **What you see in the feed:**
 - The agent's reasoning streams live.
 - Every tool call shows its arguments and result (diffs for file writes). Click to expand; the result line shows the outcome and execution time.
-- Destructive actions (file writes, shell commands) pause and show an approval card with a unified diff. Approve, reject, or tick **always allow <tool> this session**. Unanswered approvals time out (default 10 minutes, `localm config coder_confirm_timeout <seconds>`). Enable **auto-approve** at session start if you trust the task, or use **dry run** to preview without touching anything.
+- Destructive actions (file writes, shell commands) pause and show an approval card with a unified diff. Approve, reject, or tick **always allow <tool> this session**. An approval waits until you answer it, however long you are away; stopping or closing the session rejects it. To have unanswered approvals rejected after a while instead, set `localm config coder_confirm_timeout <seconds>` (0, the default, waits). Enable **auto-approve** at session start if you trust the task, or use **dry run** to preview without touching anything.
 - You can type while the agent works: a message sent mid-task is queued and shown as *Queued*, injected at the next turn boundary as a steering note ("skip the tests", "add logging").
 - Usage line shows tokens, turn number, and how full the model's context window is.
 
