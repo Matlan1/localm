@@ -386,3 +386,43 @@ def test_a_stdin_that_is_not_fd_0_is_left_alone(monkeypatch):
     monkeypatch.setattr(os, "dup2", lambda *a: replaced.append(a))
     assert srv._private_stdin() is other
     assert replaced == []
+
+
+def test_a_caller_cancel_names_itself_when_the_run_fails_while_winding_down(
+        monkeypatch, caplog):
+    import logging
+
+    from localm.plugins.coder import runner as coder_runner
+    released, ended = threading.Event(), threading.Event()
+
+    class _Agent:
+        turns = total_tokens = 0
+        denied_unconfirmed = ()
+
+        def cancel(self, reason):
+            self.reason = reason
+
+    def run_single_task(agent, task):
+        released.wait(10)
+        raise RuntimeError("broke while winding down")
+
+    monkeypatch.setattr(coder_runner, "run_single_task", run_single_task)
+    monkeypatch.setattr(coder_runner, "end_background_jobs", lambda agent: [])
+    monkeypatch.setattr(coder_runner, "finish_agent", lambda agent: None)
+    monkeypatch.setattr(coder_runner, "STOP_GRACE_SECONDS", 0.1)
+    cancel = threading.Event()
+    cancel.set()
+    with caplog.at_level(logging.WARNING):
+        result = coder_runner.run_task_with_timeout(
+            _Agent(), "t", None, on_finished=ended.set, requested_timeout=None,
+            cancel=cancel)
+        assert "cancelled by the caller" in result.response
+        released.set()
+        assert ended.wait(10)
+        for _ in range(100):
+            if any("winding down" in r.getMessage() for r in caplog.records):
+                break
+            time.sleep(0.05)
+    lines = [r.getMessage() for r in caplog.records if "winding down" in r.getMessage()]
+    assert lines and lines[0].startswith("coder task cancelled by the caller, then failed"), lines
+    assert "timeout" not in lines[0], lines

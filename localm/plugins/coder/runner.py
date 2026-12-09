@@ -482,14 +482,15 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
         if "close_error" in box:
             raise box["close_error"]
         return _with_job_lines(box["result"], box.get("job_lines"))
-    box["cancelled"] = True
     if given_up == "timeout":
         shown = timeout if requested_timeout is None else requested_timeout
-        agent.cancel(f"timed out after {shown:g}s")
+        reason = f"timed out after {shown:g}s"
         note = f"coder task timed out after {shown:g}s and was cancelled"
     else:
-        agent.cancel("cancelled by the caller")
+        reason = "cancelled by the caller"
         note = "coder task cancelled by the caller"
+    box["cancelled"] = note
+    agent.cancel(reason)
     worker.join(STOP_GRACE_SECONDS)
     if worker.is_alive():
         response = (f"{note}: no further tool call will run; it is being "
@@ -556,6 +557,6 @@ def _report_late_failure(box: dict) -> None:
     from localm.debuglog import logger
     for key in ("error", "close_error"):
         if key in box:
-            logger.warning("coder task (cancelled after its timeout): %s: %s",
-                           key, box[key])
+            logger.warning("%s, then failed while winding down: %s: %s",
+                           box["cancelled"], key, box[key])
             print_warning(f"cancelled coder task: {key}: {box[key]}")

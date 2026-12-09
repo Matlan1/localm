@@ -948,7 +948,9 @@ def build(engines: EngineCache, coder_shell: bool = False,
         "cancel_coder_task": {
             "description": (
                 "Cancel a task started with start_coder_task: no further tool call "
-                "runs and the generation in flight is stopped. A task whose model "
+                "runs, and the reply being generated stops at its next token (a "
+                "prompt the model is still reading is read to its end first). A "
+                "task whose model "
                 "is still loading ends once the load has finished. "
                 "coder_task_status reports when it has ended and what it did."
             ),
