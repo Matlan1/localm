@@ -108,6 +108,9 @@ class Job:
     # Number of the last non-frame event pushed; events are numbered from 1.
     # Written under _sub_lock in push().
     _seq: int = 0
+    # True for a job rebuilt from a persisted row: its events are numbered from
+    # 1 again, so a number a client got before the restart does not apply.
+    renumbered: bool = False
     # The most recent {"type": "progress", ...} event. Written under _sub_lock in
     # push(), alongside the history append it is derived from.
     _last_progress: Optional[dict] = None
@@ -326,9 +329,9 @@ class Job:
         """Like ``subscribe``, for a stream that resumes: the queue holds
         ``(seq, event)`` pairs. ``seq`` numbers the job's non-frame events from
         1 in push order and is None for a frame. The preload holds the kept
-        events numbered above *after*, then the latest frame; an *after* above
-        the last number pushed (a job rebuilt after a restart numbers from 1
-        again) preloads every kept event.
+        events numbered above *after*, then the latest frame. A rebuilt job
+        (``renumbered``), or an *after* above the last number pushed, preloads
+        every kept event.
 
         Events older than the kept history are not in the preload, and a
         subscriber that falls ``_HISTORY_MAX`` events behind loses the oldest
@@ -336,7 +339,7 @@ class Job:
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX)
         with self._sub_lock:
-            if after > self._seq:
+            if self.renumbered or after > self._seq:
                 after = 0
             first = self._seq - len(self._history) + 1
             backlog: list[tuple[Optional[int], dict]] = [
@@ -1339,6 +1342,7 @@ class JobManager:
                 # A terminal row with no stamp cannot be swept: give it the same
                 # detection stamp.
                 job.finished_at = now
+            job.renumbered = True
             self._seed_recovered_history(job)
             recovered.append(job)
         with self._lock:

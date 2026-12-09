@@ -186,8 +186,8 @@ operation, counting from 1. To resume after a dropped connection, pass the last
 `seq` you received as `?after=<seq>`: the stream then starts with the next
 event. A jump in `seq` means the events in between were not kept (they fell out
 of the history, or the reader fell too far behind), so they cannot be shown. An
-operation rebuilt after a server restart numbers its events from 1 again, and an
-`after` above its last number replays its whole history.
+operation rebuilt after a server restart numbers its events from 1 again and
+ignores `after`: it always replays its whole history.
 
 `GET /api/activity` is how you find those in-flight operations without already
 holding an id. It answers `{"now": <server clock>, "operations": [...], "stalls": [...]}`, where

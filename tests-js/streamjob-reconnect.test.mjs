@@ -27,6 +27,9 @@ import { loadApp, runScript } from "./harness.mjs";
 //                                     the "AbortError / network TypeError" drop
 //                                     shape (the one reproduced live).
 //   { notFound: true }             - a 404: the job is confirmed gone.
+//   { renumbered: true, ... }       - a job rebuilt after a restart: ?after= is
+//                                     ignored, as the server ignores it for one.
+// Like the server, a call with ?after=N sends only events numbered above N.
 // The LAST scenario in the array repeats for any call beyond its length.
 function makeReconnectableFetch(attempts) {
   let call = 0;
@@ -44,7 +47,10 @@ function makeReconnectableFetch(attempts) {
     if (scenario.notFound) {
       return { ok: false, status: 404, statusText: "Not Found" };
     }
-    const frames = (scenario.events || []).map((ev) => `data: ${JSON.stringify(ev)}\n\n`);
+    const after = Number((/[?&]after=(\d+)/.exec(u) || [])[1] || 0);
+    const frames = (scenario.events || [])
+      .filter((ev) => scenario.renumbered || !Number.isInteger(ev.seq) || ev.seq > after)
+      .map((ev) => `data: ${JSON.stringify(ev)}\n\n`);
     let idx = 0;
     const enc = new TextEncoder();
     return {
@@ -247,16 +253,17 @@ test("a replay that starts past the events already shown loses no new line", asy
 test("a job renumbered after a server restart is read from its first event", async () => {
   // A job rebuilt after a server restart numbers its events from 1 again.
   const { fetchImpl } = makeReconnectableFetch([
-    { events: [5, 6].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
+    { events: [1, 2].map((i) => ({ type: "line", text: `line ${i}`, seq: i })),
       thenThrow: true },
-    { events: [{ type: "line", text: "Recovered after a server restart.", seq: 1 },
+    { renumbered: true,
+      events: [{ type: "line", text: "Recovered after a server restart.", seq: 1 },
                { type: "end", status: "interrupted", seq: 2 }] },
   ]);
   const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
   speedUpReconnect(win, { delayMs: 2, maxAttempts: 4 });
   const lines = await runStreamJob(win, "job8");
   assert.equal(win.__result.status, "interrupted");
-  assert.deepEqual(lines, ["line 5", "line 6", "Recovered after a server restart."]);
+  assert.deepEqual(lines, ["line 1", "line 2", "Recovered after a server restart."]);
 });
 
 test("a reconnect after more events than the replay holds still receives the end event", async () => {

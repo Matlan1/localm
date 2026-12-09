@@ -109,6 +109,18 @@ async def test_an_after_above_the_last_number_replays_the_whole_history(app):
 
 
 @pytest.mark.anyio
+async def test_a_rebuilt_job_replays_its_whole_history_whatever_after_says(app):
+    job = _job(app)
+    job.renumbered = True
+    job.push({"type": "line", "text": "Recovered after a server restart."})
+    job.push({"type": "end", "status": "interrupted"})
+
+    events = await asyncio.wait_for(_read(app, job.id, "?after=2"), timeout=10)
+
+    assert [(e["seq"], e["type"]) for e in events] == [(1, "line"), (2, "end")]
+
+
+@pytest.mark.anyio
 async def test_a_frame_carries_no_seq_and_does_not_take_a_number(app):
     job = _job(app)
     job.push({"type": "line", "text": "a"})
