@@ -87,6 +87,14 @@ def _foreign_tool_docs(heading: str, names, registry) -> GuardedText:
     return compose(heading, compose_join("\n", lines))
 
 
+def _tagged_sink(sink: Callable[[dict], None], agent: str) -> Callable[[dict], None]:
+    """*sink* with each event given an ``agent`` key of *agent*, unless the event
+    already names one (a deeper sub-agent's)."""
+    def forward(event: dict) -> None:
+        sink({"agent": agent, **event})
+    return forward
+
+
 class Agent(
     _LoopMixin,
     _ExecutionMixin,
@@ -280,6 +288,16 @@ class Agent(
         # display. "reasoning" is a thinking model's reasoning text, kept
         # separate from "token" - see _call_llm.
         self.on_event       = on_event
+        # When True, a sub-agent's own events reach this agent's sink with an
+        # "agent" key naming it ("a", "a/b" for a sub-agent of "a"); a sub-agent
+        # inherits the setting. Set by the --output-format jsonl stream.
+        self.share_child_events: bool = bool(getattr(parent, "share_child_events", False))
+        self.event_agent: str = ""
+        if (parent is not None and on_event is None and self.share_child_events
+                and getattr(parent, "on_event", None) is not None):
+            above = getattr(parent, "event_agent", "")
+            self.event_agent = f"{above}/{name}" if above else name
+            self.on_event = _tagged_sink(parent.on_event, self.event_agent)
         # A run without a live display or event sink reports each model
         # status and each tool call when True: to progress_sink when set,
         # otherwise to stderr.
@@ -370,6 +388,13 @@ class Agent(
         self._abort_streak_tool: Optional[str] = None  # set when the circuit breaker trips
         self._global_error_streak: int = 0     # consecutive failed tool calls (ANY tool)
         self._abort_no_progress: bool = False  # set when the no-progress breaker trips
+        # Per run: the write-loop window (execution._note_write_call), the target
+        # it found looping, the breakers that already nudged the model, and the
+        # reads whose text the model already has (execution._unchanged_read).
+        self._write_window: Any = None
+        self._abort_write_loop: Optional[tuple] = None
+        self._breakers_nudged: set[str] = set()
+        self._reads_seen: dict[tuple, tuple[str, int]] = {}
         self._plan_refusals: dict[str, int] = {}  # tool_name -> plan-mode refusals this run
         self._abort_plan_refused: Optional[str] = None  # set when they reach the limit
         self._last_response_fp: str = ""       # last LLM response (repeated-scaffold breaker)
@@ -508,9 +533,17 @@ class Agent(
         # Tools a forced turn may not name (see context._forced_call_grammar);
         # set and cleared with _force_tool_grammar.
         self._force_not: frozenset = frozenset()
-        # The reply limit of the rest of this run when a call was cut off at
-        # the default one (see loop._raise_reply_limit); None leaves it alone.
+        # The reply limit of the rest of this run once a reply was cut off in
+        # a call (see loop._raise_reply_limit); None leaves it alone.
         self._reply_limit: Optional[int] = None
+        # Whether the last cut-off note raised the reply limit within a known window.
+        self._cut_raised_limit: bool = False
+        # The raised limit before the last raise, the refusal that ends raising
+        # (see loop._reply_limit_step_back), and the token counts of the reply
+        # the loop read last.
+        self._reply_limit_before: Optional[int] = None
+        self._reply_ceiling: str = ""
+        self._reply_usage: dict = {}
         # Mid-task steering: messages queued (possibly from another thread)
         # while the loop runs, delivered at the next turn boundary.
         self._queued_messages: list[str] = []

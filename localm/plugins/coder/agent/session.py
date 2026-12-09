@@ -41,6 +41,7 @@ class _Reflection:
 _reflections: list[_Reflection] = []
 _reflections_lock = threading.Lock()
 _abandoning = threading.Event()
+_close_claim_lock = threading.Lock()
 
 
 def _live_reflections() -> list[_Reflection]:
@@ -80,6 +81,8 @@ class _SessionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         def _init_tool_hooks(self, cwd: Path) -> None: ...
 
+        def _call_schemas(self) -> dict: ...
+
         @property
         def tool_format(self) -> Any: ...
 
@@ -99,6 +102,10 @@ class _SessionMixin:
         self._global_error_streak = 0
         self._reject_run = 0
         self._abort_no_progress = False
+        self._write_window = None
+        self._abort_write_loop = None
+        self._breakers_nudged = set()
+        self._reads_seen = {}
         self._plan_refusals = {}
         self._abort_plan_refused = None
         self._last_response_fp = ""
@@ -366,8 +373,14 @@ class _SessionMixin:
           ``full`` mode, except for a restricted session.
 
         Returns the path of the Markdown file, or None.
-        Called automatically by the CLI's ``finally`` block.
+        Called automatically by the CLI's ``finally`` block. Runs once: a
+        later call returns None, so a session closed twice starts no second
+        reflection and writes nothing to the closed audit file.
         """
+        with _close_claim_lock:
+            if getattr(self, "_close_claimed", False):
+                return None
+            self._close_claimed = True
         try:
             self._maybe_store_episode()
         finally:
@@ -611,6 +624,7 @@ class _SessionMixin:
         # model called them. Computed once, not per message: neither operand
         # changes while this method runs.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        schemas = self._call_schemas()
 
         # The transcript strips every recognised tool-call shape with the
         # PARSER's own strip_tool_calls, a strict superset of an
@@ -639,7 +653,8 @@ class _SessionMixin:
 
             elif role == "assistant":
                 # Strip tool_call blocks and extract summaries
-                calls, clean, malformed = strip_tool_calls(content, tool_names=tool_names)
+                calls, clean, malformed = strip_tool_calls(content, tool_names=tool_names,
+                                                           schemas=schemas)
                 clean = clean.strip()
 
                 if clean:

@@ -201,6 +201,35 @@ def test_a_hard_killed_server_has_its_job_tree_stopped_before_the_relaunch(
         f"{at_relaunch}; log: {(tmp_path / 'wd.log').read_text()}")
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows tree stop")
+def test_a_job_slow_to_end_still_has_its_children_ended(stand_in, monkeypatch):
+    """The job has not ended when the first grace runs out: its child, found
+    before the job was ended, is still ended, and the job is then waited for
+    again."""
+    wd = _load_wd()
+    s = stand_in()
+    real = wd._win_k32()
+    grace_ms = int(wd._JOB_STOP_GRACE_S * 1000)
+    slow: list[int] = []
+
+    class _SlowJobExit:
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+        def WaitForSingleObject(self, handle, ms):
+            if ms == grace_ms and not slow:
+                slow.append(ms)
+                return 0x102
+            return real.WaitForSingleObject(handle, ms)
+
+    monkeypatch.setattr(wd, "_win_k32", lambda: _SlowJobExit())
+    outcome = wd.stop_job_tree(s.job.pid, wd.process_start_text(s.job.pid))
+    assert slow, "the job's first wait was never reached"
+    assert not _running(s.child), f"the job's child still runs: {outcome}"
+    assert _wait(lambda: not _running(s.job), 5)
+    assert outcome.startswith("stopped"), outcome
+
+
 def test_a_clean_stop_record_keeps_the_watchdog_watching_until_the_server_ends(
         tmp_path, stand_in):
     """A server killed while stopping (marker turned into its stopping record)

@@ -6294,8 +6294,9 @@ def _restart_argv(port: Optional[int] = None) -> list:
     advertised) passes None and gets the untouched command line."""
     import sys
 
+    from localm import selfcmd
     from localm.portmux import argv_with_port
-    return [sys.executable, "-m", "localm", *argv_with_port(sys.argv[1:], port)]
+    return selfcmd.argv(*argv_with_port(sys.argv[1:], port))
 
 
 def _execv_argv(argv: list) -> list:

@@ -13,6 +13,7 @@ it runs (``NativeCall.overrun``)."""
 from __future__ import annotations
 
 import hashlib
+import json
 import itertools
 import random
 import re
@@ -28,7 +29,7 @@ from localm.inference import gbnf
 from localm.inference import tool_formats as tf
 from localm.inference.tool_calling import Tool
 from localm.plugins.coder.agent.context import _ContextMixin
-from localm.plugins.coder.parser import parse_tool_calls
+from localm.plugins.coder.parser import parse_tool_calls, unfinished_call
 from tests._gbnf_matcher import Grammar
 
 Q = tf.QWEN3_CODER_XML
@@ -654,3 +655,385 @@ class TestTheAgent:
         assert question.startswith("[ambiguous call] Nothing ran. The content value of your "
                                    "write_file call holds <function=read_file>, the head")
         assert any("did NOT run" in s for s in _sent(agent))
+
+
+#  A parameter written again after a loose </parameter>
+
+_REPEATED = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py</parameter>\n"
+             "<parameter=path>\nb.py\n</parameter>\n<parameter=content>\nx = 1\n</parameter>\n"
+             "</function>\n</tool_call>\n")
+_AFTER = Q.render_call("write_file", {"path": "c.py", "content": "y = 2"})
+_STUTTER = ("<tool_call>\n<function=edit_file>\n<parameter=path>\na.py</parameter>\n"
+            "<parameter=path>\na.py\n</parameter>\n<parameter=old>\nx = 1\n</parameter>\n"
+            "<parameter=new>\nx = 2\n</parameter>\n</function>\n</tool_call>")
+
+
+class TestARepeatedParameter:
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_the_call_is_read_two_ways_and_the_next_call_is_read_too(self, strict):
+        found = tf.parse_native_calls(_REPEATED + _AFTER, NAMES, strict=strict)
+        assert found.unfinished == "" and found.malformed == []
+        first, second = found.calls
+        assert (first.name, first.args, first.repeated) == ("write_file", {"path": "a.py"}, "path")
+        assert first.alternative is not None
+        assert first.alternative.args == {"path": "b.py", "content": "x = 1"}
+        assert first.end == first.alternative.end == len(_REPEATED) - 1
+        assert first.open_reading and tf.covered_by(first, [second]) == []
+        assert (second.name, second.args, second.open_reading, second.contingent_on) == (
+            "write_file", {"path": "c.py", "content": "y = 2"}, False, None)
+
+    def test_the_lazy_grammar_writes_it(self):
+        assert _accepts(gbnf.TOOL_CALLS_QWEN_XML, _REPEATED + _AFTER)
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_repeat_whose_call_never_closes_is_unfinished_and_named(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+                "<parameter=content>\nX</parameter>\n<parameter=content>\nY\n")
+        found = tf.parse_native_calls(text, NAMES, strict=strict)
+        assert found.calls == [] and found.unfinished == "write_file"
+        assert unfinished_call(text, NAMES) == "write_file"
+
+    def test_a_repeat_in_a_reply_a_closing_tag_follows_is_still_asked_about(self):
+        text = _REPEATED.rstrip("\n") + "\nB\n</parameter>\n</function>\n</tool_call>"
+        calls = parse_tool_calls(text, NAMES)
+        assert len(calls) == 1
+        nc = _nc(calls[0])
+        assert nc.args == {"path": "a.py"} and nc.repeated == "path"
+        assert nc.alternative is not None and nc.alternative.end == len(text)
+        assert nc.alternative.args == {
+            "path": "b.py", "content": "x = 1\n</parameter>\n</function>\n</tool_call>\nB"}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_long_run_of_repeats_never_raises_and_the_next_call_is_read(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n"
+                + "<parameter=path>\na</parameter>\n" * 3000
+                + "<parameter=content>\nZ\n</parameter>\n</function>\n</tool_call>\n" + _AFTER)
+        t0 = time.perf_counter()
+        found = tf.parse_native_calls(text, NAMES, strict=strict)
+        assert [(c.name, c.args) for c in found.calls] == [
+            ("write_file", {"path": "a"}), ("write_file", {"path": "c.py", "content": "y = 2"})]
+        alt = found.calls[0].alternative
+        assert alt is not None and alt.args == {"path": "a", "content": "Z"}
+        assert len(parse_tool_calls(text, NAMES, strict=strict)) == 2
+        assert unfinished_call(text, NAMES) == ""
+        Q.shorten_args(text)
+        assert time.perf_counter() - t0 < 10.0
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_further_repeats_give_b_from_the_last_repeat_on(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\nb.py</parameter>\n<parameter=path>\nc.py\n</parameter>\n"
+                "<parameter=content>\nZ\n</parameter>\n</function>\n</tool_call>\n" + _AFTER)
+        first, second = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert first.args == {"path": "a.py"}
+        assert first.alternative is not None
+        assert first.alternative.args == {"path": "c.py", "content": "Z"}
+        assert ("B is the call with each parameter as last written:\npath (4 "
+                "characters): c.py\ncontent") in tf.choice_message(first)
+        assert second.args == {"path": "c.py", "content": "y = 2"}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_b_keeps_each_parameter_as_last_written(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+                "<parameter=content>\nX</parameter>\n<parameter=content>\nY\n</parameter>\n"
+                "</function>\n</tool_call>")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert nc.args == {"path": "a.py", "content": "X"}
+        assert nc.alternative is not None
+        assert nc.alternative.args == {"path": "a.py", "content": "Y"}
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_call_written_between_two_repeats_is_named(self, strict):
+        text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\nb.py\n<tool_call>\n<function=write_file>\n<parameter=path>\n"
+                "c.py</parameter>\n<parameter=path>\nd.py\n</parameter>\n</function>\n</tool_call>")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert nc.alternative is not None and nc.alternative.args == {"path": "d.py"}
+        assert nc.overrun == "path"
+        assert ("A path value of this call holds <function=write_file>, the head of another "
+                "call or parameter") in tf.ambiguity_note(nc)
+        assert "does NOT run in either reading" in tf.choice_message(nc)
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_call_the_second_reading_runs_over_is_named(self, strict):
+        text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\nb.py\n<tool_call>\n<function=write_file>\n<parameter=path>\n"
+                "c.py\n</parameter>\n<parameter=content>\nX\n</parameter>\n</function>\n</tool_call>")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert (nc.args, nc.repeated, nc.overrun) == ({"path": "a.py"}, "path", "path")
+        said = ("A path value of this call holds <function=write_file>, the head of another "
+                "call or parameter")
+        assert said in tf.ambiguity_note(nc) and said in tf.choice_message(nc)
+        assert "does NOT run in either reading" in tf.ambiguity_note(nc)
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_after_the_template_end_a_repeated_parameter_is_still_asked_about(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+                "<parameter=path>\nb.py\n</parameter>\n<parameter=content>\nx\n</parameter>\n"
+                "</function>\n</tool_call>")
+        calls = parse_tool_calls(text, NAMES, strict=strict)
+        assert len(calls) == 1 and _nc(calls[0]).open_reading
+
+    def test_the_question_shows_both_readings(self):
+        nc = tf.parse_native_calls(_STUTTER, NAMES, strict=True).calls[0]
+        msg = tf.choice_message(nc)
+        assert msg.startswith("[ambiguous call] Nothing ran. Your edit_file call writes the "
+                              "path parameter again")
+        assert "A is the call as first read:\npath" in msg
+        assert "B is the call with each parameter as last written:\npath" in msg
+        assert "new (5 characters): x = 2" in msg
+        assert tf.needs_choice(nc, ["read_file"])
+        b = tf.apply_choice([nc], 0, "B")[0]
+        assert b.args == {"path": "a.py", "old": "x = 1", "new": "x = 2"}
+        assert b.end == nc.end and not b.open_reading and b.repeated == ""
+
+    def test_a_call_only_b_takes_in_runs_with_a_and_the_question_says_so(self):
+        text = _REPEATED + _AFTER + "\n</parameter>\n</function>\n</tool_call>"
+        first, second = tf.parse_native_calls(text, NAMES, strict=False).calls
+        assert second.contingent_on == 0 and tf.covered_by(first, [second]) == [second]
+        msg = tf.choice_message(first, ["write_file"])
+        assert "a call written there does NOT run with B" in msg
+        assert "either reading" not in msg
+        assert "B also takes in the call(s) written after it (write_file)" in msg
+        assert tf.apply_choice([first, second], 0, "A")[1] is second
+
+    def test_a_closing_tag_neither_reading_reaches_is_said(self):
+        text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\nb.py</parameter>\n</function>\n</tool_call>\nmore\n"
+                "</parameter>\n</function>\n</tool_call>")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=False).calls
+        assert nc.repeated == "path" and nc.unchecked
+        assert ("It is followed by a closing tag such as </parameter> that neither reading "
+                "may reach") in tf.ambiguity_note(nc)
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_a_plain_call_whose_longer_reading_repeats_offers_b_as_last_written(self, strict):
+        text = ("<tool_call>\n<function=write_file>\n<parameter=path>\na.txt\n</parameter>\n"
+                "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\nmore\n"
+                "hello</parameter>\n<parameter=path>\nb.txt\n</parameter>\n</function>\n"
+                "</tool_call>\n")
+        (nc,) = tf.parse_native_calls(text, NAMES, strict=strict).calls
+        assert nc.alternative is not None and nc.repeated == "path"
+        assert nc.alternative.args["path"] == "b.txt"
+        assert nc.alternative.args["content"].endswith("more\nhello")
+        msg = tf.choice_message(nc)
+        assert "A is the call as first read:\npath (5 characters): a.txt" in msg
+        assert "B is the call with each parameter as last written:\npath (5 characters): " \
+            "b.txt" in msg
+        assert "it ran as first read (path, content)" in tf.ambiguity_note(nc)
+        assert tf.apply_choice([nc], 0, "B")[0].args["path"] == "b.txt"
+
+    def test_a_read_only_call_runs_its_first_reading_with_a_note(self):
+        text = ("<tool_call>\n<function=read_file>\n<parameter=path>\na.py</parameter>\n"
+                "<parameter=path>\na.py\n</parameter>\n</function>\n</tool_call>")
+        nc = tf.parse_native_calls(text, NAMES, strict=True).calls[0]
+        assert not tf.needs_choice(nc, ["read_file"])
+        assert tf.ambiguity_note(nc).startswith(
+            "[note] Your read_file call wrote the path parameter again")
+
+    def test_the_live_display_hides_the_whole_call(self):
+        text = "Writing.\n" + _REPEATED + _AFTER
+        for step in (1, 4, 9):
+            pieces = [text[i:i + step] for i in range(0, len(text), step)]
+            shown = "".join(t for t, hidden in _ContextMixin._stream_hiding_tool_calls(
+                iter(pieces), tool_names=NAMES) if not hidden)
+            assert shown.strip() == "Writing.", repr(shown)
+
+    def test_the_agent_asks_and_b_runs_the_complete_edit(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        agent = _make_agent(tmp_path)
+        agent._refresh_tool_format()
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "B"
+        _run_strict(agent, [_STUTTER, "Done."])
+        assert (tmp_path / "a.py").read_text() == "x = 2\n"
+        question = agent.backend.chat.call_args.args[0][-1]["content"]
+        assert "writes the path parameter again" in question
+        assert any("You answered B" in s for s in _sent(agent))
+
+    def test_with_no_answer_nothing_runs_and_the_model_is_told(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._refresh_tool_format()
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = "I am not sure."
+        _run_strict(agent, [_REPEATED + _AFTER, "Done."])
+        assert not (tmp_path / "a.py").exists() and not (tmp_path / "b.py").exists()
+        assert (tmp_path / "c.py").read_text() == "y = 2"
+        assert any("did NOT run" in s for s in _sent(agent))
+
+    def test_an_answer_that_repeats_again_does_not_run_and_the_model_is_told(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._refresh_tool_format()
+        agent.backend.supports_grammar = True
+        agent.backend.chat.return_value = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>\nz.py\n</parameter>\n"
+            "<parameter=content>\nBAD</parameter>\n<parameter=content>\nGOOD\n</parameter>\n"
+            "</function>\n</tool_call>")
+        _run_strict(agent, [_STUTTER, "Done."])
+        assert not (tmp_path / "z.py").exists() and not (tmp_path / "a.py").exists()
+        assert any("Your edit_file call did NOT run. Your write_file call written again "
+                   "writes the content parameter again" in s for s in _sent(agent))
+
+    def test_history_keeps_an_open_reply_as_written(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._refresh_tool_format()
+        msg = agent._in_session_format({"role": "assistant", "content": _STUTTER}, J)
+        assert msg["content"] == _STUTTER
+
+
+#  A typed value is read by its JSON when it decodes whole
+
+_NOTE = Tool("note", "", {"type": "object", "properties": {"items": {
+    "type": "array", "items": {"type": "string", "maxLength": 40}}}, "required": ["items"]})
+_NOTE_ITEMS = ["a</parameter></function>b", "c</parameter> <parameter=x>d"]
+_NOTE_CALL = ("<tool_call>\n<function=note>\n<parameter=items>\n" + json.dumps(_NOTE_ITEMS)
+              + "\n</parameter>\n</function>\n</tool_call>")
+_ARRAY = {"t": {"type": "object", "properties": {"items": {"type": "array"}}}}
+
+
+class TestATypedValueIsReadByItsJson:
+    def test_the_forced_grammar_writes_a_bounded_string_holding_the_tag(self):
+        assert _accepts(Q.forced_grammar([_NOTE]), _NOTE_CALL)
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_it_parses_as_one_call(self, strict):
+        found = tf.parse_native_calls(_NOTE_CALL + "\n" + _AFTER, {"note", "write_file"},
+                                      {"note": _NOTE.parameters}, strict=strict)
+        assert found.unfinished == "" and found.malformed == []
+        assert [(c.name, c.args) for c in found.calls] == [
+            ("note", {"items": _NOTE_ITEMS}), ("write_file", {"path": "c.py", "content": "y = 2"})]
+        assert not any(c.open_reading for c in found.calls)
+
+    def test_a_string_typed_value_still_ends_at_a_loose_end(self):
+        text = ("<tool_call>\n<function=note>\n<parameter=items>\n[\"a</parameter>\n"
+                "</function>\n</tool_call>")
+        schemas = {"note": {"type": "object", "properties": {"items": {"type": "string"}}}}
+        calls = tf.parse_native_calls(text, None, schemas, strict=True).calls
+        assert [c.args for c in calls] == [{"items": '["a'}]
+
+    @pytest.mark.parametrize("value", ['["a</parameter>', "say \"hi</parameter>",
+                                       "[\"x\", 'y</parameter>"])
+    def test_text_that_is_not_whole_json_still_ends_at_a_loose_end(self, value):
+        text = ("<tool_call>\n<function=t>\n<parameter=items>\n" + value
+                + "\n</function>\n</tool_call>")
+        calls = tf.parse_native_calls(text, None, _ARRAY, strict=True).calls
+        assert [c.args for c in calls] == [{"items": value[:-len("</parameter>")]}]
+
+    @pytest.mark.parametrize("strict", [True, False])
+    def test_values_that_are_not_json_read_as_before(self, strict):
+        literal = ("<tool_call>\n<function=t>\n<parameter=items>\n['5\" pipe']\n</parameter>\n"
+                   "</function>\n</tool_call>")
+        assert [c.args for c in tf.parse_native_calls(literal, None, _ARRAY, strict=strict).calls] == [
+            {"items": ['5" pipe']}]
+        broken = ("<tool_call>\n<function=t>\n<parameter=items>\n[\"a 5\" pipe\"]\n</parameter>\n"
+                  "</function>\n</tool_call>\n" + _AFTER)
+        found = tf.parse_native_calls(broken, None, _ARRAY, strict=strict)
+        assert [(c.name, c.args) for c in found.calls] == [
+            ("t", {"items": '["a 5" pipe"]'}), ("write_file", {"path": "c.py", "content": "y = 2"})]
+
+    def test_an_escaped_quote_does_not_close_the_string(self):
+        items = ['q\\"</parameter></function>"x']
+        text = ("<tool_call>\n<function=note>\n<parameter=items>\n" + json.dumps(items)
+                + "\n</parameter>\n</function>\n</tool_call>")
+        calls = tf.parse_native_calls(text, None, {"note": _NOTE.parameters}, strict=True).calls
+        assert [c.args for c in calls] == [{"items": items}]
+
+    def test_the_json_end_is_read_once_per_value(self):
+        big = json.dumps(["x" * 100 + "</parameter></function>"] * 2000)
+        text = ("<tool_call>\n<function=t>\n<parameter=items>\n" + big
+                + "\n</parameter>\n</function>\n</tool_call>")
+        decoded = []
+        real = tf._JSON_DECODER.raw_decode
+
+        def counting(s, idx=0):
+            decoded.append(idx)
+            return real(s, idx)
+        with patch.object(tf._JSON_DECODER, "raw_decode", side_effect=counting):
+            calls = tf.parse_native_calls(text, None, _ARRAY, strict=True).calls
+        assert len(calls) == 1 and len(calls[0].args["items"]) == 2000
+        assert len(decoded) == 1
+
+    @pytest.mark.parametrize("step", [1, 2, 5])
+    def test_the_live_display_hides_it(self, step):
+        call = _NOTE_CALL.replace(json.dumps(_NOTE_ITEMS), json.dumps(
+            ["a</parameter></function></tool_call>b", *_NOTE_ITEMS]))
+        text = "Noting.\n" + call + "\nDone."
+        pieces = [text[i:i + step] for i in range(0, len(text), step)]
+        shown = "".join(t for t, hidden in _ContextMixin._stream_hiding_tool_calls(
+            iter(pieces), tool_names={"note"}, schemas={"note": _NOTE.parameters})
+            if not hidden)
+        assert shown == "Noting.\n\nDone."
+
+    @pytest.mark.parametrize("step", [1, 3])
+    def test_the_live_display_reads_open_json_in_b_too(self, step):
+        call = ("<tool_call>\n<function=note>\n<parameter=items>\n[\"x\"]</parameter>\n"
+                "<parameter=items>\n[\"a</parameter></function></tool_call>b\", \"c\"]\n"
+                "</parameter>\n</function>\n</tool_call>")
+        text = "Noting.\n" + call + "\nDone."
+        pieces = [text[i:i + step] for i in range(0, len(text), step)]
+        shown = "".join(t for t, hidden in _ContextMixin._stream_hiding_tool_calls(
+            iter(pieces), tool_names={"note"}, schemas={"note": _NOTE.parameters})
+            if not hidden)
+        assert shown == "Noting.\n\nDone."
+
+    @pytest.mark.parametrize("value", ['["a", "b"', '["a'])
+    def test_json_that_never_closes_hides_nothing_after_the_call(self, value):
+        call = ("<tool_call>\n<function=note>\n<parameter=items>\n" + value
+                + "\n</parameter>\n</function>\n</tool_call>")
+        text = "Noting.\n" + call + "\nThe answer is 42.\n" + _NOTE_CALL + "\nEnd."
+        pieces = [text[i:i + 3] for i in range(0, len(text), 3)]
+        shown = "".join(t for t, hidden in _ContextMixin._stream_hiding_tool_calls(
+            iter(pieces), tool_names={"note"}, schemas={"note": _NOTE.parameters})
+            if not hidden)
+        assert shown == "Noting.\n\nThe answer is 42.\n\nEnd."
+
+    def test_the_agent_reads_a_typed_registry_value_leniently(self, tmp_path):
+        (tmp_path / "a.py").write_text("x = 1\n")
+        edits = [{"path": "a.py", "old": "x = 1", "new": "x = '</parameter></function>'"}]
+        reply = ("<tool_call>\n<function=edit_files>\n<parameter=edits>\n" + json.dumps(edits)
+                 + "\n</parameter>\n</function>\n</tool_call>")
+        agent = _make_agent(tmp_path, signals=None)
+        it = itertools.chain([reply], itertools.repeat("Done."))
+        with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(it)):
+            agent.run_task("edit a.py")
+        assert (tmp_path / "a.py").read_text() == "x = '</parameter></function>'\n"
+        msg = agent._in_session_format({"role": "assistant", "content": reply}, J)
+        assert json.loads(msg["content"].split("<tool_call>")[1].split("</tool_call>")[0])[
+            "args"] == {"edits": edits}
+
+    @staticmethod
+    def _edit_files_reply(new: str, more: int = 0) -> str:
+        edits = [{"path": "a.py", "old": "x = 1", "new": new}]
+        edits += [{"path": f"m{i}.py", "old": "a", "new": "b"} for i in range(more)]
+        return ("<tool_call>\n<function=edit_files>\n<parameter=edits>\n" + json.dumps(edits)
+                + "\n</parameter>\n</function>\n</tool_call>")
+
+    def test_the_transcript_and_the_resume_recap_read_it(self, tmp_path):
+        from localm.plugins.coder.sessions import recap_rows
+        agent = _make_agent(tmp_path)
+        agent._messages = [{"role": "user", "content": "edit a.py"},
+                           {"role": "assistant",
+                            "content": self._edit_files_reply("x = '</parameter></function>'")}]
+        md = agent._write_session_markdown(tmp_path / "out.md").read_text(encoding="utf-8")
+        assert "  - `edit_files`" in md and "(tool call)" not in md
+        rows = recap_rows(agent._messages, {"edit_files"}, agent._call_schemas())
+        assert [r["text"] for r in rows] == ["edit a.py", "(ran edit_files, no other output)"]
+
+    def test_compaction_shortens_its_long_value(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        reply = self._edit_files_reply("x = '</parameter></function>'", more=60)
+        result = '<tool_result name="edit_files" status="ok">\nedited a.py\n</tool_result>'
+        agent._messages = [{"role": "user", "content": "go"},
+                           {"role": "assistant", "content": reply},
+                           {"role": "user", "content": result},
+                           {"role": "assistant", "content": reply},
+                           {"role": "user", "content": result}]
+        agent._drop_old_tool_output(0)
+        assert "characters dropped from the context" in agent._messages[1]["content"]
+        assert agent._messages[3]["content"] == reply
+
+    def test_a_call_standing_in_a_tool_result_is_noticed(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._note_foreign_text(self._edit_files_reply("x = '</parameter></function>'"))
+        assert [c.args["edits"][0]["new"] for c in agent._foreign_calls.get("edit_files", [])] == [
+            "x = '</parameter></function>'"]

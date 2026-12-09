@@ -1422,12 +1422,12 @@ def test_a_cut_off_call_after_broken_ones_still_gets_its_chance(tmp_path):
     assert backend.calls[-1][1]["max_tokens"] == 200
 
 
-def test_the_limit_is_raised_once_and_only_for_the_run(tmp_path):
+def test_the_limit_is_raised_at_each_cut_and_only_for_the_run(tmp_path):
     backend = _Backend([HALF_XML, HALF_XML, "I could not write it.", "Hello."])
     agent = _agent(tmp_path, backend, max_tokens=100, max_tokens_explicit=False)
     agent.run_task("write big.py")
     agent.run_task("say hello")
-    assert [kw["max_tokens"] for _m, kw in backend.calls][:3] == [100, 200, 200]
+    assert [kw["max_tokens"] for _m, kw in backend.calls][:3] == [100, 200, 400]
     assert backend.calls[-1][1]["max_tokens"] == 100
 
 
@@ -1740,7 +1740,9 @@ def test_failing_tests_with_nothing_changed_still_trip_the_breaker(tmp_path):
     with patch.object(TOOL_REGISTRY["run_tests"], "fn",
                       lambda cwd, **kw: _run_tests_result(False)):
         result = agent.run_task("fix the failing test")
-    assert "circuit breaker: run_tests failed 4 times" in result
+    assert "circuit breaker: run_tests failed 5 times" in result
+    assert any("[loop] run_tests has now failed 4 times in a row" in str(m["content"])
+               for m in agent._messages if m["role"] == "user")
 
 
 def test_code_shown_while_the_tests_fail_is_named_as_not_written(tmp_path):
@@ -2102,3 +2104,99 @@ def test_a_reset_session_asks_about_a_loose_call_again(tmp_path):
     agent.reset()
     agent.run_task("create a.txt")
     assert len(backend.checks) == 2
+
+
+# --- a call in the reasoning, and a call that cannot succeed ----------------
+
+_PLAN = ('The user wants check_winner. I should call '
+         '`{"name": "patch_file", "args": {"path": "...", "diff": "..."}}` to do it.\n')
+
+
+def test_a_placeholder_call_in_the_reasoning_is_never_offered(tmp_path):
+    """Gemma 4 finetunes end their reasoning with a lone close and describe the
+    call they are about to make there, its values written as '...'."""
+    (tmp_path / "a.py").write_text("x = 1\n")
+    person = _Person()
+    backend = _Backend([_PLAN + "</think>\nI will patch it.", "Not done yet."])
+    agent = _agent(tmp_path, backend, confirm_handler=person, auto_approve=False)
+    agent.run_task("add check_winner to a.py")
+    assert person.asked == []
+    assert backend.checks == []
+    assert (tmp_path / "a.py").read_text() == "x = 1\n"
+    said = "\n".join(_texts(agent, "assistant"))
+    assert "</think>" not in said and "I should call" not in said
+
+
+@pytest.mark.parametrize("value", ["...", " … ", "....."])
+def test_a_placeholder_value_of_a_loose_call_is_answered(tmp_path, value):
+    person = _Person()
+    reply = "Writing.\n" + _loose("write_file", path="a.txt", content=value)
+    backend = _Backend([reply, "Stopped."])
+    agent = _agent(tmp_path, backend, confirm_handler=person, auto_approve=False)
+    agent.run_task("create a.txt")
+    assert person.asked == [] and backend.checks == []
+    assert not (tmp_path / "a.txt").exists()
+    assert any("holds only '...'" in t for t in _texts(agent, "user"))
+
+
+def test_a_call_in_the_reasoning_with_real_values_is_still_asked_about(tmp_path):
+    person = _Person(answer=False)
+    plan = ('I should call `{"name": "write_file", "args": {"path": "a.txt", '
+            '"content": "1"}}` now.\n</think>\nWriting.')
+    agent = _agent(tmp_path, _Backend([plan, "Not written."]), confirm_handler=person,
+                   auto_approve=False)
+    agent.run_task("create a.txt")
+    assert person.asked == [("write_file", True)]
+
+
+def test_a_stub_body_written_as_a_call_keeps_its_ellipsis(tmp_path):
+    (tmp_path / "a.py").write_text("def f():\n    ...\n")
+    reply = _xml("edit_file", path="a.py", old="...", new="return 1")
+    agent = _agent(tmp_path, _Backend([reply, "Done."]))
+    agent.run_task("implement f in a.py")
+    assert (tmp_path / "a.py").read_text() == "def f():\n    return 1\n"
+
+
+DOOMED_WRITES = [
+    ("patch_file", {"path": "a.txt",
+                    "diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-zzz\n+y\n"}),
+    ("patch_file", {"path": "gone.txt", "diff": "--- a/gone.txt\n+++ b/gone.txt\n"}),
+    ("patch_file", {"path": "../outside.txt", "diff": "-a\n+b\n"}),
+    ("write_file", {"path": "../outside.txt", "content": "x"}),
+]
+
+
+@pytest.mark.parametrize("name,args", DOOMED_WRITES)
+def test_a_write_that_cannot_succeed_is_answered_not_asked_about(tmp_path, name, args):
+    from localm.plugins.coder.tools.files import tool_patch_file, tool_write_file
+    (tmp_path / "a.txt").write_text("one\n")
+    person = _Person()
+    agent = _agent(tmp_path, _Backend([_xml(name, **args), "It cannot be done."]),
+                   confirm_handler=person, auto_approve=False)
+    agent.run_task("change the file")
+    own = {"patch_file": tool_patch_file, "write_file": tool_write_file}[name](tmp_path, **args)
+    assert person.asked == []
+    assert own.ok is False and own.output.splitlines()[0] in _texts(agent, "user")[1]
+    assert (tmp_path / "a.txt").read_text() == "one\n"
+
+
+def test_a_patch_that_can_succeed_is_still_asked_about(tmp_path):
+    (tmp_path / "a.txt").write_text("one\n")
+    person = _Person()
+    diff = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
+    agent = _agent(tmp_path, _Backend([_xml("patch_file", path="a.txt", diff=diff), "Done."]),
+                   confirm_handler=person, auto_approve=False)
+    agent.run_task("change a.txt")
+    assert person.asked == [("patch_file", False)]
+    assert (tmp_path / "a.txt").read_text() == "two\n"
+
+
+def test_a_placeholder_call_in_the_reasoning_never_runs_unasked(tmp_path):
+    """Under auto-approve nothing is asked, so the answer to a call that only
+    stands for one is given before it would run, however it is written."""
+    plan = ("I will write it: " + _xml("write_file", path="a.txt", content="...")
+            + "\n</think>\nWriting.")
+    agent = _agent(tmp_path, _Backend([plan, "Not written."]), auto_approve=True)
+    agent.run_task("create a.txt")
+    assert not (tmp_path / "a.txt").exists()
+    assert any("holds only '...'" in t for t in _texts(agent, "user"))

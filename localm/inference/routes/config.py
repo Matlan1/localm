@@ -95,6 +95,25 @@ def _engine_tool_format(engine) -> tuple[Optional[str], Optional[bool]]:
     return tool_format or TOOL_FORMAT_JSON, reasoning
 
 
+def _engine_call_markers(engine) -> dict:
+    """``{"openers": [...], "closers": [...]}``: the loaded *engine*'s model's
+    own tool-call openings and closings (``capabilities.path_call_markers``),
+    empty lists when no model is loaded or they cannot be read. Reads the model
+    file's header (kept per file), so it runs off the event loop."""
+    model_path = getattr(engine, "model_path", None) if engine is not None else None
+    if not isinstance(model_path, str) or not model_path:
+        return {"openers": [], "closers": []}
+    from localm.model_manager.capabilities import path_call_markers
+    try:
+        openers, closers = path_call_markers(Path(model_path))
+    except (OSError, ValueError) as e:
+        from localm.debuglog import logger
+        logger.debug("tool format: the call markers of %s could not be read (%s: %s); "
+                     "none are reported", model_path, type(e).__name__, e)
+        return {"openers": [], "closers": []}
+    return {"openers": list(openers), "closers": list(closers)}
+
+
 def register(app: FastAPI, ctx) -> None:
     require_scope = _hs.require_scope
 
@@ -146,6 +165,9 @@ def register(app: FastAPI, ctx) -> None:
         # the template has a reasoning block.
         cfg["tool_format"], cfg["chat_template_reasoning"] = await run_in_threadpool(
             _engine_tool_format, _hs._engine)
+        # The model's own tool-call openings and closings its template writes,
+        # which the coder holds to its json calls.
+        cfg["tool_call_markers"] = await run_in_threadpool(_engine_call_markers, _hs._engine)
         # A stable per-data-directory id, so the GUI can tell a restart of this
         # install apart from a different install that shares the browser origin
         # (localStorage is scoped by origin only, not by data directory).
@@ -192,7 +214,8 @@ def register(app: FastAPI, ctx) -> None:
                     "effective_net_mode", "net_mode_from_env", "warnings",
                     "effective_ctx_max", "effective_ctx_model",
                     "effective_ctx_model_key", "instance_id",
-                    "instance_port", "tool_format", "chat_template_reasoning"}
+                    "instance_port", "tool_format", "chat_template_reasoning",
+                    "tool_call_markers"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
         # here alongside the read-only extras so validate_update never sees it.
         confirm = bool(body.get("confirm"))

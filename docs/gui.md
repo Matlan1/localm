@@ -117,7 +117,7 @@ Pair with an AI agent on code tasks. Point it at a project directory and give it
 
 **In-session commands:** Type `/` to open the coder command menu: `/undo`, `/files`, `/model`, `/compact`, `/export`, `/log`, `/stop`, `/end`, `/help`.
 
-**Circuit breaker:** If a tool fails 4 times in a row the agent stops with a circuit-breaker message instead of burning turns; the conversation stays intact so you can adjust and continue. A tool that plan mode refuses never ran, so it does not count as a failure; when the model asks for the same refused tool 4 times in one run, the agent stops with a message that says so.
+**Circuit breaker:** When the agent is stuck in a loop (a tool that fails 4 times in a row, many failed calls in a row, the same reply over and over, or one change to a file that keeps failing while the file stays as it was) it is first told it is looping and how to change course. If the loop goes on after that note, the agent stops with a circuit-breaker message instead of burning turns; the conversation stays intact so you can adjust and continue. A run of actions you rejected stops it at once. Reading a file again that has not changed returns a short note (with its open syntax error, if it has one) instead of the whole file. A tool that plan mode refuses never ran, so it does not count as a failure; when the model asks for the same refused tool 4 times in one run, the agent stops with a message that says so.
 
 ## Other pages
 

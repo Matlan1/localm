@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 from ..server import _text_result
@@ -132,7 +131,8 @@ def build() -> dict[str, dict]:
         return _text_result(json.dumps(_stats(wait_first_vram=True)))
 
     def run_doctor(args: dict) -> dict:
-        cmd = [sys.executable, "-m", "localm", "doctor"]
+        from localm import selfcmd
+        cmd = selfcmd.argv("doctor")
         try:
             # env=_child_identity_env(): a doctor that re-resolves home/code
             # from ambient state reports on the WRONG install whenever this

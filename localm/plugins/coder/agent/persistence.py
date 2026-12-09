@@ -19,6 +19,7 @@ from localm.debuglog import logger
 from localm.storekit import atomic_write
 from ..indexer import ProjectMap
 from ..audit import SessionMode
+from ..diffutil import unified_diff_lines
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
@@ -214,11 +215,10 @@ class _PersistenceMixin:
                             if abs_path.is_file() else "")
             except Exception:
                 new_text = ""
-            diff = "".join(difflib.unified_diff(
-                old_text.splitlines(keepends=True),
-                new_text.splitlines(keepends=True),
-                fromfile=f"a/{key}" if original is not None else "/dev/null",
-                tofile=f"b/{key}" if new_text else "/dev/null",
+            diff = "".join(unified_diff_lines(
+                old_text, new_text,
+                f"a/{key}" if original is not None else "/dev/null",
+                f"b/{key}" if new_text else "/dev/null",
             ))
             if diff:
                 parts.append(diff)

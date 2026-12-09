@@ -237,11 +237,16 @@ class TestParser:
                 ("run_shell", True)]
             assert unfinished_call(cut, NAMES) == "write_file"
 
-    def test_a_bare_native_call_of_a_tool_is_read_and_an_unknown_name_is_not(self):
+    def test_a_bare_native_call_is_read_and_one_of_an_unknown_name_is_an_invented_call(self):
         bare = "<function=read_file>\n<parameter=path>\nx.py\n</parameter>\n</function>"
         assert [(c.name, c.args) for c in parse_tool_calls(bare, NAMES)] == [
             ("read_file", {"path": "x.py"})]
-        assert parse_tool_calls(bare.replace("read_file", "nope"), NAMES) == []
+        # Opening the reply, it is a call of a tool that does not exist; after
+        # other text it is no call.
+        assert [(c.name, c.invented) for c in parse_tool_calls(
+            bare.replace("read_file", "nope"), NAMES)] == [("nope", True)]
+        assert parse_tool_calls("Like this:\n" + bare.replace("read_file", "nope"),
+                                NAMES) == []
 
     def test_a_broken_native_call_is_an_attempt(self):
         assert looks_like_tool_attempt("<function=read_file>\n<parameter=path>\nx", NAMES)

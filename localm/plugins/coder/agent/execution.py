@@ -7,7 +7,6 @@ confirm prompt, scope resolution, and the per-write project map update. Mixed in
 from __future__ import annotations
 
 import itertools
-import difflib
 import json
 import os
 import re
@@ -27,7 +26,7 @@ from ..display import (
     tool_call_text,
 )
 from ..diffutil import (
-    compute_multifile_diff,
+    compute_multifile_diff, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
 )
 from ..confirm import consume_unanswered, invoke_confirm
@@ -48,6 +47,7 @@ from .constants import (
     _CANCELLABLE_SUBPROCESS_TOOLS,
     _SHELL_UNSCOPED_TOOLS,
     _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNDOABLE_TOOLS, _call_target_paths,
+    _WRITE_LOOP_FIRE, _WRITE_LOOP_TOOLS, _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
@@ -64,6 +64,8 @@ REJECTED_SUMMARY = "rejected by user"
 APPROVAL_TIMEOUT_SUMMARY = "approval timed out"
 # User rejections in a row that stop the run (the loop's no-progress breaker).
 _REJECTED_ABORT = 4
+# The most characters of an unknown tool's name its refusal repeats.
+_MAX_SHOWN_NAME = 80
 
 
 # The most characters of a tool's output a tool_result event carries.
@@ -231,12 +233,69 @@ def _call_key(call) -> str:
         return repr(getattr(call, "args", None))
 
 
+def _first_text_line(text: object, skip_diff_heads: bool = False) -> str:
+    """The first line of *text* that holds more than white space, stripped; with
+    *skip_diff_heads*, the first removed line of a unified diff (its ``-``
+    dropped), else its first context line."""
+    lines = str(text or "").splitlines()
+    if skip_diff_heads:
+        removed = [ln[1:] for ln in lines if ln.startswith("-") and not ln.startswith("---")]
+        context = [ln[1:] for ln in lines if ln.startswith(" ")]
+        lines = removed or context
+    return next((ln.strip() for ln in lines if ln.strip()), "")[:200]
+
+
+def _write_target(call) -> tuple[str, str]:
+    """``(path, anchor)`` of a write tool's call, for the write-loop breaker: the
+    file it writes (the first one for edit_files) and the first line of the
+    text it replaces ("" for write_file, which replaces the whole file)."""
+    args = getattr(call, "args", None) or {}
+    if call.name == "edit_files":
+        edits = args.get("edits")
+        first = edits[0] if isinstance(edits, list) and edits else {}
+        args = first if isinstance(first, dict) else {}
+        return str(args.get("path", "")), _first_text_line(args.get("old"))
+    path = str(args.get("path", ""))
+    if call.name == "patch_file":
+        return path, _first_text_line(args.get("diff"), skip_diff_heads=True)
+    if call.name == "edit_file":
+        return path, _first_text_line(args.get("old"))
+    return path, ""
+
+
 # Why a loosely written call was not asked about (see context._never_meant).
 _QUOTED = " and also stands in text that did not come from the user"
 _UNREAD = (" and its tool is named in text that did not come from the user and "
            "holds more calls than are read")
 _FOREIGN = (_QUOTED, _UNREAD)
 _IN_REASONING = " and stands only in the reasoning of the reply"
+# A value that only stands for one: an ellipsis.
+_PLACEHOLDER_RE = re.compile(r"\s*(?:\.{3,}|…+)\s*")
+
+
+def _placeholder_args(call) -> list[str]:
+    """The arguments of *call*, a loosely written call or one in the reply's
+    reasoning, whose value is only an ellipsis: such a call describes the shape
+    of a call, it is none. A call written in the session's tool-call format
+    keeps a value of ``...`` (a Python stub body is one)."""
+    if not isinstance(call, ToolCall) or not (call.lenient or call.in_reasoning):
+        return []
+    args = call.args if isinstance(call.args, dict) else {}
+    return [k for k, v in args.items()
+            if isinstance(v, str) and _PLACEHOLDER_RE.fullmatch(v)]
+
+
+def _placeholder_refusal(call) -> Optional[str]:
+    """The answer to *call* when an argument holds only an ellipsis
+    (``_placeholder_args``), or None."""
+    held = _placeholder_args(call)
+    if not held:
+        return None
+    return (f"{call.name} was not run: {', '.join(held)} holds only '...', "
+            "which stands for a value and is none. Write the call with the "
+            "real values.")
+
+
 # The most lines of one tool's output a --verbose run prints.
 _PROGRESS_OUTPUT_LINES = 40
 
@@ -293,6 +352,10 @@ class _ExecutionMixin:
         _denied_lock: Any
         _global_error_streak: int
         _abort_no_progress: bool
+        _abort_write_loop: tuple | None
+        _write_window: Any
+        _messages: list
+        _turns: int
         _stop_requested: bool
         detached: bool
         parent: Any
@@ -399,6 +462,15 @@ class _ExecutionMixin:
             asked += 1
             answer, rewritten = self._ask_call_choice(nc, reply,
                                                       [c.name for c in covered])
+            again_repeated = [c for c in rewritten
+                              if getattr(getattr(c, "native", None), "repeated", "")]
+            rewritten = [c for c in rewritten if all(c is not r for r in again_repeated)]
+            not_again = "".join(
+                f" Your {c.name} call written again writes the "
+                f"{getattr(c.native, 'repeated', '')} "
+                "parameter again after a </parameter> not written on a line of its "
+                "own, so it did NOT run; write it again with each parameter once."
+                for c in again_repeated)
             gone = {id(c) for c in covered}
             dropped = ""
             if covered and answer != "A":
@@ -428,8 +500,13 @@ class _ExecutionMixin:
                 out = [*out[:i + len(rewritten)],
                        *(c for c in out[i + len(rewritten):] if id(c) not in gone)]
                 notes.append(f"[ambiguous call] You wrote the {call.name} call again: "
-                             "that call ran in its place." + dropped)
+                             "that call ran in its place." + dropped + not_again)
                 i += len(rewritten)
+            elif again_repeated:
+                del out[i]
+                out = [*out[:i], *(c for c in out[i:] if id(c) not in gone)]
+                notes.append(f"[ambiguous call] Your {call.name} call did NOT run."
+                             + not_again + dropped)
             else:
                 del out[i]
                 out = [*out[:i], *(c for c in out[i:] if id(c) not in gone)]
@@ -924,9 +1001,11 @@ class _ExecutionMixin:
                 return result
 
         if tool_def is None:
+            available = [n for n in TOOL_REGISTRY if n not in self.disabled_tools]
             result = ToolResult.error(
-                f"Unknown tool '{call.name}'. "
-                f"Available: {', '.join(TOOL_REGISTRY)}"
+                f"Unknown tool '{call.name[:_MAX_SHOWN_NAME]}': no tool has that name, "
+                "so nothing ran. Call one of the available tools by its exact name: "
+                f"{', '.join(available)}."
             )
             self._audit_refused(call, result.summary)
             if interactive:
@@ -959,6 +1038,17 @@ class _ExecutionMixin:
                 print_tool_error(call.name, result.output)
             self._emit("tool_result", tool=call.name, ok=False,
                        summary="not run: wrong arguments")
+            return result
+
+        # A call whose value only stands for one is answered, whether it would
+        # be asked about or run as it is.
+        placeholder = _placeholder_refusal(call)
+        if placeholder is not None:
+            result = self._track_tool_failure(call, ToolResult.error(placeholder))
+            if interactive:
+                print_tool_error(call.name, result.output)
+            self._emit("tool_result", tool=call.name, ok=False,
+                       summary="not run: the call holds no real values")
             return result
 
         # A restricted session cannot create or change anything inside a
@@ -1031,10 +1121,10 @@ class _ExecutionMixin:
                 label = ", ".join(covered) if covered else "?"
                 for captured in covered:
                     self._record_captured_file(captured, call.name)
-                result = ToolResult.success(
+                result = self._track_tool_failure(call, ToolResult.success(
                     f"[patch-mode] diff captured for {label}",
                     summary=f"[patch-mode] {call.name}",
-                )
+                ))
                 if interactive:
                     console.print("    [dim cyan]\\[patch-mode] diff captured[/dim cyan]")
             else:
@@ -1528,6 +1618,7 @@ class _ExecutionMixin:
                 self._writing_commands += 1
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
+            result = self._unchanged_read(call, result)
         if call.name in ("run_tests", "run_shell"):
             run = read_test_run(call.name, str(call.args.get("command", "")), result)
             if run is not None:
@@ -1562,6 +1653,56 @@ class _ExecutionMixin:
         self._post_tool_success(call, result, snapshots)
 
         return result
+
+    def _unchanged_read(self, call: ToolCall, result: ToolResult) -> ToolResult:
+        """*result*, a successful read_file, or a short note in its place when
+        this task read the same range of the same file before, the text is the
+        same, and that earlier result is still in the conversation: the file is
+        unchanged since that read, the problem localm knows it has (a syntax
+        error, with its line), and the next step. A read of another range, after
+        the file changed, or whose earlier result left the conversation (a
+        compaction) gets the file as always."""
+        try:
+            key = (str((self.cwd / str(call.args.get("path", ""))).resolve()),
+                   int(call.args.get("offset") or 0), int(call.args.get("limit") or 0))
+        except (OSError, TypeError, ValueError):
+            return result
+        seen = self.__dict__.setdefault("_reads_seen", {})
+        earlier = seen.get(key)
+        block = f">\n{result.output}\n</tool_result>"
+        if earlier is None or earlier[0] != result.output or not any(
+                block in text and '<tool_result name="read_file"' in text
+                for text in (str(m.get("content", "")) for m in self._messages
+                             if m.get("role") == "user")):
+            seen[key] = (result.output, self._turns)
+            return result
+        from ..tools.files import syntax_problem
+        path = Path(key[0])
+        rel = str(call.args.get("path", ""))
+        ago = self._turns - earlier[1]
+        span = (f"lines {key[1] or 1}-{key[1] + key[2] - 1 if key[2] else 'end'} of "
+                if key[1] or key[2] else "")
+        text = self._patch_overlay.current(path) if self.patch_mode else None
+        if text is None:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                text = ""
+        problem = syntax_problem(path, text) if text else ""
+        if problem:
+            problem = " " + problem
+            step = ("fix that line with edit_file, its exact text as `old`, or write "
+                    "the whole file again with write_file. Reading it again shows "
+                    "nothing new.")
+        else:
+            step = ("make the change you need with edit_file or write_file, or give "
+                    "your final answer if nothing is left to do. Reading it again "
+                    "shows nothing new.")
+        note = (f"{span}{rel} is unchanged since you read it {ago} turn(s) ago: its "
+                f"whole text is in that earlier result above.{problem} Next step: {step}")
+        self._audit.notice("unchanged_read", f"{rel} read again unchanged; a note was "
+                           "sent in place of its text")
+        return ToolResult(ok=True, output=note, summary=f"{rel} - unchanged, not resent")
 
     def _deny_unconfirmed(self, call: ToolCall, result: ToolResult,
                           reason: str) -> ToolResult:
@@ -1612,6 +1753,12 @@ class _ExecutionMixin:
         if call.name in ("edit_file", "edit_files"):
             from ..tools.files import edit_call_refusal
             return edit_call_refusal(self.cwd, call.name, call.args)
+        if call.name == "patch_file":
+            from ..tools.files import patch_call_refusal
+            return patch_call_refusal(self.cwd, call.args)
+        if call.name == "write_file":
+            from ..tools.files import write_call_refusal
+            return write_call_refusal(self.cwd, call.args)
         if call.name == "spawn_agent_background":
             from ..tools.agents import background_terminal_refusal
             return background_terminal_refusal(self)
@@ -1638,7 +1785,8 @@ class _ExecutionMixin:
         found = []
         for call in calls:
             tool_def = _agent.TOOL_REGISTRY.get(call.name)
-            if not isinstance(call, ToolCall) or not call.lenient or tool_def is None:
+            if (not isinstance(call, ToolCall) or not call.lenient or tool_def is None
+                    or _placeholder_args(call)):
                 continue
             runs_code = getattr(tool_def, "executes_project_code", False) is True
             if self.patch_mode and call.name in _PATCH_MODE_ELIGIBLE_TOOLS:
@@ -1969,6 +2117,8 @@ class _ExecutionMixin:
                 self._abort_no_progress = True
             return result
         self._reject_run = 0
+        if call.name in _WRITE_LOOP_TOOLS:
+            self._note_write_call(call, result)
         # Track consecutive failures and inject escalating recovery hints;
         # at 4 identical failures the circuit breaker stops the task after
         # this batch (checked in _loop).
@@ -2016,6 +2166,36 @@ class _ExecutionMixin:
             self._global_error_streak = 0
         return result
 
+    def _note_write_call(self, call: ToolCall, result: ToolResult) -> None:
+        """Add *call*, a call of a write tool, to the write-loop window and arm
+        the write-loop breaker (``_abort_write_loop``) when ``_WRITE_LOOP_FIRE``
+        of the last ``_WRITE_LOOP_WINDOW`` write calls failed on one file while
+        it stayed exactly as it is now (see constants.py): a change of that file
+        that keeps failing, however its wording varies from try to try. The
+        first line of the text the latest call replaces goes with it, for the
+        nudge to point at."""
+        import collections
+        import hashlib
+        window = self.__dict__.get("_write_window")
+        if window is None:
+            window = self._write_window = collections.deque(maxlen=_WRITE_LOOP_WINDOW)
+        if result.ok:
+            window.append(None)
+            return
+        path, anchor = _write_target(call)
+        overlaid = self._patch_overlay.current(self.cwd / path) if (
+            path and self.patch_mode) else None
+        try:
+            data = (overlaid.encode("utf-8") if overlaid is not None
+                    else (self.cwd / path).read_bytes() if path else b"")
+        except OSError:
+            data = b""
+        digest = hashlib.sha1(data).hexdigest()
+        window.append((path, digest))
+        same = sum(1 for e in window if e == (path, digest))
+        if path and same >= _WRITE_LOOP_FIRE:
+            self._abort_write_loop = (path, anchor, same, len(window))
+
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:
         """Post-success bookkeeping split out of _execute_tool: record changed
@@ -2038,7 +2218,7 @@ class _ExecutionMixin:
                     self._record_changed_file(path_arg, snapshot_old, call.name)
                     if Path(path_arg).suffix.lower() in _CODE_EXTS:
                         self._unverified_writes.add(path_arg)
-            elif call.name == "run_tests":
+            elif call.name == "run_tests" and result.tests_ran:
                 self._unverified_writes.clear()
             elif call.name == "run_shell":
                 cmd = str(call.args.get("command", "")).lower()
@@ -2135,9 +2315,8 @@ class _ExecutionMixin:
             current = overlay.read(path_arg)
             if current == new_text:
                 continue
-            chunks.append("".join(difflib.unified_diff(
-                current.splitlines(keepends=True), new_text.splitlines(keepends=True),
-                fromfile=f"a/{path_arg}", tofile=f"b/{path_arg}")))
+            chunks.append("".join(unified_diff_lines(
+                current, new_text, f"a/{path_arg}", f"b/{path_arg}")))
             overlay.record(path_arg, new_text)
         return "".join(chunks) or None
 

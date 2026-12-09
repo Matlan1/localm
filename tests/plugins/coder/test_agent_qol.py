@@ -244,8 +244,8 @@ class TestCircuitBreaker:
         final = agent.run_task("read the missing file")
         assert "circuit breaker" in final
         assert agent.last_run_ok is False
-        # 4 failing turns, not the full budget
-        assert agent.turns == 4
+        # 4 failing turns, a nudge, one more failing turn: not the full budget
+        assert agent.turns == 5
 
     def test_success_resets_the_streak(self, tmp_path):
         (tmp_path / "real.txt").write_text("hi", encoding="utf-8")

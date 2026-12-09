@@ -658,11 +658,28 @@ TOOL_CALLS_KIMI_AFTER_THINK_TOKENS = ("root ::= opt-think k-ws k-section\n"
                                       + _KIMI_TOKEN_ANY_CALL + OPT_THINK_RULES)
 
 
-def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
+_TRIGGER_TAIL = r"[\s\S]*)"
+
+
+def _literal_trigger(trigger: str) -> Optional[str]:
+    """The text a trigger ``(LITERAL[\\s\\S]*)`` starts with, LITERAL written
+    with ``re.escape``; None for any other pattern."""
+    if not (trigger.startswith("(") and trigger.endswith(_TRIGGER_TAIL)):
+        return None
+    body = trigger[1:-len(_TRIGGER_TAIL)]
+    literal = re.sub(r"\\(.)", r"\1", body, flags=re.DOTALL)
+    return literal if literal and re.escape(literal) == body else None
+
+
+def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str | tuple[str, ...]]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is
     among them, else ``"<function="`` when a native_opener_trigger pattern is,
-    else None. None also when the grammar is not lazy.
+    else None. Beside TOOL_CALL_TRIGGER, a trigger that starts at a literal
+    text (a model's own call opening the json format holds,
+    ``tool_formats.JsonFormat.holding``) adds that text: several markers come
+    as a tuple, the first one found ends the reasoning. None also when the
+    grammar is not lazy.
 
     llama.cpp matches the trigger anywhere in the generated text, a <think>
     block included, and from the trigger on the grammar allows only tool calls
@@ -671,13 +688,19 @@ def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
     whole call is split off as reasoning instead of reaching the content."""
     if not grammar_lazy:
         return None
-    triggers = tuple(grammar_triggers or ())
+    triggers = tuple(t for t in (grammar_triggers or ()) if isinstance(t, str))
+    markers: list[str] = []
     if TOOL_CALL_TRIGGER in triggers:
-        return "<tool_call>"
-    if any(isinstance(t, str) and t.startswith(_NATIVE_OPENER_TRIGGER_HEAD)
-           for t in triggers):
-        return NATIVE_OPENER
-    return None
+        markers.append("<tool_call>")
+    elif any(t.startswith(_NATIVE_OPENER_TRIGGER_HEAD) for t in triggers):
+        markers.append(NATIVE_OPENER)
+    for t in triggers if TOOL_CALL_TRIGGER in triggers else ():
+        literal = None if t == TOOL_CALL_TRIGGER else _literal_trigger(t)
+        if literal is not None and literal not in markers:
+            markers.append(literal)
+    if not markers:
+        return None
+    return markers[0] if len(markers) == 1 else tuple(markers)
 
 
 #  Structural pre-validation

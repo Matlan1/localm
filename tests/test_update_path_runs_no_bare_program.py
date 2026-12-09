@@ -169,9 +169,13 @@ class _Graph:
 
 
 def localm_subcommands(fn) -> set:
-    """The ``localm <command>`` names *fn* builds as ``[sys.executable, "-m", "localm", <command>, ...]``."""
+    """The ``localm <command>`` names *fn* builds as ``[sys.executable, "-m", "localm", <command>, ...]``
+    or as ``selfcmd.argv(<command>, ...)``."""
     out = set()
     for node in ast.walk(fn):
+        if (isinstance(node, ast.Call) and _dotted(node.func) in ("selfcmd.argv", "localm.selfcmd.argv")
+                and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)):
+            out.add(node.args[0].value)
         if isinstance(node, ast.List) and node.elts and _dotted(node.elts[0]) == "sys.executable":
             words = [w.value if isinstance(w, ast.Constant) and isinstance(w.value, str) else None
                      for w in node.elts[1:]]

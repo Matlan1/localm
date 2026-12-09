@@ -192,8 +192,9 @@ def _tool_only_recap(calls: list, malformed: int) -> str:
     return f"({', '.join(parts)}, no other output)" if parts else ""
 
 
-def recap_rows(messages: list, tool_names: set) -> list:
-    """Readable feed rows summarising a saved conversation.
+def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) -> list:
+    """Readable feed rows summarising a saved conversation; *schemas* types the
+    values of a native call as the agent read them.
 
     One row per user/assistant message with surviving prose, tool-call markup
     removed. Tool-result envelopes and steering notes are dropped. A turn whose
@@ -213,7 +214,8 @@ def recap_rows(messages: list, tool_names: set) -> list:
         # wrapper, so a persisted ```json-fenced or bare-JSON call is removed
         # here too rather than surviving into the recap as fence markers or a
         # raw JSON blob.
-        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names)
+        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names,
+                                                  schemas=schemas)
         text = text.strip()
         if text.startswith("<tool_result") or "[user steering note" in text:
             continue
@@ -323,6 +325,8 @@ class CoderSession:
         self.history: list = []
         self.busy = False
         self.closed = False
+        self._close_claim_lock = threading.Lock()
+        self._close_claimed = False
         # Tools the user marked "always allow" on an approval card - those
         # skip the confirmation flow for the rest of this session.
         self.allowed_tools: set[str] = set()
@@ -503,8 +507,9 @@ class CoderSession:
         agent is. It is the optional attribution keyword of the confirm-handler
         protocol (coder/confirm.py) and reaches the browser on the event.
         Concurrent sub-agents share this one channel, and a child's own
-        tool_call events are NOT forwarded here (children do not inherit
-        on_event), so the card is the only place that attribution appears.
+        tool_call events are NOT forwarded here (a session's agent does not
+        share its children's events), so the card is the only place that
+        attribution appears.
         """
         from .display import exact_approval_reason, exact_approval_required
         exact = exact_approval_required()
@@ -635,6 +640,7 @@ class CoderSession:
                     # The files this task wrote, not every file of the session.
                     "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
                                       if f["writes"] != before.get(f["path"])],
+                    "untested": self.agent.untested_files(),
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
                 # a client woken by the event cannot race ahead of the record it
@@ -1061,7 +1067,7 @@ class CoderSession:
         # agent package lazily, at the point of use.
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
-        for row in recap_rows(self.agent._messages, tool_names):
+        for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
             self._push({"type": "history", "role": row["role"], "text": row["text"]})
         return True
 
@@ -1270,7 +1276,12 @@ class CoderSession:
 
     def close(self) -> None:
         """Terminate the session: stop the agent and poison the event queue,
-        and stop its background jobs that the user did not keep."""
+        and stop its background jobs that the user did not keep. Runs once: a
+        session closed directly and swept again by a stop is not closed twice."""
+        with self._close_claim_lock:
+            if self._close_claimed:
+                return
+            self._close_claimed = True
         # Save the conversation first so "Continue last session" works after a
         # graceful close or a server shutdown. Best-effort.
         try:
@@ -1287,6 +1298,12 @@ class CoderSession:
                 self.agent.close()
             except Exception:
                 pass
+        except BaseException:
+            # A step before the agent's close raised: the audit file is still
+            # open, so a later close (the stop's sweep) must still run.
+            with self._close_claim_lock:
+                self._close_claimed = False
+            raise
         finally:
             # The session's run ends here, also when a step above raised: its
             # background jobs that the user did not keep stop now; kept ones

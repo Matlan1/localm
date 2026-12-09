@@ -2,7 +2,8 @@
 """The small window an update shows while it runs for a server, whose console nobody
 sees: the progress of the update and, when a file is held or a process does not end,
 the question "Try again" or "Cancel". A program, run by :class:`.window.Window` as
-``<python> -I -S window_tk.py``; standard library only.
+``<python> -I -S window_tk.py [--back]`` (``--back``: a downgrade, headed as going back
+to an earlier version); standard library only.
 
 Each line on its standard input is one JSON object: ``{"say": text}`` adds a line of
 progress, ``{"ask": text, "closing": answer}`` shows *text* with the buttons Try again
@@ -40,6 +41,7 @@ def _words():
 
 _w = _words()
 END_S, AGAIN, CANCEL, SHOWN = _w.END_S, _w.AGAIN, _w.CANCEL, _w.SHOWN
+UPDATING, GOING_BACK, BACK = _w.UPDATING, _w.GOING_BACK, _w.BACK
 #: The lines of progress the window keeps.
 LINES = 200
 TITLE = "LocaLM update"
@@ -146,11 +148,13 @@ def _dark_title_bar(tk_root) -> None:
 
 class UpdateWindow:
     """The widgets of the window in the Tk root *tk_root*, in the GUI's colours of
-    *which* theme (:func:`theme` when None). *answer* gets ``again`` or ``cancel`` for
-    each question; *closed* is called once the window is gone."""
+    *which* theme (:func:`theme` when None), headed *heading* (:data:`UPDATING`, or
+    :data:`GOING_BACK` for a downgrade). *answer* gets ``again`` or ``cancel`` for each
+    question; *closed* is called once the window is gone."""
 
     def __init__(self, tk_root, answer: Callable[[str], None],
-                 closed: Callable[[], None] = lambda: None, which=None) -> None:
+                 closed: Callable[[], None] = lambda: None, which=None,
+                 heading: str = UPDATING) -> None:
         import tkinter as tk
         self.root, self._answer, self._closed = tk_root, answer, closed
         self.asking = False
@@ -180,7 +184,7 @@ class UpdateWindow:
                  bd=0, padx=0).pack(side="left")
         tk.Frame(tk_root, height=1, bg=c["border"]).pack(fill="x")
         body = (family, _px(SIZES["body"]))
-        self.heading = tk.Label(tk_root, text="LocaLM is being updated.", anchor="w",
+        self.heading = tk.Label(tk_root, text=heading, anchor="w",
                                 justify="left", font=(family, _px(SIZES["body"]), "bold"),
                                 fg=c["text"], bg=c["bg"], wraplength=540)
         self.heading.pack(fill="x", padx=16, pady=(14, 6))
@@ -331,7 +335,8 @@ def main() -> int:
                 continue
         messages.put(None)
 
-    window = UpdateWindow(tk_root, out)
+    window = UpdateWindow(tk_root, out,
+                          heading=GOING_BACK if BACK in sys.argv[1:] else UPDATING)
     no_icon = _icon(tk_root)
     threading.Thread(target=read, daemon=True).start()
     out(SHOWN)

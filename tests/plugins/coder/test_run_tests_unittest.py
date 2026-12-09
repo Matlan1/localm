@@ -101,6 +101,8 @@ def test_a_project_with_no_test_files_keeps_no_tests_found_ok(
     result = tool_run_tests(tmp_path)
     assert result.ok
     assert "<status>no tests found</status>" in result.output
+    assert result.tests_ran is False
+    assert "checked nothing" in result.output and "run_shell" in result.output
 
 
 def test_test_underscore_files_keep_pytest(tmp_path, python_with_pytest):

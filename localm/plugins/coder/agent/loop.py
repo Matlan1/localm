@@ -815,6 +815,43 @@ def _with_notices(response: str, *notices: str) -> str:
     return "\n\n".join([*said, response]) if said else response
 
 
+def _other_method(tool: str) -> str:
+    """Another way to get done what failing calls of *tool* were for, for a
+    breaker's nudge."""
+    if tool in ("edit_file", "edit_files", "patch_file", "search_replace"):
+        return ("read the lines you want to change again with read_file (offset and "
+                "limit) and copy their exact text into `old`, make one smaller edit, "
+                "or write the whole file again with write_file")
+    if tool == "write_file":
+        return ("write the file in smaller parts: the first part with write_file, then "
+                "each next part with edit_file")
+    if tool in ("run_tests", "run_shell", "run_shell_background"):
+        return ("change the code the failure points at before you run it again, or run "
+                "a different command that shows why it fails")
+    if tool in ("read_file", "list_dir", "tree"):
+        return ("paths are relative to the project root: list the root with list_dir and "
+                'path ".", then use a path it shows, or find the file with search_files')
+    if tool in ("grep", "search_files"):
+        return 'search from the project root (path ".") with a simpler pattern'
+    return "use a different tool, or other arguments that the errors above point to"
+
+
+def _repeat_nudge(times: int, calls: list) -> str:
+    """The nudge of the repeated-response breaker after *times* near-identical
+    replies whose calls are *calls*."""
+    names = sorted({c.name for c in calls})
+    what = f" (the same {', '.join(names)} call)" if names else ""
+    if names == ["read_file"]:
+        hint = ("The file has not changed since you read it: act on what it shows, "
+                "for example fix the error it has with edit_file.")
+    else:
+        hint = "Use what the earlier results already told you and take another step."
+    return (f"[loop] Your last {times} replies were essentially the same{what}, and "
+            "nothing changed between them, so the same reply again will not get a "
+            f"different result. {hint} If you cannot go on, give your final answer "
+            "and say what blocks you. One more such reply stops the task.")
+
+
 def response_similarity(a: str, b: str) -> float:
     """difflib ratio of two responses, whitespace-normalised. 1.0 is identical."""
     import difflib
@@ -843,6 +880,10 @@ class _LoopMixin:
         turn_budget: int
         _messages: list
         job_owner: Any
+        _abort_write_loop: tuple | None
+        _breakers_nudged: set
+        _reads_seen: dict
+        _write_window: Any
 
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
@@ -851,6 +892,8 @@ class _LoopMixin:
         def _is_context_overflow(self, error: Exception) -> bool: ...
         def _prompt_tokens_estimate(self) -> int: ...
         def _known_ctx_window(self) -> int | None: ...
+        def _compact_to(self, target_tokens: int, window: int, *,
+                        summarise: bool = True) -> bool: ...
 
         _loose_answers: dict
         _loose_unasked: dict
@@ -879,12 +922,19 @@ class _LoopMixin:
 
         def _parse_options(self) -> dict: ...
 
+        def _call_schemas(self) -> dict: ...
+
         def _llama3_session(self) -> bool: ...
 
         def _settle_native_calls(self, calls: list, reply: str) -> tuple[list, list[str]]: ...
 
         _max_tokens_explicit: bool | None
         _reply_limit: int | None
+        _cut_raised_limit: bool
+        _reply_limit_before: int | None
+        _reply_ceiling: str
+        _reply_usage: dict
+        backend: Any
         _writing_commands: int
         _files_read: set
         _shell_baseline_captured: bool
@@ -936,11 +986,14 @@ class _LoopMixin:
         _denied_lock: Any
         cwd: Path
         _unverified_writes: set
+        verify_cmd: Any
         _audit: Any
 
         def _add_user(self, content) -> None: ...
 
         def _add_assistant(self, content) -> None: ...
+
+        def _without_lone_reasoning(self, text: str) -> str: ...
 
         def _emit(self, event_type: str, **data) -> None: ...
 
@@ -1132,9 +1185,16 @@ class _LoopMixin:
                                            # its own gate says otherwise
         self._plan_refusals = {}           # per-run: plan-mode refusals per tool
         self._abort_plan_refused = None
+        self._write_window = None          # per-run: see _note_write_call
+        self._abort_write_loop = None
+        self._breakers_nudged = set()      # per-run: see _breaker_trip
+        self._reads_seen = {}              # per-run: see _unchanged_read
         self._refused_quotations = []
         self._denied_unconfirmed = []      # per-run: see Agent.denied_unconfirmed
         self._reply_limit = None           # per-run: see _raise_reply_limit
+        self._reply_limit_before = None
+        self._reply_ceiling = ""
+        self._reply_usage = {}
         self._disarm_forced_call()
         self._files_read = set()           # per-run
         start_turns = self._turns          # turns used by *this* task only
@@ -1162,7 +1222,7 @@ class _LoopMixin:
                              question_answered=False, example_replies=0,
                              example_open=None, quoted_replies=0,
                              quotations_in_a_row=0, refused_calls="",
-                             cut_off_count=0,
+                             cut_off_count=0, cut_answer_count=0,
                              unfounded_checked=False,
                              plan_submitted=False, plan_nudges=0,
                              declines_at_start=self._user_declines)
@@ -1278,15 +1338,21 @@ class _LoopMixin:
                 self._call_flood_reason = ""
                 self._invented_stop = False
                 self._reply_finish = ""
+                self._reply_usage = {}
                 try:
                     response = self._call_llm(messages, interactive=interactive)
                 except (CoderServerError, ContextCapacityExceededError) as e:
+                    if (not isinstance(e, CoderServerLostError)
+                            and self._reply_limit_refused(e)):
+                        self._add_user(self._reply_limit_step_back(e, interactive))
+                        continue
                     if (isinstance(e, CoderServerLostError)
                             or not self._is_context_overflow(e)):
                         raise
                     final_response = self._context_overflow_end(e, interactive)
                     self._last_run_ok = False
                     break
+                self._reply_usage = self._backend_usage()
                 # One-shot: the forcing grammar applies only to the turn the
                 # ladder armed it for. Cleared here, next to the single call that
                 # consumes it, so no later path inherits a constrained sampler.
@@ -1332,22 +1398,14 @@ class _LoopMixin:
                     history.append((fp, sig))
                     del history[:-_REPEAT_HISTORY_MAX]
                     self._last_response_fp = fp
-                if self._repeat_response_count >= _REPEAT_RESPONSE_ABORT - 1:
-                    final_response = (
-                        "[circuit breaker: the model repeated essentially the "
-                        f"same response {self._repeat_response_count + 1} times "
-                        "with no progress - stopping so you can adjust the "
-                        "approach instead of burning more turns. The "
-                        "conversation is intact.]")
-                    print_warning(final_response)
-                    self._emit("info", text=final_response)
-                    self._add_assistant(_with_notices(response, final_response))
-                    self._last_run_ok = False
+                stops, repeat_nudge = self._repeat_breaker(response, calls)
+                if stops:
+                    final_response = repeat_nudge
                     break
 
                 if not calls:
                     should_break, fr = self._handle_no_tool_calls(
-                        response, interactive, st)
+                        response, interactive, st, nudge=repeat_nudge)
                     if should_break:
                         final_response = fr
                         break
@@ -1373,7 +1431,7 @@ class _LoopMixin:
                         and len(loose) == len(calls)):
                     self._loose_answers = {}
                     self._show_examples(response, parsed_calls, interactive)
-                    self._send_example_back(interactive)
+                    self._send_example_back(interactive, repeat_nudge)
                     continue
                 if shown and (st.example_replies > 1 or not turns_left):
                     # Shown again after the model was told that nothing ran, or
@@ -1385,7 +1443,7 @@ class _LoopMixin:
                     st.example_open = self._ask_if_request_open()
                     self._messages.pop()
                     should_break, fr = self._handle_no_tool_calls(
-                        response, interactive, st, examples=True)
+                        response, interactive, st, examples=True, nudge=repeat_nudge)
                     if should_break:
                         final_response = fr
                         break
@@ -1423,6 +1481,7 @@ class _LoopMixin:
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
+                result_blocks.extend(self._unknown_tool_notes(calls, request, st))
                 from .execution import _FOREIGN, _call_key
                 quoted = bool(calls) and all(id(c) in self._loose_refused
                              and self._loose_unasked.get(id(c)) in _FOREIGN for c in calls)
@@ -1441,7 +1500,7 @@ class _LoopMixin:
                                         "a quotation: nothing was run")
                     self._messages.pop()
                     should_break, fr = self._handle_no_tool_calls(
-                        response, interactive, st, examples=True)
+                        response, interactive, st, examples=True, nudge=repeat_nudge)
                     if should_break:
                         final_response = fr
                         break
@@ -1474,8 +1533,10 @@ class _LoopMixin:
                 as_command = (demands_action(request)
                               and names_a_tool_as_command(leftover, tool_names))
                 if cut_off and st.partial_notice_count < _MAX_TOOL_REPAIRS:
-                    st.partial_notice_count += 1
                     result_blocks.append(self._cut_off_note(cut_off, interactive))
+                    # A cut that grew the limit within a known window does not count toward the cap.
+                    if not self._cut_raised_limit:
+                        st.partial_notice_count += 1
                 elif as_command or looks_like_tool_attempt(leftover, tool_names):
                     if st.partial_notice_count < _MAX_TOOL_REPAIRS:
                         st.partial_notice_count += 1
@@ -1557,13 +1618,17 @@ class _LoopMixin:
                         "response repeated an earlier call in it with the same "
                         "arguments; each distinct call was run once.")
 
+                # A breaker that trips for the first time nudges: its note goes
+                # in with the results and the run goes on.
+                breaker_msg = self._check_post_batch_breakers()
+                result_blocks.extend(self._take_breaker_nudges(repeat_nudge))
+
                 # Feed all results back as a user message, compressing large
                 # outputs when the context is filling up
                 result_blocks = self._compress_results(result_blocks)
                 combined = compose_join("\n\n", result_blocks)
                 self._add_user(combined)
 
-                breaker_msg = self._check_post_batch_breakers()
                 if breaker_msg is not None:
                     final_response = breaker_msg
                     break
@@ -1627,7 +1692,7 @@ class _LoopMixin:
             if not self._last_run_ok and not self._user_stopped:
                 self._had_any_failure = True
 
-        return strip_provenance_tags(final_response)
+        return strip_provenance_tags(self._without_lone_reasoning(final_response))
 
     def _arm_forced_call(self, but_not=()) -> bool:
         """Hold the next turn of this task to a tool call, to none of *but_not*.
@@ -1659,16 +1724,17 @@ class _LoopMixin:
                 console.print(safe_markup(strip_provenance_tags(part)))
             print_info(f"({note})")
 
-    def _send_example_back(self, interactive: bool) -> None:
+    def _send_example_back(self, interactive: bool, nudge: str = "") -> None:
         """Tell the model, once per task, that the calls it called examples did
-        not run, and leave it to make them or to answer."""
+        not run, and leave it to make them or to answer; a breaker's *nudge*
+        for the same reply goes with it."""
         self._add_user(
             "[nothing ran] You said the tool call in your reply was an example, so "
             "nothing ran and nothing changed. If any part of the user's request "
             "asks for something to be done, do it now with a call, exactly as\n"
             + self.tool_format.placeholder(filled=True)
             + "\nIf the request only asks to be shown or told something, "
-            "give your answer again.")
+            "give your answer again." + (f"\n\n{nudge}" if nudge else ""))
         note = "the model called its tool call an example, so nothing ran - asking once more"
         if interactive:
             print_info(f"({note})")
@@ -1726,10 +1792,10 @@ class _LoopMixin:
             from localm.debuglog import logger
             logger.warning("closing summary of a run that used its turns failed: %r", e)
             reply = ""
-        if not isinstance(reply, str):
-            reply = ""
+        reply = self._without_lone_reasoning(reply) if isinstance(reply, str) else ""
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
-        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names)
+        _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names,
+                                                    schemas=self._call_schemas())
         text = text.strip()
         if not text or looks_like_tool_attempt(text, tool_names):
             if str(self._messages[-1].get("content", "")).startswith("[run ending]"):
@@ -1817,7 +1883,7 @@ class _LoopMixin:
                                                cut=self._reply_cut, **options)
         cut_at = invented_result_at(
             response, tool_names, strict=options["strict"],
-            bare_trigger=options["bare_trigger"],
+            bare_trigger=options["bare_trigger"], schemas=options["schemas"],
             llama3=options["llama3"]) if isinstance(response, str) else -1
         invented = cut_at >= 0
         if invented:
@@ -1854,26 +1920,184 @@ class _LoopMixin:
         session's format). A reply that ends in a call head that has not
         reached the tool's name is a call to "tool"."""
         return (unfinished_call(text, tool_names, cut=self._reply_cut,
-                                llama3=self._llama3_session())
+                                llama3=self._llama3_session(),
+                                schemas=self._call_schemas())
                 or ("tool" if call_head_fragment(text) else ""))
 
-    def _raise_reply_limit(self) -> int:
-        """Double this run's reply limit, once, when the limit in force was
-        filled in by default. Returns the limit in force now, 0 when the run
-        has none of its own."""
+    def _backend_usage(self) -> dict:
+        """A copy of the token counts the backend reported for its last call
+        (``backend.last_usage``), {} when it reported none."""
+        usage = getattr(self.backend, "last_usage", None)
+        return dict(usage) if isinstance(usage, dict) else {}
+
+    def _reply_count(self, key: str) -> int:
+        """The positive token count *key* the backend reported for the reply
+        the loop read last (``_reply_usage``, taken right after that call, so
+        a later side call does not change it), 0 when it reported none."""
+        usage = getattr(self, "_reply_usage", None)
+        n = usage.get(key) if isinstance(usage, dict) else None
+        return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+    def _reply_limit_refused(self, error: Exception) -> bool:
+        """True when *error* is the model server refusing a request whose
+        reply limit this run raised (a max_tokens over the model's output
+        limit, or a prompt plus reply over its context window), until a
+        refusal has set ``_reply_ceiling``. A localm refusal of the prompt
+        alone (``ContextCapacityExceededError``, "has outgrown the model's")
+        is not one: a localm engine fits the reply limit to the window."""
+        if not isinstance(self._reply_limit, int) or self._reply_ceiling:
+            return False
+        if isinstance(error, ContextCapacityExceededError):
+            return False
+        text = str(error).lower()
+        if "has outgrown the model's" in text:
+            return False
+        return (self._is_context_overflow(error) or "max_tokens" in text
+                or "max_completion_tokens" in text or "output tokens" in text)
+
+    def _reply_limit_step_back(self, error: Exception, interactive: bool) -> str:
+        """Put the reply limit back to what it was before the last raise,
+        keep it there for the rest of the run (``_reply_ceiling``), and
+        return the note that tells the model to split the work."""
+        refused = self._reply_limit
+        self._reply_limit = self._reply_limit_before
+        before = self._reply_limit_in_force()
+        self._reply_ceiling = (f"the model server refused a reply limit of {refused} "
+                               "tokens")
+        self._audit.notice("reply_limit_refused",
+                           f"the server refused a reply limit of {refused} tokens: {error}")
+        self._emit("info", text=(f"the model server refused a reply limit of {refused} "
+                                 f"tokens; it stays at {before or 'its default'}"))
+        if interactive:
+            _agent.print_warning(
+                f"  The model server refused a reply limit of {refused} tokens, so "
+                "the model was told to write in smaller steps.")
+        limit = f" One reply can be at most {before} tokens long." if before else ""
+        return ("[tool-call format] The model server refused a reply as long as "
+                f"{refused} tokens, so the reply limit is back where it was.{limit} "
+                "Do not send the same long call again: do it in smaller steps, each "
+                "one a complete call. For a long file, write the first part with "
+                "write_file, then add each next part with edit_file.")
+
+    def _reply_limit_in_force(self) -> int:
+        """The reply limit the reply just read was made under: this run's
+        raised limit, else the run's own max_tokens, else the length the
+        backend reported for that reply, else the server's default
+        (``max_tokens`` in the localm config); 0 when none is known."""
+        if isinstance(self._reply_limit, int):
+            return self._reply_limit
         current = self.gen_kwargs.get("max_tokens")
-        if not isinstance(current, int) or isinstance(current, bool):
+        if isinstance(current, int) and not isinstance(current, bool) and current > 0:
+            return current
+        used = self._reply_count("completion_tokens")
+        if used:
+            return used
+        try:
+            from localm.config import load_config
+            default = load_config().get("max_tokens")
+        except Exception as exc:
+            from localm.debuglog import logger
+            logger.warning("coder: the default reply limit could not be read: %r", exc)
             return 0
-        if self._reply_limit is None and self._max_tokens_explicit is False:
-            self._reply_limit = current * 2
-        return max(current, self._reply_limit or 0)
+        if isinstance(default, int) and not isinstance(default, bool) and default > 0:
+            return default
+        return 0
+
+    def _raise_reply_limit(self) -> tuple[int, str, bool]:
+        """Double this run's reply limit after a reply the limit cut in the
+        middle of a call, up to the room the context window leaves for a
+        reply. When the window leaves too little room, the history is first
+        compacted to make it (``_compact_to``). The window is the backend's
+        reported one (``_known_ctx_window``), else the one a reply that
+        stopped short of its limit met (its prompt plus its length).
+
+        Returns ``(limit, ceiling, measured)``. *limit* is the new limit, 0
+        when it did not grow; *ceiling* then names the window that leaves no
+        more room, "" when the limit is one the caller set (a max_tokens given
+        with ``max_tokens_explicit`` not False) or no limit is known.
+        *measured* is True when the new limit was checked against a known
+        window and prompt length, False when the backend reported neither."""
+        before = self._reply_limit_in_force()
+        current = self.gen_kwargs.get("max_tokens")
+        if not before or (current is not None and self._max_tokens_explicit is not False):
+            return 0, "", False
+        if self._reply_ceiling:
+            return 0, self._reply_ceiling, True
+        want = before * 2
+        prompt = self._reply_count("prompt_tokens")
+        used = self._reply_count("completion_tokens")
+        window = self._known_ctx_window()
+        if window is None and prompt and used and used < before:
+            window = prompt + used
+        if window is not None and not prompt:
+            prompt = self._prompt_tokens_estimate()
+        if window is not None and prompt:
+            if prompt + want > window:
+                if self._compact_to(max(1, window - want), window):
+                    prompt = min(prompt, self._prompt_tokens_estimate())
+            want = min(want, window - prompt)
+            if want <= before:
+                return 0, (f"this model's {window}-token context window holds "
+                           f"{prompt} tokens of conversation, which leaves no "
+                           "room for a longer reply"), True
+        self._reply_limit_before = self._reply_limit
+        self._reply_limit = want
+        return want, "", window is not None and bool(prompt)
+
+    def _cut_answer_turn(self, response: str, interactive: bool, st) -> tuple[bool, str]:
+        """Answer a reply with no call that the length limit cut: the limit
+        grows (``_raise_reply_limit``) and the model is asked to send the reply
+        again, whole; when it cannot grow, to answer shorter and put long text
+        into a file in parts. Counts toward ``_MAX_TOOL_REPAIRS`` unless the
+        limit grew within a known window. Returns ``(False, "")``."""
+        before = self._reply_limit_in_force()
+        now, ceiling, measured = self._raise_reply_limit()
+        if not (now and measured):
+            st.cut_answer_count += 1
+        self._add_assistant(response)
+        self._audit.notice("answer_cut_off", "the reply reached the reply length limit")
+        head = "[reply length] Your reply reached the reply length limit and was cut off."
+        was = f" One reply could be at most {before} tokens long;" if before else ""
+        if now:
+            self._audit.notice("reply_limit_raised",
+                               f"the reply limit grew from {before} to {now} tokens")
+            self._emit("info", text=(
+                "the reply was cut off by the reply length limit; the limit grew to "
+                f"{now} tokens and the model sends it again"))
+            if interactive:
+                _agent.print_warning(
+                    "  The reply was cut off by the reply length limit. The limit "
+                    f"is now {now} tokens and the model was told to send it again.")
+            self._add_user(
+                f"{head}{was} the limit is {now} tokens from here on. Send the reply "
+                "again, whole. Code or other file content goes into a file with "
+                "write_file, not into the reply.")
+            return (False, "")
+        self._emit("info", text="the reply was cut off by the reply length limit")
+        if interactive:
+            _agent.print_warning(
+                "  The reply was cut off by the reply length limit. The model was told.")
+        why = (f" ({ceiling})" if ceiling else
+               " (the limit this run was given)" if before else "")
+        limit = f" One reply can be at most {before} tokens long{why}." if before else ""
+        self._add_user(
+            f"{head}{limit} Give a shorter answer. Code or other long text goes "
+            "into a file with write_file, in parts: write the first part, then add "
+            "each next part with edit_file.")
+        return (False, "")
 
     def _cut_off_note(self, name: str, interactive: bool) -> str:
         """Tell the model, and the person, that the reply ended in the middle of
         a call to *name*. A reply stopped because the call kept repeating
         (the guard's recorded reason) gets its own note and keeps the limit:
         more room would only let the same loop run longer. The reason is the
-        one the stream guard recorded for the reply just read."""
+        one the stream guard recorded for the reply just read.
+
+        A reply the length limit cut raises the limit (``_raise_reply_limit``)
+        and asks for the same call again; only when it cannot grow is the
+        model told to split the work. Sets ``_cut_raised_limit`` to whether
+        the limit grew within a known window."""
+        self._cut_raised_limit = False
         ran_away = getattr(self, "_runaway_reason", "")
         if ran_away:
             self._audit.notice("call_runaway",
@@ -1906,24 +2130,38 @@ class _LoopMixin:
                     "that call was NOT run. The reply limit is unchanged. Write the "
                     "call whole, with no turn marker or role name inside it, and "
                     "end the reply right after it.")
-        before = self._reply_limit or self.gen_kwargs.get("max_tokens")
-        now = self._raise_reply_limit()
-        limit = (f" One reply can be at most {before} tokens long."
-                 if isinstance(before, int) else "")
-        raised = ""
-        if now and isinstance(before, int) and now > before:
-            raised = f" The limit is {now} tokens from here on."
+        before = self._reply_limit_in_force()
+        now, ceiling, measured = self._raise_reply_limit()
+        self._cut_raised_limit = bool(now) and measured
         self._audit.notice("call_cut_off",
                            f"the reply ended in the middle of a {name} call")
+        head = ("[tool-call format] Your reply ended in the middle of the "
+                f"{name} call, before it was complete, so that call was NOT run.")
+        if now:
+            self._audit.notice("reply_limit_raised",
+                               f"the reply limit grew from {before} to {now} tokens")
+            self._emit("info", text=(
+                f"the reply ended in the middle of a {name} call, so it was not "
+                f"run; the reply limit grew to {now} tokens and the model sends "
+                "it again"))
+            if interactive:
+                _agent.print_warning(
+                    f"  The reply ended in the middle of a {name} call, so it was "
+                    f"not run. The reply limit is now {now} tokens and the model "
+                    "was told to send it again.")
+            return (f"{head} One reply could be at most {before} tokens long; the "
+                    f"limit is {now} tokens from here on. Send the same {name} call "
+                    "again, whole, as one complete call.")
         self._emit("info", text=(
             f"the reply ended in the middle of a {name} call, so it was not run"))
         if interactive:
             _agent.print_warning(
                 f"  The reply ended in the middle of a {name} call, so it was "
                 "not run. The model was told.")
-        return ("[tool-call format] Your reply ended in the middle of the "
-                f"{name} call, before it was complete, so that call was NOT run."
-                f"{limit}{raised} Do not send the same long call again: do it in "
+        why = (f": {ceiling}" if ceiling else
+               " (the limit this run was given)" if before else "")
+        limit = f" One reply can be at most {before} tokens long{why}." if before else ""
+        return (f"{head}{limit} Do not send the same long call again: do it in "
                 "smaller steps, each one a complete call. For a long file, write "
                 "the first part with write_file, then add each next part with "
                 "edit_file.")
@@ -1936,7 +2174,7 @@ class _LoopMixin:
         return self._turns - self._task_start_turns < self.max_turns
 
     def _handle_no_tool_calls(self, response, interactive, st,
-                              examples: bool = False) -> tuple[bool, str]:
+                              examples: bool = False, nudge: str = "") -> tuple[bool, str]:
         """Handle a turn that produced no tool calls (split out of _loop).
 
         Runs, in order: the harness-run exit-code oracle (when a verify command is
@@ -1946,13 +2184,27 @@ class _LoopMixin:
         final answer. ``st`` carries the per-task one-shot flags (verify_nudged,
         repair_count, review_done, verify_retries/verify_settled) so they persist
         across turns. With *examples* every call in the response is an example, so
-        none of it is read as a broken attempt at a call.
+        none of it is read as a broken attempt at a call. A *nudge* from a
+        breaker (``_repeat_breaker``) is the answer to the reply, before any of
+        them.
 
         Returns ``(should_break, final_response)``: ``(False, "")`` to continue the
         loop, ``(True, text)`` to end it with that final response."""
         # Live attribute lookup, so a patched agent.TOOL_REGISTRY is honoured;
         # disabled_tools can differ per agent.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        response = self._without_lone_reasoning(response)
+        if nudge:
+            self._add_assistant(response)
+            self._add_user(nudge)
+            return (False, "")
+        if (getattr(self, "_reply_finish", "") == "length" and not examples
+                and not getattr(self, "_runaway_reason", "")
+                and not looks_like_tool_attempt(response, tool_names)):
+            if st.cut_answer_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
+                return self._cut_answer_turn(response, interactive, st)
+            response = (response.rstrip() + "\n\n[cut off: this answer reached the "
+                        "reply length limit and ends here]")
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight
@@ -1993,8 +2245,8 @@ class _LoopMixin:
             elif "run_tests" in self._always_denied():
                 how = "re-read the changed files to check for mistakes"
             else:
-                how = ("run run_tests if this project has a test suite, "
-                       "otherwise re-read the changed files to check for mistakes")
+                how = ("run run_tests if this project has a test suite, otherwise "
+                       "run the program, or a short check of it, with run_shell")
             self._add_user(
                 f"[self-verification] You changed code files ({files}) "
                 "but have not verified them. Before giving your final "
@@ -2014,9 +2266,11 @@ class _LoopMixin:
         # smaller steps, not another format.
         cut_off = self._unfinished_call(response, tool_names) if attempt else ""
         if cut_off and st.cut_off_count < _MAX_TOOL_REPAIRS and self._task_turns_left():
-            st.cut_off_count += 1
             self._add_assistant(response)
             self._add_user(self._cut_off_note(cut_off, interactive))
+            # A cut that grew the limit within a known window does not count toward the cap.
+            if not self._cut_raised_limit:
+                st.cut_off_count += 1
             return (False, "")
         if (
             not cut_off
@@ -2699,13 +2953,28 @@ class _LoopMixin:
             parts.append(f"created and deleted again: {', '.join(gone)}")
         if self._last_test_run:
             parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
-        if self.verify_cmd is not None and self._last_verify_state:
+        verify_reported = self.verify_cmd is not None and self._last_verify_state
+        untested = self.untested_files()
+        if untested:
+            parts.append("not tested since they were last changed: "
+                         + ", ".join(untested[:_MAX_RECORD_PATHS])
+                         + (f" and {len(untested) - _MAX_RECORD_PATHS} more"
+                            if len(untested) > _MAX_RECORD_PATHS else ""))
+        if verify_reported:
             parts.append(f"verify: {self._last_verify_state}")
         jobs = self._running_job_labels()
         if jobs:
             parts.append(f"{len(jobs)} background job(s) still running: "
                          f"{', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
+
+    def untested_files(self) -> list[str]:
+        """The code files changed since the last test run that still exist,
+        sorted; empty once the project's verify command has reported a state
+        for them."""
+        if self.verify_cmd is not None and self._last_verify_state:
+            return []
+        return sorted(p for p in self._unverified_writes if (self.cwd / p).exists())
 
     def _changed_by_commands(self, known: set) -> list[str]:
         """Paths a shell command of this session changed, from the git work
@@ -2962,10 +3231,86 @@ class _LoopMixin:
         return (True, response + notice + self._grounding_footer()
                 + self._sensitive_changes_notice())
 
+    def _breaker_trip(self, kind: str, nudge: str, stop: str) -> tuple[bool, str]:
+        """``(stops, text)`` for the circuit breaker *kind* that just tripped.
+
+        A breaker guards against two things: turns and tokens burnt on a loop that
+        makes no progress, and a user who wants control back from such a loop. A
+        model in a loop is often out of it once it is told, so the first trip of
+        *kind* in a run gives it *nudge* (naming the loop and another method) and
+        the run goes on: ``(False, nudge)``. A later trip of *kind* stops the run
+        with *stop*, which says that the nudge was given: ``(True, stop)``; the run
+        is then marked not ok and the user is told. The user's own stop, a run
+        of their rejections and the turn limit stop at once, as always."""
+        nudged = self._breakers_nudged
+        if kind not in nudged:
+            nudged.add(kind)
+            first = nudge.split("\n", 1)[0]
+            self._audit.notice("breaker_nudge", first[:300])
+            self._emit("info", text=f"loop noticed, the model was asked to change its "
+                       f"approach: {first[:300]}")
+            if getattr(self, "_interactive", False):
+                print_info(f"(loop noticed - asking the model to change its approach: "
+                           f"{first[:200]})")
+            return False, nudge
+        _agent.print_warning(stop)
+        self._emit("info", text=stop)
+        self._last_run_ok = False
+        return True, stop
+
+    def _take_breaker_nudges(self, first: str = "") -> list[str]:
+        """*first* (when given) and the nudges ``_check_post_batch_breakers``
+        gave, which are removed."""
+        nudges = [first] if first else []
+        nudges += self.__dict__.get("_breaker_nudges", ())
+        self.__dict__["_breaker_nudges"] = []
+        return nudges
+
+    def _repeat_breaker(self, response: str, calls: list) -> tuple[bool, str]:
+        """``(stops, text)`` of the repeated-response breaker for the reply
+        *response* with *calls*: ``(False, "")`` while the replies are not
+        repeating, else ``_breaker_trip``'s answer. A stop keeps the reply in
+        the conversation with the stop in front of it."""
+        if self._repeat_response_count < _REPEAT_RESPONSE_ABORT - 1:
+            return False, ""
+        times = self._repeat_response_count + 1
+        stops, text = self._breaker_trip(
+            "repeat", nudge=_repeat_nudge(times, calls),
+            stop=("[circuit breaker: the model repeated essentially the "
+                  f"same response {times} times with no progress, also "
+                  "after a note that asked it to change its approach - "
+                  "stopping so you can adjust the approach instead of "
+                  "burning more turns. The conversation is intact.]"))
+        if stops:
+            self._add_assistant(_with_notices(self._without_lone_reasoning(response), text))
+        return stops, text
+
+    def _unknown_tool_notes(self, calls: list, request: str, st) -> list[str]:
+        """The notes for a batch whose *calls* name a tool that does not exist
+        (execution answered each as an unknown tool): when *request* asks for
+        something to be done, the next turn is held to a tool call; otherwise
+        the model is told it may answer in plain text. [] when every call names
+        a tool."""
+        unknown = sorted({c.name for c in calls if c.name not in _agent.TOOL_REGISTRY})
+        if not unknown:
+            return []
+        self._audit.notice("unknown_tool", "the reply called a tool that does not exist: "
+                           f"{', '.join(unknown)[:200]}")
+        if ((self._change_still_owed(request, st) or self._tool_demanded(request, st)
+             or demands_action(request)) and self._arm_forced_call()):
+            return ["[tool-call format] Your next reply is constrained: it must be a call "
+                    "of one of the available tools, written as\n"
+                    + self.tool_format.placeholder(filled=True)]
+        return ["[tool-call format] If you did NOT mean to call a tool, give your final "
+                "answer as plain text."]
+
     def _check_post_batch_breakers(self) -> str | None:
         """After a tool batch, return a circuit-breaker message (and mark the run
-        not-ok + emit it) if a breaker tripped, else None. Split out of _loop."""
+        not-ok + emit it) if a breaker stops the run, else None. A breaker that
+        trips for the first time this run nudges instead (``_breaker_trip``);
+        its nudge is kept for ``_take_breaker_nudges``. Split out of _loop."""
         print_warning = _agent.print_warning  # live: honour a patched agent.print_warning
+        nudges = self.__dict__.setdefault("_breaker_nudges", [])
         # Plan mode refused one tool PLAN_REFUSAL_LIMIT times (planmode.py).
         if self._abort_plan_refused:
             tool = self._abort_plan_refused
@@ -2983,43 +3328,97 @@ class _LoopMixin:
             tool = self._abort_streak_tool
             self._abort_streak_tool = None
             streak = self._consecutive_errors.get(tool, 0)
-            final_response = (
-                f"[circuit breaker: {tool} failed {streak} times in a "
-                "row - stopping so you can take a look instead of "
-                "burning more turns. The conversation is intact; "
-                "adjust the approach and continue.]"
-            )
-            print_warning(final_response)
-            self._emit("info", text=final_response)
-            self._last_run_ok = False
-            return final_response
+            stops, text = self._breaker_trip(
+                f"streak:{tool}",
+                nudge=(f"[loop] {tool} has now failed {streak} times in a row, so the "
+                       f"same call will fail again. Change the method: "
+                       f"{_other_method(tool)}. If you cannot go on, give your final "
+                       f"answer and say what blocks you. One more {tool} failure in a "
+                       "row stops the task."),
+                stop=(f"[circuit breaker: {tool} failed {streak} times in a row, also "
+                      "after a note that asked for a different method - stopping so "
+                      "you can take a look instead of burning more turns. The "
+                      "conversation is intact; adjust the approach and continue.]"))
+            if stops:
+                return text
+            nudges.append(text)
+
+        # Write-loop breaker: one failing change retried with successes between.
+        if self._abort_write_loop:
+            path, anchor, count, size = self._abort_write_loop
+            self._abort_write_loop = None
+            near = f" (the change at `{anchor[:80]}`)" if anchor else ""
+            stops, text = self._breaker_trip(
+                f"write_loop:{path}",
+                nudge=(f"[loop] {count} of your last {size} write calls on {path}{near} "
+                       f"failed, and {path} is still as it was, so the same change "
+                       "will fail again. Change the method: read "
+                       f"{path}{self._lines_around(path, anchor)} again with read_file "
+                       "and copy its exact current text into `old`, make a smaller "
+                       "edit, or write the whole file again with write_file. One more "
+                       "failure like these stops the task."),
+                stop=(f"[circuit breaker: {count} of the last {size} write calls on "
+                      f"{path}{near} failed and the file stayed as it was, also after "
+                      "a note that asked for a different method - stopping so you can "
+                      "take a look instead of burning more turns. The conversation is "
+                      "intact; adjust the approach and continue.]"))
+            if stops:
+                return text
+            nudges.append(text)
 
         # No-progress breaker: many tool calls failed in a row across ANY tools.
         if self._abort_no_progress:
             self._abort_no_progress = False
             rejected = self._reject_run
             all_rejected = rejected > 0 and rejected >= self._global_error_streak
-            self._global_error_streak = 0
-            self._reject_run = 0
             if all_rejected:
+                # The user said no each time: control goes back to them at once.
+                self._global_error_streak = 0
+                self._reject_run = 0
                 final_response = (
                     f"[circuit breaker: you rejected the last {rejected} "
                     "actions - stopping so you can say what you want instead "
                     "of the agent trying more. The conversation is intact; "
                     "tell it what to do and continue.]"
                 )
-            else:
-                final_response = (
-                    "[circuit breaker: many tool calls failed in a row with no "
-                    "progress - stopping so you can take a look instead of burning "
-                    "more turns. The conversation is intact; adjust and continue.]"
-                )
-            print_warning(final_response)
-            self._emit("info", text=final_response)
-            self._last_run_ok = False
-            return final_response
+                print_warning(final_response)
+                self._emit("info", text=final_response)
+                self._last_run_ok = False
+                return final_response
+            failed = self._global_error_streak
+            stops, text = self._breaker_trip(
+                "no_progress",
+                nudge=(f"[loop] The last {failed} tool calls all failed. Stop and change "
+                       "the approach: read the errors above, check the paths and "
+                       "arguments, or take a smaller step. If you cannot go on, give "
+                       "your final answer and say what blocks you. One more failure in "
+                       "a row stops the task."),
+                stop=("[circuit breaker: many tool calls failed in a row with no "
+                      "progress, also after a note that asked for a different "
+                      "approach - stopping so you can take a look instead of burning "
+                      "more turns. The conversation is intact; adjust and continue.]"))
+            if stops:
+                self._global_error_streak = 0
+                self._reject_run = 0
+                return text
+            nudges.append(text)
 
         return None
+
+    def _lines_around(self, path: str, anchor: str) -> str:
+        """`` (lines A-B)`` around the first line of *path* that holds *anchor*,
+        or "" when there is none."""
+        if not anchor:
+            return ""
+        try:
+            lines = (self.cwd / path).read_text(encoding="utf-8",
+                                                errors="replace").split("\n")
+        except OSError:
+            return ""
+        for number, line in enumerate(lines, 1):
+            if anchor in line:
+                return f" (lines {max(1, number - 5)}-{min(len(lines), number + 15)})"
+        return ""
 
     def _result_block(self, call, result) -> str:
         """The <tool_result> XML for a finished tool call, provenance-tagged.

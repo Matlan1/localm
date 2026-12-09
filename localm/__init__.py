@@ -9,7 +9,7 @@ While an update of this install is not finished, :func:`_gate` waits for it, or 
 old version back when nobody is updating, or ends this process. Run as a program
 (``<python> -I -S <this file>``) this file does only that and its exit status says whether
 localm may start (0)."""
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 
 import os
 import sys
@@ -79,7 +79,10 @@ def _gate(me=None) -> bool:
             window = (_window(root, me) and not _chosen(folder, update, me)
                       and os.environ.get("LOCALM_UPDATE_PRIMARY") != update)
             code = _put_back(root, folder, update, window)
-            if code == 0:
+            # A record that is gone: this restore or one another start ran at the same
+            # time ended the update. A window that did not end with 0 was closed or
+            # cancelled by the user, or failed: this start does not go on.
+            if code == 0 or (not window and not os.path.lexists(record)):
                 break
             if code != 3 and _denied(folder):
                 account = os.environ.get("USERNAME") or os.environ.get("USER") or "this account"

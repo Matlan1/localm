@@ -14,6 +14,25 @@ from pathlib import Path
 from typing import Optional
 
 
+_NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
+
+
+def unified_diff_lines(old: str, new: str, fromfile: str, tofile: str) -> list[str]:
+    """``difflib.unified_diff`` of two texts with every line ending in a newline.
+
+    A last line without a newline is followed by git's "No newline at end of
+    file" marker line, so it can never run into the next diff line (``-last``
+    then ``+first`` joined as ``-last+first``), and the diffs of several files
+    still concatenate into one patch ``git apply`` accepts.
+    """
+    out: list[str] = []
+    for line in difflib.unified_diff(
+            old.splitlines(keepends=True), new.splitlines(keepends=True),
+            fromfile=fromfile, tofile=tofile):
+        out.append(line if line.endswith("\n") else line + "\n" + _NO_NEWLINE_MARKER)
+    return out
+
+
 def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     """``(content, readable)`` for diff purposes.
 
@@ -88,12 +107,8 @@ def compute_multifile_diff(cwd: Path, edits: object) -> Optional[str]:
     chunks = []
     for p in plan.targets:
         label = plan.labels[p]
-        diff_lines = list(difflib.unified_diff(
-            plan.before[p].splitlines(keepends=True),
-            plan.after[p].splitlines(keepends=True),
-            fromfile=f"a/{label}",
-            tofile=f"b/{label}",
-        ))
+        diff_lines = unified_diff_lines(
+            plan.before[p], plan.after[p], f"a/{label}", f"b/{label}")
         if diff_lines:
             chunks.append("".join(diff_lines))
     return "".join(chunks) if chunks else None
@@ -129,11 +144,8 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
         # LF-only, having been produced from a normalised read. Normalise here
         # so a CRLF file does not diff as though every line ending changed.
         old_text = old_text.replace("\r\n", "\n").replace("\r", "\n")
-        diff_lines = list(difflib.unified_diff(
-            old_text.splitlines(keepends=True),
-            new_text.splitlines(keepends=True),
-            fromfile=f"a/{rel}", tofile=f"b/{rel}",
-        ))
+        diff_lines = unified_diff_lines(
+            old_text, new_text, f"a/{rel}", f"b/{rel}")
         if diff_lines:
             chunks.append("".join(diff_lines))
     return "".join(chunks) if chunks else None
@@ -158,10 +170,6 @@ def compute_tool_diff(tool_name: str, args: dict, old_content: str) -> Optional[
         return None
 
     path_arg = args.get("path", "")
-    diff_lines = list(difflib.unified_diff(
-        old_content.splitlines(keepends=True),
-        new_content.splitlines(keepends=True),
-        fromfile=f"a/{path_arg}",
-        tofile=f"b/{path_arg}",
-    ))
+    diff_lines = unified_diff_lines(
+        old_content, new_content, f"a/{path_arg}", f"b/{path_arg}")
     return "".join(diff_lines) if diff_lines else None

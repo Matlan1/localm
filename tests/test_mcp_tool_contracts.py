@@ -748,7 +748,7 @@ class TestInventoryAndDiagnosticTools:
             reply = _call(all_tools, "run_doctor", {})
         assert reply["isError"] is False
         assert _text(reply) == "all good"
-        assert run.call_args.args[0] == [sys.executable, "-m", "localm", "doctor"]
+        assert run.call_args.args[0] == [sys.executable, "-P", "-m", "localm", "doctor"]
         env = run.call_args.kwargs["env"]
         from localm.config import home_dir
         assert env["LOCALM_HOME"] == str(home_dir())

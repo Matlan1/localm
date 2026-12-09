@@ -342,6 +342,21 @@ def _anthropic_finish(stop_reason: Any) -> str:
     return "length" if stop_reason == "max_tokens" else stop_reason
 
 
+def _markers_of(value: Any) -> tuple:
+    """``(openers, closers)`` from a ``tool_call_markers`` value of
+    ``/v1/config``; ``((), ())`` for anything but that shape."""
+    if not isinstance(value, dict):
+        return (), ()
+
+    def texts(key: str) -> tuple:
+        got = value.get(key)
+        if not isinstance(got, list):
+            return ()
+        return tuple(t for t in got if isinstance(t, str) and t)
+
+    return texts("openers"), texts("closers")
+
+
 class _PerThread:
     """An attribute whose value is kept per thread: a thread that never set it
     reads *default* (a fresh copy when it is a dict), whatever other threads
@@ -454,6 +469,9 @@ class HTTPBackend(BaseLLMBackend):
     _identify_armed = False
     # (model, tool_format_signals answer) the server gave for that model.
     _tool_format_kept: Optional[tuple] = None
+    # (model, (openers, closers)) the server or the local registry gave for
+    # that model, beside the tool format.
+    _call_markers_kept: Optional[tuple] = None
 
     @property
     def _is_local_server(self) -> bool:
@@ -813,6 +831,7 @@ class HTTPBackend(BaseLLMBackend):
         kept = self._tool_format_kept
         if kept is not None and kept[0] == self._model and not placeholder:
             return kept[1]
+        self._call_markers_kept = None
         try:
             resp = self._get(f"{self._base_url}/config")
             body = resp.json() if resp.ok else {}
@@ -829,6 +848,7 @@ class HTTPBackend(BaseLLMBackend):
         mine = isinstance(reported, str) and (
             reported == self._model or key == self._model or placeholder)
         if mine and isinstance(fmt, str):
+            self._call_markers_kept = (self._model, _markers_of(body.get("tool_call_markers")))
             reasoning = body.get("chat_template_reasoning")
             answer = (fmt, reasoning if isinstance(reasoning, bool) else None,
                       reported or self._model)
@@ -836,6 +856,19 @@ class HTTPBackend(BaseLLMBackend):
                 self._tool_format_kept = (self._model, answer)
             return answer
         return self._local_registry_format()
+
+    def tool_call_markers(self) -> tuple:
+        """``(openers, closers)``: the model's own tool-call openings and
+        closings (``capabilities.path_call_markers``), read with the tool
+        format (:meth:`tool_format_signals`): from a localm server's
+        ``/v1/config`` (``tool_call_markers``), else from this machine's
+        registry entry of the model while the server on the loopback has not
+        loaded it. ``((), ())`` for any other server or a failed read."""
+        self.tool_format_signals()
+        kept = self._call_markers_kept
+        if kept is not None and kept[0] == self._model:
+            return kept[1]
+        return (), ()
 
     def _local_registry_format(self) -> tuple:
         """``(tool format, template reasoning, model)`` read from this machine's
@@ -849,9 +882,11 @@ class HTTPBackend(BaseLLMBackend):
             return None, None, self._model
         try:
             from localm.model_manager.capabilities import (
-                model_reasoning_capability, model_tool_format)
-            return (model_tool_format(self._model),
-                    model_reasoning_capability(self._model), self._model)
+                model_call_markers, model_reasoning_capability, model_tool_format)
+            answer = (model_tool_format(self._model),
+                      model_reasoning_capability(self._model), self._model)
+            self._call_markers_kept = (self._model, model_call_markers(self._model))
+            return answer
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("coder tool format: the local registry could not be read "

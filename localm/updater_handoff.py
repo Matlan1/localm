@@ -5,7 +5,8 @@ this install runs, and hand the update over to that program (``update_mechanism.
 
 :func:`prepare` changes nothing of the install. :func:`hand_off` is the last act of the
 process that starts the update: the applier holds the update from then on, and this
-process restarts (a server) or exits (``localm update``). A build that ships no applier
+process stops (a server, which the applier then starts again) or exits (``localm
+update``). A build that ships no applier
 (an older release) is installed by a copy of this build's applier
 (``update_mechanism.applier.is_older``).
 """
@@ -57,7 +58,8 @@ class Prepared:
     #: Files the user edited that the update replaces.
     edited: list = field(default_factory=list)
     notes: list = field(default_factory=list)
-    #: ``{"host", "port", "scheme"}`` of the server that restarts into the update.
+    #: ``{"host", "port", "scheme"}`` of the server that hands the update over, where the
+    #: applier checks the new version it starts with that server's command line.
     watch: Optional[dict] = None
     #: ``{key: {"url", "token"}}`` of the other servers of this install that restart into
     #: the update (:func:`restart_servers`); their entries in :attr:`processes` carry
@@ -85,10 +87,22 @@ class Prepared:
             work.__exit__(None, None, None)
 
 
-def base_python() -> str:
-    """The Python the install's environment is made of, outside the files an update
-    replaces."""
-    return getattr(sys, "_base_executable", None) or sys.executable
+def running_python() -> str:
+    """The interpreter file this process runs from, which starts the update program of a
+    build: on Windows the module file of the process (``GetModuleFileNameW``), which
+    under the branded ``LocaLM.exe`` is that copy and under a venv's ``python.exe``
+    is the interpreter it started; elsewhere ``sys.executable``. Never derived from a
+    file name, so it names a file that exists while this process runs."""
+    if os.name == "nt":
+        import ctypes
+        size = 32768
+        buf = ctypes.create_unicode_buffer(size)
+        n = ctypes.windll.kernel32.GetModuleFileNameW(None, buf, size)
+        if 0 < n < size:
+            return buf.value
+        raise OSError(ctypes.GetLastError(),
+                      "the file of the running interpreter could not be read")
+    return sys.executable
 
 
 def _hidden() -> dict:
@@ -165,7 +179,12 @@ def prepare(asset_id, *, signature=None, target_version=None, allow_unverified=F
                               reason=f"the program of the new version could not be copied: {e}"
                               ) from None
         say(f"Checking localm {new_version}...")
-        code = _run_check(program, root, update_id, say)
+        try:
+            code = _run_check(program, root, update_id, say)
+        except OSError as e:
+            raise LocalmError("the update was not started; nothing was changed",
+                              reason=f"the program of the new version could not be "
+                                     f"started: {e}") from None
         try:
             found = json.loads((work.path / "check.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -240,7 +259,7 @@ def look_around(prepared: Prepared) -> Prepared:
 def _run_check(program: Path, root: Path, update_id: str, say: Callable[[str], None]) -> int:
     from localm import config
     proc = subprocess.Popen(
-        [base_python(), "-I", "-S", str(program), "check", str(root), update_id],
+        [running_python(), "-I", "-S", str(program), "check", str(root), update_id],
         cwd=str(root), env=_env(config.HOME_DIR), stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, encoding="utf-8",
         errors="replace", **_hidden())
@@ -428,8 +447,9 @@ def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[
     """Start the applier of *prepared* and return once it holds the update (its record
     is written) and the other servers were asked to restart (:func:`restart_servers`).
     *confirmed* are the keys of the processes the user agreed to end or restart.
-    *mode* ``server``: this server restarts next (*watch* is ``{"host", "port",
-    "scheme"}``, *relaunch* its command line); ``command``: this process exits with
+    *mode* ``server``: this server stops next, and the applier ends what it restarts
+    into and starts the new version with *relaunch*, its command line (*watch* is
+    ``{"host", "port", "scheme"}``); ``command``: this process exits with
     :data:`HANDED_OFF`; with *ask*, the user at its terminal is asked "Try again" or
     "Cancel" about a file another program holds or a process that does not end. Raises
     LocalmError with the update discarded."""
@@ -454,12 +474,16 @@ def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[
         log = _applier_log() if mode == "server" else None
         try:
             proc = procs.start(
-                [base_python(), "-I", "-S", str(program), "apply", str(prepared.root),
+                [running_python(), "-I", "-S", str(program), "apply", str(prepared.root),
                  prepared.id, *map(str, relaunch or ())],
-                purpose="update", cwd=str(prepared.root), env=_env(config.HOME_DIR),
+                purpose="update", cwd=str(prepared.root),
+                env={**_env(config.HOME_DIR), "LOCALM_SERVER_CWD": os.getcwd()},
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=(log or subprocess.DEVNULL) if mode == "server" else None,
                 text=True, encoding="utf-8", errors="replace", **flags)
+        except OSError as e:
+            raise LocalmError("the update was not started; nothing was changed",
+                              reason=f"its program could not be started: {e}") from None
         finally:
             if log is not None:
                 log.close()

@@ -1002,7 +1002,7 @@ export function buildConfirmCard(s, ev) {
 
 export function handleCoderEvent(s, ev) {
   const now = Date.now();
-  const phaseKey = ev.type === "status" ? (ev.code || ev.text || "") : "";
+  const phaseKey = ev.type === "status" ? (ev.phase || ev.code || ev.text || "") : "";
   if (!s.busy || phaseKey !== (s.phaseKey || "")) s.phaseStartedAt = now;
   s.phaseKey = phaseKey;
   s.lastEventAt = now;
@@ -1217,6 +1217,9 @@ export function handleCoderEvent(s, ev) {
         tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
       if (ev.changed_files?.length) {
         finalLine += tn("coder.final.filesChanged", ev.changed_files.length);
+      }
+      if (ev.untested?.length) {
+        finalLine += t("coder.final.notTested", { files: ev.untested.join(", ") });
       }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
@@ -1947,7 +1950,6 @@ $("session-select").onchange = () => activateSession($("session-select").value);
 $("session-new").onclick = () => {
   populateSetupModels();
   showCoderUI(false);
-  $("coder-bar").classList.add("open");   // keep the bar so sessions stay reachable
 };
 // R17: the open-sessions rail's "+" mirrors the bar's "+ new".
 if ($("coder-new-session")) $("coder-new-session").onclick = () => $("session-new").click();
