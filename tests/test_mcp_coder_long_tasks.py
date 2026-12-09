@@ -332,8 +332,26 @@ def test_a_task_whose_cancel_cleanup_raises_still_ends(tmp_path, monkeypatch,
 def test_a_background_load_reports_to_its_task_not_to_the_open_call(
         tmp_path, monkeypatch, no_project_scan):
     import localm.plugins.mcpserver.server as srv
-    from localm.inference.backends.base import LOADING_MODEL_STATUS
-    loading, release = _slow_load(monkeypatch)
+    from localm.plugins.mcpserver.server import EngineCache
+    from localm.plugins.mcpserver.tools.media_coder import _CoderJob
+    real_get = EngineCache.get
+    loading, release = threading.Event(), threading.Event()
+
+    def reporting_get(self, requested):
+        loading.set()
+        release.wait(20)
+        srv.report_progress("load progress")
+        return real_get(self, requested)
+
+    monkeypatch.setattr(EngineCache, "get", reporting_get)
+    to_job: list[str] = []
+    real_note = _CoderJob.note_progress
+
+    def note(self, text):
+        to_job.append(text)
+        real_note(self, text)
+
+    monkeypatch.setattr(_CoderJob, "note_progress", note)
     server, _ = _coder_server(_scripted_engine_factory(["finished"]))
     task_id = _started_id(_call(server, "start_coder_task",
                                 {"task": "t", "cwd": str(_project(tmp_path))}))
@@ -343,7 +361,8 @@ def test_a_background_load_reports_to_its_task_not_to_the_open_call(
     release.set()
     done = _call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20})
     assert f"Coder task {task_id}: done" in _text(done), _text(done)
-    assert LOADING_MODEL_STATUS not in open_call, open_call
+    assert "load progress" in to_job, to_job
+    assert "load progress" not in open_call, open_call
 
 
 _STDIN_AFTER = r"""
