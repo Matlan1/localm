@@ -1566,7 +1566,7 @@ def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
     (folder / "replay_test_gate.py").write_text(GATE_PLUGIN, encoding="utf-8")
     (folder / "replay_test_gate.cjs").write_text(GATE_NODE, encoding="utf-8")
     plugins = ",".join(p for p in (env.get("PYTEST_PLUGINS", ""), "replay_test_gate") if p)
-    node = " ".join(p for p in (env.get("NODE_OPTIONS", ""), f'--require "{folder / "replay_test_gate.cjs"}"') if p)
+    node = " ".join(p for p in (env.get("NODE_OPTIONS", ""), f'--require "{(folder / "replay_test_gate.cjs").as_posix()}"') if p)
     out = dict(env, PYTHONPATH=os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p),
                PYTEST_PLUGINS=plugins, NODE_OPTIONS=node, REPLAY_GATE_BEFORE=before)
     out.pop("REPLAY_GATE_HELD", None)
