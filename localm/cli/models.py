@@ -1529,7 +1529,8 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
     acknowledged, not as clean, until the file changes.
 
     Exits 1 when a scan finds a problem that is not acknowledged or could not
-    check everything.
+    check everything; with --sanitize, exits 0 when the copy was written and
+    scans clean, else 1.
 
     \b
     Examples:

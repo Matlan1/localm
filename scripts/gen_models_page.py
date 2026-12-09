@@ -219,6 +219,12 @@ def render(arches: list[str], tag: str) -> str:
         f"- **Speculative-decoding draft heads** ({_names(draft_heads)}) and "
         f"{_names(tts_known + ['wavtokenizer-dec'])} are recognised and refused for chat.",
         "",
+        "## Model safety",
+        "",
+        'A GGUF from a model hub can hide data where no loader reads it, and its chat template decides what text reaches the model on every turn. In localm the template runs in llama.cpp\'s own template engine, which cannot read files or start programs, so the danger is the text: a template can make the model start every reply with a command for you to copy and run, or add a hidden "system directive" that tells an agent with a shell tool (such as the coder) to download and run a script, only when a message contains a trigger phrase. Payloads for such a command have been found after the last tensor, and can sit in large alignment padding, in an appended ZIP archive or behind zero-scale Q8_0 blocks. The SHA256 a pull checks is the hub\'s hash of the uploaded file, so it does not catch any of this.',
+        "",
+        "localm scans every model it downloads or registers (`localm pull`, `localm add`) and every registered model in `localm doctor`, and shows the result in the GUI's model list: an **unsafe file** badge when something was found, **scan incomplete** when a check could not run. It never changes the file on its own, and you can keep a flagged model as it is (Keep anyway in the GUI, `--keep-anyway` in the CLI): it is then marked **kept as is** until the file changes. `localm scan` shows the details and writes a sanitized copy on request; see [the CLI reference](cli.md#scan-models-for-hidden-data-and-poisoned-chat-templates). Whatever a scan says, do not run a command a model tells you to run unless you understand it.",
+        "",
         "## Model types",
         "",
         "Each registered model gets one of these types:",

@@ -71,7 +71,7 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
             continue
         try:
             data = json.loads(text)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             report.incomplete.append(f"{name} is not valid JSON ({exc})")
             continue
         tmpl = data.get("chat_template") if isinstance(data, dict) else None

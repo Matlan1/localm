@@ -65,6 +65,7 @@ EXPECTED_ROUTES = {
     ("POST", "/api/models/adapters/attach"): S.MODELS_WRITE,
     ("POST", "/api/models/adapters/detach"): S.MODELS_WRITE,
     ("POST", "/api/models/type"): S.MODELS_WRITE,
+    ("POST", "/api/models/integrity/keep"): S.MODELS_WRITE,
     ("POST", "/api/models/relocate"): S.MODELS_WRITE,
     ("GET", "/api/discover/search"): S.MODELS_READ,
     ("GET", "/api/discover/files"): S.MODELS_READ,
