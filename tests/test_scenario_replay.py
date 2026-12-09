@@ -2179,14 +2179,14 @@ def test_run_ends_a_process_its_command_started_detached(tmp_path):
     replay = _replay()
     import os
     import psutil
-    flags = "0x8" if os.name == "nt" else "0"
+    flags = "0x08000200" if os.name == "nt" else "0"
     code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
             f"creationflags={flags}); print(p.pid)")
     r = replay._run([sys.executable, "-c", code], tmp_path)
     child = int(r.stdout.strip().splitlines()[-1])
     try:
         assert not psutil.pid_exists(child) or psutil.Process(child).status() == psutil.STATUS_ZOMBIE, r.stderr
-        assert "ended 1 process" in r.stderr
+        assert f"({child})" in r.stderr and "ended " in r.stderr, r.stderr
     finally:
         if psutil.pid_exists(child):
             psutil.Process(child).kill()
@@ -2244,7 +2244,7 @@ def test_run_ends_a_detached_grandchild_through_a_launcher_or_not(tmp_path):
     replay = _replay()
     import os
     import psutil
-    flags = "0x208" if os.name == "nt" else "0"
+    flags = "0x08000200" if os.name == "nt" else "0"
     code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
             f"creationflags={flags}); print(p.pid)")
     for exe in dict.fromkeys([sys.executable, getattr(sys, "_base_executable", sys.executable)]):

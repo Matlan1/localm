@@ -144,7 +144,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _headless import TreeRecord, kill_tree  # noqa: E402
+from _headless import TreeRecord, kill_tree, tree_mark  # noqa: E402
 from s1_run import _log_marks, _worker_deaths  # noqa: E402
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -380,13 +380,16 @@ def _cmdline(cmd: list[str] | str) -> str:
 
 
 def _start(cmd: list[str] | str, **popen) -> tuple[subprocess.Popen, _TreeWatch]:
-    """Start *cmd* (subprocess.Popen with *popen*, no window) watched by a _TreeWatch; on POSIX
-    it starts a new session (its process group)."""
+    """Start *cmd* (subprocess.Popen with *popen*, no window) watched by a _TreeWatch; its
+    environment carries a tree mark (see tree_mark); on POSIX it starts a new session (its
+    process group)."""
+    env, mark = tree_mark(popen.pop("env", None))
+    started = time.time()
     if os.name != "nt":
-        proc = subprocess.Popen(cmd, start_new_session=True, **popen)
+        proc = subprocess.Popen(cmd, start_new_session=True, env=env, **popen)
     else:
-        proc = subprocess.Popen(cmd, creationflags=NO_WINDOW, **popen)
-    return proc, _TreeWatch(proc.pid)
+        proc = subprocess.Popen(cmd, creationflags=NO_WINDOW, env=env, **popen)
+    return proc, _TreeWatch(proc.pid, mark, started)
 
 
 def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeout: float = 600,
@@ -1838,9 +1841,9 @@ class _TreeWatch:
     process group (started with start_new_session) is killed as well. `note` says what could not
     be set up ("" when nothing)."""
 
-    def __init__(self, pid: int):
+    def __init__(self, pid: int, mark: str = "", started: float | None = None):
         self.note = ""
-        self._record = TreeRecord(pid)
+        self._record = TreeRecord(pid, mark, started)
         self._root = pid if self._record._seen else None
         self._group = None
         if self._root is not None and os.name != "nt":

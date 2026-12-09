@@ -900,19 +900,35 @@ def _wait_gone(procs: list, timeout: float) -> None:
             time.sleep(0.02)
 
 
+def tree_mark(env: dict | None) -> tuple[dict, str]:
+    """(a copy of *env*, or of this process's environment when None, with a new variable that
+    marks one run, the mark). Every process of the run inherits it unless it is started with an
+    environment that drops it; give the mark to TreeRecord."""
+    import secrets
+    mark = f"S1_TREE_{secrets.token_hex(12).upper()}"
+    out = dict(os.environ if env is None else env)
+    out[mark] = "1"
+    return out, mark
+
+
 class TreeRecord:
     """Records every process below the direct child *pid* while it runs, so that what it leaves
     running can be ended (end). A thread samples the process table every `INTERVAL` seconds and
     records each process whose parent is *pid* or a recorded process started no later than it
     (its start time), repeated until a pass adds nothing: a process started detached is recorded
-    while its parent is known, also after that parent has exited. A process whose parent ran
-    for less than one sample and was never recorded is not seen. Records nothing when *pid* is
-    not a child of this process. Never ends pid 0 or 4, this process, one of its ancestors, or a
-    console host (conhost.exe, which ends with its console's last process)."""
+    while its parent is known, also after that parent has exited. With *mark* (from tree_mark,
+    set in the child's environment), end also records every running process whose environment
+    holds the mark, so a process whose parent ran for less than one sample is found too; one
+    started with an environment that drops the mark, or whose environment cannot be read, is then
+    found only through its parent. Records nothing when *pid* is not a child of this process;
+    *started* (time.time() taken just before this process started *pid*) says the caller started
+    it, so it is recorded also when it has already exited and its parent can no longer be read.
+    Never ends pid 0 or 4, this process, one of its ancestors, or a console host (conhost.exe,
+    which ends with its console's last process)."""
 
     INTERVAL = 0.05
 
-    def __init__(self, pid: int) -> None:
+    def __init__(self, pid: int, mark: str = "", started: float | None = None) -> None:
         import threading
 
         import psutil
@@ -920,13 +936,19 @@ class TreeRecord:
         self._seen: dict[int, float] = {}
         self._stop = threading.Event()
         self._keep = {0, 4, os.getpid()}
+        self._mark = mark
         try:
             self._keep |= {a.pid for a in psutil.Process().parents()}
-            root = psutil.Process(pid)
-            if pid not in self._keep and root.ppid() == os.getpid():
-                self._seen[pid] = root.create_time()
         except psutil.Error:
             pass
+        if pid not in self._keep:
+            try:
+                root = psutil.Process(pid)
+                if started is not None or root.ppid() == os.getpid():
+                    self._seen[pid] = root.create_time()
+            except psutil.Error:
+                if started is not None:
+                    self._seen[pid] = started
         self._thread = threading.Thread(target=self._sample, daemon=True)
         self._thread.start()
 
@@ -946,6 +968,20 @@ class TreeRecord:
             if not added:
                 return
 
+    def _marked(self) -> None:
+        """Record every running process whose environment holds the mark."""
+        if not self._mark or not self._seen:
+            return
+        for p in self._psutil.process_iter(["pid", "create_time"]):
+            pid, made = p.info.get("pid"), p.info.get("create_time")
+            if pid in self._seen or pid in self._keep or made is None:
+                continue
+            try:
+                if p.environ().get(self._mark) == "1":
+                    self._seen[pid] = made
+            except self._psutil.Error:
+                continue
+
     def _sample(self) -> None:
         while self._seen and not self._stop.is_set():
             try:
@@ -960,6 +996,8 @@ class TreeRecord:
         self._stop.set()
         self._thread.join(timeout=5)
         try:
+            self._adopt()
+            self._marked()
             self._adopt()
         except self._psutil.Error:
             pass
@@ -990,8 +1028,10 @@ class _Group:
         if os.name != "nt":
             self.proc = subprocess.Popen(cmd, start_new_session=True, **popen)  # type: ignore[call-overload]
             return
-        self.proc = subprocess.Popen(cmd, **popen)  # type: ignore[call-overload]
-        self._record = TreeRecord(self.proc.pid)
+        env, mark = tree_mark(popen.pop("env", None))  # type: ignore[arg-type]
+        started = time.time()
+        self.proc = subprocess.Popen(cmd, env=env, **popen)  # type: ignore[call-overload]
+        self._record = TreeRecord(self.proc.pid, mark, started)
 
     def kill(self) -> None:
         """Kill every process of the group and wait (at most 15 s on POSIX) until each one has
