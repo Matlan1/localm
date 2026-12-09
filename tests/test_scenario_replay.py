@@ -232,7 +232,7 @@ def test_run_tests_reports_each_node_and_each_whole_file(tmp_path, monkeypatch):
     (tmp_path / "tests" / "test_z.py").write_text(
         "class TestOuter:\n    class TestInner:\n        def test_deep(self):\n            pass\n", encoding="utf-8")
     calls = []
-    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None: calls.append(cmd))
+    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None, tests="", cwd=None: calls.append((cmd, tests, cwd)))
     import io
     import os
     log = io.StringIO()
@@ -244,7 +244,92 @@ def test_run_tests_reports_each_node_and_each_whole_file(tmp_path, monkeypatch):
                    "tests/test_x.py::TestK::test_in": "passed", "tests/test_x.py::test_gone": "missing",
                    "tests/test_y.py": "passed", "tests/test_z.py::TestOuter::TestInner::test_deep": "passed"}, \
         log.getvalue()[-2000:]
-    assert calls == ["before", "after"]
+    assert [c[0] for c in calls] == ["before", "after"]
+    assert all(c[2] == tmp_path and " -m pytest tests/test_x.py::test_ok " in c[1] for c in calls), calls
+
+
+def _gate_script(tmp_path):
+    """A --before-tests/--after-tests stand-in: `<it> before|after|refuse <log>` appends its word and
+    REPLAY_TEST_COMMAND to <log>; refuse prints a reason and exits 3."""
+    script = tmp_path / "gate_stub.py"
+    script.write_text("import os, sys\n"
+                      "word, log = sys.argv[1], sys.argv[2]\n"
+                      "open(log, 'a').write(word + ' ' + os.environ.get('REPLAY_TEST_COMMAND', '') + '\\n')\n"
+                      "if word == 'refuse':\n"
+                      "    print('no turn for you')\n"
+                      "    sys.exit(3)\n", encoding="utf-8")
+    return lambda word, log: f'"{sys.executable}" "{script}" {word} "{log}"'
+
+
+def test_hook_gives_the_test_command_and_folder_to_the_before_command(tmp_path):
+    replay = _replay()
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    replay._hook(gate("before", log), "--before-tests", None, "python -m pytest tests/test_a.py", tmp_path)
+    assert log.read_text().splitlines() == ["before python -m pytest tests/test_a.py"]
+
+
+def _gated_project(tmp_path, gate, log, before="before"):
+    replay = _replay()
+    import os
+    (tmp_path / "proj" / "tests").mkdir(parents=True)
+    (tmp_path / "proj" / "tests" / "test_a.py").write_text(
+        f"def test_a():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
+    base = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "REPLAY_"))}
+    return replay.gate_env(base, tmp_path / "test-gate", gate(before, log), gate("after", log))
+
+
+def test_gate_env_wraps_an_agents_pytest_run_in_before_and_after(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert "-m pytest" in lines[0] and "tests/test_a.py" in lines[0], lines
+
+
+def test_gate_env_stops_an_agents_pytest_run_the_before_command_refuses(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log, before="refuse")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 4, r.stdout + r.stderr
+    assert "this test run was not started: no turn for you" in r.stdout + r.stderr
+    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["refuse"]
+
+
+def test_gate_env_waits_once_for_an_xdist_run_not_per_worker(tmp_path):
+    pytest.importorskip("xdist")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    (tmp_path / "proj" / "tests" / "test_b.py").write_text(
+        f"def test_b():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "tests"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    words = [ln.split(" ")[0] for ln in log.read_text().splitlines()]
+    assert words[0] == "before" and words[-1] == "after" and sorted(words[1:-1]) == ["test", "test"], words
+
+
+def test_gate_env_wraps_a_node_test_run_once(tmp_path):
+    import shutil
+    if not shutil.which("node"):
+        pytest.skip("node is not on PATH")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    t = tmp_path / "proj" / "a.test.mjs"
+    t.write_text("import fs from 'node:fs';\nimport test from 'node:test';\n"
+                 f"test('a', () => {{ fs.appendFileSync({json.dumps(str(log))}, 'test\\n'); }});\n", encoding="utf-8")
+    r = subprocess.run(["node", "--test", str(t)], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert "--test" in lines[0], lines
 
 
 def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tmp_path, monkeypatch):

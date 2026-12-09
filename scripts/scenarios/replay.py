@@ -111,7 +111,11 @@ left out) before its tests run, and the copies are deleted after. All must hold 
            FAIL).
 Every test run (calibration and judge) is wrapped in --before-tests and --after-tests, commands
 the caller gives to queue test runs on a shared machine (no shell runs them; a --before-tests
-that fails makes the attempt an error). --rejudge runs no agent: it judges again every finished
+that fails makes the attempt an error; REPLAY_TEST_COMMAND names the test command and
+REPLAY_TEST_CWD its folder). So is every pytest or `node --test` run the agent starts (see
+gate_env): a pytest plugin and a node --require module in the attempt's `test-gate/` run them in
+that run's own process before its tests start (a --before-tests that fails stops that test run
+with its output) and when it ends. --rejudge runs no agent: it judges again every finished
 attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`).
 
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
@@ -290,7 +294,7 @@ NOT_PRODUCT = (".md", ".rst", ".txt")
 MODEL_NAME = "replay-model"
 TEST_TIMEOUT_S = 3600
 INSTALL_TIMEOUT_S = 3600
-HOOK_TIMEOUT_S = 7200
+HOOK_TIMEOUT_S = 86400
 DRAIN_S = 60
 GRACE_S = 10
 COMMIT_ENV = {"GIT_AUTHOR_NAME": "replay", "GIT_AUTHOR_EMAIL": "replay@localhost",
@@ -563,14 +567,16 @@ def _argv(cmd: str) -> list[str] | str:
     return shlex.split(cmd)
 
 
-def _hook(cmd: str | None, what: str, log=None) -> None:
-    """Run the caller's --before-tests or --after-tests command *cmd* (at most HOOK_TIMEOUT_S).
-    A --before-tests command that fails or cannot start raises RuntimeError; an --after-tests
-    one that fails is logged."""
+def _hook(cmd: str | None, what: str, log=None, tests: str = "", cwd: Path | None = None) -> None:
+    """Run the caller's --before-tests or --after-tests command *cmd* (at most HOOK_TIMEOUT_S),
+    with REPLAY_TEST_COMMAND set to *tests* (the test command it is run for) and REPLAY_TEST_CWD
+    to *cwd*. A --before-tests command that fails or cannot start raises RuntimeError; an
+    --after-tests one that fails is logged."""
     if not cmd:
         return
+    env = dict(os.environ, REPLAY_TEST_COMMAND=tests, REPLAY_TEST_CWD=str(cwd or ""))
     try:
-        r = _run(_argv(cmd), None, None, HOOK_TIMEOUT_S, log)
+        r = _run(_argv(cmd), None, env, HOOK_TIMEOUT_S, log)
         code = r.returncode
     except (OSError, ValueError) as e:
         code, r = None, None
@@ -604,7 +610,9 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     py_nodes = [n for n in nodes if not n.endswith((".js", ".mjs"))]
     js = [n for n in nodes if n.endswith((".js", ".mjs"))]
     out: dict[str, str] = {}
-    _hook(before, "--before-tests", log)
+    tests = " ".join([f"{python} -m pytest {' '.join(py_nodes)}"] * bool(py_nodes)
+                     + [f"node --test {f}" for f in js])
+    _hook(before, "--before-tests", log, tests, folder)
     try:
         if py_nodes:
             xml = folder / ".replay-junit.xml"
@@ -636,7 +644,7 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
             out[f] = "missing" if r.returncode == 124 else "passed" if r.returncode == 0 else "failed"
     finally:
-        _hook(after, "--after-tests", log)
+        _hook(after, "--after-tests", log, tests, folder)
     return out
 
 
@@ -1477,6 +1485,95 @@ def child_records(events: Path, home: Path) -> tuple[list[Path], list[str]]:
                 gaps.append(f"{f.name}: {data.get('name')} argument cut at {AUDIT_CUT} characters in its record")
     return children, gaps[:50]
 
+GATE_PLUGIN = """\
+\"\"\"pytest plugin of the replay runner: runs the command in REPLAY_GATE_BEFORE before this pytest
+run starts its tests (in the controlling process, not in an xdist worker) and REPLAY_GATE_AFTER
+when it ends. A before command that fails stops the run with its output as a usage error.
+REPLAY_GATE_HELD in the environment of the processes the run starts keeps a pytest they run
+from waiting for the turn this run holds.\"\"\"
+import os
+import shlex
+import subprocess
+
+import pytest
+
+_HELD = []
+
+
+def _cmd(text):
+    return text if os.name == "nt" else shlex.split(text)
+
+
+def pytest_configure(config):
+    before = os.environ.get("REPLAY_GATE_BEFORE")
+    if not before or _HELD or os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("REPLAY_GATE_HELD"):
+        return
+    args = ["python", "-m", "pytest", *config.invocation_params.args]
+    env = dict(os.environ, REPLAY_TEST_COMMAND=subprocess.list2cmdline(args) if os.name == "nt"
+               else shlex.join(args), REPLAY_TEST_CWD=str(config.invocation_params.dir))
+    r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                       errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0:
+        raise pytest.UsageError("this test run was not started: " + (r.stdout or "").strip())
+    _HELD.append(1)
+    os.environ["REPLAY_GATE_HELD"] = "1"
+
+
+def pytest_unconfigure(config):
+    if not _HELD:
+        return
+    _HELD.clear()
+    os.environ.pop("REPLAY_GATE_HELD", None)
+    after = os.environ.get("REPLAY_GATE_AFTER")
+    if after:
+        subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+"""
+GATE_NODE = """\
+// Replay runner gate for `node --test`: in the test runner's own process (not in a test file
+// process it starts) runs REPLAY_GATE_BEFORE first, exits 1 with its output when it fails, and
+// runs REPLAY_GATE_AFTER when the process exits. REPLAY_GATE_HELD skips both.
+const cp = require("child_process");
+const env = process.env;
+const isRunner = process.execArgv.includes("--test") && !env.NODE_TEST_CONTEXT;
+if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
+  const r = cp.spawnSync(env.REPLAY_GATE_BEFORE, {
+    shell: true, windowsHide: true, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8",
+    env: Object.assign({}, env, {REPLAY_TEST_COMMAND: ["node", ...process.execArgv, ...process.argv.slice(1)].join(" "),
+                                 REPLAY_TEST_CWD: process.cwd()}),
+  });
+  if (r.status !== 0) {
+    process.stderr.write("this test run was not started: " + (r.stdout || "").trim() + "\\n");
+    process.exit(1);
+  }
+  env.REPLAY_GATE_HELD = "1";
+  process.on("exit", () => {
+    if (env.REPLAY_GATE_AFTER) {
+      cp.spawnSync(env.REPLAY_GATE_AFTER, {shell: true, windowsHide: true, stdio: "ignore"});
+    }
+  });
+}
+"""
+
+
+def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
+    """*env* with every test run an agent starts wrapped in *before* and *after*: a pytest run
+    through the plugin `replay_test_gate` (PYTEST_PLUGINS, its module first on PYTHONPATH) and a
+    `node --test` run through a --require module (NODE_OPTIONS), both written into *folder*. Test
+    runs it starts by other means (another test runner, pytest with that plugin disabled) are not
+    wrapped."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "replay_test_gate.py").write_text(GATE_PLUGIN, encoding="utf-8")
+    (folder / "replay_test_gate.cjs").write_text(GATE_NODE, encoding="utf-8")
+    plugins = ",".join(p for p in (env.get("PYTEST_PLUGINS", ""), "replay_test_gate") if p)
+    node = " ".join(p for p in (env.get("NODE_OPTIONS", ""), f'--require "{folder / "replay_test_gate.cjs"}"') if p)
+    out = dict(env, PYTHONPATH=os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p),
+               PYTEST_PLUGINS=plugins, NODE_OPTIONS=node, REPLAY_GATE_BEFORE=before)
+    out.pop("REPLAY_GATE_HELD", None)
+    if after:
+        out["REPLAY_GATE_AFTER"] = after
+    return out
+
 
 def agent_env(base: dict, gh_dir: Path, ceiling: Path | None = None) -> dict:
     """*base* without GH_TOKEN, GITHUB_TOKEN and the variables of a Claude Code session that runs
@@ -1939,6 +2036,8 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     (run_dir / "tmp").mkdir()
     env.update(TMP=str(run_dir / "tmp"), TEMP=str(run_dir / "tmp"), TMPDIR=str(run_dir / "tmp"),
                UV_CACHE_DIR=str(run_dir / "uv-cache"), PYTHONSAFEPATH="1")
+    if args.before_tests:
+        env = gate_env(env, run_dir / "test-gate", args.before_tests, args.after_tests)
     (run_dir / "task.md").write_text(task.text, encoding="utf-8")
     home = run_dir / "home"
     if args.agent == "coder":
