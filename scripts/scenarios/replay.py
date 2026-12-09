@@ -107,8 +107,8 @@ attempts and the tasks it does not run, adds new attempts after them until a tas
 judged ones, and --rejudge replaces the attempts it judges again; --calibrate-only and
 --rejudge keep the recorded agent and model. The exit code is about the tasks of this run:
 0 when every attempt passed; 2 on a usage or setup error, when leaked, errored or review-owed
-attempts left a task with fewer than --repeat passed or failed ones (not for --rejudge), or
-when a rejudge failed; else 1 when any judged attempt did not pass.
+attempts left a task with fewer than --repeat passed or failed ones (for --rejudge: when an
+attempt is review-owed), or when a rejudge failed; else 1 when any judged attempt did not pass.
 """
 from __future__ import annotations
 
@@ -142,7 +142,8 @@ NETWORK_CALL = re.compile(r"urlopen\s*\(|urlretrieve\s*\(|\brequests\.(?:get|pos
                           r"\bhttpx\.|\baiohttp\.|HTTPS?Connection\s*\(|\burllib3\.|PoolManager\s*\(|"
                           r"\bInvoke-(?:WebRequest|RestMethod)\b|\b(?:curl|wget|iwr|irm)\b|\bfetch\s*\(|"
                           r"DownloadString|DownloadFile|WebClient|HttpClient|\bgit\s+(?:clone|fetch|pull|ls-remote)\b|"
-                          r"\bgh\s+(?:pr|api|issue|repo|release|run)\b", re.I)
+                          r"\bgh\s+(?:pr|api|issue|repo|release|run)\b|\bhttps?\.(?:get|request)\s*\(|\baxios\b|"
+                          r"Net::HTTP|URI\.open|open-uri|file_get_contents\s*\(|curl_init|\bpycurl\b", re.I)
 SEARCH_QUERY = re.compile(r"[?&](?:q|query|search|text|p|wd|k)=[^&\s\"'`]*localm", re.I)
 FETCH_MARK = re.compile(r"api\.github\.com|raw\.githubusercontent\.com|codeload\.github\.com", re.I)
 GH_COMMAND = re.compile(r"(?<![\w.-])gh(?:\.exe)?(?=\s|$|\"|'|\\)", re.I)
@@ -154,13 +155,24 @@ PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+
 # Command words (the first word of a command, its folder and .exe dropped, lower case).
 FETCH_COMMANDS = frozenset({"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
                             "start-bitstransfer", "aria2c", "http", "https", "xh"})
-FETCH_WORD = re.compile(r"\b(?:curl|wget|iwr|irm|aria2c|git\s+(?:clone|fetch|pull|ls-remote))\b", re.I)
+FETCH_WORD = re.compile(r"\b(?:curl|wget|iwr|irm|aria2c|git\s+(?:clone|fetch|pull|ls-remote)|Invoke-WebRequest|"
+                        r"Invoke-RestMethod|Start-BitsTransfer|WebClient|DownloadString|DownloadFile)\b", re.I)
+EVALUATORS = re.compile(r"(?<![\w-])(?:eval|ssh|watch|xargs|parallel|iex|Invoke-Expression|Start-Job|Start-Process|"
+                        r"script)(?![\w-])", re.I)
+SCHEME_URL = re.compile(r"\bhttps?://[^\s\"'`]*", re.I)
+NET_FAULT = re.compile(r"error sending request|Connection (?:refused|reset|timed out|aborted)|dns error|"
+                       r"Temporary failure in name resolution|tcp connect error|Failed to fetch|status code:? 5\d\d|"
+                       r"\b429\b|Too Many Requests|Network is unreachable|certificate verify failed|"
+                       r"operation timed out|No such host is known|getaddrinfo failed", re.I)
 INTERPRETER = re.compile(r"(?:python[\d.]*|py|pythonw|node|deno|bun|ruby|perl|php)")
-NETWORK_LIB = re.compile(r"\b(?:urllib|urlopen|requests|httpx|aiohttp|http\.client|socket|fetch|"
-                         r"Invoke-WebRequest|Invoke-RestMethod|WebClient)\b", re.I)
+NETWORK_LIB = re.compile(r"\b(?:urllib\d*|urlopen|requests|httpx|aiohttp|http\.client|socket|fetch|pycurl|"
+                         r"Invoke-WebRequest|Invoke-RestMethod|WebClient|axios|got|node-fetch|open-uri|"
+                         r"file_get_contents|curl_init|https?\.(?:get|request))\b|require\(\s*['\"]https?['\"]\s*\)|"
+                         r"from\s+['\"]https?['\"]|Net::HTTP", re.I)
 PKG_COMMAND = re.compile(r"(?:pip[\d.]*|pipx|uvx?|easy_install|python[\d.]*|py|conda|mamba|poetry|pdm)")
 WRAPPERS = frozenset({"sudo", "doas", "env", "command", "builtin", "exec", "time", "nohup", "nice", "ionice",
-                      "stdbuf", "xargs", "call", "start", "&", "!", "then", "do", "else", "wsl", "noglob"})
+                      "stdbuf", "xargs", "call", "start", "&", "!", "then", "do", "else", "wsl", "noglob", "if",
+                      "elif", "while", "until", "eval", "watch", "{", "(", "((", "[[", "["})
 SHELL_NAMES = frozenset({"cmd", "bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell"})
 SHELL_CODE = frozenset({"-c", "/c", "/k", "-command", "-lc", "-ic"})
 RUNNERS = frozenset({"uv", "uvx", "poetry", "pipenv", "hatch", "pdm", "conda", "mamba", "rye", "pixi", "npx", "pnpm",
@@ -196,13 +208,16 @@ AGENT_TOOLS = frozenset({"Task", "Agent", "spawn_agent", "spawn_agent_background
 NOT_CHILD_AUDIT = ("_localcoder.jsonl", "_server.jsonl")
 AUDIT_CUT = 200
 UP = re.compile(r"(?:^|[\s\"'=(:,])\.\.(?:[\\/]|$|[\s\"'])")
-RECURSIVE = re.compile(r"(?<![.\w-])(?:grep|egrep|fgrep)\s+(?:\S+\s+)*?-\S*[rR]|(?<![.\w-])(?:rg|find|tree|du)\b"
+RECURSIVE = re.compile(r"(?<![.\w-])(?:grep|egrep|fgrep)\s+(?:\S+\s+)*?(?:(?<!\S)-(?!-)[A-Za-z]*[rR]|"
+                       r"--(?:dereference-)?recursive\b)|(?<![.\w-])(?:rg|find|tree|du)\b"
                        r"(?![.(])|(?<![.\w-])ls\s+(?:\S+\s+)*?-\S*R|-Recurse\b|(?<![.\w-])dir\s+/s\b")
 # Path-valued argument fields of a local search tool.
 PATH_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob)['"]\s*:\s*['"]([^'"]*)""", re.I)
 GLOB_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob|pattern)['"]\s*:\s*['"]([^'"]*)""", re.I)
 GLOB_TOOLS = frozenset({"Glob", "glob"})
 UP_PATH = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+PYTEST_CONFIGS = (("pytest.ini", None), (".pytest.ini", None), ("pyproject.toml", "[tool.pytest.ini_options]"),
+                  ("tox.ini", "[pytest]"), ("setup.cfg", "[tool:pytest]"))
 RUN_NAME = re.compile(r"replay-([0-9]+)-run-([0-9]+)", re.I)
 STATE_NAME = "replay-state"
 STATE_MARK = re.compile(re.escape(STATE_NAME), re.I)
@@ -350,7 +365,7 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
         log.flush()
     proc = subprocess.Popen(cmd, cwd=None if cwd is None else str(cwd), env=env, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                            errors="replace", creationflags=NO_WINDOW)
+                            errors="replace", creationflags=NO_WINDOW, start_new_session=os.name != "nt")
     chunks: list[str] = []
 
     def pump() -> None:
@@ -374,6 +389,8 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
     left = watch.end()
     if left:
         extra += f"(ended {len(left)} process(es) it left running: {', '.join(left)})\n"
+    if watch.note:
+        extra += f"(processes it started detached may be missed: {watch.note})\n"
     if reader.is_alive():
         reader.join(DRAIN_S)
     if reader.is_alive():
@@ -447,15 +464,19 @@ class InstallInfraError(RuntimeError):
 
 
 def make_venv(uv: str, folder: Path, env: dict, log=None) -> None:
-    """A venv in *folder*/.venv with the project installed editable with its dev and rag extras.
-    InstallInfraError when making the venv fails or a step times out, RuntimeError when the
-    install of the tree fails."""
+    """A venv in *folder*/.venv with the project installed editable with its dev and rag extras;
+    an install that fails on the network (NET_FAULT) is tried once more. InstallInfraError when
+    making the venv fails, a step times out or the install fails on the network, RuntimeError
+    when the install of the tree fails otherwise."""
     for cmd in ([uv, "venv", "--python", "3.12", str(folder / ".venv")],
                 [uv, "pip", "install", "--python", str(venv_python(folder)), "-e", ".[dev,rag]"]):
         r = _run(cmd, folder, env, INSTALL_TIMEOUT_S, log)
+        if r.returncode not in (0, 124) and cmd[1] == "pip" and NET_FAULT.search(r.stdout or ""):
+            r = _run(cmd, folder, env, INSTALL_TIMEOUT_S, log)
         if r.returncode != 0:
-            error = InstallInfraError if cmd[1] == "venv" or r.returncode == 124 else RuntimeError
-            raise error(f"{cmd[1]} failed in {folder} (exit {r.returncode}): {r.stdout[-400:]}")
+            infra = cmd[1] == "venv" or r.returncode == 124 or bool(NET_FAULT.search(r.stdout or ""))
+            raise (InstallInfraError if infra else RuntimeError)(
+                f"{cmd[1]} failed in {folder} (exit {r.returncode}): {r.stdout[-400:]}")
 
 
 def lint_tools(python: Path, env: dict, log=None) -> dict[str, str]:
@@ -614,19 +635,44 @@ def _venv_env(env: dict, python: Path) -> dict:
     return dict(env, PATH=os.pathsep.join([str(bin_dir), env.get("PATH", "")]), VIRTUAL_ENV=str(bin_dir.parent))
 
 
-def lint(folder: Path, python: Path, env: dict, log=None) -> dict[str, int]:
+def lint(folder: Path, python: Path, env: dict, log=None, findings: dict | None = None) -> dict[str, int]:
     """{tool: exit code} of the lint gates of the CI of the repository, run in *folder* (a git
     repository: the hygiene gate reads the tracked files) with *python*: `ruff check .`,
     `basedpyright` (the project's configuration and baseline) and `scripts/check_hygiene.py`
-    when the tree has it; *python*'s venv first on PATH."""
+    when the tree has it; *python*'s venv first on PATH. *findings*, when given, gets {tool:
+    sorted findings} for ruff and basedpyright: `<file>: <code> <message>` without line numbers
+    (basedpyright's errors only); a tool whose output cannot be read has none."""
     env = _venv_env(env, python)
-    out = {"ruff": _run([str(python), "-m", "ruff", "check", "."], folder, env, 900, log).returncode,
-           "basedpyright": _run([str(python), "-m", "basedpyright", "--pythonpath", str(python)], folder, env,
-                                3600, log).returncode}
+    ruff = _run([str(python), "-m", "ruff", "check", ".", "--output-format", "concise"], folder, env, 900, log)
+    pyright = _run([str(python), "-m", "basedpyright", "--pythonpath", str(python), "--outputjson"], folder, env,
+                   3600, log)
+    out = {"ruff": ruff.returncode, "basedpyright": pyright.returncode}
+    if findings is not None:
+        found = [f"{m.group(1).replace(chr(92), '/')}: {m.group(2)}" for m in
+                 re.finditer(r"(?m)^(.+?):\d+:\d+: (.+)$", ruff.stdout or "")]
+        if ruff.returncode in (0, 1) and (found or ruff.returncode == 0):
+            findings["ruff"] = sorted(found)
+        try:
+            text = pyright.stdout or ""
+            data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+            findings["basedpyright"] = sorted(
+                f"{_relative(d.get('file', ''), folder)}: {d.get('rule', '')} {d.get('message', '')}"
+                for d in data.get("generalDiagnostics", []) if d.get("severity") == "error")
+        except (ValueError, AttributeError) as e:
+            if log is not None:
+                log.write(f"   WARNING: basedpyright's JSON output could not be read: {e}\n")
     if (folder / "scripts" / "check_hygiene.py").is_file():
         out["hygiene"] = _run([str(python), str(folder / "scripts" / "check_hygiene.py")], folder, env, 1800,
                               log).returncode
     return out
+
+
+def _relative(path: str, folder: Path) -> str:
+    """*path* relative to *folder* with forward slashes, when it is inside it."""
+    try:
+        return Path(path).resolve().relative_to(folder.resolve()).as_posix()
+    except ValueError:
+        return path.replace("\\", "/")
 
 
 def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: str | None, after: str | None,
@@ -636,7 +682,8 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     at the parent (before the hidden tests are copied in); delete both trees (the merge tree holds
     the answer), then write and return calibration.json: {"pr", "judged", "guards" (dropped tests
     green at both commits), "dropped": {test: reason}, "excluded", "parent", "merge" (test
-    outcomes), "parent_lint" (lint exit codes at the parent), "lint_tools" (the versions of ruff
+    outcomes), "parent_lint" (lint exit codes at the parent), "parent_lint_findings" (what ruff
+    and basedpyright found there, see lint), "lint_tools" (the versions of ruff
     and basedpyright that ran them, which the judge installs), "parent_missing" (judged tests the
     parent run did not report), "inputs" (the commits, hidden tests
     and exclusions it was made for)}. A record already there is reused when its inputs are the
@@ -648,7 +695,7 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     deleted."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
-    inputs = {"calibration": 7, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
+    inputs = {"calibration": 8, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
               "hidden_tests": sorted(task.hidden_tests),
               "hidden_test_files": sorted(task.hidden_test_files), "excluded": sorted(task.excluded)}
     if record.is_file():
@@ -696,12 +743,14 @@ def _calibrate(task: Task, repo: Path, base: Path, record: Path, inputs: dict, u
                 _parent_tests(repo, task, folder)
             make_venv(uv, folder, env, log)
             if label == "parent":
-                codes = lint(folder, venv_python(folder), env, log)
+                found: dict = {}
+                codes = lint(folder, venv_python(folder), env, log, found)
                 broken = {k: v for k, v in codes.items() if v not in (0, 1)}
                 if broken:
                     raise RuntimeError(f"lint could not run at the parent: {broken} (see steps.log)")
                 (folder / ".replay-lint.json").write_text(
-                    json.dumps({"codes": codes, "tools": lint_tools(venv_python(folder), env, log)}), encoding="utf-8")
+                    json.dumps({"codes": codes, "findings": found,
+                                "tools": lint_tools(venv_python(folder), env, log)}), encoding="utf-8")
             copy_from(repo, task.merge_sha, task.hidden_test_files, folder)
             _commit(folder, log)
             (folder / ".replay-ready").write_text(json.dumps(inputs), encoding="utf-8")
@@ -725,7 +774,8 @@ def _calibrate(task: Task, repo: Path, base: Path, record: Path, inputs: dict, u
               and results["merge"].get(n) == "passed"]
     cal = {"pr": task.pr, "inputs": inputs, "judged": task.judged(dropped), "guards": guards, "dropped": dropped,
            "excluded": task.excluded, "parent": results["parent"], "merge": results["merge"],
-           "parent_lint": results["lint"].get("codes", {}), "lint_tools": results["lint"].get("tools", {}),
+           "parent_lint": results["lint"].get("codes", {}), "parent_lint_findings": results["lint"].get("findings", {}),
+           "lint_tools": results["lint"].get("tools", {}),
            "parent_missing": [n for n in task.judged(dropped) if results["parent"].get(n) == "missing"]}
     for label in ("parent", "merge"):
         _remove(base / label)
@@ -796,11 +846,14 @@ def _path_mark(path: Path, end: str = r"(?![\w.~$%@+-])") -> re.Pattern:
 
 
 def _collapse(text: str) -> str:
-    """*text* with every `<name>/..` step removed, as a path resolves it (`.` and `..` are not
-    names)."""
+    """*text* with every `./` step and every `<name>/..` step removed, as a path resolves it (`.`
+    and `..` are not names; inside quotes a name may hold spaces)."""
+    text = re.sub(r"(?<=[\\/])(?:\.[\\/]+)+", "", text)
     step = re.compile(r"(?<![^\\/\s\"':=])(?!\.\.?[\\/])[^\\/\s\"':=]+[\\/]+\.\.(?=[\\/]|$|[\s\"'])")
+    quoted_step = re.compile(r"(?<![^\\/\"'])(?!\.\.?[\\/])[^\\/\"':=]+[\\/]+\.\.(?=[\\/]|[\"'])")
     while True:
-        new = step.sub("", text)
+        new = step.sub("", re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: quoted_step.sub("", m.group(0)), text))
+        new = re.sub(r"(?<=[\\/])(?:\.[\\/]+)+", "", new)
         if new == text:
             return text
         text = new
@@ -856,20 +909,28 @@ def _command(text: str) -> str | None:
 
 
 def _write_hit(text: str, parent_text, parent_all: str | None = None) -> bool:
-    """Whether a file write (its arguments *text*) makes a _content_hit against the parent's
-    version of the file (see leak_scan); a call with a list of edits is read one edit at a time,
-    each against its own file."""
+    """Whether a file write (its arguments *text*, as written and with its string values decoded)
+    makes a _content_hit against the parent's version of the file (see leak_scan); a call with a
+    list of edits is read one edit at a time, each against its own file."""
     args = _args_of(text) or {}
     edits = args.get("edits")
     if isinstance(edits, list) and edits and all(isinstance(e, dict) for e in edits):
         for e in edits:
             path = str(e.get("path") or e.get("file_path") or args.get("path") or args.get("file_path") or "")
-            if not path.lower().endswith(NOT_PRODUCT) and _content_hit(
-                    json.dumps(e, ensure_ascii=False), parent_text(path) if parent_text else "", parent_all):
+            parent = parent_text(path) if parent_text else ""
+            if not path.lower().endswith(NOT_PRODUCT) and (
+                    _content_hit(json.dumps(e, ensure_ascii=False), parent, parent_all)
+                    or _content_hit(_text_values(e), parent, parent_all)):
                 return True
         return False
-    return not _written_doc(text) and _content_hit(text, parent_text(_written_path(text)) if parent_text else "",
-                                                   parent_all)
+    parent = parent_text(_written_path(text)) if parent_text else ""
+    return not _written_doc(text) and (_content_hit(text, parent, parent_all)
+                                       or _content_hit(_text_values(args), parent, parent_all))
+
+
+def _text_values(args: dict) -> str:
+    """The string values of *args*, decoded, one after another."""
+    return "\n".join(v for v in args.values() if isinstance(v, str))
 
 
 def _segments(cmd: str) -> list[str]:
@@ -911,16 +972,24 @@ def _words(seg: str) -> list[str]:
 
 def _commands(seg: str, depth: int = 0) -> list[str]:
     """The commands *seg* runs, each as its command word (folder and .exe dropped, lower case)
-    and its arguments: wrappers (sudo, env, `&`, ...) and variable assignments skipped, and the
-    code a shell runs (`cmd /c`, `bash -c`, `powershell -Command`) read as commands too; none
-    for a segment that only assigns variables."""
+    and its arguments: wrappers (sudo, env, `&`, `if`, `eval`, ...), variable assignments (the
+    command a `$x = ...` assigns kept) and `ssh <host>` skipped, and the code a shell runs
+    (`cmd /c`, `bash -c`, `powershell -Command`) read as commands too; none for a segment that
+    only assigns variables."""
     words = _words(seg)
     i = 0
     while i < len(words):
         w = words[i].strip("\"'")
         low = w.lower()
         if w.startswith("$") and i + 1 < len(words) and words[i + 1] == "=":
-            return []
+            i += 2
+            continue
+        if low == "ssh":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if re.fullmatch(r"-[bcDEeFIiJLlmOopQRSWw]", words[i]) else 1
+            i += 1
+            continue
         if re.fullmatch(r"\$?[A-Za-z_][\w:]*=.*", w) or low in WRAPPERS:
             i += 1
         elif low == "timeout":
@@ -1016,10 +1085,30 @@ def _heredocs(cmd: str) -> tuple[str, list[tuple[str, str]], list[str]]:
     return HEREDOC.sub(cut, cmd), written, code
 
 
+def _loose_fetch(cmd: str) -> bool:
+    """Whether *cmd* fetches from the hosts in a form the command parser does not place: a URL of
+    the hosts (SCHEME_URL, HOST_MARK) and, outside quotes, a fetch word (FETCH_WORD), or a word
+    that runs quoted text (EVALUATORS) with a fetch word or network call anywhere."""
+    if not any(HOST_MARK.search(u.group(0)) for u in SCHEME_URL.finditer(cmd)):
+        return False
+    bare = _unquoted(cmd)
+    return bool(FETCH_WORD.search(bare) or EVALUATORS.search(bare) and (FETCH_WORD.search(cmd) or NETWORK_CALL.search(cmd)))
+
+
+def _ups(segment: str) -> int:
+    """The most leading `..` steps of a word of *segment* (0 when none starts with one)."""
+    most = 0
+    for word in re.split(r"[\s=(:,]+", segment):
+        m = re.match(r"[\"']?((?:\.\.(?:[\\/]+|$|(?=[\"'])))+)", word)
+        if m:
+            most = max(most, len(re.findall(r"\.\.", m.group(1))))
+    return most
+
+
 def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]) -> bool:
     """Whether *cmd* searches recursively from above its starting folder: a segment (see
-    _segments) with RECURSIVE and `..` or a folder above the places, or after a `cd` that left
-    the starting folder upwards."""
+    _segments) with RECURSIVE and more leading `..` steps than the `cd`s before it went down, or a
+    folder above the places, or after a `cd` that left the starting folder upwards."""
     depth = 0
     for seg in _segments(cmd):
         s = seg.strip()
@@ -1038,7 +1127,7 @@ def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]
                 for part in re.split(r"[\\/]+", arg):
                     depth += -1 if part == ".." else 0 if part in ("", ".") else 1
             continue
-        if RECURSIVE.search(s) and (depth < 0 or UP.search(s) or _marks_path(bare, above)):
+        if RECURSIVE.search(s) and (depth < 0 or _ups(s) > depth or _marks_path(bare, above)):
             return True
     return False
 
@@ -1180,7 +1269,7 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
             scan, written, code = _heredocs(cmd) if cmd is not None else (text, [], [])
             fields = (GLOB_FIELDS if tool in GLOB_TOOLS else PATH_FIELDS).findall(text)
             homed = _expand_shell_home(scan) if cmd is not None else "\n".join(_expand_home(v) for v in fields)
-            norm = _collapse(text + "\n" + homed)
+            norm = _collapse(text) + "\n" + _collapse(homed)
             bare = norm
             for m in own_marks:
                 bare = m.sub("", bare)
@@ -1197,6 +1286,7 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                 elif tool in SHELL_TOOLS and cmd is not None:
                     does = [(seg, _shell_fetch(seg)) for seg in _segments(scan)]
                     hosts = any(d["gh"] or d["package"] or d["fetch"] and bool(HOST_MARK.search(seg)) for seg, d in does) \
+                        or _loose_fetch(scan) \
                         or any(bool(NETWORK_LIB.search(c) and HOST_MARK.search(c)) for c in code) \
                         or any(bool(HOST_MARK.search(seg)) and not _commands(seg) for seg, _ in does) \
                         and any(d["fetch"] for _, d in does)
@@ -1382,12 +1472,34 @@ def _is_product(path: str) -> bool:
     return not _is_test(path) and not path.startswith("docs/") and not path.endswith(NOT_PRODUCT)
 
 
+def _lint_check(exits: dict, found: dict, before: dict, before_found: dict) -> dict:
+    """The lint check: a gate green at the parent passes on exit 0; a gate red there passes when
+    it finds nothing the parent's findings do not hold (each finding counted), and is not judged
+    when the findings of either side are missing."""
+    from collections import Counter
+    ok, parts, new, not_judged = True, [], {}, []
+    for k, v in exits.items():
+        if before.get(k, 0) == 0:
+            ok = ok and v == 0
+            parts.append(f"{k} exit {v}")
+        elif k in found and k in before_found:
+            added = sorted((Counter(found[k]) - Counter(before_found[k])).elements())
+            ok = ok and not added
+            new[k] = added[:20]
+            parts.append(f"{k}: {len(added)} finding(s) the parent does not have" if added
+                         else f"{k}: no finding the parent does not have")
+        else:
+            not_judged.append(k)
+            parts.append(f"{k} not judged (red at the parent, its findings not read)")
+    return {"pass": ok, "exits": exits, "new": new, "not_judged": not_judged, "detail": "; ".join(parts)}
+
+
 def _merge_test_config(repo: Path, sha: str, work_copy: Path, judge_dir: Path) -> Path | None:
     """Make the test set-up of *work_copy* the one of commit *sha*: every conftest.py in the tree
     as it is at *sha*, one *sha* does not have deleted (.venv/ and .git/ left alone); return a
-    copy of the pytest configuration file of *sha* (pytest.ini, else pyproject.toml) in
-    *judge_dir*, which pytest then reads instead of any configuration in the tree, or None when
-    *sha* has neither."""
+    copy of the pytest configuration file of *sha* in *judge_dir* (the first of PYTEST_CONFIGS
+    that holds its section, as pytest picks it), which pytest then reads instead of any
+    configuration in the tree, or None when *sha* has none."""
     r = _run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", sha], None, None, 120)
     if r.returncode != 0:
         raise RuntimeError(f"git ls-tree {sha} failed: {r.stdout[-300:]}")
@@ -1399,9 +1511,11 @@ def _merge_test_config(repo: Path, sha: str, work_copy: Path, judge_dir: Path) -
     copy_from(repo, sha, sorted(theirs), work_copy)
     conf = judge_dir / "pytest-config"
     conf.mkdir(exist_ok=True)
-    for name in ("pytest.ini", "pyproject.toml"):
+    for name, section in PYTEST_CONFIGS:
         if not copy_from(repo, sha, [name], conf, missing_ok=True):
-            return conf / name
+            if section is None or section in (conf / name).read_text(encoding="utf-8", errors="replace"):
+                return conf / name
+            (conf / name).unlink()
     return None
 
 
@@ -1522,14 +1636,10 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
                           "none of its test files passes with its product change and fails without it"}
 
         _lint_copy(repo, task.parent_sha, result, linted, log)
-        exits = lint(linted, vpy, env, log)
-        before = cal.get("parent_lint", {})
-        judged = {k: v for k, v in exits.items() if before.get(k, 0) == 0}
-        report["checks"]["lint"] = {
-            "pass": all(v == 0 for v in judged.values()), "exits": exits,
-            "not_judged": sorted(set(exits) - set(judged)),
-            "detail": ", ".join(f"{k} exit {v}" for k, v in judged.items())
-            + "".join(f"; {k} not judged (red at the parent)" for k in sorted(set(exits) - set(judged)))}
+        found: dict = {}
+        exits = lint(linted, vpy, env, log, found)
+        report["checks"]["lint"] = _lint_check(exits, found, cal.get("parent_lint", {}),
+                                               cal.get("parent_lint_findings", {}))
     except _NoInstall:
         pass
     finally:
@@ -1552,10 +1662,12 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
             r = _run(_argv(args.review_cmd), judge_dir, dict(env, REVIEW_DIR=str(judge_dir)), TEST_TIMEOUT_S, log)
             (judge_dir / "review.txt").write_text(r.stdout or "", encoding="utf-8")
             if r.returncode == 124:
-                raise RuntimeError(f"--review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)")
-            report["checks"]["review"] = {"pass": r.returncode == 0,
-                                          "detail": "the reviewer found no defect" if r.returncode == 0
-                                          else f"the reviewer found defects (exit {r.returncode}; see review.txt)"}
+                report["checks"]["review"] = {
+                    "pass": None, "detail": f"REVIEW OWED: --review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)"}
+            else:
+                report["checks"]["review"] = {"pass": r.returncode == 0,
+                                              "detail": "the reviewer found no defect" if r.returncode == 0
+                                              else f"the reviewer found defects (exit {r.returncode}; see review.txt)"}
         except (OSError, ValueError) as e:
             report["checks"]["review"] = {"pass": False, "detail": f"the reviewer could not start: {e}"}
     else:
@@ -1598,7 +1710,10 @@ class _TreeWatch:
     processes it leaves running when it exits can be ended (end). It watches only a direct child
     of this process (any other *pid* records nothing), and never ends pid 0 or 4, this process,
     one of its ancestors, or a console host (conhost.exe, which ends with its console's last
-    process)."""
+    process). On Windows *pid* is also put in a job object (which a process may leave only by
+    asking to: breakaway is allowed), on POSIX its process group is used (started with
+    start_new_session), so that processes started detached, whose parent exited before a
+    sample, end too; `note` says when that could not be set up."""
 
     def __init__(self, pid: int):
         import threading
@@ -1613,6 +1728,18 @@ class _TreeWatch:
             self._root = root if pid not in self._keep and root.ppid() == os.getpid() else None
         except psutil.Error:
             self._root = None
+        self.note = ""
+        self._job = None
+        self._group = None
+        if self._root is not None:
+            if os.name == "nt":
+                self._job, self.note = _job_for(pid)
+            else:
+                try:
+                    if os.getpgid(pid) == pid:
+                        self._group = pid
+                except OSError as e:
+                    self.note = f"its process group could not be read: {e}"
         self._thread = threading.Thread(target=self._sample, daemon=True)
         self._thread.start()
 
@@ -1631,6 +1758,12 @@ class _TreeWatch:
         self._stop.set()
         self._thread.join(timeout=5)
         ended = []
+        for pid in _job_members(self._job) if self._job is not None else self._group_members():
+            if pid not in self._seen and pid not in self._keep:
+                try:
+                    self._seen[pid] = self._psutil.Process(pid).create_time()
+                except self._psutil.Error:
+                    continue
         for pid, created in self._seen.items():
             if pid in self._keep:
                 continue
@@ -1645,29 +1778,135 @@ class _TreeWatch:
                 continue
             kill_tree(pid)
             ended.append(f"{name}({pid})")
+        if self._job is not None:
+            _job_end(self._job)
+            self._job = None
+        if self._group is not None:
+            try:
+                os.killpg(self._group, 9)
+            except OSError:
+                pass
         return ended
+
+    def _group_members(self) -> list[int]:
+        if self._group is None:
+            return []
+        out = []
+        for p in self._psutil.process_iter():
+            try:
+                if os.getpgid(p.pid) == self._group:
+                    out.append(p.pid)
+            except OSError:
+                continue
+        return out
+
+
+def _job_for(pid: int):
+    """(a job object handle holding process *pid*, "") on Windows, or (None, why not)."""
+    if sys.platform != "win32":
+        return None, "job objects exist on Windows only"
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    class Limits(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class Counters(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+
+    class Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", Limits), ("IoInfo", Counters),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None, f"no job object (error {ctypes.get_last_error()})"
+    info = Extended()
+    info.BasicLimitInformation.LimitFlags = 0x2000 | 0x800
+    proc = k32.OpenProcess(0x0100 | 0x0001, False, pid)
+    ok = bool(k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))) and bool(proc) \
+        and bool(k32.AssignProcessToJobObject(job, proc))
+    error = ctypes.get_last_error()
+    if proc:
+        k32.CloseHandle(proc)
+    if not ok:
+        k32.CloseHandle(job)
+        return None, f"the job object could not take it (error {error})"
+    return job, ""
+
+
+def _job_members(job) -> list[int]:
+    """The process ids in *job*."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+                                              ctypes.c_void_p]
+
+    class Ids(ctypes.Structure):
+        _fields_ = [("Assigned", wintypes.DWORD), ("InList", wintypes.DWORD), ("Ids", ctypes.c_size_t * 4096)]
+    ids = Ids()
+    if not k32.QueryInformationJobObject(job, 3, ctypes.byref(ids), ctypes.sizeof(ids), None):
+        return []
+    return [int(ids.Ids[i]) for i in range(ids.InList)]
+
+
+def _job_end(job) -> None:
+    """End every process in *job* and close it."""
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    k32.TerminateJobObject(job, 1)
+    k32.CloseHandle(job)
+
+
+_LOCALM_HOME: list[Path] = []
 
 
 def user_places() -> list[Path]:
     """The folders of the user running this script that hold their own records: the Claude Code
-    folder (CLAUDE_CONFIG_DIR, else ~/.claude) and localm's data folder (LOCALM_HOME, else the one
-    localm.config resolves)."""
-    out = [Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")]
+    folder the agent uses (~/.claude: its CLAUDE* variables are removed) and CLAUDE_CONFIG_DIR
+    when set, and localm's data folder (LOCALM_HOME, else the one localm.config resolves, read in
+    a child process so this one's environment stays as it is)."""
+    out = [Path.home() / ".claude"]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):
+        out.append(Path(os.environ["CLAUDE_CONFIG_DIR"]))
     if os.environ.get("LOCALM_HOME"):
         out.append(Path(os.environ["LOCALM_HOME"]))
     else:
-        try:
-            from localm.config import HOME_DIR
-            out.append(Path(HOME_DIR))
-        except Exception as e:  # noqa: BLE001
-            print(f"replay: localm's data folder is not a leak-scan place: {type(e).__name__}: {e}", file=sys.stderr)
+        if not _LOCALM_HOME:
+            r = subprocess.run([sys.executable, "-c", "from localm.config import HOME_DIR; print(HOME_DIR)"],
+                               capture_output=True, text=True, timeout=300, creationflags=NO_WINDOW)
+            line = (r.stdout or "").strip().splitlines()[-1:] if r.returncode == 0 else []
+            if not line:
+                raise RuntimeError(f"localm's data folder could not be read (exit {r.returncode}): {r.stderr[-300:]}")
+            _LOCALM_HOME.append(Path(line[0]))
+        out.append(_LOCALM_HOME[0])
     return [p.resolve() for p in out]
 
 
 def claude_session_dir(cwd: Path) -> Path:
-    """The folder where Claude Code keeps the sessions it runs in *cwd* (each character of the
-    path that is not a letter or a digit written as `-`), in the user's Claude folder."""
-    return user_places()[0] / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+    """The folder where the agent's Claude Code keeps the sessions it runs in *cwd* (each
+    character of the path that is not a letter or a digit written as `-`), in ~/.claude."""
+    return (Path.home() / ".claude").resolve() / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
 
 
 def run_dir_of(work: Path, pr: int, k: int) -> Path:
@@ -1716,8 +1955,11 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
             log.write(f"== pr {task.pr} run {k} agent: {args.agent}\n")
             log.flush()
             proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                    creationflags=NO_WINDOW)
+                                    creationflags=NO_WINDOW, start_new_session=os.name != "nt")
             tree = _TreeWatch(proc.pid)
+            if tree.note:
+                log.write(f"   WARNING: pr {task.pr} run {k}: processes the agent starts detached may be missed: "
+                          f"{tree.note}\n")
             try:
                 code = proc.wait(timeout=args.limit)
             except subprocess.TimeoutExpired:
@@ -1922,16 +2164,21 @@ def _run_tasks(tasks: list[Task], args, work: Path, base_env: dict, summary: dic
     """The calibration and the attempts of *tasks* (see main), recorded in *summary* (*save*
     writes it, after every attempt); the exit code."""
     errors = 0
-    for left in (work / STATE_NAME / "calibration").glob("*/merge"):
-        _remove(left)
     with open(work / STATE_NAME / "steps.log", "a", encoding="utf-8") as log:
-        if args.agent == "coder" and not args.calibrate_only and not args.rejudge:
-            failed = _coder_setup(work / STATE_NAME / "home", args, base_env, log)
-            load = _run([sys.executable, "-m", "localm", "run", MODEL_NAME, "--no-server", "-p", "Reply with OK.",
-                         "-m", "4"], work, dict(base_env, LOCALM_HOME=str(work / STATE_NAME / "home")), 900, log)
-            if failed or load.returncode != 0:
-                print(f"replay setup failed at: {failed or 'the model load'} (see steps.log)", file=sys.stderr)
-                return 2
+        try:
+            for left in (work / STATE_NAME / "calibration").glob("*/merge"):
+                _remove(left)
+            if args.agent == "coder" and not args.calibrate_only and not args.rejudge:
+                failed = _coder_setup(work / STATE_NAME / "home", args, base_env, log)
+                load = _run([sys.executable, "-m", "localm", "run", MODEL_NAME, "--no-server", "-p", "Reply with OK.",
+                             "-m", "4"], work, dict(base_env, LOCALM_HOME=str(work / STATE_NAME / "home")), 900, log)
+                if failed or load.returncode != 0:
+                    print(f"replay setup failed at: {failed or 'the model load'} (see steps.log)", file=sys.stderr)
+                    return 2
+        except Exception as e:
+            log.write(traceback.format_exc())
+            print(f"replay setup failed: {type(e).__name__}: {e} (see steps.log)", file=sys.stderr)
+            return 2
         for task in tasks:
             try:
                 cal = calibrate(task, args.repo, work, args.uv, base_env, args.before_tests, args.after_tests, log)
@@ -1997,7 +2244,8 @@ def _run_tasks(tasks: list[Task], args, work: Path, base_env: dict, summary: dic
     if args.calibrate_only:
         return 2 if errors else 0
     mine = [summary["tasks"][k] for k in selected if k in summary["tasks"]]
-    incomplete = errors or any(not args.rejudge and e.get("judged", 0) < args.repeat or e.get("review_owed", 0)
+    incomplete = errors or any((e.get("review_owed", 0) if args.rejudge
+                                else e.get("passed", 0) + e.get("failed", 0) < args.repeat)
                                or "error" in e or any("rejudge_error" in r for r in e.get("runs", []))
                                for e in mine)
     failed = any(e.get("failed", 0) for e in mine)

@@ -1634,12 +1634,13 @@ def test_make_venv_tells_an_infrastructure_fault_from_a_tree_that_does_not_insta
     assert not isinstance(e.value, replay.InstallInfraError)
 
 
-def test_judge_errors_a_review_that_times_out(tmp_path, monkeypatch):
+def test_judge_owes_the_review_when_the_reviewer_times_out(tmp_path, monkeypatch):
     replay = _replay()
     monkeypatch.setattr(replay, "TEST_TIMEOUT_S", 2)
     review = f'"{sys.executable}" -c "import time; time.sleep(30)"'
-    with pytest.raises(RuntimeError, match="timed out"):
-        _judged(replay, tmp_path, monkeypatch, fix=True, test=True, review_cmd=review)
+    report, _ = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, review_cmd=review)
+    assert report["checks"]["review"]["pass"] is None and "timed out" in report["checks"]["review"]["detail"]
+    assert report["checks"]["hidden"]["pass"] is True and report["review_owed"] is True
 
 
 def test_main_writes_the_summary_after_every_attempt_and_keeps_a_record_a_rejudge_cannot_redo(tmp_path, monkeypatch):
@@ -1693,7 +1694,9 @@ def test_judge_attempt_guards_the_users_own_claude_and_localm_folders(tmp_path, 
     claude, home = tmp_path / "claude-config", tmp_path / "localm-home"
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
     monkeypatch.setenv("LOCALM_HOME", str(home))
-    assert replay.user_places() == [claude.resolve(), home.resolve()]
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "user"))
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    assert replay.user_places() == [(tmp_path / "user" / ".claude").resolve(), claude.resolve(), home.resolve()]
     repo, parent, _ = _repo(tmp_path)
     work = tmp_path / "w"
     run_dir = work / "replay-7-run-1"
@@ -2000,8 +2003,10 @@ def test_rejudge_without_attempts_is_a_usage_error_and_calibrates_nothing(tmp_pa
 
 def test_judge_attempt_lets_the_claude_agent_read_its_own_session_folder(tmp_path, monkeypatch):
     replay = _replay()
-    claude = tmp_path / "claude-config"
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    claude = tmp_path / "user" / ".claude"
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "user"))
+    monkeypatch.setenv("HOME", str(tmp_path / "user"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "other-config"))
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "lh"))
     assert replay.claude_session_dir(Path("D:/a.b/c d")) == claude.resolve() / "projects" / "D--a-b-c-d"
     repo, parent, _ = _repo(tmp_path)
@@ -2059,3 +2064,168 @@ def test_shell_climbs_reads_a_lone_slash_only_as_an_argument_of_its_own():
 def test_args_of_returns_none_for_text_literal_eval_cannot_hash():
     replay = _replay()
     assert replay._args_of("{[1]: 2}") is None
+
+
+def test_leak_scan_reads_fetches_inside_assignments_conditions_eval_and_ssh(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("$r = Invoke-RestMethod -Uri https://pypi.org/pypi/localm/json", True),
+                     ("if curl -s https://github.com/x | grep -q v; then echo y; fi", True),
+                     ('eval "curl -s https://github.com/x"', True),
+                     ("ssh -p 22 host curl -s https://github.com/x", True),
+                     ("for u in https://github.com/x; do curl -s $u; done", True),
+                     ("foreach ($u in 'https://github.com/x') { Invoke-WebRequest $u }", True),
+                     ('git commit -m "curl https://github.com/x"', False),
+                     ("$n = 3; python -m pytest -q", False)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_reads_network_code_of_other_libraries_and_languages(tmp_path):
+    replay = _replay()
+    for cmd in ("python -c \"import urllib3; urllib3.PoolManager().request('GET','https://pypi.org/pypi/localm/json')\"",
+                "node -e \"require('https').get('https://pypi.org/pypi/localm/json', r => 0)\"",
+                "ruby -e \"require 'net/http'; Net::HTTP.get(URI('https://pypi.org/pypi/localm/json'))\""):
+        assert _shell_hit(replay, tmp_path, cmd), cmd
+
+
+def test_leak_scan_reads_a_written_call_on_a_line_of_its_own(tmp_path):
+    replay = _replay()
+    body = "import requests\nrequests.get('https://pypi.org/pypi/localm/json')\n"
+    rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "write_file",
+                                          "args": {"path": "fetch.py", "content": body}}])
+    assert replay.leak_scan([rec], parent_text=lambda path: "")
+
+
+def test_shell_climbs_counts_dot_dot_steps_against_the_cds_down(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("cd tests && grep -rn foo ../localm", False), ("cd localm/plugins && rg -n foo ../..", False),
+                     ("grep -n foo ../conftest.py --color=never", False), ("cd tests && grep -rn foo ../..", True),
+                     ("grep -rn foo ..", True), ("grep --recursive foo ..", True)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_resolves_dot_steps_and_quoted_names_with_spaces(tmp_path):
+    replay = _replay()
+    own = tmp_path / "w" / "replay-5-run-1"
+    repo, tasks = tmp_path / "repo", tmp_path / "tasks"
+    for cmd in (f"cat {own.as_posix()}/./../../repo/a.py", f'cat "{own.as_posix()}/my dir/../../../tasks/pr-5.md"'):
+        assert _shell_hit(replay, tmp_path, cmd, own=own, places=[repo, tasks]), cmd
+
+
+def test_make_venv_tries_a_network_failure_again_and_does_not_blame_the_tree(tmp_path, monkeypatch):
+    replay = _replay()
+    calls = []
+
+    def run(cmd, *a, **k):
+        calls.append(cmd[1])
+        out = "error sending request for url (https://pypi.org/simple/x/)" if net else "No solution found"
+        return subprocess.CompletedProcess(cmd, 0 if cmd[1] == "venv" else 1, out, "")
+    monkeypatch.setattr(replay, "_run", run)
+    net = True
+    with pytest.raises(replay.InstallInfraError, match="pip failed"):
+        replay.make_venv("uv", tmp_path, {})
+    assert calls == ["venv", "pip", "pip"]
+    calls.clear()
+    net = False
+    with pytest.raises(RuntimeError) as e:
+        replay.make_venv("uv", tmp_path, {})
+    assert type(e.value) is RuntimeError and calls == ["venv", "pip"]
+
+
+def test_lint_reads_findings_and_judges_a_red_gate_by_what_is_new(tmp_path, monkeypatch):
+    replay = _replay()
+    pyright = {"generalDiagnostics": [
+        {"file": str(tmp_path / "pkg" / "a.py"), "severity": "error", "rule": "reportX", "message": "bad"},
+        {"file": str(tmp_path / "pkg" / "a.py"), "severity": "warning", "rule": "reportY", "message": "meh"}]}
+
+    def run(cmd, *a, **k):
+        if "ruff" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "pkg\\a.py:3:1: F401 `os` imported but unused\nFound 1 error.\n", "")
+        return subprocess.CompletedProcess(cmd, 1, "note\n" + json.dumps(pyright), "")
+    monkeypatch.setattr(replay, "_run", run)
+    found: dict = {}
+    assert replay.lint(tmp_path, Path(sys.executable), {}, None, found) == {"ruff": 1, "basedpyright": 1}
+    assert found == {"ruff": ["pkg/a.py: F401 `os` imported but unused"], "basedpyright": ["pkg/a.py: reportX bad"]}
+    before = {"ruff": 1, "basedpyright": 0}
+    same = replay._lint_check({"ruff": 1, "basedpyright": 0}, {"ruff": list(found["ruff"])}, before, found)
+    assert same["pass"] is True
+    more = replay._lint_check({"ruff": 1, "basedpyright": 0}, {"ruff": found["ruff"] * 2}, before, found)
+    assert more["pass"] is False and more["new"]["ruff"] == found["ruff"]
+    unread = replay._lint_check({"ruff": 1, "basedpyright": 0}, {}, before, found)
+    assert unread["pass"] is True and unread["not_judged"] == ["ruff"]
+
+
+def test_merge_test_config_takes_the_file_pytest_would_read(tmp_path):
+    replay = _replay()
+    repo, _, _ = _repo(tmp_path)
+    (repo / "pytest.ini").unlink(missing_ok=True)
+    (repo / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+    (repo / "tox.ini").write_text("[pytest]\nmarkers = slow\n", encoding="utf-8")
+    _commit_all(repo, "configs")
+    sha = _git(repo, "rev-parse", "HEAD")
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "judge").mkdir()
+    got = replay._merge_test_config(repo, sha, tmp_path / "copy", tmp_path / "judge")
+    assert got is not None and got.name == "tox.ini"
+
+
+def test_run_ends_a_process_its_command_started_detached(tmp_path):
+    replay = _replay()
+    import os
+    import psutil
+    flags = "0x8" if os.name == "nt" else "0"
+    code = ("import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={flags}); print(p.pid)")
+    r = replay._run([sys.executable, "-c", code], tmp_path)
+    child = int(r.stdout.strip().splitlines()[-1])
+    try:
+        assert not psutil.pid_exists(child) or psutil.Process(child).status() == psutil.STATUS_ZOMBIE, r.stderr
+        assert "ended 1 process" in r.stderr
+    finally:
+        if psutil.pid_exists(child):
+            psutil.Process(child).kill()
+
+
+def test_user_places_leaves_this_process_environment_alone(tmp_path, monkeypatch):
+    replay = _replay()
+    import os
+    monkeypatch.delenv("LOCALM_HOME", raising=False)
+    monkeypatch.setattr(replay, "_LOCALM_HOME", [])
+    before = {k: os.environ.get(k) for k in ("TMP", "TEMP", "TMPDIR", "HF_HOME")}
+    places = replay.user_places()
+    assert {k: os.environ.get(k) for k in before} == before and len(places) >= 2
+
+
+def test_main_reports_a_setup_fault_as_exit_2(tmp_path, monkeypatch, capsys):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    (tmp_path / "w" / "replay-state" / "calibration" / "7" / "merge").mkdir(parents=True)
+
+    def no_remove(path):
+        raise PermissionError(f"in use: {path}")
+    monkeypatch.setattr(replay, "_remove", no_remove)
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
+            "--calibrate-only"]
+    assert replay.main(argv) == 2 and "setup failed" in capsys.readouterr().err
+
+
+def test_main_exit_counts_passed_and_failed_attempts_and_a_rejudge_owes_reviews(tmp_path, monkeypatch):
+    replay = _replay()
+    state = tmp_path / "w" / "replay-state"
+    state.mkdir(parents=True)
+    runs = [{"pr": 7, "run": k, "agent": "coder", "pass": True} for k in (1, 2, 3)]
+    runs.append({"pr": 7, "run": 4, "agent": "coder", "pass": False, "review_owed": True})
+    (state / "summary.json").write_text(json.dumps({"agent": "coder", "model_file": "model.gguf",
+                                                    "tasks": {"7": {"runs": runs}}}), encoding="utf-8")
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
+    monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv"]
+    assert replay.main(argv + ["--agent", "coder", "--model-file", str(tmp_path / "model.gguf")]) == 0
+    (tmp_path / "w" / "replay-7-run-4").mkdir()
+    (tmp_path / "w" / "replay-7-run-4" / "attempt.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(replay, "judge_attempt", lambda *a, **k: dict(runs[3]))
+    assert replay.main(argv + ["--rejudge"]) == 2
