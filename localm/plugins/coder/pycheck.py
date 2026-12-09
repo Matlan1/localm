@@ -80,7 +80,7 @@ class _Checker:
         self.major = major
         self.lock = threading.Lock()
         self.proc: Optional[subprocess.Popen] = None
-        self.lines: "queue.Queue[Optional[str]]" = queue.Queue()
+        self.lines: queue.Queue[Optional[str]] = queue.Queue()
         self.last_use = time.monotonic()
 
     def _start(self) -> None:
@@ -98,7 +98,7 @@ class _Checker:
         logger.debug("pycheck: started checker pid %s for %s", self.proc.pid, self.exe)
 
     @staticmethod
-    def _pump(proc: subprocess.Popen, lines: "queue.Queue[Optional[str]]") -> None:
+    def _pump(proc: subprocess.Popen, lines: queue.Queue[Optional[str]]) -> None:
         assert proc.stdout is not None
         for raw in proc.stdout:
             lines.put(raw.decode("utf-8", "replace"))

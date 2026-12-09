@@ -212,15 +212,19 @@ class TestNeedsShell:
 
 class TestDetectTestRunner:
     def test_detects_pytest_for_python_project(self, tmp_path):
-        # Empty dir - defaults to pytest
+        (tmp_path / "app.py").write_text("x = 1\n")
         cmd = _detect_test_runner(tmp_path)
         assert "pytest" in " ".join(cmd)
+
+    def test_an_empty_folder_gets_no_runner(self, tmp_path):
+        assert _detect_test_runner(tmp_path) is None
 
     def test_python_runner_uses_current_interpreter(
             self, tmp_path, monkeypatch):
         import sys
         monkeypatch.setattr(
             "localm.plugins.coder.pyenv._path_interpreters", lambda cwd: [])
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
         cmd = _detect_test_runner(tmp_path)
         assert cmd[0] == sys.executable
         assert cmd[1:3] == ["-m", "pytest"]
