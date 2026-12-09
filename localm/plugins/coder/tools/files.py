@@ -1139,7 +1139,7 @@ def _joined_lines_note(rel, text: str, new_text: str, joined: list[tuple[int, st
         return ""
     rows = "\n".join(f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in joined)
     return (f"[line breaks] {rel}: this replacement joined lines "
-            f"({text.count(chr(10)) + 1} -> {new_text.count(chr(10)) + 1} lines). "
+            f"({_line_count(text)} -> {_line_count(new_text)} lines). "
             "These lines now hold text that was on two lines:\n" + rows + "\n"
             "`\\s` and a negated class such as `[^x]` also match a line break. If the "
             "lines were not meant to be joined, put the line breaks back.")
