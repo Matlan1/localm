@@ -1272,6 +1272,17 @@ class _GrammarSampler:
             api.llama_sampler_free(self.grammar)
 
 
+def _host_weights_unpinned(use_mmap: Optional[bool], n_gpu_layers: int) -> bool:
+    """Whether a load keeps the weights it holds in system RAM in plain memory
+    (``llama_model_params.no_host``) instead of the GPU backend's pinned host
+    buffer: True on Windows for a load with GPU layers that reads its weights
+    into memory (*use_mmap* False), else False. Pinned host memory counts
+    toward the process's WDDM non-local video memory budget and cannot be
+    paged. See test_a_windows_gpu_load_read_into_memory_keeps_host_weights_unpinned."""
+    import sys
+    return sys.platform == "win32" and use_mmap is False and n_gpu_layers != 0
+
+
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
     """Sample and accept the next token with a :func:`_build_sampler` result."""
     if isinstance(sampler, _GrammarSampler):
@@ -1599,6 +1610,8 @@ class LlamaCpp:
             # whichever this build has. Assigning mp.use_mmap directly would
             # land in check_tensors on those builds - same size, no error.
             set_use_mmap(mp, bool(use_mmap))
+        if _host_weights_unpinned(use_mmap, n_gpu_layers):
+            mp.no_host = True
         # Multi-GPU: honour the configured main_gpu_index (validated against
         # the devices actually visible right now), or the parent's main_gpu in
         # llama.cpp's device numbering when given; leaves the native default
