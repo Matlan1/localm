@@ -1659,13 +1659,16 @@ class _ExecutionMixin:
         """The syntax problem localm finds in *path* as the tools see it (the
         patch overlay in patch mode), in a few words for the model
         (``tools.files.syntax_problem``), or "" when it parses, is empty or
-        cannot be read (an OSError, or a ValueError for a path with a NUL)."""
+        cannot be read (an OSError, or a ValueError for a path with a NUL; logged
+        at DEBUG with the path)."""
         from ..tools.files import syntax_problem
         text = self._patch_overlay.current(path) if self.patch_mode else None
         if text is None:
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                from localm.debuglog import logger
+                logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
                 text = ""
         return syntax_problem(path, text) if text else ""
 

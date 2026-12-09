@@ -3366,7 +3366,9 @@ class _LoopMixin:
                                   if c.name == "read_file" and isinstance(c.args, dict)):
             try:
                 problem = self._file_problem((self.cwd / path).resolve()) if path else ""
-            except (OSError, ValueError):
+            except (OSError, ValueError) as e:
+                from localm.debuglog import logger
+                logger.debug("coder: repeat nudge: no syntax check of %r: %s", path, e)
                 problem = ""
             if problem:
                 problems.append(f"{path}: {problem}")

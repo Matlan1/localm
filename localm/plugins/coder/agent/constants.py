@@ -452,7 +452,6 @@ _REPEAT_RESPONSE_ABORT = 5
 # conversation gets its text again, with one line saying it is unchanged, while
 # that result measures at most this many tokens (localm.inference.compact
 # .token_meter); a larger one gets a short note in place of its text.
-# See test_the_resend_limit_is_what_the_logged_reread_loop_cost.
 _UNCHANGED_READ_RESEND_TOKENS = 512
 
 # Max entries kept in the per-session tool/command failure trace that feeds the

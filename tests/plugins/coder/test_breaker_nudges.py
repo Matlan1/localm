@@ -165,9 +165,20 @@ def test_a_repeat_nudge_for_a_path_with_a_nul_names_no_error(tmp_path):
     agent = _agent(tmp_path, *LLAMA, max_turns=20)
     agent._repeat_response_count = 4
     call = ToolCall(name="read_file", args={"path": "a\x00b.py"}, raw="", start=0, end=0)
-    stops, nudge = agent._repeat_breaker("Reading it.", [call])
+    from unittest.mock import patch
+    with patch("localm.debuglog.logger.debug") as debug:
+        stops, nudge = agent._repeat_breaker("Reading it.", [call])
     assert stops is False
     assert "The file has not changed since you read it: act on what it shows" in nudge
+    assert any("a\x00b.py" in str(c.args) for c in debug.call_args_list)
+
+
+def test_a_file_that_cannot_be_read_is_logged_with_its_path(tmp_path):
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    from unittest.mock import patch
+    with patch("localm.debuglog.logger.debug") as debug:
+        assert agent._file_problem(tmp_path / "missing.py") == ""
+    assert any("missing.py" in str(c.args) for c in debug.call_args_list)
 
 
 def test_the_repeat_breaker_nudges_before_it_stops(tmp_path):
