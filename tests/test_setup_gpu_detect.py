@@ -336,7 +336,7 @@ def _run_menu(tmp_path: Path, *, rec: str, bpick: str, rows: str | None = ROWS,
         + '\nprintf "BACKEND=%s\\n" "$BACKEND"\n'
     )
     result = subprocess.run([_bash(), "-c", script], capture_output=True,
-                            text=True, cwd=tmp_path, timeout=60, env=env)
+                            text=True, cwd=tmp_path, timeout=60, env=bash_env(env))
     assert result.returncode == 0, result.stderr
     return result
 
