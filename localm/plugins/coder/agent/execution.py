@@ -361,6 +361,8 @@ class _ExecutionMixin:
         detached: bool
         parent: Any
         _changed_files: dict
+        _asks_open: int
+        _asks_lock: Any
 
         def _record_changed_file(self, path_arg: str, old_content: bytes | None,
                                  tool: str) -> None: ...

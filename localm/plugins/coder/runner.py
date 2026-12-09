@@ -536,7 +536,8 @@ def _wait_for_worker(worker: threading.Thread, timeout: Optional[float],
         worker.join(max(0.0, min(waits)) if waits else None)
         if not worker.is_alive():
             return None
-        if next_tick is not None and time.monotonic() >= next_tick:
+        if (tick is not None and next_tick is not None
+                and time.monotonic() >= next_tick):
             tick(time.monotonic() - started)
             next_tick += tick_s
 

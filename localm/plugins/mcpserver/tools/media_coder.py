@@ -676,7 +676,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
             return None, _text_result(f"coder task failed to start: {e}", is_error=True)
         run = _CoderRun(agent=agent, task=task, cwd=str(work_dir), timeout=timeout,
                         started=started, release=_release, decision=decision)
-        if timeout is not None and run.remaining() <= 0:
+        left = run.remaining()
+        if left is not None and left <= 0:
             try:
                 with _quiet_stdout():
                     coder_runner.finish_agent(agent)
@@ -725,6 +726,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         run, error = _prepare_coder_run(args)
         if error is not None:
             return error
+        assert run is not None
         # Progress goes to this call's client, and only while the call is open: a
         # run abandoned at its timeout must not report into a later call.
         call_open = threading.Event()
@@ -751,6 +753,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         checked, error = _check_coder_args(args)
         if error is not None:
             return error
+        assert checked is not None
         job = jobs.add(checked.task)
         job.note_progress("loading the model")
 
@@ -759,6 +762,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 run, error = _load_coder_run(checked)
             if error is not None:
                 return error["content"][0]["text"], True
+            assert run is not None
             if job.cancel.is_set():
                 try:
                     with _quiet_stdout():
