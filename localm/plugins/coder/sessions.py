@@ -141,6 +141,8 @@ class _PendingConfirm:
     approved: bool = False
     verdict: Optional[str] = None
     feedback: str = ""
+    # A turn-limit question only: the turns the user gave the task (0: no limit).
+    extend_by: Optional[int] = None
 
 
 def format_saved_time(stamp) -> str:
@@ -415,6 +417,7 @@ class CoderSession:
             verify_max_retries=verify_max_retries,
             **gen_kwargs,
         )
+        self.agent.turn_limit_asker = self._ask_turn_limit
 
     @staticmethod
     def _no_check_reason(cwd: Path, ctx=None):
@@ -571,6 +574,49 @@ class CoderSession:
             from .confirm import mark_plan_verdict
             mark_plan_verdict(pending.verdict, pending.feedback)
         return pending.approved
+
+    def _ask_turn_limit(self, used: int, limit: int, default: int):
+        """Ask the browser whether to give the task more turns at its turn
+        limit (the asker protocol of turn_limit.py): sends a confirm_request
+        for the ``turn_limit`` question and blocks the agent thread until it is
+        answered. Returns the turns to add (0: no limit), ``turn_limit.STOP``
+        when the user stopped the task (also by stopping the session), or None
+        when nobody answered before the confirmation timeout."""
+        from .turn_limit import STOP
+        pending = _PendingConfirm(
+            id=uuid.uuid4().hex[:8], tool="turn_limit",
+            args={"turns": used, "max_turns": limit, "extend_by": default},
+            diff=None)
+        with self._lock:
+            self._pending[pending.id] = pending
+        self._push({
+            "type": "confirm_request",
+            "confirm_id": pending.id,
+            "tool": pending.tool,
+            "args": pending.args,
+            "diff": None,
+            "agent": None,
+            "exact": False,
+            "exact_reason": None,
+        })
+        answered = pending.answered.wait(timeout=_confirm_timeout())
+        with self._lock:
+            self._pending.pop(pending.id, None)
+        approved = answered and pending.approved
+        extend_by = (pending.extend_by if pending.extend_by is not None
+                     else default) if approved else None
+        self._push({
+            "type": "confirm_resolved",
+            "confirm_id": pending.id,
+            "tool": pending.tool,
+            "approved": approved,
+            "timed_out": not answered,
+            "verdict": None,
+            "extend_by": extend_by,
+        })
+        if not answered:
+            return None
+        return extend_by if approved else STOP
 
     def _diff_preview(self, call) -> Optional[str]:
         """Unified diff of what a write/edit/patch call would change, or None."""
@@ -1162,7 +1208,8 @@ class CoderSession:
     def answer_confirm(self, confirm_id: str, approved: bool,
                        always_allow: bool = False,
                        verdict: Optional[str] = None,
-                       feedback: str = "") -> bool:
+                       feedback: str = "",
+                       extend_by: Optional[int] = None) -> bool:
         """Resolve a pending confirmation. False if id doesn't match.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
@@ -1173,18 +1220,25 @@ class CoderSession:
         ``verdict`` ("approve", "autorun" or "revise") and ``feedback`` apply
         to a plan approval (``exit_plan_mode``) only: "autorun" approves it and
         switches on auto-run for the task, "revise" rejects it with the user's
-        note. A verdict that contradicts ``approved`` is ignored."""
+        note. A verdict that contradicts ``approved`` is ignored.
+
+        ``extend_by`` applies to a turn-limit question (``turn_limit``) only:
+        the turns an approval gives the task, 0 for no limit; None gives the
+        number the question offered. A rejection stops the task."""
         with self._lock:
             pending = self._pending.get(confirm_id)
         if pending is None:
             return False
-        # A plan approval (exit_plan_mode) is never made automatic.
+        # A plan approval and a turn-limit question are never made automatic.
         if (approved and always_allow and not pending.exact
-                and pending.tool != "exit_plan_mode"):
+                and pending.tool not in ("exit_plan_mode", "turn_limit")):
             self.allowed_tools.add(pending.tool)
         pending.approved = approved
         pending.verdict = None
         pending.feedback = ""
+        pending.extend_by = None
+        if pending.tool == "turn_limit" and approved and extend_by is not None:
+            pending.extend_by = int(extend_by)
         if pending.tool == "exit_plan_mode":
             if approved and verdict == "autorun":
                 pending.verdict = "autorun"

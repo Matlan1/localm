@@ -2605,6 +2605,15 @@ class TestRunCoderTaskInProcess:
         assert "turns=2" in text
         assert engines._engines["stub-model"].active_requests == 0
 
+    def test_a_capped_run_tells_the_mcp_caller_how_to_raise_the_limit(
+            self, coder_env, tmp_path):
+        script = [_tool_call("read_file", path="a.py")]
+        server, engines = _coder_server(_scripted_engine_factory(script))
+        resp = _run_task(server, _project(tmp_path), max_turns=2)
+        text = resp["result"]["content"][0]["text"]
+        assert "call run_coder_task again with a higher max_turns" in text
+        assert "--max-turns" not in text
+
     def test_explicit_model_argument_selects_the_engine(self, coder_env, tmp_path):
         factory = _scripted_engine_factory(["done"])
         server, engines = _coder_server(factory)

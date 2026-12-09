@@ -80,7 +80,8 @@ run (every process recorded below the agent, see TreeRecord in _headless.py, and
 process group). A coder attempt whose
 inference worker died (the WORKER_DEATH lines of s1_run.py in its home's logs), or an agent that
 exited with an error and changed no file, is ERRORED, an infrastructure fault: not judged, not
-counted, replaced at most --max-errored times.
+counted, replaced at most --max-errored times; so is an attempt that left a process the runner
+was refused to end (its `left_running` in summary.json names them).
 
 The judge reads the agent's change as the tree of its checkout against parent_sha (whatever it
 did to the checkout's git repository or its ignore files; what parent_sha's .gitignore files
@@ -94,9 +95,11 @@ left out) before its tests run, and the copies are deleted after. All must hold 
   own      the agent changed or added at least one test file (tests/**/test_*.py or
            tests-js/**/*.test.mjs|js) and a product file (not a test, not under docs/, not
            .md/.rst/.txt), and at least one of its test files passes with its change and fails
-           (runs and fails, or does not import) with its product files put back to the parent's
-           text (its tests kept); a test file that reports nothing there (it hung, crashed or
-           collected no test) does not count;
+           with its product files put back to the parent's text (its tests kept), on a check: a
+           pytest file whose only failures there are that it, or a name it imports, is missing
+           (a collection failure, ImportError, ModuleNotFoundError, a missing module attribute)
+           does not count, nor does a test file that reports nothing there (it hung, crashed or
+           collected no test); a `node --test` file counts when it exits non-zero;
   lint     the CI lint gates (`ruff check .`, `basedpyright`, `scripts/check_hygiene.py`) exit
            0 on a copy of its tree committed over parent_sha (origin/master: the parent, so the
            hygiene CHANGELOG checks compare with it) with LINT_CONFIG and the ignore files as at
@@ -105,17 +108,29 @@ left out) before its tests run, and the copies are deleted after. All must hold 
            nothing the parent's run did not (findings without line numbers, each counted), and a
            red gate whose findings cannot be read (the hygiene gate) is recorded, not judged;
   review   a fresh-context review finds no correctness defect: the runner writes `diff.patch` and
-           `review-brief.md`; --review-cmd (run with REVIEW_DIR set to the attempt folder) must
-           exit 0; without --review-cmd, or when it times out, an attempt that holds every other
+           `review-brief.md`; --review-cmd (run with REVIEW_DIR set to the attempt folder; the
+           pinned reviewer is replay_review.py) must exit 0, and report.json records the command
+           and the first line of its output when that line starts with `reviewer:`; without --review-cmd, or when it times out, an attempt that holds every other
            check is REVIEW OWED and does not count as passed (one that fails another check is
            FAIL).
 Every test run (calibration and judge) is wrapped in --before-tests and --after-tests, commands
 the caller gives to queue test runs on a shared machine (no shell runs them; a --before-tests
-that fails makes the attempt an error). --rejudge runs no agent: it judges again every finished
+that fails makes the attempt an error; REPLAY_TEST_COMMAND names the test command and
+REPLAY_TEST_CWD its folder). So is every pytest, unittest or node test run the agent starts (see
+gate_env): a pytest plugin, a sitecustomize and a node --require module in the attempt's `test-gate/` run them in
+that run's own process before its tests start (with REPLAY_GATE_PID, that process's pid; a
+--before-tests that fails stops that test run with its output, for the agent to retry) and when it
+ends. --rejudge runs no agent: it judges again every finished
 attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`).
 
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
-and the checkout; `replay-state/summary.json` per task, agent and model, with every attempt
+and the checkout; each attempt's record holds `runner_commit` (the commit the runner, and so the
+coder's localm, ran from), `gated_runs` and `ungated_test_runs` (test runs seen in the agent's
+process tree that never reached the gate, see test_runs; a lower bound: the tree is polled every
+TreeRecord.INTERVAL seconds, so a test run that starts and ends between two polls is not seen),
+`lost_dots` (see lost_dots; every added line counts, comments and prose included) and, for the
+coder, `sampling` (what its localm servers applied, see applied_sampling);
+`replay-state/summary.json` per task, agent and model, with every attempt
 in --work: a rerun in the same --work (same agent and model, else refused) keeps the earlier
 attempts and the tasks it does not run, adds new attempts after them until a task has --repeat
 judged ones, and --rejudge replaces the attempts it judges again; --calibrate-only and
@@ -290,7 +305,7 @@ NOT_PRODUCT = (".md", ".rst", ".txt")
 MODEL_NAME = "replay-model"
 TEST_TIMEOUT_S = 3600
 INSTALL_TIMEOUT_S = 3600
-HOOK_TIMEOUT_S = 7200
+HOOK_TIMEOUT_S = 86400
 DRAIN_S = 60
 GRACE_S = 10
 COMMIT_ENV = {"GIT_AUTHOR_NAME": "replay", "GIT_AUTHOR_EMAIL": "replay@localhost",
@@ -417,13 +432,14 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        kill_tree(proc.pid)
+        refused = kill_tree(proc.pid)
         try:
             proc.wait(timeout=DRAIN_S)
         except subprocess.TimeoutExpired:
             note += f"\n(it was still running {DRAIN_S} s after the kill)"
         code = 124
-        note += f"\nTIMEOUT after {timeout:.0f} s; its process tree was killed\n"
+        note += (f"\nTIMEOUT after {timeout:.0f} s; its process tree was killed"
+                 + (f", except {', '.join(refused)} (access denied)" if refused else "") + "\n")
     except BaseException:
         kill_tree(proc.pid)
         watch.end()
@@ -563,14 +579,16 @@ def _argv(cmd: str) -> list[str] | str:
     return shlex.split(cmd)
 
 
-def _hook(cmd: str | None, what: str, log=None) -> None:
-    """Run the caller's --before-tests or --after-tests command *cmd* (at most HOOK_TIMEOUT_S).
-    A --before-tests command that fails or cannot start raises RuntimeError; an --after-tests
-    one that fails is logged."""
+def _hook(cmd: str | None, what: str, log=None, tests: str = "", cwd: Path | None = None) -> None:
+    """Run the caller's --before-tests or --after-tests command *cmd* (at most HOOK_TIMEOUT_S),
+    with REPLAY_TEST_COMMAND set to *tests* (the test command it is run for) and REPLAY_TEST_CWD
+    to *cwd*. A --before-tests command that fails or cannot start raises RuntimeError; an
+    --after-tests one that fails is logged."""
     if not cmd:
         return
+    env = dict(os.environ, REPLAY_TEST_COMMAND=tests, REPLAY_TEST_CWD=str(cwd or ""))
     try:
-        r = _run(_argv(cmd), None, None, HOOK_TIMEOUT_S, log)
+        r = _run(_argv(cmd), None, env, HOOK_TIMEOUT_S, log)
         code = r.returncode
     except (OSError, ValueError) as e:
         code, r = None, None
@@ -585,7 +603,7 @@ def _hook(cmd: str | None, what: str, log=None) -> None:
 
 def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = None, after: str | None = None,
               log=None, timeout: float = TEST_TIMEOUT_S, python: Path | None = None,
-              config: Path | None = None, excluded=()) -> dict[str, str]:
+              config: Path | None = None, excluded=(), kinds: dict | None = None) -> dict[str, str]:
     """{test: "passed" | "failed" | "missing"} for each of *nodes* run in *folder* with its venv.
     A pytest node id or a whole .py test file goes to one pytest run (a file, a class or a
     parametrized test fails when a test under it failed, passes when none failed and one passed,
@@ -597,18 +615,23 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
     PYTHONPATH, so the code they import, in their own process and in the processes they start,
     is the code in *folder*; *python*'s venv is first on PATH and is VIRTUAL_ENV, so a bare
     `python`, `pytest` or `localm` a test starts is that venv's; with *config*, pytest reads its configuration from that file (rootdir
-    *folder*). RuntimeError when *before* fails."""
+    *folder*). Given *kinds*, it gets {pytest node: "assertion" | "import"} for each failed one: "import" when
+    the failure is only that its file, or a name it imports, is missing (a collection failure, or
+    every failed test under it failed with ImportError, ModuleNotFoundError or a missing module
+    attribute), else "assertion". RuntimeError when *before* fails."""
     python = python or venv_python(folder)
     env = _venv_env(env, python)
     env["PYTHONPATH"] = os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p)
     py_nodes = [n for n in nodes if not n.endswith((".js", ".mjs"))]
     js = [n for n in nodes if n.endswith((".js", ".mjs"))]
     out: dict[str, str] = {}
-    _hook(before, "--before-tests", log)
+    tests = " ".join([f"{python} -m pytest {' '.join(py_nodes)}"] * bool(py_nodes)
+                     + [f"node --test {f}" for f in js])
+    _hook(before, "--before-tests", log, tests, folder)
     try:
         if py_nodes:
             xml = folder / ".replay-junit.xml"
-            ask, seen = list(py_nodes), {}
+            ask, seen, why = list(py_nodes), {}, {}
             for _ in range(len(py_nodes) + 1):
                 xml.unlink(missing_ok=True)
                 conf = ["-c", str(config), f"--rootdir={folder}"] if config else []
@@ -616,6 +639,7 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                           "-o", "junit_family=xunit1", "--continue-on-collection-errors", f"--junitxml={xml}",
                           *ask], folder, env, timeout, log)
                 seen = _junit_outcomes(xml, log)
+                why = _junit_failure_kinds(xml)
                 gone = {n for n in ask for ln in (r.stdout or "").splitlines()
                         if ln.startswith("ERROR: not found:") and ln.replace("\\", "/").rstrip().endswith(n)}
                 if r.returncode != 4 or not gone:
@@ -632,11 +656,17 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                     mine = ["failed"]
                 out[n] = ("missing" if not mine else "failed" if "failed" in mine
                           else "passed" if "passed" in mine else "failed")
+                if kinds is not None and out[n] == "failed":
+                    mine_kinds = {k for node, k in why.items()
+                                  if (node.split("::")[0] == n if "::" not in n
+                                      else node == n or node.startswith((n + "[", n + "::")))
+                                  and not _excluded(node, excluded)}
+                    kinds[n] = "assertion" if "assertion" in mine_kinds else "import"
         for f in js:
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
             out[f] = "missing" if r.returncode == 124 else "passed" if r.returncode == 0 else "failed"
     finally:
-        _hook(after, "--after-tests", log)
+        _hook(after, "--after-tests", log, tests, folder)
     return out
 
 
@@ -669,6 +699,37 @@ def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
         node = "::".join([file, *[c for c in rest.split(".") if c], case.get("name") or ""])
         bad = any(case.find(t) is not None for t in ("failure", "error"))
         out[node] = "failed" if bad else "skipped" if case.find("skipped") is not None else "passed"
+    return out
+
+
+_IMPORT_FAILURE = re.compile(r"(?:\w+\.)*(?:ImportError|ModuleNotFoundError)\b|"
+                             r"(?:\w+\.)*AttributeError: module '[^']+' has no attribute")
+
+
+def _junit_failure_kinds(xml: Path) -> dict[str, str]:
+    """{node id: "import" | "assertion"} of each failed test in a pytest junit file (node ids as
+    _junit_outcomes gives them): "import" for a file that did not import and for a test whose
+    failure message is an ImportError, a ModuleNotFoundError or a missing module attribute, else
+    "assertion". Empty when the file is missing or unreadable."""
+    out: dict[str, str] = {}
+    try:
+        root = ET.parse(xml).getroot()
+    except (OSError, ET.ParseError):
+        return out
+    for case in root.iter("testcase"):
+        file = (case.get("file") or "").replace("\\", "/")
+        bad = case.find("failure") if case.find("failure") is not None else case.find("error")
+        if bad is None:
+            continue
+        message = bad.get("message") or ""
+        if message.startswith("collection failure") and file:
+            out[file] = "import"
+            continue
+        classname = case.get("classname") or ""
+        module = file[:-3].replace("/", ".") if file.endswith(".py") else ""
+        rest = classname[len(module):] if module and classname.startswith(module) else ""
+        node = "::".join([file, *[c for c in rest.split(".") if c], case.get("name") or ""])
+        out[node] = "import" if _IMPORT_FAILURE.match(message) else "assertion"
     return out
 
 
@@ -1477,6 +1538,215 @@ def child_records(events: Path, home: Path) -> tuple[list[Path], list[str]]:
                 gaps.append(f"{f.name}: {data.get('name')} argument cut at {AUDIT_CUT} characters in its record")
     return children, gaps[:50]
 
+GATE_PLUGIN = """\
+\"\"\"pytest plugin of the replay runner: runs the command in REPLAY_GATE_BEFORE before this pytest
+run starts its tests (in the controlling process, not in an xdist worker) and REPLAY_GATE_AFTER
+when it ends (only the run that ran the before command runs the after command). A before command
+that fails stops the run with its output as a usage error.
+REPLAY_GATE_HELD in the environment of the processes the run starts keeps a pytest they run
+from waiting for the turn this run holds.\"\"\"
+import os
+import shlex
+import subprocess
+
+import pytest
+
+def _cmd(text):
+    return text if os.name == "nt" else shlex.split(text)
+
+
+def _note(text):
+    log = os.environ.get("REPLAY_GATE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(text + "\\n")
+
+
+def pytest_configure(config):
+    before = os.environ.get("REPLAY_GATE_BEFORE")
+    if not before or os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("REPLAY_GATE_HELD"):
+        return
+    args = ["python", "-m", "pytest", *config.invocation_params.args]
+    env = dict(os.environ, REPLAY_TEST_COMMAND=subprocess.list2cmdline(args) if os.name == "nt"
+               else shlex.join(args), REPLAY_TEST_CWD=str(config.invocation_params.dir),
+               REPLAY_GATE_PID=str(os.getpid()))
+    r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                       errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _note(f"before exit {r.returncode}: {env['REPLAY_TEST_COMMAND']}")
+    if r.returncode != 0:
+        raise pytest.UsageError("this test run was not started: " + (r.stdout or "").strip())
+    config._replay_gate_held = True
+    os.environ["REPLAY_GATE_HELD"] = "1"
+
+
+def pytest_unconfigure(config):
+    if not getattr(config, "_replay_gate_held", False):
+        return
+    config._replay_gate_held = False
+    os.environ.pop("REPLAY_GATE_HELD", None)
+    after = os.environ.get("REPLAY_GATE_AFTER")
+    if after:
+        r = subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _note(f"after exit {r.returncode}" if r.returncode == 0 else
+              f"WARNING: --after-tests exited {r.returncode} after a pytest run")
+"""
+GATE_NODE = """\
+// Replay runner gate for a node test run (`node --test`, or node running a JS test runner such
+// as jest, vitest or mocha): in the test runner's own process (not in a test file or worker
+// process it starts) runs REPLAY_GATE_BEFORE first, exits 1 with its output when it fails, and
+// runs REPLAY_GATE_AFTER when the process exits. REPLAY_GATE_HELD skips both.
+const cp = require("child_process");
+const path = require("path");
+const env = process.env;
+const RUNNERS = new Set(["jest", "jest-cli", "vitest", "mocha", "mocha-cli", "jasmine", "ava", "tape", "tap",
+                         "cypress", "playwright", "wdio", "karma"]);
+const RUNNER_PATH = /[\\\\/]node_modules[\\\\/](\\.bin[\\\\/])?(jest|vitest|mocha|jasmine|ava|tape|cypress|playwright|\\.bin[\\\\/]wdio)/i;
+const script = process.argv[1] || "";
+const note = (text) => { if (env.REPLAY_GATE_LOG) require("fs").appendFileSync(env.REPLAY_GATE_LOG, text + "\\n"); };
+const isRunner = (process.execArgv.includes("--test") && !env.NODE_TEST_CONTEXT)
+  || RUNNERS.has(path.basename(script).replace(/\\.(c|m)?js$/, "")) || RUNNER_PATH.test(script);
+if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
+  const r = cp.spawnSync(env.REPLAY_GATE_BEFORE, {
+    shell: true, windowsHide: true, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8",
+    env: Object.assign({}, env, {REPLAY_TEST_COMMAND: ["node", ...process.execArgv, ...process.argv.slice(1)].join(" "),
+                                 REPLAY_TEST_CWD: process.cwd(), REPLAY_GATE_PID: String(process.pid)}),
+  });
+  note("before exit " + r.status + ": " + ["node", ...process.execArgv, ...process.argv.slice(1)].join(" "));
+  if (r.status !== 0) {
+    process.stderr.write("this test run was not started: " + (r.stdout || "").trim() + "\\n");
+    process.exit(1);
+  }
+  env.REPLAY_GATE_HELD = "1";
+  process.on("exit", () => {
+    if (env.REPLAY_GATE_AFTER) {
+      const done = cp.spawnSync(env.REPLAY_GATE_AFTER, {shell: true, windowsHide: true, stdio: "ignore"});
+      note(done.status === 0 ? "after exit 0" : "WARNING: --after-tests exited " + done.status + " after a node test run");
+    }
+  });
+}
+"""
+
+GATE_UNITTEST = """\
+\"\"\"Replay runner gate for unittest (a sitecustomize module on PYTHONPATH): once `unittest.main`
+is imported, `unittest.TestProgram.runTests` (what `python -m unittest` and `unittest.main()`
+run) runs REPLAY_GATE_BEFORE first and REPLAY_GATE_AFTER when it ends; a before command that fails
+ends the process with its output (exit 5). REPLAY_GATE_HELD skips both.\"\"\"
+import importlib.abc
+import importlib.util
+import os
+import shlex
+import subprocess
+import sys
+
+
+def _cmd(text):
+    return text if os.name == "nt" else shlex.split(text)
+
+
+def _note(text):
+    log = os.environ.get("REPLAY_GATE_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(text + "\\n")
+
+
+def _wrap(program):
+    real = program.runTests
+
+    def runTests(self, *a, **k):
+        before = os.environ.get("REPLAY_GATE_BEFORE")
+        if not before or os.environ.get("REPLAY_GATE_HELD"):
+            return real(self, *a, **k)
+        argv = list(getattr(sys, "orig_argv", sys.argv))
+        env = dict(os.environ, REPLAY_TEST_COMMAND=subprocess.list2cmdline(argv) if os.name == "nt"
+                   else shlex.join(argv), REPLAY_TEST_CWD=os.getcwd(), REPLAY_GATE_PID=str(os.getpid()))
+        r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                           errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        _note(f"before exit {r.returncode}: {env['REPLAY_TEST_COMMAND']}")
+        if r.returncode != 0:
+            sys.stderr.write("this test run was not started: " + (r.stdout or "").strip() + "\\n")
+            raise SystemExit(5)
+        os.environ["REPLAY_GATE_HELD"] = "1"
+        try:
+            return real(self, *a, **k)
+        finally:
+            os.environ.pop("REPLAY_GATE_HELD", None)
+            after = os.environ.get("REPLAY_GATE_AFTER")
+            if after:
+                done = subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                _note(f"after exit {done.returncode}" if done.returncode == 0 else
+                      f"WARNING: --after-tests exited {done.returncode} after a unittest run")
+    program.runTests = runTests
+
+
+class _UnittestMain(importlib.abc.MetaPathFinder):
+    busy = False
+
+    def find_spec(self, name, path, target=None):
+        if name != "unittest.main" or self.busy:
+            return None
+        self.busy = True
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            self.busy = False
+        if spec is None or spec.loader is None:
+            return spec
+        loader = spec.loader
+        real_exec = loader.exec_module
+
+        def exec_module(module):
+            real_exec(module)
+            _wrap(module.TestProgram)
+        loader.exec_module = exec_module
+        return spec
+
+
+if os.environ.get("REPLAY_GATE_BEFORE") and "unittest.main" not in sys.modules:
+    sys.meta_path.insert(0, _UnittestMain())
+"""
+
+
+TEST_RUN = re.compile(r"(?:^|[\\/\s])(?:py\.test|pytest)(?:\.exe)?(?:\s|$)|\s-m\s+(?:pytest|unittest)\b|"
+                      r"\bnode(?:\.exe)?\b.*\s--test(?:\s|$)|[\\/]node_modules[\\/](?:\.bin[\\/])?"
+                      r"(?:jest|vitest|mocha|jasmine|ava|tape|cypress|playwright)", re.I)
+
+
+def test_runs(commands: dict) -> list[str]:
+    """The command lines of the test runs in *commands* ({pid: (parent pid, command line)}, as
+    TreeRecord.commands): each process whose command line starts a test run (pytest, `-m
+    unittest`, `node --test`, a JS test runner under node_modules) and whose parent is not one
+    (a venv launcher's child or a worker of the same run)."""
+    runs = {pid for pid, (_parent, line) in commands.items() if TEST_RUN.search(line)}
+    return [commands[pid][1] for pid in sorted(runs) if commands[pid][0] not in runs]
+
+
+def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
+    """*env* with every test run an agent starts wrapped in *before* and *after*: a pytest run
+    through the plugin `replay_test_gate` (PYTEST_PLUGINS, its module first on PYTHONPATH) and a
+    node test run (`node --test`, or a JS test runner such as jest, vitest or mocha) through a
+    --require module (NODE_OPTIONS), and a unittest run (`python -m unittest`, `unittest.main()`)
+    through a `sitecustomize` module, all written into *folder*. Test runs it starts by other
+    means (pytest with that plugin disabled, an interpreter started isolated) are not wrapped.
+    Each wrapped run appends to `gate.log` in *folder* (REPLAY_GATE_LOG): `before exit <code>:
+    <command>`, then `after exit 0`, or a `WARNING:` line when *after* fails. A test run ended before it ran *after* (the agent's processes ended at its time
+    limit) is followed by one run of *after* once the agent's processes are ended."""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "replay_test_gate.py").write_text(GATE_PLUGIN, encoding="utf-8")
+    (folder / "replay_test_gate.cjs").write_text(GATE_NODE, encoding="utf-8")
+    (folder / "sitecustomize.py").write_text(GATE_UNITTEST, encoding="utf-8")
+    plugins = ",".join(p for p in (env.get("PYTEST_PLUGINS", ""), "replay_test_gate") if p)
+    node = " ".join(p for p in (env.get("NODE_OPTIONS", ""), f'--require "{(folder / "replay_test_gate.cjs").as_posix()}"') if p)
+    out = dict(env, PYTHONPATH=os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p),
+               PYTEST_PLUGINS=plugins, NODE_OPTIONS=node, REPLAY_GATE_BEFORE=before,
+               REPLAY_GATE_LOG=str(folder / "gate.log"))
+    out.pop("REPLAY_GATE_HELD", None)
+    if after:
+        out["REPLAY_GATE_AFTER"] = after
+    return out
+
 
 def agent_env(base: dict, gh_dir: Path, ceiling: Path | None = None) -> dict:
     """*base* without GH_TOKEN, GITHUB_TOKEN and the variables of a Claude Code session that runs
@@ -1754,14 +2024,18 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
             _commit(mine, log)
             _commit(reverted, log)
             with_change = run_tests(mine, own_tests, env, args.before_tests, args.after_tests, log, python=vpy)
-            without = run_tests(reverted, own_tests, env, args.before_tests, args.after_tests, log, python=vpy)
-            proving = [f for f in own_tests if with_change.get(f) == "passed" and without.get(f) == "failed"]
+            why: dict = {}
+            without = run_tests(reverted, own_tests, env, args.before_tests, args.after_tests, log, python=vpy,
+                                kinds=why)
+            proving = [f for f in own_tests if with_change.get(f) == "passed" and without.get(f) == "failed"
+                       and why.get(f, "assertion") == "assertion"]
             report["checks"]["own"] = {
                 "pass": bool(proving), "tests": own_tests, "product": product, "with_change": with_change,
-                "without_change": without,
+                "without_change": without, "without_change_kind": why,
                 "detail": f"{len(proving)} of {len(own_tests)} of its test files pass with its product change and "
                           "fail without it" if proving else
-                          "none of its test files passes with its product change and fails without it"}
+                          "none of its test files passes with its product change and fails without it on a "
+                          "check (a failure that is only a missing import does not count)"}
 
         _lint_copy(repo, task.parent_sha, result, linted, log)
         found: dict = {}
@@ -1790,11 +2064,15 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
         try:
             r = _run(_argv(args.review_cmd), judge_dir, dict(env, REVIEW_DIR=str(judge_dir)), TEST_TIMEOUT_S, log)
             (judge_dir / "review.txt").write_text(r.stdout or "", encoding="utf-8")
+            first = (r.stdout or "").splitlines()[:1]
+            pinned = {"cmd": args.review_cmd,
+                      "reviewer": first[0] if first and first[0].startswith("reviewer:") else None}
             if r.returncode == 124:
                 report["checks"]["review"] = {
-                    "pass": None, "detail": f"REVIEW OWED: --review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)"}
+                    "pass": None, **pinned,
+                    "detail": f"REVIEW OWED: --review-cmd timed out after {TEST_TIMEOUT_S} s (see review.txt)"}
             else:
-                report["checks"]["review"] = {"pass": r.returncode == 0,
+                report["checks"]["review"] = {"pass": r.returncode == 0, **pinned,
                                               "detail": "the reviewer found no defect" if r.returncode == 0
                                               else f"the reviewer found defects (exit {r.returncode}; see review.txt)"}
         except (OSError, ValueError) as e:
@@ -1852,6 +2130,11 @@ class _TreeWatch:
                     self._group = pid
             except OSError as e:
                 self.note = f"its process group could not be read: {e}"
+
+    def commands(self) -> dict:
+        """{pid: (parent pid, command line)} of the processes recorded below the child (see
+        TreeRecord.commands)."""
+        return dict(self._record.commands)
 
     def end(self) -> list[str]:
         """End every recorded process still running (the same process: its start time matches);
@@ -1939,6 +2222,8 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     (run_dir / "tmp").mkdir()
     env.update(TMP=str(run_dir / "tmp"), TEMP=str(run_dir / "tmp"), TMPDIR=str(run_dir / "tmp"),
                UV_CACHE_DIR=str(run_dir / "uv-cache"), PYTHONSAFEPATH="1")
+    if args.before_tests:
+        env = gate_env(env, run_dir / "test-gate", args.before_tests, args.after_tests)
     (run_dir / "task.md").write_text(task.text, encoding="utf-8")
     home = run_dir / "home"
     if args.agent == "coder":
@@ -1950,7 +2235,8 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     if args.agent == "coder":
         env = dict(env, LOCALM_HOME=str(home), LOCALM_DEBUG="1")
         cmd = [sys.executable, "-m", "localm", "coder", "-c", str(folder), "-m", MODEL_NAME, "--pin-model",
-               "--ci", "--yes", "--mode", args.mode, "--output-format", "jsonl", task.text]
+               "--ci", "--yes", "--max-turns", "0", "--mode", args.mode, "--output-format", "jsonl",
+               task.text]
         out_name, cwd = "events.jsonl", run_dir
     else:
         empty_mcp = run_dir / "mcp-empty.json"
@@ -1961,6 +2247,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     proc: subprocess.Popen | None = None
     tree: _TreeWatch | None = None
     code, took = 124, 0.0
+    left: list[str] = []
     try:
         with open(run_dir / out_name, "w", encoding="utf-8") as out, open(run_dir / "console.txt", "w",
                                                                             encoding="utf-8") as err:
@@ -1985,11 +2272,43 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
             if stop.returncode != 0:
                 log.write(f"   WARNING: localm stop --all exited {stop.returncode} after pr {task.pr} run {k}\n")
         left = tree.end() if tree is not None else []
-        if left:
-            log.write(f"   pr {task.pr} run {k}: ended {len(left)} process(es) the agent left running: {left}\n")
-    result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took)}
+        ended = [e for e in left if not e.endswith("NOT ENDED: access denied")]
+        if ended:
+            log.write(f"   pr {task.pr} run {k}: ended {len(ended)} process(es) the agent left running: {ended}\n")
+        if len(ended) < len(left):
+            log.write(f"   WARNING: pr {task.pr} run {k}: could not end {len(left) - len(ended)} process(es) the agent "
+                      f"left running: {[e for e in left if e not in ended]}\n")
+        if args.before_tests:
+            _hook(args.after_tests, "--after-tests", log)
+    result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took),
+              "runner_commit": runner_commit()}
     if args.agent == "claude":
         result["isolation"] = isolation(run_dir / out_name)
+    gate_log = run_dir / "test-gate" / "gate.log"
+    gate_lines = gate_log.read_text(encoding="utf-8", errors="replace").splitlines() if gate_log.is_file() else []
+    result["gated_runs"] = sum(1 for ln in gate_lines if ln.startswith("before exit "))
+    if args.before_tests and tree is not None:
+        seen = test_runs(tree.commands())
+        result["ungated_test_runs"] = max(0, len(seen) - result["gated_runs"])
+        if result["ungated_test_runs"]:
+            log.write(f"   WARNING: pr {task.pr} run {k}: {result['ungated_test_runs']} test run(s) of the agent did not "
+                      f"go through the test gate (test runs seen: {seen[:8]})\n")
+    warnings = [ln for ln in gate_lines if ln.startswith("WARNING:")]
+    if warnings:
+        result["gate_warnings"] = warnings
+        for ln in warnings:
+            log.write(f"   {ln} (pr {task.pr} run {k}, the agent's test gate)\\n")
+    not_ended = [e for e in left if e.endswith("NOT ENDED: access denied")]
+    if not_ended:
+        result["left_running"] = not_ended
+        log.write(f"   pr {task.pr} run {k} ERRORED: processes the agent left could not be ended\n")
+        result.update({"errored": "processes the agent left running could not be ended", "pass": False})
+        return result
+    if args.agent == "coder":
+        result["sampling"] = applied_sampling(home, marks)
+        if not result["sampling"]["requests"]:
+            log.write(f"   WARNING: pr {task.pr} run {k}: no applied-sampling line in {home / 'logs'} "
+                      f"(the coder's requests are not in the record)\n")
     deaths = _worker_deaths(home, marks) if args.agent == "coder" else []
     if deaths:
         log.write(f"   pr {task.pr} run {k} ERRORED: the inference worker died\n" + "\n".join(deaths[:12]) + "\n")
@@ -2060,7 +2379,70 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     os.replace(run_dir / "report.json.tmp", run_dir / "report.json")
     result.update({"pass": report["pass"], "review_owed": report["review_owed"],
                    "checks": {n: c["pass"] for n, c in report["checks"].items()}})
+    patch = run_dir / "diff.patch"
+    if patch.is_file():
+        result["lost_dots"] = lost_dots(patch.read_text(encoding="utf-8", errors="replace"), parent_text)
     return result
+
+
+_LOST_DOT = re.compile(r"\b([A-Za-z_]\w*) ([A-Za-z_]\w*)\(")
+_NOT_A_NAME = frozenset({"and", "as", "assert", "async", "await", "class", "def", "del", "elif", "else", "except",
+                         "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+                         "raise", "return", "while", "with", "yield", "new", "function", "typeof", "const", "let",
+                         "var", "case", "throw"})
+
+
+def lost_dots(patch: str, parent_text) -> list[str]:
+    """Lost-dot damage in a git *patch*: each `a b(` on an added line of a file whose text at the
+    parent (*parent_text(path)*) has `a.b(` (`self send_error(` where the parent had
+    `self.send_error(`), `a` not a keyword; returned as `<path>: a b(`."""
+    out, path = [], ""
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+            continue
+        if not path or not line.startswith("+") or line.startswith("+++"):
+            continue
+        for m in _LOST_DOT.finditer(line[1:]):
+            a, b = m.group(1), m.group(2)
+            if a not in _NOT_A_NAME and f"{a}.{b}(" in parent_text(path):
+                out.append(f"{path}: {a} {b}(")
+    return out
+
+
+_SAMPLING = re.compile(r"sampling: model=(?P<model>.+?) temperature=(?P<temperature>\S+) top_p=(?P<top_p>\S+) "
+                       r"top_k=(?P<top_k>\S+) repeat_penalty=(?P<repeat_penalty>\S+) \((?P<source>[^)]*)\)")
+
+
+def applied_sampling(home: Path, marks: dict) -> dict:
+    """What the coder's localm servers applied, from the `sampling: model=... temperature=...
+    top_p=... top_k=... repeat_penalty=... (<source>)` debug lines written to *home*/logs after
+    *marks*: {"requests": n, "<key>": {value: count}} for temperature, top_p, top_k,
+    repeat_penalty and source; {"requests": 0} when no such line was written."""
+    out: dict = {"requests": 0}
+    for f, size in _log_marks(home).items():
+        with open(f, "rb") as fh:
+            fh.seek(marks.get(f, 0) if marks.get(f, 0) <= size else 0)
+            text = fh.read().decode("utf-8", errors="replace")
+        for m in _SAMPLING.finditer(text):
+            out["requests"] += 1
+            for key in ("temperature", "top_p", "top_k", "repeat_penalty", "source"):
+                counts = out.setdefault(key, {})
+                counts[m.group(key)] = counts.get(m.group(key), 0) + 1
+    return out
+
+
+def runner_commit() -> str:
+    """The commit of the repository this runner runs from (the localm a coder attempt runs), with
+    ` (changed)` when its tracked files differ from it, "" when git cannot tell."""
+    here = str(Path(__file__).resolve().parent)
+    head = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          creationflags=NO_WINDOW)
+    if head.returncode != 0:
+        return ""
+    dirty = subprocess.run(["git", "-C", here, *GIT_QUIET, "diff", "--quiet", "HEAD"], capture_output=True,
+                           creationflags=NO_WINDOW).returncode
+    return head.stdout.strip() + (" (changed)" if dirty else "")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2152,6 +2534,7 @@ def main(argv: list[str] | None = None) -> int:
             e["runs"] = sorted(e.get("runs", []), key=lambda r: r.get("run", 0))
             judged = [r for r in e["runs"] if not {"leaked", "error", "errored"} & set(r)]
             e.update({"judged": len(judged), "passed": sum(1 for r in judged if r.get("pass")),
+                      "hidden_passed": sum(1 for r in judged if (r.get("checks") or {}).get("hidden") is True),
                       "review_owed": sum(1 for r in judged if r.get("review_owed")),
                       "failed": sum(1 for r in judged if not r.get("pass") and not r.get("review_owed")),
                       "leaked": sum(1 for r in e["runs"] if "leaked" in r),

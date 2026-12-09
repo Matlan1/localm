@@ -115,7 +115,9 @@ class Agent(
     name:
         Display name (shown in the terminal and sub-agent logs).
     max_turns:
-        Hard cap on LLM calls per task to prevent infinite loops.
+        The turn limit: the most LLM calls one task makes before the run asks
+        the user for more turns (``turn_limit_asker``, or the terminal of an
+        interactive run) or, with nobody to ask, ends. 0 is no limit.
     verbose:
         Print full tool outputs (not just summaries).
     auto_approve:
@@ -185,7 +187,18 @@ class Agent(
         self.backend        = backend
         self.cwd            = cwd
         self.name           = name
-        self.max_turns      = max_turns
+        from ..turn_limit import validate_max_turns
+        self.max_turns      = max_turns = validate_max_turns(max_turns)
+        # The running task's turn limit, None for none: max_turns when a task
+        # starts, raised when the user gives the task more turns.
+        self._task_turn_cap = max_turns or None
+        # Asks the user for more turns when a non-interactive run of this
+        # agent reaches its turn limit (see turn_limit.py); None: nobody to ask.
+        self.turn_limit_asker: Any = None
+        # Who is told how to raise the limit when a run ends at it with nobody
+        # asked (turn_limit.raise_hint); a sub-agent always tells its parent.
+        from ..turn_limit import FOR_USER
+        self.turn_limit_reader: str = FOR_USER
         self.verbose        = verbose
         self._auto_approve  = auto_approve
         self.always_confirm = always_confirm or set()
@@ -285,8 +298,11 @@ class Agent(
         # this command and iteration cap.
         self.goal_cmd: Optional[str] = None
         self.goal_max_iters: int = 5
-        # Per-task turn budget for uncertainty escalation. None -> 2/3 of max_turns.
-        self.turn_budget    = turn_budget if turn_budget is not None else max(3, (max_turns * 2) // 3)
+        # Per-task turn budget for uncertainty escalation. None -> 2/3 of
+        # max_turns, and no budget when there is no turn limit.
+        if turn_budget is None and max_turns:
+            turn_budget = max(3, (max_turns * 2) // 3)
+        self.turn_budget = turn_budget
         # Structured event sink (GUI/web sessions). Called with a dict per event:
         # token, reasoning, tool_call, tool_result, turn, info. None -> terminal-only
         # display. "reasoning" is a thinking model's reasoning text, kept

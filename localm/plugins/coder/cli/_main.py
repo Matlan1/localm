@@ -183,8 +183,13 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
               help="Start a dedicated server even if a localm is already running "
                    "for this project (by default localcoder attaches to it and "
                    "uses its loaded model, so chat + coder share one model in VRAM).")
-@click.option("--max-turns",        default=None,  type=int,
-              help="Max agent iterations per task [default: 40, or from .localcoder/config.toml].")
+@click.option("--max-turns",        default=None,  type=click.IntRange(min=0),
+              help="Turn limit: the most agent turns one task makes; 0 is no "
+                   "limit [default: 40, or from .localcoder/config.toml]. At the "
+                   "limit the interactive session asks whether to give the task "
+                   "more turns, and so does a one-shot TASK at a terminal unless "
+                   "it runs with --yes (or auto_approve in the project config), "
+                   "--ci or json/jsonl output; a run nobody can ask ends there.")
 @click.option("--temperature",      default=None,  type=float,
               help="Sampling temperature.")
 @click.option("--max-tokens",       default=None,  type=int,
@@ -529,6 +534,9 @@ def main(
     agent.job_host = _job_host(backend, provider, own_server=force_new)
     asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent.job_questions = asks_about_jobs
+    if asks_about_jobs and not yes:
+        from ..turn_limit import ask_on_terminal
+        agent.turn_limit_asker = ask_on_terminal
 
     agent.verify_off = bool(no_verify)
 

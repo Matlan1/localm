@@ -191,7 +191,8 @@ def test_loop_marks_a_user_stop_and_not_a_max_turns_failure(home, tmp_path):
 
     # max_turns is a genuine failure, NOT a user stop -> it still reflects.
     backend2 = _CountingBackend()
-    agent2 = _agent(tmp_path, backend=backend2, max_turns=0)
+    agent2 = _agent(tmp_path, backend=backend2, max_turns=1)
+    agent2._task_turns_left = lambda: False    # the limit is reached before any turn
     agent2._episode_task = "t"
     agent2.run_task("do something")
     assert agent2._last_run_ok is False
@@ -268,16 +269,17 @@ def test_a_stop_after_a_genuine_failure_still_keeps_that_lesson(home, tmp_path):
     """
     box: dict = {}
     backend = _StopMidRunBackend(box)
-    agent = _agent(tmp_path, backend=backend, max_turns=0)
+    agent = _agent(tmp_path, backend=backend, max_turns=3)
     box["agent"] = agent
     agent._episode_task = "fix the failing import"
 
-    agent.run_task("do something")        # max_turns=0: a genuine failure
+    agent._task_turns_left = lambda: False   # run 1 is at its limit before any turn
+    agent.run_task("do something")        # a genuine max_turns failure
     assert agent._last_run_ok is False
     assert agent._user_stopped is False, "max_turns is not a user stop"
     assert agent._had_any_failure is True, "the session-level record must hold it"
 
-    agent.max_turns = 3                   # let the next run actually reach the model
+    del agent._task_turns_left            # let the next run actually reach the model
     agent.continue_task("carry on then")  # run 2: the user stops it
     assert agent._user_stopped is True
     assert agent._last_run_ok is False

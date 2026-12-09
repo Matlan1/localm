@@ -76,8 +76,8 @@ agent and blocks until it finishes or times out. Use it to hand off a
 describable chunk of work rather than driving each step yourself. It needs
 `task` and `cwd` (a real project directory); shell commands inside the
 delegated task are denied by default, since there is no terminal to confirm
-them, unless the call sets `yes: true`. `max_turns` (default 40) and
-`timeout_seconds` (default 900) bound a run that goes wrong.
+them, unless the call sets `yes: true`. `max_turns` (default 40; 0 is no
+turn limit) and `timeout_seconds` (default 900) bound a run that goes wrong.
 
 ## `generate_image`
 
