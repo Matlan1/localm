@@ -15,16 +15,25 @@ class JsonlEventWriter:
     written unchanged (``{"type": ..., ...}``). Writes are serialised, since
     events also arrive from background sub-agent threads. Output is ASCII-only
     JSON, so no terminal encoding can corrupt a line; values that are not JSON
-    types are written as their ``str()``."""
+    types are written as their ``str()``. A ``final`` record is the last line:
+    a record that arrives after it (a sub-agent thread still running when the
+    run ended) is not written, and is logged at debug level."""
 
     def __init__(self, stream: IO[str]) -> None:
         self._stream = stream
         self._lock = threading.Lock()
+        self._closed = False
 
     def write(self, record: dict) -> None:
         line = json.dumps(record, default=str)
         with self._lock:
+            if self._closed:
+                from localm.debuglog import logger
+                logger.debug("jsonl: a %r event after the final line is not written",
+                             record.get("type"))
+                return
             self._stream.write(line + "\n")
             self._stream.flush()
+            self._closed = record.get("type") == "final"
 
     __call__ = write

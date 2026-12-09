@@ -507,8 +507,9 @@ class CoderSession:
         agent is. It is the optional attribution keyword of the confirm-handler
         protocol (coder/confirm.py) and reaches the browser on the event.
         Concurrent sub-agents share this one channel, and a child's own
-        tool_call events are NOT forwarded here (children do not inherit
-        on_event), so the card is the only place that attribution appears.
+        tool_call events are NOT forwarded here (a session's agent does not
+        share its children's events), so the card is the only place that
+        attribution appears.
         """
         from .display import exact_approval_reason, exact_approval_required
         exact = exact_approval_required()

@@ -207,8 +207,9 @@ class _CoderCommand(click.Command):
               type=click.Choice(["text", "json", "jsonl"], case_sensitive=False),
               help="Output format for non-interactive runs: text, json (one "
                    "result object at the end), or jsonl (each agent event as "
-                   "one JSON line on stdout as it happens, then a final line; "
-                   "all other output goes to stderr). Also formats `doctor`.")
+                   "one JSON line on stdout as it happens, a sub-agent's with "
+                   "an \"agent\" key naming it, then a final line; all other "
+                   "output goes to stderr). Also formats `doctor`.")
 @click.option("--mode",             default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
               help=(
@@ -476,6 +477,7 @@ def main(
         # The close-time reflection runs synchronously, so a one-shot process
         # does not exit with it still in flight on a daemon thread.
         agent.reflect_in_background = False
+        agent.share_child_events = True
     agent.job_host = _job_host(backend, provider, own_server=force_new)
     asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent.job_questions = asks_about_jobs
@@ -1427,7 +1429,8 @@ def _build_backend_gated(provider, url, model, api_key, native_tools, port,
                                     "Free it, or choose another with -p/--port.")
                         sys.exit(2 if ci else 1)
 
-                cmd = [sys.executable, "-m", "localm", "gui", "--no-browser", "--api-mode"]
+                from localm import selfcmd
+                cmd = selfcmd.argv("gui", "--no-browser", "--api-mode")
                 if model:
                     cmd.append(model)
                     cmd.extend(["--context-reserve",

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from localm import livefeed as _livefeed
+from localm import selfcmd
 from localm.model_manager import PROGRESS_SENTINEL
 
 # Bound on the replay backlog and on each subscriber's queue.
@@ -1394,7 +1395,7 @@ class JobManager:
         job = Job(
             id=uuid.uuid4().hex[:12],
             kind=kind,
-            argv=[sys.executable, "-X", "utf8", "-m", "localm", *cli_args],
+            argv=selfcmd.argv(*cli_args, flags=("-X", "utf8")),
             result=result_path,
             owner=owner,
             label=host_label,

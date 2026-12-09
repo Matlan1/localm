@@ -25,6 +25,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env
 from tests.test_setup_gpu_detect import _bash, _mark_executable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -278,7 +279,7 @@ def test_no_display_is_refused_before_any_uv_install(tmp_path):
                          env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     out = raw.stdout.decode("utf-8", "replace")
     if "Darwin" in subprocess.run([_bash(), "-c", "uname -s"], capture_output=True,
-                                  text=True).stdout:
+                                  text=True, env=bash_env()).stdout:
         pytest.skip("macOS needs no DISPLAY")
     assert raw.returncode == 1, out
     assert "No graphical display was found" in out
