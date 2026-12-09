@@ -51,12 +51,14 @@ embedding it had. Only `--yes` without `--embed`, or an answered yes, drops them
 An add reports what it left out apart from what failed. A file with no text to
 index (binary data such as audio or compiled kernels, a format localm does not
 read, an empty file) is **skipped**: the result counts it under skipped, by reason
-("200 binary or unsupported format (.opus)", "80 empty file"). A folder walk also
-skips the usual tool folders (`.git`, `.venv`, `node_modules`, `__pycache__`,
-`dist`, `build` and the like) without listing them, and does not enter program
-runtime folders below the folder you picked (localm's `localm_llama_runtime`, the
-`runtimes` folder of a localm data directory, a Python environment's
-`site-packages`); each of those is listed once, as "runtime folder not searched".
+("200 binary or unsupported format (.opus)", "80 empty file"). Below the folder you
+picked, a folder walk does not enter the usual tool folders (`.git`, `.venv`,
+`node_modules`, `__pycache__`, `dist`, `build` and the like), counted by kind
+("3 __pycache__ folder (not searched)"), or program runtime folders (localm's
+`localm_llama_runtime`, the `runtimes` folder of a localm data directory, a Python
+environment's `site-packages`), each listed once as "runtime folder not searched".
+Only folders below the one you picked are matched: a folder you pick inside one
+named `build` or `dist` is indexed.
 A file that could not be read or parsed (a corrupt document, a permission error)
 is **failed** and listed with its error. `localm rag add` and `localm rag repair`
 exit 1 when any file failed and 0 when files were only skipped, so a script can

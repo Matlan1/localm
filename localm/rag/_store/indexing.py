@@ -47,15 +47,26 @@ def _is_runtime_dir(path: str, name: str) -> bool:
         return True
     if name != "runtimes":
         return False
-    try:
-        return any(os.path.isdir(os.path.join(path, r)) for r in _HOME_RUNTIMES)
-    except OSError:
-        return False
+    for r in _HOME_RUNTIMES:
+        sub = os.path.join(path, r)
+        try:
+            if _stat.S_ISDIR(os.stat(sub).st_mode):
+                return True
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            _log.debug("rag: could not check %s for a localm runtime: %s", sub, exc)
+    return False
 
 
 def runtime_dir_reason(path) -> str:
     """The ``not_indexed`` reason for a runtime folder a walk did not enter."""
     return f"runtime folder not searched: {path}"
+
+
+def skip_dir_reason(name: str) -> str:
+    """The ``not_indexed`` reason for a ``_SKIP_DIRS`` folder a walk did not enter."""
+    return f"{name} folder (not searched)"
 
 
 # Cap the folder-walk recursion depth, bounding a pathological directory cycle.
@@ -75,15 +86,16 @@ def _is_file_or_dir(p) -> bool:
 
 
 def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
-                on_runtime_dir: Optional[Callable[[Path], None]] = None):
+                on_pruned_dir: Optional[Callable[[Path, str], None]] = None):
     """Yield files under *root* without following linked DIRECTORIES, bounded by
     depth and a visited-realpath set.
 
     Never descends into a linked directory (junction OR bind-mount OR symlink)
     and refuses to revisit a resolved directory, so no directory cycle can hang
     indexing. ``_SKIP_DIRS`` and runtime folders (``_is_runtime_dir``) below
-    *root* are pruned during descent; *on_runtime_dir*, when given, is called
-    with each pruned runtime folder.
+    *root* are pruned during descent; *root* itself and its parents are never
+    matched against them. *on_pruned_dir*, when given, is called with each
+    pruned folder and its ``not_indexed`` reason.
 
     A linked FILE **is** yielded. Confinement (a link escaping an allowed root)
     is enforced by ``_expand``'s confine loop, not here."""
@@ -128,10 +140,12 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
                     continue
                 if e.is_dir(follow_symlinks=False):
                     if e.name in _SKIP_DIRS:
-                        continue                   # prune .git/node_modules/etc.
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), skip_dir_reason(e.name))
+                        continue
                     if _is_runtime_dir(e.path, e.name):
-                        if on_runtime_dir is not None:
-                            on_runtime_dir(Path(e.path))
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), runtime_dir_reason(e.path))
                         continue
                     stack.append((Path(e.path), depth + 1))
                 elif e.is_file(follow_symlinks=False):
@@ -160,7 +174,7 @@ class _CollectionIndexing:
         are dropped; other explicit picks are unfiltered.
 
         A file a folder walk leaves out for its binary, media or model-weight
-        extension, and a runtime folder it does not enter, is appended to
+        extension, and a skipped or runtime folder it does not enter, is appended to
         *not_indexed*, when given, as ``{"path", "reason"}``. A secret file is
         left out without a record."""
         out: list[Path] = []
@@ -172,11 +186,11 @@ class _CollectionIndexing:
                 # _walk_files (NOT rglob): it bounds directory-link loops, branches
                 # on the resolved type of a link, and prunes _SKIP_DIRS during
                 # descent.
-                pruned: list[Path] = []
-                for f in sorted(_walk_files(p, on_runtime_dir=pruned.append)):
+                pruned: list[tuple[Path, str]] = []
+                for f in sorted(_walk_files(
+                        p, on_pruned_dir=lambda d, why, _p=pruned: _p.append((d, why)))):
                     if (f.suffix.lower() not in BLACKLISTED_SUFFIXES
-                            and not is_secret_index_name(f.name)
-                            and not any(part in _SKIP_DIRS for part in f.parts)):
+                            and not is_secret_index_name(f.name)):
                         out.append(resolve_keeping_mapped_drive(f))
                     elif (not_indexed is not None
                             and f.suffix.lower() in UNINDEXABLE_SUFFIXES
@@ -185,9 +199,8 @@ class _CollectionIndexing:
                             "path": str(f),
                             "reason": binary_skip_reason(f.suffix.lower())})
                 if not_indexed is not None:
-                    for d in sorted(pruned):
-                        not_indexed.append({"path": str(d),
-                                            "reason": runtime_dir_reason(d)})
+                    for d, why in sorted(pruned):
+                        not_indexed.append({"path": str(d), "reason": why})
         # de-dup, keep order
         seen: set = set()
         deduped = [p for p in out if not (p in seen or seen.add(p))]

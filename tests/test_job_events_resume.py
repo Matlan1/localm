@@ -178,3 +178,20 @@ def test_push_hands_each_event_to_subscribers_while_holding_the_lock():
     job.push({"type": "line", "text": "b"})
     assert held == [(True, (1, {"type": "line", "text": "a"})),
                     (True, (2, {"type": "line", "text": "b"}))]
+
+
+@pytest.mark.parametrize("numbered", [True, False])
+def test_a_full_history_and_a_frame_fit_a_new_subscriber(monkeypatch, numbered):
+    monkeypatch.setattr(jm, "_HISTORY_MAX", 5)
+    job = Job(id="j", kind="test", argv=[])
+    for i in range(8):
+        job.push({"type": "line", "text": f"line {i}"})
+    job.push({"type": jm.FRAME_EVENT, "mime": "image/png", "data": "AA=="})
+    assert len(job._history) == 5
+
+    async def preload():
+        q = job.subscribe_numbered() if numbered else job.subscribe()
+        return q.qsize()
+
+    assert asyncio.run(preload()) == 6
+    assert job.subscriber_count == 1

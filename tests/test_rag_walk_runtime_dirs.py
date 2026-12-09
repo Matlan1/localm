@@ -90,6 +90,51 @@ def test_each_runtime_folder_name_is_pruned(tmp_path, name):
     (d / name / "inner" / "x.txt").write_text("x", encoding="utf-8")
     (d / "keep.txt").write_text("keep", encoding="utf-8")
     pruned = []
-    files = sorted(p.name for p in _walk_files(d, on_runtime_dir=pruned.append))
+    files = sorted(p.name for p in _walk_files(
+        d, on_pruned_dir=lambda p, why: pruned.append((p, why))))
     assert files == ["keep.txt"]
-    assert pruned == [d / name]
+    assert pruned == [(d / name, f"runtime folder not searched: {d / name}")]
+
+
+def test_a_picked_folder_under_a_build_folder_is_indexed(tmp_path):
+    """A skip-folder name above the picked folder does not drop its files."""
+    root = tmp_path / "work" / "build" / "proj"
+    (root / "node_modules").mkdir(parents=True)
+    (root / "notes.md").write_text("# Notes\n\nalpha turbine gearbox", encoding="utf-8")
+    (root / "node_modules" / "x.md").write_text("# X\n\nvendored", encoding="utf-8")
+    res = _coll(tmp_path).add_paths([root])
+    assert res["added"] == 1
+    assert res["not_indexed"] == [{"path": str(root / "node_modules"),
+                                   "reason": "node_modules folder (not searched)"}]
+
+
+def test_every_skipped_folder_kind_is_counted_in_the_summary(tmp_path):
+    root = tmp_path / "repo"
+    for name in (".git", "a/__pycache__", "b/__pycache__", "c/__pycache__"):
+        (root / name).mkdir(parents=True)
+        (root / name / "x.txt").write_text("x", encoding="utf-8")
+    (root / "readme.md").write_text("# Readme\n\nalpha", encoding="utf-8")
+    res = _coll(tmp_path).add_paths([root])
+    assert res["added"] == 1
+    assert not_indexed_summary(res["not_indexed"]) == [
+        "3 __pycache__ folder (not searched)", "1 .git folder (not searched)"]
+
+
+def test_a_runtimes_folder_that_cannot_be_read_is_logged_and_searched(tmp_path, monkeypatch, caplog):
+    import logging
+
+    from localm.rag._store import indexing
+    real_stat = os.stat
+
+    def stat(path, *a, **kw):
+        if os.path.basename(str(path)) in ("sdcpp", "koboldcpp"):
+            raise PermissionError(13, "Access is denied", str(path))
+        return real_stat(path, *a, **kw)
+
+    monkeypatch.setattr(indexing.os, "stat", stat)
+    d = tmp_path / "runtimes"
+    d.mkdir()
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        assert indexing._is_runtime_dir(str(d), "runtimes") is False
+    logged = [r.getMessage() for r in caplog.records]
+    assert any("could not check" in m and "sdcpp" in m for m in logged), logged

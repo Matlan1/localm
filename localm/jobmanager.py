@@ -30,7 +30,7 @@ from localm import livefeed as _livefeed
 from localm import selfcmd
 from localm.model_manager import PROGRESS_SENTINEL
 
-# Bound on the replay backlog and on each subscriber's queue.
+# Bound on the replay backlog; a subscriber's queue holds it plus the latest frame.
 _HISTORY_MAX = 10_000
 
 #: Event type carrying one live-view frame. Only the most recent is kept.
@@ -315,7 +315,7 @@ class Job:
         event push() fans out from here on. Call unsubscribe() when the
         connection closes, or the subscriber leaks for the job's lifetime."""
         loop = asyncio.get_running_loop()
-        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX)
+        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX + 1)
         with self._sub_lock:
             backlog = list(self._history)
             if self._last_frame is not None:
@@ -337,7 +337,7 @@ class Job:
         subscriber that falls ``_HISTORY_MAX`` events behind loses the oldest
         queued ones: a gap in ``seq`` is how a reader sees either loss."""
         loop = asyncio.get_running_loop()
-        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX)
+        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX + 1)
         with self._sub_lock:
             if self.renumbered or after > self._seq:
                 after = 0
