@@ -57,7 +57,7 @@ def test_the_token_warning_becomes_localms_own_line(hub_log):
     _server_says(f"auth; {_UNAUTH}")
     assert hub_log == [hf_output.TOKEN_NOTE]
     assert "localm config hf_token" in hf_output.TOKEN_NOTE
-    assert "Settings > Models > Hugging Face API token" in hf_output.TOKEN_NOTE
+    assert "Settings > Model > Hugging Face API token." in hf_output.TOKEN_NOTE
 
 
 @pytest.mark.parametrize("warning", [

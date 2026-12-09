@@ -20,8 +20,8 @@ _SERVER_WARNING_FUNC = "_warn_on_warning_headers"
 
 TOKEN_NOTE = (
     "Downloading from Hugging Face without a token. That works; a free Hugging Face "
-    "token gives faster downloads and higher rate limits. Add one in Settings > Models "
-    "> Hugging Face API token, or with:  localm config hf_token <token>")
+    "token gives faster downloads and higher rate limits. Add one in Settings > Model "
+    "> Hugging Face API token. Or run:  localm config hf_token <token>")
 
 _LOCK = threading.Lock()
 
