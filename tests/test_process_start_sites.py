@@ -99,7 +99,7 @@ RECORDED = "localm/procs.py:start:Popen"
 STARTED = {
     "launcher.pyw": 1,
     "localm/media/comfy_client.py": 1,
-    "localm/media/koboldcpp/_proc.py": 3,
+    "localm/media/koboldcpp/_proc.py": 4,
     "localm/media/koboldcpp/runtime.py": 1,
     "localm/plugins/coder/background.py": 1,
     "localm/plugins/coder/mcp.py": 1,

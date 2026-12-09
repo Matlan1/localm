@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Starting and killing the KoboldCpp process so it never outlives localm.
 
-Windows: the process is assigned to a job object created with
-``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``; only localm holds the job handle, so the
-process (and anything it started) is killed when localm exits for any reason,
-and :func:`kill` terminates the whole job. POSIX: the process leads its own
-session, and a small watcher process kills that session when localm's PID goes
-away. Only the process localm started is ever signalled.
+A small watcher process ends the server once localm's process is gone, for any
+reason. Windows: the watcher opens the server, waits on localm's process and
+the server, and when localm's ends first while the server runs, stops the
+server and everything it started (taskkill /T). POSIX:
+the process leads its own session, and the watcher kills that session when
+localm's PID goes away. :func:`kill` stops the server and its descendants. Only
+the process localm started is ever signalled.
 """
 
 from __future__ import annotations
@@ -46,15 +47,47 @@ while group_alive():
     time.sleep(1.0)
 """
 
+# Windows: argv is localm's pid, the server's pid and the taskkill program. The
+# watcher opens the server, then localm's process, waits on both, and when
+# localm's ends first and the server still runs, stops the server's whole tree.
+# It exits when the server cannot be opened. See
+# test_the_watcher_kills_the_server_when_localm_is_killed.
+_WIN_WATCHER = r"""
+import ctypes, signal, subprocess, sys
+from ctypes import wintypes
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+k32.OpenProcess.restype = wintypes.HANDLE
+k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+k32.WaitForMultipleObjects.restype = wintypes.DWORD
+k32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+                                       wintypes.BOOL, wintypes.DWORD]
+k32.WaitForSingleObject.restype = wintypes.DWORD
+k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+parent, child, taskkill = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
+SYNCHRONIZE, QUERY_LIMITED = 0x00100000, 0x1000
+server = k32.OpenProcess(SYNCHRONIZE | QUERY_LIMITED, False, child)
+if not server:
+    sys.exit(0)
+owner = k32.OpenProcess(SYNCHRONIZE, False, parent)
+first = 0
+if owner:
+    both = (wintypes.HANDLE * 2)(owner, server)
+    first = k32.WaitForMultipleObjects(2, both, False, 0xFFFFFFFF)
+if first != 1 and k32.WaitForSingleObject(server, 0) != 0:
+    subprocess.run([taskkill, "/F", "/T", "/PID", str(child)], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60,
+                   creationflags=0x08000000)
+"""
+
 
 class ManagedProcess:
     """A started KoboldCpp process and what is needed to kill exactly it.
     ``pgid`` is the process group localm created for it (POSIX), or None."""
 
-    def __init__(self, proc: subprocess.Popen, job=None, watcher=None,
+    def __init__(self, proc: subprocess.Popen, watcher=None,
                  pgid: Optional[int] = None) -> None:
         self.proc = proc
-        self._job = job
         self._watcher = watcher
         self.pgid = pgid
 
@@ -66,57 +99,6 @@ class ManagedProcess:
         return self.proc.poll()
 
 
-def _win_job_for(proc: subprocess.Popen):
-    """A kill-on-close job object holding *proc*, or None when it cannot be
-    created (the process then still dies through :func:`kill`, but not when
-    localm is killed outright)."""
-    import ctypes
-    from ctypes import wintypes
-
-    class _BASIC(ctypes.Structure):
-        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
-                    ("PerJobUserTimeLimit", ctypes.c_int64),
-                    ("LimitFlags", wintypes.DWORD),
-                    ("MinimumWorkingSetSize", ctypes.c_size_t),
-                    ("MaximumWorkingSetSize", ctypes.c_size_t),
-                    ("ActiveProcessLimit", wintypes.DWORD),
-                    ("Affinity", ctypes.c_size_t),
-                    ("PriorityClass", wintypes.DWORD),
-                    ("SchedulingClass", wintypes.DWORD)]
-
-    class _IO(ctypes.Structure):
-        _fields_ = [(n, ctypes.c_uint64) for n in (
-            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
-            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
-
-    class _EXTENDED(ctypes.Structure):
-        _fields_ = [("BasicLimitInformation", _BASIC),
-                    ("IoInfo", _IO),
-                    ("ProcessMemoryLimit", ctypes.c_size_t),
-                    ("JobMemoryLimit", ctypes.c_size_t),
-                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-    kernel32.SetInformationJobObject.argtypes = [
-        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        return None
-    info = _EXTENDED()
-    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-    ok = kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
-    if ok and kernel32.AssignProcessToJobObject(
-            job, int(proc._handle)):  # pyright: ignore[reportAttributeAccessIssue]
-        return job
-    kernel32.CloseHandle(job)
-    return None
-
-
 def start(argv: list, *, cwd: str, env: dict) -> ManagedProcess:
     """Start *argv* with stdout and stderr merged into one text pipe, tied to
     localm's lifetime as described in the module docstring."""
@@ -126,16 +108,25 @@ def start(argv: list, *, cwd: str, env: dict) -> ManagedProcess:
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
         proc = procs.start(argv, purpose="koboldcpp", **kwargs)
-        job = None
-        try:
-            job = _win_job_for(proc)
-        except (OSError, AttributeError, ValueError):
-            job = None
-        if job is None:
+        from localm import sysprog
+        taskkill = sysprog.find("taskkill")
+        watcher = None
+        why = "taskkill was not found"
+        if taskkill:
+            try:
+                watcher = procs.start(
+                    [sys.executable, "-I", "-c", _WIN_WATCHER, str(os.getpid()), str(proc.pid),
+                     taskkill],
+                    purpose="koboldcpp watcher", stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+            except OSError as e:
+                why = str(e)
+        if watcher is None:
             from localm.debuglog import logger
-            logger.warning("koboldcpp: could not tie pid %s to a kill-on-close job; it is "
-                           "stopped with localm's normal shutdown only", proc.pid)
-        return ManagedProcess(proc, job=job)
+            logger.warning("koboldcpp: could not start the exit watcher for pid %s (%s); it is "
+                           "stopped with localm's normal shutdown only", proc.pid, why)
+        return ManagedProcess(proc, watcher=watcher)
     kwargs["start_new_session"] = True
     proc = procs.start(argv, purpose="koboldcpp", **kwargs)
     watcher = None
@@ -159,18 +150,6 @@ def kill(mp: ManagedProcess, *, grace: float = 5.0) -> None:
     test_stop_kills_what_the_server_started."""
     proc = mp.proc
     if sys.platform == "win32":
-        if mp._job is not None:
-            try:
-                import ctypes
-                from ctypes import wintypes
-                kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # pyright: ignore[reportAttributeAccessIssue]
-                kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-                kernel32.TerminateJobObject(mp._job, 1)
-                kernel32.CloseHandle(mp._job)
-            except OSError:
-                pass
-            mp._job = None
         if proc.poll() is None:
             from localm import sysprog
             taskkill = sysprog.find("taskkill")

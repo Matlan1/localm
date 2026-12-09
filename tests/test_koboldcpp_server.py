@@ -419,20 +419,49 @@ def _start_parent(tmp_path, **popen_kw):
     return parent, info
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="kill-on-close job objects are Windows")
-def test_the_job_object_kills_the_server_when_localm_is_killed(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_kills_the_server_when_localm_is_killed(tmp_path):
     parent, info = _start_parent(tmp_path)
     try:
-        assert _pid_alive(info["child"])
+        assert _pid_alive(info["child"]) and info["watcher"]
         parent.kill()
         parent.wait(10)
-        assert _wait_dead(info["child"])
+        assert _wait_dead(info["child"], 30)
+        assert _wait_dead(info["watcher"], 30)
     finally:
         import psutil
-        try:
-            psutil.Process(info["child"]).kill()
-        except psutil.NoSuchProcess:
-            pass
+        for pid in (info["child"], info["watcher"]):
+            try:
+                psutil.Process(pid).kill()
+            except (psutil.NoSuchProcess, TypeError):
+                pass
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_ends_with_the_server_and_leaves_localm_alone(tmp_path):
+    parent, info = _start_parent(tmp_path)
+    try:
+        import psutil
+        psutil.Process(info["child"]).kill()
+        assert _wait_dead(info["watcher"], 30)
+        assert parent.poll() is None
+    finally:
+        parent.kill()
+        parent.wait(10)
+
+
+def test_no_windows_job_objects_anywhere():
+    root = Path(__file__).resolve().parent.parent
+    banned = ("CreateJobObject", "AssignProcessToJobObject", "TerminateJobObject",
+              "SetInformationJobObject", "QueryInformationJobObject")
+    hits = []
+    for top in ("localm", "scripts", "tests"):
+        for path in (root / top).rglob("*.py"):
+            if path.resolve() == Path(__file__).resolve():
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            hits += [f"{path.relative_to(root)}: {name}" for name in banned if name in text]
+    assert hits == []
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the exit watcher is POSIX")
