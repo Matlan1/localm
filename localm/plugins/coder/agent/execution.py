@@ -1978,8 +1978,8 @@ class _ExecutionMixin:
                 return True
         except Exception:
             from localm.debuglog import logger
-            logger.warning("coder: the network mode could not be read; %s runs "
-                           "on its own", call.name, exc_info=True)
+            logger.warning("coder: the network mode could not be read; %s is "
+                           "treated as a call that may ask", call.name, exc_info=True)
             return True
         return (getattr(self, "_untrusted_in_context", False) is True
                 or (isinstance(call, ToolCall) and call.lenient)

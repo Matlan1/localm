@@ -1385,7 +1385,7 @@ class Agent(
 
     detached = False
 
-    # Defaults for an Agent built without __init__; __init__ sets its own.
+    # Class defaults, used by an Agent built without __init__.
     _asks_open = 0
     _asks_lock = threading.Lock()
 

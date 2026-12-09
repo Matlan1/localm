@@ -76,10 +76,10 @@ _CHANNEL_LOCKS_GUARD = threading.Lock()
 
 
 def _confirm_channel_lock(parent: Any) -> threading.RLock:
-    """The lock that serialises terminal prompts across the concurrently
-    running children of *parent*'s run: one per root agent (the agent at the top
-    of *parent*'s ``parent`` chain), so two prompts never share one terminal at
-    once, and separate runs never wait on each other."""
+    """The lock a child of *parent*'s run holds while it prompts at the
+    terminal: one per root agent (the agent at the top of *parent*'s ``parent``
+    chain). Children of one run prompt one at a time; separate runs each have
+    their own lock."""
     root = parent
     while getattr(root, "parent", None) is not None:
         root = root.parent

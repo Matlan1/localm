@@ -106,13 +106,27 @@ def _log(msg: str) -> None:
 
 
 _progress_sink: Optional[Callable[[str], None]] = None
+_thread_progress = threading.local()
+
+
+@contextlib.contextmanager
+def progress_to(sink: Callable[[str], None]):
+    """Within the block, ``report_progress`` on this thread calls *sink*
+    instead of notifying the client about the tool call being handled."""
+    before = getattr(_thread_progress, "sink", None)
+    _thread_progress.sink = sink
+    try:
+        yield
+    finally:
+        _thread_progress.sink = before
 
 
 def report_progress(text: str) -> None:
     """Report *text* (what the tool call being handled is doing) to the
     client as an MCP progress notification, when the call asked for progress.
-    No-op otherwise. Callable from any thread; never raises."""
-    sink = _progress_sink
+    No-op otherwise. On a thread inside ``progress_to``, calls that block's
+    sink instead. Callable from any thread; never raises."""
+    sink = getattr(_thread_progress, "sink", None) or _progress_sink
     if sink is None:
         return
     try:
@@ -1521,25 +1535,33 @@ class MCPStdioServer:
 
 
 def _private_stdin():
-    """The protocol's input: a non-inheritable copy of stdin, with the
-    process's own stdin (fd 0, and the standard input handle on Windows)
-    pointed at the null device. A child process (a model worker, a coder
-    tool's command) then inherits the null device, never the protocol pipe:
-    on Windows a child that inherits a pipe another thread is reading from
-    hangs at startup until that read returns. Returns ``sys.stdin`` itself,
-    with a warning, when it has no file descriptor to copy."""
+    """The protocol's input: a non-inheritable copy of stdin. The process's
+    own stdin (fd 0, and the standard input handle on Windows) is pointed at
+    an empty pipe that reads as end of input and is not a terminal, so a child
+    process (a model worker, a coder tool's command) never inherits the
+    protocol pipe. Returns ``sys.stdin`` itself, with a warning, when stdin is
+    not file descriptor 0 or cannot be copied or replaced. Never raises."""
     import os
     try:
-        fd = os.dup(sys.stdin.fileno())
+        if sys.stdin.fileno() != 0:
+            raise ValueError("stdin is not file descriptor 0")
+        fd = os.dup(0)
     except (AttributeError, OSError, ValueError) as e:
         _log(f"warning: stdin could not be copied ({e}); a child process started "
              "while the server waits for input may hang until the next message")
         return sys.stdin
-    null = os.open(os.devnull, os.O_RDONLY)
     try:
-        os.dup2(null, 0)
-    finally:
-        os.close(null)
+        empty, writer = os.pipe()
+        os.close(writer)
+        try:
+            os.dup2(empty, 0)
+        finally:
+            os.close(empty)
+    except OSError as e:
+        os.close(fd)
+        _log(f"warning: stdin could not be replaced ({e}); a child process started "
+             "while the server waits for input may hang until the next message")
+        return sys.stdin
     return open(fd, encoding=getattr(sys.stdin, "encoding", None) or "utf-8",
                 errors="replace")
 
@@ -1567,8 +1589,8 @@ def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
     sys.stdout = sys.stderr
     from localm.vram import register_embedder_evictor
     unregister_evictor = register_embedder_evictor(engines.evict_for_embedder)
-    protocol_in = _private_stdin()
     try:
+        protocol_in = _private_stdin()
         server.run_stdio(stdin=protocol_in, stdout=protocol_out)
     finally:
         _run_shutdown_hooks()

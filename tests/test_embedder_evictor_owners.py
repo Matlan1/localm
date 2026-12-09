@@ -251,6 +251,7 @@ def test_serve_stdio_registers_its_engine_cache_for_the_run(monkeypatch):
     monkeypatch.setattr(server.MCPStdioServer, "run_stdio", _run)
     monkeypatch.setattr(server, "_redirect_consoles_to_stderr", lambda: None)
     monkeypatch.setattr(server, "build_tools", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_private_stdin", lambda: None)
     server.serve_stdio(model="chat-a")
 
     assert len(seen["evictors"]) == 1
@@ -385,6 +386,7 @@ def test_serve_stdio_unregisters_when_the_run_raises(monkeypatch):
     monkeypatch.setattr(server.MCPStdioServer, "run_stdio", _run)
     monkeypatch.setattr(server, "_redirect_consoles_to_stderr", lambda: None)
     monkeypatch.setattr(server, "build_tools", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_private_stdin", lambda: None)
     with pytest.raises(RuntimeError, match="protocol stream broke"):
         server.serve_stdio(model="chat-a")
 

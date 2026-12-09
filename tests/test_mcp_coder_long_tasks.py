@@ -270,3 +270,119 @@ def test_start_coder_task_returns_before_the_model_is_loaded(tmp_path, monkeypat
         release.set()
     done = _text(_call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20}))
     assert f"Coder task {task_id}: done" in done and "finished" in done, done
+
+
+def _slow_load(monkeypatch):
+    """Patch EngineCache.get to hold each load until the returned *release* is
+    set; *loading* is set once a load has begun."""
+    from localm.plugins.mcpserver.server import EngineCache
+    real_get = EngineCache.get
+    loading, release = threading.Event(), threading.Event()
+
+    def slow_get(self, requested):
+        loading.set()
+        release.wait(20)
+        return real_get(self, requested)
+
+    monkeypatch.setattr(EngineCache, "get", slow_get)
+    return loading, release
+
+
+def test_a_task_cancelled_while_its_model_loads_ends_before_it_starts(
+        tmp_path, monkeypatch, no_project_scan):
+    loading, release = _slow_load(monkeypatch)
+    server, engines = _coder_server(_scripted_engine_factory(["finished"]))
+    try:
+        task_id = _started_id(_call(server, "start_coder_task",
+                                    {"task": "t", "cwd": str(_project(tmp_path))}))
+        assert loading.wait(10)
+        reply = _text(_call(server, "cancel_coder_task", {"task_id": task_id}))
+        assert "still loading" in reply, reply
+    finally:
+        release.set()
+    done = _call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20})
+    assert f"Coder task {task_id}: cancelled" in _text(done), _text(done)
+    assert "cancelled by the caller before it started" in _text(done)
+    assert engines._engines["stub-model"].calls == []
+
+
+def test_a_task_whose_cancel_cleanup_raises_still_ends(tmp_path, monkeypatch,
+                                                       no_project_scan):
+    from localm.plugins.coder import runner as coder_runner
+
+    def broken_finish(agent):
+        raise RuntimeError("cleanup broke")
+
+    monkeypatch.setattr(coder_runner, "finish_agent", broken_finish)
+    loading, release = _slow_load(monkeypatch)
+    server, _ = _coder_server(_scripted_engine_factory(["finished"]))
+    try:
+        task_id = _started_id(_call(server, "start_coder_task",
+                                    {"task": "t", "cwd": str(_project(tmp_path))}))
+        assert loading.wait(10)
+        _call(server, "cancel_coder_task", {"task_id": task_id})
+    finally:
+        release.set()
+    done = _call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20})
+    assert done["isError"] is True
+    assert f"Coder task {task_id}: cancelled" in _text(done), _text(done)
+    assert "cleanup broke" in _text(done)
+
+
+def test_a_background_load_reports_to_its_task_not_to_the_open_call(
+        tmp_path, monkeypatch, no_project_scan):
+    import localm.plugins.mcpserver.server as srv
+    from localm.inference.backends.base import LOADING_MODEL_STATUS
+    loading, release = _slow_load(monkeypatch)
+    server, _ = _coder_server(_scripted_engine_factory(["finished"]))
+    task_id = _started_id(_call(server, "start_coder_task",
+                                {"task": "t", "cwd": str(_project(tmp_path))}))
+    assert loading.wait(10)
+    open_call: list[str] = []
+    monkeypatch.setattr(srv, "_progress_sink", open_call.append)
+    release.set()
+    done = _call(server, "coder_task_status", {"task_id": task_id, "wait_seconds": 20})
+    assert f"Coder task {task_id}: done" in _text(done), _text(done)
+    assert LOADING_MODEL_STATUS not in open_call, open_call
+
+
+_STDIN_AFTER = r"""
+import os, sys
+from localm.plugins.mcpserver.server import _private_stdin
+src = _private_stdin()
+print(sys.stdin.isatty(), os.isatty(0), repr(sys.stdin.read()), src is not sys.stdin,
+      flush=True)
+"""
+
+
+def test_the_server_stdin_is_an_empty_input_that_is_not_a_terminal():
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", _STDIN_AFTER],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        out = proc.stdout.readline()
+    finally:
+        proc.stdin.close()
+        proc.wait(30)
+    assert out.split() == ["False", "False", "''", "True"], (out, proc.stderr.read())
+
+
+def test_a_stdin_that_is_not_fd_0_is_left_alone(monkeypatch):
+    import os
+    import sys
+    import localm.plugins.mcpserver.server as srv
+
+    class _Other:
+        encoding = "utf-8"
+
+        def fileno(self):
+            return 7
+
+    other = _Other()
+    replaced: list = []
+    monkeypatch.setattr(sys, "stdin", other)
+    monkeypatch.setattr(os, "dup2", lambda *a: replaced.append(a))
+    assert srv._private_stdin() is other
+    assert replaced == []

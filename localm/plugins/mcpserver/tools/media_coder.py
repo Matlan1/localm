@@ -269,6 +269,7 @@ class _CoderJob:
         self._progress = ""
         self._text = ""
         self.is_error = False
+        self._loading = True
 
     def note_progress(self, text: str) -> None:
         with self._lock:
@@ -278,6 +279,12 @@ class _CoderJob:
         """The task's agent, once it is built; its turns count from then on."""
         with self._lock:
             self._agent = agent
+            self._loading = False
+
+    def loading(self) -> bool:
+        """Whether the task is still loading its model."""
+        with self._lock:
+            return self._loading
 
     def finish(self, text: str, is_error: bool) -> None:
         """Record the result and let go of the agent."""
@@ -287,6 +294,7 @@ class _CoderJob:
             if self._agent is not None:
                 self._turns = self._agent.turns
             self._agent = None
+            self._loading = False
             self._ended_at = time.monotonic()
         self.ended.set()
 
@@ -746,15 +754,11 @@ def build(engines: EngineCache, coder_shell: bool = False,
         job = jobs.add(checked.task)
         job.note_progress("loading the model")
 
-        def _work() -> None:
-            try:
+        def _run_job() -> tuple[str, bool]:
+            with _srv.progress_to(job.note_progress):
                 run, error = _load_coder_run(checked)
-            except Exception as e:
-                job.finish(f"coder task failed to start: {e}", True)
-                return
             if error is not None:
-                job.finish(error["content"][0]["text"], True)
-                return
+                return error["content"][0]["text"], True
             if job.cancel.is_set():
                 try:
                     with _quiet_stdout():
@@ -762,13 +766,23 @@ def build(engines: EngineCache, coder_shell: bool = False,
                         coder_runner.finish_agent(run.agent)
                 finally:
                     run.release()
-                job.finish("coder task cancelled by the caller before it started", True)
-                return
+                return "coder task cancelled by the caller before it started", True
             job.attach(run.agent)
             run.agent.report_progress = True
             run.agent.progress_sink = job.note_progress
-            text, is_error = _execute(run, job.cancel)
-            job.finish(text, is_error)
+            return _execute(run, job.cancel)
+
+        def _work() -> None:
+            text, is_error = "coder task ended without a result", True
+            try:
+                text, is_error = _run_job()
+            except BaseException as e:
+                _srv._log(f"coder task {job.id} failed: {e!r}")
+                text, is_error = f"coder task failed: {e}", True
+                if not isinstance(e, Exception):
+                    raise
+            finally:
+                job.finish(text, is_error)
 
         try:
             threading.Thread(target=_work, name=f"coder-job-{job.id}",
@@ -818,6 +832,11 @@ def build(engines: EngineCache, coder_shell: bool = False,
             return _text_result(f"Coder task {task_id} has already ended.\n\n"
                                 + job.report(), is_error=job.is_error)
         job.cancel.set()
+        if job.loading():
+            return _text_result(
+                f"Coder task {task_id} is being cancelled. Its model is still "
+                "loading: the task ends once the load has finished, before any "
+                "tool call runs. coder_task_status reports when it has ended.")
         return _text_result(
             f"Coder task {task_id} is being cancelled: no further tool call runs. "
             "coder_task_status reports when it has ended.")
@@ -929,8 +948,9 @@ def build(engines: EngineCache, coder_shell: bool = False,
         "cancel_coder_task": {
             "description": (
                 "Cancel a task started with start_coder_task: no further tool call "
-                "runs and the generation in flight is stopped. coder_task_status "
-                "reports when it has ended and what it did."
+                "runs and the generation in flight is stopped. A task whose model "
+                "is still loading ends once the load has finished. "
+                "coder_task_status reports when it has ended and what it did."
             ),
             "inputSchema": {
                 "type": "object",
