@@ -267,7 +267,10 @@ def on_install() -> str:
 
     try:
         asyncio.get_running_loop()
+        on_loop = True
     except RuntimeError:
+        on_loop = False
+    if not on_loop:
         ok, note = _prefetch(True)
         if not ok:
             raise RuntimeError(note)
