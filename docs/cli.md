@@ -1150,17 +1150,33 @@ TypeScript), `tsconfig.json`, `.nvmrc`, `go.mod` and `Cargo.toml` (`edition`). A
 folder with no such signal gets no language line. Several languages are listed with
 the one with the most source files first.
 
+In a project with parts that have their own build files (`frontend/package.json`,
+`services/api/pyproject.toml`, `native/CMakeLists.txt`), each file gets the language
+and version of the nearest build file above it. The session's first message lists the
+parts ("Project parts: frontend/ TypeScript 5.6 (target ES2022, Node 22); services/api/
+Python 3.14 or newer."), and the first `read_file`, `write_file` or edit of a file in a
+part whose languages differ from the project folder's ends with a short note such as
+`[frontend/: TypeScript 5.6 (target ES2022, Node 22)]`, once per part until the
+conversation is compacted. A file with no build file above it gets no language. The
+syntax check uses the file's own version, and `run_tests path=frontend` runs that
+part's runner in that folder.
+
 Set it yourself with `--language` (CLI), the Language field in the GUI coder setup
 form, the `language` parameter of the MCP `run_coder_task` tool, or `language =
-"python@3.13"` (a list for several) in `.localcoder/config.toml`. The version is free
-text: the coder ships no version table.
+"python@3.13"` (a list for several) in `.localcoder/config.toml`. One part can be
+corrected on its own: `--language frontend/=typescript@5.6`, the GUI's field for that
+part (it shows what was detected there), `frontend/=typescript@5.6` over MCP, or a
+`[language]` table keyed by folder (`"." = "python@3.13"`, `frontend =
+"typescript@5.6"`). A folder's choice wins over the project-wide one, which wins over
+detection. The version is free text: the coder ships no version table.
 
 The interpreter or compiler comes from this machine: the Windows `py` launcher, PATH,
 the Pythons uv manages, and Pythons installed into localm's home folder. A program
 inside the project folder is never picked up by itself. Name one with `--toolchain
-LANG=PATH`, the GUI's interpreter field (it shows the version it reads), the MCP
+LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
 `toolchains` parameter (needs the server's `--coder-shell`), or a `[toolchains]` table
-in `.localcoder/config.toml` (`python = "/usr/bin/python3.13"`), which is used only
+in `.localcoder/config.toml` (`python = "/usr/bin/python3.13"`, or a
+`[toolchains.frontend]` table for one part), which is used only
 once the project is trusted and otherwise reported as ignored. The version is always
 read from the program itself; a path that does not run or reports another language
 stops the session from starting, with the reason.

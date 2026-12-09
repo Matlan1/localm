@@ -673,6 +673,8 @@
   "coder.setup.languageDetected": "automatisch: {value}",
   "coder.setup.languageDetectedList": "Erkannt: {list}.",
   "coder.setup.languageNoneDetected": "In diesem Ordner wurde keine Sprache erkannt.",
+  "coder.setup.languagePartLabel": "{folder} - erkannt: {detected}",
+  "coder.setup.languageNothing": "nichts",
   "coder.setup.toolchainLabel": "Interpreter oder Compiler",
   "coder.setup.toolchainLabelFor": "Interpreter oder Compiler für {language}",
   "coder.setup.toolchainTitle": "Der Interpreter oder Compiler für die Sprache. Leer nimmt einen auf diesem Rechner installierten. Die Version wird aus dem Programm gelesen.",

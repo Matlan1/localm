@@ -2160,7 +2160,10 @@ async def coder_languages(request: Request, cwd: str = ""):
     """What the coder detects for the project at *cwd* and what is installed,
     for the setup form's language field.
 
-    ``detected``: ``[{"name", "version", "label", "source"}]``, primary first.
+    ``detected``: ``[{"name", "version", "label", "source"}]``, primary first,
+    for the folder itself. ``parts``: ``[{"folder", "detected": [...]}]``,
+    the project's folders with build files of their own, each with what was
+    detected there (the same entries).
     ``installed``: the Pythons on this machine ``[{"language", "version",
     "path", "origin"}]``. ``suggestions``: ``name@version`` values built from
     both. ``missing_python``: the project's Python version when none of it is
@@ -2186,13 +2189,20 @@ async def coder_languages(request: Request, cwd: str = ""):
             from localm.plugins.coder.toolchains import resolve_context
             ctx = resolve_context(root)
             notes.append(f"Language settings: {e}")
-        detected = [{"name": lang.name, "version": lang.version, "label": lang.label(),
-                     "source": lang.source} for lang in ctx.languages()]
+        from localm.plugins.coder.langdetect import detect_languages, find_subprojects
+
+        def _entries(langs):
+            return [{"name": lang.name, "version": lang.version, "label": lang.label(),
+                     "source": lang.source} for lang in langs]
+
+        detected = _entries(detect_languages(root))
+        parts = [{"folder": folder, "detected": _entries(detect_languages(root / folder))}
+                 for folder in find_subprojects(root)]
         pythons = [{"language": "python", "version": tool.version, "path": tool.path,
                     "origin": tool.origin} for tool in installed_pythons()]
         suggestions: list[str] = []
-        for lang in ctx.languages():
-            value = f"{lang.name}@{lang.version}" if lang.version else lang.name
+        for entry in detected + [e for part in parts for e in part["detected"]]:
+            value = f"{entry['name']}@{entry['version']}" if entry["version"] else entry["name"]
             if value not in suggestions:
                 suggestions.append(value)
         for tool in pythons:
@@ -2200,7 +2210,7 @@ async def coder_languages(request: Request, cwd: str = ""):
             if f"python@{short}" not in suggestions:
                 suggestions.append(f"python@{short}")
         missing = missing_python(ctx)
-        return {"authorized": True, "cwd": str(root), "detected": detected,
+        return {"authorized": True, "cwd": str(root), "detected": detected, "parts": parts,
                 "installed": pythons, "suggestions": suggestions,
                 "missing_python": missing,
                 "install_allowed": bool(missing) and python_install_refusal() is None,

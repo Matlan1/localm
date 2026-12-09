@@ -6,8 +6,9 @@ from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from ..pyenv import find_any_python, find_project_python
 from .base import (
@@ -969,7 +970,33 @@ def _is_python_project(cwd: Path) -> bool:
     return False
 
 
+def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:
+    """``(part folder, path relative to it)`` when *path* lies in a part of
+    the project below *cwd* with a build file of its own, else None."""
+    if not path or path in (".", "./"):
+        return None
+    from ..langdetect import manifest_root
+    base = cwd.resolve()
+    target = (base / path).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        return None
+    folder = target if target.is_dir() else target.parent
+    root = manifest_root(folder, base)
+    if root is None or root == base:
+        return None
+    rel = target.relative_to(root).as_posix()
+    return root, ("." if rel in ("", ".") else rel)
+
+
 def _no_runner_message(cwd: Path) -> str:
+    from ..langdetect import find_subprojects
+    parts = find_subprojects(cwd)
+    if parts:
+        return ("No test runner was recognised in the project folder itself. Its parts "
+                "with their own build files: " + ", ".join(f"{p}/" for p in parts[:12])
+                + ". Run one part's tests with run_tests path=<part>.")
     return ("No test runner was recognised for this project (looked for Cargo.toml, "
             "go.mod, package.json, pom.xml, build.gradle, a .NET project, "
             "CMakeLists.txt, meson.build, a Makefile test or check target, and "
@@ -1256,7 +1283,17 @@ def tool_run_tests(
     extra_args:
         Additional arguments appended verbatim to the test command (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
+
+    A *path* inside a part of the project with its own build file
+    (``frontend/``) runs that part's runner in that folder.
     """
+    part = _part_of(cwd, path)
+    if part is not None:
+        root, rel = part
+        inner = tool_run_tests(root, runner=runner, path=rel, extra_args=extra_args,
+                               _cancel=_cancel)
+        folder = root.relative_to(cwd.resolve()).as_posix()
+        return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
         from ..testrunners import NotRunnable, build_plan
         try:

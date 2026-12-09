@@ -296,11 +296,14 @@ def find_tool(name: str, cwd: Optional[Path] = None) -> Optional[str]:
 class LanguageSettings:
     """What the user chose for a session.
 
-    ``languages``: ``(name, version)`` pairs from ``--language``, the GUI or
-    MCP (version "" for none). ``toolchains``: ``(name, path)`` pairs from
-    ``--toolchain``, the GUI or MCP. ``config_languages`` and
-    ``config_toolchains`` are the same from ``.localcoder/config.toml``; the
-    command line wins over the config for the same language."""
+    ``languages``: ``(folder, name, version)`` triples from ``--language``, the
+    GUI or MCP; *folder* is "" for the whole project, else a folder relative
+    to the project (``frontend``), and *version* "" for none. ``toolchains``:
+    ``(folder, name, path)`` triples from ``--toolchain``, the GUI or MCP.
+    ``config_languages`` and ``config_toolchains`` are the same from
+    ``.localcoder/config.toml``. For one language in one folder the user's
+    value wins over the config's; a folder's value wins over the project-wide
+    one; both win over detection."""
     languages: tuple = ()
     toolchains: tuple = ()
     config_languages: tuple = ()
@@ -312,29 +315,62 @@ class LanguageSettings:
                     or self.config_toolchains)
 
 
-def parse_toolchain_spec(spec: str) -> tuple[str, str]:
-    """``(language, path)`` from ``language=path``. Raises ``ValueError``."""
-    name, sep, path = (spec or "").partition("=")
+def normalize_folder(folder: str) -> str:
+    """*folder* as a project-relative POSIX path without ``./`` or a trailing
+    slash ("" for the project itself). Raises ``ValueError`` for an absolute
+    path or one that leaves the project."""
+    text = (folder or "").strip().replace("\\", "/").strip("/")
+    if text in ("", "."):
+        return ""
+    if re.match(r"^[A-Za-z]:", text) or (folder or "").strip().startswith(("/", "\\")):
+        raise ValueError(f"the folder {folder!r} must be relative to the project")
+    parts = [p for p in text.split("/") if p not in ("", ".")]
+    if any(p == ".." for p in parts):
+        raise ValueError(f"the folder {folder!r} must stay inside the project")
+    return "/".join(parts)
+
+
+def parse_language_entry(spec: str) -> tuple[str, str, str]:
+    """``(folder, name, version)`` from ``name@version`` or
+    ``folder/=name@version`` (``frontend/=typescript@5.6``). Raises
+    ``ValueError``."""
+    text = (spec or "").strip()
+    folder = ""
+    if "=" in text:
+        folder, _, text = text.partition("=")
+        folder = normalize_folder(folder)
+    name, version = parse_language_spec(text)
+    return folder, name, version
+
+
+def parse_toolchain_spec(spec: str) -> tuple[str, str, str]:
+    """``(folder, language, path)`` from ``language=path`` or
+    ``folder/language=path`` (``frontend/node=C:\\\\node\\\\node.exe``). Raises
+    ``ValueError``."""
+    left, sep, path = (spec or "").partition("=")
+    left = left.strip().replace("\\", "/")
+    folder, _, name = left.rpartition("/")
     canon = canonical_name(name) if sep else None
     if canon is None or not path.strip():
-        raise ValueError(f"--toolchain takes language=path (for example "
-                         f"python=/usr/bin/python3.13), got {spec!r}")
-    return canon, path.strip()
+        raise ValueError(f"--toolchain takes language=path or folder/language=path "
+                         f"(for example python=/usr/bin/python3.13), got {spec!r}")
+    return normalize_folder(folder), canon, path.strip()
 
 
 def settings_from_values(languages=(), toolchains=None) -> LanguageSettings:
     """:class:`LanguageSettings` from user values: *languages* a string
-    (``"python@3.13"``, comma separated for several, ``"auto"`` or "" for
-    none) or a list of such strings; *toolchains* a ``{language: path}`` dict
-    or ``language=path`` strings. Raises ``ValueError`` with a message for the
-    user."""
+    (``"python@3.13"``, ``"frontend/=typescript@5.6"``, comma separated for
+    several, ``"auto"`` or "" for none) or a list of such strings;
+    *toolchains* a ``{"language" or "folder/language": path}`` dict or
+    ``[folder/]language=path`` strings. Raises ``ValueError`` with a message
+    for the user."""
     if isinstance(languages, str):
-        languages = [part for part in languages.split(",")]
-    pairs = []
+        languages = languages.split(",")
+    triples = []
     for spec in languages or ():
         spec = str(spec).strip()
         if spec and spec.lower() != "auto":
-            pairs.append(parse_language_spec(spec))
+            triples.append(parse_language_entry(spec))
     chains = []
     if isinstance(toolchains, dict):
         for name, path in toolchains.items():
@@ -344,28 +380,49 @@ def settings_from_values(languages=(), toolchains=None) -> LanguageSettings:
         for spec in toolchains or ():
             if str(spec).strip():
                 chains.append(parse_toolchain_spec(str(spec)))
-    return LanguageSettings(languages=tuple(pairs), toolchains=tuple(chains))
+    return LanguageSettings(languages=tuple(triples), toolchains=tuple(chains))
 
 
 def settings_from_config(cfg: dict) -> tuple[tuple, tuple]:
-    """``(languages, toolchains)`` pairs from a project config dict's
-    ``language`` (string or list) and ``[toolchains]`` keys. Raises
-    ``ValueError`` naming the bad entry."""
+    """``(languages, toolchains)`` triples from a project config dict.
+
+    ``language`` is a string or list for the whole project, or a table keyed
+    by folder (``"."`` for the whole project) whose values are such strings or
+    lists. ``[toolchains]`` maps a language to a path for the whole project,
+    and a folder to a table of them (``[toolchains.frontend] node = "..."``).
+    Raises ``ValueError`` naming the bad entry."""
+    langs: list = []
     raw = cfg.get("language")
-    if raw is None:
-        langs = ()
-    elif isinstance(raw, (str, list)):
-        langs = settings_from_values(raw).languages
-    else:
-        raise ValueError("language must be a string such as \"python@3.13\" or a list of them")
+    if isinstance(raw, (str, list)):
+        langs += settings_from_values(raw).languages
+    elif isinstance(raw, dict):
+        for folder, value in raw.items():
+            if not isinstance(value, (str, list)):
+                raise ValueError(f"language.{folder} must be a string such as "
+                                 "\"python@3.13\" or a list of them")
+            where = normalize_folder(folder)
+            langs += [(where, n, v) for _, n, v in settings_from_values(value).languages]
+    elif raw is not None:
+        raise ValueError("language must be a string such as \"python@3.13\", a list "
+                         "of them, or a table of them keyed by folder")
+    chains: list = []
     table = cfg.get("toolchains")
-    chains: tuple = ()
     if table is not None:
-        if not isinstance(table, dict) or not all(isinstance(v, str) for v in table.values()):
+        if not isinstance(table, dict):
             raise ValueError("[toolchains] must map a language to a path, such as "
                              "python = \"/usr/bin/python3.13\"")
-        chains = settings_from_values((), table).toolchains
-    return langs, chains
+        for key, value in table.items():
+            if isinstance(value, str):
+                chains.append(parse_toolchain_spec(f"{key}={value}"))
+            elif isinstance(value, dict) and all(isinstance(v, str) for v in value.values()):
+                where = normalize_folder(key)
+                for name, path in value.items():
+                    _, canon, clean = parse_toolchain_spec(f"{name}={path}")
+                    chains.append((where, canon, clean))
+            else:
+                raise ValueError(f"[toolchains] {key} must be a path or a table of "
+                                 "language = path")
+    return tuple(langs), tuple(chains)
 
 
 # --------------------------------------------------------------------------- #
@@ -394,76 +451,227 @@ class PythonJudge:
         return self.kind in ("exact", "supported")
 
 
+@dataclass(frozen=True)
+class Scope:
+    """The part of the project a file belongs to: ``folder`` relative to the
+    project ("" for the project itself), and its languages, primary first."""
+    folder: str
+    languages: tuple
+
+
 _OWN = (sys.version_info[0], sys.version_info[1])
+
+
+def _within(folder: str, rel: str) -> bool:
+    """True when the project-relative *rel* is *folder* or inside it."""
+    return folder == "" or rel == folder or rel.startswith(folder + "/")
 
 
 @dataclass
 class LanguageContext:
-    """A session's languages and toolchains, re-resolved when the project's
-    files change. Build with :func:`resolve_context`."""
+    """A session's languages and toolchains. Languages are resolved per file:
+    from the nearest build file above it (``frontend/package.json``), with the
+    user's folder and project-wide choices over what is detected. Build with
+    :func:`resolve_context`."""
     cwd: Path
     settings: LanguageSettings = field(default_factory=LanguageSettings)
     trusted: bool = False
     restricted: bool = False
+    # (folder, language) -> Toolchain
     user_toolchains: dict = field(default_factory=dict)
     notes: list = field(default_factory=list)
-    _detected_key: tuple = ()
-    _languages: tuple = ()
+    _announced: set = field(default_factory=set)
 
-    def languages(self) -> tuple[ProjectLanguage, ...]:
-        """The project's languages, primary first: the user's choices, then the
-        detected ones. Never raises."""
-        detected = detect_languages(self.cwd)
-        if detected is self._detected_key and self._languages:
-            return self._languages
-        chosen = list(self.settings.languages)
-        chosen += [p for p in self.settings.config_languages
-                   if p[0] not in {n for n, _ in chosen}]
+    # ---- where a path sits ---------------------------------------------- #
+
+    def _rel(self, path) -> Optional[str]:
+        """*path* relative to the project as a POSIX string ("" for the project
+        folder), or None when it is outside the project."""
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.cwd / p
+        try:
+            rel = Path(os.path.abspath(p)).relative_to(os.path.abspath(self.cwd))
+        except ValueError:
+            return None
+        text = rel.as_posix()
+        return "" if text == "." else text
+
+    def _folder_of(self, path) -> Optional[str]:
+        """The project-relative folder of the file or folder *path*."""
+        rel = self._rel(path)
+        if rel is None:
+            return None
+        p = self.cwd / rel if rel else self.cwd
+        if rel and not p.is_dir():
+            rel = rel.rpartition("/")[0]
+        return rel
+
+    def _chosen(self, folder: str) -> list[tuple[str, str, str, str]]:
+        """The user's language choices that apply in *folder*, most specific
+        first: ``(scope folder, name, version, source)``."""
+        entries = [(f, n, v, "set by the user") for f, n, v in self.settings.languages]
+        entries += [(f, n, v, "set in .localcoder/config.toml")
+                    for f, n, v in self.settings.config_languages]
+        apply = [e for e in entries if _within(e[0], folder)]
+        apply.sort(key=lambda e: -len(e[0]))
+        return apply
+
+    def toolchain_for(self, path_or_folder, language: str) -> Optional[Toolchain]:
+        """The user's toolchain for *language* at *path_or_folder* (a path, or
+        a project-relative folder string): the deepest folder entry, then the
+        project-wide one."""
+        folder = (path_or_folder if isinstance(path_or_folder, str)
+                  else self._folder_of(path_or_folder)) or ""
+        best = None
+        for (where, name), tool in self.user_toolchains.items():
+            if name == language and _within(where, folder):
+                if best is None or len(where) > len(best[0]):
+                    best = (where, tool)
+        return best[1] if best else None
+
+    def scope(self, path) -> Scope:
+        """The :class:`Scope` of the file or folder *path*: the nearest folder
+        at or above it, inside the project, that holds a build file or that a
+        user choice names, and the languages there. A folder with neither above
+        it has no languages (no guess). Never raises."""
+        folder = self._folder_of(path)
+        if folder is None:
+            return Scope("", ())
+        start = self.cwd / folder if folder else self.cwd
+        root = langdetect_root(start, self.cwd)
+        root_rel = self._rel(root) if root is not None else None
+        chosen = self._chosen(folder)
+        candidates = ([root_rel] if root_rel is not None else []) + [e[0] for e in chosen]
+        scope_folder = max(candidates, key=len) if candidates else ""
+        if root is not None:
+            detected = detect_languages(root)
+        elif folder == "":
+            detected = detect_languages(self.cwd)
+        else:
+            detected = ()
+        return Scope(scope_folder, self._merge(scope_folder, detected, chosen))
+
+    def _merge(self, scope_folder: str, detected: tuple,
+               chosen: list) -> tuple[ProjectLanguage, ...]:
         result: list[ProjectLanguage] = []
-        for name, version in chosen:
-            tool = self.user_toolchains.get(name)
+        names: set[str] = set()
+        for where, name, version, source in chosen:
+            if name in names:
+                continue
+            adds_here = where == scope_folder
+            if not adds_here and not any(lang.name == name for lang in detected):
+                continue
+            tool = self.toolchain_for(scope_folder, name)
             if tool is not None and not version:
                 version = _short_version(name, tool.version)
-            result.append(ProjectLanguage(name, version, "set by the user"))
-        names = {lang.name for lang in result}
+            label = source + (f" for {where}/" if where else "")
+            found = next((lang for lang in detected if lang.name == name), None)
+            if found is not None:
+                result.append(replace(found, version=version or found.version, source=label,
+                                      at_least=False if version else found.at_least,
+                                      below="" if version else found.below))
+            else:
+                result.append(ProjectLanguage(name, version, label))
+            names.add(name)
         for lang in detected:
             if lang.name in names:
                 continue
-            tool = self.user_toolchains.get(lang.name)
+            tool = self.toolchain_for(scope_folder, lang.name)
             if tool is not None:
-                lang = ProjectLanguage(lang.name, _short_version(lang.name, tool.version),
-                                       _tool_source(tool))
+                lang = replace(lang, version=_short_version(lang.name, tool.version),
+                               source=_tool_source(tool), at_least=False, below="")
             result.append(lang)
             names.add(lang.name)
-        for name, tool in self.user_toolchains.items():
-            if name not in names:
+        for (where, name), tool in self.user_toolchains.items():
+            if name not in names and where == scope_folder:
                 result.append(ProjectLanguage(name, _short_version(name, tool.version),
                                               _tool_source(tool)))
-        self._detected_key, self._languages = detected, tuple(result)
-        return self._languages
+                names.add(name)
+        return tuple(result)
 
-    def language(self, name: str) -> Optional[ProjectLanguage]:
-        return next((lang for lang in self.languages() if lang.name == name), None)
+    # ---- the project as a whole ----------------------------------------- #
+
+    def languages(self, path=None) -> tuple[ProjectLanguage, ...]:
+        """The languages at *path* (the project folder when None), primary
+        first. Never raises."""
+        return self.scope(self.cwd if path is None else path).languages
+
+    def language(self, name: str, path=None) -> Optional[ProjectLanguage]:
+        """The language *name* at *path* (the project folder when None)."""
+        return next((lang for lang in self.languages(path) if lang.name == name), None)
+
+    def file_language(self, path) -> Optional[ProjectLanguage]:
+        """The language of the file *path* by its extension, as resolved where
+        it sits; None when the extension is not a known source type or that
+        language is not known there."""
+        name = langdetect_extension(path)
+        if name is None:
+            return None
+        langs = self.languages(path)
+        if name == "c" and str(path).lower().endswith(".h"):
+            return next((lang for lang in langs if lang.name in ("c", "cpp")), None)
+        return next((lang for lang in langs if lang.name == name), None)
 
     def context_line(self) -> str:
         """The line the model is given: ``Project language: Python 3.14
         (pyproject.toml ...); also JavaScript (package.json). Write code this
-        version accepts.`` "" when no language is known."""
+        version accepts.``, followed by the project's parts with languages of
+        their own when there are any. "" when nothing is known."""
         langs = self.languages()
-        if not langs:
-            return ""
-        parts = [f"{lang.label()} ({lang.source})" if lang.source else lang.label()
-                 for lang in langs]
-        tail = " Write code this version accepts." if langs[0].version else ""
-        line = "Project language: " + parts[0]
-        if len(parts) > 1:
-            line += "; also " + ", ".join(parts[1:])
-        return line + "." + tail
+        line = ""
+        if langs:
+            parts = [f"{lang.label()} ({lang.source})" if lang.source else lang.label()
+                     for lang in langs]
+            line = "Project language: " + parts[0]
+            if len(parts) > 1:
+                line += "; also " + ", ".join(parts[1:])
+            line += "." + (" Write code this version accepts." if langs[0].version else "")
+        parts_line = self.parts_line()
+        return (line + ("\n" if line and parts_line else "") + parts_line)
 
-    def python_judge(self) -> PythonJudge:
-        """How ``.py`` files of this project are checked (see :class:`PythonJudge`)."""
-        lang = self.language("python")
-        user = self.user_toolchains.get("python")
+    def parts(self) -> list[Scope]:
+        """The project's parts with build files of their own (``frontend``,
+        ``backend``) and the folders a user choice names, each with its
+        languages; the project folder itself is not listed."""
+        folders = set(find_subprojects(self.cwd))
+        folders |= {f for f, *_ in self.settings.languages if f}
+        folders |= {f for f, *_ in self.settings.config_languages if f}
+        return [self.scope(self.cwd / f) for f in sorted(folders)]
+
+    def parts_line(self) -> str:
+        """``Project parts: frontend/ TypeScript (target ES2022, Node 22);
+        backend/ Python 3.12.`` or "" when the project has no such parts."""
+        shown = [f"{s.folder}/ " + ", ".join(lang.label() for lang in s.languages)
+                 for s in self.parts() if s.languages and s.folder]
+        if not shown:
+            return ""
+        return "Project parts: " + "; ".join(shown) + "."
+
+    def file_note(self, path) -> str:
+        """``[frontend/: TypeScript (target ES2022, Node 22)]`` for a file in a
+        part of the project whose languages differ from the project folder's,
+        once per part until :meth:`forget_notes`; "" otherwise."""
+        sc = self.scope(path)
+        if not sc.folder or not sc.languages or sc.folder in self._announced:
+            return ""
+        top = {(lang.name, lang.version) for lang in self.languages()}
+        if all((lang.name, lang.version) in top for lang in sc.languages):
+            return ""
+        self._announced.add(sc.folder)
+        return f"[{sc.folder}/: " + ", ".join(lang.label() for lang in sc.languages) + "]"
+
+    def forget_notes(self) -> None:
+        """Let every part's note be given again (after the context was compacted)."""
+        self._announced.clear()
+
+    # ---- checks ---------------------------------------------------------- #
+
+    def python_judge(self, path=None) -> PythonJudge:
+        """How a ``.py`` file at *path* (the project folder when None) is
+        checked (see :class:`PythonJudge`)."""
+        lang = self.language("python", path)
+        user = self.toolchain_for(self.cwd if path is None else path, "python")
         if user is not None:
             if self.restricted and _version_tuple(user.version) != _OWN:
                 return PythonJudge("fallback", None, user.version,
@@ -503,22 +711,38 @@ class LanguageContext:
                            f"Python {lang.version}{' or newer' if lang.at_least else ''} "
                            "is not installed here")
 
-    def tool(self, language: str, name: str) -> Optional[str]:
-        """The executable *name* for *language*: next to the user's toolchain
-        path when there is one (``gofmt`` beside ``go``), else on PATH outside
-        the project. None when a restricted session or nothing is found."""
+    def tool(self, language: str, name: str, path=None) -> Optional[str]:
+        """The executable *name* for *language* at *path*: next to the user's
+        toolchain path when there is one (``gofmt`` beside ``go``), else on
+        PATH outside the project. None in a restricted session or when nothing
+        is found."""
         if self.restricted:
             return None
-        user = self.user_toolchains.get(language)
+        user = self.toolchain_for(self.cwd if path is None else path, language)
         if user is not None:
             folder = os.path.dirname(user.path)
             for candidate in (name, name + ".exe"):
-                path = os.path.join(folder, candidate)
-                if os.path.isfile(path):
-                    return path
+                candidate_path = os.path.join(folder, candidate)
+                if os.path.isfile(candidate_path):
+                    return candidate_path
             if os.path.splitext(os.path.basename(user.path))[0].lower() == name:
                 return user.path
         return find_tool(name, self.cwd)
+
+
+def langdetect_root(folder: Path, top: Path) -> Optional[Path]:
+    from .langdetect import manifest_root
+    return manifest_root(folder, top)
+
+
+def langdetect_extension(path) -> Optional[str]:
+    from .langdetect import extension_language
+    return extension_language(path)
+
+
+def find_subprojects(cwd: Path) -> list[str]:
+    from .langdetect import find_subprojects as _find
+    return _find(cwd)
 
 
 def _tool_source(tool: Toolchain) -> str:
@@ -544,6 +768,13 @@ def _short_version(language: str, version: str) -> str:
     return version
 
 
+def _probe_entry(cwd: Path, folder: str, name: str, path: str, origin: str) -> Toolchain:
+    full = os.path.expanduser(path)
+    if not os.path.isabs(full):
+        full = str(Path(cwd) / full)
+    return Toolchain(name, os.path.abspath(full), probe_version(name, full), origin)
+
+
 def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
                     trusted: Optional[bool] = None,
                     restricted: bool = False,
@@ -560,45 +791,52 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
     scanned now and a project Python version that is not installed is noted."""
     settings = settings or LanguageSettings()
     ctx = LanguageContext(cwd=Path(cwd), settings=settings, restricted=restricted)
-    user: dict[str, Toolchain] = {}
-    for name, path in settings.toolchains:
-        user[name] = Toolchain(name, os.path.abspath(os.path.expanduser(path)),
-                               probe_version(name, path), "set by the user")
-    project_chains = [(n, p) for n, p in settings.config_toolchains if n not in user]
+    user: dict[tuple[str, str], Toolchain] = {}
+    for folder, name, path in settings.toolchains:
+        try:
+            user[(folder, name)] = _probe_entry(Path(cwd), folder, name, path, "set by the user")
+        except ToolchainError as e:
+            where = f"{folder}/" if folder else ""
+            raise ToolchainError(f"--toolchain {where}{name}: {e}") from None
+    project_chains = [(f, n, p) for f, n, p in settings.config_toolchains if (f, n) not in user]
     if project_chains:
         if trusted is None:
             from .hook_trust import project_trusted
             trusted = project_trusted(Path(cwd))
         ctx.trusted = bool(trusted)
         if not trusted:
-            names = ", ".join(n for n, _ in project_chains)
+            names = ", ".join((f"{f}/" if f else "") + n for f, n, _ in project_chains)
             ctx.notes.append(
                 f"The project's [toolchains] entry ({names}) in .localcoder/config.toml "
                 "is ignored until you trust this project (localm coder --trust-hooks).")
         else:
-            for name, path in project_chains:
-                full = path if os.path.isabs(path) else str(Path(cwd) / path)
+            for folder, name, path in project_chains:
                 try:
-                    user[name] = Toolchain(name, os.path.abspath(full),
-                                           probe_version(name, full), "project [toolchains]")
+                    user[(folder, name)] = _probe_entry(Path(cwd), folder, name, path,
+                                                        "project [toolchains]")
                 except ToolchainError as e:
-                    raise ToolchainError(f".localcoder/config.toml [toolchains] {name}: {e}") from None
+                    raise ToolchainError(
+                        f".localcoder/config.toml [toolchains] {name}: {e}") from None
     ctx.user_toolchains = user
-    typed = dict(settings.languages)
-    for name, tool in user.items():
-        want = typed.get(name, "")
+    typed = {(f, n): v for f, n, v in settings.languages}
+    for (folder, name), tool in user.items():
+        want = typed.get((folder, name), "")
         if want and not tool.version.startswith(want):
             ctx.notes.append(
                 f"--language {name}@{want} was given, but {tool.path} reports "
                 f"{tool.version}; the coder uses {tool.version}, read from the binary.")
-    judge_lang = ctx.language("python") if announce else None
-    if judge_lang is not None and judge_lang.version and not restricted:
-        judge = ctx.python_judge()
-        if judge.kind == "fallback" and judge.reason:
-            ctx.notes.append(
-                f"{judge.reason}: .py files are not checked against Python "
-                f"{judge.target}; the tree-sitter parser and localm's own Python "
-                f"{_OWN[0]}.{_OWN[1]} are used instead and only give notes.")
+    if announce and not restricted:
+        for sc in [Scope("", ctx.languages())] + ctx.parts():
+            lang = next((lang for lang in sc.languages if lang.name == "python"), None)
+            if lang is None or not lang.version:
+                continue
+            judge = ctx.python_judge(ctx.cwd / sc.folder if sc.folder else None)
+            if judge.kind == "fallback" and judge.reason:
+                where = f" in {sc.folder}/" if sc.folder else ""
+                ctx.notes.append(
+                    f"{judge.reason}: .py files{where} are not checked against Python "
+                    f"{judge.target}; the tree-sitter parser and localm's own Python "
+                    f"{_OWN[0]}.{_OWN[1]} are used instead and only give notes.")
     return ctx
 
 
@@ -682,7 +920,7 @@ _PYTHON_DOWNLOAD_URL = "https://github.com/astral-sh/python-build-standalone/rel
 def missing_python(ctx: LanguageContext) -> Optional[str]:
     """The project's Python version (``3.11``) when no interpreter of it is
     installed and uv could install it, else None."""
-    if ctx.restricted or "python" in ctx.user_toolchains:
+    if ctx.restricted or ctx.toolchain_for("", "python") is not None:
         return None
     lang = ctx.language("python")
     if lang is None or not re.fullmatch(r"\d+\.\d+", lang.version or ""):

@@ -277,15 +277,16 @@ class _CoderCommand(click.Command):
                    "finishes, even if the project has an obvious one.")
 @click.option("--resume", "-r", "resume", default=None, is_flag=False, flag_value="",
               help="Resume the last saved session (or specify checkpoint ID) with the chosen model.")
-@click.option("--language", "languages", multiple=True, metavar="NAME[@VERSION]",
+@click.option("--language", "languages", multiple=True, metavar="[FOLDER/=]NAME[@VERSION]",
               help="The project's language and version, for example python@3.13 or "
-                   "cpp@20 (repeatable; default: detected from the project's files). "
-                   "It goes into the model's context and picks the syntax check "
-                   "and test runner.")
-@click.option("--toolchain", "toolchains", multiple=True, metavar="LANG=PATH",
+                   "cpp@20, or one part's: frontend/=typescript@5.6 (repeatable; "
+                   "default: detected from the build files nearest each file). It "
+                   "goes into the model's context and picks the syntax check and "
+                   "test runner.")
+@click.option("--toolchain", "toolchains", multiple=True, metavar="[FOLDER/]LANG=PATH",
               help="The interpreter or compiler to use for a language, for example "
-                   "python=/usr/bin/python3.13 (repeatable). Its version is read from "
-                   "the binary.")
+                   "python=/usr/bin/python3.13 or frontend/node=<path to node> "
+                   "(repeatable). Its version is read from the binary.")
 @click.option("--trust-hooks", "trust_hooks", is_flag=True,
               help="Trust this project's .localcoder folder (its tool hooks, MCP "
                    "servers, auto_approve, verify, model and mode settings, "

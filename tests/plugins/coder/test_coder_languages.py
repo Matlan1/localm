@@ -5,6 +5,7 @@ toolchain paths, the version-aware syntax check, and the build-tool test runners
 import os
 import shutil
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -72,6 +73,8 @@ def test_python_version_file_beats_requires_python_and_venv_beats_both(tmp_path)
     ("~=3.10", ("3.10", True, "4")),
     ("==3.11.*", ("3.11", False, "")),
     (">=3.8, <=3.12", ("3.8", True, "3.13")),
+    ("^3.11", ("3.11", True, "4")),
+    ("~3.11", ("3.11", False, "")),
     ("", ("", False, "")),
 ])
 def test_requires_python_specifiers(spec, expected):
@@ -93,7 +96,7 @@ def test_requires_python_specifiers(spec, expected):
                     "<LangVersion>12</LangVersion></PropertyGroup></Project>"}, [("csharp", "12")]),
     ({"package.json": '{"engines": {"node": ">=20.1"}}'}, [("javascript", "20.1")]),
     ({"package.json": '{"devDependencies": {"typescript": "5"}}',
-      "tsconfig.json": '{"compilerOptions": {"target": "ES2022"}}'}, [("typescript", "ES2022")]),
+      "tsconfig.json": '{"compilerOptions": {"target": "ES2022"}}'}, [("typescript", "5")]),
     ({"go.mod": "module x\n\ngo 1.22\n"}, [("go", "1.22")]),
     ({"Cargo.toml": '[package]\nname = "x"\nedition = "2021"\nrust-version = "1.75"\n'},
      [("rust", "2021")]),
@@ -175,10 +178,10 @@ def test_an_untrusted_projects_toolchain_table_is_refused_with_a_note(tmp_path):
     exe = sys.executable.replace("\\", "/")
     (cfg / "config.toml").write_text(f'[toolchains]\npython = "{exe}"\n')
     ctx = session_context(tmp_path, trusted=False)
-    assert "python" not in ctx.user_toolchains
+    assert ("", "python") not in ctx.user_toolchains
     assert any("ignored until you trust this project" in n for n in ctx.notes)
     trusted = session_context(tmp_path, trusted=True)
-    assert trusted.user_toolchains["python"].origin == "project [toolchains]"
+    assert trusted.user_toolchains[("", "python")].origin == "project [toolchains]"
 
 
 def test_a_search_never_returns_a_program_inside_the_project(tmp_path, monkeypatch):
@@ -340,7 +343,7 @@ def test_a_java_toolchain_sets_java_home(tmp_path, monkeypatch):
     (tmp_path / "build.gradle").write_text("")
     ctx = resolve_context(tmp_path)
     jdk = tmp_path / "jdk" / "bin" / "javac.exe"
-    ctx.user_toolchains["java"] = Toolchain("java", str(jdk), "21", "set by the user")
+    ctx.user_toolchains[("", "java")] = Toolchain("java", str(jdk), "21", "set by the user")
     plan = testrunners.build_plan("gradle", tmp_path, ctx)
     assert plan.env == {"JAVA_HOME": str((tmp_path / "jdk").resolve())}
 
@@ -447,7 +450,7 @@ def test_settings_reach_a_sub_agent_in_its_own_folder(tmp_path):
     child = toolchains.for_child(ctx, tmp_path / "wt", restricted=True)
     assert child.cwd == tmp_path / "wt" and child.restricted
     assert child.settings == ctx.settings
-    assert child.user_toolchains["python"].path == ctx.user_toolchains["python"].path
+    assert child.user_toolchains[("", "python")].path == ctx.user_toolchains[("", "python")].path
 
 
 def test_a_settings_value_must_be_well_formed():
@@ -480,3 +483,154 @@ def test_ruff_is_told_a_python_version_it_cannot_read_from_requires_python(tmp_p
     with using_context(resolve_context(tmp_path)):
         diagnostics.run_diagnostics(tmp_path, [tmp_path / "m.py"])
     assert "--target-version" not in seen[-1]
+
+
+# --------------------------------------------------------------------------- #
+#  Mixed projects: per file, per folder                                         #
+# --------------------------------------------------------------------------- #
+
+def _monorepo(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(f'[project]\\nrequires-python = "=={_OWN}.*"\\n')
+    front = tmp_path / "frontend"
+    (front / "src").mkdir(parents=True)
+    (front / "package.json").write_text('{"engines": {"node": ">=22"}, '
+                                        '"devDependencies": {"typescript": "5"}}')
+    (front / "tsconfig.json").write_text('{"compilerOptions": {"target": "ES2022"}}')
+    (front / "src" / "app.ts").write_text("export const x: number = 1;\\n")
+    back = tmp_path / "services" / "api"
+    back.mkdir(parents=True)
+    (back / "pyproject.toml").write_text('[project]\\nrequires-python = "==3.99.*"\\n')
+    (back / "main.py").write_text("x = 1\\n")
+    return front, back
+
+
+def test_a_file_gets_the_language_of_the_nearest_build_file(tmp_path):
+    front, back = _monorepo(tmp_path)
+    ctx = resolve_context(tmp_path)
+    assert ctx.language("python").version == _OWN
+    ts = ctx.file_language(front / "src" / "app.ts")
+    assert (ts.name, ts.version, ts.target, ts.runtime) == ("typescript", "5", "ES2022", "22")
+    assert ctx.file_language(back / "main.py").version == "3.99"
+    assert ctx.scope(back / "main.py").folder == "services/api"
+    assert "frontend/ TypeScript 5 (target ES2022, Node 22)" in ctx.context_line()
+    assert "services/api/ Python 3.99" in ctx.context_line()
+
+
+def test_the_part_note_comes_once_per_part_until_compaction(tmp_path):
+    front, back = _monorepo(tmp_path)
+    ctx = resolve_context(tmp_path)
+    assert ctx.file_note(front / "src" / "app.ts") == "[frontend/: TypeScript 5 (target ES2022, Node 22)]"
+    assert ctx.file_note(front / "package.json") == ""
+    assert ctx.file_note(back / "main.py") == "[services/api/: Python 3.99]"
+    assert ctx.file_note(tmp_path / "pyproject.toml") == ""
+    ctx.forget_notes()
+    assert ctx.file_note(front / "src" / "app.ts").startswith("[frontend/:")
+
+
+def test_a_file_with_no_build_file_above_it_gets_no_language(tmp_path):
+    (tmp_path / "docs" / "snippets").mkdir(parents=True)
+    path = tmp_path / "docs" / "snippets" / "x.ts"
+    path.write_text("let a = 1;\\n")
+    ctx = resolve_context(tmp_path)
+    sc = ctx.scope(path)
+    assert (sc.folder, sc.languages) == ("", ())
+    assert ctx.file_language(path) is None and ctx.file_note(path) == ""
+
+
+def test_a_nested_python_part_is_checked_against_its_own_version(tmp_path, monkeypatch):
+    _no_pythons(monkeypatch)
+    front, back = _monorepo(tmp_path)
+    ctx = resolve_context(tmp_path)
+    assert ctx.python_judge(back / "main.py").kind == "fallback"
+    assert ctx.python_judge(tmp_path / "tool.py").refuses
+    (tmp_path / "tool.py").write_text("def f():\\n    return 1\\n")
+    with using_context(ctx):
+        root_edit = tool_edit_file(tmp_path, "tool.py", "    return 1\\n", _PY314_ONLY)
+        part_edit = tool_edit_file(back, "main.py", "x = 1\\n", "def f():\\n" + _PY314_ONLY)
+    assert not root_edit.ok
+    assert part_edit.ok, part_edit.output
+
+
+def test_a_folder_choice_beats_the_project_wide_one_which_beats_detection(tmp_path):
+    front, _ = _monorepo(tmp_path)
+    other = tmp_path / "admin"
+    other.mkdir()
+    (other / "tsconfig.json").write_text('{"compilerOptions": {"target": "ES2019"}}')
+    settings = toolchains.settings_from_values(["frontend/=typescript@5.6", "typescript@5.0"])
+    ctx = resolve_context(tmp_path, settings)
+    front_ts = ctx.file_language(front / "src" / "app.ts")
+    assert (front_ts.version, front_ts.source, front_ts.target) == (
+        "5.6", "set by the user for frontend/", "ES2022")
+    assert ctx.file_language(other / "a.ts").version == "5.0"
+    assert ctx.language("typescript").version == "5.0"
+
+
+def test_folder_entries_parse_and_stay_inside_the_project():
+    assert toolchains.parse_language_entry("frontend/=typescript@5.6") == (
+        "frontend", "typescript", "5.6")
+    assert toolchains.parse_toolchain_spec("frontend/node=/opt/node") == (
+        "frontend", "javascript", "/opt/node")
+    with pytest.raises(ValueError, match="inside the project"):
+        toolchains.parse_language_entry("../x/=python@3.12")
+    with pytest.raises(ValueError, match="relative to the project"):
+        toolchains.parse_language_entry("/etc/=python@3.12")
+
+
+def test_the_config_takes_a_table_keyed_by_folder(tmp_path):
+    cfg = tmp_path / ".localcoder"
+    cfg.mkdir()
+    exe = sys.executable.replace("\\", "/")
+    (cfg / "config.toml").write_text(
+        '[language]\\n"." = "python@3.13"\\nfrontend = ["typescript@5.6"]\\n'
+        f'[toolchains.backend]\\npython = "{exe}"\\n')
+    ctx = session_context(tmp_path, trusted=False)
+    assert set(ctx.settings.config_languages) == {
+        ("", "python", "3.13"), ("frontend", "typescript", "5.6")}
+    assert any("backend/python" in n and "ignored" in n for n in ctx.notes)
+    trusted = session_context(tmp_path, trusted=True)
+    assert trusted.toolchain_for("backend/x.py", "python") is not None
+    assert trusted.toolchain_for("", "python") is None
+
+
+def test_run_tests_in_a_part_runs_that_parts_runner_there(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import shell
+    front, _ = _monorepo(tmp_path)
+    (front / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    seen = []
+
+    class Done:
+        not_found = cancelled = timed_out = False
+        error = None
+        returncode, stdout, stderr = 0, "ok", ""
+
+    monkeypatch.setattr(shell, "run_subprocess",
+                        lambda cmd, cwd, **k: seen.append((cmd, cwd)) or Done())
+    monkeypatch.setattr(shell, "resolve_runner", lambda name: f"/bin/{name}")
+    result = shell.tool_run_tests(tmp_path, path="frontend/src")
+    assert result.ok, result.output
+    assert result.output.startswith("<folder>frontend/</folder>")
+    cmd, cwd = seen[-1]
+    assert Path(cwd) == front.resolve() and "npm" in cmd[0] and cmd[-1] == "src"
+
+
+def test_no_runner_at_the_top_names_the_parts(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import shell
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text("{}")
+    result = shell.tool_run_tests(tmp_path)
+    assert not result.ok and "web/" in result.output and "path=<part>" in result.output
+
+
+def test_the_agent_appends_the_part_note_to_a_file_tool_result(tmp_path):
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.agent.execution import _ExecutionMixin
+    from localm.plugins.coder.parser import ToolCall
+    from localm.plugins.coder.tools import ToolResult
+    front, _ = _monorepo(tmp_path)
+    agent = SimpleNamespace(language_context=resolve_context(tmp_path), cwd=tmp_path)
+    call = ToolCall(name="read_file", args={"path": "frontend/src/app.ts"}, raw="", start=0, end=0)
+    first = _ExecutionMixin._with_language_note(agent, call, ToolResult.success("body"))
+    again = _ExecutionMixin._with_language_note(agent, call, ToolResult.success("body"))
+    assert str(first.output).endswith("[frontend/: TypeScript 5 (target ES2022, Node 22)]")
+    assert str(again.output) == "body"

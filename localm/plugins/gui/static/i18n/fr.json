@@ -681,6 +681,8 @@
   "coder.setup.languageDetected": "automatique : {value}",
   "coder.setup.languageDetectedList": "Détecté : {list}.",
   "coder.setup.languageNoneDetected": "Aucun langage détecté dans ce dossier.",
+  "coder.setup.languagePartLabel": "{folder} - détecté : {detected}",
+  "coder.setup.languageNothing": "rien",
   "coder.setup.toolchainLabel": "Interpréteur ou compilateur",
   "coder.setup.toolchainLabelFor": "Interpréteur ou compilateur pour {language}",
   "coder.setup.toolchainTitle": "L'interpréteur ou le compilateur du langage. Vide utilise celui installé sur cette machine. Sa version est lue dans le programme.",

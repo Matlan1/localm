@@ -5,6 +5,7 @@ edits, and content/glob search-and-replace. All paths are confined to cwd."""
 from __future__ import annotations
 
 import ast
+import contextvars
 import difflib
 import glob as _glob
 import io
@@ -106,7 +107,7 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
     """
     suffix = path.suffix.lower()
     if suffix == ".py":
-        judge = current_python_judge()
+        judge = current_python_judge(path=path)
         if not judge.refuses:
             return None
         try:
@@ -153,6 +154,23 @@ def _parse_stand_in(line: str) -> str:
     return indent + ("if True:" if code.endswith(":") else "pass")
 
 
+# The Python judge the parses of a failing-lines note use; None compiles with
+# localm's own Python.
+_CHECK_JUDGE: contextvars.ContextVar = contextvars.ContextVar("coder_check_judge",
+                                                              default=None)
+
+
+def _compile_py(text: str) -> None:
+    """Compile *text* as the Python of :data:`_CHECK_JUDGE` would
+    (``syntaxcheck.compile_python``), or localm's own when none is set.
+    Raises like ``compile``; ``pycheck.CheckUnavailable`` is a ``ValueError``."""
+    judge = _CHECK_JUDGE.get()
+    if judge is None or judge.interpreter is None:
+        compile(text, "<syntax check>", "exec")
+    else:
+        compile_python(text, "<syntax check>", judge)
+
+
 def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
                           ) -> list[tuple[int, str]]:
     """``(line number, line text)`` of up to *limit* lines of the Python source
@@ -171,7 +189,7 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
     parsed = 0
     while len(found) < limit and parsed <= _FAILING_LINES_PARSE_BUDGET:
         try:
-            compile("\n".join(lines), "<syntax check>", "exec")
+            _compile_py("\n".join(lines))
             break
         except SyntaxError as e:
             number = e.lineno
@@ -199,7 +217,7 @@ def _first_error_line(text: str) -> Optional[int]:
     """None when the Python source *text* parses, else the line number of its
     first syntax error (0 when the error names no line). Never raises."""
     try:
-        compile(text, "<syntax check>", "exec")
+        _compile_py(text)
         return None
     except SyntaxError as e:
         return e.lineno or 0
@@ -318,6 +336,16 @@ def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> st
     the working directory: a search_replace call is suggested only with it."""
     if path.suffix.lower() != ".py":
         return ""
+    token = _CHECK_JUDGE.set(current_python_judge(path=path))
+    try:
+        return _failing_lines_body(path, text, rel)
+    finally:
+        _CHECK_JUDGE.reset(token)
+
+
+def _failing_lines_body(path: Path, text: str, rel: Optional[Path]) -> str:
+    """:func:`_failing_lines_note` for a ``.py`` *path*, with the file's
+    Python judge active (``_CHECK_JUDGE``)."""
     file_glob = (_glob.escape(rel.as_posix())
                  if rel is not None and not rel.is_absolute() else None)
     found = _python_failing_lines(text, _FAILING_LINES_COUNT_LIMIT)
@@ -328,7 +356,7 @@ def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> st
     for n, line in found:
         rest[n - 1] = _parse_stand_in(line)
     try:
-        compile("\n".join(rest), "<syntax check>", "exec")
+        _compile_py("\n".join(rest))
         complete = True
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         complete = False
@@ -463,7 +491,6 @@ def _syntax_notes(paths: list[Path]) -> list[str]:
     (:func:`other_syntax_note`). The text is read from disk; a file that cannot
     be read gets no note."""
     notes: list[str] = []
-    judge = None
     for p in paths:
         if p.suffix.lower() not in CHECKED_SUFFIXES:
             continue
@@ -474,7 +501,7 @@ def _syntax_notes(paths: list[Path]) -> list[str]:
         except OSError:
             continue
         if p.suffix.lower() == ".py":
-            judge = judge or current_python_judge()
+            judge = current_python_judge(path=p)
             note = None if judge.refuses else python_fallback_note(p, text, judge)
             if note:
                 notes.append(f"[syntax check] {note}")
@@ -585,7 +612,7 @@ def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
     if path.suffix.lower() != ".py":
         return ""
     text = _EOL_RE.sub("\n", raw)
-    judge = current_python_judge()
+    judge = current_python_judge(path=path)
     if not judge.refuses:
         note = python_fallback_note(path, text, judge)
         return f"\n[syntax check] {note}" if note else ""

@@ -109,13 +109,14 @@ def _note_failure(cwd: Path, note: str) -> str:
     return note
 
 
-def _target_version() -> Optional[str]:
-    """ruff's ``--target-version`` (``py313``) for the active session's Python
-    when the user or a file other than ``requires-python`` set it (ruff reads
-    ``requires-python`` itself), else None."""
+def _target_version(path: Path) -> Optional[str]:
+    """ruff's ``--target-version`` (``py313``) for the Python of the file
+    *path* in the active session, when the user or a file other than
+    ``requires-python`` set it (ruff reads ``requires-python`` itself), else
+    None."""
     from ..toolchains import active_context
     ctx = active_context()
-    lang = ctx.language("python") if ctx is not None else None
+    lang = ctx.language("python", path) if ctx is not None else None
     if lang is None or not lang.version or "requires-python" in lang.source:
         return None
     m = re.fullmatch(r"(\d+)\.(\d+)", lang.version)
@@ -145,7 +146,7 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path]) -> Optional[str]:
         targets.append(_target_arg(p, cwd))
     if not targets:
         return None
-    target = _target_version()
+    target = _target_version(py[0])
     argv = [exe, "check", "--select", _RULES, "--output-format", "concise",
             "--no-fix", "--no-cache", "--force-exclude",
             *(["--target-version", target] if target else []), "--", *targets]

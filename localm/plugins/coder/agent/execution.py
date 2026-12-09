@@ -53,6 +53,11 @@ from .constants import (
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
 from .scope import _scope_pattern
 
+# The file tools whose result carries the language note of the project part a
+# file sits in.
+_LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_files",
+                                  "patch_file"})
+
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
@@ -882,6 +887,33 @@ class _ExecutionMixin:
             self._audit.notice("data_guard_error", msg)
             return "localm's data folder (the check could not run)"
 
+    def _with_language_note(self, call: ToolCall, result: ToolResult) -> ToolResult:
+        """*result* with the language note of each project part the call's
+        files sit in (``LanguageContext.file_note``: once per part until the
+        context is compacted, only where the part's languages differ from the
+        project folder's)."""
+        args = call.args if isinstance(call.args, dict) else {}
+        paths = [args.get("path")]
+        if isinstance(args.get("edits"), list):
+            paths += [e.get("path") for e in args["edits"] if isinstance(e, dict)]
+        notes: list[str] = []
+        for path in paths:
+            if not isinstance(path, str) or not path:
+                continue
+            try:
+                note = self.language_context.file_note(Path(self.cwd) / path)
+            except Exception as e:                             # noqa: BLE001
+                from localm.debuglog import logger
+                logger.warning("coder languages: no language note for %s: %s", path, e)
+                note = ""
+            if note and note not in notes:
+                notes.append(note)
+        if not notes:
+            return result
+        from dataclasses import replace as _replace
+        from localm.textguard import compose
+        return _replace(result, output=compose(result.output, "\n", "\n".join(notes)))
+
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         previous = getattr(_CALL_CONTEXT, "call_id", None)
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
@@ -1626,6 +1658,8 @@ class _ExecutionMixin:
             if run is not None:
                 self._last_test_run = run
 
+        if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
+            result = self._with_language_note(call, result)
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:

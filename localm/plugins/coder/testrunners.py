@@ -87,11 +87,11 @@ def _wrapper(cwd: Path, name: str) -> Optional[str]:
     return None
 
 
-def _java_env(ctx: Optional[LanguageContext]) -> dict:
+def _java_env(ctx: Optional[LanguageContext], cwd: Path) -> dict:
     """``JAVA_HOME`` for the user's java/javac toolchain path, else {}."""
     if ctx is None:
         return {}
-    tool = ctx.user_toolchains.get("java") or ctx.user_toolchains.get("kotlin")
+    tool = ctx.toolchain_for(cwd, "java") or ctx.toolchain_for(cwd, "kotlin")
     if tool is None:
         return {}
     folder = Path(tool.path).resolve().parent
@@ -245,7 +245,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
             "yourself (cmake -S . -B <folder>), then run run_tests again.")
     configure_cmd = [cmake, "-S", ".", "-B", "build"]
     for lang, var in (("cpp", "CMAKE_CXX_COMPILER"), ("c", "CMAKE_C_COMPILER")):
-        tool = ctx.user_toolchains.get(lang) if ctx is not None else None
+        tool = ctx.toolchain_for(cwd, lang) if ctx is not None else None
         if tool is not None:
             configure_cmd.append(f"-D{var}={tool.path}")
     return TestPlan("ctest", (("configure", tuple(configure_cmd)),
@@ -287,16 +287,17 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None) -> T
         if not exe:
             raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
                               "project has no mvnw wrapper.")
-        return TestPlan("maven", (("test", (exe, "-B", "-ntp", "test")),), env=_java_env(ctx))
+        return TestPlan("maven", (("test", (exe, "-B", "-ntp", "test")),),
+                        env=_java_env(ctx, cwd))
     if kind == "gradle":
         exe = _wrapper(cwd, "gradlew") or _which("gradle")
         if not exe:
             raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
                               "the project has no gradlew wrapper.")
         return TestPlan("gradle", (("test", (exe, "test", "--console=plain")),),
-                        env=_java_env(ctx))
+                        env=_java_env(ctx, cwd))
     if kind == "dotnet":
-        exe = (ctx.tool("csharp", "dotnet") if ctx is not None else None) or _which("dotnet")
+        exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet")
         if not exe:
             raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
         return TestPlan("dotnet", (("test", (exe, "test")),))
@@ -323,9 +324,11 @@ def preferred_order(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[st
     default = ["cargo", "go", "js", *BUILD_KINDS, "python"]
     first: list[str] = []
     if ctx is not None:
-        chosen = [name for name, _ in ctx.settings.languages]
-        chosen += [name for name, _ in ctx.settings.config_languages]
-        for name in chosen:
+        rel = ctx._folder_of(cwd) or ""
+        entries = list(ctx.settings.languages) + list(ctx.settings.config_languages)
+        entries = [e for e in entries if e[0] == "" or rel == e[0] or rel.startswith(e[0] + "/")]
+        entries.sort(key=lambda e: -len(e[0]))
+        for _, name, _ in entries:
             for kind in LANGUAGE_KINDS.get(name, ()):
                 if kind not in first:
                     first.append(kind)

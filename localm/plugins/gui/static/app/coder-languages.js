@@ -38,6 +38,7 @@ export async function refreshLanguages() {
   if (!input || !info || !list) return;
   const seq = ++state.seq;
   state.detected = [];
+  renderParts([]);
   state.missing = null;
   if (install) install.style.display = "none";
   info.textContent = "";
@@ -69,6 +70,7 @@ export async function refreshLanguages() {
     info.textContent = t("coder.setup.languageNoneDetected");
   }
   for (const note of d.notes || []) info.textContent += " " + note;
+  renderParts(Array.isArray(d.parts) ? d.parts : []);
   if (d.missing_python && install) {
     state.missing = d.missing_python;
     install.textContent = t("coder.setup.installPython", { version: d.missing_python });
@@ -77,6 +79,38 @@ export async function refreshLanguages() {
     install.style.display = "";
   }
   renderToolchainLabel();
+}
+
+function detectedText(entries) {
+  return entries.length
+    ? entries.map((l) => `${l.label} (${l.source})`).join("; ")
+    : t("coder.setup.languageNothing");
+}
+
+/** One Language field per part of the project with its own build files,
+ *  labelled with what was detected there (empty = auto). */
+function renderParts(parts) {
+  const box = $("setup-language-parts");
+  if (!box) return;
+  box.replaceChildren(...parts.map((part) => {
+    const row = document.createElement("div");
+    row.className = "setup-lang-part";
+    const label = document.createElement("label");
+    const id = "setup-language-part-" + part.folder.replace(/[^A-Za-z0-9]/g, "-");
+    label.htmlFor = id;
+    label.textContent = t("coder.setup.languagePartLabel", {
+      folder: part.folder + "/", detected: detectedText(part.detected || []) });
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = id;
+    input.dataset.folder = part.folder;
+    input.className = "setup-language-part";
+    input.spellcheck = false;
+    input.setAttribute("list", "setup-language-list");
+    input.placeholder = t("coder.setup.languagePlaceholder");
+    row.append(label, input);
+    return row;
+  }));
 }
 
 async function probeToolchain() {
@@ -119,8 +153,17 @@ async function probeToolchain() {
  *  ``toolchains`` when the user set them, else nothing (auto). */
 export function languageRequestFields() {
   const fields = {};
+  const values = [];
   const language = ($("setup-language")?.value || "").trim();
-  if (language) fields.language = language;
+  if (language) values.push(language);
+  for (const input of document.querySelectorAll("#setup-language-parts .setup-language-part")) {
+    const value = input.value.trim();
+    if (!value) continue;
+    for (const one of value.split(",")) {
+      if (one.trim()) values.push(`${input.dataset.folder}/=${one.trim()}`);
+    }
+  }
+  if (values.length) fields.language = values.join(",");
   const path = ($("setup-toolchain")?.value || "").trim();
   const lang = primaryLanguage();
   if (path && lang) fields.toolchains = { [lang]: path };

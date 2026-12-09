@@ -854,6 +854,8 @@ export const I18N_EN = {
   "coder.setup.languageDetected": "auto: {value}",
   "coder.setup.languageDetectedList": "Detected: {list}.",
   "coder.setup.languageNoneDetected": "No language detected in this folder.",
+  "coder.setup.languagePartLabel": "{folder} - detected: {detected}",
+  "coder.setup.languageNothing": "nothing",
   "coder.setup.toolchainLabel": "Interpreter or compiler",
   "coder.setup.toolchainLabelFor": "Interpreter or compiler for {language}",
   "coder.setup.toolchainTitle": "The interpreter or compiler to use for the language. Blank uses one installed on this machine. Its version is read from the program.",

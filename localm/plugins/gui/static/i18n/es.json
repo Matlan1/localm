@@ -681,6 +681,8 @@
   "coder.setup.languageDetected": "automático: {value}",
   "coder.setup.languageDetectedList": "Detectado: {list}.",
   "coder.setup.languageNoneDetected": "No se detectó ningún lenguaje en esta carpeta.",
+  "coder.setup.languagePartLabel": "{folder} - detectado: {detected}",
+  "coder.setup.languageNothing": "nada",
   "coder.setup.toolchainLabel": "Intérprete o compilador",
   "coder.setup.toolchainLabelFor": "Intérprete o compilador para {language}",
   "coder.setup.toolchainTitle": "El intérprete o compilador del lenguaje. En blanco usa uno instalado en este equipo. Su versión se lee del programa.",

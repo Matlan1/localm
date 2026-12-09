@@ -61,14 +61,16 @@ _DISPLAY = {"java": "Java", "c": "C", "cpp": "C++", "csharp": "C#",
 #  Python                                                                       #
 # --------------------------------------------------------------------------- #
 
-def current_python_judge(ctx: Optional[LanguageContext] = None) -> PythonJudge:
-    """The judge for ``.py`` files of the active session (*ctx* or the active
-    context); outside a session, localm's own Python with refusals as before."""
+def current_python_judge(ctx: Optional[LanguageContext] = None,
+                         path=None) -> PythonJudge:
+    """The judge for the ``.py`` file *path* (the project folder when None) of
+    the active session (*ctx* or the active context); outside a session,
+    localm's own Python with refusals as before."""
     ctx = ctx if ctx is not None else active_context()
     if ctx is None:
         return PythonJudge("supported", None, "")
     try:
-        return ctx.python_judge()
+        return ctx.python_judge(path)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("syntax check: could not pick the Python to check with (%s); "
                        "using localm's own", e)
@@ -272,12 +274,12 @@ def _toolchain_note(language: str, path: Path, text: str,
     """The note from Go's ``gofmt -e`` or Rust's ``rustfmt``, "" when it parsed,
     None when the tool is not available (the caller falls back to tree-sitter)."""
     if language == "go":
-        exe = ctx.tool("go", "gofmt")
+        exe = ctx.tool("go", "gofmt", path)
         argv = [exe, "-e"] if exe else None
         tool = "gofmt"
     elif language == "rust":
-        exe = ctx.tool("rust", "rustfmt")
-        lang = ctx.language("rust")
+        exe = ctx.tool("rust", "rustfmt", path)
+        lang = ctx.language("rust", path)
         edition = lang.version if lang is not None and lang.version else "2021"
         argv = [exe, "--edition", edition, "--emit", "stdout"] if exe else None
         tool = "rustfmt"
@@ -311,7 +313,7 @@ def other_syntax_note(path: Path, text: str,
         return None
     key, language = entry
     ctx = ctx if ctx is not None else active_context()
-    if suffix == ".h" and ctx is not None and ctx.language("cpp") is not None:
+    if suffix == ".h" and ctx is not None and ctx.language("cpp", path) is not None:
         key, language = "cpp", "cpp"
     try:
         if ctx is not None:

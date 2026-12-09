@@ -598,16 +598,19 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     "yes": {"type": "boolean", "description": yes_description},
                     "language": {"type": "string",
                                  "description": ("The project's language and version, "
-                                                 "such as python@3.13 or cpp@20; several "
-                                                 "comma separated. Default: detected from "
-                                                 "the project's files.")},
+                                                 "such as python@3.13 or cpp@20, or one "
+                                                 "folder's: frontend/=typescript@5.6; "
+                                                 "several comma separated. Default: "
+                                                 "detected from the build files nearest "
+                                                 "each file.")},
                     "toolchains": {"type": "object",
                                    "additionalProperties": {"type": "string"},
                                    "description": ("Interpreter or compiler path per "
-                                                   "language, such as {\"python\": "
-                                                   "\"/usr/bin/python3.13\"}; its version is "
-                                                   "read from the binary. Needs the "
-                                                   "server's --coder-shell.")},
+                                                   "language or folder/language, such as "
+                                                   "{\"python\": \"/usr/bin/python3.13\", "
+                                                   "\"frontend/node\": \"<path to node>\"}; "
+                                                   "its version is read from the binary. "
+                                                   "Needs the server's --coder-shell.")},
                     "timeout_seconds": {"type": "integer",
                                         "description": ("Give up after this long (default 900, "
                                                         "at most 3600). Loading the model and "

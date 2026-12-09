@@ -76,16 +76,28 @@ class ProjectLanguage:
     edition, for C# the LangVersion or target framework. ``at_least`` marks a
     version that is a lower bound (``requires-python = ">=3.9"``), and
     ``below`` an exclusive upper bound from the same declaration ("" for
-    none). ``source`` names where it came from."""
+    none). ``source`` names where it came from. For TypeScript ``version`` is
+    the TypeScript version, ``target`` the tsconfig target and ``runtime``
+    the Node version; for JavaScript the Node version is ``version``."""
     name: str
     version: str = ""
     source: str = ""
     at_least: bool = False
     below: str = ""
+    runtime: str = ""
+    target: str = ""
 
     def label(self) -> str:
-        """``Python 3.14``, ``C++20``, ``Rust (edition 2021)``, ``Java``."""
+        """``Python 3.14``, ``C++20``, ``Rust (edition 2021)``, ``JavaScript
+        (Node 22)``, ``TypeScript 5.6 (target ES2022, Node 22)``, ``Java``."""
         shown = DISPLAY_NAMES.get(self.name, self.name)
+        if self.name == "javascript":
+            return f"{shown} (Node {self.version})" if self.version else shown
+        if self.name == "typescript":
+            head = f"{shown} {self.version}" if self.version else shown
+            bits = ([f"target {self.target}"] if self.target else []) + (
+                [f"Node {self.runtime}"] if self.runtime else [])
+            return f"{head} ({', '.join(bits)})" if bits else head
         if not self.version:
             return shown
         if self.name in ("c", "cpp"):
@@ -160,24 +172,25 @@ def _minor(version: str) -> str:
     return f"{m.group(1)}.{m.group(2)}" if m else ""
 
 
-_SPEC_RE = re.compile(r"(~=|==|>=|<=|!=|>|<)\s*([0-9]+(?:\.[0-9*]+)*)")
+_SPEC_RE = re.compile(r"(~=|==|>=|<=|!=|\^|~|>|<)\s*([0-9]+(?:\.[0-9*]+)*)")
 
 
 def parse_python_requirement(spec: str) -> tuple[str, bool, str]:
     """``(version, at_least, below)`` for a ``requires-python`` specifier.
 
     ``==3.11.*`` gives ``("3.11", False, "")``; ``>=3.9,<3.13`` gives
-    ``("3.9", True, "3.13")``; ``~=3.10`` gives ``("3.10", True, "4")``. An
-    exclusive bound is kept as ``below``. ``("", False, "")`` when the
+    ``("3.9", True, "3.13")``; ``~=3.10`` and Poetry's ``^3.10`` give
+    ``("3.10", True, "4")``; Poetry's ``~3.11`` gives ``("3.11", False, "")``.
+    An exclusive bound is kept as ``below``. ``("", False, "")`` when the
     specifier names no lower bound."""
     low, at_least, below = "", False, ""
     for op, ver in _SPEC_RE.findall(spec or ""):
         minor = _minor(ver) or (ver.split(".")[0] if ver[:1].isdigit() else "")
-        if op == "==" and minor:
+        if op in ("==", "~") and minor:
             return minor, False, ""
-        if op in (">=", "~=", ">") and minor:
+        if op in (">=", "~=", "^", ">") and minor:
             low, at_least = minor, True
-            if op == "~=":
+            if op in ("~=", "^"):
                 below = str(int(minor.split(".")[0]) + 1)
         elif op in ("<", "<=") and minor:
             below = minor if op == "<" else _next_minor(minor)
@@ -216,9 +229,16 @@ def _python(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
             return ProjectLanguage("python", minor, ".python-version")
     spec, where = "", ""
     if "pyproject.toml" in names:
-        project = _toml(root / "pyproject.toml").get("project", {})
+        data = _toml(root / "pyproject.toml")
+        project = data.get("project", {})
         if isinstance(project, dict) and isinstance(project.get("requires-python"), str):
             spec, where = project["requires-python"], "pyproject.toml requires-python"
+        else:
+            tool = data.get("tool")
+            poetry = tool.get("poetry") if isinstance(tool, dict) else None
+            deps = poetry.get("dependencies") if isinstance(poetry, dict) else None
+            if isinstance(deps, dict) and isinstance(deps.get("python"), str):
+                spec, where = deps["python"], "pyproject.toml Poetry python"
     if not spec and "setup.cfg" in names:
         m = re.search(r"^\s*python_requires\s*=\s*(.+)$", _read(root / "setup.cfg"), re.M)
         if m:
@@ -386,6 +406,7 @@ def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
                 node, node_source = line, name
                 break
     typescript = "tsconfig.json" in names
+    ts_version = ""
     if "package.json" in names:
         try:
             pkg = json.loads(_read(root / "package.json") or "{}")
@@ -401,13 +422,15 @@ def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
                 deps = pkg.get(key)
                 if isinstance(deps, dict) and "typescript" in deps:
                     typescript = True
+                    m = re.search(r"(\d+(?:\.\d+)?)", str(deps["typescript"]))
+                    ts_version = ts_version or (m.group(1) if m else "")
     if typescript:
         target = ""
         m = re.search(r'"target"\s*:\s*"([^"]+)"', _read(root / "tsconfig.json"))
         if m:
             target = m.group(1)
-        return [ProjectLanguage("typescript", target,
-                                "tsconfig.json target" if target else "tsconfig.json / package.json")]
+        return [ProjectLanguage("typescript", ts_version,
+                                "package.json / tsconfig.json", runtime=node, target=target)]
     return [ProjectLanguage("javascript", node,
                             node_source or "package.json")]
 
@@ -524,6 +547,73 @@ def _signature(root: Path) -> tuple[tuple, list[Path]]:
         except OSError:
             continue
     return tuple(key), entries
+
+
+def has_build_file(folder: Path) -> bool:
+    """True when *folder* holds a build file :func:`detect_languages` reads."""
+    return bool(_signature(folder)[1])
+
+
+def manifest_root(folder: Path, top: Path) -> Optional[Path]:
+    """The nearest folder from *folder* up to *top* (both included) holding a
+    build file, or None when there is none in between or *folder* is not
+    inside *top*."""
+    try:
+        current = Path(os.path.abspath(folder))
+        stop = Path(os.path.abspath(top))
+        current.relative_to(stop)
+    except ValueError:
+        return None
+    while True:
+        if has_build_file(current):
+            return current
+        if current == stop or current.parent == current:
+            return None
+        current = current.parent
+
+
+def extension_language(path) -> Optional[str]:
+    """The language of a source file by its extension (``.h`` reads as C),
+    or None."""
+    suffix = os.path.splitext(str(path))[1].lower()
+    if suffix in (".mts", ".cts"):
+        return "typescript"
+    if suffix == ".h":
+        return "c"
+    return _EXTENSIONS.get(suffix)
+
+
+_PARTS_DEPTH = 3
+_PARTS_LIMIT = 24
+
+
+def find_subprojects(cwd: Path) -> list[str]:
+    """The folders below *cwd* (at most ``_PARTS_DEPTH`` deep, at most
+    ``_PARTS_LIMIT`` of them, skipping the folders the project map skips and
+    hidden ones) that hold a build file, as project-relative POSIX paths."""
+    root = Path(cwd)
+    found: list[str] = []
+    queue = [(root, 0)]
+    while queue and len(found) < _PARTS_LIMIT:
+        folder, depth = queue.pop(0)
+        try:
+            entries = sorted((e for e in os.scandir(folder) if e.is_dir(follow_symlinks=False)),
+                             key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if (name in _SKIP_DIRS or name.startswith(".") or name in PROJECT_VENV_NAMES
+                    or name in ("build", "out", "target", "dist")):
+                continue
+            path = Path(entry.path)
+            if has_build_file(path):
+                found.append(path.relative_to(root).as_posix())
+                if len(found) >= _PARTS_LIMIT:
+                    break
+            if depth + 1 < _PARTS_DEPTH:
+                queue.append((path, depth + 1))
+    return found
 
 
 def detect_languages(cwd: Path) -> tuple[ProjectLanguage, ...]:
