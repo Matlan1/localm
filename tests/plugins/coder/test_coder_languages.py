@@ -634,3 +634,51 @@ def test_the_agent_appends_the_part_note_to_a_file_tool_result(tmp_path):
     again = _ExecutionMixin._with_language_note(agent, call, ToolResult.success("body"))
     assert str(first.output).endswith("[frontend/: TypeScript 5 (target ES2022, Node 22)]")
     assert str(again.output) == "body"
+
+
+def _gui_app(tmp_path, monkeypatch, project):
+    from fastapi import FastAPI
+
+    import localm.config as _cfg
+    from localm.plugins.engine import PluginManager
+    from localm.plugins.gui.web import attach_gui
+    home = tmp_path / ".localm"
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    monkeypatch.setenv("LOCALM_API_KEY", "ownersecret")
+    monkeypatch.delenv("LOCALM_REQUIRE_AUTH", raising=False)
+    monkeypatch.setattr(_cfg, "HOME_DIR", home)
+    monkeypatch.setattr(_cfg, "MODELS_DIR", home / "models")
+    monkeypatch.setattr(_cfg, "CONFIG_FILE", home / "config.json")
+    monkeypatch.setattr(_cfg, "REGISTRY_FILE", home / "registry.json")
+    app = FastAPI()
+    PluginManager(app, external_root=tmp_path / "noplugins").install("coder")
+
+    async def switch_model(name):
+        pass
+
+    attach_gui(app, self_url="http://127.0.0.1:9/v1", switch_model=switch_model,
+               active_model=lambda: "m")
+    app.state.root_dir = str(project)
+    return app, {"Authorization": "Bearer ownersecret"}
+
+
+def test_the_setup_routes_list_the_parts_and_read_a_toolchains_version(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    project = tmp_path / "mono"
+    project.mkdir()
+    front, back = _monorepo(project)
+    (project / "pyproject.toml").unlink()
+    app, owner = _gui_app(tmp_path, monkeypatch, project)
+    with TestClient(app) as client:
+        data = client.get("/api/coder/languages", headers=owner,
+                          params={"cwd": str(project)}).json()
+        assert data["authorized"] is True and data["detected"] == []
+        parts = {p["folder"]: [d["label"] for d in p["detected"]] for p in data["parts"]}
+        assert parts == {"frontend": ["TypeScript 5 (target ES2022, Node 22)"],
+                         "services/api": ["Python 3.99"]}
+        ok = client.post("/api/coder/languages/probe", headers=owner,
+                         json={"language": "python", "path": sys.executable})
+        assert ok.status_code == 200 and ok.json()["version"].startswith(_OWN)
+        wrong = client.post("/api/coder/languages/probe", headers=owner,
+                            json={"language": "go", "path": sys.executable})
+        assert wrong.status_code == 400 and "which is not Go" in wrong.json()["detail"]

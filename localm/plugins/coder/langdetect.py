@@ -465,7 +465,8 @@ def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
 def _count_sources(root: Path) -> dict[str, int]:
     """How many source files of each language sit in *root* (at most
     ``_COUNT_LIMIT`` files and ``_COUNT_DEPTH`` folders deep, skipping the
-    folders the project map skips)."""
+    folders the project map skips and the parts with build files of their
+    own)."""
     counts: dict[str, int] = {}
     seen = 0
     stack = [(root, 0)]
@@ -482,7 +483,8 @@ def _count_sources(root: Path) -> dict[str, int]:
                 if entry.is_dir(follow_symlinks=False):
                     if (depth < _COUNT_DEPTH and entry.name not in _SKIP_DIRS
                             and not entry.name.startswith(".")
-                            and entry.name not in PROJECT_VENV_NAMES):
+                            and entry.name not in PROJECT_VENV_NAMES
+                            and not has_build_file(Path(entry.path))):
                         stack.append((Path(entry.path), depth + 1))
                     continue
             except OSError:
@@ -501,22 +503,16 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
                   _dotnet(root, entries), _c_family(root, names), _js(root, names)):
         found.extend(group)
     python = _python(root, names)
+    if python is not None:
+        found.append(python)
+    if len(found) < 2:
+        return tuple(found)
     counts = _count_sources(root)
     c_family = [lang for lang in found if lang.name in ("c", "cpp")]
     if len(c_family) == 2 and any(counts.get(lang.name) for lang in c_family):
         found = [lang for lang in found
                  if lang not in c_family or lang.version or counts.get(lang.name)]
-    if python is None and counts.get("python") and not found:
-        python = ProjectLanguage("python", "", "Python source files")
-    if python is not None:
-        found.append(python)
-    have = {lang.name for lang in found}
-    for lang, n in sorted(counts.items(), key=lambda kv: -kv[1]):
-        if lang not in have and n and (not found or lang == "python"):
-            found.append(ProjectLanguage(lang, "", "source files"))
-            have.add(lang)
-    if len(found) > 1:
-        found.sort(key=lambda lang: -counts.get(lang.name, 0))
+    found.sort(key=lambda lang: -counts.get(lang.name, 0))
     return tuple(found)
 
 

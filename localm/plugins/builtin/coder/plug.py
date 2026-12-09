@@ -2239,7 +2239,7 @@ async def coder_toolchain_probe(req: ToolchainProbeRequest, request: Request):
         from localm.plugins.coder.toolchains import (ToolchainError, parse_toolchain_spec,
                                                      probe_version)
         try:
-            language, path = parse_toolchain_spec(f"{req.language}={req.path}")
+            _folder, language, path = parse_toolchain_spec(f"{req.language}={req.path}")
             version = probe_version(language, path)
         except (ValueError, ToolchainError) as e:
             raise HTTPException(400, str(e)) from e
