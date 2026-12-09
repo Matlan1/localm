@@ -827,6 +827,7 @@ def test_installing_python_writes_nothing_outside_localms_home(tmp_path, monkeyp
     (argv, kwargs), = calls
     assert {"--no-config", "--no-bin", "--no-registry"} <= set(argv)
     assert argv[argv.index("--install-dir") + 1] == str(home / "python")
+    assert argv[argv.index("--cache-dir") + 1] == str(home / "uv-cache")
     assert kwargs["cwd"] == str(home / "python")
 
 

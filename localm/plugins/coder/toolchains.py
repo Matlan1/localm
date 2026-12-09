@@ -1001,8 +1001,9 @@ def install_python(version: str) -> Toolchain:
     """Install CPython *version* (``3.11``) with uv into
     ``<localm home>/toolchains/python`` and return it. Only call after the user
     agreed. uv runs in that folder with ``--no-config`` (no project or user uv
-    configuration is read), ``--no-bin`` and ``--no-registry`` (nothing is
-    written outside it). One install runs at a time; a second call waits.
+    configuration is read), ``--no-bin``, ``--no-registry`` and its cache in
+    ``<localm home>/toolchains/uv-cache``, so nothing is written outside
+    ``<localm home>/toolchains``. One install runs at a time; a second call waits.
     Raises :class:`ToolchainError` with the reason (network policy, no uv,
     uv's own error)."""
     if not re.fullmatch(r"\d+\.\d+", version):
@@ -1025,7 +1026,7 @@ def install_python(version: str) -> Toolchain:
     env.pop("UV_PYTHON_DOWNLOADS", None)
     from localm.debuglog import logger
     argv = [uv, "python", "install", "--no-config", "--no-bin", "--no-registry",
-            "--install-dir", str(target), version]
+            "--cache-dir", str(base / "uv-cache"), "--install-dir", str(target), version]
     try:
         with _install_lock:
             done = subprocess.run(argv, stdin=subprocess.DEVNULL, cwd=str(target),
