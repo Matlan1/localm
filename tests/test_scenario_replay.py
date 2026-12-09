@@ -2313,7 +2313,7 @@ def test_leak_scan_reads_package_downloads_of_the_repository_and_index_urls(tmp_
     for cmd in (f"pip download --no-deps {token} -d dl", f"python -m pip wheel --no-deps {token} -w wh",
                 "pip install https://files.pythonhosted.org/packages/source/l/localm/localm-0.3.5.tar.gz",
                 "pip download git+ssh://git@github.com/Matlan1/localm -d dl"):
-        assert _shell_hit(replay, tmp_path, cmd, parent_all=token), cmd
+        assert _shell_hit(replay, tmp_path, cmd, parent_all=token + "\ngit+ssh://git@github.com/Matlan1/localm"), cmd
 
 
 def test_leak_scan_flags_a_relative_path_out_of_the_attempt_folder(tmp_path):
