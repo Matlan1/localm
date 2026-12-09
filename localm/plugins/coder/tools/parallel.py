@@ -76,10 +76,10 @@ _CHANNEL_LOCKS_GUARD = threading.Lock()
 
 
 def _confirm_channel_lock(parent: Any) -> threading.RLock:
-    """The lock that serialises human confirmation across the concurrently
+    """The lock that serialises terminal prompts across the concurrently
     running children of *parent*'s run: one per root agent (the agent at the top
-    of *parent*'s ``parent`` chain), so two prompts never share one terminal or
-    one GUI session at once, and separate sessions never wait on each other."""
+    of *parent*'s ``parent`` chain), so two prompts never share one terminal at
+    once, and separate runs never wait on each other."""
     root = parent
     while getattr(root, "parent", None) is not None:
         root = root.parent
@@ -91,6 +91,15 @@ def _confirm_channel_lock(parent: Any) -> threading.RLock:
     return lock
 
 
+def _asks_on_terminal(parent: Any) -> bool:
+    """Whether *parent*'s run asks its questions at a terminal: the root agent
+    of its ``parent`` chain has no confirm handler."""
+    root = parent
+    while getattr(root, "parent", None) is not None:
+        root = root.parent
+    return getattr(root, "confirm_handler", None) is None
+
+
 def _run_stopped(parent: Any) -> bool:
     """Whether *parent*'s run was stopped or cancelled."""
     return bool(getattr(parent, "stop_pending", False))
@@ -99,10 +108,13 @@ def _run_stopped(parent: Any) -> bool:
 def _serialised_confirm_handler(parent: Any, child_label: str):
     """The confirmation channel for one concurrent child.
 
-    Wraps the parent's real channel so that (a) only one child of the run can
-    prompt at a time, the others waiting for it until the run is stopped, and (b) the human is told WHICH child is asking before the prompt - on
-    the terminal by the announcement line below, and in the GUI by the ``agent``
-    keyword this relays to the parent's handler (../confirm.py).
+    Wraps the parent's real channel so that (a) on a terminal (the run's root
+    agent has no confirm handler) only one child of the run can prompt at a
+    time, the others waiting for it until the run is stopped, while through a
+    confirm handler (a GUI, which shows several questions at once) each child
+    asks at once, and (b) the human is told WHICH child is asking before the
+    prompt - on the terminal by the announcement line below, and in the GUI by
+    the ``agent`` keyword this relays to the parent's handler (../confirm.py).
 
     Fail-closed: when the parent has no channel at all (a genuinely unattended
     run), this returns None, and the caller's ``needs_confirm`` branch denies the
@@ -115,12 +127,16 @@ def _serialised_confirm_handler(parent: Any, child_label: str):
         # Unattended: no channel to serialise. Returning None keeps the child on
         # execution.py's fail-CLOSED branch. Do NOT substitute a permissive default.
         return None
+    terminal = _asks_on_terminal(parent)
 
     def handler(call, agent: Optional[str] = None) -> bool:
         # *agent* is the optional attribution keyword (see ../confirm.py). The
         # child's Agent supplies its own name there, so this relays it; the
         # child_label fallback covers a caller that invokes the wrapper directly.
         agent = agent or child_label
+        if not terminal:
+            _announce_asker(agent, call)
+            return invoke_confirm(base, call, agent=agent)
         lock = _confirm_channel_lock(parent)
         while not lock.acquire(timeout=_CONFIRM_STOP_POLL_S):
             if _run_stopped(parent):

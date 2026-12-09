@@ -3590,10 +3590,12 @@ class TestNetworkToolGating:
 
 class TestConcurrentConfirmations:
     """Two non-destructive network tools in the SAME turn (both requiring
-    confirmation under net_mode=ask) each get a card of their own. A call that
-    may ask for approval runs outside the parallel batch, so the two cards come
-    one after the other, and each is answered by its own confirm id; neither
-    waits on the other or on a batch deadline."""
+    confirmation under net_mode=ask) are dispatched concurrently by
+    Agent._execute_tools' parallel batch (agent/loop.py groups consecutive
+    non-destructive calls and runs them in a ThreadPoolExecutor). A single
+    `CoderSession._pending` slot means the second call's _confirm() clobbers
+    the first's, so the first request's confirm_id can never be matched by
+    answer_confirm() again - it just sits until the timeout auto-rejects it."""
 
     @staticmethod
     def _dual_network_call():
@@ -3608,30 +3610,42 @@ class TestConcurrentConfirmations:
             + "\n</tool_call>"
         )
 
-    def test_two_network_calls_in_one_turn_are_each_answerable(self, tmp_path, monkeypatch):
+    def test_two_concurrent_confirmations_are_both_resolvable(self, tmp_path, monkeypatch):
         monkeypatch.setenv("LOCALM_NET_MODE", "ask")
+        # Keep any orphaned confirmation short-lived instead of the 600s default,
+        # so an unmatched confirm settles in ~1s instead of leaving a daemon
+        # thread blocked for 10 minutes.
+        monkeypatch.setattr("localm.plugins.coder.sessions._confirm_timeout",
+                            lambda: 1.0)
         backend = ScriptedBackend([self._dual_network_call(), "Done."])
         session = CoderSession(tmp_path, backend, auto_approve=False)
         session.send_message("fetch and search")
 
-        # Reject each card as it comes (never fetch/search for real): what
-        # matters is that each id is answerable while it waits.
-        ids, results, seen = [], {}, []
-        deadline = time.monotonic() + 20.0
-        while len(ids) < 2 and time.monotonic() < deadline:
+        # Collect confirm_request events until both concurrent calls have
+        # registered one - the order between them is not deterministic.
+        requests = []
+        deadline = time.monotonic() + 10.0
+        while len(requests) < 2 and time.monotonic() < deadline:
             try:
                 ev = session.events.get(timeout=0.2)
             except queue.Empty:
                 continue
-            seen.append(ev)
             if ev["type"] == "confirm_request":
-                ids.append(ev["confirm_id"])
-                results[ev["confirm_id"]] = session.answer_confirm(
-                    ev["confirm_id"], approved=False)
-        assert len(ids) == 2 and len(set(ids)) == 2, ids
-        assert results == {cid: True for cid in ids}, results
+                requests.append(ev)
+        assert len(requests) == 2, f"expected 2 confirm_request events, got {requests}"
 
-        events = seen + _drain(session, until_types={"final"})
+        ids = {r["confirm_id"] for r in requests}
+        assert len(ids) == 2, "the two concurrent calls must get distinct confirm ids"
+
+        # Reject both (never fetch/search for real): what matters is that each id
+        # is independently answerable, not the tool outcome.
+        results = {cid: session.answer_confirm(cid, approved=False) for cid in ids}
+        assert results == {cid: True for cid in ids}, (
+            "a concurrently-issued confirmation was silently dropped instead "
+            f"of being answered (answer_confirm results: {results})"
+        )
+
+        events = _drain(session, until_types={"final"})
         tool_results = [e for e in events if e["type"] == "tool_result"]
         assert len(tool_results) == 2
         assert all(r["ok"] is False for r in tool_results), tool_results

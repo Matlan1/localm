@@ -461,6 +461,9 @@ class Agent(
         # turn and a destructive tool would launch straight into the
         # still-running peer.
         self._abandoned_peers: list = []
+        # Approval questions of this agent waiting for an answer, and its lock.
+        self._asks_open = 0
+        self._asks_lock = threading.Lock()
         # Per-run: tool calls denied because they needed a confirmation the run
         # could not obtain, as (tool name, canonical args, reason). An entry is
         # removed when the identical call later runs. _loop re-arms it.
@@ -1381,6 +1384,10 @@ class Agent(
         self._stop_requested = True
 
     detached = False
+
+    # Defaults for an Agent built without __init__; __init__ sets its own.
+    _asks_open = 0
+    _asks_lock = threading.Lock()
 
     @property
     def stop_pending(self) -> bool:

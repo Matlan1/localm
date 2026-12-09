@@ -1395,9 +1395,7 @@ class _ExecutionMixin:
                             reason=(f"This stops the {kept_hit}." if kept_hit
                                     else None)):
                     if self.confirm_handler is not None:
-                        approved = invoke_confirm(self.confirm_handler, call,
-                                                  agent=self._confirm_agent_label(),
-                                                  asker=self)
+                        approved = self._invoke_confirm_counted(call)
                     else:
                         approved = self._confirm_tool(call)
                 if consume_confirm_always() and approved and session_allowable:
@@ -1930,25 +1928,62 @@ class _ExecutionMixin:
             return False
         return self._hook_run_gate() == "confirm"
 
-    def _may_ask_for_approval(self, calls, interactive: bool) -> bool:
-        """Whether a call in *calls* may be asked about, at this session's own
-        terminal (*interactive*) or through its confirm handler (a GUI card, a
-        parent's channel): a call is gated (ask-by-default or code-running
-        tool), reaches the network, or touches localm's own data. Such calls
-        run one at a time with *interactive* passed on, so the question is
-        shown instead of the call being denied as unconfirmable, and it waits
-        for its answer outside any parallel batch deadline."""
-        if not interactive and self.confirm_handler is None:
+    def _may_ask_at_terminal(self, calls, interactive: bool) -> bool:
+        """Whether a call in *calls* may be asked about at this session's own
+        terminal: it is interactive with no confirm handler, and a call is
+        gated (ask-by-default or code-running tool), is a network tool that may
+        ask (see ``_network_call_may_ask``), or touches localm's own data. Such
+        calls run one at a time with *interactive* passed on, so the prompt is
+        shown instead of the call being denied as unconfirmable. A confirm
+        handler (a GUI card) can show several questions at once, so its calls
+        stay in the parallel batch, whose deadline does not count the time a
+        question is open."""
+        if not interactive or self.confirm_handler is not None:
             return False
         registry = _agent.TOOL_REGISTRY
         for call in calls:
             td = registry.get(call.name)
             if td is None or td.destructive or td.ask_by_default \
                     or getattr(td, "executes_project_code", False) is True \
-                    or call.name in _NETWORK_TOOLS \
+                    or (call.name in _NETWORK_TOOLS and self._network_call_may_ask(call, td)) \
                     or self._data_guard_verdict(call) is not None:
                 return True
         return False
+
+    def asking_user(self) -> bool:
+        """Whether an approval question of this agent is waiting for an answer."""
+        with self._asks_lock:
+            return self._asks_open > 0
+
+    def _invoke_confirm_counted(self, call) -> bool:
+        """``invoke_confirm`` on this agent's confirm handler, with the
+        question counted as open (``asking_user``) while it waits."""
+        with self._asks_lock:
+            self._asks_open += 1
+        try:
+            return invoke_confirm(self.confirm_handler, call,
+                                  agent=self._confirm_agent_label(), asker=self)
+        finally:
+            with self._asks_lock:
+                self._asks_open -= 1
+
+    def _network_call_may_ask(self, call, tool_def) -> bool:
+        """Whether network tool *call* may be asked about: net_mode is "ask",
+        an untrusted tool result came earlier in the task, the call was
+        recovered from a loose format, or always_confirm names the tool. A
+        mode that cannot be read counts as asking."""
+        try:
+            from localm.netpolicy import network_mode
+            if network_mode() == "ask":
+                return True
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("coder: the network mode could not be read; %s runs "
+                           "on its own", call.name, exc_info=True)
+            return True
+        return (getattr(self, "_untrusted_in_context", False) is True
+                or (isinstance(call, ToolCall) and call.lenient)
+                or confirm_forced(self.always_confirm, call.name, tool_def))
 
     def _hook_permit(self, interactive: bool):
         """A callback deciding, per hook run, whether it may run: None to run
@@ -1978,9 +2013,7 @@ class _ExecutionMixin:
                             raw="", start=0, end=0)
             with offering_session_allow(False), requiring_exact_approval(True):
                 if self.confirm_handler is not None:
-                    approved = invoke_confirm(self.confirm_handler, call,
-                                              agent=self._confirm_agent_label(),
-                                              asker=self)
+                    approved = self._invoke_confirm_counted(call)
                 else:
                     approved = self._confirm_tool(call)
             consume_confirm_always()
