@@ -98,6 +98,8 @@ class _SimContext:
         self.now = 0.0            # the scheduler's timer
         self.step_cost = 0.0      # timer seconds one decode takes
         self.notes = []
+        self.kv_offload = True
+        self.kv_ram_notice = None
 
     # SlotScheduler's ops seam
     def lock(self):
@@ -134,7 +136,14 @@ class _SimContext:
         self.rightsize_calls.append((need, others))
         return self.rightsize_plan
 
+    def take_kv_ram_notice(self):
+        notice, self.kv_ram_notice = self.kv_ram_notice, None
+        return notice
+
     def recreate(self, target, offload_kqv):
+        if not offload_kqv and self.kv_offload is not False:
+            self.kv_ram_notice = target
+        self.kv_offload = offload_kqv
         self.recreated.append((target, offload_kqv))
         if (target, offload_kqv) in self.recreate_fail:
             self.cap = 0

@@ -1476,7 +1476,6 @@ class LlamaCpp:
         mmproj_path: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         vram_check: Optional[Callable[[int, int], Optional[bool]]] = None,
-        budget_check: Optional[Callable[[int, int], Optional[bool]]] = None,
         gpu_split_ratios: Optional[list] = None,
         n_cpu_moe: int = 0,
         mtp_enabled: bool = False,
@@ -1525,12 +1524,6 @@ class LlamaCpp:
         # abort), or None when VRAM is unmeasurable (keep the default). None (the
         # attribute) = no check (only a NULL-pointer check on the result after).
         self._vram_check  = vram_check
-        # Optional check consulted by _step_reserve, called with
-        # (target_n_ctx, current_ctx_capacity): True when a context of that size
-        # with the KV cache in VRAM stays within the video memory the OS lets
-        # this process keep resident, False when the OS would page part of it
-        # out, None when unknown.
-        self._budget_check = budget_check
         # Dynamic context window: starts at n_ctx, grows in n_ctx_grow steps
         # up to n_ctx_max when a conversation outgrows it. None/0 = unlimited
         # (the pre-dynamic behaviour: grow exactly as far as needed).
@@ -1579,6 +1572,9 @@ class LlamaCpp:
         # correctly (full target vs net delta) - otherwise a RAM-resident KV would be
         # under-charged and wrongly flipped back to VRAM, overflowing and aborting.
         self._offload_kqv   = True
+        # Cells of a context created with the KV cache in system RAM after the
+        # previous one held it in VRAM, until take_kv_ram_notice() reads it.
+        self._kv_ram_notice: Optional[int] = None
         self._kv_supported: Optional[bool] = None   # lazy llama_memory_* probe
         self._checkpoints_wanted = None
         self._checkpoints = []
@@ -2613,6 +2609,7 @@ class LlamaCpp:
                 self.last_finish_reason = "stop"
                 in_decode = True
                 logger.info("gguf generate: entering decode loop")
+                self._say_kv_ram(on_status)
                 if on_status:
                     on_status("Generating response...")
                 _decode_t0 = time.monotonic()
@@ -2877,6 +2874,7 @@ class LlamaCpp:
                                             self._prefill_fresh_context(
                                                 prompt_and_gen, current_needed,
                                                 ram_fallback=stepped)
+                                            self._say_kv_ram(on_status)
                                             # Retry decode on the newly grown context.
                                             batch = self._create_batch([token], pos, logits_at_last_only=True)
                                             ret = api.llama_decode(self._ctx_ptr, batch)
@@ -3108,6 +3106,7 @@ class LlamaCpp:
                 )
                 scorer = self._logprob_scorer(logprobs)
                 in_decode = True
+                self._say_kv_ram(on_status)
                 if on_status:
                     on_status("Generating response...")
                 _decode_t0 = time.monotonic()
@@ -3526,6 +3525,7 @@ class LlamaCpp:
                     "%d image(s), %d audio clip(s), %d media chunk(s) encoded, "
                     "%d of %d position(s) reused", time.monotonic() - _t0,
                     len(images) - n_audio, n_audio, encoded, reused, pos)
+                self._say_kv_ram(on_status)
                 if on_status:
                     on_status("Generating response...")
 
@@ -3983,18 +3983,16 @@ class LlamaCpp:
     def _step_reserve(self, needed: int, step: int, others: int = 0) -> int:
         """The cells to reserve now for a reply that needs at most *needed*:
         *step* when a context sized for *needed* would keep its KV cache in
-        system RAM, or would not fit the OS video memory budget
-        (``_budget_check`` answers False), while one sized for *step* keeps it in
-        VRAM within that budget; else *needed*.
+        system RAM (``_vram_check`` answers False, which includes a growth past
+        the OS video memory budget) while one sized for *step* keeps it in VRAM;
+        else *needed*.
 
         When the live context holds *needed*, *others* counts the cells other
         sequences' caches hold (as in ``_rightsize_plan``), the answer is
         *needed* without asking ``_vram_check`` while its KV cache is in VRAM
         or while the promotion check is held off (``_kv_promote_after``).
-        Asks ``_vram_check`` with ``hint=False``, at most twice, *step* first;
-        when it keeps both sizes in VRAM, asks ``_budget_check`` (when set) for
-        *needed*, then for *step*. Never asks when the two sizes round to the
-        same context. Never
+        Asks ``_vram_check`` with ``hint=False``, at most twice, *step* first.
+        Never asks when the two sizes round to the same context. Never
         raises: a raising check answers *needed*, logged at INFO. Caller holds
         ``_gen_lock``."""
         check = getattr(self, "_vram_check", None)
@@ -4011,15 +4009,11 @@ class LlamaCpp:
         full = self._target_ctx(needed + extra)
         if small >= full:
             return needed
-        budget = getattr(self, "_budget_check", None)
         try:
             if check(small, capacity, hint=False) is not True:
                 return needed
             if check(full, capacity, hint=False) is not False:
-                if budget is None or budget(full, capacity) is not False:
-                    return needed
-                if budget(small, capacity) is False:
-                    return needed
+                return needed
         except Exception as exc:
             from localm.debuglog import logger
             logger.info("gguf context: reserving the whole reply, the VRAM check raised %s",
@@ -4157,7 +4151,33 @@ class LlamaCpp:
                 f"Start a new chat, lower n_ctx_max, or free some memory."
                 + context_refused_note(self._kv_cache_type))
         self._ctx_capacity = target
+        self._place_kv(target, offload_kqv)
+
+    def _place_kv(self, n_ctx: int, offload_kqv: bool) -> None:
+        """Record the KV placement of a new context of *n_ctx* cells. A
+        context with the KV cache in system RAM whose predecessor held it in
+        VRAM leaves *n_ctx* for :meth:`take_kv_ram_notice`; one in VRAM clears
+        it."""
+        if not offload_kqv and self._offload_kqv is not False:
+            self._kv_ram_notice = n_ctx
+        elif offload_kqv:
+            self._kv_ram_notice = None
         self._offload_kqv = offload_kqv
+
+    def take_kv_ram_notice(self) -> Optional[int]:
+        """The cells of the context that last moved the KV cache from VRAM to
+        system RAM, once: None after it was read, or when no such move
+        happened since."""
+        notice, self._kv_ram_notice = self._kv_ram_notice, None
+        return notice
+
+    def _say_kv_ram(self, on_status: Optional[Callable[[Any], None]]) -> None:
+        """Send *on_status* ``protocol.kv_in_ram_status`` when
+        :meth:`take_kv_ram_notice` has a move to report."""
+        notice = self.take_kv_ram_notice()
+        if notice is not None and on_status is not None:
+            from localm.inference import protocol
+            on_status(protocol.kv_in_ram_status(notice))
 
     def _generate_slots(
         self,
@@ -5488,7 +5508,7 @@ class LlamaCpp:
                 + context_refused_note(self._kv_cache_type)
             )
         self._ctx_capacity = cp.n_ctx
-        self._offload_kqv = offload_kqv   # record the new context's KV placement
+        self._place_kv(cp.n_ctx, offload_kqv)
         # Update the tokenizer's ctx reference
         self._tokenizer._ctx = self._ctx_ptr
         if had_draft_context and self._mtp_usable:

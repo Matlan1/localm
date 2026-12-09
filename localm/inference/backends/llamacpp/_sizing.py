@@ -2016,6 +2016,14 @@ class VramSizingMixin:
         can't-fit-even-in-RAM case is still surfaced by
         ``_prefill_fresh_context``'s NULL-pointer check on the native context.
 
+        A growth (charge above zero) that fits free VRAM is also checked against
+        this process's Windows video memory budget
+        (``gpu_usage.process_vram_budget``): when usage + charge exceeds the
+        budget, the answer is False, also for a process already over its budget.
+        A charge of zero or less (a shrink, or a same-size recreate with the KV
+        cache in VRAM) answers True without reading the budget. No budget
+        reading (not Windows, DXGI unreadable) leaves the free-VRAM answer.
+
         The charge depends on WHERE the currently-resident KV lives. When it is
         in VRAM, only the NET growth is charged: recreation frees that KV back to
         VRAM, and ``free`` was measured with it still resident. When a prior grow
@@ -2047,35 +2055,50 @@ class VramSizingMixin:
         if parts is None:
             return None
         charge, per_token, kv_in_ram = parts
-        # State the decision - nothing else in the worker surfaces it. The
-        # placement is decided on free VRAM alone; the Windows budget is only
-        # reported here. See test_budget_overrun_keeps_the_kv_cache_in_vram.
         from localm.debuglog import logger as _dbg
-        if _dbg.isEnabledFor(logging.DEBUG):
+        debug = _dbg.isEnabledFor(logging.DEBUG)
+        budget = None
+        if debug or 0 < charge <= free:
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
+        past_budget = (0 < charge <= free and budget is not None
+                       and charge > budget[0] - budget[1])
+        in_vram = charge <= free and not past_budget
+        if debug:
             _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s usage=%s per_token=%d "
                        "charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
                        budget[0] if budget else None, budget[1] if budget else None,
                        per_token, charge, kv_in_ram,
-                       "VRAM" if charge <= free else "system RAM")
-        if charge <= free:
-            return True                                # KV cache fits VRAM - keep it there
-        # Does not fit VRAM: keep the FULL window and put the KV cache in system
-        # RAM. The hint is emitted once per loaded-model session.
+                       "VRAM" if in_vram else
+                       "system RAM (past the video memory budget)" if past_budget else
+                       "system RAM")
+        if in_vram:
+            return True
+        # The FULL window is kept with the KV cache in system RAM. The hint is
+        # emitted once per loaded-model session.
         if hint and not self._ram_kv_hint_shown:
             self._ram_kv_hint_shown = True
-            from localm.debuglog import logger as _dbg
-            # The quoted GB figure can still be the raw, cross-process-blind
-            # reading when the device-global correction declined.
-            blind_note = (" (this reading may not see other processes' VRAM use)"
-                          if self._free_reading_may_be_blind() else "")
-            _dbg.warning(
-                "large context (%s tokens): the KV cache does not fit free VRAM "
-                "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
-                "generation will be slower. Free VRAM or lower n_ctx_max for "
-                "full-speed GPU KV cache.",
-                f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
+            if past_budget:
+                _dbg.warning(
+                    "large context (%s tokens): growing the KV cache in VRAM by %.2f GB "
+                    "would take this process past its Windows video memory budget "
+                    "(%.2f GB budget, %.2f GB in use), where Windows pages its GPU memory "
+                    "and the GPU driver can fail, so the KV cache is kept in system RAM and "
+                    "generation will be slower. Close other programs that use the GPU or "
+                    "lower n_ctx_max for full-speed GPU KV cache.",
+                    f"{n_ctx:,}", charge / 1024**3, budget[0] / 1024**3,
+                    budget[1] / 1024**3)
+            else:
+                # The quoted GB figure can still be the raw, cross-process-blind
+                # reading when the device-global correction declined.
+                blind_note = (" (this reading may not see other processes' VRAM use)"
+                              if self._free_reading_may_be_blind() else "")
+                _dbg.warning(
+                    "large context (%s tokens): the KV cache does not fit free VRAM "
+                    "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
+                    "generation will be slower. Free VRAM or lower n_ctx_max for "
+                    "full-speed GPU KV cache.",
+                    f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
         return False
 
     def _ctx_grow_charge(self, n_ctx: int, current_ctx: int,
@@ -2103,42 +2126,6 @@ class VramSizingMixin:
         current = max(int(current_ctx), self.n_ctx)
         charge = n_ctx * per_token if kv_in_ram else (n_ctx - current) * per_token
         return charge, per_token, kv_in_ram
-
-    def _context_fits_budget(self, n_ctx: int, current_ctx: int = 0) -> Optional[bool]:
-        """Whether growing the live context to *n_ctx* tokens with the KV cache
-        in VRAM stays within this process's Windows video memory budget
-        (``gpu_usage.process_vram_budget``) - wired as LlamaCpp's
-        ``budget_check``.
-
-        True when the growth (charged as in ``_check_context_fit``) fits
-        budget - usage; False when it does not, so Windows would move part of
-        this process's video memory to shared system memory; None off Windows,
-        when the budget cannot be read, for a CPU-only run, or when the model
-        keeps no per-token KV on the GPU. Never raises."""
-        gpu_layers = getattr(self, "effective_gpu_layers", None)
-        if gpu_layers is None:
-            gpu_layers = self.n_gpu_layers
-        if gpu_layers == 0:
-            return None
-        from localm.gpu_usage import process_vram_budget
-        budget = process_vram_budget()
-        if budget is None:
-            return None
-        try:
-            parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
-        except Exception as e:
-            from localm.debuglog import logger as _dbg
-            _dbg.debug("ctx-grow budget: charge unavailable (%s)", type(e).__name__)
-            return None
-        if parts is None:
-            return None
-        charge = parts[0]
-        room = budget[0] - budget[1]
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("ctx-grow budget: target=%d charge=%d budget=%d usage=%d -> %s",
-                   n_ctx, charge, budget[0], budget[1],
-                   "fits" if charge <= room else "would be paged to shared memory")
-        return charge <= room
 
     # Bounds for VRAM-derived context ceilings
     _AUTO_CTX_MIN = 4096

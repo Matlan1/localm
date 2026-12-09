@@ -289,37 +289,38 @@ class TestCheckContextFit:
                       for r in caplog.records)
 
 
-class TestContextFitsBudget:
-    """GgufBackend._context_fits_budget() answers whether a grow stays within the
-    Windows per-process video memory budget (gpu_usage.process_vram_budget:
-    budget - usage), charged like _check_context_fit: the net growth while the
-    live KV is in VRAM, the whole target while it is in system RAM."""
+class TestCheckContextFitBudget:
+    """GgufBackend._check_context_fit() keeps a growth's KV cache in VRAM only
+    while usage + charge stays within the Windows per-process video memory
+    budget (gpu_usage.process_vram_budget), charged as for free VRAM: the net
+    growth while the live KV is in VRAM, the whole target while it is in system
+    RAM. A shrink never reads the budget."""
 
     GB = 1024 ** 3
 
     def _fits(self, b, budget, n_ctx=8192, current=4096):
-        with patch("localm.gpu_usage.process_vram_budget", return_value=budget):
-            return b._context_fits_budget(n_ctx, current)
+        with patch.object(GgufBackend, "_free_vram_bytes", return_value=4 * self.GB), \
+             patch("localm.gpu_usage.process_vram_budget", return_value=budget):
+            return b._check_context_fit(n_ctx, current, hint=False)
 
-    def test_growth_past_the_budget_does_not_fit(self, tmp_path):
+    def test_growth_past_the_budget_goes_to_system_ram(self, tmp_path):
         # Net growth 4096 -> 8192 at 90 KB/token is ~0.37 GB; 0.1 GB of room.
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         assert self._fits(b, (10 * self.GB, 10 * self.GB - 100_000_000)) is False
 
-    def test_growth_within_the_budget_fits(self, tmp_path):
+    def test_growth_within_the_budget_stays_in_vram(self, tmp_path):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         assert self._fits(b, (10 * self.GB, 8 * self.GB)) is True
 
-    def test_a_process_over_its_budget_fits_nothing_new(self, tmp_path):
+    def test_a_process_over_its_budget_grows_in_system_ram(self, tmp_path):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         assert self._fits(b, (9 * self.GB, 10 * self.GB)) is False
 
-    def test_a_shrink_fits_when_it_brings_usage_under_the_budget(self, tmp_path):
-        # Shrinking 8192 -> 4096 frees ~0.37 GB of KV.
+    def test_a_shrink_stays_in_vram_also_over_the_budget(self, tmp_path):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         assert self._fits(b, (9 * self.GB, 9 * self.GB + 200_000_000),
                           n_ctx=4096, current=8192) is True
-        assert self._fits(b, (9 * self.GB, 10 * self.GB), n_ctx=4096, current=8192) is False
+        assert self._fits(b, (9 * self.GB, 10 * self.GB), n_ctx=4096, current=8192) is True
 
     def test_kv_in_ram_is_charged_in_full(self, tmp_path):
         # The whole 8192-token KV (~0.74 GB) is charged when the live KV is in
@@ -331,30 +332,15 @@ class TestContextFitsBudget:
         b._llm = SimpleNamespace(_offload_kqv=True)
         assert self._fits(b, room) is True
 
-    def test_no_budget_reading_is_unknown(self, tmp_path):
+    def test_no_budget_reading_leaves_the_free_vram_answer(self, tmp_path):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
-        assert self._fits(b, None) is None
+        assert self._fits(b, None) is True
 
     def test_cpu_only_run_is_unknown_without_reading_the_budget(self, tmp_path):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_gpu_layers=0)
         with patch("localm.gpu_usage.process_vram_budget") as read:
-            assert b._context_fits_budget(8192, 4096) is None
+            assert b._check_context_fit(8192, 4096) is None
         read.assert_not_called()
-
-    def test_a_failing_charge_is_unknown(self, tmp_path):
-        b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
-        with patch.object(GgufBackend, "_kv_bytes_per_token", side_effect=OSError("bad header")):
-            assert self._fits(b, (10 * self.GB, 1 * self.GB)) is None
-
-    def test_budget_overrun_keeps_the_kv_cache_in_vram(self, tmp_path):
-        """_check_context_fit places the KV cache on free VRAM alone: a grow past
-        the budget whose growth fits free VRAM stays in VRAM, where it decodes
-        faster than with the KV cache in system RAM."""
-        b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
-        with patch.object(GgufBackend, "_free_vram_bytes", return_value=4 * self.GB), \
-             patch("localm.gpu_usage.process_vram_budget",
-                   return_value=(10 * self.GB, 10 * self.GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
 
     def test_ctx_grow_debug_line_carries_the_budget(self, tmp_path, caplog):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
@@ -366,13 +352,14 @@ class TestContextFitsBudget:
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
         assert f"free={4 * self.GB} budget={10 * self.GB} usage={9 * self.GB}" in line
+        assert line.endswith("-> KV in VRAM")
 
-    def test_ctx_grow_skips_the_budget_read_when_debug_is_off(self, tmp_path, caplog):
+    def test_a_shrink_skips_the_budget_read_when_debug_is_off(self, tmp_path, caplog):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         with patch.object(GgufBackend, "_free_vram_bytes", return_value=4 * self.GB), \
              patch("localm.gpu_usage.process_vram_budget") as read, \
              caplog.at_level(logging.INFO, logger="localm"):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
+            assert b._check_context_fit(4096, current_ctx=8192) is True
         read.assert_not_called()
 
 

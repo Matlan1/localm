@@ -53,6 +53,7 @@ import time
 from typing import Any, Callable, Iterator, Optional
 
 from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS
+from localm.inference.protocol import WARN_STATUS_CODES as _WARN_STATUS_CODES
 
 GENERATING_STATUS = "Generating response..."
 PROCESSING_STATUS = "Processing prompt..."
@@ -106,7 +107,8 @@ class SlotStream:
     iteration ends. Iteration raises the exception that ended the reply when
     one did. Status texts reach *on_status* on the iterating thread; the
     waiting status repeats every ``WAIT_HEARTBEAT_S`` while the request waits,
-    and the last status (``PROCESSING_STATUS`` before any) repeats while the
+    and the last status that is not a warning (``protocol.WARN_STATUS_CODES``;
+    ``PROCESSING_STATUS`` before any) repeats while the
     scheduler rebuilds the cache, while the reply waits for cells, and while a
     long native decode runs (see the module docstring).
 
@@ -156,7 +158,8 @@ class SlotStream:
             if isinstance(item, int):
                 return item
             if isinstance(item, _Status):
-                self._last_status = item.text
+                if getattr(item.text, "code", None) not in _WARN_STATUS_CODES:
+                    self._last_status = item.text
                 if self._on_status is not None:
                     self._on_status(item.text)
                 continue
@@ -591,6 +594,20 @@ class SlotScheduler:
                 self._release(stream, _End("error", fit))
                 continue
             self._assign(slot, stream, need)
+            self._announce_kv_ram()
+
+    def _announce_kv_ram(self) -> None:
+        """Put ``protocol.kv_in_ram_status`` on every running reply when a
+        recreate since the last call moved the KV cache from VRAM to system
+        RAM (``ops.take_kv_ram_notice``)."""
+        tokens = self._ops.take_kv_ram_notice()
+        if tokens is None:
+            return
+        from localm.inference import protocol
+        status = _Status(protocol.kv_in_ram_status(tokens))
+        for slot in self._slots:
+            if slot.stream is not None:
+                slot.stream._put(status)
 
     def _step_need(self, stream: SlotStream, slot: _Slot) -> int:
         """The cells a budgeted *stream* reserves at admission while no reply
@@ -1103,6 +1120,7 @@ class SlotScheduler:
                 return False
             if slot.stream is None:
                 return False
+            self._announce_kv_ram()
         elif committed + extra + sum(len(s.kv) for s in idle) > cap:
             for other in sorted(idle, key=lambda s: s.last_used):
                 self._drop_cache(other)
@@ -1146,6 +1164,7 @@ class SlotScheduler:
                 want = slot.promise
             if slot.stream is None:
                 return False
+            self._announce_kv_ram()
         elif committed + want - slot.reserve + sum(len(s.kv) for s in idle) > cap:
             for other in sorted(idle, key=lambda s: s.last_used):
                 self._drop_cache(other)
@@ -1265,6 +1284,9 @@ class LlamaSlotOps:
 
     def recreate(self, target: int, offload_kqv: bool) -> None:
         self._llm._recreate_slots_context(target, offload_kqv)
+
+    def take_kv_ram_notice(self) -> Optional[int]:
+        return self._llm.take_kv_ram_notice()
 
     def rightsize(self, need: int, others: int) -> Optional[tuple[int, bool]]:
         llm = self._llm

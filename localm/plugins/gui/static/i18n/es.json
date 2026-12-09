@@ -195,6 +195,7 @@
   "chat.status.loadingRouted": "Cargando '{model}' para esta solicitud: a '{current}' le falta {needs}…",
   "chat.status.loadingBeside": "Cargando '{model}' junto a {resident}, sin poder liberar memoria: no hay suficiente memoria de GPU libre, así que una parte se ejecutará en la CPU (más lento)…",
   "chat.status.loadDegraded": "'{model}' se ejecuta en parte desde el disco o la CPU ({offloaded} de {total} capas completas en la GPU): la generación será lenta; libere memoria o elija un modelo más pequeño",
+  "chat.status.kvInRam": "La caché KV de este contexto de {tokens} tokens está en la RAM del sistema: no cabe en la memoria de GPU libre para localm, así que las respuestas van más lentas, a menudo a la mitad de velocidad o menos. Una conversación más corta, un n_ctx_max menor o cerrar otros programas que usen la GPU devuelve la velocidad completa",
   "chat.status.windowShort": "La ventana de contexto no pudo crecer: contiene {have} tokens y esta solicitud necesitaba {wanted}; libere memoria o elija un modelo más pequeño para una ventana más larga",
   "chat.status.loadingModel": "Cargando modelo…",
   "chat.status.processing": "Procesando el prompt…",

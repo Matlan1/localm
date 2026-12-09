@@ -498,6 +498,20 @@ def load_degraded_status(model: str, offloaded, total,
     return StatusText(text, "load_degraded", args)
 
 
+KV_IN_RAM_STATUS = ("The KV cache of this {tokens}-token context is kept in system RAM: "
+                    "it does not fit the GPU memory free for localm, so replies run "
+                    "slower, often at half speed or less. A shorter conversation, a lower n_ctx_max or "
+                    "closing other programs that use the GPU brings full speed back")
+
+
+def kv_in_ram_status(tokens: int) -> StatusText:
+    """KV_IN_RAM_STATUS for a context of *tokens* tokens whose KV cache was
+    placed in system RAM, as a StatusText with code ``kv_in_ram`` and arg
+    ``tokens``."""
+    args = {"tokens": f"{int(tokens):,}"}
+    return StatusText(KV_IN_RAM_STATUS.format(**args), "kv_in_ram", args)
+
+
 def window_short_status(have: int, wanted: int) -> StatusText:
     """WINDOW_SHORT_STATUS for a window of *have* tokens when the request
     wanted *wanted*, as a StatusText with code ``window_short`` and args
@@ -538,6 +552,7 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "processing_layers": ("done", "total"),
     "load_degraded": ("model", "offloaded", "total"),
     "window_short": ("have", "wanted"),
+    "kv_in_ram": ("tokens",),
 }
 
 
@@ -546,7 +561,7 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
 # page's WARN_STATUS_CODES lists the same codes.
 WARN_STATUS_CODES: frozenset[str] = frozenset({
     "vision_cpu_retry", "audio_cpu_retry", "loading_beside",
-    "load_degraded", "window_short",
+    "load_degraded", "window_short", "kv_in_ram",
 })
 
 
