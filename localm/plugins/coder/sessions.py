@@ -807,7 +807,7 @@ class CoderSession:
                 "A restricted session runs no commands, so it has no "
                 "verification check to set.")
         if detect:
-            new = self._detect_verify(self.cwd, self.agent.language_context)
+            new = self._detect_verify(self.cwd, getattr(self.agent, "language_context", None))
         elif command is None:
             new = None
         else:
@@ -816,7 +816,8 @@ class CoderSession:
         self.verify_cmd = new
         self.verify_off = new is None and not detect
         self.agent.verify_off = self.verify_off
-        self.verify_reason = (self._no_check_reason(self.cwd, self.agent.language_context)
+        self.verify_reason = (self._no_check_reason(self.cwd,
+                                                    getattr(self.agent, "language_context", None))
                               if new is None and detect else None)
         return new
 

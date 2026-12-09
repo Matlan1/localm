@@ -823,7 +823,7 @@ def test_the_python_scan_never_runs_a_program_from_the_current_folder(tmp_path, 
     monkeypatch.setenv("PATH", str(tmp_path))
     assert toolchains._which("py") is None
     monkeypatch.chdir(tmp_path.parent)
-    assert toolchains._which("py") == str(planted)
+    assert os.path.normcase(toolchains._which("py")) == os.path.normcase(str(planted))
 
 
 def test_installing_python_writes_nothing_outside_localms_home(tmp_path, monkeypatch):
@@ -914,7 +914,7 @@ def test_a_part_under_a_folder_with_only_a_makefile_is_listed(tmp_path):
     (tmp_path / "web").mkdir()
     (tmp_path / "web" / "package.json").write_text("{}")
     ctx = resolve_context(tmp_path)
-    assert langdetect.find_subprojects(tmp_path) == ["svc/api", "web"]
+    assert sorted(langdetect.find_subprojects(tmp_path)) == ["svc/api", "web"]
     assert ctx.scope(tmp_path / "svc" / "api" / "app.py").folder == "svc/api"
 
 
