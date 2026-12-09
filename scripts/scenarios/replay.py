@@ -2303,6 +2303,9 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
         return result
     if args.agent == "coder":
         result["sampling"] = applied_sampling(home, marks)
+        if not result["sampling"]["requests"]:
+            log.write(f"   WARNING: pr {task.pr} run {k}: no applied-sampling line in {home / 'logs'} "
+                      f"(the coder's requests are not in the record)\n")
     deaths = _worker_deaths(home, marks) if args.agent == "coder" else []
     if deaths:
         log.write(f"   pr {task.pr} run {k} ERRORED: the inference worker died\n" + "\n".join(deaths[:12]) + "\n")
@@ -2404,7 +2407,7 @@ def lost_dots(patch: str, parent_text) -> list[str]:
     return out
 
 
-_SAMPLING = re.compile(r"sampling: model=(?P<model>\S+) temperature=(?P<temperature>\S+) top_p=(?P<top_p>\S+) "
+_SAMPLING = re.compile(r"sampling: model=(?P<model>.+?) temperature=(?P<temperature>\S+) top_p=(?P<top_p>\S+) "
                        r"top_k=(?P<top_k>\S+) repeat_penalty=(?P<repeat_penalty>\S+) \((?P<source>[^)]*)\)")
 
 

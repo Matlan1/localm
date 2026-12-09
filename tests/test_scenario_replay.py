@@ -486,10 +486,20 @@ def test_applied_sampling_counts_the_servers_lines_after_the_marks(tmp_path):
     with open(logs / "localm_a.log", "a", encoding="utf-8") as f:
         f.write("x DEBUG sampling: model=m temperature=0.2 top_p=0.8 top_k=20 repeat_penalty=1.0 (coding default)\n" * 2)
     (logs / "localm_b.log").write_text(
-        "y DEBUG sampling: model=m temperature=0.2 top_p=0.8 top_k=20 repeat_penalty=1.05 (client)\n", encoding="utf-8")
+        "y DEBUG sampling: model=Qwen3 Coder 30B temperature=0.2 top_p=0.8 top_k=20 repeat_penalty=1.05 (client)\n",
+        encoding="utf-8")
     got = replay.applied_sampling(tmp_path / "home", marks)
     assert got == {"requests": 3, "temperature": {"0.2": 3}, "top_p": {"0.8": 3}, "top_k": {"20": 3},
                    "repeat_penalty": {"1.0": 2, "1.05": 1}, "source": {"coding default": 2, "client": 1}}, got
+
+
+def test_a_coder_attempt_with_no_sampling_line_says_so(tmp_path, monkeypatch):
+    import io
+    replay = _replay()
+    log = io.StringIO()
+    _seen, r = _attempt(replay, tmp_path, monkeypatch, "coder", whole=True, log=log)
+    assert r["sampling"] == {"requests": 0}
+    assert "WARNING: pr 7 run 1: no applied-sampling line" in log.getvalue(), log.getvalue()
 
 
 def test_runner_commit_names_the_runners_commit():
@@ -1142,7 +1152,7 @@ def test_hook_that_cannot_be_parsed_cannot_start(monkeypatch):
         replay._hook("x", "--before-tests")
 
 
-def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, **extra):
+def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, log=None, **extra):
     seen = {}
 
     class Proc:
@@ -1171,7 +1181,7 @@ def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, **e
                            claude_cmd="claude.exe", model_file=tmp_path / "m.gguf",
                            **{"before_tests": None, "after_tests": None, **extra})
     import io
-    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
+    r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, log if log is not None else io.StringIO())
     return (seen, r) if whole else (seen, r["run_dir"])
 
 
