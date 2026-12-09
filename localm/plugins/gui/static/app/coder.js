@@ -703,7 +703,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /\[(?:max_turns=\d+ reached|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
+  /\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -856,13 +856,23 @@ export function buildToolCard(ev) {
 /** Mark a confirm card as resolved. Idempotent - fed both by the local
  *  button click and by the confirm_resolved event from the server (which is
  *  also what replay sends for already-answered confirmations). */
-export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict) {
+export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, extendBy) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
   entry.card.classList.add("answered");
   tickCoderBusyIndicator();
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
+  if (entry.turnLimit) {
+    let text = t("coder.turnLimit.stopped");
+    if (timedOut) text = t("coder.turnLimit.timedOut");
+    else if (approved) {
+      text = extendBy === 0 ? t("coder.turnLimit.unlimited")
+        : t("coder.turnLimit.extended", { turns: extendBy });
+    }
+    entry.title.appendChild(document.createTextNode(text));
+    return;
+  }
   if (entry.plan) {
     let key = "coder.plan.revised";
     if (timedOut) key = "coder.plan.timedOut";
@@ -940,8 +950,61 @@ export function buildPlanCard(s, ev) {
   return card;
 }
 
+/** The card for a task at its turn limit: give it more turns (a number, 0
+ *  for no limit) or stop it. Answers through the same /confirm route as every
+ *  other card: approved with extend_by, or rejected to stop. */
+export function buildTurnLimitCard(s, ev) {
+  const args = ev.args || {};
+  const card = el("div", "confirm-card turn-limit-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title", t("coder.turnLimit.cardTitle"));
+  inner.appendChild(title);
+  inner.appendChild(el("div", "turn-limit-body",
+    t("coder.turnLimit.body", { turns: args.turns, max_turns: args.max_turns })));
+  const buttons = el("div", "buttons turn-limit-actions");
+  const label = el("label", "turn-limit-label", t("coder.turnLimit.moreLabel"));
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.max = "100000";
+  input.step = "1";
+  input.className = "turn-limit-input";
+  input.value = String(Number.isInteger(args.extend_by) ? args.extend_by : 40);
+  label.appendChild(input);
+  const extend = el("button", "btn-primary", t("coder.turnLimit.extendBtn"));
+  const unlimited = el("button", "btn-secondary", t("coder.turnLimit.unlimitedBtn"));
+  const stop = el("button", "btn-secondary", t("coder.turnLimit.stopBtn"));
+  const all = [extend, unlimited, stop, input];
+  const answer = async (approved, extendBy) => {
+    for (const b of all) b.disabled = true;
+    const payload = approved ? { approved, extend_by: extendBy } : { approved };
+    const ok = await postConfirmAnswer(s, ev.confirm_id, payload);
+    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, null, extendBy);
+    else for (const b of all) b.disabled = false;
+  };
+  extend.onclick = () => {
+    const n = Number(input.value);
+    if (!Number.isInteger(n) || n < 0 || n > 100000) {
+      toast(t("coder.turnLimit.badNumber"), true);
+      return;
+    }
+    answer(true, n);
+  };
+  unlimited.onclick = () => answer(true, 0);
+  stop.onclick = () => answer(false);
+  buttons.appendChild(label);
+  buttons.appendChild(extend);
+  buttons.appendChild(unlimited);
+  buttons.appendChild(stop);
+  inner.appendChild(buttons);
+  card.appendChild(inner);
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, turnLimit: true, at: Date.now() });
+  return card;
+}
+
 export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
+  if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
   const card = el("div", "confirm-card");
   const inner = el("div", "inner");
   const title = el("div", "title");
@@ -1129,7 +1192,7 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "confirm_resolved": {
-      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict);
+      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict, ev.extend_by);
       break;
     }
     case "job_port": {
