@@ -419,20 +419,64 @@ def _start_parent(tmp_path, **popen_kw):
     return parent, info
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="kill-on-close job objects are Windows")
-def test_the_job_object_kills_the_server_when_localm_is_killed(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_kills_the_server_when_localm_is_killed(tmp_path):
     parent, info = _start_parent(tmp_path)
     try:
-        assert _pid_alive(info["child"])
+        assert _pid_alive(info["child"]) and info["watcher"]
         parent.kill()
         parent.wait(10)
-        assert _wait_dead(info["child"])
+        assert _wait_dead(info["child"], 30)
+        assert _wait_dead(info["watcher"], 30)
     finally:
         import psutil
-        try:
-            psutil.Process(info["child"]).kill()
-        except psutil.NoSuchProcess:
-            pass
+        for pid in (info["child"], info["watcher"]):
+            if pid is None:
+                continue
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_ends_with_the_server_and_leaves_localm_alone(tmp_path):
+    parent, info = _start_parent(tmp_path)
+    try:
+        import psutil
+        psutil.Process(info["child"]).kill()
+        assert _wait_dead(info["watcher"], 30)
+        assert parent.poll() is None
+    finally:
+        parent.kill()
+        parent.wait(10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_ends_what_the_server_left_running(tmp_path):
+    import psutil
+
+    from localm.media.koboldcpp import _proc
+    pid_file = tmp_path / "left.pid"
+    code = ("import subprocess, sys, time; c = subprocess.Popen([sys.executable, '-c', 'import time; "
+            "time.sleep(120)'], creationflags=0x08000000); open(sys.argv[1], 'w').write(str(c.pid)); "
+            "time.sleep(3)")
+    mp = _proc.start([BASE_PYTHON, "-c", code, str(pid_file)], cwd=str(tmp_path), env=None)
+    left = None
+    try:
+        mp.proc.wait(timeout=60)
+        left = int(pid_file.read_text(encoding="utf-8"))
+        assert _wait_dead(left, 30)
+        assert _wait_dead(mp._watcher.pid, 30)
+    finally:
+        for pid in (left, getattr(mp._watcher, "pid", None)):
+            if pid is None:
+                continue
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the exit watcher is POSIX")
