@@ -1800,3 +1800,40 @@ def test_a_privacy_reply_joining_a_running_reply_keeps_its_text_out_of_the_debug
     assert data.count(b"Grammar still awaiting trigger after token ") == (
         full_sampler.writes + private_sampler.writes), data
     assert b"ZQX" not in data, data
+
+
+def _ram_short_past(limit):
+    def short(target):
+        return f"Not enough memory to grow the context to {target} tokens" if target > limit else None
+    return short
+
+
+def test_a_reply_whose_kv_cache_fits_neither_vram_nor_ram_is_refused_before_a_rebuild(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.kv_ram_short = _ram_short_past(768)
+    sched = made(ctx, 2)
+    stream = sched.submit(PROMPTS[0], 1000, _Sampler())
+    with pytest.raises(RuntimeError, match="Not enough memory to grow"):
+        list(stream)
+    assert not [r for r in ctx.recreated if r[1] is False]
+
+
+def test_a_promised_reply_stops_where_neither_vram_nor_ram_holds_more(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.step_choice = _take_step
+    ctx.kv_ram_short = _ram_short_past(768)
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert rec["reason"] == "length"
+    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
+    assert not [r for r in ctx.recreated if r[1] is False]
+
+
+def test_a_kv_cache_ram_can_hold_still_grows_in_system_ram(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.step_choice = _take_step
+    ctx.kv_ram_short = _ram_short_past(4096)
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
+    assert (1280, False) in ctx.recreated

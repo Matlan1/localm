@@ -234,6 +234,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         ctx_reserve: int = 0,
         moe_cpu_floor: int = 0,
         vram_margin: Optional[int] = None,
+        vram_budget_low: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
         self.mmproj_path = mmproj_path   # multimodal projection GGUF
@@ -298,6 +299,10 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # The largest margin below its video memory budget a worker of this
         # backend reported (live_context "vram_margin"), passed to every load.
         self.vram_margin: Optional[int] = vram_margin if isinstance(vram_margin, int) else None
+        # The lowest video memory budget a worker of this backend reported
+        # (live_context "vram_budget_low"); loads are sized against it.
+        self._vram_budget_low: Optional[int] = (
+            vram_budget_low if isinstance(vram_budget_low, int) else None)
         # The n_cpu_moe the last load used: the configured value, or the one
         # automatic GPU sizing chose. None before the first sizing.
         self.effective_n_cpu_moe: Optional[int] = None
@@ -1032,6 +1037,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             use_mmap=mmap_decision.use_mmap,
             no_host=not pinning.pinned,
             vram_margin=self.vram_margin,
+            vram_budget_low=self._vram_budget_low,
         )
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
@@ -1409,10 +1415,14 @@ class GgufBackend(VramSizingMixin, BaseBackend):
 
     def _keep_vram_margin(self, context: Optional[dict]) -> None:
         """Raise ``vram_margin`` to *context*'s ``vram_margin`` (a worker's
-        live_context) when that is larger."""
+        live_context) when that is larger, and lower ``_vram_budget_low`` to
+        its ``vram_budget_low`` when that is smaller."""
         margin = context.get("vram_margin") if isinstance(context, dict) else None
         if isinstance(margin, int) and margin > (self.vram_margin or 0):
             self.vram_margin = margin
+        low = context.get("vram_budget_low") if isinstance(context, dict) else None
+        if isinstance(low, int):
+            self._lowest_vram_budget(low)
 
     def unload(self) -> None:
         # Ask the isolated worker to close cleanly, killing it if it does not exit

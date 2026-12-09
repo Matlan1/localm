@@ -430,3 +430,30 @@ class TestTheWorkerReport:
 def test_the_reload_statuses_are_warnings_a_stream_keeps(status):
     from localm.inference import protocol
     assert protocol.is_warn_status(status(protocol))
+
+
+class TestTheMoveLooksOneStepAhead:
+    def _floor(self, backend, window):
+        short = ((window - 20480) * PER_TOKEN - (backend.budget - _usage(backend))
+                 + hs._EXPERT_MOVE_MARGIN)
+        return 29 + -(-short // LAYER)
+
+    def test_a_move_covers_the_next_grow_step_too(self):
+        backend = _MoeBackend()
+        plan = hs.expert_move_plan(_engine(backend), 24000)
+        assert plan.target == 24576
+        assert plan.floor == self._floor(backend, 24576 + hs._CONTEXT_GROW_STEP)
+        assert plan.floor > self._floor(backend, 24576)
+
+    def test_the_step_ahead_stops_at_the_capacity(self):
+        backend = _MoeBackend(capacity=24576)
+        plan = hs.expert_move_plan(_engine(backend), 24000)
+        assert plan.floor == self._floor(backend, 24576)
+
+    def test_when_ram_does_not_hold_the_step_ahead_the_move_covers_the_target(self):
+        backend = _MoeBackend()
+        ahead, target = self._floor(backend, 28672), self._floor(backend, 24576)
+        backend.ram_available = (target - 29) * LAYER + 2 * 1024 * MIB + LAYER // 2
+        assert (ahead - 29) * LAYER + 2 * 1024 * MIB > backend.ram_available
+        plan = hs.expert_move_plan(_engine(backend), 24000)
+        assert plan is not None and plan.floor == target

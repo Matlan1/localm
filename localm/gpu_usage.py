@@ -1025,10 +1025,19 @@ def _dxgi_local_memory() -> list[tuple[int, int]]:
 
 def _dxgi_memory(group: int) -> list[tuple[int, int]]:
     """``(budget, current_usage)`` bytes of segment group *group* (LOCAL or
-    NON_LOCAL) for THIS process, one entry per hardware DXGI adapter, from
-    ``IDXGIAdapter3::QueryVideoMemoryInfo``. Software adapters are skipped.
-    Raises OSError when DXGI cannot be opened, when a call on an adapter
-    fails, and on every platform other than Windows."""
+    NON_LOCAL) for THIS process, one entry per hardware DXGI adapter
+    (:func:`_dxgi_adapters`). Raises as it does."""
+    return [(budget, usage) for budget, usage, _dedicated in _dxgi_adapters(group)]
+
+
+def _dxgi_adapters(group: int) -> list[tuple[int, int, int]]:
+    """``(budget, current_usage, dedicated)`` bytes for THIS process, one
+    entry per hardware DXGI adapter: the budget and usage of segment group
+    *group* (LOCAL or NON_LOCAL) from ``IDXGIAdapter3::QueryVideoMemoryInfo``
+    and the adapter's dedicated video memory (``DXGI_ADAPTER_DESC1``).
+    Software adapters are skipped. Raises OSError when DXGI cannot be opened,
+    when a call on an adapter fails, and on every platform other than
+    Windows."""
     if sys.platform != "win32":
         raise OSError("DXGI is Windows-only")
     iid_factory1 = _guid(0x770AAE78, 0xF26F, 0x4DBA,
@@ -1040,7 +1049,7 @@ def _dxgi_memory(group: int) -> list[tuple[int, int]]:
     hr = dxgi.CreateDXGIFactory1(ctypes.byref(iid_factory1), ctypes.byref(factory))
     if hr != 0 or not factory:
         raise OSError(f"CreateDXGIFactory1 failed (0x{hr & 0xFFFFFFFF:08x})")
-    out: list[tuple[int, int]] = []
+    out: list[tuple[int, int, int]] = []
     try:
         enum = _com_method(factory, _VT_ENUM_ADAPTERS1, ctypes.c_uint,
                            ctypes.POINTER(ctypes.c_void_p))
@@ -1073,7 +1082,8 @@ def _dxgi_memory(group: int) -> list[tuple[int, int]]:
                     if hr != 0:
                         raise OSError("IDXGIAdapter3::QueryVideoMemoryInfo failed "
                                       f"(0x{hr & 0xFFFFFFFF:08x})")
-                    out.append((int(info.Budget), int(info.CurrentUsage)))
+                    out.append((int(info.Budget), int(info.CurrentUsage),
+                                int(desc.DedicatedVideoMemory)))
                 finally:
                     _com_method(adapter3, _VT_RELEASE)(adapter3)
             finally:
@@ -1102,6 +1112,39 @@ def shared_video_memory_room() -> Optional[int]:
     if not readings:
         return None
     return min(max(0, budget - usage) for budget, usage in readings)
+
+
+# Share of a device's total VRAM an adapter's dedicated video memory may differ
+# by and still be taken for that device.
+_ADAPTER_MATCH_SHARE = 0.10
+
+
+def adapter_vram_budget(total: Optional[int] = None) -> Optional[int]:
+    """The dedicated video memory budget in bytes Windows gives THIS process
+    (``IDXGIAdapter3::QueryVideoMemoryInfo``, LOCAL segment group), whatever
+    the process holds there, on the hardware adapter a load runs on: the only
+    one, or with *total* (the load device's total VRAM in bytes) the ones
+    whose dedicated video memory is within ``_ADAPTER_MATCH_SHARE`` of it,
+    the lowest budget of those. None on every platform other than Windows,
+    when DXGI cannot be queried, and when no adapter, or with several and no
+    *total*, none is matched (logged at DEBUG). Never raises."""
+    if sys.platform != "win32":
+        return None
+    try:
+        readings = _dxgi_adapters(_DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
+    except Exception as e:
+        logger.debug("gpu_usage: DXGI video memory budget unavailable: %s", e)
+        return None
+    if isinstance(total, int) and total > 0:
+        readings = [r for r in readings
+                    if abs(r[2] - total) <= total * _ADAPTER_MATCH_SHARE]
+    elif len(readings) > 1:
+        readings = []
+    if not readings:
+        logger.debug("gpu_usage: no adapter video memory budget matches a device of %s "
+                     "bytes", total)
+        return None
+    return min(int(r[0]) for r in readings)
 
 
 def process_vram_budget() -> Optional[tuple[int, int]]:

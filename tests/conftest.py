@@ -845,6 +845,15 @@ def _restore_gpu_visibility_env():
 
 
 @pytest.fixture(autouse=True)
+def _no_adapter_vram_budget(monkeypatch):
+    """Load sizing lowers free VRAM to the adapter's Windows video memory
+    budget (``gpu_usage.adapter_vram_budget``); tests see no adapter budget
+    unless they set one, whatever GPU the machine running them has."""
+    from localm import gpu_usage
+    monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: None)
+
+
+@pytest.fixture(autouse=True)
 def _clear_keep_diagnostics_env():
     """`localm gui --keep-diagnostics` sets LOCALM_KEEP_DIAGNOSTICS in-process.
     Clear it around every test."""

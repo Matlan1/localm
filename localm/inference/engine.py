@@ -295,6 +295,7 @@ def create_backend(
     ctx_reserve: Optional[int] = None,
     moe_cpu_floor: Optional[int] = None,
     vram_margin: Optional[int] = None,
+    vram_budget_low: Optional[int] = None,
 ) -> BaseBackend:
     """
     Return the appropriate backend for the given model path, without loading it.
@@ -322,6 +323,9 @@ def create_backend(
     vram_margin:  the margin below the Windows video memory budget a GGUF
                   backend starts from (``GgufBackend.vram_margin``); None for
                   the default.
+    vram_budget_low: the lowest Windows video memory budget a GGUF backend
+                  sizes its loads against until a lower one is read; None
+                  for none known.
     """
     cfg = load_config()
 
@@ -372,6 +376,7 @@ def create_backend(
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
             moe_cpu_floor=int(moe_cpu_floor or 0),
             vram_margin=vram_margin,
+            vram_budget_low=vram_budget_low,
         )
 
     raise ValueError(
@@ -607,10 +612,14 @@ class Engine:
         if args is not None and not getattr(self, "_backend_fresh", True):
             # A reload builds a new backend: config-read settings take their
             # current values, the explicit arguments are kept, and so is the
-            # margin below the video memory budget the old one learned.
+            # margin below the video memory budget the old one learned and
+            # the lowest budget it read.
             margin = getattr(self._backend, "vram_margin", None)
             if isinstance(margin, int):
                 args["vram_margin"] = margin
+            low = getattr(self._backend, "_vram_budget_low", None)
+            if isinstance(low, int):
+                args["vram_budget_low"] = low
             self._backend = create_backend(self.model_path, **args)
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)
@@ -1083,7 +1092,52 @@ class Engine:
         return self._backend.count_messages_tokens(messages)
 
     def context_capacity(self) -> Optional[int]:
-        """Maximum token capacity of the loaded model's context window.
+        """Maximum token capacity of the loaded model's context window: the
+        load's ceiling (:meth:`_ceiling_capacity`), lowered to
+        :meth:`memory_window` when that is smaller."""
+        ceiling = self._ceiling_capacity()
+        window = self.memory_window()
+        if window is not None and (ceiling is None or window < ceiling):
+            return window
+        return ceiling
+
+    def memory_capped(self) -> Optional[int]:
+        """:meth:`memory_window` when it is below the load's ceiling
+        (:meth:`_ceiling_capacity`, None for no ceiling), else None."""
+        window = self.memory_window()
+        if window is None:
+            return None
+        ceiling = self._ceiling_capacity()
+        return window if ceiling is None or window < ceiling else None
+
+    def memory_window(self) -> Optional[int]:
+        """The largest window, in whole ``ctx_grow`` steps and never below the
+        live context, whose KV cache fits either the video memory the context
+        gate allows (:meth:`live_context` ``vram_ctx``) or the available system
+        RAM (``psutil.virtual_memory``, plus what the live KV cache holds there
+        when it is not in VRAM) less ``HOST_RAM_HEADROOM_BYTES``, at
+        ``kv_ram_per_token`` bytes a token. None when the live context does not
+        report those figures, or when its KV cache is in VRAM and no
+        ``vram_ctx`` is reported (the video memory figure is unknown)."""
+        live = self.live_context
+        if not isinstance(live, dict):
+            return None
+        per, n_ctx, grow = live.get("kv_ram_per_token"), live.get("n_ctx"), live.get("ctx_grow")
+        if not (isinstance(per, int) and isinstance(n_ctx, int) and isinstance(grow, int)
+                and per > 0 and n_ctx > 0 and grow > 0):
+            return None
+        import psutil
+        from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+        vram = live.get("vram_ctx")
+        if live.get("kv_in_vram") and not isinstance(vram, int):
+            return None
+        held = 0 if live.get("kv_in_vram") else n_ctx * per
+        ram = (psutil.virtual_memory().available + held - HOST_RAM_HEADROOM_BYTES) // per
+        best = max(ram, vram if isinstance(vram, int) else 0)
+        return max(n_ctx, best // grow * grow)
+
+    def _ceiling_capacity(self) -> Optional[int]:
+        """The token capacity the last load allows.
 
         Prefers the RESOLVED ceiling from the last load (VRAM-derived under
         ctx_auto), then the configured ceiling, then the base window. A load

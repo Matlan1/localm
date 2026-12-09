@@ -3112,6 +3112,46 @@ def _announce_window_short(name: str, have, wanted, on_status) -> None:
                    "(%s: %s)", name, type(exc).__name__, exc)
 
 
+def memory_capped(engine) -> Optional[int]:
+    """*engine*'s ``memory_capped()``: the tokens its window stops at because
+    a larger KV cache fits neither the video memory the context gate allows
+    nor system RAM; None when memory is not what limits it or *engine* does
+    not report it. Never raises (a failure is logged at DEBUG)."""
+    capped = getattr(engine, "memory_capped", None)
+    if not callable(capped):
+        return None
+    try:
+        answer = capped()
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("context: memory window unreadable (%s: %s)", type(exc).__name__, exc)
+        return None
+    return answer if isinstance(answer, int) else None
+
+
+def announce_memory_cap(engine, wanted, on_status) -> bool:
+    """When :func:`memory_capped` holds *engine*'s window below *wanted*
+    tokens, log it at INFO and tell the waiting caller, through *on_status*,
+    as a ``window_short_memory`` status; True then. A failure building or
+    sending the status is logged at debug and never fails the request."""
+    capped = memory_capped(engine)
+    if capped is None or not isinstance(wanted, int) or wanted <= capped:
+        return False
+    from localm.debuglog import logger as _dbg
+    name = next((n for n, e in _engines.items() if e is engine), None)
+    _dbg.info("context: '%s' stops at a %s-token window, a request wanted %s: a larger "
+              "KV cache fits neither the video memory kept free nor system RAM",
+              name, capped, wanted)
+    if on_status is not None:
+        try:
+            from localm.inference.protocol import window_short_memory_status
+            on_status(window_short_memory_status(capped, wanted))
+        except Exception as exc:
+            _dbg.debug("context: the window_short_memory status for '%s' was not sent "
+                       "(%s: %s)", name, type(exc).__name__, exc)
+    return True
+
+
 def _resolve_unnamed_model_name() -> str | None:
     """The model name an unnamed (or ``"localm"``-named) request currently
     resolves to - read-only, no loading or registry validation.
@@ -8876,7 +8916,8 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
     reply together. Otherwise *limit* names what keeps the window from growing
     (``Engine.context_reserve_limit``'s reason): "trained" (the model's trained
     window), "n_ctx_max" (the Context window (max) setting with automatic
-    sizing off) or "auto_cap" (the automatic size's ceiling); None when the
+    sizing off), "auto_cap" (the automatic size's ceiling) or "memory" (a
+    larger KV cache fits neither free video memory nor system RAM); None when the
     window could not grow for another reason. The text names settings by
     their Settings label and config key, never a command."""
     if encoder_decoder:
@@ -8895,6 +8936,10 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
         return (head + f"the {capacity}-token context window set by Context "
                 "window (max) (n_ctx_max). Start a new chat, or raise that "
                 "setting.")
+    if limit == "memory":
+        return (head + f"the {capacity}-token window whose KV cache fits the free "
+                "video memory or system RAM. Start a new chat, shorten the "
+                "conversation, or free some memory.")
     if limit == "auto_cap":
         return (head + f"the {capacity}-token ceiling of the automatic context "
                 "size. Start a new chat, or set Context window (max) "
@@ -8985,7 +9030,9 @@ async def grow_context_window(engine, tokens: int, *,
     active meanwhile; the error is raised only when that fails too. A reload
     refused with ``LoadBusyError`` (another load holds the GPU) does not set
     ``context_grow_failed``; it is raised while *engine* is still loaded with
-    its earlier window, else *engine* is loaded again as above. Logs at INFO
+    its earlier window, else *engine* is loaded again as above. Nothing is
+    reloaded either when memory holds the window below the target
+    (:func:`announce_memory_cap`, which tells the caller). Logs at INFO
     (a failed reload at WARNING)."""
     from localm.debuglog import logger as _dbg
     can = getattr(engine, "can_reserve_context", None)
@@ -8998,6 +9045,8 @@ async def grow_context_window(engine, tokens: int, *,
         target = min(target, int(limit))
     capacity = engine.context_capacity()
     if not (isinstance(capacity, int) and capacity < target):
+        return engine
+    if announce_memory_cap(engine, target, on_status):
         return engine
     name = next((n for n, e in _engines.items() if e is engine), None)
     failed = getattr(engine, "context_grow_failed", None)
@@ -9138,8 +9187,10 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     the loaded n_cpu_moe plus the fewest further layers whose expert bytes
     (``_moe_expert_bytes_by_layer``) cover the shortfall plus
     ``_EXPERT_MOVE_MARGIN`` or the report's ``vram_margin``, whichever is
-    larger; None when every expert layer does not cover it,
-    when the weights that load holds in system RAM would not fit it
+    larger, for the window one ``_CONTEXT_GROW_STEP`` past the target (at
+    most ``Engine.context_capacity``), or for the target itself when that
+    floor is not possible; None when every expert layer does not cover the
+    target, when the weights that load holds in system RAM would not fit it
     (:func:`_experts_fit_ram`), or for any other load. Reads the model file's
     header and the RAM reading; never raises."""
     live = getattr(engine, "live_context", None)
@@ -9164,8 +9215,11 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     if isinstance(capacity, int) and capacity > 0:
         target = min(target, capacity)
     per_token = live["kv_per_token"]
-    charge = ((target - live["n_ctx"]) * per_token if live.get("kv_in_vram")
-              else target * per_token)
+
+    def charge_for(window: int) -> int:
+        return ((window - live["n_ctx"]) * per_token if live.get("kv_in_vram")
+                else window * per_token)
+    charge = charge_for(target)
     room = budget - live["vram_usage"]
     learned = live.get("vram_margin")
     margin = max(_EXPERT_MOVE_MARGIN, learned if isinstance(learned, int) else 0)
@@ -9177,18 +9231,26 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     trades = getattr(backend, "_trades_experts_for_context", None)
     if not callable(trades) or not trades():
         return None
-    short = charge - room + margin
-    layer = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    freed = 0
+    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
+    ahead = target + _CONTEXT_GROW_STEP
+    if isinstance(capacity, int) and capacity > 0:
+        ahead = min(ahead, capacity)
+    for window in dict.fromkeys((ahead, target)):
+        floor = _expert_floor(by_layer, loaded, charge_for(window) - room + margin)
+        if floor is not None and _experts_fit_ram(backend, loaded, floor):
+            return ExpertMove(target, floor, 0)
+    return None
+
+
+def _expert_floor(by_layer: dict, loaded: int, short: int) -> Optional[int]:
+    """The fewest layers, from *loaded* on, whose routed expert bytes
+    (*by_layer*) cover *short* bytes, as the n_cpu_moe that keeps them in
+    system RAM; None when every expert layer does not cover it."""
+    layer, freed = loaded, 0
     while freed < short and layer in by_layer:
         freed += by_layer[layer]
         layer += 1
-    if freed < short:
-        return None
-    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    if not _experts_fit_ram(backend, loaded, layer):
-        return None
-    return ExpertMove(target, layer, 0)
+    return layer if freed >= short else None
 
 
 def _experts_fit_ram(backend, loaded: int, floor: int) -> bool:

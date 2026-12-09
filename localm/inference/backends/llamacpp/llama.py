@@ -4136,7 +4136,9 @@ class LlamaCpp:
         """Replace the context with an empty one of *target* cells for the slot
         scheduler. Caller holds ``_gen_lock``. Raises RuntimeError when the new
         context cannot be created; the model then has no context until the next
-        recreate.
+        recreate. Without *offload_kqv*, a context whose KV cache does not fit
+        system RAM (:meth:`_refuse_kv_past_ram`) is refused with RuntimeError
+        before the live one is freed.
 
         With *offload_kqv* on Windows, a new context after which this
         process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
@@ -4149,6 +4151,8 @@ class LlamaCpp:
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
+        if not offload_kqv:
+            self._refuse_kv_past_ram(target)
         self._consume_decode_refresh()
         before = _shared_gpu_bytes() if offload_kqv else None
         self._new_slots_context(model, target, offload_kqv)
@@ -4165,6 +4169,37 @@ class LlamaCpp:
                          moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
+
+    def _kv_ram_shortfall(self, target: int) -> Optional[tuple[int, int]]:
+        """``(available, needed)`` bytes when the KV cache of a *target*-cell
+        context (``kv_bytes_per_token`` per cell) plus
+        ``HOST_RAM_HEADROOM_BYTES`` does not fit the available system RAM
+        (``psutil.virtual_memory``) plus what the live context's KV cache holds
+        there when it is in system RAM; None when it fits or the KV bytes per
+        token are unknown."""
+        per_token = int(getattr(self, "kv_bytes_per_token", 0) or 0)
+        if per_token <= 0:
+            return None
+        import psutil
+        from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
+        held = (self._ctx_capacity * per_token
+                if self._ctx_ptr and self._offload_kqv is False else 0)
+        available = psutil.virtual_memory().available + held
+        needed = target * per_token + HOST_RAM_HEADROOM_BYTES
+        return (available, needed) if needed > available else None
+
+    def _refuse_kv_past_ram(self, target: int) -> None:
+        """Raise RuntimeError when :meth:`_kv_ram_shortfall` finds that system
+        RAM cannot hold the KV cache of a *target*-cell context."""
+        short = self._kv_ram_shortfall(target)
+        if short is not None:
+            available, needed = short
+            gib = 1024 ** 3
+            raise RuntimeError(
+                f"Not enough memory to grow the context to {target:,} tokens: its KV cache "
+                f"does not fit the video memory localm keeps free, and system RAM has "
+                f"{available / gib:.1f} GB of the {needed / gib:.1f} GB it needs. Start a "
+                f"new chat or free some memory.")
 
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for
@@ -5462,7 +5497,10 @@ class LlamaCpp:
         *plan*, when given, is the ``(n_ctx, offload_kqv)`` to create, already
         decided by ``_rightsize_plan``; ``_vram_check`` is then not consulted.
         With *ram_fallback*, a context that cannot be created with the KV cache
-        in VRAM is created again at the same size with it in system RAM.
+        in VRAM is created again at the same size with it in system RAM. A
+        context planned with its KV cache in system RAM that RAM cannot hold
+        (:meth:`_refuse_kv_past_ram`) is refused before the live one is freed,
+        and *ram_fallback* is not taken for a context RAM cannot hold.
 
         Otherwise consults ``self._vram_check`` (when set) with the target n_ctx BEFORE
         freeing the live context, so a refusal leaves the old, still-working
@@ -5490,6 +5528,10 @@ class LlamaCpp:
             decision = vram_check(target, self._ctx_capacity)
             if decision is False:
                 offload_kqv = False
+        if not offload_kqv:
+            self._refuse_kv_past_ram(target)
+        elif ram_fallback and self._kv_ram_shortfall(target) is not None:
+            ram_fallback = False
 
         carried = (self._snapshot_cache(prompt_tokens, target)
                    if self._ctx_ptr and keep_prefix else None)

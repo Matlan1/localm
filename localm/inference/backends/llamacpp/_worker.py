@@ -75,6 +75,7 @@ class GgufWorker(VramSizingMixin):
         use_mmap: Optional[bool] = None,
         no_host: bool = False,
         vram_margin: Optional[int] = None,
+        vram_budget_low: Optional[int] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -123,6 +124,7 @@ class GgufWorker(VramSizingMixin):
         self.use_mmap = use_mmap
         self.no_host = bool(no_host)
         self.vram_margin = vram_margin
+        self._vram_budget_low = vram_budget_low if isinstance(vram_budget_low, int) else None
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
@@ -246,9 +248,16 @@ class GgufWorker(VramSizingMixin):
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
         ``vram_usage`` in bytes.
 
-        It always carries ``vram_margin`` (:meth:`_vram_margin`) and
-        ``evicted``, the bytes a context creation of this load pushed out of
-        VRAM (``LlamaCpp.memory_pushed_out``, 0 when none)."""
+        It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
+        the bytes a context creation of this load pushed out of VRAM
+        (``LlamaCpp.memory_pushed_out``, 0 when none), and ``ctx_grow``, the
+        step the context grows in. When the model's KV bytes per token are
+        known it carries them as ``kv_ram_per_token`` (what a KV cache in
+        system RAM takes), and with ``vram_budget`` also ``vram_ctx``: the
+        tokens whose KV cache fits the lowest budget read less the usage and
+        the margin (the live context's own cells counted when its KV cache is
+        in VRAM). Once a budget was read it carries the lowest one,
+        ``vram_budget_low``."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
@@ -256,7 +265,11 @@ class GgufWorker(VramSizingMixin):
                       "kv_in_vram": (self.effective_gpu_layers != 0
                                      and getattr(llm, "_offload_kqv", True) is not False),
                       "vram_margin": self._vram_margin(),
-                      "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0)}
+                      "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0),
+                      "ctx_grow": int(self.n_ctx_grow)}
+        per_ram = int(getattr(llm, "kv_bytes_per_token", 0) or 0)
+        if per_ram > 0:
+            live["kv_ram_per_token"] = per_ram
         gpu_layers = (self.effective_gpu_layers if self.effective_gpu_layers is not None
                       else self.n_gpu_layers)
         if gpu_layers:
@@ -273,6 +286,15 @@ class GgufWorker(VramSizingMixin):
             budget = process_vram_budget()
             if budget is not None:
                 live["vram_budget"], live["vram_usage"] = int(budget[0]), int(budget[1])
+                per_vram = live.get("kv_per_token")
+                if isinstance(per_vram, int) and per_vram > 0:
+                    room = (self._lowest_vram_budget(live["vram_budget"])
+                            - live["vram_usage"] - live["vram_margin"])
+                    own = live["n_ctx"] if live["kv_in_vram"] else 0
+                    live["vram_ctx"] = own + max(0, room) // per_vram
+        low = getattr(self, "_vram_budget_low", None)
+        if isinstance(low, int):
+            live["vram_budget_low"] = low
         return live
 
     @property

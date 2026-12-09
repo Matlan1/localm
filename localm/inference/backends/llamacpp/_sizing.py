@@ -2108,6 +2108,28 @@ class VramSizingMixin:
         given = getattr(self, "vram_margin", None)
         return max(VRAM_MARGIN_BYTES, given if isinstance(given, int) else 0)
 
+    def _free_within_budget(self, free: int, total: Optional[int] = None) -> int:
+        """*free* bytes, lowered to the lowest Windows video memory budget
+        known (the budget of the adapter whose dedicated memory matches the
+        device's *total* VRAM, ``gpu_usage.adapter_vram_budget``, and
+        ``_vram_budget_low``, the lowest a worker reported) less
+        :meth:`_vram_margin`, so a load leaves the margin the context gate
+        keeps. *free* unchanged when neither budget is known; never below 0.
+        Logs a lowering at DEBUG."""
+        from localm.gpu_usage import adapter_vram_budget
+        known = [b for b in (adapter_vram_budget(total),
+                             getattr(self, "_vram_budget_low", None))
+                 if isinstance(b, int)]
+        if not known:
+            return free
+        allowed = max(0, min(known) - self._vram_margin())
+        if allowed >= free:
+            return free
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("free-vram for sizing: %d lowered to %d (lowest budget %d, margin %d)",
+                   free, allowed, min(known), self._vram_margin())
+        return allowed
+
     def _lowest_vram_budget(self, budget: int) -> int:
         """The lowest Windows video memory budget this object has read,
         *budget* included, kept as ``_vram_budget_low``. The context gate
@@ -2187,10 +2209,10 @@ class VramSizingMixin:
             self._last_vram_fit = (low, int(budget[1]), int(charge))
         in_vram = charge <= free and not past_budget
         if debug:
-            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s lowest=%s usage=%s "
+            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s usage=%s lowest=%s "
                        "margin=%d per_token=%d charge=%d kv_in_ram=%s -> KV in %s", n_ctx,
-                       free, budget[0] if budget else None, low,
-                       budget[1] if budget else None, margin, per_token, charge, kv_in_ram,
+                       free, budget[0] if budget else None,
+                       budget[1] if budget else None, low, margin, per_token, charge, kv_in_ram,
                        "VRAM" if in_vram else
                        "system RAM (past the video memory budget)" if past_budget else
                        "system RAM")
@@ -2690,6 +2712,8 @@ class VramSizingMixin:
                 return None                   # unmeasurable - honest fallback (A0)
             total = self._total_vram_bytes()
             split_devices = 1                 # single-device reading - the flat overhead
+        if split_devices == 1 and reading is None:
+            free = self._free_within_budget(free, total)
         if self._model_bytes() <= 0:
             # Can't size - attempt full offload. model/kv/overhead are left 0:
             # nothing that reaches this needs them (auto >= 99 skips the notice).
