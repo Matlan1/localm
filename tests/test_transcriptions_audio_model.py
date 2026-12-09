@@ -114,7 +114,7 @@ def plugin(home, monkeypatch):
 
     import localm.voice as voice
     monkeypatch.setattr(voice, "prefetch_stt_model",
-                        lambda allow_download=None, name=None: (False, "stubbed in tests"))
+                        lambda allow_download=None, name=None, **_: (False, "stubbed in tests"))
     from localm.plugins.engine import PluginManager
     app = FastAPI()
     PluginManager(app, external_root=home / "noplugins").install("voice")
@@ -217,10 +217,12 @@ class TestEngineChoice:
 
     def test_whisper_never_checks_for_models_in_use(self, client, state, monkeypatch):
         state.whisper = True
+        checked = []
         monkeypatch.setattr(hs, "models_in_use_unloaded_by",
-                            lambda name: pytest.fail("Whisper loads no chat-engine model"))
+                            lambda name: checked.append(name) or [])
         r = _post(client, data={"spare_models_in_use": "true"})
         assert r.status_code == 200 and r.json() == {"text": "whisper words"}
+        assert checked == [], "Whisper loads no chat-engine model"
 
     def test_naming_the_audio_model_wins_over_installed_whisper(self, client, state):
         state.whisper = True
