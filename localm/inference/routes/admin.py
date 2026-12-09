@@ -227,10 +227,8 @@ def register(app: FastAPI, ctx) -> None:
         edited = body.get("edited") is True
         if not isinstance(kind, str) or kind not in bugreport.FEEDBACK_KINDS:
             raise HTTPException(400, 'kind must be "feedback" or "suggestion".')
-        empty = (not isinstance(text, str)
-                 or not (bugreport.edited_feedback_text(text) if edited
-                         else bugreport.feedback_text(text)))
-        if empty:
+        if not isinstance(text, str) or not (bugreport.edited_feedback_text(text) if edited
+                                             else bugreport.feedback_text(text)):
             raise HTTPException(400, "Please write something before sending.")
         show = _hs.path_formatter(request)
 
