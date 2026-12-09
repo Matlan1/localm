@@ -381,11 +381,17 @@ def test_a_stdin_that_is_not_fd_0_is_left_alone(monkeypatch):
             return 7
 
     other = _Other()
-    replaced: list = []
+    touched: list = []
+
+    def dup(fd):
+        touched.append(("dup", fd))
+        raise OSError("not a real descriptor")
+
     monkeypatch.setattr(sys, "stdin", other)
-    monkeypatch.setattr(os, "dup2", lambda *a: replaced.append(a))
+    monkeypatch.setattr(os, "dup", dup)
+    monkeypatch.setattr(os, "dup2", lambda *a: touched.append(("dup2", a)))
     assert srv._private_stdin() is other
-    assert replaced == []
+    assert touched == []
 
 
 def test_a_caller_cancel_names_itself_when_the_run_fails_while_winding_down(
