@@ -391,7 +391,7 @@
   "coder.plan.timedOut": "Zeitüberschreitung bei der Plan-Freigabe; der Planmodus bleibt an",
   "coder.turnLimit.cardTitle": "Rundengrenze erreicht",
   "coder.turnLimit.body": "Diese Aufgabe hat {turns} ihrer {max_turns} Runden verbraucht. Gib ihr mehr Runden oder halte sie hier an.",
-  "coder.turnLimit.moreLabel": "Weitere Runden:",
+  "coder.turnLimit.moreLabel": "Weitere Runden (0: keine Grenze):",
   "coder.turnLimit.extendBtn": "Weiter",
   "coder.turnLimit.unlimitedBtn": "Keine Grenze",
   "coder.turnLimit.stopBtn": "Anhalten",

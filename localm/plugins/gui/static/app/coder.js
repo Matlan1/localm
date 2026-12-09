@@ -983,8 +983,9 @@ export function buildTurnLimitCard(s, ev) {
     else for (const b of all) b.disabled = false;
   };
   extend.onclick = () => {
-    const n = Number(input.value);
-    if (!Number.isInteger(n) || n < 0 || n > 100000) {
+    const raw = String(input.value).trim();
+    const n = Number(raw);
+    if (raw === "" || !Number.isInteger(n) || n < 0 || n > 100000) {
       toast(t("coder.turnLimit.badNumber"), true);
       return;
     }

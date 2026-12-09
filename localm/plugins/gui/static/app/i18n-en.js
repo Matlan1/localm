@@ -543,7 +543,7 @@ export const I18N_EN = {
   "coder.plan.timedOut": "Plan approval timed out; plan mode stays on",
   "coder.turnLimit.cardTitle": "Turn limit reached",
   "coder.turnLimit.body": "This task has used {turns} of its {max_turns} turns. Give it more turns, or stop it here.",
-  "coder.turnLimit.moreLabel": "More turns:",
+  "coder.turnLimit.moreLabel": "More turns (0: no limit):",
   "coder.turnLimit.extendBtn": "Continue",
   "coder.turnLimit.unlimitedBtn": "No limit",
   "coder.turnLimit.stopBtn": "Stop",

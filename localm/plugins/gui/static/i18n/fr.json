@@ -399,7 +399,7 @@
   "coder.plan.timedOut": "L'approbation du plan a expiré ; le mode plan reste activé",
   "coder.turnLimit.cardTitle": "Limite de tours atteinte",
   "coder.turnLimit.body": "Cette tâche a utilisé {turns} de ses {max_turns} tours. Donnez-lui plus de tours ou arrêtez-la ici.",
-  "coder.turnLimit.moreLabel": "Tours en plus :",
+  "coder.turnLimit.moreLabel": "Tours en plus (0 : sans limite) :",
   "coder.turnLimit.extendBtn": "Continuer",
   "coder.turnLimit.unlimitedBtn": "Sans limite",
   "coder.turnLimit.stopBtn": "Arrêter",

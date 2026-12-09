@@ -70,16 +70,18 @@ test("No limit posts 0 and Stop posts a rejection", async () => {
   assert.match(second.querySelector(".title").textContent, /Stopped at the turn limit/);
 });
 
-test("a number that is not a whole number from 0 is not posted", async () => {
-  const { window, posts } = app();
-  const card = window.buildConfirmCard(session(), request());
-  const b = buttons(card);
-  b.input.value = "-3";
-  b.extend.click();
-  await tick();
-  assert.equal(posts.length, 0);
-  assert.ok(!card.classList.contains("answered"));
-});
+for (const bad of ["-3", "", "  ", "2.5"]) {
+  test(`a "More turns" value of ${JSON.stringify(bad)} is not posted`, async () => {
+    const { window, posts } = app();
+    const card = window.buildConfirmCard(session(), request());
+    const b = buttons(card);
+    b.input.value = bad;
+    b.extend.click();
+    await tick();
+    assert.equal(posts.length, 0);
+    assert.ok(!card.classList.contains("answered"));
+  });
+}
 
 test("a confirm_resolved from the server (another tab, a timeout) resolves the card", () => {
   const { window } = app();

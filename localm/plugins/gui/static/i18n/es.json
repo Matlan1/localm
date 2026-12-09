@@ -399,7 +399,7 @@
   "coder.plan.timedOut": "Se agotó el tiempo de aprobación del plan; el modo plan sigue activado",
   "coder.turnLimit.cardTitle": "Límite de turnos alcanzado",
   "coder.turnLimit.body": "Esta tarea ha usado {turns} de sus {max_turns} turnos. Dale más turnos o detenla aquí.",
-  "coder.turnLimit.moreLabel": "Más turnos:",
+  "coder.turnLimit.moreLabel": "Más turnos (0: sin límite):",
   "coder.turnLimit.extendBtn": "Continuar",
   "coder.turnLimit.unlimitedBtn": "Sin límite",
   "coder.turnLimit.stopBtn": "Detener",
