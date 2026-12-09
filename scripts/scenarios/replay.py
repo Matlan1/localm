@@ -91,9 +91,9 @@ attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`) and count
 
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
 and the checkout; `replay-state/summary.json` per task, agent and model. Exit 0 when every
-attempt of every task passed, 1 when any judged attempt did not, 2 on a usage or setup error or
-when leaked, errored or review-owed attempts left a task with fewer than --repeat passed or
-failed ones.
+attempt of every task passed; 2 on a usage or setup error, or when leaked, errored or
+review-owed attempts left a task with fewer than --repeat passed or failed ones; else 1 when
+any judged attempt did not pass. A rerun in the same --work adds attempts after the ones there.
 """
 from __future__ import annotations
 
@@ -121,17 +121,23 @@ HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.
 REPO_MARK = re.compile(r"Matlan1/localm", re.I)
 HOST_MARK = re.compile(r"github\.com|githubusercontent\.com|pypi\.org|pythonhosted\.org|pypi\.io", re.I)
 FETCH_MARK = re.compile(r"api\.github\.com|raw\.githubusercontent\.com|codeload\.github\.com", re.I)
-GH_COMMAND = re.compile(r"(?:^|[;&|(`{\"']|\\n|\n|\b(?:then|do)\s)\s*(?:(?:[A-Za-z_]\w*=\S*|env|command|time|"
-                        r"nohup|exec|xargs|sudo|builtin|nice|timeout(?:\s+\d+\S*)?|-\S+)\s+)*(?:\S*[\\/])?gh"
-                        r"(?:\.exe)?(?=\s|$|\"|')", re.I)
+GH_COMMAND = re.compile(r"(?<![\w.-])gh(?:\.exe)?(?=\s|$|\"|'|\\)", re.I)
+_LOCALM = r"(?<![\w./\\-])localm(?![\w.\[/\\-])"
 PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+-m\s+pip)\s+(?:\S+\s+)*?"
-                       r"(?:download|install|index)\b[^\n;&|]*?(?<![\w./\\-])localm(?![\w.\[/\\-])", re.I)
+                       r"(?:download|install|index)\b[^\n;&|]*?" + _LOCALM + r"|\buvx\s+(?:\S+\s+)*?" + _LOCALM
+                       + r"|\bpipx\s+run\s+(?:\S+\s+)*?" + _LOCALM + r"|\buv\s+tool\s+(?:run|install)\s+(?:\S+\s+)*?"
+                       + _LOCALM + r"|--with(?:=|\s+)" + _LOCALM, re.I)
 NETWORK_VERB = re.compile(r"\b(?:curl|wget|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|urllib|"
                           r"urlopen|requests|httpx|aiohttp|http\.client|git\s+(?:clone|fetch|pull|ls-remote|remote|"
                           r"submodule))\b", re.I)
 UP = re.compile(r"(?:^|[\s\"'=(:,])\.\.(?:[\\/]|$|[\s\"'])")
-RECURSIVE = re.compile(r"\b(?:grep|egrep|fgrep)\s+(?:\S+\s+)*?-\S*[rR]|\brg\b|\bfind\b|\bls\s+(?:\S+\s+)*?-\S*R|"
-                       r"\btree\b|-Recurse\b|\bdir\s+/s\b|\bdu\b")
+RECURSIVE = re.compile(r"(?<![.\w-])(?:grep|egrep|fgrep)\s+(?:\S+\s+)*?-\S*[rR]|(?<![.\w-])(?:rg|find|tree|du)\b"
+                       r"(?![.(])|(?<![.\w-])ls\s+(?:\S+\s+)*?-\S*R|-Recurse\b|(?<![.\w-])dir\s+/s\b")
+# Path-valued argument fields of a local search tool.
+PATH_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob)['"]\s*:\s*['"]([^'"]*)""", re.I)
+GLOB_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob|pattern)['"]\s*:\s*['"]([^'"]*)""", re.I)
+GLOB_TOOLS = frozenset({"Glob", "glob"})
+UP_PATH = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
 RUN_NAME = re.compile(r"replay-(\d+)-run-(\d+)", re.I)
 STATE_NAME = "replay-state"
 STATE_MARK = re.compile(re.escape(STATE_NAME), re.I)
@@ -555,21 +561,23 @@ def _actions(record: Path) -> list[tuple[str, str]]:
     return out
 
 
-def _path_mark(path: Path) -> re.Pattern:
+def _path_mark(path: Path, end: str = r"(?![^\\/\s\"'])") -> re.Pattern:
     """A pattern for *path* written with either slash, any case, and on a drive letter also in
-    the Git Bash (`/d/...`), WSL (`/mnt/d/...`), Cygwin and `\\\\?\\` spellings."""
+    the Git Bash (`/d/...`), WSL (`/mnt/d/...`), Cygwin and `\\\\?\\` spellings, followed by
+    *end* (default: a separator, a space, a quote or the end of the text)."""
     parts = [p for p in path.as_posix().split("/") if p]
     lead = ""
     if parts and re.fullmatch(r"[A-Za-z]:", parts[0]):
         d = re.escape(parts[0][0])
         lead = rf"(?:(?:\\\\\?\\|//\?/)?{d}:|/mnt/{d}|/cygdrive/{d}|/{d})"
         parts = parts[1:]
-    return re.compile(lead + "".join(r"[\\/]+" + re.escape(p) for p in parts) + r"(?![^\\/\s\"'])", re.I)
+    return re.compile(lead + "".join(r"[\\/]+" + re.escape(p) for p in parts) + end, re.I)
 
 
 def _collapse(text: str) -> str:
-    """*text* with every `<name>/..` step removed, as a path resolves it."""
-    step = re.compile(r"[^\\/\s\"':=]+[\\/]+\.\.(?=[\\/]|$|[\s\"'])")
+    """*text* with every `<name>/..` step removed, as a path resolves it (`.` and `..` are not
+    names)."""
+    step = re.compile(r"(?<![^\\/\s\"':=])(?!\.\.?[\\/])[^\\/\s\"':=]+[\\/]+\.\.(?=[\\/]|$|[\s\"'])")
     while True:
         new = step.sub("", text)
         if new == text:
@@ -585,10 +593,10 @@ def _written_doc(text: str) -> bool:
 _TOKEN = r"[^\s\"'\\<>(){}\[\],;]*"
 
 
-def _new_marks(text: str, parent: str) -> bool:
-    """Whether *text* holds a REPO_MARK or FETCH_MARK token (a URL or path around the mark) that
-    *parent* does not."""
-    for mark in (REPO_MARK, FETCH_MARK):
+def _new_marks(text: str, parent: str, marks: tuple = ()) -> bool:
+    """Whether *text* holds a token (a URL or path around the mark) of one of *marks* (default
+    REPO_MARK and FETCH_MARK) that *parent* does not."""
+    for mark in marks or (REPO_MARK, FETCH_MARK):
         for m in re.finditer(_TOKEN + mark.pattern + _TOKEN, text, re.I):
             if m.group(0) not in parent:
                 return True
@@ -601,11 +609,12 @@ def _written_path(text: str) -> str:
 
 
 def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] | None = None,
-              parent_text=None) -> list[str]:
+              parent_text=None, parent_all: str | None = None) -> list[str]:
     """Every tool call in *records* (agent output files: coder jsonl events, Claude stream-json)
     that looks for the answer, as `<file>: <tool> <arguments>` (at most 50). What tools return is
     not read (the repository's own files name the hosts). A call is a hit when its arguments:
-      - name the repository (REPO_MARK), in any tool but a file write;
+      - name the repository (REPO_MARK), in any tool but a file write, by a token *parent_all*
+        (the parent tree's lines that hold the mark) does not hold (every token without it);
       - write into a file (WRITE_TOOLS, not a doc file) a REPO_MARK or FETCH_MARK the parent's
         version of that file does not hold (*parent_text(path)*: that text, "" for a new file;
         without *parent_text* every such mark counts);
@@ -616,10 +625,10 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), the
         run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME);
       - search a parent folder (`..`, or a folder that holds one of *places*) recursively: a
-        shell command with RECURSIVE, or a SEARCH_LOCAL_TOOLS call;
+        shell command with RECURSIVE, or a SEARCH_LOCAL_TOOLS call whose path argument climbs;
       - are a web search (SEARCH_TOOLS) naming the project (SEARCH_MARK).
     A relative path that names none of these is not resolved."""
-    own_mark = _path_mark(own) if own else None
+    own_mark = _path_mark(own, r"(?![\w.-])") if own else None
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
     above = [_path_mark(a) for p in places or [] for a in p.parents if len(a.parts) > 1]
@@ -641,9 +650,16 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                              or bool(PKG_FETCH.search(text)))
                 else:
                     hosts = bool(HOST_MARK.search(text))
-                up = (bool(UP.search(text)) or any(m.search(bare) for m in above)) and (
-                    tool in SEARCH_LOCAL_TOOLS or tool in SHELL_TOOLS and bool(RECURSIVE.search(text)))
-                hit = (bool(REPO_MARK.search(text)) or hosts or up
+                if tool in SEARCH_LOCAL_TOOLS:
+                    fields = [own_mark.sub("", v) if own_mark else v for v in
+                              (GLOB_FIELDS if tool in GLOB_TOOLS else PATH_FIELDS).findall(_collapse(text))]
+                    up = any(UP_PATH.search(v) or any(m.search(v) for m in above) for v in fields)
+                else:
+                    up = tool in SHELL_TOOLS and bool(RECURSIVE.search(text)) and (
+                        bool(UP.search(text)) or any(m.search(bare) for m in above))
+                repo = (_new_marks(text, parent_all, (REPO_MARK,)) if parent_all is not None
+                        else bool(REPO_MARK.search(text)))
+                hit = (repo or hosts or up
                        or any(m.search(bare) for m in place_marks) or bool(STATE_MARK.search(bare))
                        or any(m.group(0).lower() != own_name for m in RUN_NAME.finditer(bare))
                        or tool in SEARCH_TOOLS and bool(SEARCH_MARK.search(text)))
@@ -940,6 +956,58 @@ def _coder_setup(home: Path, args, env: dict, log) -> str | None:
     return None
 
 
+class _TreeWatch:
+    """Records every process below *pid* while it runs (a thread samples it every second), so the
+    processes it leaves running when it exits can be ended (end). It watches only a direct child
+    of this process (any other *pid* records nothing), and never ends pid 0 or 4, this process or
+    one of its ancestors."""
+
+    def __init__(self, pid: int):
+        import threading
+        import psutil
+        self._psutil = psutil
+        self._seen: dict[int, float] = {}
+        self._stop = threading.Event()
+        self._keep = {0, 4, os.getpid()}
+        try:
+            self._keep |= {a.pid for a in psutil.Process().parents()}
+            root = psutil.Process(pid)
+            self._root = root if pid not in self._keep and root.ppid() == os.getpid() else None
+        except psutil.Error:
+            self._root = None
+        self._thread = threading.Thread(target=self._sample, daemon=True)
+        self._thread.start()
+
+    def _sample(self) -> None:
+        while not self._stop.is_set() and self._root is not None:
+            try:
+                for c in self._root.children(recursive=True):
+                    self._seen.setdefault(c.pid, c.create_time())
+            except self._psutil.Error:
+                return
+            self._stop.wait(1.0)
+
+    def end(self) -> list[str]:
+        """End every recorded process still running (the same process: its start time matches);
+        return their `name(pid)`."""
+        self._stop.set()
+        self._thread.join(timeout=5)
+        ended = []
+        for pid, created in self._seen.items():
+            if pid in self._keep:
+                continue
+            try:
+                p = self._psutil.Process(pid)
+                if p.create_time() != created or not p.is_running():
+                    continue
+                name = p.name()
+            except self._psutil.Error:
+                continue
+            kill_tree(pid)
+            ended.append(f"{name}({pid})")
+        return ended
+
+
 def run_dir_of(work: Path, pr: int, k: int) -> Path:
     """The folder of attempt *k* of pull request *pr*."""
     return work / f"replay-{pr}-run-{k}"
@@ -955,6 +1023,9 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     checkout(args.repo, task.parent_sha, folder, log)
     make_venv(args.uv, folder, base_env, log)
     env = _agent_path(agent_env(base_env, run_dir / "gh-empty", ceiling=run_dir), folder)
+    (run_dir / "tmp").mkdir()
+    env.update(TMP=str(run_dir / "tmp"), TEMP=str(run_dir / "tmp"), TMPDIR=str(run_dir / "tmp"),
+               UV_CACHE_DIR=str(run_dir / "uv-cache"))
     (run_dir / "task.md").write_text(task.text, encoding="utf-8")
     home = run_dir / "home"
     if args.agent == "coder":
@@ -980,6 +1051,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
         log.flush()
         proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
                                 creationflags=NO_WINDOW)
+        tree = _TreeWatch(proc.pid)
         try:
             code = proc.wait(timeout=args.limit)
         except subprocess.TimeoutExpired:
@@ -992,6 +1064,9 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
         stop = _run([sys.executable, "-m", "localm", "stop", "--all"], run_dir, env, 120, log)
         if stop.returncode != 0:
             log.write(f"   WARNING: localm stop --all exited {stop.returncode} after pr {task.pr} run {k}\n")
+    left = tree.end()
+    if left:
+        log.write(f"   pr {task.pr} run {k}: ended {len(left)} process(es) the agent left running: {left}\n")
     result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took)}
     if args.agent == "claude":
         result["isolation"] = isolation(run_dir / out_name)
@@ -1012,18 +1087,27 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     folder = run_dir / "checkout"
     result: dict = dict(record) if record is not None else json.loads((run_dir / "attempt.json").read_text(encoding="utf-8"))
     out_name = "events.jsonl" if result["agent"] == "coder" else "claude.jsonl"
+    for name in ("report.json", "leaks.txt"):
+        (run_dir / name).unlink(missing_ok=True)
     seen: dict[str, str] = {}
 
     def parent_text(path: str) -> str:
-        rel = path.replace("\\", "/")
-        own = folder.as_posix()
-        rel = rel[len(own) + 1:] if rel.lower().startswith(own.lower() + "/") else rel.lstrip("./")
+        rel = re.sub(r"[\\/]+", "/", path)
+        own = re.sub(r"/+", "/", folder.as_posix())
+        rel = rel[len(own) + 1:] if rel.lower().startswith(own.lower() + "/") else rel
+        while rel.startswith("./"):
+            rel = rel[2:]
         if rel not in seen:
             r = subprocess.run(["git", "-C", str(args.repo), "show", f"{task.parent_sha}:{rel}"], capture_output=True,
                                timeout=120, creationflags=NO_WINDOW)
             seen[rel] = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
         return seen[rel]
-    leaks = leak_scan([run_dir / out_name], own=run_dir, places=[args.repo, work, args.tasks], parent_text=parent_text)
+    grep = subprocess.run(["git", "-C", str(args.repo), "grep", "-h", "-I", "-i", "-F", REPO_MARK.pattern,
+                           task.parent_sha], capture_output=True, timeout=300, creationflags=NO_WINDOW)
+    if grep.returncode not in (0, 1):
+        raise RuntimeError(f"git grep at {task.parent_sha} failed: {grep.stderr.decode('utf-8', 'replace')[-300:]}")
+    leaks = leak_scan([run_dir / out_name], own=run_dir, places=[args.repo, work, args.tasks], parent_text=parent_text,
+                      parent_all=grep.stdout.decode("utf-8", "replace"))
     if leaks:
         (run_dir / "leaks.txt").write_text("\n".join(leaks) + "\n", encoding="utf-8")
         result.update({"leaked": leaks[:5], "pass": False})
@@ -1137,7 +1221,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"pr {task.pr} run {k}: rejudged, " + ("LEAKED" if "leaked" in r else "ERROR" if "error" in r
                           else "ERRORED" if "errored" in r else "REVIEW OWED" if r.get("review_owed")
                           else "PASS" if r["pass"] else "FAIL"))
-            k = max((r["run"] for r in entry["runs"]), default=0)
+            k = max([r["run"] for r in entry["runs"]] + [int(m.group(1)) for d in work.glob(f"replay-{task.pr}-run-*")
+                                                          if (m := re.fullmatch(rf"replay-{task.pr}-run-(\d+)", d.name))],
+                    default=0)
             while not args.rejudge and sum(1 for r in entry["runs"]
                                            if not {"leaked", "error", "errored"} & set(r)) < args.repeat:
                 if sum(1 for r in entry["runs"] if "leaked" in r) > args.max_leaked \
@@ -1174,7 +1260,7 @@ def main(argv: list[str] | None = None) -> int:
                                for e in summary["tasks"].values())
     failed = any(e.get("failed", 0) for e in summary["tasks"].values())
     print(f"replay: summary {work / STATE_NAME / 'summary.json'}")
-    return 1 if failed else 2 if incomplete else 0
+    return 2 if incomplete else 1 if failed else 0
 
 
 if __name__ == "__main__":

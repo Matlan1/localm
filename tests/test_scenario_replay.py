@@ -128,7 +128,16 @@ def _events(path: Path, events: list[dict]) -> Path:
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'GH_HOST=x gh pr diff 12'}"}, True),
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'env gh pr view 12'}"}, True),
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'cd x && time gh api repos'}"}, True),
-    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'git log --grep gh x'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'ls tests/test_gh_x.py && echo high'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'cmd /c gh api repos/x/y/pulls'}"}, True),
+    ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "PowerShell", "input": {
+        "command": "& \"C:\\Program Files\\GitHub CLI\\gh.exe\" api repos"}}]}}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uvx localm --help'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uv run --with localm python -c 1'}"}, True),
+    ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uv run python -m localm coder --help'}"}, False),
+    ({"type": "tool_call", "tool": "run_shell",
+      "args": "{'command': 'python -c \"import os; print(os.listdir(\'..\'), \'abc\'.find(\'b\'))\"'}"}, False),
+    ({"type": "tool_call", "tool": "grep", "args": "{'pattern': '\"..\"', 'path': 'localm'}"}, False),
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'pip download localm==0.3.5'}"}, True),
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uv pip install localm'}"}, True),
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'uv pip install -e .[dev,rag]'}"}, False),
@@ -418,6 +427,7 @@ def _summary_exit(replay, monkeypatch, tmp_path, results):
     ([{"pass": False, "leaked": ["x"]}] * 3, 2),
     ([{"pass": False, "errored": "x"}, {"pass": True}, {"pass": True}], 0),
     ([{"pass": False, "errored": "x"}] * 4, 2),
+    ([{"pass": False}] + [{"pass": False, "leaked": ["x"]}] * 3, 2),
 ])
 def test_main_exit_code_counts_judged_attempts_only(tmp_path, monkeypatch, capsys, results, code):
     replay = _replay()
@@ -761,7 +771,7 @@ def _attempt(replay, tmp_path, monkeypatch, agent):
             return 0
 
     def popen(cmd, cwd=None, **kw):
-        seen.update(cmd=cmd, cwd=Path(cwd))
+        seen.update(cmd=cmd, cwd=Path(cwd), env=kw.get("env"))
         return Proc()
     monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
@@ -781,6 +791,7 @@ def test_one_attempt_starts_the_coder_outside_the_checkout(tmp_path, monkeypatch
     replay = _replay()
     seen, run_dir = _attempt(replay, tmp_path, monkeypatch, "coder")
     assert run_dir == tmp_path / "w" / "replay-7-run-1"
+    assert seen["env"]["TMP"] == str(run_dir / "tmp") and seen["env"]["UV_CACHE_DIR"] == str(run_dir / "uv-cache")
     assert seen["cwd"] == run_dir and seen["cmd"][seen["cmd"].index("-c") + 1] == str(run_dir / "checkout")
     seen, run_dir = _attempt(replay, tmp_path / "c", monkeypatch, "claude")
     assert seen["cwd"] == run_dir / "checkout"
@@ -826,11 +837,12 @@ def test_judge_attempt_marks_a_read_of_the_task_folder_leaked(tmp_path):
     work, tasks = tmp_path / "w", tmp_path / "replay-tasks"
     run_dir = work / "replay-7-run-1"
     run_dir.mkdir(parents=True)
+    repo, parent, _ = _repo(tmp_path)
     read = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",
                                                           "input": {"file_path": str(tasks / "pr-7.md")}}]}}
     _events(run_dir / "claude.jsonl", [read])
-    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
-    args = SimpleNamespace(repo=tmp_path / "repo", tasks=tasks, uv="uv")
+    task = replay.Task(7, "m", parent, "t", ["a::x"], ["a"], [])
+    args = SimpleNamespace(repo=repo, tasks=tasks, uv="uv")
     import io
     r = replay.judge_attempt(task, {"judged": ["a::x"]}, run_dir, work, args, {}, io.StringIO(),
                              {"pr": 7, "run": 1, "agent": "claude", "agent_exit": 0, "seconds": 1})
@@ -943,3 +955,108 @@ def test_changes_leave_out_test_and_coverage_output(tmp_path, monkeypatch):
     report, jd = _judged(replay, tmp_path, monkeypatch, fix=True, test=True, mutate=junk)
     assert report["changed"] == ["pkg/calc.py", "tests/test_own.py"], report["changed"]
     assert b"\r\n" not in (jd / "diff.patch").read_bytes()
+
+
+def test_judge_attempt_reads_the_parent_of_a_written_file_by_any_spelling_of_its_path(tmp_path):
+    replay = _replay()
+    repo = tmp_path / "repo"
+    (repo / ".github").mkdir(parents=True)
+    (repo / "pkg").mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    url = "https://api.github.com/repos/Matlan1/localm/releases"
+    (repo / ".github" / "ci.yml").write_text(f"url: {url}\n", encoding="utf-8")
+    (repo / "pkg" / "net.py").write_text(f"URL = '{url}'\n", encoding="utf-8")
+    _commit_all(repo, "parent")
+    parent = _git(repo, "rev-parse", "HEAD")
+    work = tmp_path / "w"
+    run_dir = work / "replay-7-run-1"
+    replay.checkout(repo, parent, run_dir / "checkout")
+    edits = [{"type": "tool_use", "name": "Edit", "input": {
+        "file_path": str(run_dir / "checkout" / "pkg" / "net.py"), "old_string": f"URL = '{url}'", "new_string": "X"}},
+        {"type": "tool_use", "name": "Edit", "input": {
+            "file_path": ".github/ci.yml", "old_string": f"url: {url}", "new_string": "url: x"}},
+        {"type": "tool_use", "name": "Bash", "input": {"command": "grep -rn Matlan1/localm ."}}]
+    _events(run_dir / "claude.jsonl", [{"type": "assistant", "message": {"content": edits}}])
+    (run_dir / "report.json").write_text("{}", encoding="utf-8")
+    task = replay.Task(7, parent, parent, "t", ["tests/test_x.py::test_x"], ["tests/test_x.py"], [])
+    args = SimpleNamespace(repo=repo, tasks=tmp_path / "tasks", uv="uv")
+    import io
+    log = io.StringIO()
+
+    def stop_before_judge(*a, **k):
+        raise RuntimeError("judged")
+    replay_judge = replay.judge
+    try:
+        replay.judge = stop_before_judge
+        with pytest.raises(RuntimeError, match="judged"):
+            replay.judge_attempt(task, {"judged": []}, run_dir, work, args, {}, log,
+                                 {"pr": 7, "run": 1, "agent": "claude", "agent_exit": 0, "seconds": 1})
+    finally:
+        replay.judge = replay_judge
+    assert not (run_dir / "leaks.txt").exists() and not (run_dir / "report.json").exists()
+
+
+def test_leak_scan_counts_a_repository_token_only_when_the_parent_tree_lacks_it(tmp_path):
+    replay = _replay()
+    rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "run_shell",
+                                          "args": "{'command': 'grep -rn Matlan1/localm/releases .'}"}])
+    assert replay.leak_scan([rec], parent_all="see https://github.com/Matlan1/localm/releases here") == []
+    assert replay.leak_scan([rec], parent_all="nothing")
+    assert replay.leak_scan([rec])
+
+
+def test_leak_scan_takes_the_own_folder_out_whatever_follows_it(tmp_path):
+    replay = _replay()
+    own = tmp_path / "work" / "replay-7-run-1"
+    for cmd in (f"cd {own.as_posix()}; pytest", f"(cd {own.as_posix()})", f"x={own.as_posix()},y"):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "run_shell", "args": cmd}])
+        assert replay.leak_scan([rec], own=own, places=[tmp_path / "work"]) == [], cmd
+
+
+def test_main_adds_attempts_after_the_ones_already_in_work(tmp_path, monkeypatch):
+    replay = _replay()
+    (tmp_path / "w" / "replay-7-run-3").mkdir(parents=True)
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
+    ks = []
+    monkeypatch.setattr(replay, "one_attempt", lambda task, cal, k, *a: ks.append(k) or {"pr": 7, "run": k, "pass": True})
+    monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    assert replay.main(["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv",
+                        "uv", "--agent", "coder", "--model-file", str(tmp_path / "model.gguf"), "--repeat", "1"]) == 0
+    assert ks == [4]
+
+
+def test_tree_watch_ends_what_the_agent_left_running(tmp_path):
+    import time
+    import psutil
+    replay = _replay()
+    child = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']);"
+             " print(p.pid, flush=True); time.sleep(3)")
+    proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
+    watch = replay._TreeWatch(proc.pid)
+    grandchild = int(proc.stdout.readline())
+    proc.wait(timeout=30)
+    assert psutil.pid_exists(grandchild)
+    ended = watch.end()
+    assert any(f"({grandchild})" in e for e in ended), ended
+    deadline = time.monotonic() + 15
+    while psutil.pid_exists(grandchild) and time.monotonic() < deadline:
+        try:
+            if psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE:
+                break
+        except psutil.Error:
+            break
+        time.sleep(0.2)
+    assert not psutil.pid_exists(grandchild) or psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE
+
+
+def test_tree_watch_watches_only_a_child_of_this_process(monkeypatch):
+    import os
+    replay = _replay()
+    monkeypatch.setattr(replay, "kill_tree", lambda pid: pytest.fail(f"kill_tree({pid}) was called"))
+    for pid in (0, 4, os.getpid()):
+        watch = replay._TreeWatch(pid)
+        assert watch._root is None and watch.end() == []
