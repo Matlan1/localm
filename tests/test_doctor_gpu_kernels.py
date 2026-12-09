@@ -61,6 +61,17 @@ def test_cards_that_cannot_be_read_are_a_warning(tmp_path, monkeypatch):
     assert "exit code 3" in result.findings[0].text
 
 
+def test_an_unexpected_probe_error_is_a_warning_not_a_crash(tmp_path, monkeypatch):
+    d = _runtime_dir(tmp_path, ["gfx1030"])
+
+    def boom(_d):
+        raise RuntimeError("no HIP folder list")
+    monkeypatch.setattr(gt, "_card_archs", boom)
+    result = _check(d)
+    assert result.status == diagnostics.WARN
+    assert "RuntimeError: no HIP folder list" in result.findings[0].text
+
+
 def test_nothing_to_say_without_a_hip_library_or_a_card(tmp_path, monkeypatch):
     assert _check(tmp_path) is None
     assert diagnostics.check_gpu_kernels(lambda: None) is None

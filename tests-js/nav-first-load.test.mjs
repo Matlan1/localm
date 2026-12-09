@@ -4,7 +4,7 @@
 // Coder out of the rail until a reload.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadApp, runScript } from "./harness.mjs";
+import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
 const CODER = { name: "coder", scope: "coder", active: true, tab: "coder", label: "Coder", icon: "code" };
 const SLOW = { name: "slow", scope: "slow", active: true, tab: "slow", label: "Slow", icon: "plugins",
@@ -106,4 +106,25 @@ test("an answer a retry brings after a failed first read is announced as the fir
   await tick(200);
   assert.ok(win.document.getElementById("nav-coder"), "Coder is in the rail once the retry answers");
   assert.deepEqual(events, [{ firstAnswer: true }]);
+});
+
+test("Browse during the retries waits for the answer instead of refusing", async () => {
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    if (!String(url).startsWith("/api/capabilities")) return ok([]);
+    calls++;
+    if (calls <= 2) return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+    return { ok: true, status: 200, text: async () => "",
+             json: async () => ({ plugins: [], core: {}, suggest_plugins: true, fs_access: "host" }) };
+  };
+  const { window: win } = loadAppWithPages({ fetchImpl });
+  win.console.warn = () => {};
+  win.console.error = () => {};
+  runScript(win, `PLUGIN_REFRESH_RETRY_MS.length = 0; PLUGIN_REFRESH_RETRY_MS.push(300, 300, 300);
+                  window.__picked = 0; pickDirectory = async () => { window.__picked++; return null; };`);
+  await tick(150);
+  win.document.getElementById("pull-browse").click();
+  await tick(800);
+  assert.equal(win.__picked, 1, "the folder picker opens once the answer grants host access");
+  assert.doesNotMatch(win.document.body.textContent, /this sign-in cannot read/);
 });

@@ -311,6 +311,10 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
     except (HipLibrariesError, OSError) as e:
         return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
             WARN, f"could not check that the ROCm runtime has kernels for your GPU: {e}")])
+    except Exception as e:  # noqa: BLE001 - reported as the warning below
+        return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+            WARN, f"could not check that the ROCm runtime has kernels for your GPU: "
+                  f"{type(e).__name__}: {e}")])
     if found is None or not found[0]:
         return None
     cards, have = found

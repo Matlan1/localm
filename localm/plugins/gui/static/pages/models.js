@@ -11,7 +11,7 @@ import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
-import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsReady, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
+import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -1807,7 +1807,7 @@ document.addEventListener("click", async (e) => {
   if (e.target && e.target.id === "pull-browse") {
     const spec = $("pull-spec");
     if (!spec) return;
-    await capsReady;
+    await capsLoaded;
     if (caps.fsAccess !== "host") { toast(t("models.pull.browseNoHost"), true); return; }
     const dir = await pickDirectory(t("models.pull.browseDialogTitle"),
                                     looksLikeLocalPath(spec.value) ? spec.value.trim() : "");
