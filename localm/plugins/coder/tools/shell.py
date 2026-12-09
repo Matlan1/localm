@@ -1010,7 +1010,7 @@ def _has_js_test_script(cwd: Path) -> bool:
     import json
     try:
         data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return False
     scripts = data.get("scripts") if isinstance(data, dict) else None
     return isinstance(scripts, dict) and isinstance(scripts.get("test"), str)

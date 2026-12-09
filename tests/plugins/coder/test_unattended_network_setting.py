@@ -370,4 +370,4 @@ class TestMcpRunCoderTask:
             tools = build_tools(engines, enable_images=False, coder_shell=shell)
             props = set(tools["run_coder_task"]["inputSchema"]["properties"])
             assert props == {"task", "cwd", "model", "max_turns", "yes",
-                             "timeout_seconds"}
+                             "timeout_seconds", "language", "toolchains"}

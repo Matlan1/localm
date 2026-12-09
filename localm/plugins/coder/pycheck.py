@@ -85,9 +85,10 @@ class _Checker:
 
     def _start(self) -> None:
         flags = ["-E", "-S"] if self.major < 3 else ["-I", "-S"]
+        from localm import procs
         try:
-            self.proc = subprocess.Popen(
-                [self.exe, *flags, "-u", "-c", CHECKER_SOURCE],
+            self.proc = procs.start(
+                [self.exe, *flags, "-u", "-c", CHECKER_SOURCE], purpose="python syntax checker",
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 cwd=os.path.dirname(self.exe) or None, creationflags=_NO_WINDOW)
         except OSError as e:
@@ -151,7 +152,7 @@ class _Checker:
             raise CheckUnavailable(f"the checker for {self.exe} exited")
         try:
             answer = json.loads(reply)
-        except ValueError:
+        except (ValueError, RecursionError):
             self.stop()
             raise CheckUnavailable(f"the checker for {self.exe} gave an unreadable "
                                    "answer") from None

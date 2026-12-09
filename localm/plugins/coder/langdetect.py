@@ -441,7 +441,10 @@ def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
     if "package.json" in names:
         try:
             pkg = json.loads(_read(root / "package.json") or "{}")
-        except ValueError:
+        except (ValueError, RecursionError) as e:
+            from localm.debuglog import logger
+            logger.debug("language detection: package.json is not valid JSON (%s); "
+                         "not read", type(e).__name__)
             pkg = {}
         if isinstance(pkg, dict):
             engines = pkg.get("engines")

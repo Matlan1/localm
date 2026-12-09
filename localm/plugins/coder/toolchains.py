@@ -237,8 +237,8 @@ def _uv_pythons() -> list[tuple[str, str]]:
     start = out.find("[")
     try:
         entries = json.loads(out[start:out.rfind("]") + 1]) if start >= 0 else []
-    except ValueError as e:
-        _log().debug("toolchains: uv python list gave no JSON (%s)", e)
+    except (ValueError, RecursionError) as e:
+        _log().debug("toolchains: uv python list gave no JSON (%s)", type(e).__name__)
         return []
     found = []
     for e in entries if isinstance(entries, list) else []:
@@ -293,7 +293,7 @@ def installed_pythons(refresh: bool = False) -> tuple[Toolchain, ...]:
             return cached
         found: dict[str, Toolchain] = {}
         for origin, pairs in (("localm home", _home_pythons()), ("py launcher", _py_launcher()),
-                              ("uv", _uv_pythons()), ("PATH", _path_pythons())):
+                              ("uv-managed", _uv_pythons()), ("PATH", _path_pythons())):
             for version, path in pairs:
                 if not os.path.isfile(path) or _store_alias(path):
                     continue
@@ -885,7 +885,7 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
     if announce and not restricted:
         for sc in [Scope("", ctx.languages())] + ctx.parts():
             lang = next((lang for lang in sc.languages if lang.name == "python"), None)
-            if lang is None or not lang.version:
+            if lang is None or not lang.version or _own_fits(lang):
                 continue
             judge = ctx.python_judge(ctx.cwd / sc.folder if sc.folder else None)
             if judge.kind == "fallback" and judge.reason:
@@ -895,6 +895,16 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
                     f"{judge.target}; the tree-sitter parser and localm's own Python "
                     f"{_OWN[0]}.{_OWN[1]} are used instead and only give notes.")
     return ctx
+
+
+def _own_fits(lang: ProjectLanguage) -> bool:
+    """True when localm's own Python is a version *lang* accepts, so a
+    fallback judge (and its note) is impossible for it."""
+    want = _version_tuple(lang.version)
+    if want == _OWN:
+        return True
+    below = _version_tuple(lang.below) if lang.below else None
+    return lang.at_least and _OWN >= want and (below is None or _OWN < below)
 
 
 def with_restricted(ctx: LanguageContext, restricted: bool) -> LanguageContext:

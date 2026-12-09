@@ -232,7 +232,7 @@ def _presets(cwd: Path) -> Optional[tuple[str, Optional[str], str, Optional[Path
     for name in ("CMakePresets.json", "CMakeUserPresets.json"):
         try:
             data = json.loads((cwd / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             continue
         if isinstance(data, dict):
             for key in merged:
