@@ -218,7 +218,7 @@ test("a reconnect asks the server for the events after the last seq received", a
   speedUpReconnect(win);
   const lines = await runStreamJob(win, "job6");
   assert.equal(win.__result.status, "done");
-  assert.match(calls[0], /\/events\?after=0$/);
+  assert.match(calls[0], /\/events$/);
   assert.match(calls[1], /\/events\?after=2$/);
   assert.deepEqual(lines, ["a", "b", "c"]);
 });

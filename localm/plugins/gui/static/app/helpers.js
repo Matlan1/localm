@@ -2072,7 +2072,7 @@ export let JOB_RECONNECT_MAX_ATTEMPTS = 20;   // ~30s of reconnect budget
 export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
   // Reads GET /api/jobs/{id}/events until the job's "end" event. A stream that
   // ends without one (a dropped connection) is reopened after
-  // JOB_RECONNECT_DELAY_MS with ?after=<last seq received>, so the server
+  // JOB_RECONNECT_DELAY_MS, with ?after=<last seq received> when one was received, so the server
   // replays only later events. A connection whose first event is numbered at or
   // below the last seq is a job renumbered from 1 (rebuilt after a server
   // restart) and is read from that event on. Otherwise an event whose seq is not
@@ -2084,8 +2084,8 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
   for (let attempt = 0; attempt < JOB_RECONNECT_MAX_ATTEMPTS; attempt++) {
     let endEvent = null;
     try {
-      const r = await fetch(`/api/jobs/${jobId}/events?after=${lastSeq}`,
-                            { headers: authHeaders() });
+      const resume = lastSeq > 0 ? `?after=${lastSeq}` : "";
+      const r = await fetch(`/api/jobs/${jobId}/events${resume}`, { headers: authHeaders() });
       if (r.status === 404) return { status: "disconnected", reason: "job not found" };
       if (!r.ok) throw new Error(r.statusText);
       let firstNumbered = true;
