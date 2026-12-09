@@ -1107,34 +1107,57 @@ _SEARCH_REPLACE_NOTE_FILES = 5
 _JOINED_LINES_LIMIT = 5
 
 
-def _joined_lines(rx, replacement: str, text: str, new_text: str) -> list[tuple[int, str]]:
+def _joined_lines(rx, replacement: str, text: str,
+                  new_text: str) -> Optional[list[tuple[int, str]]]:
     """``(line number, line text)`` in *new_text* of up to ``_JOINED_LINES_LIMIT``
-    lines where a match of *rx* in *text* that held a line break was replaced by
-    text holding fewer of them, so two lines of *text* became one. [] when
-    *new_text* has as many line breaks as *text*. Raises what
-    ``_run_model_regex`` raises."""
-    if new_text.count("\n") >= text.count("\n"):
+    lines where a match of *rx* in *text* joined two lines: the match spans a
+    line break, its replacement holds none, and text of the first line (before
+    the break) and of the last line (after it) both stay, on that one line. A
+    match whose replacement keeps a line break, or that removes one of the two
+    lines' text (a deleted line), joins nothing. Line numbers count every line
+    break each earlier replacement added or removed. [] when *text* holds no
+    line break; None when the pattern could not be run again within the
+    regex budget. Never raises."""
+    if "\n" not in text:
         return []
-    matches = _run_model_regex(lambda t, timeout: list(rx.finditer(t, timeout=timeout)), text)
+    try:
+        matches = _run_model_regex(
+            lambda t, timeout: list(rx.finditer(t, timeout=timeout)), text)
+    except (_ModelRegexTooSlow, _ModelRegexTooExpensive):
+        return None
     new_lines = new_text.split("\n")
     found: list[tuple[int, str]] = []
-    removed = 0
+    shift = 0
     for m in matches:
-        gone = m.group(0).count("\n") - m.expand(replacement).count("\n")
-        if gone <= 0:
+        matched = m.group(0)
+        put = m.expand(replacement)
+        number = text.count("\n", 0, m.start()) + 1 + shift
+        shift += put.count("\n") - matched.count("\n")
+        if "\n" not in matched or "\n" in put:
             continue
-        number = text.count("\n", 0, m.start()) + 1 - removed
-        removed += gone
-        if 1 <= number <= len(new_lines) and all(n != number for n, _ in found):
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        line_end = text.find("\n", m.end())
+        before = text[line_start:m.start()]
+        after = text[m.end():] if line_end < 0 else text[m.end():line_end]
+        first, last = matched.split("\n")[0], matched.split("\n")[-1]
+        keeps_first = bool(before.strip()) or bool(first.strip() and put.strip())
+        keeps_last = bool(after.strip()) or bool(last.strip() and put.strip())
+        if (keeps_first and keeps_last and 1 <= number <= len(new_lines)
+                and all(n != number for n, _ in found)):
             found.append((number, new_lines[number - 1]))
             if len(found) >= _JOINED_LINES_LIMIT:
                 break
     return found
 
 
-def _joined_lines_note(rel, text: str, new_text: str, joined: list[tuple[int, str]]) -> str:
+def _joined_lines_note(rel, text: str, new_text: str,
+                       joined: Optional[list[tuple[int, str]]]) -> str:
     """The warning that a search_replace joined lines of *rel* (``_joined_lines``),
-    or "" when *joined* is empty."""
+    the note that this could not be checked when *joined* is None, or "" when
+    *joined* is empty."""
+    if joined is None:
+        return (f"[line breaks] {rel}: not checked for joined lines (the pattern took "
+                "too long to run a second time); read the changed lines below.")
     if not joined:
         return ""
     rows = "\n".join(f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in joined)
@@ -2396,7 +2419,10 @@ def tool_search_replace(
         for _, rel, _, n, _ in changes
     ]
     report = "\n".join(summary_lines)
-    joins_note = "".join("\n" + j for j in joins)
+    joins_note = "".join("\n" + j for j in joins[:_SEARCH_REPLACE_NOTE_FILES])
+    if len(joins) > _SEARCH_REPLACE_NOTE_FILES:
+        joins_note += (f"\n[line breaks] {len(joins) - _SEARCH_REPLACE_NOTE_FILES} more "
+                       "file(s) had lines joined; read them before editing.")
 
     if dry_run:
         # Same (path, old_bytes, new_text) shape as the real-apply return below, built

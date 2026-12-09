@@ -226,3 +226,35 @@ def test_joined_lines_are_not_told_an_old_error_was_not_theirs(tmp_path):
     out = tool_search_replace(tmp_path, r"(self)\s+(\w)", r"\1.\2", glob="j.py").output
     assert "[line breaks] j.py" in out and "[syntax check]" in out
     assert "did not cause it" not in out
+
+
+def test_a_join_is_named_at_its_line_after_an_earlier_match_added_a_line(tmp_path):
+    (tmp_path / "j.py").write_text("a\n;b\nx = self\ny = 1\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(\n);|(?<=self)\n(?=y)", r"\1\1",
+                              glob="j.py").output
+    assert (tmp_path / "j.py").read_text(encoding="utf-8") == "a\n\nb\nx = selfy = 1\n"
+    assert "joined lines (4 -> 4 lines)" in out
+    assert "line 4: `x = selfy = 1`" in out
+
+
+def test_collapsing_blank_lines_or_deleting_a_line_joins_nothing(tmp_path):
+    (tmp_path / "c.py").write_text("x = self\n\n\ny = 1\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(self)\s+(\w)", "\\1\n\\2", glob="c.py").output
+    assert "[line breaks]" not in out
+    (tmp_path / "d.py").write_text("import os\nimport sys\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"import os\n", "", glob="d.py").output
+    assert "[line breaks]" not in out
+
+
+def test_a_join_check_the_regex_budget_stops_is_reported_not_raised(monkeypatch):
+    import regex
+
+    from localm.plugins.coder.tools import files
+
+    def too_slow(*_a, **_k):
+        raise files._ModelRegexTooSlow("slow")
+
+    monkeypatch.setattr(files, "_run_model_regex", too_slow)
+    joined = files._joined_lines(regex.compile(r"x\s"), "", "x\ny\n", "y\n")
+    assert joined is None
+    assert "not checked for joined lines" in files._joined_lines_note("j.py", "", "", None)
