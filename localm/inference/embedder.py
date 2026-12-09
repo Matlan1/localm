@@ -2308,6 +2308,46 @@ def _retire(model) -> None:
     _livefeed.kick("embedding model unloaded")
 
 
+class EmbeddingProbeFailed(Exception):
+    """Raised by :func:`probe_embedding_model`; the message says why the model
+    cannot produce embeddings."""
+
+
+def probe_embedding_model(path: str) -> int:
+    """Load the GGUF at *path* on the CPU in its own worker process, embed one
+    test string with the configured ``embedding_pooling``, and unload it.
+    Leaves the shared embedder untouched. Returns the vector dimension.
+
+    Raises :class:`EmbeddingProbeFailed` when the model does not load, is a
+    reranker (rank pooling), raises while embedding, or returns no vector, an
+    empty one, or one with a NaN/inf component."""
+    from localm.config import load_config
+    pooling = resolve_pooling_setting(load_config().get("embedding_pooling"))
+    try:
+        emb = IsolatedEmbedder(path, n_gpu_layers=0, pooling_type=pooling)
+    except Exception as e:
+        raise EmbeddingProbeFailed(f"it could not be loaded ({e})") from e
+    try:
+        if getattr(emb, "effective_pooling", None) == _POOLING_RANK:
+            raise EmbeddingProbeFailed(
+                "it is a reranker (rank pooling): it scores query and document "
+                "pairs and does not produce embeddings")
+        try:
+            vecs = emb.embed(["localm embedding self-test"])
+        except Exception as e:
+            raise EmbeddingProbeFailed(f"it failed to embed a test string ({e})") from e
+        vec = vecs[0] if vecs else None
+        if not vec:
+            raise EmbeddingProbeFailed("it returned an empty vector for a test string")
+        if not all(math.isfinite(x) for x in vec):
+            raise EmbeddingProbeFailed(
+                "it returned non-finite (NaN/inf) values for a test string")
+        return len(vec)
+    finally:
+        emb._stopped = True
+        emb.close()
+
+
 class EmbeddedVectors(list):
     """A list of vectors that knows which embedding model produced them:
     ``model`` is the ``embedding_model`` value the embedder was loaded for, or
