@@ -50,7 +50,7 @@ def world(monkeypatch, tmp_path):
     real_popen = subprocess.Popen
 
     def popen(cmd, **kw):
-        if list(cmd[1:4]) != ["-m", "localm", "gui"]:
+        if list(cmd[1:5]) != ["-P", "-m", "localm", "gui"]:
             return real_popen(cmd, **kw)
         ns.spawned.append((cmd, kw.get("env") or {}))
         return _LiveProc()

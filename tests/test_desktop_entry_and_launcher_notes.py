@@ -256,7 +256,7 @@ def test_the_bare_start_runs_localm_gui_owning_its_console(monkeypatch):
     applaunch.start_gui_from_bare_exe(run=lambda argv, env: ran.append((argv, env)) or 7,
                                       exit_now=exits.append)
     argv, env = ran[0]
-    assert argv == [sys.executable, "-m", "localm", "gui"]
+    assert argv == [sys.executable, "-P", "-m", "localm", "gui"]
     assert env["LOCALM_OWN_CONSOLE"] == "1"
     assert exits == [7]
 

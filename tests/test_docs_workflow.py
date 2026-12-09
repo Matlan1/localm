@@ -1,11 +1,12 @@
 """The documentation workflow builds on docs changes and deploys only on a release."""
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests._bash import bash_env, find_bash
 import yaml
 
 REPO = Path(__file__).resolve().parents[1]
@@ -72,9 +73,9 @@ def test_the_decision_step_deploys_only_on_release_or_a_wet_dispatch(wf):
 
 
 def _bash():
-    found = shutil.which("bash")
-    if found is None or "system32" in found.lower().replace("\\", "/"):
-        pytest.skip("no POSIX bash on PATH")
+    found = find_bash()
+    if found is None:
+        pytest.skip("needs bash (on Windows, Git for Windows' bash)")
     return found
 
 
@@ -98,7 +99,8 @@ def _run_decision(wf, tmp_path, *, event, dry_run, gh_mode):
                GH_MODE=gh_mode, GITHUB_OUTPUT=out.as_posix(),
                GITHUB_STEP_SUMMARY=summary.as_posix(),
                PATH=shim_dir.as_posix() + os.pathsep + os.environ["PATH"])
-    proc = subprocess.run([_bash(), "-c", script], capture_output=True, text=True, env=env,
+    proc = subprocess.run([_bash(), "-c", script], capture_output=True, text=True,
+                          env=bash_env(env),
                           timeout=60)
     deploy = out.read_text(encoding="utf-8").strip() if out.exists() else None
     return proc, deploy, calls.exists()

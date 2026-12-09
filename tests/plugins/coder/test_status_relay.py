@@ -244,6 +244,38 @@ class TestOneShotProgress:
         assert calls == [("read_file", {"path": "a.py"})]
 
 
+def _make_child(tmp_path: Path, parent, name: str):
+    from localm.plugins.coder.agent import Agent
+    with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        MockPM.build.return_value.file_count.return_value = 0
+        return Agent(backend=parent.backend, cwd=tmp_path, parent=parent, name=name)
+
+
+class TestSubAgentEvents:
+    def test_a_jsonl_parent_gets_its_childrens_events_named(self, tmp_path):
+        events = []
+        parent = _make_agent(tmp_path, on_event=events.append)
+        parent.share_child_events = True
+        child = _make_child(tmp_path, parent, "worker")
+        grandchild = _make_child(tmp_path, child, "helper")
+        events.clear()
+        child._emit("tool_call", tool="read_file", args={"path": "a.py"})
+        grandchild._emit("tool_result", tool="read_file", ok=True)
+        assert [(e["agent"], e["type"], e["tool"]) for e in events] == [
+            ("worker", "tool_call", "read_file"), ("worker/helper", "tool_result", "read_file")]
+
+    def test_a_session_parent_does_not_get_its_childrens_events(self, tmp_path):
+        events = []
+        parent = _make_agent(tmp_path, on_event=events.append)
+        child = _make_child(tmp_path, parent, "worker")
+        events.clear()
+        assert child.on_event is None
+        child._emit("tool_call", tool="read_file", args={"path": "a.py"})
+        assert events == []
+
+
 class TestSubAgentProgress:
     def test_a_gui_parent_shows_child_progress_as_status_events(self, tmp_path):
         events = []
