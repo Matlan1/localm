@@ -60,10 +60,14 @@ def test_the_token_warning_becomes_localms_own_line(hub_log):
     assert "Settings > Models > Hugging Face API token" in hf_output.TOKEN_NOTE
 
 
-def test_another_server_warning_is_kept_and_named(hub_log):
+@pytest.mark.parametrize("warning", [
+    "The repo is busy, try later.",
+    "Your HF_TOKEN is about to expire; create a new one.",
+])
+def test_another_server_warning_is_kept_and_named(hub_log, warning):
     hf_output.use_localm_hub_notices()
-    _server_says("quota; The repo is busy, try later.")
-    assert hub_log == ["Hugging Face: The repo is busy, try later."]
+    _server_says(f"other; {warning}")
+    assert hub_log == [f"Hugging Face: {warning}"]
 
 
 def test_the_filter_is_installed_once(hub_log):

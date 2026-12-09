@@ -27,8 +27,7 @@ _LOCK = threading.Lock()
 
 
 def _is_token_warning(message: str) -> bool:
-    lowered = message.lower()
-    return "unauthenticated" in lowered or "hf_token" in lowered
+    return "unauthenticated request" in message.lower()
 
 
 class _HubNoticeFilter(logging.Filter):

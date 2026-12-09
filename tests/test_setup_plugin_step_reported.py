@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from tests._bash import find_bash
+from tests._bash import bash_env, find_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -78,11 +78,12 @@ def test_setup_sh_reports_an_unfinished_plugin_step(tmp_path, yes, rc, reported)
     stub.write_text(f'#!/bin/sh\necho "stub plugin setup $*"\nexit {rc}\n',
                     encoding="utf-8", newline="\n")
     script = tmp_path / "step.sh"
-    script.write_text("say() { printf '%s\\n' \"$*\"; }\nchmod +x .venv/bin/localm\n"
+    script.write_text("set -euo pipefail\nsay() { printf '%s\\n' \"$*\"; }\n"
+                      "chmod +x .venv/bin/localm\n"
                       f"LOCALM_BIN_OK=1\nYES={yes}\n" + step + 'say "  Done."\n' + done,
                       encoding="utf-8", newline="\n")
     proc = subprocess.run([_BASH, str(script)], cwd=str(tmp_path), capture_output=True,
-                          text=True, timeout=60, creationflags=_NO_WINDOW)
+                          text=True, timeout=60, creationflags=_NO_WINDOW, env=bash_env())
     out = proc.stdout
     assert "stub plugin setup" in out, out + proc.stderr
     assert out.count(_UNFINISHED) == (2 if reported else 0), out
