@@ -985,7 +985,7 @@
   "jobLog.unit.vectors": "vectores",
   "knowledge.addDocs": "añadir documentos",
   "knowledge.addDocs.pickerConfirm": "Añadir",
-  "knowledge.addDocs.pickerHint": "Las carpetas se indexan de forma recursiva. Compatibles: archivos de texto y código, pdf, docx, html, notebooks, imágenes (descritas por un modelo de visión) y archivos comprimidos.",
+  "knowledge.addDocs.pickerHint": "Las carpetas se indexan de forma recursiva. Compatibles: archivos de texto y código, pdf, docx, html, notebooks, imágenes (descritas por un modelo de visión), audio (transcrito por un modelo de voz) y archivos comprimidos.",
   "knowledge.addDocs.pickerTitle": "Añadir documentos a '{name}'",
   "knowledge.addRoots.addedIndexing": "Añadidas a tus carpetas permitidas. Indexando…\n",
   "knowledge.addRoots.cancelled": "Cancelado - no se añadieron carpetas.\n",

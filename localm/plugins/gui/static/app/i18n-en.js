@@ -1066,7 +1066,7 @@ export const I18N_EN = {
   // ---- Knowledge page ----
   "knowledge.addDocs": "add docs",
   "knowledge.addDocs.pickerConfirm": "Add",
-  "knowledge.addDocs.pickerHint": "Folders are indexed recursively. Supported: text and code files, pdf, docx, html, notebooks, images (described by a vision model) and archives.",
+  "knowledge.addDocs.pickerHint": "Folders are indexed recursively. Supported: text and code files, pdf, docx, html, notebooks, images (described by a vision model), audio (transcribed by a speech model) and archives.",
   "knowledge.addDocs.pickerTitle": "Add documents to '{name}'",
   "knowledge.addRoots.addedIndexing": "Added to your allowed folders. Indexing…\n",
   "knowledge.addRoots.cancelled": "Cancelled - folders not added.\n",

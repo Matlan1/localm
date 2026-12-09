@@ -953,7 +953,7 @@
   "jobLog.unit.vectors": "Vektoren",
   "knowledge.addDocs": "Dokumente hinzufügen",
   "knowledge.addDocs.pickerConfirm": "Hinzufügen",
-  "knowledge.addDocs.pickerHint": "Ordner werden rekursiv indiziert. Unterstützt: Text- und Code-Dateien, pdf, docx, html, Notebooks, Bilder (von einem Vision-Modell beschrieben) und Archive.",
+  "knowledge.addDocs.pickerHint": "Ordner werden rekursiv indiziert. Unterstützt: Text- und Code-Dateien, pdf, docx, html, Notebooks, Bilder (von einem Vision-Modell beschrieben), Audio (von einem Sprachmodell transkribiert) und Archive.",
   "knowledge.addDocs.pickerTitle": "Dokumente zu '{name}' hinzufügen",
   "knowledge.addRoots.addedIndexing": "Zu den erlaubten Ordnern hinzugefügt. Indizierung…\n",
   "knowledge.addRoots.cancelled": "Abgebrochen - Ordner nicht hinzugefügt.\n",

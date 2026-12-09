@@ -985,7 +985,7 @@
   "jobLog.unit.vectors": "vecteurs",
   "knowledge.addDocs": "ajouter des docs",
   "knowledge.addDocs.pickerConfirm": "Ajouter",
-  "knowledge.addDocs.pickerHint": "Les dossiers sont indexés récursivement. Formats pris en charge : fichiers texte et code, pdf, docx, html, notebooks, images (décrites par un modèle de vision) et archives.",
+  "knowledge.addDocs.pickerHint": "Les dossiers sont indexés récursivement. Formats pris en charge : fichiers texte et code, pdf, docx, html, notebooks, images (décrites par un modèle de vision), audio (transcrit par un modèle vocal) et archives.",
   "knowledge.addDocs.pickerTitle": "Ajouter des documents à « {name} »",
   "knowledge.addRoots.addedIndexing": "Ajouté à vos dossiers autorisés. Indexation…\n",
   "knowledge.addRoots.cancelled": "Annulé - dossiers non ajoutés.\n",

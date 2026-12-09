@@ -184,3 +184,14 @@ def test_models_in_use_unloaded_by_measures_with_routing(monkeypatch):
     monkeypatch.setattr(hs, "routing_fit_assessor", lambda peers=(): (
         lambda names: {n: cr.Fit(cr.FIT_GPU) for n in names}))
     assert hs.models_in_use_unloaded_by("asr-model") == []
+
+
+def test_the_knowledge_picker_offers_every_file_kind_a_folder_add_reads():
+    import re
+    from pathlib import Path
+    js = (Path(__file__).resolve().parent.parent / "localm" / "plugins" / "gui" / "static"
+          / "pages" / "knowledge.js").read_text(encoding="utf-8")
+    listed = re.search(r"const RAG_EXTS = \[(.*?)\];", js, re.S)
+    assert listed, "RAG_EXTS not found in knowledge.js"
+    offered = set(re.findall(r'"(\.[a-z0-9]+)"', listed.group(1)))
+    assert offered == extract.EXTRACTABLE_SUFFIXES | extract.AUDIO_SUFFIXES
