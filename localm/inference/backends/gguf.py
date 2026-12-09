@@ -1433,7 +1433,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         and a cap that applies at WARNING. Nothing is read for a load with no
         GPU layers or off Windows. Never raises."""
         import sys
-        if sys.platform != "win32" or int(self.n_gpu_layers or 0) == 0:
+        if sys.platform != "win32" or int(getattr(self, "n_gpu_layers", 0) or 0) == 0:
             return
         from localm import gpu_usage
         from localm.debuglog import logger as _dbg
