@@ -30,6 +30,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A job log in the GUI (a Knowledge add, a model download) no longer loses or repeats lines when its connection drops and reconnects during a long job. Each job event now carries a number (`seq` on `GET /api/jobs/{id}/events`), a reconnect resumes after the last one received (`?after=<seq>`), and lines the server no longer kept are shown as a count instead of disappearing.
 - Adding a folder to a Knowledge collection no longer walks into program runtime folders (localm's llama.cpp runtime, the `runtimes` folder of a localm data directory, a Python environment's `site-packages`); each one is named once in the add's skipped list. The tool folders it leaves out (`.git`, `node_modules`, `__pycache__`, `build` and the like) are now counted there too, and a folder you pick inside one named like them (for example `work\build\project`) is indexed instead of being dropped without a word.
 
+### Security
+
+- **Your bug-report token is no longer sent to a different update server.** With `update_url` pointing at another host and no `update_token`, the update check and download sent the `bugreport_upload_token` to that host. Each token now goes only to its own server: `update_token` only to `update_url`, and the bug-report token only to the bug-report server's address (same scheme, host and port). A bug report sent to another address no longer carries the configured token either, and a redirect to another port on the same host now drops the token like a redirect to another host.
+- **The MCP server reads `false` as false.** `localm mcp` read a boolean argument sent as a string, such as `"yes": "false"` on `run_coder_task`, as true, so under `--coder-shell` the coder ran shell commands the caller had declined; `"delete_data": "false"` on `uninstall_plugin` deleted the plugin's data, `"with_deps": "false"` installed dependencies and `"load": "false"` loaded the model. Every boolean argument must now be a JSON `true` or `false`: anything else (a string, a number, null) is an error naming the argument, and nothing runs.
+
 ## [0.3.5] - 2026-12-03
 
 ### Added

@@ -74,6 +74,30 @@ def refuse_when_network_off(what: str, *, exempt: bool, update: bool = False) ->
                   else config.net_off_refusal(what)))
 
 
+def url_origin(url: str):
+    """``(scheme, host, port)`` of *url*, lowercased, with the scheme's default
+    port filled in; None when *url* has no scheme or host or a bad port."""
+    import urllib.parse
+    try:
+        parts = urllib.parse.urlsplit(url)
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return None
+    if not scheme or not host:
+        return None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(scheme)
+    return scheme, host, port
+
+
+def same_origin(a: str, b: str) -> bool:
+    """True when *a* and *b* both parse and have the same scheme, host and port."""
+    origin = url_origin(a)
+    return origin is not None and origin == url_origin(b)
+
+
 def upload_config() -> tuple:
     """(url, token) for the upload channel from config, or (None, None) when not
     configured. The token is an optional shared secret. Never raises."""
@@ -227,14 +251,13 @@ def upload_report(title: str, body: str, *, url: Optional[str] = None,
     # uploaded body flows through, so it can never reach a PUBLIC GitHub issue.
     body = _strip_report_footer(body or "")
 
-    # Fill each of url/token from config independently when not explicitly passed,
-    # so an explicit token does not suppress loading the url from config (and vice
-    # versa).
+    # Fill url/token from config when not passed; the configured token goes only
+    # to a URL with the configured URL's scheme, host and port.
     if url is None or token is None:
         cfg_url, cfg_token = _br.upload_config()
         if url is None:
             url = cfg_url
-        if token is None:
+        if token is None and url and cfg_url and same_origin(url, cfg_url):
             token = cfg_token
     if not url:
         raise LocalmError("no upload endpoint is configured",

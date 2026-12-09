@@ -451,6 +451,85 @@ class TestRequiredArgumentsAreEnforced:
         assert reply["content"] == [{"type": "text", "text": _text(reply)}]
 
 
+_BOOL_ARGS = [(name, arg) for name, (props, _r, _a) in sorted(CONTRACTS.items())
+              for arg, kind in sorted(props.items()) if kind == _BOOL]
+_NOT_BOOLEANS = ["false", "true", "False", "0", "", 0, 1, 0.0, None, [], {}]
+
+# What each boolean argument's handler would do first if it misread the value.
+_SIDE_EFFECTS = {
+    ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
+    ("pull_model", "load"): "localm.model_manager.pull.pull_model",
+    ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
+    ("uninstall_plugin", "delete_data"): "localm.plugins.engine.PluginManager.uninstall_report",
+}
+
+
+def _complete_or_empty(name, tmp_dir):
+    try:
+        return dict(_complete_args(name, tmp_dir))
+    except KeyError:
+        return {}
+
+
+def _server_with_mock_handler(all_tools, name):
+    handler = MagicMock(return_value=srv._text_result("ran"))
+    spec = dict(all_tools[name], handler=handler)
+    return MCPStdioServer({name: spec}), handler
+
+
+class TestBooleanArgumentsAreStrict:
+    def test_every_boolean_argument_has_a_handler_check(self):
+        assert set(_BOOL_ARGS) == set(_SIDE_EFFECTS)
+
+    @pytest.mark.parametrize("bad", _NOT_BOOLEANS, ids=repr)
+    @pytest.mark.parametrize("name,arg", _BOOL_ARGS)
+    def test_the_server_refuses_a_non_boolean_before_the_handler_runs(
+            self, all_tools, tmp_path, name, arg, bad):
+        server, handler = _server_with_mock_handler(all_tools, name)
+        args = _complete_or_empty(name, str(tmp_path))
+        args[arg] = bad
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": name, "arguments": args}})
+        handler.assert_not_called()
+        assert resp["result"]["isError"] is True, resp
+        assert f"'{arg}' must be true or false" in _text(resp["result"])
+
+    @pytest.mark.parametrize("value", [True, False])
+    @pytest.mark.parametrize("name,arg", _BOOL_ARGS)
+    def test_the_server_passes_a_json_boolean_through(
+            self, all_tools, tmp_path, name, arg, value):
+        server, handler = _server_with_mock_handler(all_tools, name)
+        args = _complete_or_empty(name, str(tmp_path))
+        args[arg] = value
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": name, "arguments": args}})
+        assert resp["result"]["isError"] is False, resp
+        handler.assert_called_once()
+        assert handler.call_args.args[0][arg] is value
+
+    @pytest.mark.parametrize("bad", ["false", "true", 0, 1, None], ids=repr)
+    @pytest.mark.parametrize("name,arg", _BOOL_ARGS)
+    def test_the_handler_refuses_a_non_boolean_itself(
+            self, all_tools, tmp_path, name, arg, bad):
+        args = _complete_or_empty(name, str(tmp_path))
+        args[arg] = bad
+        with patch(_SIDE_EFFECTS[(name, arg)]) as effect:
+            with pytest.raises(srv.BadArgument) as ei:
+                _call(all_tools, name, args)
+        effect.assert_not_called()
+        assert f"'{arg}'" in str(ei.value)
+
+    @pytest.mark.parametrize("arguments", [["yes"], "yes", 1])
+    def test_non_object_arguments_are_a_tool_error(self, all_tools, arguments):
+        server, handler = _server_with_mock_handler(all_tools, "install_plugin")
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "install_plugin",
+                                         "arguments": arguments}})
+        handler.assert_not_called()
+        assert resp["result"]["isError"] is True
+        assert "'arguments' must be a JSON object" in _text(resp["result"])
+
+
 # --------------------------------------------------------------------- #
 #  Handler contracts: selected behaviour that clients rely on           #
 # --------------------------------------------------------------------- #

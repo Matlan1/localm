@@ -2547,6 +2547,20 @@ class TestRunCoderTaskInProcess:
         assert not marker.exists(), "yes=true approved shell on a server without --coder-shell"
         assert "[denied]" in text and "run_shell" in text
 
+    @pytest.mark.parametrize("yes", ["false", "true", "0", 1, None])
+    def test_a_non_boolean_yes_runs_nothing_under_coder_shell(
+            self, coder_env, tmp_path, yes):
+        project = _project(tmp_path)
+        marker = project / "marker.txt"
+        cmd = f'"{sys.executable}" -c "open(\'marker.txt\', \'w\').close()"'
+        factory = _scripted_engine_factory([_tool_call("run_shell", command=cmd), "finished"])
+        server, _ = _coder_server(factory, coder_shell=True)
+        result = _run_task(server, project, yes=yes)["result"]
+        assert not marker.exists(), f"yes={yes!r} ran a shell command"
+        assert factory.loads == [], "the coder started for a refused call"
+        assert result["isError"] is True
+        assert "'yes' must be true or false" in result["content"][0]["text"]
+
     def test_project_auto_approve_does_not_approve_shell_without_coder_shell(
             self, coder_env, tmp_path):
         project = _project(tmp_path)

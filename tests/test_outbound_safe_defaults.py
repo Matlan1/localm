@@ -95,6 +95,22 @@ def test_a_redirect_on_the_same_host_keeps_caller_headers():
     assert {k.lower() for k in new.headers} == {k.lower() for k in _CREDS}
 
 
+@pytest.mark.parametrize("url,newurl", [
+    ("https://proxy.example/dl", "https://proxy.example:8443/f"),
+    ("https://proxy.example:8443/dl", "https://proxy.example/f"),
+    ("http://127.0.0.1:8990/dl", "http://127.0.0.1:8991/f"),
+    ("http://proxy.example/dl", "https://proxy.example/f"),
+])
+def test_a_redirect_to_another_port_drops_caller_credentials(url, newurl):
+    new = _redirect(url, newurl, _CREDS)
+    assert {k.lower() for k in new.headers} == {"user-agent"}
+
+
+def test_a_redirect_to_the_explicit_default_port_keeps_caller_headers():
+    new = _redirect("https://proxy.example/dl", "https://PROXY.example:443/f", _CREDS)
+    assert {k.lower() for k in new.headers} == {k.lower() for k in _CREDS}
+
+
 def test_a_downgrade_is_still_refused():
     with pytest.raises(http_ssl.RedirectDowngradeRefused):
         _redirect("https://proxy.example/dl", "http://cdn.example/f", _CREDS)

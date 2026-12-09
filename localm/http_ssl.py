@@ -94,6 +94,20 @@ _REDIRECT_KEPT_HEADERS = frozenset(
      "if-range"})
 
 
+def _host_port(url: str) -> tuple:
+    """``(host, port)`` of *url*, the host lowercased and the port the scheme's
+    default when none is given; ``("", None)`` parts when *url* has none or a
+    bad port."""
+    parts = urllib.parse.urlsplit(url)
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if port is None:
+        port = {"http": 80, "https": 443}.get((parts.scheme or "").lower())
+    return (parts.hostname or "").lower(), port
+
+
 class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     """Refuse a redirect that leaves HTTPS for a weaker scheme.
 
@@ -110,9 +124,10 @@ class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
     endpoint) has no confidentiality left to lose and keeps working; a caller on
     https can never be walked off it.
 
-    When a redirect changes the host, only the headers in
-    ``_REDIRECT_KEPT_HEADERS`` travel to the new host: caller credentials
-    (``X-Localm-Token``, ``Authorization``, cookies) are dropped.
+    When a redirect changes the host or the port (the scheme's default port when
+    none is given), only the headers in ``_REDIRECT_KEPT_HEADERS`` travel to the
+    new target: caller credentials (``X-Localm-Token``, ``Authorization``,
+    cookies) are dropped.
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -125,9 +140,7 @@ class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
                 f"(HTTP {code}, to {newurl!r}) - the response after it would "
                 "travel in cleartext")
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new_req is not None and (
-                (urllib.parse.urlsplit(req.get_full_url()).hostname or "").lower()
-                != (urllib.parse.urlsplit(newurl).hostname or "").lower()):
+        if new_req is not None and _host_port(req.get_full_url()) != _host_port(newurl):
             new_req.headers = {k: v for k, v in new_req.headers.items()
                                if k.lower() in _REDIRECT_KEPT_HEADERS}
             new_req.unredirected_hdrs = {}

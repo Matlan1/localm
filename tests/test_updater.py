@@ -48,6 +48,65 @@ def test_unconfigured(monkeypatch):
     assert updater.available() is False
 
 
+@pytest.mark.parametrize("update_url", [
+    "http://127.0.0.1:8990",
+    "https://other.example",
+    "https://bug.example:8443",
+    "http://bug.example",
+    "https://bug.example.evil",
+    "not a url",
+])
+def test_bugreport_token_never_goes_to_another_update_host(monkeypatch, update_url):
+    set_config(monkeypatch, lambda: {
+        "bugreport_upload_url": "https://bug.example",
+        "bugreport_upload_token": "PRIVATE-secret", "update_url": update_url})
+    assert updater.endpoint() == (update_url, None)
+
+
+@pytest.mark.parametrize("update_url", [
+    "https://bug.example/v2", "https://BUG.example:443", "https://bug.example/"])
+def test_bugreport_token_goes_to_an_update_url_on_its_own_host(monkeypatch, update_url):
+    set_config(monkeypatch, lambda: {
+        "bugreport_upload_url": "https://bug.example",
+        "bugreport_upload_token": "bt", "update_url": update_url})
+    assert updater.endpoint() == (update_url, "bt")
+
+
+def test_update_token_is_not_sent_to_the_bugreport_host(monkeypatch):
+    set_config(monkeypatch, lambda: {
+        "bugreport_upload_url": "https://bug.example", "update_token": "ut"})
+    assert updater.endpoint() == ("https://bug.example", None)
+
+
+def test_check_sends_no_bugreport_token_to_another_update_host(monkeypatch):
+    set_config(monkeypatch, lambda: {
+        "bugreport_upload_url": "https://bug.example",
+        "bugreport_upload_token": "PRIVATE-secret",
+        "update_url": "https://other.example"})
+    monkeypatch.setattr(_version, "read_version", lambda: "0.1.0")
+    op = _opener({"version": "v0.1.0"})
+    updater.check(opener=op)
+    assert op.url.startswith("https://other.example/update?")
+    assert op.token is None
+
+
+def test_download_sends_no_bugreport_token_to_another_update_host(monkeypatch, tmp_path):
+    set_config(monkeypatch, lambda: {
+        "bugreport_upload_url": "https://bug.example",
+        "bugreport_upload_token": "PRIVATE-secret",
+        "update_url": "https://other.example"})
+    seen = {}
+
+    def opener(url, headers, timeout, dest):
+        seen["url"] = url
+        seen["headers"] = dict(headers)
+        dest.write_bytes(b"x")
+
+    updater.download(3, tmp_path / "b.zip", opener=opener)
+    assert seen["url"].startswith("https://other.example/update/download")
+    assert "X-Localm-Token" not in seen["headers"]
+
+
 # -------------------------------- check ---------------------------------
 
 def test_check_reports_newer(monkeypatch):

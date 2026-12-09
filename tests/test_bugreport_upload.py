@@ -403,6 +403,39 @@ def test_upload_report_fills_url_from_config_when_only_token_passed(monkeypatch)
     assert seen["headers"]["X-Localm-Token"] == "explicit-tok"  # explicit token wins
 
 
+@pytest.mark.parametrize("url", [
+    "https://other.example/report", "https://cfg.example:8443/file",
+    "http://cfg.example/file", "https://cfg.example.evil/file"])
+def test_upload_report_sends_no_config_token_to_another_host(monkeypatch, url):
+    monkeypatch.setattr("localm.config.load_config", lambda: {
+        "bugreport_upload_url": "https://cfg.example/file",
+        "bugreport_upload_token": "cfg-tok"})
+    seen = {}
+
+    def opener(u, data, headers, timeout):
+        seen["url"] = u
+        seen["headers"] = dict(headers)
+        return 201, "{}"
+
+    bugreport.upload_report("t", "b", url=url, opener=opener)
+    assert seen["url"] == url
+    assert "X-Localm-Token" not in seen["headers"]
+
+
+def test_upload_report_sends_the_config_token_to_its_own_host(monkeypatch):
+    monkeypatch.setattr("localm.config.load_config", lambda: {
+        "bugreport_upload_url": "https://cfg.example/file",
+        "bugreport_upload_token": "cfg-tok"})
+    seen = {}
+
+    def opener(u, data, headers, timeout):
+        seen["headers"] = dict(headers)
+        return 201, "{}"
+
+    bugreport.upload_report("t", "b", url="https://cfg.example/other", opener=opener)
+    assert seen["headers"]["X-Localm-Token"] == "cfg-tok"
+
+
 # ------------------------------- CLI menu --------------------------------- #
 
 def test_cli_menu_upload_branch_calls_upload(tmp_path, monkeypatch):

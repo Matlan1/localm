@@ -490,14 +490,26 @@ def _refuse_downgrade(new_version: str) -> None:
 
 
 def endpoint() -> tuple:
-    """(base_url, token) for the update channel: ``update_url``/``update_token`` if
-    set, else the shared ``bugreport_upload_url``/``_token`` (one Worker hosts report
-    + issues + update). (None, None) when not configured. Never raises."""
+    """(base_url, token) for the update channel. (None, None) when not configured.
+    Never raises.
+
+    The URL is ``update_url`` when set, else ``bugreport_upload_url`` (one Worker
+    hosts report + issues + update). Each token goes only to its own service:
+    ``update_token`` is sent only when ``update_url`` is set, and
+    ``bugreport_upload_token`` only when the URL in use has the same scheme, host
+    and port as ``bugreport_upload_url``. Any other pairing returns no token."""
     try:
+        from localm.bugreport.transport import same_origin
         from localm.config import load_config
         cfg = load_config()
-        url = (cfg.get("update_url") or cfg.get("bugreport_upload_url") or "").strip() or None
-        token = (cfg.get("update_token") or cfg.get("bugreport_upload_token") or "").strip() or None
+        update_url = (cfg.get("update_url") or "").strip()
+        report_url = (cfg.get("bugreport_upload_url") or "").strip()
+        url = update_url or report_url or None
+        token = None
+        if update_url:
+            token = (cfg.get("update_token") or "").strip() or None
+        if token is None and url and report_url and same_origin(url, report_url):
+            token = (cfg.get("bugreport_upload_token") or "").strip() or None
         return url, token
     except Exception:
         return None, None

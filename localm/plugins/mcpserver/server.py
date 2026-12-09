@@ -1091,6 +1091,39 @@ def _text_result(text: str, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+class BadArgument(ValueError):
+    """A tool argument has the wrong type; the message names the argument."""
+
+
+def bool_arg(args: dict, name: str, default=None):
+    """The boolean tool argument *name*: *default* when absent, the value when it
+    is JSON ``true`` or ``false``. Raises :class:`BadArgument` for anything else,
+    including the strings ``"true"`` and ``"false"``, null, numbers and objects."""
+    if name not in args:
+        return default
+    value = args[name]
+    if isinstance(value, bool):
+        return value
+    raise BadArgument(f"'{name}' must be true or false (a JSON boolean), "
+                      f"not {type(value).__name__} {value!r:.40}")
+
+
+def check_boolean_args(schema: dict, args: dict) -> Optional[str]:
+    """The error message for the first argument that *schema* declares as
+    ``"type": "boolean"`` and *args* gives as anything but a JSON boolean, or
+    None when every such argument is absent or a boolean."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return None
+    for name, prop in props.items():
+        if isinstance(prop, dict) and prop.get("type") == "boolean":
+            try:
+                bool_arg(args, name)
+            except BadArgument as e:
+                return str(e)
+    return None
+
+
 @contextlib.contextmanager
 def _quiet_stdout():
     """Redirect stdout to stderr for the duration of the block, so a downstream
@@ -1338,12 +1371,23 @@ class MCPStdioServer:
             spec = self.tools.get(name) if isinstance(name, str) else None
             if spec is None:
                 return self._error(mid, -32602, f"Unknown tool: {name}")
+            arguments = params.get("arguments", {}) or {}
+            if not isinstance(arguments, dict):
+                return self._result(mid, _text_result(
+                    "'arguments' must be a JSON object", is_error=True))
+            bad = check_boolean_args(spec["inputSchema"], arguments)
+            if bad is not None:
+                _log(f"tool {name} refused: {bad}")
+                return self._result(mid, _text_result(bad, is_error=True))
             meta = params.get("_meta")
             token = meta.get("progressToken") if isinstance(meta, dict) else None
             global _progress_sink
             _progress_sink = self._progress_for(token)
             try:
-                result = spec["handler"](params.get("arguments", {}) or {})
+                result = spec["handler"](arguments)
+            except BadArgument as e:
+                _log(f"tool {name} refused: {e}")
+                result = _text_result(str(e), is_error=True)
             except LoadBusyError as e:
                 _log(f"tool {name} refused: {e}")
                 result = _text_result(str(e), is_error=True)

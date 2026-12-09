@@ -21,7 +21,7 @@ from localm.pathsafe import is_unc_or_device_path
 
 from .. import server as _srv
 from ..server import (EngineCache, ModelEvictedError, ModelLoadSkipped, _quiet_stdout,
-                      _text_result)
+                      _text_result, bool_arg)
 from ._common import MODEL_PARAM
 
 
@@ -410,7 +410,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         try:
             cfg = coder_runner.resolve_task_config(
                 work_dir, model=args.get("model") or None, max_turns=max_turns,
-                yes=bool(args.get("yes")) and coder_shell, unattended=True)
+                yes=bool_arg(args, "yes", False) and coder_shell, unattended=True)
         except ProjectConfigUnreadable as e:
             return _text_result(f"Project config could not be read: {e}", is_error=True)
         except coder_runner.InvalidSessionMode as e:

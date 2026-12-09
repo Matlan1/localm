@@ -909,8 +909,10 @@ CORE_FIELDS: list = [
                  "URL when blank). Set in config.json, not here.",
                  group="Updates", tier=Tier.OWNER),
     SettingField("update_token", Widget.HIDDEN, "Update endpoint token",
-                 "Override shared secret for the updater (defaults to the bug-report "
-                 "token when blank). Set in config.json, not here.",
+                 "Shared secret for the update endpoint, sent only to update_url. "
+                 "When blank, the bug-report token is sent only if update_url is "
+                 "blank or on the same host as the bug-report URL. Set in "
+                 "config.json, not here.",
                  group="Updates", tier=Tier.OWNER),
     # admin_only: this decides WHICH BUILDS the updater will suggest installing on
     # this machine - the same "widens trust reach" reasoning as update_url/
