@@ -1327,3 +1327,81 @@ def test_the_repeat_breakers_file_check_uses_the_sessions_language(tmp_path, mon
     (tmp_path / "m.py").write_text("def f():\n" + _PY314_ONLY)
     agent = SimpleNamespace(patch_mode=False, language_context=ctx)
     assert _ExecutionMixin._file_problem(agent, tmp_path / "m.py") == ""
+
+
+
+# --------------------------------------------------------------------------- #
+#  Second review round                                                          #
+# --------------------------------------------------------------------------- #
+
+def test_an_installed_python_is_seen_by_every_project_at_once(tmp_path, monkeypatch):
+    import subprocess
+    home = tmp_path / "home" / "toolchains"
+    project = tmp_path / "p"
+    project.mkdir()
+    (project / "pyproject.toml").write_text('[project]\nrequires-python = "==3.11.*"\n')
+    folder = home / "python" / "cpython-3.11"
+    exe = folder / ("python.exe" if sys.platform == "win32" else "bin/python3")
+    real_probe = toolchains.probe_version
+    monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
+    monkeypatch.setattr(toolchains, "_py_launcher", lambda exclude=None: [])
+    monkeypatch.setattr(toolchains, "_uv_pythons", lambda: [])
+    monkeypatch.setattr(toolchains, "_path_pythons",
+                        lambda exclude=None: [(_OWN + ".0", sys.executable)])
+    monkeypatch.setattr(toolchains, "probe_version", lambda name, path: (
+        "3.11.9" if Path(path) == exe else real_probe(name, path)))
+    monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
+    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "/bin/uv")
+
+    def uv_install(argv, **kwargs):
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(toolchains.subprocess, "run", uv_install)
+    ctx = resolve_context(project)
+    assert ctx.python_judge().kind == "fallback"
+    assert toolchains.missing_python(ctx) == "3.11"
+    toolchains.install_python("3.11")
+    judge = ctx.python_judge()
+    assert judge.kind == "exact" and Path(judge.interpreter.path) == exe
+    assert toolchains.missing_python(ctx) is None
+
+
+def test_a_scope_error_is_refused_without_the_projects_python(tmp_path, monkeypatch):
+    _no_pythons(monkeypatch)
+    ctx = _project(tmp_path, ">=3.14")
+    assert ctx.python_judge().kind == "fallback"
+    with using_context(ctx):
+        result = tool_edit_file(tmp_path, "m.py", "def f():\n    return 1\n", "return 1\n")
+        modern = tool_edit_file(tmp_path, "m.py", "def f():\n    return 1\n",
+                                "def f():\n" + _PY314_ONLY)
+    assert not result.ok and "'return' outside function" in result.output
+    assert modern.ok, modern.output
+
+
+def test_a_nested_build_file_that_is_no_module_is_named(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import shell
+    (tmp_path / "pom.xml").write_text("<project><modules><module>core</module>"
+                                      "</modules></project>")
+    for name in ("core", "scratch"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "pom.xml").write_text("<project/>")
+    _fake_tools(monkeypatch, "mvn")
+    seen = _record_runs(monkeypatch)
+    result = shell.tool_run_tests(tmp_path, path="scratch")
+    assert not result.ok and seen == []
+    assert "scratch/pom.xml is not a module of the root build" in result.output
+    assert shell.tool_run_tests(tmp_path, path="core").ok
+
+
+def test_the_parts_walk_counts_each_subfolder_it_reads(tmp_path, monkeypatch):
+    monkeypatch.setattr(langdetect, "_PARTS_SCAN_LIMIT", 10)
+    for i in range(30):
+        (tmp_path / f"d{i:02}").mkdir()
+    (tmp_path / "d29" / "package.json").write_text("{}")
+    reads = []
+    real = langdetect._signature
+    monkeypatch.setattr(langdetect, "_signature", lambda root: reads.append(root) or real(root))
+    assert langdetect.find_subprojects(tmp_path) == []
+    assert len(reads) <= 10

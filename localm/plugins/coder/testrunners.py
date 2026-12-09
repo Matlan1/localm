@@ -357,6 +357,56 @@ def module_of(cwd: Path, kind: str, path: str) -> Optional[str]:
     return None
 
 
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _not_a_module(cwd: Path, kind: str, subdir: str) -> Optional[str]:
+    """Why the folder *subdir* is not a module of the *kind* build rooted at
+    *cwd*, naming its build file, or None when a build file above it lists it:
+    a ``<module>`` of a ``pom.xml`` that resolves to it, its name in quotes in
+    the nearest ``settings.gradle(.kts)``, or an ``add_subdirectory`` naming
+    it (or using a variable, which cannot be checked) in a ``CMakeLists.txt``
+    above it."""
+    target = (cwd / subdir).resolve()
+    name = target.name
+    folder = target.parent
+    base = cwd.resolve()
+    while True:
+        if kind == "maven" and (folder / "pom.xml").is_file():
+            for value in re.findall(r"<module>\s*([^<]+?)\s*</module>",
+                                    _read(folder / "pom.xml")):
+                if (folder / value).resolve() == target:
+                    return None
+        if kind == "gradle":
+            for settings in ("settings.gradle", "settings.gradle.kts"):
+                if (folder / settings).is_file():
+                    text = _read(folder / settings)
+                    if re.search(rf"['\"][^'\"]*\b{re.escape(name)}\b[^'\"]*['\"]", text):
+                        return None
+                    return (f"{subdir}/build.gradle is not included in {settings} "
+                            f"(no '{name}' in it), so its tests cannot be run from the root "
+                            f"build. Run them with run_shell in {subdir}/, or include it.")
+        if kind == "cmake" and (folder / "CMakeLists.txt").is_file():
+            for arg in re.findall(r"add_subdirectory\s*\(([^)]*)\)",
+                                  _read(folder / "CMakeLists.txt"), re.I):
+                if "$" in arg or re.search(rf"\b{re.escape(name)}\b", arg):
+                    return None
+        if folder == base or folder.parent == folder:
+            break
+        folder = folder.parent
+    file = {"maven": "pom.xml", "gradle": "build.gradle", "cmake": "CMakeLists.txt"}[kind]
+    how = {"maven": f"no <module> of a pom.xml above it names {subdir}",
+           "gradle": "no settings.gradle above it",
+           "cmake": f"no add_subdirectory above it names {name}"}[kind]
+    return (f"{subdir}/{file} is not a module of the root build ({how}), so its tests "
+            f"cannot be run from the root build. Run them with run_shell in {subdir}/, or "
+            "add it to the root build.")
+
+
 def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
                subdir: str = "") -> TestPlan:
     """The :class:`TestPlan` for the build-tool *kind* in *cwd*; with *subdir*
@@ -364,10 +414,15 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
     from the root build: ``mvn -pl <subdir> -am`` (which also builds the
     modules it depends on), ``gradle :<sub>:<project>:test``, or ctest in that
     folder of the build folder. Raises :class:`NotRunnable` when its tests
-    cannot be run as the project is."""
+    cannot be run as the project is, also when *subdir* is not listed as a
+    module by a build file above it (:func:`_not_a_module`)."""
     ctx = ctx if ctx is not None else active_context()
     if subdir and kind not in MODULE_KINDS:
         raise ValueError(f"{kind} has no module folders")
+    if subdir:
+        reason = _not_a_module(cwd, kind, subdir)
+        if reason:
+            raise NotRunnable(reason)
     if kind == "maven":
         exe = _wrapper(cwd, "mvnw") or _which("mvn", cwd)
         if not exe:

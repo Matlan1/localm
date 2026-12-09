@@ -432,7 +432,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
                                 is_error=True)
         from localm.plugins.coder.toolchains import ToolchainError, session_context
         try:
-            language_context = session_context(work_dir, language or (), toolchains)
+            language_context = session_context(work_dir, language or (), toolchains,
+                                               restricted=not coder_shell)
         except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
             return _text_result(f"Language settings: {e}", is_error=True)
         timeout = args.get("timeout_seconds") or 900

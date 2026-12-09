@@ -1129,6 +1129,8 @@ def install_python(version: str) -> Toolchain:
     configuration is read), ``--no-bin``, ``--no-registry`` and its cache in
     ``<localm home>/toolchains/uv-cache``, so nothing is written outside
     ``<localm home>/toolchains``. One install runs at a time; a second call waits.
+    After a successful install every cached scan (:func:`installed_pythons`, for
+    every project folder) is dropped, so each project sees the new interpreter.
     Raises :class:`ToolchainError` with the reason (network policy, no uv,
     uv's own error)."""
     if not re.fullmatch(r"\d+\.\d+", version):
@@ -1169,6 +1171,8 @@ def install_python(version: str) -> Toolchain:
         last = next((ln.strip() for ln in reversed(out.splitlines()) if ln.strip()),
                     f"exit {done.returncode}")
         raise ToolchainError(f"Python {version} was not installed: {last}")
+    with _list_lock:
+        _python_lists.clear()
     for tool in installed_pythons(refresh=True):
         if tool.minor() == _version_tuple(version):
             return tool

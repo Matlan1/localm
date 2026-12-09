@@ -736,17 +736,24 @@ def find_subprojects(cwd: Path) -> list[str]:
 
 
 def _find_subprojects(root: Path) -> list[str]:
+    """The walk of :func:`find_subprojects`. Every folder listing (a folder's
+    subfolders, a subfolder's build files) counts against
+    ``_PARTS_SCAN_LIMIT``; the walk stops when it is spent."""
     found: list[str] = []
     queue = [(root, 0)]
-    scanned = 0
-    while queue and len(found) < _PARTS_LIMIT:
-        if scanned >= _PARTS_SCAN_LIMIT:
-            from localm.debuglog import logger
-            logger.debug("language detection: stopped looking for project parts in %s "
-                         "after %d folders", root, scanned)
-            break
-        scanned += 1
+    reads = 0
+
+    def spent() -> bool:
+        if reads < _PARTS_SCAN_LIMIT:
+            return False
+        from localm.debuglog import logger
+        logger.debug("language detection: stopped looking for project parts in %s "
+                     "after %d folder reads", root, reads)
+        return True
+
+    while queue and len(found) < _PARTS_LIMIT and not spent():
         folder, depth = queue.pop(0)
+        reads += 1
         try:
             entries = sorted((e for e in os.scandir(folder) if e.is_dir(follow_symlinks=False)),
                              key=lambda e: e.name)
@@ -757,9 +764,13 @@ def _find_subprojects(root: Path) -> list[str]:
             if (name in _SKIP_DIRS or name.startswith(".") or name in PROJECT_VENV_NAMES
                     or name in ("build", "out", "target", "dist")):
                 continue
+            if spent():
+                return found
             path = Path(entry.path)
-            if has_project_file(path, root) or (has_build_file(path)
-                                          and not _project_file_between(path.parent, root)):
+            reads += 1
+            if _signature(path)[1] and (
+                    has_project_file(path, root)
+                    or not _project_file_between(path.parent, root)):
                 found.append(path.relative_to(root).as_posix())
                 if len(found) >= _PARTS_LIMIT:
                     break

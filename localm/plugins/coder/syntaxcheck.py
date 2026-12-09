@@ -96,14 +96,36 @@ def compile_python(text: str, name: str = "<syntax check>",
     compile(text, name, "exec")
 
 
+def _compile_stage_error(text: str, name: str) -> Optional[str]:
+    """The error localm's own Python's compiler (not its parser) reports for
+    *text*: ``return`` or ``break`` outside their scope, a bad assignment
+    target. None when it compiles, or when localm's parser cannot read *text*
+    (newer syntax, which only the project's version may judge)."""
+    import ast
+    try:
+        tree = ast.parse(text, name)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    try:
+        compile(tree, name, "exec")
+    except SyntaxError as e:
+        return str(e)
+    except (ValueError, RecursionError, MemoryError):
+        return None
+    return None
+
+
 def python_fallback_error(text: str, name: str = "<syntax check>") -> Optional[str]:
     """The syntax error a fallback judge still refuses: when both the
     tree-sitter Python grammar (newest Python syntax) and localm's own Python
-    fail to parse *text*, localm's error message; None when either parses it
-    or tree-sitter is not available."""
+    fail to parse *text*, localm's error message; when tree-sitter parses it,
+    an error of localm's compiler (:func:`_compile_stage_error`); None when
+    neither applies or tree-sitter is not available."""
     found = _tree_sitter_errors("python", text)
-    if not found:
+    if found is None:
         return None
+    if not found:
+        return _compile_stage_error(text, name)
     try:
         compile(text, name, "exec")
     except SyntaxError as e:
@@ -119,6 +141,10 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[
     as a note that never orders a rewrite; None when both parse it."""
     target = judge.target or "the project's version"
     found = _tree_sitter_errors("python", text)
+    if found == []:
+        error = _compile_stage_error(text, str(path.name))
+        return (f"Python {target} could not be checked here ({judge.reason}). "
+                f"localm's own Python {_OWN} reports {error}.") if error else None
     if found:
         return (f"Python {target} could not be checked here ({judge.reason}). The "
                 f"tree-sitter parser (newest Python grammar) reports "

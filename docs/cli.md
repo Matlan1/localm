@@ -1184,7 +1184,9 @@ never the current folder; the same holds for the build tools `run_tests` runs (c
 ctest, meson, mvn, gradle, dotnet, make), except the project's own `mvnw` or `gradlew`
 wrapper, which is its pinned build tool. Name one with `--toolchain
 LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
-`toolchains` parameter (needs the server's `--coder-shell`), or a `[toolchains]` table
+`toolchains` parameter (needs the server's `--coder-shell`; without it an MCP task runs
+no toolchain program at all, so a project's `[toolchains]` table is not used and `.py`
+files are checked with localm's own Python or tree-sitter), or a `[toolchains]` table
 in `.localcoder/config.toml` (`python = "/usr/bin/python3.13"`, or a
 `[toolchains.frontend]` table for one part), which is used only
 once the project is trusted and otherwise reported as ignored. A restricted session
@@ -1203,7 +1205,8 @@ that check, and the JSON and TOML checks, can refuse an edit that breaks a file 
 parsed before. When no interpreter of the project's version is installed, the result
 says so, the tree-sitter parser and then localm's own Python give a note that never
 asks for working code to be rewritten (an edit that neither of them can parse is still
-refused), and an interactive `localm coder` (or the
+refused, and so is one that both parse but localm's own compiler rejects, such as
+`return` outside a function), and an interactive `localm coder` (or the
 GUI's Install button) offers to install that Python with uv into localm's home folder,
 only with your yes and only when the network setting allows downloads (uv runs with its
 cache in that folder, without its own configuration files, links or registry entries,
@@ -1235,7 +1238,9 @@ for a module (a folder with its own `pom.xml`, `build.gradle` or `CMakeLists.txt
 the root's) runs only that module from the root build: `mvn -pl <folder> -am` (which
 also builds and tests the modules it depends on), `gradle :<folder>:test`, or ctest in
 that folder of the root's build folder. Such a module is not a separate part of the
-project.
+project. A folder whose build file no build file above it lists as a module (no
+`<module>`, no `settings.gradle` include, no `add_subdirectory`) gets an answer naming
+that file instead of a run.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs
