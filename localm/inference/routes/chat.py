@@ -37,6 +37,7 @@ from localm.inference.backends.base import (
     TriggerValidatorUnavailableError, messages_contain_audio, messages_contain_image,
 )
 from localm.inference.chat_pipeline import ChatHookContext
+from localm.inference.code_sampling import request_repeat_penalty
 from localm.inference.load_lease import LoadBusyError
 from localm.inference.gbnf import check_grammar_structure, validate_trigger_patterns
 from localm.inference.inference_gate import InferenceGate, exclusively
@@ -370,7 +371,8 @@ def register(app: FastAPI, ctx) -> None:
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,
-                repeat_penalty=req.repeat_penalty,
+                repeat_penalty=request_repeat_penalty(
+                    req.repeat_penalty, engine, tools=from_tools),
                 grammar=grammar,
                 seed=req.seed,
                 stop=req.stop,
@@ -1013,7 +1015,8 @@ def register(app: FastAPI, ctx) -> None:
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,
-                repeat_penalty=req.repeat_penalty,
+                repeat_penalty=request_repeat_penalty(
+                    req.repeat_penalty, engine, tools=False),
                 grammar=req.grammar,
                 seed=req.seed,
                 stop=req.stop,

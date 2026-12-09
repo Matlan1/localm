@@ -29,6 +29,8 @@ Two accessors reflect a real asymmetry between the CLI and the GUI:
 
 from __future__ import annotations
 
+from localm.inference.code_sampling import CODE_REPEAT_PENALTY
+
 # Keyed by prompts.detect_model_family() output. gemma and default have no
 # overrides, so they keep baseline behavior.
 _PROFILES: dict = {
@@ -40,8 +42,6 @@ _PROFILES: dict = {
 # max_tokens is intentionally NOT here - see the module docstring.
 _AGENT_SAFE_GEN_KEYS = ("temperature",)
 
-# No repeat penalty: source code legitimately repeats tokens.
-CODE_REPEAT_PENALTY = 1.0
 
 # Sampling temperature for code on a localm engine when nothing else sets one.
 # See test_localm_server_body_carries_a_low_temperature.
