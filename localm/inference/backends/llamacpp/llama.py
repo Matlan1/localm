@@ -1283,6 +1283,18 @@ def _host_weights_unpinned(use_mmap: Optional[bool], n_gpu_layers: int) -> bool:
     return sys.platform == "win32" and use_mmap is False and n_gpu_layers != 0
 
 
+def _shared_gpu_bytes() -> Optional[int]:
+    """This process's shared GPU memory in bytes
+    (``gpu_usage.process_gpu_memory``), or None on platforms other than
+    Windows and when it cannot be read."""
+    import sys
+    if sys.platform != "win32":
+        return None
+    from localm.gpu_usage import process_gpu_memory
+    reading = process_gpu_memory()
+    return reading[1] if reading else None
+
+
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
     """Sample and accept the next token with a :func:`_build_sampler` result."""
     if isinstance(sampler, _GrammarSampler):
@@ -4122,15 +4134,55 @@ class LlamaCpp:
             cp.n_seq_max = self.n_parallel
             cp.kv_unified = True
 
+    # Growth of this process's shared GPU memory over a context rebuild past
+    # which the new KV cache counts as placed in system memory, and how many
+    # more rebuilds a context with its KV cache meant for VRAM gets.
+    _KV_SPILL_BYTES = 512 * 1024 ** 2
+    _KV_SPILL_RETRIES = 2
+
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
         scheduler. Caller holds ``_gen_lock``. Raises RuntimeError when the new
         context cannot be created; the model then has no context until the next
-        recreate."""
+        recreate.
+
+        With *offload_kqv* on Windows, a new context after which this
+        process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
+        ``_KV_SPILL_BYTES`` above its reading before the old context was freed
+        is rebuilt at the same size, up to ``_KV_SPILL_RETRIES`` more times;
+        each rebuild is logged at INFO, and a context still placed so after the
+        last one is kept and logged at WARNING."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
         self._consume_decode_refresh()
+        before = _shared_gpu_bytes() if offload_kqv else None
+        tries = 1 + (self._KV_SPILL_RETRIES if before is not None else 0)
+        for attempt in range(1, tries + 1):
+            self._new_slots_context(model, target, offload_kqv)
+            if before is None:
+                break
+            after = _shared_gpu_bytes()
+            if after is None or after - before <= self._KV_SPILL_BYTES:
+                break
+            from localm.debuglog import logger as _dbg
+            grew = (after - before) // 1024 ** 2
+            if attempt < tries:
+                _dbg.info("gguf slots: the KV cache of the %d-token context landed in system "
+                          "memory (shared GPU memory +%d MiB); creating the context again",
+                          target, grew)
+            else:
+                _dbg.warning("gguf slots: the KV cache of the %d-token context is still in "
+                             "system memory after %d attempts (shared GPU memory +%d MiB); "
+                             "replies run slower until the context is next rebuilt",
+                             target, tries, grew)
+        self._ctx_capacity = target
+        self._place_kv(target, offload_kqv)
+
+    def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
+        """Free the live context and create an empty one of *target* cells for
+        the slot scheduler. Raises RuntimeError when it cannot be created; the
+        model then has no context."""
         if self._ctx_ptr:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
@@ -4163,8 +4215,6 @@ class LlamaCpp:
                 f"Not enough memory to create a {target:,}-token context, {where}. "
                 f"Start a new chat, lower n_ctx_max, or free some memory."
                 + context_refused_note(self._kv_cache_type))
-        self._ctx_capacity = target
-        self._place_kv(target, offload_kqv)
 
     def _place_kv(self, n_ctx: int, offload_kqv: bool) -> None:
         """Record the KV placement of a new context of *n_ctx* cells. A
