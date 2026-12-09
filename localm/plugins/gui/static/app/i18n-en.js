@@ -2928,6 +2928,7 @@ export const I18N_EN = {
   "settings.feedback.saveButton": "Save",
   "settings.feedback.reviewHelp": "This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.",
   "settings.feedback.editChanged": "Not sent. Your edited text is saved: {where}  -  something in it was removed (a secret or a path). Check the text below, then press Send again.",
+  "settings.feedback.earlierKept": "The earlier text was not deleted ({message}): {where}. Delete that file yourself if it holds something you removed.",
   "settings.feedback.reviewPrompt": "Saved: {where}  -  review it below, then press Send.",
   "settings.feedback.previewLabel": "Text to send",
   "settings.feedback.confirmSendButton": "Send",

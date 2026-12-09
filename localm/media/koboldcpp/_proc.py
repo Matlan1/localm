@@ -16,6 +16,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from typing import Any, Optional
 
 from localm import procs
@@ -51,11 +52,13 @@ while group_alive():
 # watcher opens the server and localm's process and, every 0.5 s until either
 # ends, opens each new process whose parent it holds and that started no earlier
 # than that parent. When either ends it stops the server's live tree (taskkill /T)
-# and every process it holds that still runs, then exits. It exits without
-# stopping anything when the server cannot be opened (code 0), localm's process
-# cannot be opened for a reason other than having exited (code 3), or the wait
-# fails (code 4). See test_the_watcher_kills_the_server_when_localm_is_killed and
-# test_the_watcher_ends_what_the_server_left_running.
+# and every process it holds that still runs, then exits. It prints the reason
+# and exits without stopping anything when the server cannot be opened (code 2),
+# localm's process cannot be opened for a reason other than having exited (code
+# 3), or the wait fails (code 4). See
+# test_the_watcher_kills_the_server_when_localm_is_killed,
+# test_the_watcher_ends_what_the_server_left_running and
+# test_a_watcher_that_cannot_open_the_server_says_why.
 _WIN_WATCHER = r"""
 import ctypes, signal, subprocess, sys
 from ctypes import wintypes
@@ -102,12 +105,22 @@ def running(h):
     return k32.WaitForSingleObject(h, 0) == WAIT_TIMEOUT
 
 
+def fail(code, text):
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError):
+        pass
+    sys.exit(code)
+
+
 server = k32.OpenProcess(ACCESS, False, child)
 if not server:
-    sys.exit(0)
+    fail(2, f"the server (pid {child}) cannot be opened: Windows error {ctypes.get_last_error()}")
 owner = k32.OpenProcess(0x00100000, False, parent)
-if not owner and ctypes.get_last_error() != 87:
-    sys.exit(3)
+if not owner:
+    error = ctypes.get_last_error()
+    if error != 87:
+        fail(3, f"localm's process (pid {parent}) cannot be opened: Windows error {error}")
 held = {child: (server, started(server))}
 
 
@@ -150,7 +163,7 @@ if owner:
         if first != WAIT_TIMEOUT:
             break
     if first not in (0, 1):
-        sys.exit(4)
+        fail(4, f"waiting for localm and the server failed: Windows error {ctypes.get_last_error()}")
 record()
 if running(server):
     subprocess.run([taskkill, "/F", "/T", "/PID", str(child)], stdin=subprocess.DEVNULL,
@@ -171,6 +184,10 @@ class ManagedProcess:
         self.proc = proc
         self._watcher = watcher
         self.pgid = pgid
+        self._stopping = False
+        if watcher is not None and getattr(watcher, "stdout", None) is not None:
+            threading.Thread(target=_follow_watcher, args=(self, watcher),
+                             name="koboldcpp-watcher", daemon=True).start()
 
     @property
     def pid(self) -> int:
@@ -178,6 +195,35 @@ class ManagedProcess:
 
     def poll(self) -> Optional[int]:
         return self.proc.poll()
+
+
+def _follow_watcher(mp: ManagedProcess, watcher) -> None:
+    """Read what the exit watcher of *mp* prints until it exits, then log its exit:
+    a warning when it printed a reason, or when it ended with a non-zero code or
+    while the server still runs and :func:`kill` was not called; a debug line
+    otherwise."""
+    said: list = []
+    try:
+        for line in watcher.stdout:
+            if line.strip():
+                said.append(line.strip())
+                del said[:-20]
+    except (OSError, ValueError) as e:
+        said.append(f"its output could not be read: {e}")
+    code = watcher.wait()
+    from localm.debuglog import logger
+    reason = f": {'; '.join(said)}" if said else ""
+    if said or (not mp._stopping and (code != 0 or mp.proc.poll() is None)):
+        logger.warning("koboldcpp: the exit watcher of pid %s ended with code %s%s; the "
+                       "server is stopped with localm's normal shutdown only", mp.pid, code,
+                       reason)
+    else:
+        logger.debug("koboldcpp: the exit watcher of pid %s ended with code %s", mp.pid, code)
+
+
+_WATCHER_OUTPUT = dict(stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                       stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                       errors="replace")
 
 
 def start(argv: list, *, cwd: str, env: dict) -> ManagedProcess:
@@ -198,9 +244,8 @@ def start(argv: list, *, cwd: str, env: dict) -> ManagedProcess:
                 watcher = procs.start(
                     [sys.executable, "-I", "-c", _WIN_WATCHER, str(os.getpid()), str(proc.pid),
                      taskkill],
-                    purpose="koboldcpp watcher", stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    creationflags=subprocess.CREATE_NO_WINDOW)
+                    purpose="koboldcpp watcher", creationflags=subprocess.CREATE_NO_WINDOW,
+                    **_WATCHER_OUTPUT)
             except OSError as e:
                 why = str(e)
         if watcher is None:
@@ -214,9 +259,8 @@ def start(argv: list, *, cwd: str, env: dict) -> ManagedProcess:
     try:
         watcher = procs.start(
             [sys.executable, "-I", "-c", _WATCHER, str(os.getpid()), str(proc.pid)],
-            purpose="koboldcpp watcher",
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            close_fds=True, start_new_session=True)
+            purpose="koboldcpp watcher", close_fds=True, start_new_session=True,
+            **_WATCHER_OUTPUT)
     except OSError as e:
         from localm.debuglog import logger
         logger.warning("koboldcpp: could not start the exit watcher for pid %s (%s); it is "
@@ -230,6 +274,7 @@ def kill(mp: ManagedProcess, *, grace: float = 5.0) -> None:
     ends at end of file once every process holding the pipe has exited. See
     test_stop_kills_what_the_server_started."""
     proc = mp.proc
+    mp._stopping = True
     if sys.platform == "win32":
         if proc.poll() is None:
             from localm import sysprog

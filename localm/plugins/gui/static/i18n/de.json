@@ -1784,6 +1784,7 @@
   "settings.feedback.saveButton": "Speichern",
   "settings.feedback.reviewHelp": "Dies ist der ganze Text, so wie er gesendet wird. Sie können ihn hier ändern, bevor Sie Senden drücken; der abschließende Hinweis zum Bearbeiten wird beim Senden entfernt. Er wird zu einem öffentlichen GitHub-Issue. Es wurde noch nichts gesendet.",
   "settings.feedback.editChanged": "Nicht gesendet. Ihr bearbeiteter Text ist gespeichert: {where}  -  etwas darin wurde entfernt (ein Geheimnis oder ein Pfad). Prüfen Sie den Text unten und drücken Sie dann erneut Senden.",
+  "settings.feedback.earlierKept": "Der frühere Text wurde nicht gelöscht ({message}): {where}. Löschen Sie diese Datei selbst, wenn sie etwas enthält, das Sie entfernt haben.",
   "settings.feedback.reviewPrompt": "Gespeichert: {where}  -  prüfen Sie den Text unten und drücken Sie dann Senden.",
   "settings.feedback.previewLabel": "Zu sendender Text",
   "settings.feedback.confirmSendButton": "Senden",

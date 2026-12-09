@@ -30,6 +30,12 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A job log in the GUI (a Knowledge add, a model download) no longer loses or repeats lines when its connection drops and reconnects during a long job. Each job event now carries a number (`seq` on `GET /api/jobs/{id}/events`), a reconnect resumes after the last one received (`?after=<seq>`), and lines the server no longer kept are shown as a count instead of disappearing.
 - Adding a folder to a Knowledge collection no longer walks into program runtime folders (localm's llama.cpp runtime, the `runtimes` folder of a localm data directory, a Python environment's `site-packages`); each one is named once in the add's skipped list. The tool folders it leaves out (`.git`, `node_modules`, `__pycache__`, `build` and the like) are now counted there too, and a folder you pick inside one named like them (for example `work\build\project`) is indexed instead of being dropped without a word.
 
+- An edited feedback or suggestion text now replaces the draft it was edited from: the earlier file, with the text you edited out of it, is deleted once the edit is saved. If it cannot be deleted, a message names the file.
+- A failed Whisper model download while installing the voice plugin now makes `localm plugin setup` and `localm plugin install` exit with status 1 and say the install did not finish (setup.bat and setup.sh then say the optional features did not finish); installing the plugin again retries the download. The same holds for any plugin whose install step fails.
+- A page load no longer waits several seconds for plugin-dependent parts (personas, Knowledge, memory, voice, a `?view=` link to Chat, Models, Plugins or Settings) when the first plugin-list request fails; the request is still retried, and an answer that comes later updates the page.
+- `localm doctor` now checks that an AMD ROCm runtime has GPU kernels for the card in the machine. A runtime built for another card family (after a GPU swap) is a failure line naming the card and the command that installs the right runtime, and the GPU is no longer reported as used for inference.
+- When the process that stops KoboldCpp if localm ends unexpectedly cannot start watching, or ends while KoboldCpp is still running, localm now logs a warning with the reason.
+
 ## [0.3.5] - 2026-12-03
 
 ### Added

@@ -1881,6 +1881,7 @@
   "settings.feedback.saveButton": "Guardar",
   "settings.feedback.reviewHelp": "Este es el texto completo tal como se enviará. Puede cambiarlo aquí antes de pulsar Enviar; la nota final sobre cómo editarlo se quita al enviarlo. Se convertirá en un issue público de GitHub. Todavía no se ha enviado nada.",
   "settings.feedback.editChanged": "No enviado. Su texto editado está guardado: {where}  -  se quitó algo de él (un secreto o una ruta). Revise el texto de abajo y pulse Enviar de nuevo.",
+  "settings.feedback.earlierKept": "El texto anterior no se borró ({message}): {where}. Borre ese archivo usted mismo si contiene algo que quitó.",
   "settings.feedback.reviewPrompt": "Guardado: {where}  -  revísalo abajo y luego pulsa Enviar.",
   "settings.feedback.previewLabel": "Texto que se enviará",
   "settings.feedback.confirmSendButton": "Enviar",

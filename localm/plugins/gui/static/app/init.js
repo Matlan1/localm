@@ -12,8 +12,8 @@ import { $, SHELL_TOKEN, authHeaders, confirmDangerAsync, el, instanceCacheTrust
 import { setLanguageReloadOpen, syncLanguageFromConfig, t } from "./i18n.js";
 import { syncLogoStyleFromConfig } from "./logo.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
-import { capsReady, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
-import { VIEWS, showView } from "./tabs.js";
+import { capsLoaded, capsReady, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
+import { CORE_VIEWS, VIEWS, showView } from "./tabs.js";
 
 // CSRF self-heal: a cookie-authed write can 403 if the in-memory CSRF token went
 // stale (server restart rotated the per-process secret; or a POST fired before
@@ -805,12 +805,12 @@ window.bootAuthProbe = bootAuthProbe;
     //
     // So wait for the ANSWER instead of deciding from an absence, exactly as
     // pages/settings.js waits on capsReady before reading caps.fsAccess. BOTH
-    // signals are needed and they are not the same one: capsReady covers VIEWS
+    // signals are needed and they are not the same one: capsLoaded covers VIEWS
     // (refreshPluginCommands -> renderNav -> rebuildViews, all inside the try
     // whose `finally` resolves it), while #view-jobs is built by the jobs client
     // entry itself and is reached only through loadClientPlugins()'s dynamic
     // imports - without that second wait showView() finds no #view-jobs and
-    // falls back to chat. Neither promise can reject, and capsReady resolves in
+    // falls back to chat. Neither promise can reject, and capsLoaded resolves in
     // a `finally` on every exit path, so an unreachable server degrades to the
     // "models" fallback below rather than hanging here.
     //
@@ -827,9 +827,12 @@ window.bootAuthProbe = bootAuthProbe;
     // every instance-scoped wipe it performs still happens, and a `?view=` in
     // THIS url is not the foreign-install leftover that branch exists to clear.
     //
-    // Gated on viewParam so a bare `?pull=` keeps its current timing.
+    // Gated on viewParam so a bare `?pull=` keeps its current timing. A core view
+    // is in VIEWS from the start and waits for convReady alone; a plugin view
+    // waits for the whole plugin-list load (capsLoaded, retries included).
     if (viewParam) {
-      await Promise.allSettled([capsReady, clientPluginsReady, convReady]);
+      await Promise.allSettled(CORE_VIEWS.includes(viewParam)
+        ? [convReady] : [capsLoaded, clientPluginsReady, convReady]);
     }
     // A `?view=` naming no page here (a typo, or a plugin that is off) says so
     // and opens Chat; a bare `?pull=` opens Models.

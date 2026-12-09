@@ -209,6 +209,13 @@ export function settingsDirty() {
 }
 window.settingsDirty = settingsDirty;
 
+// A first plugin-list answer that arrives after a failed first read renders the
+// open Settings page again, unless it holds unsaved edits.
+window.addEventListener("localm:plugins-changed", (e) => {
+  if (!(e.detail && e.detail.firstAnswer) || window.__localmLocked !== false) return;
+  if (window.isSettingsView && window.isSettingsView() && !settingsDirty()) refreshSettingsPage();
+});
+
 /** Run a Save click handler with the button showing a disabled "Saving..." state
  *  until the request has settled. */
 function savingState(btn, work) {

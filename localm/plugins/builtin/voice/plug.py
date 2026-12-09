@@ -230,7 +230,9 @@ def on_install() -> str:
     localm's single download progress line; on the background thread it shows
     nothing.
 
-    Returns a one-line note for the person installing."""
+    Returns a one-line note for the person installing. Raises RuntimeError with
+    the reason when the inline download fails, so the install step is reported
+    as unfinished (``PluginManager.install_unfinished``)."""
     import asyncio
     import threading
 
@@ -248,7 +250,7 @@ def on_install() -> str:
         logger.info("voice: %s", note)
         return note
 
-    def _prefetch(shown: bool) -> str:
+    def _prefetch(shown: bool) -> tuple[bool, str]:
         try:
             if shown:
                 ok, reason = _prefetch_with_progress(name)
@@ -257,16 +259,19 @@ def on_install() -> str:
         except Exception as e:
             reason = f"Whisper model '{name}' prefetch failed: {e}"
             logger.warning("voice: %s", reason)
-            return reason
+            return False, reason
         if ok:
-            return (f"Downloaded the Whisper '{name}' speech model; speech-to-text "
-                    "now runs fully offline.")
-        return reason                              # prefetch logged it
+            return True, (f"Downloaded the Whisper '{name}' speech model; speech-to-text "
+                          "now runs fully offline.")
+        return False, reason or f"the Whisper '{name}' speech model was not downloaded"
 
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return _prefetch(True)
+        ok, note = _prefetch(True)
+        if not ok:
+            raise RuntimeError(note)
+        return note
     threading.Thread(target=_prefetch, args=(False,), name=PREFETCH_THREAD_NAME,
                      daemon=True).start()
     return (f"Downloading the Whisper '{name}' speech model in the background "

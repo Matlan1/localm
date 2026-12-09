@@ -73,3 +73,37 @@ test("a client module that never settles does not hold Coder out of the rail", a
   assert.ok(win.document.getElementById("nav-coder"), "Coder shows while another plugin's module is still loading");
   assert.equal(win.document.getElementById("nav-slow"), null, "the pending plugin waits for its view");
 });
+
+function failingThen(answers) {
+  let calls = 0;
+  return async (url) => {
+    if (!String(url).startsWith("/api/capabilities")) return ok([]);
+    calls++;
+    const next = answers[calls - 1];
+    if (next) return ok(next);
+    return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+  };
+}
+
+test("a failing first read does not hold the page load; the retries go on", async () => {
+  const { window: win } = loadApp({ fetchImpl: failingThen([]) });
+  win.console.warn = () => {};
+  win.console.error = () => {};
+  runScript(win, `PLUGIN_REFRESH_RETRY_MS.length = 0; PLUGIN_REFRESH_RETRY_MS.push(2000, 2000, 2000);
+                  window.__ready = false; window.__loaded = false;
+                  capsReady.then(() => { window.__ready = true; });
+                  capsLoaded.then(() => { window.__loaded = true; });`);
+  await tick(300);
+  assert.equal(win.__ready, true, "capsReady settles after the first failed attempt");
+  assert.equal(win.__loaded, false, "the retries are still running");
+});
+
+test("an answer a retry brings after a failed first read is announced as the first answer", async () => {
+  const { window: win } = loadApp({ fetchImpl: failingThen([null, null, [CODER]]) });
+  quiet(win);
+  const events = [];
+  win.addEventListener("localm:plugins-changed", (e) => events.push(e.detail));
+  await tick(200);
+  assert.ok(win.document.getElementById("nav-coder"), "Coder is in the rail once the retry answers");
+  assert.deepEqual(events, [{ firstAnswer: true }]);
+});

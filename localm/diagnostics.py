@@ -278,6 +278,52 @@ def _blas_findings(binary_dir) -> list:
             for p in blas_kernel_problems(binary_dir)]
 
 
+_KERNELS_LABEL = "GPU kernels"
+
+
+def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[CheckResult]:
+    """Does the ROCm/HIP runtime localm loads carry GPU kernels for every card
+    the HIP runtime reports in this machine. None when that runtime has no
+    ggml-hip library (another backend, or nothing provisioned) or the HIP runtime
+    reports no card.
+
+    A runtime built for another card family (after a GPU swap) loads, lists the
+    card as a device, and aborts the process at the first kernel launch ("device
+    kernel image is invalid"). FAIL names the cards and the command that installs
+    the runtime for them; WARN when the cards could not be read. The library is
+    read off the filesystem and the cards are asked in a child interpreter, so
+    this check loads nothing itself. *find_binary_dir* as for
+    :func:`check_llama_lib`, whose ``LLAMA_CPP_LIB`` rule it follows."""
+    if find_binary_dir is None:
+        from localm.config import find_binary_dir as _fbd
+        find_binary_dir = _fbd
+    binary_dir = find_binary_dir()
+    override = _llama_cpp_lib_override()
+    if override and override[0] is not None:
+        binary_dir = override[0]
+    if not binary_dir:
+        return None
+    from localm.inference.backends.llamacpp._gpu_targets import (SETUP_COMMAND,
+                                                                 cards_and_kernels)
+    from localm.setup_llama import HipLibrariesError
+    try:
+        found = cards_and_kernels(Path(binary_dir))
+    except (HipLibrariesError, OSError) as e:
+        return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+            WARN, f"could not check that the ROCm runtime has kernels for your GPU: {e}")])
+    if found is None or not found[0]:
+        return None
+    cards, have = found
+    missing = [a for a in cards if a not in have]
+    if not missing:
+        return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+            OK, f"the ROCm runtime has kernels for your GPU ({', '.join(cards)})")])
+    return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+        FAIL, f"the ROCm runtime has no GPU kernels for your GPU ({', '.join(missing)}); "
+              f"it was built for {', '.join(sorted(have))}, so a model load on this GPU "
+              f"aborts. Install the runtime for your card with: {SETUP_COMMAND}")])
+
+
 def check_llama_lib(find_binary_dir: Optional[Callable] = None) -> CheckResult:
     """Is a provisioned llama library present, non-empty and complete.
 

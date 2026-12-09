@@ -1958,9 +1958,25 @@ export const caps = { fsAccess: "none", fsSave: false, networkBind: false };
 // Resolved in a `finally` so it settles on every exit path, including a non-ok
 // response and an unreachable server: a consumer awaiting a promise that never
 // resolves would hang the page forever, which is a worse failure than the one this
-// fixes.
+// fixes. A failed first attempt also resolves it, before the retries; an answer a
+// retry brings later is applied then and announced with "localm:plugins-changed"
+// (detail.firstAnswer true).
 let _markCapsReady;
 export const capsReady = new Promise((resolve) => { _markCapsReady = resolve; });
+// True when capsReady resolved before any answer, so the first answer, when it
+// comes, changes what the waiting readers decided.
+let _capsReadyUnanswered = false;
+function _capsReadyWithoutAnswer() {
+  if (_capsAnswered) return;
+  _capsReadyUnanswered = true;
+  _markCapsReady();
+}
+
+// Resolves once the first /api/capabilities load has finished, its retries
+// included: only a decision that needs the plugin list itself (a `?view=` deep
+// link to a plugin tab) waits for it.
+let _markCapsLoaded;
+export const capsLoaded = new Promise((resolve) => { _markCapsLoaded = resolve; });
 
 // R50: signal other same-origin tabs that the installed/enabled plugin set
 // changed (a new value is required for the storage event to fire, so use the
@@ -1992,8 +2008,9 @@ function _step(label, fn) {
 }
 
 /** Read /api/capabilities, retrying a failed or non-ok answer. Returns the parsed
- *  body, or null once every attempt failed (each failure is logged). */
-async function _fetchCapabilities() {
+ *  body, or null once every attempt failed (each failure is logged). *onFailure*
+ *  runs after each failed attempt. */
+async function _fetchCapabilities(onFailure = () => {}) {
   const attempts = PLUGIN_REFRESH_RETRY_MS.length + 1;
   for (let i = 0; i < attempts; i++) {
     let why;
@@ -2005,6 +2022,7 @@ async function _fetchCapabilities() {
     } catch (e) {
       why = String((e && e.message) || e);
     }
+    onFailure();
     const last = i === attempts - 1;
     (last ? console.error : console.warn)(
       `plugin list: /api/capabilities failed (${why})` + (last ? "; the sidebar may be missing plugin tabs until a reload"
@@ -2020,7 +2038,7 @@ export async function refreshPluginCommands() {
     // /api/capabilities returns ONLY what THIS key may use (scope-filtered) and
     // the core-tab flags, so the nav shows just the usable tabs without needing
     // plugins:read. The Plugins management page still uses /api/plugins.
-    const data = await _fetchCapabilities();
+    const data = await _fetchCapabilities(_capsReadyWithoutAnswer);
     if (!data) return;
     const map = {};
     for (const p of data.plugins || []) {
@@ -2032,7 +2050,10 @@ export async function refreshPluginCommands() {
     pluginCommands.suggest = data.suggest_plugins !== false;
     const activeKey = (list) => list.filter((p) => p && p.active)
       .map((p) => p.name).sort().join(",");
-    const activeChanged = _capsAnswered && activeKey(pluginState) !== activeKey(data.plugins || []);
+    const wasAnswered = _capsAnswered;
+    const activeChanged = wasAnswered
+      ? activeKey(pluginState) !== activeKey(data.plugins || [])
+      : _capsReadyUnanswered;
     pluginState = data.plugins || [];
     _capsAnswered = true;
     caps.fsAccess = data.fs_access || "none";
@@ -2084,9 +2105,12 @@ export async function refreshPluginCommands() {
     });
     await loadClientPlugins(pluginState);
     _step("render the sidebar", renderNav);
-    if (activeChanged) window.dispatchEvent(new CustomEvent("localm:plugins-changed"));
+    if (activeChanged) {
+      window.dispatchEvent(new CustomEvent("localm:plugins-changed",
+        { detail: { firstAnswer: !wasAnswered } }));
+    }
   } catch (e) { console.error("plugin list: refresh failed", e); }
-  finally { _markCapsReady(); }   // see capsReady: must settle on EVERY exit path
+  finally { _markCapsReady(); _markCapsLoaded(); }   // see capsReady: must settle on EVERY exit path
 }
 
 // One quiet update check per ~6h (a startup auto-surface). Calls the check only -
