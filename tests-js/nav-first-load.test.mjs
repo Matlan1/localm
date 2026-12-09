@@ -66,11 +66,10 @@ test("a step that throws after the answer does not stop the rail", async () => {
 test("a client module that never settles does not hold Coder out of the rail", async () => {
   const { window: win } = loadApp({ fetchImpl: async (u) => (String(u).startsWith("/api/capabilities") ? ok([CODER, SLOW]) : ok([])) });
   quiet(win);
+  runScript(win, `window.__pendingLoads = [];
+                  _loadClientPlugin = (p) => { window.__pendingLoads.push(p.name); return new Promise(() => {}); };`);
   await tick(100);
-  runScript(win, `_loadClientPlugin = () => new Promise(() => {});
-                  document.getElementById("nav-plugin-slot").replaceChildren();
-                  window.__p = refreshPluginCommands();`);
-  await tick(100);
+  assert.ok(win.__pendingLoads.includes("slow"), "the page load started the slow plugin's module load");
   assert.ok(win.document.getElementById("nav-coder"), "Coder shows while another plugin's module is still loading");
   assert.equal(win.document.getElementById("nav-slow"), null, "the pending plugin waits for its view");
 });
