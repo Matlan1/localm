@@ -171,7 +171,7 @@ def _load_with_trust(cwd: Path, trusted: bool | None):
     if "max_turns" in cfg:
         from .turn_limit import validate_max_turns
         try:
-            validate_max_turns(cfg["max_turns"])
+            cfg["max_turns"] = validate_max_turns(cfg["max_turns"])
         except ValueError:
             from localm.debuglog import logger
             logger.warning(

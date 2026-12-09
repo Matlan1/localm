@@ -24,13 +24,25 @@ MAX_EXTEND = 100_000
 
 
 def validate_max_turns(value) -> int:
-    """*value* as a turn limit: a whole number, 0 for no limit. Raises
+    """*value* as a turn limit: a whole number of 0 or more, 0 for no limit.
+    Takes an ``int``, a float with no fraction (``20.0``) or a string of
+    either (``"20"``, ``"20.0"``) and returns the ``int``. Raises
     ``ValueError`` for anything else (a bool, a negative number, a fraction,
-    text)."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    other text)."""
+    n = None
+    if isinstance(value, int) and not isinstance(value, bool):
+        n = value
+    elif isinstance(value, (float, str)):
+        try:
+            f = float(value)
+        except ValueError:
+            f = None
+        if f is not None and f.is_integer():
+            n = int(f)
+    if n is None or n < 0:
         raise ValueError(
             f"max_turns must be a whole number, 0 for no turn limit; got {value!r}")
-    return value
+    return n
 
 
 def parse_answer(raw: str, default: int) -> Answer:
@@ -73,9 +85,28 @@ def ask_on_terminal(used: int, limit: int, default: int) -> Answer:
         print_info(f"  Answer a number from 0 to {MAX_EXTEND}, Enter, or n.")
 
 
-def raise_hint(limit: int) -> str:
+# Who reads the note a task that used all its turns ends with.
+FOR_USER = "user"
+FOR_PARENT = "parent"
+FOR_MCP = "mcp"
+
+
+def raise_hint(limit: int, reader: str = FOR_USER) -> str:
     """The note a task that used all its turns ends with when nobody could be
-    asked for more: the limit, and how to raise or lift it."""
+    asked for more: the limit, and how *reader* raises or lifts it.
+
+    *reader* is :data:`FOR_USER` (the localm coder command, the project config
+    and the GUI), :data:`FOR_PARENT` (the model that started this task as a
+    sub-agent) or :data:`FOR_MCP` (a caller of the run_coder_task tool)."""
+    if reader == FOR_PARENT:
+        return (f"This sub-agent used all {limit} turns of its turn limit. To give "
+                "a sub-agent more turns, start it again with a higher max_turns "
+                "(spawn_agent, spawn_agent_background and dispatch_parallel take "
+                "max_turns, 1 or more).")
+    if reader == FOR_MCP:
+        return (f"This task used all {limit} turns of its turn limit. To give it "
+                "more turns, call run_coder_task again with a higher max_turns, or "
+                "max_turns 0 for no turn limit (timeout_seconds still applies).")
     return (f"This task used all {limit} turns of its turn limit. To give a task "
             "more turns, raise the limit: --max-turns N on localm coder, max_turns "
             "in .localcoder/config.toml, or Max turns in the GUI coder setup. 0 "

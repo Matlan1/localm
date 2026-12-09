@@ -879,6 +879,7 @@ class _LoopMixin:
         name: str
         turn_budget: Optional[int]
         turn_limit_asker: Any
+        turn_limit_reader: str
         _task_turn_cap: Optional[int]
         _turn_limit_answer: Any
         _messages: list
@@ -2217,7 +2218,7 @@ class _LoopMixin:
         model's closing account (``_closing_summary``), then a user stop when
         the user stopped it there, a stop already pending, or else the
         ``[max_turns=N reached]`` failure with how to raise the limit."""
-        from ..turn_limit import STOP, raise_hint
+        from ..turn_limit import FOR_PARENT, STOP, raise_hint
         print_warning = _agent.print_warning
         limit = self._task_turn_cap or 0
         self._last_run_ok = False
@@ -2232,8 +2233,10 @@ class _LoopMixin:
             print_warning(msg)
         else:
             msg = f"[max_turns={limit} reached]"
-            print_warning(f"{msg} {raise_hint(limit)}")
-            msg = f"[turn limit: {raise_hint(limit)}]\n\n{msg}"
+            hint = raise_hint(limit, FOR_PARENT if self.parent is not None
+                              else self.turn_limit_reader)
+            print_warning(f"{msg} {hint}")
+            msg = f"[turn limit: {hint}]\n\n{msg}"
         summary = self._closing_summary(interactive, st)
         final_response = (f"{summary}\n\n{msg}{self._grounding_footer()}"
                           if summary else msg)

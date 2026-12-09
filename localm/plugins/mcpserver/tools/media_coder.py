@@ -489,6 +489,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     browser_enabled=coder_runner.browser_enabled(),
                     max_tokens_explicit=cfg.max_tokens_explicit,
                     server_side=True)
+            from localm.plugins.coder.turn_limit import FOR_MCP
+            agent.turn_limit_reader = FOR_MCP
         except Exception as e:
             _release()
             return _text_result(f"coder task failed to start: {e}", is_error=True)

@@ -153,9 +153,10 @@ class _CoderCommand(click.Command):
 @click.option("--max-turns",        default=None,  type=click.IntRange(min=0),
               help="Turn limit: the most agent turns one task makes; 0 is no "
                    "limit [default: 40, or from .localcoder/config.toml]. At the "
-                   "limit a run someone can answer at the terminal asks whether "
-                   "to give the task more turns; an unattended run (--ci, --yes, "
-                   "json/jsonl output, no terminal) ends there.")
+                   "limit the interactive session asks whether to give the task "
+                   "more turns, and so does a one-shot TASK at a terminal unless "
+                   "it runs with --yes (or auto_approve in the project config), "
+                   "--ci or json/jsonl output; a run nobody can ask ends there.")
 @click.option("--temperature",      default=None,  type=float,
               help="Sampling temperature.")
 @click.option("--max-tokens",       default=None,  type=int,

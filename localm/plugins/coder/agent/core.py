@@ -187,13 +187,17 @@ class Agent(
         self.cwd            = cwd
         self.name           = name
         from ..turn_limit import validate_max_turns
-        self.max_turns      = validate_max_turns(max_turns)
+        self.max_turns      = max_turns = validate_max_turns(max_turns)
         # The running task's turn limit, None for none: max_turns when a task
         # starts, raised when the user gives the task more turns.
         self._task_turn_cap = max_turns or None
         # Asks the user for more turns when a non-interactive run of this
         # agent reaches its turn limit (see turn_limit.py); None: nobody to ask.
         self.turn_limit_asker: Any = None
+        # Who is told how to raise the limit when a run ends at it with nobody
+        # asked (turn_limit.raise_hint); a sub-agent always tells its parent.
+        from ..turn_limit import FOR_USER
+        self.turn_limit_reader: str = FOR_USER
         self.verbose        = verbose
         self._auto_approve  = auto_approve
         self.always_confirm = always_confirm or set()

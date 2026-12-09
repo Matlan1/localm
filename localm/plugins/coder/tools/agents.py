@@ -256,8 +256,15 @@ def model_fallback_detail(model: Any, exc: BaseException) -> str:
 
 def child_turns_refusal(max_turns: Any, tool: str) -> Optional[ToolResult]:
     """The error for a sub-agent turn limit that is not a whole number of 1 or
-    more, or None. A sub-agent always has a turn limit."""
-    if isinstance(max_turns, bool) or not isinstance(max_turns, int) or max_turns < 1:
+    more (an ``int``, a float with no fraction, or a string of either; see
+    ``turn_limit.validate_max_turns``), or None. A sub-agent always has a turn
+    limit."""
+    from ..turn_limit import validate_max_turns
+    try:
+        n = validate_max_turns(max_turns)
+    except ValueError:
+        n = 0
+    if n < 1:
         return ToolResult.error(
             f"{tool}: max_turns must be a whole number of 1 or more, got "
             f"{max_turns!r}. A sub-agent always has a turn limit.")

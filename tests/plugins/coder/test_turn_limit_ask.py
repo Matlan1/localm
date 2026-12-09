@@ -114,12 +114,18 @@ def test_max_turns_0_runs_past_the_old_default_to_the_answer(home, tmp_path):
     assert not any(t.startswith("[turn budget]") for t in _user_texts(agent))
 
 
-def test_max_turns_must_be_0_or_more():
-    for bad in (-1, True, 2.5, "40"):
+def test_max_turns_must_be_a_whole_number_of_0_or_more():
+    for bad in (-1, True, 2.5, "x", "-3", "2.5", None):
         with pytest.raises(ValueError, match="0 for no turn limit"):
             turn_limit.validate_max_turns(bad)
-    assert turn_limit.validate_max_turns(0) == 0
-    assert turn_limit.validate_max_turns(7) == 7
+    for good, n in ((0, 0), (7, 7), (7.0, 7), ("7", 7), (" 20 ", 20), ("20.0", 20)):
+        assert turn_limit.validate_max_turns(good) == n
+
+
+def test_an_agent_takes_a_whole_float_limit_as_an_int(home, tmp_path):
+    agent = _agent(_workspace(tmp_path, 1), _Scripted(["x"]), max_turns=6.0)
+    assert agent.max_turns == 6 and type(agent.max_turns) is int
+    assert agent.turn_budget == 4
 
 
 def test_an_agent_refuses_a_negative_max_turns(home, tmp_path):
@@ -238,15 +244,28 @@ def test_a_sub_agent_never_asks(home, tmp_path):
 
     assert asker.asked == []
     assert "[max_turns=2 reached]" in reply
+    assert turn_limit.raise_hint(2, turn_limit.FOR_PARENT) in reply
+    assert "--max-turns" not in reply
+
+
+def test_the_raise_note_fits_who_reads_it():
+    user = turn_limit.raise_hint(5)
+    parent = turn_limit.raise_hint(5, turn_limit.FOR_PARENT)
+    mcp = turn_limit.raise_hint(5, turn_limit.FOR_MCP)
+    assert "--max-turns N" in user and "0 means no turn limit" in user
+    assert "spawn_agent" in parent and "--max-turns" not in parent
+    assert "0 for no turn limit" not in parent
+    assert "run_coder_task" in mcp and "--max-turns" not in mcp
 
 
 def test_a_sub_agent_turn_limit_must_be_1_or_more():
     from localm.plugins.coder.tools.agents import child_turns_refusal
-    for bad in (0, -3, True, "5"):
+    for bad in (0, -3, True, 2.5, "x", "0", 0.0):
         refusal = child_turns_refusal(bad, "spawn_agent")
         assert refusal is not None and not refusal.ok
         assert "1 or more" in refusal.output
-    assert child_turns_refusal(1, "spawn_agent") is None
+    for good in (1, 5, 5.0, "5"):
+        assert child_turns_refusal(good, "spawn_agent") is None
 
 
 # ---- the budget and the ask fit together -----------------------------------
@@ -325,13 +344,24 @@ def test_ctrl_c_at_the_terminal_stops_and_eof_is_no_answer(monkeypatch):
 
 # ---- where the limit is set ------------------------------------------------
 
-def test_project_config_keeps_0_and_drops_a_bad_max_turns(tmp_path, caplog):
+@pytest.mark.parametrize("value, expected", [
+    ("0", 0), ("20", 20), ("20.0", 20), ('"20"', 20), ('"20.0"', 20)])
+def test_project_config_takes_a_whole_number_max_turns(tmp_path, value, expected):
     from localm.plugins.coder.project_config import load_project_config
     cfg_dir = tmp_path / ".localcoder"
     cfg_dir.mkdir()
-    (cfg_dir / "config.toml").write_text("max_turns = 0\n", encoding="utf-8")
-    assert load_project_config(tmp_path)["max_turns"] == 0
-    (cfg_dir / "config.toml").write_text("max_turns = -5\n", encoding="utf-8")
+    (cfg_dir / "config.toml").write_text(f"max_turns = {value}\n", encoding="utf-8")
+    got = load_project_config(tmp_path)["max_turns"]
+    assert got == expected and type(got) is int
+
+
+@pytest.mark.parametrize("value", ["-5", "2.5", '"abc"', "true"])
+def test_project_config_drops_a_max_turns_that_is_not_a_whole_number(
+        tmp_path, caplog, value):
+    from localm.plugins.coder.project_config import load_project_config
+    cfg_dir = tmp_path / ".localcoder"
+    cfg_dir.mkdir()
+    (cfg_dir / "config.toml").write_text(f"max_turns = {value}\n", encoding="utf-8")
     assert "max_turns" not in load_project_config(tmp_path)
     assert "max_turns must be a whole number" in caplog.text
 
