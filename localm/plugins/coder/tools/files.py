@@ -1103,6 +1103,8 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
 
 # Most lines of an edited region shown after an edit.
 _EDITED_REGION_LIMIT = 40
+# Most old-by-new line pairs compared line by line to find the changed runs.
+_DIFF_CELLS_LIMIT = 250_000
 _SEARCH_REPLACE_NOTE_FILES = 5
 # Most joined lines named for one file by a search_replace.
 _JOINED_LINES_LIMIT = 5
@@ -1169,16 +1171,51 @@ def _joined_lines_note(rel, text: str, new_text: str,
             "lines were not meant to be joined, put the line breaks back.")
 
 
+def _changed_runs(old_lines: list[str], new_lines: list[str]) -> list[tuple[int, int]]:
+    """``(first, last)`` line numbers in *new_lines* of each run that differs
+    from *old_lines* (``last`` is ``first - 1`` for lines only removed). The
+    lines both share at the start and at the end are set aside first; the rest
+    is matched by ``difflib`` when it holds at most ``_DIFF_CELLS_LIMIT``
+    old-by-new line pairs, compared line by line when both hold as many lines,
+    and otherwise returned as one run."""
+    end = min(len(old_lines), len(new_lines))
+    head = 0
+    while head < end and old_lines[head] == new_lines[head]:
+        head += 1
+    tail = 0
+    while (tail < end - head
+           and old_lines[len(old_lines) - 1 - tail] == new_lines[len(new_lines) - 1 - tail]):
+        tail += 1
+    old_mid = old_lines[head:len(old_lines) - tail]
+    new_mid = new_lines[head:len(new_lines) - tail]
+    if not old_mid and not new_mid:
+        return []
+    if len(old_mid) * len(new_mid) <= _DIFF_CELLS_LIMIT:
+        return [(head + j1 + 1, head + j2) for tag, _i1, _i2, j1, j2
+                in difflib.SequenceMatcher(None, old_mid, new_mid,
+                                           autojunk=False).get_opcodes()
+                if tag != "equal"]
+    if len(old_mid) == len(new_mid):
+        runs: list[tuple[int, int]] = []
+        for i, (a, b) in enumerate(zip(old_mid, new_mid)):
+            if a == b:
+                continue
+            number = head + i + 1
+            if runs and runs[-1][1] == number - 1:
+                runs[-1] = (runs[-1][0], number)
+            else:
+                runs.append((number, number))
+        return runs
+    return [(head + 1, head + len(new_mid))]
+
+
 def _changed_lines_note(rel, before: str, after: str) -> str:
     """The lines of *after* that differ from *before* (both ``\\n`` line ends),
     each changed run with one line around it, numbered, as *rel* now reads; at
     most ``_EDITED_REGION_LIMIT`` lines, the rest named by count. "" when no
     line changed."""
-    old_lines, new_lines = before.split("\n"), after.split("\n")
-    runs = [(j1 + 1, j2) for tag, _i1, _i2, j1, j2
-            in difflib.SequenceMatcher(None, old_lines, new_lines,
-                                       autojunk=False).get_opcodes()
-            if tag != "equal"]
+    runs = _changed_runs(before.split("\n"), after.split("\n"))
+    new_lines = after.split("\n")
     if not runs:
         return ""
     shown: list[str] = []
@@ -1195,7 +1232,7 @@ def _changed_lines_note(rel, before: str, after: str) -> str:
             last = first + left - 1
         shown.append(_numbered_region(after, first, last))
         left -= last - first + 1
-    tail = f"\n  ({hidden} more changed line(s) not shown)" if hidden else ""
+    tail = f"\n  ({hidden} more line(s) of the changed regions not shown)" if hidden else ""
     return (f"{rel} now reads (copy `old` for a next edit from these lines, "
             "not from an earlier read):\n" + "\n  ...\n".join(shown) + tail)
 
