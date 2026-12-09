@@ -44,7 +44,7 @@ import base64
 import json
 from pathlib import Path
 
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -348,7 +348,8 @@ def _make_self_describe_image(self_url: str, active_model):
     request resolves to. ``on_note(model, line)``, when given, is called with
     ``_routing_note``'s answer when another model described the image."""
     def _self_describe_image(image_bytes: bytes, mime_type: str,
-                             on_note=None) -> Optional[str]:
+                             on_note: Optional[Callable[[str, str], None]] = None
+                             ) -> Optional[str]:
         from localm.selfclient import self_request
         from localm.audit import request_privacy_headers
         b64 = base64.b64encode(image_bytes).decode("utf-8")
@@ -376,7 +377,7 @@ def _make_self_describe_image(self_url: str, active_model):
             from localm.jsonreply import response_json
             body = response_json(r)["choices"][0]
             note = _routing_note(r) if on_note is not None else None
-            if note is not None:
+            if note is not None and on_note is not None:
                 on_note(*note)
             if body.get("finish_reason") == "error":
                 # The backend caught a generation crash (e.g. the vision worker
