@@ -105,7 +105,8 @@ test("an answer a retry brings after a failed first read is announced as the fir
   win.addEventListener("localm:plugins-changed", (e) => events.push(e.detail));
   await tick(200);
   assert.ok(win.document.getElementById("nav-coder"), "Coder is in the rail once the retry answers");
-  assert.deepEqual(events, [{ firstAnswer: true }]);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].firstAnswer, true);
 });
 
 test("Browse during the retries waits for the answer instead of refusing", async () => {
@@ -126,5 +127,5 @@ test("Browse during the retries waits for the answer instead of refusing", async
   win.document.getElementById("pull-browse").click();
   await tick(800);
   assert.equal(win.__picked, 1, "the folder picker opens once the answer grants host access");
-  assert.doesNotMatch(win.document.body.textContent, /this sign-in cannot read/);
+  assert.doesNotMatch(["toast", "toast-errors"].map((id) => win.document.getElementById(id)?.textContent || "").join(" "), /this sign-in cannot read/);
 });

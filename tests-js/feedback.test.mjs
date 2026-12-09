@@ -112,7 +112,7 @@ test("an earlier draft the server could not delete is named, and the edit is sti
   $("feedback-confirm").click();
   await flush();
   assert.equal(calls.length, 3, "the edited text is sent");
-  assert.match(window.document.body.textContent, /earlier text was not deleted \(it could not be deleted: busy\).*feedback-1\.md/);
+  assert.match(["toast", "toast-errors"].map((id) => window.document.getElementById(id)?.textContent || "").join(" "), /earlier text was not deleted \(it could not be deleted: busy\).*feedback-1\.md/);
 });
 
 test("an edited text that is empty is neither saved nor sent", async () => {

@@ -255,7 +255,7 @@ def test_an_edited_text_replaces_its_draft_and_privacy_mode_keeps_only_the_edit(
     with TestClient(app) as c:
         before = _files()
         first = _post(c, app, {"kind": kind, "text": "my address is 1 Private Lane"}).json()
-        edited = first["report_markdown"].replace("my address is 1 Private Lane", "an idea", 1)
+        edited = first["report_markdown"].replace("my address is 1 Private Lane", "an idea")
         r = _post(c, app, {"kind": kind, "text": edited, "edited": True,
                            "replaces": {"filename": first["filename"],
                                         "sha256": first["report_sha256"]}})
@@ -265,8 +265,9 @@ def test_an_edited_text_replaces_its_draft_and_privacy_mode_keeps_only_the_edit(
     assert second["replaced"] is True and "replace_error" not in second
     assert [p.name for p in _saved()] == [second["filename"]]
     assert [p.name for p in after - before] == [second["filename"]]
-    assert all("Private Lane" not in p.read_text(encoding="utf-8", errors="replace")
-               for p in after)
+    holding = [str(p) for p in after
+               if "Private Lane" in p.read_text(encoding="utf-8", errors="replace")]
+    assert holding == []
 
 
 @pytest.mark.parametrize("change", ["sha", "kind", "bug", "path"])
