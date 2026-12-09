@@ -307,7 +307,7 @@ def _routing_note(response) -> Optional[tuple[str, str]]:
     header is absent or unreadable."""
     try:
         routing = json.loads(response.headers.get("X-Localm-Model-Routing") or "{}")
-    except (TypeError, ValueError, AttributeError):
+    except (TypeError, ValueError, AttributeError, RecursionError):
         return None
     if not isinstance(routing, dict) or not routing.get("routed"):
         return None
