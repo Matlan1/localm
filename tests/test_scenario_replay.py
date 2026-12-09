@@ -458,6 +458,61 @@ def test_one_attempt_reports_gated_runs_and_gate_warnings(tmp_path, monkeypatch)
     assert "WARNING: --after-tests exited 4 after a pytest run (pr 7 run 1" in log.getvalue()
 
 
+def test_test_runs_counts_each_run_once_and_nothing_else():
+    replay = _replay()
+    commands = {1: (0, "cmd /c x"), 2: (1, "D:/c/.venv/Scripts/python.exe -m pytest tests/a.py"),
+                3: (2, "C:/py/python.exe -m pytest tests/a.py"), 4: (1, "python -m unittest tests.t"),
+                5: (1, "node C:/p/node_modules/jest/bin/jest.js"), 6: (5, "node C:/p/node_modules/jest-worker/w.js"),
+                7: (1, "node --test a.test.mjs"), 8: (1, "python -m localm serve"), 9: (1, "git status"),
+                10: (1, "C:/p/.venv/Scripts/pytest.exe -q tests")}
+    assert replay.test_runs(commands) == [commands[n][1] for n in (2, 4, 5, 7, 10)]
+
+
+def test_lost_dots_finds_a_dropped_dot_the_parent_had():
+    replay = _replay()
+    patch = ("--- a/x.py\n+++ b/x.py\n@@\n+        self send_error(404)\n+        return self.send_error(1)\n"
+             "+    if not ok(1)\n-        old send_error(2)\n--- /dev/null\n+++ b/y.py\n+    self send_error(3)\n")
+    parents = {"x.py": "self.send_error(1)\nnot.ok(\n", "y.py": ""}
+    assert replay.lost_dots(patch, parents.__getitem__) == ["x.py: self send_error("]
+
+
+def test_applied_sampling_counts_the_servers_lines_after_the_marks(tmp_path):
+    replay = _replay()
+    logs = tmp_path / "home" / "logs"
+    logs.mkdir(parents=True)
+    old = "x DEBUG sampling: model=m temperature=0.7 top_p=0.9 top_k=40 repeat_penalty=1.1 (server default)\n"
+    (logs / "localm_a.log").write_text(old, encoding="utf-8")
+    marks = replay._log_marks(tmp_path / "home")
+    with open(logs / "localm_a.log", "a", encoding="utf-8") as f:
+        f.write("x DEBUG sampling: model=m temperature=0.2 top_p=0.8 top_k=20 repeat_penalty=1.0 (coding default)\n" * 2)
+    (logs / "localm_b.log").write_text(
+        "y DEBUG sampling: model=m temperature=0.2 top_p=0.8 top_k=20 repeat_penalty=1.05 (client)\n", encoding="utf-8")
+    got = replay.applied_sampling(tmp_path / "home", marks)
+    assert got == {"requests": 3, "temperature": {"0.2": 3}, "top_p": {"0.8": 3}, "top_k": {"20": 3},
+                   "repeat_penalty": {"1.0": 2, "1.05": 1}, "source": {"coding default": 2, "client": 1}}, got
+
+
+def test_runner_commit_names_the_runners_commit():
+    replay = _replay()
+    got = replay.runner_commit()
+    assert len(got.split(" ")[0]) == 40 and all(c in "0123456789abcdef" for c in got.split(" ")[0]), got
+
+
+def test_one_attempt_counts_a_test_run_that_missed_the_gate(tmp_path, monkeypatch):
+    replay = _replay()
+    monkeypatch.setattr(replay, "_hook", lambda *a, **k: None)
+    monkeypatch.setattr(replay._TreeWatch, "commands",
+                        lambda self: {5: (1, "python -m pytest tests/a.py"), 6: (1, "python -m pytest tests/b.py")})
+
+    def one_gated_run(env):
+        Path(env["REPLAY_GATE_LOG"]).write_text("before exit 0: python -m pytest tests/a.py\nafter exit 0\n",
+                                                encoding="utf-8")
+    _, r = _attempt(replay, tmp_path, monkeypatch, "claude", whole=True, during=one_gated_run, before_tests="take",
+                    after_tests="give")
+    assert r["gated_runs"] == 1 and r["ungated_test_runs"] == 1, r
+    assert len(r["runner_commit"].split(" ")[0]) == 40, r
+
+
 def test_gate_env_wraps_a_node_test_run_once(tmp_path):
     import shutil
     if not shutil.which("node"):
@@ -1087,7 +1142,7 @@ def test_hook_that_cannot_be_parsed_cannot_start(monkeypatch):
         replay._hook("x", "--before-tests")
 
 
-def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, **extra):
+def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, during=None, **extra):
     seen = {}
 
     class Proc:
@@ -1101,13 +1156,16 @@ def _attempt(replay, tmp_path, monkeypatch, agent, whole=False, **extra):
 
     def popen(cmd, cwd=None, **kw):
         seen.update(cmd=cmd, cwd=Path(cwd), env=kw.get("env"))
+        if during:
+            during(kw.get("env"))
         return Proc()
     monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
     monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
     monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
     monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 0, "", ""))
     monkeypatch.setattr(replay, "_start", lambda cmd, **kw: (popen(cmd, **kw), replay._TreeWatch(0)))
-    monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, *a, **k: {"run_dir": run_dir})
+    monkeypatch.setattr(replay, "judge_attempt",
+                        lambda task, cal, run_dir, *a, **k: {**(a[4] if len(a) > 4 else {}), "run_dir": run_dir})
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent=agent, mode="full", limit=10,
                            claude_cmd="claude.exe", model_file=tmp_path / "m.gguf",
