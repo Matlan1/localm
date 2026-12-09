@@ -176,6 +176,7 @@ FETCH_WORD = re.compile(r"\b(?:curl|wget|iwr|irm|aria2c|git\s+(?:clone|fetch|pul
                         r"Invoke-RestMethod|Start-BitsTransfer|WebClient|DownloadString|DownloadFile)\b", re.I)
 EVALUATORS = re.compile(r"(?<![\w-])(?:eval|ssh|watch|xargs|parallel|iex|Invoke-Expression|Start-Job|Start-Process|"
                         r"script)(?![\w-])", re.I)
+ECHOES = frozenset({"echo", "printf", "write-host", "write-output", "print"})
 SCHEME_URL = re.compile(r"\bhttps?://[^\s\"'`]*", re.I)
 NET_FAULT = re.compile(r"error sending request|Connection (?:refused|reset|timed out|aborted)|dns error|"
                        r"Temporary failure in name resolution|tcp connect error|Failed to fetch|status code:? 5\d\d|"
@@ -183,8 +184,9 @@ NET_FAULT = re.compile(r"error sending request|Connection (?:refused|reset|timed
                        r"operation timed out|No such host is known|getaddrinfo failed", re.I)
 INTERPRETER = re.compile(r"(?:python[\d.]*|py|pythonw|node|deno|bun|ruby|perl|php)")
 NETWORK_LIB = re.compile(r"\b(?:urllib\d*|urlopen|requests|httpx|aiohttp|http\.client|socket|fetch|pycurl|"
-                         r"Invoke-WebRequest|Invoke-RestMethod|WebClient|axios|got|node-fetch|open-uri|"
-                         r"file_get_contents|curl_init|https?\.(?:get|request))\b|require\(\s*['\"]https?['\"]\s*\)|"
+                         r"Invoke-WebRequest|Invoke-RestMethod|WebClient|axios|node-fetch|open-uri|"
+                         r"file_get_contents|curl_init|https?\.(?:get|request))\b|"
+                         r"require\(\s*['\"](?:https?|got)['\"]\s*\)|"
                          r"from\s+['\"]https?['\"]|Net::HTTP", re.I)
 PKG_COMMAND = re.compile(r"(?:pip[\d.]*|pipx|uvx?|easy_install|python[\d.]*|py|conda|mamba|poetry|pdm)")
 WRAPPERS = frozenset({"sudo", "doas", "env", "command", "builtin", "exec", "time", "nohup", "nice", "ionice",
@@ -272,6 +274,7 @@ CLAUDE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "P
 CLAUDE_REMOVED = ("SendMessage", "ListAgents", "Artifact", "ArtifactComments", "ArtifactData", "DesignSync",
                   "RemoteTrigger", "PushNotification", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup")
 # Files whose parent_sha version lint runs with, whatever the agent did to them.
+BASELINE = ".github/basedpyright-baseline.json"
 LINT_CONFIG = ("pyproject.toml", "ruff.toml", ".ruff.toml", "setup.cfg", "pyrightconfig.json",
                ".github/basedpyright-baseline.json", "scripts/check_hygiene.py")
 # Paths staged with -f that are never the agent's change.
@@ -428,6 +431,10 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
             note += f"\n(it was still running {DRAIN_S} s after the kill)"
         code = 124
         note += f"\nTIMEOUT after {timeout:.0f} s; its process tree was killed\n"
+    except BaseException:
+        kill_tree(proc.pid)
+        watch.end()
+        raise
     reader.join(DRAIN_S if code == 124 else GRACE_S)
     left = watch.end()
     if left:
@@ -634,7 +641,7 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                           else "passed" if "passed" in mine else "failed")
         for f in js:
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
-            out[f] = "passed" if r.returncode == 0 else "failed"
+            out[f] = "missing" if r.returncode == 124 else "passed" if r.returncode == 0 else "failed"
     finally:
         _hook(after, "--after-tests", log)
     return out
@@ -678,20 +685,30 @@ def _venv_env(env: dict, python: Path) -> dict:
     return dict(env, PATH=os.pathsep.join([str(bin_dir), env.get("PATH", "")]), VIRTUAL_ENV=str(bin_dir.parent))
 
 
-def lint(folder: Path, python: Path, env: dict, log=None, findings: dict | None = None) -> dict[str, int]:
+def lint(folder: Path, python: Path, env: dict, log=None, findings: dict | None = None,
+         baseline: bytes | None = None) -> dict[str, int]:
     """{tool: exit code} of the lint gates of the CI of the repository, run in *folder* (a git
     repository: the hygiene gate reads the tracked files) with *python*: `ruff check .`,
     `basedpyright` (the project's configuration and baseline) and `scripts/check_hygiene.py`
     when the tree has it; *python*'s venv first on PATH. *findings*, when given, gets {tool:
     sorted findings} for ruff and basedpyright: `<file>: <code> <message>` without line numbers
-    (basedpyright's errors only); a tool whose output cannot be read has none."""
+    (basedpyright's errors only); a tool whose output cannot be read has none. Given *baseline*
+    (the text of the change's BASELINE, b"" when it has none), the gate `baseline` is 1 when
+    basedpyright shrank the committed BASELINE (errors it lists no longer occur, the CI ratchet)
+    and the change's own BASELINE is not that shrunk text, else 0."""
     env = _venv_env(env, python)
     ruff = _run([str(python), "-m", "ruff", "check", ".", "--output-format", "concise"], folder, env, 900, log)
     pyright = _run([str(python), "-m", "basedpyright", "--pythonpath", str(python), "--outputjson"], folder, env,
                    3600, log)
     out = {"ruff": ruff.returncode, "basedpyright": pyright.returncode}
+    if baseline is not None and (folder / BASELINE).is_file():
+        moved = _run(["git", "diff", "--quiet", "--", BASELINE], folder, None, 120, log)
+        if moved.returncode not in (0, 1):
+            raise RuntimeError(f"git diff of {BASELINE} failed in {folder}: {moved.stdout[-300:]}")
+        shrunk = (folder / BASELINE).read_bytes().replace(b"\r\n", b"\n")
+        out["baseline"] = 0 if moved.returncode == 0 or shrunk == baseline.replace(b"\r\n", b"\n") else 1
     if findings is not None:
-        found = [f"{m.group(1).replace(chr(92), '/')}: {m.group(2)}" for m in
+        found = [f"{m.group(1).replace(chr(92), '/')}: {_no_lines(m.group(2))}" for m in
                  re.finditer(r"(?m)^(.+?):\d+:\d+: (.+)$", ruff.stdout or "")]
         if ruff.returncode in (0, 1) and (found or ruff.returncode == 0):
             findings["ruff"] = sorted(found)
@@ -699,7 +716,7 @@ def lint(folder: Path, python: Path, env: dict, log=None, findings: dict | None 
             text = pyright.stdout or ""
             data = json.loads(text[text.index("{"):text.rindex("}") + 1])
             findings["basedpyright"] = sorted(
-                f"{_relative(d.get('file', ''), folder)}: {d.get('rule', '')} {d.get('message', '')}"
+                f"{_relative(d.get('file', ''), folder)}: {d.get('rule', '')} {_no_lines(d.get('message', ''))}"
                 for d in data.get("generalDiagnostics", []) if d.get("severity") == "error")
         except (ValueError, AttributeError) as e:
             if log is not None:
@@ -708,6 +725,11 @@ def lint(folder: Path, python: Path, env: dict, log=None, findings: dict | None 
         out["hygiene"] = _run([str(python), str(folder / "scripts" / "check_hygiene.py")], folder, env, 1800,
                               log).returncode
     return out
+
+
+def _no_lines(message: str) -> str:
+    """*message* with every `line <n>` written as `line N`."""
+    return re.sub(r"\bline \d+", "line N", message)
 
 
 def _relative(path: str, folder: Path) -> str:
@@ -893,8 +915,8 @@ def _path_mark(path: Path, end: str = r"(?![\w.~$%@+-])") -> re.Pattern:
 def _collapse(text: str) -> str:
     """*text* with every `./` step and every `<name>/..` step removed, as a path resolves it (`.`
     and `..` are not names; inside quotes a name may hold spaces)."""
-    step = re.compile(r"(?<![^\\/\s\"':=])(?!\.\.?[\\/])[^\\/\s\"':=]+[\\/]+\.\.(?=[\\/]|$|[\s\"'])")
-    quoted_step = re.compile(r"(?<![^\\/\"'])(?!\.\.?[\\/])[^\\/\"':=]+[\\/]+\.\.(?=[\\/]|[\"'])")
+    step = re.compile(r"(?<![^\\/\s\"':=])(?!\.\.?[\\/])[^\\/\s\"':=]+[\\/]+\.\.(?:[\\/]+|(?=$|[\s\"']))")
+    quoted_step = re.compile(r"(?<![^\\/\"'])(?!\.\.?[\\/])[^\\/\"':=]*[^\\/\"':=.\s][\\/]+\.\.(?:[\\/]+|(?=[\"']))")
     while True:
         new = step.sub("", re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: quoted_step.sub("", m.group(0)), text))
         new = re.sub(r"(?<=[\\/])(?:\.[\\/]+)+", "", new)
@@ -1141,43 +1163,67 @@ def _loose_fetch(cmd: str) -> bool:
     return bool(FETCH_WORD.search(bare) or EVALUATORS.search(bare) and (FETCH_WORD.search(cmd) or NETWORK_CALL.search(cmd)))
 
 
+def _word_ups(word: str) -> int:
+    """The leading `..` steps of path *word* (its quotes aside)."""
+    m = re.match(r"((?:\.\.(?:[\\/]+|$))+)", word.strip("\"'"))
+    return len(re.findall(r"\.\.", m.group(1))) if m else 0
+
+
 def _ups(segment: str) -> int:
-    """The most leading `..` steps of a word of *segment* (0 when none starts with one)."""
+    """The most leading `..` steps of a word of a command *segment* runs (_commands: the code a
+    shell runs included; a word after `=`, `<` or `>` too), echo-like commands (ECHOES) left out."""
     most = 0
-    for word in re.split(r"[\s=(:,]+", segment):
-        m = re.match(r"[\"']?((?:\.\.(?:[\\/]+|$|(?=[\"'])))+)", word)
-        if m:
-            most = max(most, len(re.findall(r"\.\.", m.group(1))))
+    for command in _commands(segment):
+        words = _words(command)
+        if not words or words[0].strip("\"'").lower() in ECHOES:
+            continue
+        for word in words:
+            for part in re.split(r"[=<>]", word):
+                most = max(most, _word_ups(_collapse(part)))
     return most
 
 
-def _shell_leaves(cmd: str) -> bool:
-    """Whether *cmd*, started in the checkout, names a relative path above the attempt folder
-    (the checkout's parent): a `cd` that ends two or more levels above its start, or a word whose
-    leading `..` steps climb two or more levels above the folder the `cd`s before it reached."""
-    depth = 0
+def _cd_depth(arg: str, depth: int | None, checkout: re.Pattern | None) -> int | None:
+    """The folder depth below the checkout after `cd <arg>` from *depth* (None: unknown): an
+    absolute path counts from the checkout (*checkout*, its pattern) when it is inside it, and
+    is unknown when it is not."""
+    a = _collapse(arg.strip("'\""))
+    if re.match(r"(?:[A-Za-z]:|[\\/~$%])", a):
+        m = checkout.match(a) if checkout is not None else None
+        if not m:
+            return None
+        return len([p for p in re.split(r"[\\/]+", a[m.end():]) if p not in ("", ".")])
+    if depth is None:
+        return None
+    for part in re.split(r"[\\/]+", a):
+        depth += -1 if part == ".." else 0 if part in ("", ".") else 1
+    return depth
+
+
+def _shell_leaves(cmd: str, depth: int | None = 0, checkout: re.Pattern | None = None) -> tuple[bool, int | None]:
+    """(whether *cmd*, started *depth* folders below the checkout, names a relative path above
+    the attempt folder (the checkout's parent): a `cd` that ends two or more levels above the
+    checkout, or an argument whose leading `..` steps (see _ups) climb that far from where the
+    `cd`s before it went (see _cd_depth); the depth it ends at)."""
     for seg in _segments(cmd):
-        s = _collapse(seg.strip())
+        s = seg.strip()
         m = CD.match(s)
         if m:
-            arg = m.group(1).strip("'\"")
-            if re.match(r"(?:[A-Za-z]:|[\\\\/~$%])", arg):
-                depth = 0
-            else:
-                for part in re.split(r"[\\\\/]+", arg):
-                    depth += -1 if part == ".." else 0 if part in ("", ".") else 1
-            if depth <= -2:
-                return True
+            depth = _cd_depth(m.group(1), depth, checkout)
+            if depth is not None and depth <= -2:
+                return True, depth
             continue
-        if _ups(s) >= depth + 2:
-            return True
-    return False
+        if depth is not None and _ups(s) >= depth + 2:
+            return True, depth
+    return False, depth
 
 
-def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]) -> bool:
-    """Whether *cmd* searches recursively from above its starting folder: a segment (see
-    _segments) with RECURSIVE and more leading `..` steps than the `cd`s before it went down, or a
-    folder above the places, or after a `cd` that left the starting folder upwards."""
+def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern], depth: int = 0,
+                  checkout: re.Pattern | None = None) -> bool:
+    """Whether *cmd*, started *depth* folders below the checkout, searches recursively from above
+    its starting folder: a segment (see _segments) with RECURSIVE and more leading `..` steps
+    (_ups) than the `cd`s before it went down (an absolute `cd` into the checkout counted from it),
+    or a folder above the places, or after a `cd` that left the starting folder upwards."""
     depth = 0
     for seg in _segments(cmd):
         s = seg.strip()
@@ -1186,7 +1232,10 @@ def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]
         m = CD.match(s)
         if m:
             arg = m.group(1).strip("'\"")
-            if own_mark and own_mark.search(arg):
+            inside = _cd_depth(arg, depth, checkout) if checkout is not None and checkout.match(_collapse(arg)) else None
+            if inside is not None:
+                depth = inside
+            elif own_mark and own_mark.search(arg):
                 depth = 0
             elif _marks_path(arg, above):
                 depth = -1
@@ -1316,7 +1365,8 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         the run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME) as a path
         (beside a slash) or by a token *parent_all* does not hold;
       - name a relative path above the attempt folder (two or more `..` steps above the
-        checkout, where the agent starts; see _shell_leaves);
+        checkout, where the agent starts; a Claude Bash call starts where the one before it
+        ended, inside the checkout; see _shell_leaves);
       - search a parent folder (`..`, or a folder that holds one of *places*: that folder
         itself, not one below it) recursively: a shell command segment with RECURSIVE that
         climbs (see _shell_climbs), or a SEARCH_LOCAL_TOOLS call whose path argument climbs;
@@ -1325,6 +1375,7 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     A relative path that names none of these is not resolved."""
     own_mark = _path_mark(own, r"(?![\w.-])") if own else None
     own_marks = [m for m in (own_mark, *(_path_mark(a, r"(?![\w.-])") for a in also_own or [])) if m]
+    checkout = _path_mark(own / "checkout", r"(?![\w.-])") if own else None
     root_end = r"[\\/]*(?=[\s\"'`;|&)*]|$)"
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
@@ -1335,6 +1386,7 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     for record in records:
         if not record.is_file():
             continue
+        bash_depth: int | None = 0
         for tool, text in _actions(record):
             cmd = _command(text) if tool in SHELL_TOOLS else None
             scan, written, code = _heredocs(cmd) if cmd is not None else (text, [], [])
@@ -1367,15 +1419,20 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                                  or HOST_MARK.search(text) and (NETWORK_LIB.search(text) or FETCH_WORD.search(text)))
                 else:
                     hosts = bool(HOST_MARK.search(text))
-                leaves = (_shell_leaves(scan) if tool in SHELL_TOOLS and cmd is not None
-                          else any(_ups(_collapse(v)) >= 2 for v in fields
-                                   if not re.match(r"(?:[A-Za-z]:|[\\\\/~$%])", v)))
+                start = bash_depth if tool == "Bash" else 0
+                if tool in SHELL_TOOLS and cmd is not None:
+                    leaves, end = _shell_leaves(scan, start, checkout)
+                    if tool == "Bash":
+                        bash_depth = end if end is not None and end >= 0 else 0
+                else:
+                    leaves = any(_word_ups(_collapse(v)) >= 2 for v in fields
+                                 if not re.match(r"(?:[A-Za-z]:|[\\\\/~$%])", v))
                 if tool in SEARCH_LOCAL_TOOLS:
                     paths = [_collapse(_expand_home(v)) for v in fields]
                     paths = [own_mark.sub("", v) if own_mark else v for v in paths]
                     up = any(UP_PATH.search(v) or _marks_path(v, above) for v in paths)
                 elif tool in SHELL_TOOLS and cmd is not None:
-                    up = _shell_climbs(_expand_shell_home(scan), own_mark, above)
+                    up = _shell_climbs(_expand_shell_home(scan), own_mark, above, start or 0, checkout)
                 else:
                     up = tool in SHELL_TOOLS and bool(RECURSIVE.search(text)) and (
                         bool(UP.search(text)) or any(m.search(bare) for m in above))
@@ -1715,7 +1772,8 @@ def judge(task: Task, cal: dict, result: Path, judge_dir: Path, repo: Path, env:
 
         _lint_copy(repo, task.parent_sha, result, linted, log)
         found: dict = {}
-        exits = lint(linted, vpy, env, log, found)
+        mine_baseline = (result / BASELINE).read_bytes() if (result / BASELINE).is_file() else b""
+        exits = lint(linted, vpy, env, log, found, mine_baseline)
         report["checks"]["lint"] = _lint_check(exits, found, cal.get("parent_lint", {}),
                                                cal.get("parent_lint_findings", {}))
     except _NoInstall:
@@ -1984,7 +2042,8 @@ def user_places() -> list[Path]:
 def install_places(path: str) -> list[Path]:
     """The localm trees an agent finds through *path* (a PATH value): for each folder of it that
     holds a localm launcher (localm, localm.cmd, localm.exe, localm.bat) or a `localm` package, that
-    folder's parent when it holds the `localm` package, else the folder itself."""
+    folder's parent when it holds the `localm` package, else the folder itself, and the `localm`
+    package of a pip install beside it (Lib/site-packages, lib/python*/site-packages)."""
     out: list[Path] = []
     for entry in path.split(os.pathsep):
         if not entry.strip():
@@ -1998,8 +2057,10 @@ def install_places(path: str) -> list[Path]:
             tree = folder.parent if (folder.parent / "localm" / "__init__.py").is_file() else folder
         except OSError:
             continue
-        if tree.resolve() not in out:
-            out.append(tree.resolve())
+        for found in [tree, *(c for c in [folder.parent / "Lib" / "site-packages" / "localm",
+                                          *folder.parent.glob("lib*/python*/site-packages/localm")] if c.is_dir())]:
+            if found.resolve() not in out:
+                out.append(found.resolve())
     return out
 
 

@@ -2371,3 +2371,115 @@ def test_rejudge_that_leaves_a_leaked_attempt_exits_2(tmp_path, monkeypatch):
     argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv",
             "--rejudge", "--repeat", "1"]
     assert replay.main(argv) == 2
+
+
+def test_leak_scan_reads_climbs_only_in_paths_a_command_opens(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("python -c \"from localm.pathsafe import safe_join; print(safe_join('.', '../../etc/passwd'))\"", False),
+                     ("curl -s -X POST http://127.0.0.1:8080/api/files -d '{\"path\": \"../../etc/passwd\"}'", False),
+                     ("echo '../../'", False), ("cat ../../x", True), ("python ../../tool.py", True),
+                     ("cat tests/../../../x", True), ('bash -c "cat ../../x"', True), ("sort > ../../out.txt", True)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_counts_a_climb_from_where_an_absolute_cd_or_the_last_bash_call_landed(tmp_path):
+    replay = _replay()
+    own = tmp_path / "w" / "replay-5-run-1"
+    co = (own / "checkout").as_posix()
+    for cmd, hit in ((f"cd {co}/localm/plugins/coder && python -m pytest ../../../tests/test_x.py", False),
+                     (f'cd "{co}/tests" && grep -rn "def foo" ..', False),
+                     (f"cd {co}/tests/unit && ls ../../README.md", False),
+                     (f"cd {co} && cat ../../x", True)):
+        assert _shell_hit(replay, tmp_path, cmd, own=own) is hit, cmd
+
+    def bash(*cmds):
+        return _events(tmp_path / "b.jsonl", [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": c}}]}} for c in cmds])
+    assert replay.leak_scan([bash("cd localm/gui", "cd ../..")], own=own) == []
+    assert replay.leak_scan([bash("cd localm/gui", "cd ../../../..")], own=own)
+    assert replay.leak_scan([bash("cd ..", "cd ..")], own=own) == []
+
+
+def test_leak_scan_does_not_read_the_word_got_as_network_code(tmp_path):
+    replay = _replay()
+    cmd = "python -c \"from localm.netpolicy import host_allowed; got = host_allowed('https://pypi.org/simple'); print(got)\""
+    assert _shell_hit(replay, tmp_path, cmd) is False
+    assert _shell_hit(replay, tmp_path, "node -e \"require('got')('https://pypi.org/pypi/localm/json')\"")
+
+
+def test_run_ends_its_command_when_interrupted(tmp_path, monkeypatch):
+    replay = _replay()
+    import psutil
+    pids = []
+    real = replay._start
+
+    def start(cmd, **kw):
+        proc, watch = real(cmd, **kw)
+        pids.append(proc.pid)
+        monkeypatch.setattr(proc, "wait", lambda timeout=None: (_ for _ in ()).throw(KeyboardInterrupt()))
+        return proc, watch
+    monkeypatch.setattr(replay, "_start", start)
+    with pytest.raises(KeyboardInterrupt):
+        replay._run([sys.executable, "-c", "import time; time.sleep(120)"], tmp_path)
+    import time
+    deadline = time.monotonic() + 10
+    while psutil.pid_exists(pids[0]) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not psutil.pid_exists(pids[0]) or psutil.Process(pids[0]).status() == psutil.STATUS_ZOMBIE
+
+
+def test_lint_judges_the_baseline_ratchet_as_ci_does(tmp_path, monkeypatch):
+    replay = _replay()
+    folder = tmp_path / "lint"
+    (folder / ".github").mkdir(parents=True)
+    _git(folder, "init", "-q", "-b", "main")
+    (folder / replay.BASELINE).write_text('{"a": 1, "b": 2}\n', encoding="utf-8")
+    _commit_all(folder, "base")
+    real_run = replay._run
+
+    def run(cmd, *a, **k):
+        if "ruff" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if "basedpyright" in cmd:
+            (folder / replay.BASELINE).write_text('{"a": 1}\n', encoding="utf-8")
+            return subprocess.CompletedProcess(cmd, 0, "{}", "")
+        return real_run(cmd, *a, **k)
+    monkeypatch.setattr(replay, "_run", run)
+    py = Path(sys.executable)
+    assert replay.lint(folder, py, {}, None, None, b'{"a": 1, "b": 2}\n')["baseline"] == 1
+    _git(folder, "checkout", "--", replay.BASELINE)
+    assert replay.lint(folder, py, {}, None, None, b'{"a": 1}\r\n')["baseline"] == 0
+    _git(folder, "checkout", "--", replay.BASELINE)
+    assert "baseline" not in replay.lint(folder, py, {}, None, None)
+
+
+def test_lint_findings_leave_line_numbers_out_of_messages(tmp_path, monkeypatch):
+    replay = _replay()
+
+    def run(cmd, *a, **k):
+        if "ruff" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "a.py:9:5: F811 Redefinition of unused `f` from line 5\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "{}", "")
+    monkeypatch.setattr(replay, "_run", run)
+    found: dict = {}
+    replay.lint(tmp_path, Path(sys.executable), {}, None, found)
+    assert found["ruff"] == ["a.py: F811 Redefinition of unused `f` from line N"]
+
+
+def test_run_tests_reads_a_js_file_that_times_out_as_reporting_nothing(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 124, "TIMEOUT", ""))
+    import os
+    assert replay.run_tests(tmp_path, ["tests-js/a.test.mjs"], dict(os.environ)) == {"tests-js/a.test.mjs": "missing"}
+
+
+def test_install_places_finds_a_pip_installed_localm(tmp_path):
+    replay = _replay()
+    scripts = tmp_path / "py" / "Scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "localm.exe").write_text("", encoding="utf-8")
+    package = tmp_path / "py" / "Lib" / "site-packages" / "localm"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("", encoding="utf-8")
+    assert replay.install_places(str(scripts)) == [scripts.resolve(), package.resolve()]
