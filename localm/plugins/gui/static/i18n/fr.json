@@ -2545,7 +2545,7 @@
   "settings.field.ragRerankModel.label": "Modèle de reranking",
   "settings.field.reloadLlmAfterImagine.help": "Libère la VRAM du modèle média et recharge le modèle de chat après une génération. Désactivez-le si vous en enchaînez beaucoup.",
   "settings.field.reloadLlmAfterImagine.label": "Recharger le modèle de chat après génération",
-  "settings.field.repeatPenalty.help": "Force avec laquelle décourager la réutilisation de tokens. 1.0 = aucune pénalité ; plus haut réduit les boucles.",
+  "settings.field.repeatPenalty.help": "Force avec laquelle décourager la réutilisation de tokens. 1.0 = aucune pénalité ; plus haut réduit les boucles. Tant que la valeur par défaut s'applique, les requêtes API avec des outils ou vers un modèle de code utilisent 1.0.",
   "settings.field.repeatPenalty.label": "Pénalité de répétition",
   "settings.field.requireAuth.help": "Fermeture sûre : si toutes les clés API sont supprimées par la suite, refuse les requêtes au lieu de fonctionner ouvert. Activable uniquement tant qu'une clé existe. Exposer localm sur un réseau exige de toute façon une clé forte.",
   "settings.field.requireAuth.label": "Exiger une clé API",

@@ -57,9 +57,13 @@ def request_repeat_penalty(requested: Optional[float], engine, *,
     case."""
     if requested is not None:
         return requested
-    if not tools and not is_code_model(engine_model_id(engine)):
+    model_id = engine_model_id(engine)
+    if not tools and not is_code_model(model_id):
         return None
     from localm.config import DEFAULT_CONFIG, load_config
     if load_config().get("repeat_penalty") != DEFAULT_CONFIG["repeat_penalty"]:
         return None
+    from localm.debuglog import logger
+    logger.debug("repeat_penalty %s for a coding request (%s)", CODE_REPEAT_PENALTY,
+                 "it carries tools" if tools else f"code model {model_id!r}")
     return CODE_REPEAT_PENALTY

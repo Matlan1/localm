@@ -2132,7 +2132,7 @@ export const I18N_EN = {
   "settings.field.topK.label": "Top-k",
   "settings.field.topK.help": "Consider only the k most likely tokens at each step. 0 turns it off.",
   "settings.field.repeatPenalty.label": "Repeat penalty",
-  "settings.field.repeatPenalty.help": "How strongly to discourage reusing tokens. 1.0 is no penalty; higher reduces loops.",
+  "settings.field.repeatPenalty.help": "How strongly to discourage reusing tokens. 1.0 is no penalty; higher reduces loops. While this is at its default, API requests that carry tools or go to a code model use 1.0.",
   "settings.field.maxTokens.label": "Max tokens per reply",
   "settings.field.maxTokens.help": "Upper limit on tokens per reply, a runaway guard not a target. Thinking models need plenty of room. 0 = unlimited.",
   "settings.field.chatToolGrammar.label": "Grammar-constrain chat tool calls",
