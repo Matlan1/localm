@@ -69,9 +69,17 @@ if 8642 was busy - use the address it prints). Under the hood:
   the server needs. The CA is reused for those regenerations, so a device you trusted once stays trusted
   after your address changes.
 - The CA itself is replaced only when it cannot be reused: it is within 30 days
-  of its own expiry (it is issued for about 10 years), or `ca.crt`/`ca.key` are
-  missing or unreadable. The certificate is replaced together with it. localm mints a fresh CA in those cases, and every device that
-  trusted the old one has to repeat the trust step below.
+  of its own expiry (it is issued for about 10 years), or neither `ca.crt` nor
+  `ca.key` exists. The certificate is replaced together with it. localm mints a
+  fresh CA in those cases (the log says so when the old one expires), and every
+  device that trusted the old one has to repeat the trust step below.
+- A CA that localm cannot read, that is damaged, or of which only one file is
+  left is never replaced on its own: a network bind refuses to start and says
+  what is wrong. Restore `ca.crt` and `ca.key` from a backup, or give your user
+  account access to them when they cannot be read; to start over with a new CA
+  instead, move both files out of `<LOCALM_HOME>/tls/` (every device then trusts
+  the new one again). On Windows the `tls` folder is limited to your user
+  account, and a CA copied or restored into it is readable by that account.
 - If certificates ever get into a state you cannot explain, stop localm, delete
   `<LOCALM_HOME>/tls/`, and start it again. The CA and the certificate are both
   rebuilt from scratch, so every device has to trust the new CA afterwards.

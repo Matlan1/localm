@@ -980,10 +980,15 @@ _DOWNGRADE_DATA = ("config.json", "registry.json", "checkpoints", "memory", "plu
 def _backup_data_for_downgrade(new_version: str) -> Path:
     """Copy the data dir entries in ``_DOWNGRADE_DATA`` that exist to
     ``<data dir>/updates/data-before-<new_version>-<stamp>/`` and return that
-    directory. Raises :class:`~localm.bugreport.LocalmError` when a copy fails, so
-    the downgrade does not go ahead without it."""
+    directory. The directory is limited to the current user before anything is
+    copied into it (``restrict_file_perms``), so every copy is owner-only like
+    the credential files it copies.
+
+    Raises :class:`~localm.bugreport.LocalmError`, and removes the directory,
+    when it cannot be created or limited to the current user or a copy fails,
+    so the downgrade does not go ahead without it."""
     from localm.bugreport import LocalmError
-    from localm.config import home_dir
+    from localm.config import home_dir, restrict_file_perms
     home = home_dir()
     safe = "".join(c if c.isalnum() or c in ".-_" else "_" for c in new_version)[:40]
     dest = (_updates_dir() / f"data-before-{safe}-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -993,6 +998,12 @@ def _backup_data_for_downgrade(new_version: str) -> Path:
     except OSError as e:
         raise LocalmError("could not back up your data before the downgrade",
                           reason=f"{dest}: {e}") from None
+    if not restrict_file_perms(dest, mode=0o700):
+        shutil.rmtree(dest, ignore_errors=True)
+        raise LocalmError(
+            "could not back up your data before the downgrade",
+            reason=(f"{dest} could not be limited to your user account, and the backup "
+                    "would hold copies of your API keys and sign-in sessions"))
     try:
         for name in _DOWNGRADE_DATA:
             src = home / name

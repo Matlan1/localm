@@ -11,8 +11,10 @@ Installing the CA removes the browser's "not secure" warning and lets the PWA
 install. Because the CA is REUSED when the leaf is regenerated, a device trusted
 once stays trusted even if this machine's LAN IP later changes. That reuse is
 not unconditional: ``_load_or_make_ca`` mints a NEW CA when the old one is
-within its renewal window (the last 30 days) or past expiry, or its files are missing/unreadable, and every device
-then has to trust the new one.
+within its renewal window (the last 30 days) or past expiry, and every device
+then has to trust the new one. A CA that is unreadable, damaged or half
+missing is never replaced: ``ensure_cert`` raises ``CAUnusable``, whose message
+says how to recover.
 
 This is the same model as Caddy's ``tls internal`` and mkcert. The CA and leaf
 private keys are stored as unencrypted PEM under ``<LOCALM_HOME>/tls/`` (uvicorn
@@ -427,23 +429,77 @@ def _make_ca(home: Path):
     return cert, key
 
 
+class CAUnusable(RuntimeError):
+    """The persisted local CA exists but cannot be used: a file is unreadable,
+    damaged or missing from the pair, or the key does not match the
+    certificate. The message names the files and how to recover. Raised by
+    :func:`ensure_cert`, which never replaces such a CA on its own."""
+
+
+def _start_over_hint(d: Path) -> str:
+    return (f"To start over with a new CA instead, move ca.crt and ca.key out of {d} "
+            "and start localm again; every device that trusted the old CA must then "
+            "trust the new one (open https://<this computer>:<port>/localm-ca.crt "
+            "on each device).")
+
+
+def _damaged(d: Path, what: str) -> CAUnusable:
+    return CAUnusable(
+        f"the local CA in {d} is damaged ({what}). localm did not replace it: "
+        "devices that trust this CA would stop connecting with no explanation. "
+        "Restore ca.crt and ca.key from a backup and start localm again. "
+        + _start_over_hint(d))
+
+
 def _load_or_make_ca(home: Path):
-    """Reuse the persisted CA when present and outside its renewal window (more
-    than ``_RENEW_MARGIN_DAYS`` before its expiry), else mint a new one."""
+    """Return ``(ca_cert, ca_key)``: the persisted CA when it is outside its
+    renewal window (more than ``_RENEW_MARGIN_DAYS`` before its expiry), a new
+    CA when neither file exists or the persisted one is inside that window.
+
+    Raises :class:`CAUnusable`, and writes nothing, when either file cannot be
+    read, either is damaged, only one of the two exists, or the key does not
+    belong to the certificate."""
     from cryptography import x509
+    from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives import serialization
 
     cp, kp = ca_cert_path(home), _ca_key_path(home)
-    if cp.exists() and kp.exists():
-        try:
-            cert = x509.load_pem_x509_certificate(cp.read_bytes())
-            key = serialization.load_pem_private_key(kp.read_bytes(), password=None)
-            if cert.not_valid_after_utc - timedelta(days=_RENEW_MARGIN_DAYS) > _now():
-                return cert, key
-        except Exception:
-            # The files exist but are corrupt or unreadable: mint a fresh CA
-            # rather than serve a broken one. The missing case is the other branch.
-            pass
+    d = tls_dir(home)
+    have_cert, have_key = cp.exists(), kp.exists()
+    if not have_cert and not have_key:
+        return _make_ca(home)
+    if not (have_cert and have_key):
+        missing = kp if have_cert else cp
+        raise _damaged(d, f"{missing.name} is missing")
+    try:
+        cert_bytes = cp.read_bytes()
+        key_bytes = kp.read_bytes()
+    except OSError as e:
+        where = e.filename or d
+        raise CAUnusable(
+            f"localm cannot read its local CA ({e.strerror or e}: {where}). "
+            f"Give this user account access to {d} and the files in it (on Windows: "
+            "the folder's Properties > Security; elsewhere: chown/chmod), then start "
+            "localm again. " + _start_over_hint(d)) from e
+    try:
+        cert = x509.load_pem_x509_certificate(cert_bytes)
+    except ValueError as e:
+        raise _damaged(d, f"ca.crt is not a readable certificate: {e}") from e
+    try:
+        key = serialization.load_pem_private_key(key_bytes, password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as e:
+        raise _damaged(d, f"ca.key is not a readable private key: {e}") from e
+    spki = serialization.PublicFormat.SubjectPublicKeyInfo
+    der = serialization.Encoding.DER
+    if key.public_key().public_bytes(der, spki) != cert.public_key().public_bytes(der, spki):
+        raise _damaged(d, "ca.key does not belong to ca.crt")
+    if cert.not_valid_after_utc - timedelta(days=_RENEW_MARGIN_DAYS) > _now():
+        return cert, key
+    logger.warning(
+        "the local CA in %s expires on %s, so localm made a new one; every device "
+        "that trusted the old CA must trust the new one (open "
+        "https://<this computer>:<port>/localm-ca.crt on each device)",
+        d, cert.not_valid_after_utc.date().isoformat())
     return _make_ca(home)
 
 
@@ -605,9 +661,12 @@ def ensure_cert(
     normally reusing the CA so a device that trusted localm once stays trusted.
 
     The CA survives an ordinary leaf regeneration, but NOT unconditionally:
-    ``_load_or_make_ca`` reuses it only outside its renewal window and while its files are
-    readable, and mints a fresh one otherwise. A new CA means every device
-    repeats the one-time trust step.
+    ``_load_or_make_ca`` reuses it only outside its renewal window and mints a
+    fresh one inside it. A new CA means every device repeats the one-time trust
+    step.
+
+    Raises :class:`CAUnusable` when the persisted CA cannot be read, is
+    damaged, or is half missing; nothing in ``<home>/tls`` is replaced then.
     """
     home = Path(home)
     _lock_down_dir(tls_dir(home))

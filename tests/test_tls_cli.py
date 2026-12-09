@@ -26,6 +26,27 @@ def test_network_bind_generates_cert():
     assert os.path.isfile(cert) and os.path.isfile(key)
 
 
+def test_a_damaged_ca_refuses_the_network_bind_and_says_how_to_recover(capsys):
+    """The serve path exits 2 with the CA message on the console, and the
+    damaged file is still there."""
+    from localm import tls
+    from localm.cli._core import _setup_tls_or_exit
+    from localm.config import home_dir
+    _resolve_tls("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+    home = home_dir()
+    tls._leaf_cert_path(home).unlink()
+    tls.ca_cert_path(home).write_text("not a certificate", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as info:
+        _setup_tls_or_exit("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+
+    assert info.value.code == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert "the local CA in" in out and "is damaged" in out
+    assert "Restore ca.crt and ca.key from a backup" in out
+    assert tls.ca_cert_path(home).read_text(encoding="utf-8") == "not a certificate"
+
+
 def test_no_tls_forces_plain_http_even_on_network_bind():
     assert _resolve_tls("0.0.0.0", no_tls=True, tls_cert=None, tls_key=None) == (None, None)
 

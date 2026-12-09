@@ -39,3 +39,24 @@ def token_user_name() -> str:
         return name.value
     finally:
         kernel32.LocalFree(psid)
+
+
+def aces(path) -> list:
+    """The access entries ``icacls`` lists for *path*, each as
+    ``DOMAIN\\name:(flags)``. Windows only."""
+    import subprocess
+
+    out = subprocess.run(["icacls", str(path)], capture_output=True, check=False,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    text = out.stdout.decode("utf-8", "replace").replace(str(path), "")
+    return [ln.strip() for ln in text.splitlines()
+            if ln.strip() and ":" in ln and "processed" not in ln]
+
+
+def only_token_user(path) -> bool:
+    """True when *path* has at least one access entry and every entry names the
+    process token's user. Windows only."""
+    user = token_user_name().lower()
+    entries = aces(path)
+    return bool(entries) and all(
+        e.split(":", 1)[0].rsplit("\\", 1)[-1].lower() == user for e in entries)

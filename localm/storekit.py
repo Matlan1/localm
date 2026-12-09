@@ -178,6 +178,12 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
     directory removes POSIX traversal (x), so every file inside becomes
     unreachable by path even though it still lists in a directory scan.
 
+    On Windows a DIRECTORY's grant carries ``(OI)(CI)``, so the user's entry is
+    inherited by every file and folder in it: those already there and those
+    created, copied or restored into it later. Its contents lose the entries
+    they inherited from above the directory and keep the user's inherited one.
+    See test_dir_lock_down_keeps_contents_readable_by_the_owner.
+
     On Windows ``os.replace`` carries the source's ACL onto the destination,
     overwriting the destination's inherited one, and POSIX rename likewise
     carries the source's mode. So a caller doing the atomic temp+replace dance
@@ -209,8 +215,9 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
                 return False
             # Runs icacls without a console of its own, also when the caller has none.
             # See test_restrict_file_perms_runs_icacls_without_a_console.
+            grant = f"*{sid}:(OI)(CI)F" if Path(path).is_dir() else f"*{sid}:F"
             r = subprocess.run(
-                [icacls, str(path), "/inheritance:r", "/grant:r", f"*{sid}:F"],
+                [icacls, str(path), "/inheritance:r", "/grant:r", grant],
                 capture_output=True, check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if r.returncode != 0:

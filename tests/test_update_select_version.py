@@ -9,6 +9,7 @@ import base64
 import importlib.util
 import io
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -179,6 +180,57 @@ def test_downgrade_backup_covers_keys_sessions_jobs_and_rag(env):
     for rel in ("auth.json", "auth.kdf.json", "sessions.json",
                 "jobs/jobs.json", "rag/coll/chunks.json"):
         assert (dest / rel).is_file(), rel
+
+
+def _owner_only(path: Path) -> bool:
+    if sys.platform == "win32":
+        from tests._win_acl import only_token_user
+        return only_token_user(path)
+    import stat
+    return stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+
+
+def test_downgrade_backup_of_secrets_stays_owner_only(env):
+    """The copies of the credential stores are as private as the originals,
+    and the backup folder itself is limited to the owner."""
+    from localm import storekit
+    home, _inst = env
+    for name in ("auth.json", "auth.kdf.json", "sessions.json"):
+        (home / name).write_text("[]", encoding="utf-8")
+        assert storekit.restrict_file_perms(home / name) is True
+    (home / "jobs").mkdir()
+    (home / "jobs" / "jobs.json").write_text("{}", encoding="utf-8")
+    assert storekit.restrict_file_perms(home / "jobs" / "jobs.json") is True
+
+    dest = updater._backup_data_for_downgrade("0.2.0")
+
+    assert _owner_only(dest)
+    if sys.platform != "win32":
+        import stat
+        assert stat.S_IMODE(dest.stat().st_mode) == 0o700
+    for rel in ("auth.json", "auth.kdf.json", "sessions.json", "jobs/jobs.json"):
+        assert _owner_only(dest / rel), rel
+
+
+def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch):
+    """A backup folder that cannot be limited to the owner is removed before
+    anything is copied, and the downgrade is refused with the reason."""
+    import localm.config
+    home, _inst = env
+    (home / "auth.json").write_text("[]", encoding="utf-8")
+    seen = []
+
+    def refuse(path, *, mode=0o600):
+        seen.append((Path(path), sorted(p.name for p in Path(path).iterdir())))
+        return False
+
+    monkeypatch.setattr(localm.config, "restrict_file_perms", refuse)
+    with pytest.raises(LocalmError) as info:
+        updater._backup_data_for_downgrade("0.2.0")
+
+    assert "could not be limited to your user account" in str(info.value.reason)
+    assert len(seen) == 1 and seen[0][1] == []
+    assert _data_backups(home) == []
 
 
 # ------------------------- a selected install ------------------------------

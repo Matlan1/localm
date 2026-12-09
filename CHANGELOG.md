@@ -29,6 +29,13 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - An edit of a large file with many repeated lines reports its changed lines at once; on a 25,000-line file this took 15 seconds for a one-line edit and more than 10 minutes for an edit of many lines.
 - A job log in the GUI (a Knowledge add, a model download) no longer loses or repeats lines when its connection drops and reconnects during a long job. Each job event now carries a number (`seq` on `GET /api/jobs/{id}/events`), a reconnect resumes after the last one received (`?after=<seq>`), and lines the server no longer kept are shown as a count instead of disappearing.
 - Adding a folder to a Knowledge collection no longer walks into program runtime folders (localm's llama.cpp runtime, the `runtimes` folder of a localm data directory, a Python environment's `site-packages`); each one is named once in the add's skipped list. The tool folders it leaves out (`.git`, `node_modules`, `__pycache__`, `build` and the like) are now counted there too, and a folder you pick inside one named like them (for example `work\build\project`) is indexed instead of being dropped without a word.
+- Ctrl+C at a setup question stops setup (`setup.bat` and `setup.sh`) with a message saying so, instead of taking the question's default and going on installing. On Windows, answering N at "Terminate batch job (Y/N)?" also stops setup at that question.
+
+### Security
+
+- On Windows, a network bind no longer refuses to start with "Permission denied" after a CA was copied or restored into the data folder's `tls` folder. Limiting that folder to your user account left the files inside it with no access at all; they now keep access for your account, and only for it.
+- A damaged, unreadable or half-missing TLS CA is no longer replaced without a word, which left every device that trusted the old CA failing with no explanation. A network bind now refuses to start, names what is wrong, and says how to recover: restore the CA from a backup, give your account access to it, or move it away to get a new CA that every device then trusts again.
+- The copies of `auth.json`, `sessions.json`, jobs and settings that localm makes before a downgrade (`updates/data-before-*`) are limited to your user account like the originals, on Windows and elsewhere. Before, other accounts on the computer could read them on Windows. When the backup cannot be limited, the downgrade does not go ahead.
 
 ## [0.3.5] - 2026-12-03
 

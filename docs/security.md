@@ -498,7 +498,11 @@ and search snippets are untrusted input to the model, and
   addresses shown on the phone-pairing card - not the certificate's SANs.
 - **Regeneration.** The leaf is regenerated when it no longer covers a required
   name or address, nears expiry (about 30 days before), or no longer chains to
-  the CA on disk.
+  the CA on disk. A CA that cannot be read, is damaged, is half missing or whose
+  key does not match its certificate is never replaced on its own: the network
+  bind refuses to start and names the problem and how to recover, since a
+  silently replaced CA leaves every device that trusted the old one failing
+  with no explanation.
 - **Key file permissions.** The CA and leaf private keys are written 0600 from
   the moment they exist (on Windows, where a file mode sets no ACL, they are
   created inside the already-restricted `tls` folder), then restricted to the current user: `chmod` on
@@ -552,7 +556,10 @@ update`, or the GUI "Update now" button). The client is signature-verifying:
   confirmed (matched by its SHA-256). A build that does not verify never changes the
   keys in use. Over HTTP this needs the `admin` scope. Before a downgrade, localm
   copies your settings, model registry, coder sessions, memory and plugins to
-  `updates/data-before-<version>-<date>-<time>-<8 hex>/` in the data directory. An older build
+  `updates/data-before-<version>-<date>-<time>-<8 hex>/` in the data directory. That
+  folder is limited to your user account before anything is copied into it, so the
+  copies of the key store and sign-in sessions are as private as the originals; when
+  it cannot be limited, the downgrade does not go ahead. An older build
   installed this way keeps the keys in use: a release from before 0.3.2 gets this
   build's signature check alongside it, so it can still verify and install newer
   releases and refuses the retired keys, and a release that would look `uv` up on PATH for a dependency update

@@ -91,9 +91,8 @@ echo    [1] Install again / repair - your chats, settings and models are kept
 echo    [2] Uninstall              - remove LocaLM from this computer
 echo    [3] Cancel
 set "EXPICK="
-call :flush
 rem SETUP-Q: existing-install
-set /p "EXPICK=  Pick 1, 2 or 3 [1]: "
+set "ASKQ=  Pick 1, 2 or 3 [1]: " & call :ask EXPICK
 if not defined EXPICK set "EXPICK=1"
 call :check_pick EXPICK 3 || goto ask_existing
 if "%EXPICK%"=="2" goto uninstall
@@ -112,9 +111,8 @@ echo.
 call :find_running show
 echo.
 set "STOPRUN="
-call :flush
 rem SETUP-Q: running-localm
-set /p "STOPRUN=  Stop them and go on? [Y/n]: "
+set "ASKQ=  Stop them and go on? [Y/n]: " & call :ask STOPRUN
 if not defined STOPRUN set "STOPRUN=Y"
 if /i "!STOPRUN:~0,1!"=="N" (
     echo  Nothing changed. Close them, then run setup again.
@@ -193,9 +191,8 @@ echo  Keep localm's Python tooling ^(uv itself, its runtime, and downloads^) ins
 echo    [1] Portable - everything in this folder (self-contained; re-downloads per clone)
 echo    [2] Shared   - reuse/install uv at its normal per-user location (faster; lives in your user profile; a new install adds it to your user PATH)
 set "STOREPICK="
-call :flush
 rem SETUP-Q: tooling-store
-set /p "STOREPICK=  Pick 1 or 2 [1]: "
+set "ASKQ=  Pick 1 or 2 [1]: " & call :ask STOREPICK
 if not defined STOREPICK set "STOREPICK=1"
 call :check_pick STOREPICK 2 || goto ask_store
 set "CONTAINED=0"
@@ -253,9 +250,8 @@ if exist ".uv\uv.exe" (
 :uv_missing
 echo  [^^!] uv (the Python package manager localm builds on) is not installed.
 set "GETUV="
-call :flush
 rem SETUP-Q: uv-install
-set /p "GETUV=  Install it now with Astral's official installer? [Y/n]: "
+set "ASKQ=  Install it now with Astral's official installer? [Y/n]: " & call :ask GETUV
 if not defined GETUV set "GETUV=Y"
 if /i "!GETUV:~0,1!"=="N" goto uv_manual
 
@@ -403,9 +399,8 @@ echo.
 set "REPLACEVENV="
 set "VENVKIND=Foreign"
 if "%OURS%"=="1" set "VENVKIND=LocaLM"
-call :flush
 rem SETUP-Q: replace-venv
-set /p "REPLACEVENV=  !VENVKIND! .venv found. Replace it? [y/N]: "
+set "ASKQ=  !VENVKIND! .venv found. Replace it? [y/N]: " & call :ask REPLACEVENV
 if not defined REPLACEVENV set "REPLACEVENV=N"
 if /i not "!REPLACEVENV:~0,1!"=="Y" (
     echo  Keeping existing .venv.
@@ -484,9 +479,8 @@ if "!VENVLOCKISH!"=="1" (
         for /f "usebackq tokens=1,2 delims=|" %%a in ("%STMP%\localm_lockers.txt") do echo    - PID %%a  %%b
         echo.
         set "STOPPICK="
-        call :flush
         rem SETUP-Q: venv-lockers
-        set /p "STOPPICK=  Stop them and retry now? [Y/n]: "
+        set "ASKQ=  Stop them and retry now? [Y/n]: " & call :ask STOPPICK
         if not defined STOPPICK set "STOPPICK=Y"
         if /i not "!STOPPICK:~0,1!"=="N" (
             for /f "usebackq tokens=1,2 delims=|" %%a in ("%STMP%\localm_lockers.txt") do taskkill /PID %%a /T /F >nul 2>nul
@@ -535,9 +529,8 @@ if "!VENVREASON!"=="lockers_declined" (
 )
 echo.
 set "RETRYPICK="
-call :flush
 rem SETUP-Q: venv-retry
-set /p "RETRYPICK=  Try again? [Y/n]: "
+set "ASKQ=  Try again? [Y/n]: " & call :ask RETRYPICK
 if not defined RETRYPICK set "RETRYPICK=Y"
 if /i "!RETRYPICK:~0,1!"=="N" (
     echo  Setup aborted. Install Python %PYVER% if it is missing, or close processes and try again.
@@ -574,9 +567,8 @@ echo.
 echo  LocaLM's data for this folder is in:
 .venv\Scripts\python -m localm.install_manifest current-data --root .
 set "KEEPDATA="
-call :flush
 rem SETUP-Q: keep-data
-set /p "KEEPDATA=  Keep using it? [Y/n]: "
+set "ASKQ=  Keep using it? [Y/n]: " & call :ask KEEPDATA
 if not defined KEEPDATA set "KEEPDATA=Y"
 if /i "!KEEPDATA:~0,1!"=="N" goto choose_data_folder
 .venv\Scripts\python -m localm.install_manifest prepare-data --root . --keep-current
@@ -591,9 +583,8 @@ echo      connected, or a network folder that is offline).
 echo    [1] Stop setup - connect it, then run setup again
 echo    [2] Choose a different data folder now
 set "MISSPICK="
-call :flush
 rem SETUP-Q: data-offline
-set /p "MISSPICK=  Pick 1 or 2 [1]: "
+set "ASKQ=  Pick 1 or 2 [1]: " & call :ask MISSPICK
 if not defined MISSPICK set "MISSPICK=1"
 call :check_pick MISSPICK 2 || goto data_folder_unavailable
 if "%MISSPICK%"=="2" goto choose_data_folder
@@ -611,9 +602,8 @@ rem  keypress, so the user's habitual confirming Enter used to leak into the cus
 rem  path's set /p below and be read as an empty path (SETUP-2). With set /p the
 rem  Enter belongs to THIS prompt, so the path prompt starts clean.
 set "DATAPICK="
-call :flush
 rem SETUP-Q: data-folder
-set /p "DATAPICK=  Pick 1 or 2 [1]: "
+set "ASKQ=  Pick 1 or 2 [1]: " & call :ask DATAPICK
 if not defined DATAPICK set "DATAPICK=1"
 call :check_pick DATAPICK 2 || goto choose_data_folder
 rem  Single-line `if ... call` into goto/label subroutines (defined at the end):
@@ -642,9 +632,8 @@ echo  Open localm's GUI as its own app window, or in your browser?
 echo    [1] Browser    - opens in your default browser (no extra install)
 echo    [2] App window - its own window, no browser tab (installs localm[desktop])
 set "WPICK="
-call :flush
 rem SETUP-Q: window-mode
-set /p "WPICK=  Pick 1 or 2 [1]: "
+set "ASKQ=  Pick 1 or 2 [1]: " & call :ask WPICK
 if not defined WPICK set "WPICK=1"
 call :check_pick WPICK 2 || goto ask_window
 rem  The pip extras come from localm.setup_spec, the list every setup variant installs.
@@ -745,9 +734,8 @@ rem  sizeable GPU runtime by default even for someone who wants CPU only.
 rem  Downgrades the DEFAULT the menu offers; cpu is still in the menu regardless.
 if /i not "%REC%"=="cpu" (
     set "GPUUSE="
-    call :flush
     rem SETUP-Q: gpu-use
-    set /p "GPUUSE=  GPU acceleration looks available (%VENDOR%). Use it? [Y/n] (n = CPU only): "
+    set "ASKQ=  GPU acceleration looks available (%VENDOR%). Use it? [Y/n] (n = CPU only): " & call :ask GPUUSE
     if not defined GPUUSE set "GPUUSE=Y"
     if /i "!GPUUSE:~0,1!"=="N" set "REC=cpu"
 )
@@ -770,9 +758,8 @@ echo  Native inference runtime ^(llama.cpp^) - press Enter to accept the recomme
 for /l %%i in (1,1,!BMAX!) do if defined BKEY_%%i echo    [%%i] !BLBL_%%i!
 echo    ^(your pick is load-tested; a failure offers Vulkan, never a silent swap^)
 set "BSEL="
-call :flush
 rem SETUP-Q: backend
-set /p "BSEL=  Pick 1-!BMAX! [1]: "
+set "ASKQ=  Pick 1-!BMAX! [1]: " & call :ask BSEL
 if not defined BSEL set "BSEL=1"
 call :check_pick BSEL !BMAX! || goto ask_backend
 set "BNUM=1"
@@ -844,9 +831,8 @@ rem  report offer.
 echo.
 if /i "%BACKEND%"=="own" (
     set "LLAMABUILD="
-    call :flush
     rem SETUP-Q: own-build-dir
-    set /p "LLAMABUILD=  Path to your llama.cpp build dir with llama.dll (blank = skip): "
+    set "ASKQ=  Path to your llama.cpp build dir with llama.dll (blank = skip): " & call :ask LLAMABUILD
     if not "!LLAMABUILD!"=="" (
         .venv\Scripts\localm setup-llama --from "!LLAMABUILD!" --force
         if "!errorlevel!"=="3" (
@@ -899,9 +885,8 @@ echo    [2] Straight to the GUI - skips that menu, opens %WINMODE%
 echo    [3] No shortcut
 rem  set /p for a consistent "type a number then Enter" across every menu.
 set "SCPICK="
-call :flush
 rem SETUP-Q: shortcut
-set /p "SCPICK=  Pick 1, 2 or 3 [1]: "
+set "ASKQ=  Pick 1, 2 or 3 [1]: " & call :ask SCPICK
 if not defined SCPICK set "SCPICK=1"
 if /i "%SCPICK:~0,1%"=="Y" set "SCPICK=1" & echo  ^(y taken as [1]^)
 call :check_pick SCPICK 3 || goto ask_shortcut
@@ -964,9 +949,8 @@ rem  uninstaller. Default No - the CLI already works via .venv\Scripts\localm.
 echo.
 echo  Make 'localm' runnable from any terminal? (adds .\bin to your PATH)
 set "GLOBALPICK="
-call :flush
 rem SETUP-Q: global-command
-set /p "GLOBALPICK=  [y/N]: "
+set "ASKQ=  [y/N]: " & call :ask GLOBALPICK
 if not defined GLOBALPICK set "GLOBALPICK=N"
 set "PATHDIR="
 set "CMDSHIM="
@@ -1074,9 +1058,8 @@ echo.
 echo  Your saved data - chats, settings, downloaded models, generated images -
 echo  is kept unless you choose to delete it now.
 set "DELDATA="
-call :flush
 rem SETUP-Q: uninstall-data
-set /p "DELDATA=  Also delete your saved data? [y/N]: "
+set "ASKQ=  Also delete your saved data? [y/N]: " & call :ask DELDATA
 if not defined DELDATA set "DELDATA=N"
 if /i not "!DELDATA:~0,1!"=="Y" goto uninstall_confirm
 set "PFLAG=--purge-data"
@@ -1087,9 +1070,8 @@ if not "!UNRC!"=="0" if not "!UNRC!"=="2" goto uninstall_stop
 :uninstall_confirm
 echo.
 set "GOON="
-call :flush
 rem SETUP-Q: uninstall-confirm
-set /p "GOON=  Uninstall LocaLM now? [y/N]: "
+set "ASKQ=  Uninstall LocaLM now? [y/N]: " & call :ask GOON
 if not defined GOON set "GOON=N"
 if /i "!GOON:~0,1!"=="Y" goto uninstall_go
 echo  Nothing changed.
@@ -1128,9 +1110,8 @@ echo      folders here can be removed: .venv .python .cache .uv
 echo      Run setup.bat again once Python is back to remove the rest.
 if "%UNYES%"=="1" goto uninstall_nopython_go
 set "GOON="
-call :flush
 rem SETUP-Q: uninstall-no-python
-set /p "GOON=  Remove those folders now? [y/N]: "
+set "ASKQ=  Remove those folders now? [y/N]: " & call :ask GOON
 if not defined GOON set "GOON=N"
 if /i "!GOON:~0,1!"=="Y" goto uninstall_nopython_go
 echo  Nothing changed.
@@ -1233,9 +1214,8 @@ echo      No model can load until this is fixed. Retry any time with:
 echo        !PFHINT!
 echo.
 set "RTCONT="
-call :flush
 rem SETUP-Q: runtime-failed
-set /p "RTCONT=  Continue the rest of setup without a working runtime? [Y/n]: "
+set "ASKQ=  Continue the rest of setup without a working runtime? [Y/n]: " & call :ask RTCONT
 if not defined RTCONT set "RTCONT=Y"
 if /i "!RTCONT:~0,1!"=="N" goto provision_abort
 call :offer_report "localm setup-llama failed" "!PFDETAIL! (continuing setup without a runtime)"
@@ -1413,6 +1393,57 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $Host.UI.RawUI.Flu
 goto :eof
 
 rem ===========================================================================
+rem  :ask VAR - show the text in ASKQ and read one line into VAR (VAR is left
+rem  undefined when the answer is empty). The console's type-ahead is emptied
+rem  first. PowerShell's Read-Host reads the line: it ends on Ctrl+C, and then
+rem  :ask_stopped ends setup (cmd may first ask "Terminate batch job (Y/N)?",
+rem  where Y ends setup at once). The answer comes back through
+rem  .localm-setup-tmp\answer.txt in UTF-8, read with code page 65001 and the
+rem  console's code page restored after. When input is not a console, or
+rem  PowerShell cannot run or cannot write the answer, the line is read with
+rem  set /p instead. See test_ctrl_c_at_a_question_stops_setup.
+rem ===========================================================================
+:ask
+set "%~1="
+set "ASKMADE="
+if not exist ".localm-setup-tmp\" (
+    mkdir ".localm-setup-tmp" >nul 2>nul
+    set "ASKMADE=1"
+)
+set "ASKF=.localm-setup-tmp\answer.txt"
+del "%ASKF%" "%ASKF%.wait" "%ASKF%.cp" >nul 2>nul
+powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([Console]::IsInputRedirected) { exit 3 }; try { $Host.UI.RawUI.FlushInputBuffer() } catch { }; $w = $env:ASKF + '.wait'; try { [IO.File]::WriteAllText($env:ASKF + '.cp', [string][Console]::OutputEncoding.CodePage); [IO.File]::WriteAllText($w, '') } catch { exit 4 }; Write-Host -NoNewline $env:ASKQ; try { $a = Read-Host } catch { Remove-Item -LiteralPath $w -ErrorAction SilentlyContinue; exit 4 }; try { [IO.File]::WriteAllText($env:ASKF, $a, (New-Object Text.UTF8Encoding $false)) } catch { Remove-Item -LiteralPath $w -ErrorAction SilentlyContinue; exit 4 }; Remove-Item -LiteralPath $w; exit 0"
+if exist "%ASKF%" goto :ask_read
+if exist "%ASKF%.wait" goto :ask_stopped
+call :ask_cleanup
+call :flush
+set /p "%~1=%ASKQ%"
+goto :eof
+:ask_read
+set "ASKCP="
+if exist "%ASKF%.cp" set /p "ASKCP=" <"%ASKF%.cp"
+if defined ASKCP chcp 65001 >nul
+set /p "%~1=" <"%ASKF%"
+if defined ASKCP chcp %ASKCP% >nul
+call :ask_cleanup
+goto :eof
+:ask_cleanup
+del "%ASKF%" "%ASKF%.wait" "%ASKF%.cp" >nul 2>nul
+if defined ASKMADE rd ".localm-setup-tmp" >nul 2>nul
+goto :eof
+rem  :ask_stopped ends every batch level at once: the empty () in :ask_halt is
+rem  a syntax error, which stops batch processing however deep the CALLs are.
+:ask_stopped
+call :ask_cleanup
+echo.
+echo  Setup stopped: Ctrl+C was pressed at a question. Nothing more was changed.
+echo  Run setup.bat again when you are ready.
+pause
+call :ask_halt 2>nul
+:ask_halt
+()
+
+rem ===========================================================================
 rem  :offer_report "summary" "detail" - offer to file a bug report for a setup
 rem  failure via the standalone reporter (report-issue.bat), which works even
 rem  though setup did not finish (it needs no working install). Returns so the
@@ -1423,9 +1454,8 @@ rem ===========================================================================
 if not exist "%~dp0report-issue.bat" goto :eof
 echo.
 set "DOREP="
-call :flush
 rem SETUP-Q: report-problem
-set /p "DOREP=  Report this problem to the maintainer (no GitHub account needed)? [Y/n]: "
+set "ASKQ=  Report this problem to the maintainer (no GitHub account needed)? [Y/n]: " & call :ask DOREP
 if not defined DOREP set "DOREP=Y"
 if /i "!DOREP:~0,1!"=="N" goto :eof
 call "%~dp0report-issue.bat" --summary "%~1" --detail "%~2"
@@ -1443,14 +1473,12 @@ rem  it; a path it refuses (relative, a file) is asked again. Blank = .\home.
 rem ===========================================================================
 :do_custom_home
 set "CUSTOMHOME="
-call :flush
 rem SETUP-Q: data-folder
-set /p "CUSTOMHOME=  Enter the data directory path, or leave blank for the portable .\home: "
+set "ASKQ=  Enter the data directory path, or leave blank for the portable .\home: " & call :ask CUSTOMHOME
 if not defined CUSTOMHOME goto custom_home_blank
 set "OKHOME="
-call :flush
 rem SETUP-Q: custom-path-confirm
-set /p "OKHOME=  Use '!CUSTOMHOME!'? [Y/n]: "
+set "ASKQ=  Use '!CUSTOMHOME!'? [Y/n]: " & call :ask OKHOME
 if not defined OKHOME set "OKHOME=Y"
 if /i "!OKHOME:~0,1!"=="N" goto do_custom_home
 .venv\Scripts\python -m localm.install_manifest prepare-data --root . --data-dir "!CUSTOMHOME!"
