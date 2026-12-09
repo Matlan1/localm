@@ -166,6 +166,27 @@ def test_no_call_is_offered_that_would_change_a_string(tmp_path):
     assert "one call fixes them all" not in out
 
 
+def test_no_call_is_offered_that_would_change_a_comment(tmp_path):
+    source = BROKEN + "    def say(self):\n        # the self test below\n        return 1\n"
+    out = tool_write_file(tmp_path, "game.py", source).output
+    assert "[syntax check]" in out
+    assert "one call fixes them all" not in out
+
+
+def test_no_call_is_offered_that_would_change_a_trailing_comment(tmp_path):
+    source = BROKEN.replace("self status = 'done'", "self status = 'done'  # self check")
+    out = tool_write_file(tmp_path, "game.py", source).output
+    assert "[syntax check]" in out
+    assert "one call fixes them all" not in out
+
+
+def test_a_comment_on_a_failing_line_names_no_candidate(tmp_path):
+    from localm.plugins.coder.tools.files import _dot_repair
+    source = "def f():\n    x = 1  # note value\n    y = 2  # note value\n"
+    assert _dot_repair(source, [(2, "    x = 1  # note value"),
+                                (3, "    y = 2  # note value")]) is None
+
+
 def test_the_offered_call_names_a_file_below_the_project_root_by_its_path(tmp_path):
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "game.py").write_text(BROKEN, encoding="utf-8")
@@ -258,3 +279,75 @@ def test_a_join_check_the_regex_budget_stops_is_reported_not_raised(monkeypatch)
     joined = files._joined_lines(regex.compile(r"x\s"), "", "x\ny\n", "y\n")
     assert joined is None
     assert "not checked for joined lines" in files._joined_lines_note("j.py", "", "", None)
+
+
+_REPETITIVE = [["    def m(self):", "        x = 1", "", "        return x", "    }"][i % 5]
+               for i in range(20_000)]
+
+
+def _bounded_matcher(monkeypatch):
+    """Make files.difflib.SequenceMatcher refuse inputs past _DIFF_CELLS_LIMIT."""
+    import difflib
+
+    from localm.plugins.coder.tools import files
+    real = difflib.SequenceMatcher
+    sizes: list = []
+
+    def matcher(isjunk, a, b, autojunk=True):
+        sizes.append((len(a), len(b)))
+        assert len(a) * len(b) <= files._DIFF_CELLS_LIMIT, (len(a), len(b))
+        return real(isjunk, a, b, autojunk=autojunk)
+    monkeypatch.setattr(files.difflib, "SequenceMatcher", matcher)
+    return sizes
+
+
+def test_an_edit_of_a_large_repetitive_file_diffs_only_the_changed_part(monkeypatch):
+    from localm.plugins.coder.tools.files import _changed_lines_note
+    sizes = _bounded_matcher(monkeypatch)
+    after = list(_REPETITIVE)
+    after[12_001] = "        x = 2"
+    note = _changed_lines_note("f.py", "\n".join(_REPETITIVE), "\n".join(after))
+    assert sizes == [(1, 1)]
+    assert "12002:         x = 2" in note
+    assert "more line(s)" not in note
+
+
+def test_many_scattered_changes_in_a_large_file_are_each_found(monkeypatch):
+    from localm.plugins.coder.tools.files import _changed_lines_note
+    _bounded_matcher(monkeypatch)
+    after = [line.replace("x = 1", "x = 2") for line in _REPETITIVE]
+    note = _changed_lines_note("f.py", "\n".join(_REPETITIVE), "\n".join(after))
+    assert "   2:         x = 2" in note and "   7:         x = 2" in note
+    assert "   4:         return x" not in note
+
+
+def test_a_large_change_of_line_count_is_shown_from_its_first_line(monkeypatch):
+    from localm.plugins.coder.tools.files import _changed_lines_note
+    _bounded_matcher(monkeypatch)
+    after = list(_REPETITIVE)
+    after.insert(10, "        z = 0")
+    after.insert(len(after) - 10, "        z = 9")
+    note = _changed_lines_note("f.py", "\n".join(_REPETITIVE), "\n".join(after))
+    assert "  11:         z = 0" in note
+    assert "more line(s) of the changed regions not shown" in note
+
+
+def test_small_edits_find_the_same_runs_as_a_whole_file_diff():
+    import difflib
+
+    from localm.plugins.coder.tools.files import _changed_runs
+    old = [f"line {i}" for i in range(60)]
+    cases = [old[:5] + ["new"] + old[5:], old[:10] + old[12:],
+             [line + "!" if i % 7 == 0 else line for i, line in enumerate(old)],
+             ["top"] + old + ["bottom"], old[:30] + ["a", "b"] + old[33:]]
+    for new in cases:
+        whole = [(j1 + 1, j2) for tag, _a, _b, j1, j2
+                 in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+                 if tag != "equal"]
+        assert _changed_runs(old, new) == whole, new
+
+
+def test_a_line_inserted_into_repeating_lines_is_named_at_its_place():
+    from localm.plugins.coder.tools.files import _changed_runs
+    old = _REPETITIVE[:60]
+    assert _changed_runs(old, old[:5] + ["new"] + old[5:]) == [(6, 6)]
