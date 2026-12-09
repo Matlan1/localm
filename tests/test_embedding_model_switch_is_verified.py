@@ -186,6 +186,8 @@ class _Loaded:
     instances: list = []
 
     def __init__(self, path, **kw):
+        if "bad" in str(path):
+            raise RuntimeError("failed to load embedding model: bad magic")
         self.model_path = path
         self.dim = 3
         self.active_requests = 0
@@ -264,14 +266,6 @@ def test_an_unreadable_config_keeps_the_loaded_model(two_models, monkeypatch):
 
     assert emb.get_embedder() is first
     assert not first.closed
-
-
-def test_reset_with_expected_leaves_another_embedder_alone(two_models):
-    first = emb.get_embedder()
-    assert emb.reset_embedder(expected=object()) is False
-    assert emb.get_embedder() is first and not first.closed
-    assert emb.reset_embedder(expected=first) is True
-    assert first.closed
 
 
 # --------------------------------------------------------------------------- #
@@ -369,3 +363,78 @@ def test_v1_embeddings_answers_with_the_model_that_produced_the_vectors(two_mode
 
     assert r.status_code == 200, r.text
     assert r.json()["model"] == str(b)
+
+
+# --------------------------------------------------------------------------- #
+#  A bad pick never drops a working embedder                                   #
+# --------------------------------------------------------------------------- #
+
+def test_a_switch_to_a_model_that_cannot_load_keeps_the_working_one(two_models, tmp_path):
+    a, _b, configure = two_models
+    first = emb.get_embedder()
+    bad = tmp_path / "bad.gguf"
+    bad.write_bytes(b"junk")
+    made = len(_Loaded.instances)
+
+    configure(str(bad))
+    kept = emb.get_embedder()
+
+    assert kept is first and not first.closed, "the working embedder keeps serving"
+    assert "bad magic" in (emb.last_error() or ""), "the failure is reported"
+    assert emb.embed_texts(["x"]).model == str(a), "its vectors still name model A"
+    assert emb.get_embedder() is first
+    assert len(_Loaded.instances) == made, "the failed load is not retried on every call"
+
+
+def test_a_switch_to_a_missing_model_keeps_the_working_one(two_models, tmp_path):
+    _a, _b, configure = two_models
+    first = emb.get_embedder()
+
+    configure(str(tmp_path / "gone.gguf"))
+
+    assert emb.get_embedder() is first and not first.closed
+
+
+def test_a_slow_config_read_keeps_the_loaded_embedder(two_models, monkeypatch):
+    import localm.config as cfg
+    first = emb.get_embedder()
+
+    def slow():
+        raise cfg.ConfigReadSlow("config.json", 3.0)
+    monkeypatch.setattr(cfg, "load_config_checked", slow)
+
+    assert emb.get_embedder() is first
+
+
+# --------------------------------------------------------------------------- #
+#  A query embedded by another model than the collection's falls back          #
+# --------------------------------------------------------------------------- #
+
+def _built_with(tmp_path, model):
+    from localm.rag.store import Collection, rag_dir
+    c = Collection("kb", base=rag_dir()).create()
+    c.add_paths(_docs(tmp_path, 2),
+                embed_fn=lambda texts: emb.EmbeddedVectors(
+                    [[0.1, 0.2, 0.3] for _ in texts], model=model))
+    return c
+
+
+def test_a_query_from_another_same_size_model_falls_back_to_lexical(two_models, tmp_path):
+    a, b, _configure = two_models
+    c = _built_with(tmp_path, str(a))
+
+    hits = c.query("document embeddings", k=2, embed_fn=lambda texts: emb.EmbeddedVectors(
+        [[0.1, 0.2, 0.3] for _ in texts], model=str(b)))
+
+    assert hits, "the lexical answer is still returned"
+    assert "rag reembed kb" in (c.vector_degrade_reason or "")
+
+
+def test_a_query_from_the_same_model_under_another_name_uses_the_vectors(two_models, tmp_path):
+    a, _b, _configure = two_models
+    c = _built_with(tmp_path, str(a))
+
+    c.query("document embeddings", k=2, embed_fn=lambda texts: emb.EmbeddedVectors(
+        [[0.1, 0.2, 0.3] for _ in texts], model=str(a.parent / "." / a.name)))
+
+    assert c.vector_degrade_reason is None

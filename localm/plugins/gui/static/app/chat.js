@@ -3275,10 +3275,6 @@ export function markRefusedBy(conv, type, model, latestOnly = false) {
   return parts.length;
 }
 
-/** Mark the images or audio clips (*type* as for markRefusedBy) of *conv*
- *  that the server could not use, so no later request sends them
- *  (wireParts): all of them, or with *latestOnly* those of the turn just sent.
- *  The conversation keeps every part. Returns the number marked. */
 /** Mark the user messages and tool events at the end of *conv* (the turn just
  *  sent, with the attachments and web results stored as their own rows) as
  *  refused by the server, keeping *detail* (why) on each. A refused row stays
@@ -3294,6 +3290,10 @@ export function markLatestTurnRefused(conv, detail) {
   return n;
 }
 
+/** Mark the images or audio clips (*type* as for markRefusedBy) of *conv*
+ *  that the server could not use, so no later request sends them
+ *  (wireParts): all of them, or with *latestOnly* those of the turn just sent.
+ *  The conversation keeps every part. Returns the number marked. */
 export function markNotSent(conv, type, latestOnly = false) {
   const parts = attachedParts(conv, type, latestOnly);
   for (const p of parts) p.notSent = true;
