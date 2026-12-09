@@ -136,3 +136,37 @@ def test_ca_endpoint_serves_cert_unauthenticated():
     assert b"BEGIN CERTIFICATE" in r.content
     # It is exactly the CA cert (a public artifact - carries no secret).
     assert r.content == tls.ca_cert_path(home_dir()).read_bytes()
+
+
+def _regenerate(args, home):
+    from click.testing import CliRunner
+    from localm.cli import main
+    return CliRunner().invoke(main, ["tls", "regenerate-ca", *args], input="")
+
+
+def test_regenerate_ca_asks_first_and_changes_nothing_without_a_yes():
+    from localm import tls
+    from localm.config import home_dir
+    _resolve_tls("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+    before = tls.ca_cert_path(home_dir()).read_bytes()
+
+    r = _regenerate([], home_dir())
+
+    assert r.exit_code == 1, r.output
+    assert "must trust the new one" in r.output
+    assert tls.ca_cert_path(home_dir()).read_bytes() == before
+
+
+def test_regenerate_ca_with_yes_makes_a_new_ca_and_says_where_the_old_one_is():
+    from localm import tls
+    from localm.config import home_dir
+    _resolve_tls("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+    before = tls.ca_cert_path(home_dir()).read_bytes()
+
+    r = _regenerate(["--yes"], home_dir())
+
+    assert r.exit_code == 0, r.output
+    assert tls.ca_cert_path(home_dir()).read_bytes() != before
+    (kept,) = tls.tls_dir(home_dir()).glob("old-ca-*")
+    assert (kept / "ca.crt").read_bytes() == before
+    assert "The old CA is in" in " ".join(r.output.split())

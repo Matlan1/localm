@@ -277,7 +277,7 @@ def test_a_damaged_ca_is_refused_and_left_in_place(tmp_path, damage, words):
     assert words in msg
     assert "did not replace it" in msg
     assert "Restore ca.crt and ca.key from a backup" in msg
-    assert "move ca.crt and ca.key out of" in msg
+    assert "localm tls regenerate-ca" in msg
     assert "localm-ca.crt" in msg
     assert _ca_files(tmp_path) == before
     assert not tls._leaf_cert_path(tmp_path).exists()
@@ -860,3 +860,24 @@ def test_leaf_valid_past_the_ca_is_not_reused_once_the_ca_enters_its_renewal_win
     monkeypatch.setattr(
         tls, "_now", lambda: ca_end - timedelta(days=tls._RENEW_MARGIN_DAYS - 1))
     assert tls._leaf_is_reusable(tmp_path, ["localhost"], ["127.0.0.1"]) is False
+
+
+def test_regenerate_ca_replaces_a_damaged_ca_and_keeps_the_old_files(tmp_path):
+    tls.ensure_cert(tmp_path)
+    tls.ca_cert_path(tmp_path).write_text("not a certificate")
+    old_key = tls._ca_key_path(tmp_path).read_bytes()
+
+    kept = tls.regenerate_ca(tmp_path)
+
+    assert kept is not None and kept.parent == tls.tls_dir(tmp_path)
+    assert (kept / "ca.crt").read_text() == "not a certificate"
+    assert (kept / "ca.key").read_bytes() == old_key
+    assert not tls._leaf_cert_path(tmp_path).exists()
+    cert_path, _ = tls.ensure_cert(tmp_path)
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+    assert tls._ca_key_path(tmp_path).read_bytes() != old_key
+
+
+def test_regenerate_ca_in_an_empty_home_makes_one(tmp_path):
+    assert tls.regenerate_ca(tmp_path) is None
+    assert set(_ca_files(tmp_path)) == {"ca.crt", "ca.key"}

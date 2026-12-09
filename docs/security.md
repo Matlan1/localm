@@ -501,7 +501,8 @@ and search snippets are untrusted input to the model, and
   the CA on disk. A CA that cannot be read, is damaged, is half missing or whose
   key does not match its certificate is never replaced on its own: an explicit
   `-H` bind exits and a Settings bind falls back to loopback, each naming the
-  problem and how to recover, since a
+  problem and how to recover (`localm tls regenerate-ca` replaces it on purpose,
+  after asking), since a
   silently replaced CA leaves every device that trusted the old one failing
   with no explanation.
 - **Key file permissions.** The CA and leaf private keys are written 0600 from
@@ -560,7 +561,10 @@ update`, or the GUI "Update now" button). The client is signature-verifying:
   `updates/data-before-<version>-<date>-<time>-<8 hex>/` in the data directory. That
   folder is limited to your user account before anything is copied into it, so the
   copies of the key store and sign-in sessions are as private as the originals; when
-  it cannot be limited, the downgrade does not go ahead. An older build
+  it cannot be limited while the files it would copy are, the downgrade does not go
+  ahead; on a drive without permissions (FAT, exFAT), where the originals are not
+  limited either, it goes ahead with a warning that the copy is as readable as the
+  data directory. An older build
   installed this way keeps the keys in use: a release from before 0.3.2 gets this
   build's signature check alongside it, so it can still verify and install newer
   releases and refuses the retired keys, and a release that would look `uv` up on PATH for a dependency update

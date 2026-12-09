@@ -494,9 +494,9 @@ class CAUnusable(RuntimeError):
 
 
 def _start_over_hint(d: Path) -> str:
-    return (f"To start over with a new CA instead, move ca.crt and ca.key out of {d} "
-            "and start localm again; every device that trusted the old CA must then "
-            "trust the new one (open https://<this computer>:<port>/localm-ca.crt "
+    return ("To start over with a new CA instead, run `localm tls regenerate-ca` (it "
+            f"keeps the old files in {d}): every device that trusted the old CA must "
+            "then trust the new one (open https://<this computer>:<port>/localm-ca.crt "
             "on each device).")
 
 
@@ -703,6 +703,34 @@ def _leaf_is_reusable(home: Path, hostnames: list[str], ips: list[str]) -> bool:
     if not set(ips).issubset(have_ips):
         return False
     return True
+
+
+def regenerate_ca(home: Path) -> Optional[Path]:
+    """Replace the local CA on the user's request: move ``ca.crt``, ``ca.key``
+    and any unfinished ``ca.*.new`` files into a new ``old-ca-<stamp>`` folder
+    inside ``<home>/tls``, remove the leaf (``server.crt``, ``server.key``,
+    ``meta.json``) and mint a new CA. The next network bind issues a new leaf
+    under it. Returns the folder holding the old files, or None when there
+    were none. Raises OSError when a file cannot be moved or written."""
+    from localm.storekit import store_lock
+    home = Path(home)
+    d = tls_dir(home)
+    _lock_down_dir(d)
+    with store_lock(ca_cert_path(home)):
+        old = [p for p in (ca_cert_path(home), _ca_key_path(home), *_new_ca_paths(home))
+               if p.exists()]
+        kept = None
+        if old:
+            kept = d / f"old-ca-{_now().strftime('%Y%m%d-%H%M%S-%f')}"
+            kept.mkdir()
+            for p in old:
+                os.replace(p, kept / p.name)
+        for p in (_leaf_cert_path(home), _leaf_key_path(home), _meta_path(home)):
+            p.unlink(missing_ok=True)
+        _make_ca(home)
+    logger.info("made a new local CA in %s on request%s; every device must trust it",
+                   d, f" (the old files are in {kept})" if kept else "")
+    return kept
 
 
 # ------------------------------------------------------------------ #

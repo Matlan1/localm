@@ -238,6 +238,75 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
         return False
 
 
+_ADMIN_SIDS = ("S-1-5-18", "S-1-5-32-544")
+
+
+def is_owner_only(path: Path) -> Optional[bool]:
+    """Whether *path* is limited to the current user the way
+    :func:`restrict_file_perms` leaves it: on POSIX no group or other mode
+    bits; on Windows every allow entry of its ACL names the process token's
+    user, SYSTEM or Administrators. False for an ACL that lets anyone else in,
+    or none at all (a NULL DACL, as on a FAT or exFAT volume). None when it
+    cannot be read."""
+    try:
+        if os.name == "posix":
+            import stat
+            return stat.S_IMODE(os.stat(path).st_mode) & 0o077 == 0
+        return _windows_owner_only(Path(path))
+    except Exception as e:
+        logger.debug("could not read the permissions of %s: %r", path, e)
+        return None
+
+
+def _windows_owner_only(path: Path) -> Optional[bool]:
+    import ctypes
+    from ctypes import wintypes
+
+    user = current_user_sid()
+    if not user:
+        return None
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    dacl, sd = ctypes.c_void_p(), ctypes.c_void_p()
+    rc = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x4, None, None,
+                                        ctypes.byref(dacl), None, ctypes.byref(sd))
+    if rc != 0:
+        logger.debug("GetNamedSecurityInfoW(%s) failed: %d", path, rc)
+        return None
+    try:
+        if not dacl.value:
+            return False
+        count = ctypes.c_ushort.from_address(dacl.value + 4).value
+        for i in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, i, ctypes.byref(ace)):
+                return None
+            ace_type = ctypes.c_ubyte.from_address(ace.value).value
+            if ace_type == 1:
+                continue
+            if ace_type != 0:
+                return None
+            text = wintypes.LPWSTR()
+            if not advapi32.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(text)):
+                return None
+            try:
+                sid = text.value or ""
+            finally:
+                kernel32.LocalFree(text)
+            if sid != user and sid not in _ADMIN_SIDS:
+                return False
+        return True
+    finally:
+        kernel32.LocalFree(sd)
+
+
 def atomic_write_private(path: Path, text: str, *, retrying: bool = False) -> bool:
     """Write *text* to *path* atomically, owner-restricted from the moment the
     bytes first exist on disk. Returns whether the PRE-RENAME restriction

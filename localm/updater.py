@@ -977,18 +977,38 @@ _DOWNGRADE_DATA = ("config.json", "registry.json", "checkpoints", "memory", "plu
                    "sessions.json", "jobs", "rag")
 
 
-def _backup_data_for_downgrade(new_version: str) -> Path:
+def _limited_originals(home: Path) -> list:
+    """The files among ``_DOWNGRADE_DATA`` in *home* that are limited to the
+    current user, or whose permissions cannot be read (``is_owner_only``)."""
+    from localm.storekit import is_owner_only
+    found = []
+    for name in _DOWNGRADE_DATA:
+        src = home / name
+        files = ([p for p in src.rglob("*") if p.is_file()] if src.is_dir()
+                 else [src] if src.is_file() else [])
+        found += [f for f in files if is_owner_only(f) is not False]
+    return found
+
+
+def _backup_data_for_downgrade(new_version: str, say=None) -> Path:
     """Copy the data dir entries in ``_DOWNGRADE_DATA`` that exist to
     ``<data dir>/updates/data-before-<new_version>-<stamp>/`` and return that
     directory. The directory is limited to the current user before anything is
     copied into it (``restrict_file_perms``), so every copy is owner-only like
     the credential files it copies.
 
+    When the directory cannot be limited and none of the files it would hold is
+    limited either (a FAT or exFAT volume), the copy goes ahead and a warning
+    that the backup is as readable as the data dir is logged and passed to
+    *say* (a callable taking one line of text, or None).
+
     Raises :class:`~localm.bugreport.LocalmError`, and removes the directory,
-    when it cannot be created or limited to the current user or a copy fails,
-    so the downgrade does not go ahead without it."""
+    when it cannot be created, a copy fails, or it cannot be limited to the
+    current user while a file it would hold is, so the downgrade does not go
+    ahead without it."""
     from localm.bugreport import LocalmError
     from localm.config import home_dir, restrict_file_perms
+    from localm.debuglog import logger
     home = home_dir()
     safe = "".join(c if c.isalnum() or c in ".-_" else "_" for c in new_version)[:40]
     dest = (_updates_dir() / f"data-before-{safe}-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -999,11 +1019,22 @@ def _backup_data_for_downgrade(new_version: str) -> Path:
         raise LocalmError("could not back up your data before the downgrade",
                           reason=f"{dest}: {e}") from None
     if not restrict_file_perms(dest, mode=0o700):
-        shutil.rmtree(dest, ignore_errors=True)
-        raise LocalmError(
-            "could not back up your data before the downgrade",
-            reason=(f"{dest} could not be limited to your user account, and the backup "
-                    "would hold copies of your API keys and sign-in sessions"))
+        limited = _limited_originals(home)
+        if limited:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise LocalmError(
+                "could not back up your data before the downgrade",
+                reason=(f"{dest} could not be limited to your user account, but "
+                        f"{limited[0]} is, and its copy would be readable by other "
+                        f"accounts. Check that this account may change permissions in "
+                        f"{dest.parent} (on Windows, icacls must be in the system "
+                        "folder), then try again"))
+        warning = (f"the backup in {dest} could not be limited to your user account; it "
+                   f"is as readable as your data folder {home}, whose files are not "
+                   "limited either")
+        logger.warning(warning)
+        if say is not None:
+            say(f"Warning: {warning}.")
     try:
         for name in _DOWNGRADE_DATA:
             src = home / name

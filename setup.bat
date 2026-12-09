@@ -1400,8 +1400,8 @@ rem  :ask_stopped ends setup (cmd may first ask "Terminate batch job (Y/N)?",
 rem  where Y ends setup at once). The answer comes back through
 rem  .localm-setup-tmp\answer.txt in UTF-8, read with code page 65001 and the
 rem  console's code page restored after. When input is not a console, or
-rem  PowerShell cannot run or cannot write the answer, the line is read with
-rem  set /p instead. See test_ctrl_c_at_a_question_stops_setup.
+rem  PowerShell is not on PATH, cannot run or cannot write the answer, the line
+rem  is read with set /p instead. See test_ctrl_c_at_a_question_stops_setup.
 rem ===========================================================================
 :ask
 set "%~1="
@@ -1412,9 +1412,11 @@ if not exist ".localm-setup-tmp\" (
 )
 set "ASKF=.localm-setup-tmp\answer.txt"
 del "%ASKF%" "%ASKF%.wait" "%ASKF%.cp" >nul 2>nul
+where /q powershell >nul 2>nul || goto :ask_plain
 powershell -NoProfile -ExecutionPolicy Bypass -Command "if ([Console]::IsInputRedirected) { exit 3 }; try { $Host.UI.RawUI.FlushInputBuffer() } catch { }; $w = $env:ASKF + '.wait'; try { [IO.File]::WriteAllText($env:ASKF + '.cp', [string][Console]::OutputEncoding.CodePage); [IO.File]::WriteAllText($w, '') } catch { exit 4 }; Write-Host -NoNewline $env:ASKQ; try { $a = Read-Host } catch { Remove-Item -LiteralPath $w -ErrorAction SilentlyContinue; exit 4 }; try { [IO.File]::WriteAllText($env:ASKF, $a, (New-Object Text.UTF8Encoding $false)) } catch { Remove-Item -LiteralPath $w -ErrorAction SilentlyContinue; exit 4 }; Remove-Item -LiteralPath $w; exit 0"
 if exist "%ASKF%" goto :ask_read
 if exist "%ASKF%.wait" goto :ask_stopped
+:ask_plain
 call :ask_cleanup
 setlocal EnableDelayedExpansion
 <nul set /p "=!ASKQ!"

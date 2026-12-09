@@ -151,9 +151,10 @@ def _run(steps: list, cmdline: str) -> dict:
     return {"text": text(), "exit": None if still else code.value, "timed_out": timed_out}
 
 
-def drive(steps: list, argv: list, timeout: float = 300) -> dict:
+def drive(steps: list, argv: list, timeout: float = 300, env: dict | None = None) -> dict:
     """Run *argv* in a pseudo console through *steps* in a separate Python
-    process and return its result object (see the module docstring)."""
+    process and return its result object (see the module docstring). *env*
+    is the environment of that process and of *argv* (None: this one's)."""
     import os
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
@@ -161,7 +162,7 @@ def drive(steps: list, argv: list, timeout: float = 300) -> dict:
         json.dump(steps, f)
     try:
         out = subprocess.run([sys.executable, __file__, f.name, "--", *argv],
-                             capture_output=True, timeout=timeout,
+                             capture_output=True, timeout=timeout, env=env,
                              creationflags=subprocess.CREATE_NO_WINDOW)
     finally:
         os.unlink(f.name)

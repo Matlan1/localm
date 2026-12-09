@@ -216,8 +216,10 @@ def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch
     """A backup folder that cannot be limited to the owner is removed before
     anything is copied, and the downgrade is refused with the reason."""
     import localm.config
+    from localm import storekit
     home, _inst = env
     (home / "auth.json").write_text("[]", encoding="utf-8")
+    assert storekit.restrict_file_perms(home / "auth.json") is True
     seen = []
 
     def refuse(path, *, mode=0o600):
@@ -229,8 +231,40 @@ def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch
         updater._backup_data_for_downgrade("0.2.0")
 
     assert "could not be limited to your user account" in str(info.value.reason)
+    assert "auth.json" in str(info.value.reason)
     assert len(seen) == 1 and seen[0][1] == []
     assert _data_backups(home) == []
+
+
+def test_downgrade_on_a_volume_without_permissions_goes_on_with_a_warning(env, monkeypatch):
+    """Where the backup cannot be limited and no original is limited either (a
+    FAT or exFAT drive), the backup is made and the user is warned."""
+    import localm.config
+    from localm import storekit
+    home, _inst = env
+    (home / "auth.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(localm.config, "restrict_file_perms", lambda path, *, mode=0o600: False)
+    monkeypatch.setattr(storekit, "is_owner_only", lambda path: False)
+    said = []
+
+    dest = updater._backup_data_for_downgrade("0.2.0", said.append)
+
+    assert (dest / "auth.json").read_text(encoding="utf-8") == "[]"
+    assert len(said) == 1 and "as readable as your data folder" in said[0]
+
+
+def test_is_owner_only_tells_a_limited_file_from_an_open_one(tmp_path):
+    from localm import storekit
+    limited, open_ = tmp_path / "limited.json", tmp_path / "open.json"
+    limited.write_text("{}", encoding="utf-8")
+    open_.write_text("{}", encoding="utf-8")
+    assert storekit.restrict_file_perms(limited) is True
+    if sys.platform != "win32":
+        import os
+        os.chmod(open_, 0o644)
+    assert storekit.is_owner_only(limited) is True
+    assert storekit.is_owner_only(open_) is False
+    assert storekit.is_owner_only(tmp_path / "missing.json") is None
 
 
 # ------------------------- a selected install ------------------------------

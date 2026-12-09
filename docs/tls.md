@@ -78,8 +78,9 @@ if 8642 was busy - use the address it prints). Under the hood:
   serve the network with it: started with `-H`, it exits; with a network
   address from Settings, it serves this computer only (127.0.0.1). Restore `ca.crt` and `ca.key` from a backup, or give your user
   account access to them when they cannot be read; to start over with a new CA
-  instead, move both files out of `<LOCALM_HOME>/tls/` (every device then trusts
-  the new one again). On Windows the `tls` folder is limited to your user
+  instead, run `localm tls regenerate-ca`, which asks first and keeps the old
+  files in an `old-ca-<date>` folder (every device then trusts the new one
+  again). On Windows the `tls` folder is limited to your user
   account, and a CA copied or restored into it is readable by that account.
 - If certificates ever get into a state you cannot explain, stop localm, delete
   `<LOCALM_HOME>/tls/`, and start it again. The CA and the certificate are both
