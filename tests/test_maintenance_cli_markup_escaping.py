@@ -312,7 +312,9 @@ def _stub_install(monkeypatch, tmp_path, name="new-model.gguf"):
     fake.write_bytes(b"x")
     monkeypatch.setattr(
         "localm.inference.embedder.resolve_embedding_model_path",
-        lambda allow_download=True: str(fake))
+        lambda **_: str(fake))
+    monkeypatch.setattr("localm.inference.embedder.probe_embedding_model",
+                        lambda path: 384)
     return fake
 
 
@@ -335,7 +337,9 @@ class TestSetupEmbeddingsMarkupEscaping:
         fake.write_bytes(b"x")
         monkeypatch.setattr(
             "localm.inference.embedder.resolve_embedding_model_path",
-            lambda allow_download=True: str(fake))
+            lambda **_: str(fake))
+        monkeypatch.setattr("localm.inference.embedder.probe_embedding_model",
+                            lambda path: 384)
 
         r = cli_runner.invoke(setup_embeddings, [])
         assert r.exit_code == 0, r.output

@@ -2848,8 +2848,12 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // refused are left out of the request (wireParts).
   const askedModel = pinnedModelName(conv) || modelSelect.value || modelCache.active;
   let lastUserIdx = -1;
-  conv.messages.forEach((m, i) => { if (m.role === "user" && !isToolEvent(m)) lastUserIdx = i; });
+  conv.messages.forEach((m, i) => {
+    if (m.role === "user" && !isToolEvent(m) && !m.refused) lastUserIdx = i;
+  });
+  // A message the server refused (markLatestTurnRefused) is never sent again.
   const mapped = conv.messages.map((m, i) => {
+    if (m.refused) return null;
     if (isToolEvent(m)) {
       const { content, untrusted_spans } = toolEventPrompt(m);
       return { role: "user", content, origin: "tool", own: [],
@@ -2895,6 +2899,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // wrote, which is all the server records as the user's words.
   const ownOf = (x) => (x.own === undefined ? [[0, x.content.length]] : x.own);
   for (const m of mapped) {
+    if (!m) continue;
     const prev = messages[messages.length - 1];
     if (prev && prev.role === m.role && prev.role !== "system" &&
         typeof prev.content === "string" && typeof m.content === "string") {
@@ -2985,6 +2990,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let aborted = false;
   let visionRejected = false;
   let audioRejected = false;
+  let inputRefused = false;   // the server refused the text of the turn just sent
   let mediaOffer = null;
   let requestFailed = false;   // a generic (non-vision, non-abort) send failure
   let unreachable = false;   // the request or its stream ended without an answer from the server
@@ -3239,11 +3245,20 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       }
     } else if (pinnedModel && e.status === 404 && /not registered/i.test(e.detail || "")) {
       pinGone = true;
+    } else if (e.status === 400 && e.refusal === "input-latest" && !full.trim()
+               && markLatestTurnRefused(conv, e.detail || e.message)) {
+      // The model's tokenizer refused the text just sent: that turn stays in
+      // the chat, marked, and is left out of every later request.
+      inputRefused = true;
+      saveConversations(conv);
+      toast(t("chat.input.refused", { detail: e.detail || e.message }), true);
     } else {
       requestFailed = true;
       unreachable = e.status === undefined;
       renderMarkdown(liveBody, full + "\n\n*[error: " + localizeServerNotes(e.message) + "]*");
-      toast(t("chat.requestFailed", { message: e.message }), true);
+      toast(e.status === 400 && e.refusal === "input"
+        ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
+        : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
       if (suggest) mediaOffer = { suggest, reason: e.routing.askReason || "" };
     }
@@ -3318,7 +3333,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // VIS-1: a vision reject must NOT persist an empty assistant turn - a blank
   // reply saved every send is the "every turn after the image is empty" wedge.
   // Re-render from history and stop here so the chat recovers.
-  if (visionRejected || audioRejected) {
+  if (visionRejected || audioRejected || inputRefused) {
     renderChat();
     if (mediaOffer) outcome.liveRow = showMediaOffer(conv, mediaOffer);
     return outcome;

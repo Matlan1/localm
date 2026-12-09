@@ -3277,6 +3277,21 @@ export function markRefusedBy(conv, type, model, latestOnly = false) {
  *  that the server could not use, so no later request sends them
  *  (wireParts): all of them, or with *latestOnly* those of the turn just sent.
  *  The conversation keeps every part. Returns the number marked. */
+/** Mark the user messages at the end of *conv* (the turn just sent, with the
+ *  attachments stored as their own rows) as refused by the server, keeping
+ *  *detail* (why) on each. A refused message stays in the chat and is never
+ *  sent again. Returns how many messages were marked. */
+export function markLatestTurnRefused(conv, detail) {
+  let n = 0;
+  for (let i = conv.messages.length - 1; i >= 0; i--) {
+    const m = conv.messages[i];
+    if (m.role !== "user" || isToolEvent(m) || m.refused) break;
+    m.refused = detail || true;
+    n += 1;
+  }
+  return n;
+}
+
 export function markNotSent(conv, type, latestOnly = false) {
   const parts = attachedParts(conv, type, latestOnly);
   for (const p of parts) p.notSent = true;
@@ -4401,7 +4416,11 @@ export function renderChat() {
     if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy()) {
       actions.push([t("chat.action.regenerate"), () => regenerate(conv)]);
     }
-    const noteSuffix = m.failed
+    const noteSuffix = m.refused
+      ? "\n\n*[" + (typeof m.refused === "string"
+        ? t("chat.input.refusedNote", { detail: m.refused })
+        : t("chat.input.refusedNoteBare")) + "]*"
+      : m.failed
       ? "\n\n*[" + t("chat.reply.failedNote") + "]*"
       : m.truncated
       ? "\n\n*[" + t("chat.reply.maxTokensNote") + "]*"
