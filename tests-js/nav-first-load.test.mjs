@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The sidebar rail is built from /api/capabilities. A failed first answer, a throwing
+// follow-up step or a slow client module must not leave an active plugin tab such as
+// Coder out of the rail until a reload.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadApp, runScript } from "./harness.mjs";
+
+const CODER = { name: "coder", scope: "coder", active: true, tab: "coder", label: "Coder", icon: "code" };
+const SLOW = { name: "slow", scope: "slow", active: true, tab: "slow", label: "Slow", icon: "plugins",
+               client_entry: "s.js", assets_base: "/plugins/slow" };
+
+const ok = (plugins) => ({
+  ok: true, status: 200,
+  json: async () => ({ plugins, core: {}, suggest_plugins: true }),
+  text: async () => "",
+});
+const tick = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function quiet(win) {
+  const seen = { warn: [], error: [] };
+  win.console.warn = (...a) => seen.warn.push(String(a[0]));
+  win.console.error = (...a) => seen.error.push(String(a[0]));
+  runScript(win, "PLUGIN_REFRESH_RETRY_MS.length = 0; PLUGIN_REFRESH_RETRY_MS.push(5, 5, 5);");
+  return seen;
+}
+
+test("a non-ok first answer is retried and the Coder entry appears", async () => {
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    if (!String(url).startsWith("/api/capabilities")) return ok([]);
+    calls++;
+    if (calls <= 2) return { ok: false, status: 503, json: async () => ({}), text: async () => "" };
+    return ok([CODER]);
+  };
+  const { window: win } = loadApp({ fetchImpl });
+  const seen = quiet(win);
+  await win.refreshPluginCommands();
+  assert.ok(win.document.getElementById("nav-coder"), "Coder is in the rail after the retries");
+  assert.ok(seen.warn.some((m) => m.includes("503")), "each failed answer is logged");
+});
+
+test("a failure that outlasts every retry is reported, not silent", async () => {
+  const fetchImpl = async (url) => {
+    if (!String(url).startsWith("/api/capabilities")) return ok([]);
+    throw new TypeError("Failed to fetch");
+  };
+  const { window: win } = loadApp({ fetchImpl });
+  const seen = quiet(win);
+  await win.refreshPluginCommands();
+  assert.ok(seen.error.some((m) => m.includes("/api/capabilities failed")), "final failure on the console");
+  assert.equal(win.document.getElementById("nav-coder"), null);
+});
+
+test("a step that throws after the answer does not stop the rail", async () => {
+  const { window: win } = loadApp({ fetchImpl: async (u) => (String(u).startsWith("/api/capabilities") ? ok([CODER]) : ok([])) });
+  const seen = quiet(win);
+  await tick(100);
+  runScript(win, `setPreviewAllowed = () => { throw new Error("boom"); };
+                  document.getElementById("nav-plugin-slot").replaceChildren();`);
+  await win.refreshPluginCommands();
+  assert.ok(win.document.getElementById("nav-coder"), "Coder is rendered despite the throwing step");
+  assert.ok(seen.error.some((m) => m.includes("canvas settings failed")), "the throw is logged");
+});
+
+test("a client module that never settles does not hold Coder out of the rail", async () => {
+  const { window: win } = loadApp({ fetchImpl: async (u) => (String(u).startsWith("/api/capabilities") ? ok([CODER, SLOW]) : ok([])) });
+  quiet(win);
+  runScript(win, `window.__pendingLoads = [];
+                  _loadClientPlugin = (p) => { window.__pendingLoads.push(p.name); return new Promise(() => {}); };`);
+  await tick(100);
+  assert.ok(win.__pendingLoads.includes("slow"), "the page load started the slow plugin's module load");
+  assert.ok(win.document.getElementById("nav-coder"), "Coder shows while another plugin's module is still loading");
+  assert.equal(win.document.getElementById("nav-slow"), null, "the pending plugin waits for its view");
+});
