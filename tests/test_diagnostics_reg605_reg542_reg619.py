@@ -338,7 +338,7 @@ def test_an_explicit_user_port_is_not_duplicated_or_contradicted(restart_harness
         hs._do_restart(port=9000)
     argv = restart_harness["argv"]
     assert _port_from_argv(argv) == 9000
-    assert argv[:5] == [sys.executable, "-m", "localm", "serve", "mymodel"], (
+    assert argv[:6] == [sys.executable, "-P", "-m", "localm", "serve", "mymodel"], (
         "the original command line must be preserved")
 
 
@@ -372,4 +372,4 @@ def test_restart_without_a_known_port_is_unchanged(restart_harness, monkeypatch)
     with pytest.raises(SystemExit):
         hs._do_restart()
     assert _port_from_argv(restart_harness["argv"]) is None
-    assert restart_harness["argv"][:4] == [sys.executable, "-m", "localm", "gui"]
+    assert restart_harness["argv"][:5] == [sys.executable, "-P", "-m", "localm", "gui"]

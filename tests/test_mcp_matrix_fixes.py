@@ -29,7 +29,7 @@ def test_print_config_stdout_is_one_json_document_naming_this_interpreter(cfg_en
     block = json.loads(result.stdout)
     entry = block["mcpServers"]["localm"]
     assert entry["command"] == sys.executable
-    assert entry["args"] == ["-m", "localm", "mcp", "--no-images"]
+    assert entry["args"] == ["-P", "-m", "localm", "mcp", "--no-images"]
     assert "claude_desktop_config.json" in result.stderr
     assert "localm plugin install mcp" in result.stderr
 

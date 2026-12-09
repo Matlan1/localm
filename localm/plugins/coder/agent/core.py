@@ -87,6 +87,14 @@ def _foreign_tool_docs(heading: str, names, registry) -> GuardedText:
     return compose(heading, compose_join("\n", lines))
 
 
+def _tagged_sink(sink: Callable[[dict], None], agent: str) -> Callable[[dict], None]:
+    """*sink* with each event given an ``agent`` key of *agent*, unless the event
+    already names one (a deeper sub-agent's)."""
+    def forward(event: dict) -> None:
+        sink({"agent": agent, **event})
+    return forward
+
+
 class Agent(
     _LoopMixin,
     _ExecutionMixin,
@@ -280,6 +288,16 @@ class Agent(
         # display. "reasoning" is a thinking model's reasoning text, kept
         # separate from "token" - see _call_llm.
         self.on_event       = on_event
+        # When True, a sub-agent's own events reach this agent's sink with an
+        # "agent" key naming it ("a", "a/b" for a sub-agent of "a"); a sub-agent
+        # inherits the setting. Set by the --output-format jsonl stream.
+        self.share_child_events: bool = bool(getattr(parent, "share_child_events", False))
+        self.event_agent: str = ""
+        if (parent is not None and on_event is None and self.share_child_events
+                and getattr(parent, "on_event", None) is not None):
+            above = getattr(parent, "event_agent", "")
+            self.event_agent = f"{above}/{name}" if above else name
+            self.on_event = _tagged_sink(parent.on_event, self.event_agent)
         # A run without a live display or event sink reports each model
         # status and each tool call when True: to progress_sink when set,
         # otherwise to stderr.

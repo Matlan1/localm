@@ -1240,7 +1240,13 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     result of a call with that file as its path; a result with no fixture file as its path that
     names the file in a `## name` line or holds one of its lines), or a search_replace call
     could have changed it. A failed edit tool result (edit_file, edit_files, patch_file,
-    search_replace) fails the check, as does a final event that is not a success."""
+    search_replace) fails the check, as does a final event that is not a success.
+
+    An event with an `agent` key is a sub-agent's. It adds nothing to the seen text and its turn
+    events release nothing. A file its edit, write_file or search_replace call names counts as
+    drifted and cut, so a later edit of that file is undetermined; its run_shell and write_file
+    calls drift the files they mention; its edits count in `sub_agent_edits`, unchecked; its
+    failed edit tool results fail the check."""
     rows = []
     for raw in events_path.read_text(encoding="utf-8", errors="replace").splitlines():
         try:
@@ -1261,7 +1267,7 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     cut_paths: set[str] = set()
     sr_paths: set[str] = set()
     stats = {"edits": 0, "unseen": 0, "undetermined": 0, "failed_edits": 0, "final_success": None,
-             "trim_unknown": 0}
+             "trim_unknown": 0, "sub_agent_edits": 0}
     unseen_examples: list[str] = []
 
     def shown_later(kind: str, text: str) -> None:
@@ -1277,6 +1283,25 @@ def check_events(events_path: Path, fixture_files: dict[str, str], task: str) ->
     for ev in rows:
         kind, tool = ev.get("type"), ev.get("tool")
         cid = None if ev.get("call_id") is None else str(ev["call_id"])
+        if ev.get("agent"):
+            sub_args = ev.get("args") if isinstance(ev.get("args"), dict) else {}
+            if kind == "tool_call" and (tool in EDIT_TOOLS or tool == "write_file"):
+                touched = {p for p, _o, _n in _edits(ev)}
+                if _base(sub_args.get("path")):
+                    touched.add(_base(sub_args.get("path")))
+                if tool == "search_replace":
+                    pattern = str(sub_args.get("glob") or "*")
+                    touched |= {n for n in fixture_files
+                                if fnmatch.fnmatch(n, pattern) or fnmatch.fnmatch(n, _base(pattern))}
+                drifted |= touched
+                cut_paths |= touched
+                stats["sub_agent_edits"] += len(_edits(ev))
+            if kind == "tool_call" and tool in ("run_shell", "write_file"):
+                said = " ".join(str(v) for v in sub_args.values() if isinstance(v, str))
+                drifted.update(n for n in fixture_files if n in said)
+            if kind == "tool_result" and tool in EDIT_TOOLS and ev.get("ok") is False:
+                stats["failed_edits"] += 1
+            continue
         if kind == "turn":
             arrive()
         elif kind == "goal_feedback":
