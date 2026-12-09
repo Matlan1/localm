@@ -258,3 +258,22 @@ test("a job renumbered after a server restart is read from its first event", asy
   assert.equal(win.__result.status, "interrupted");
   assert.deepEqual(lines, ["line 5", "line 6", "Recovered after a server restart."]);
 });
+
+test("a reconnect after more events than the replay holds still receives the end event", async () => {
+  // 12 events seen, then a drop; the server answers ?after=12 with only what
+  // came later: one line and "end".
+  const seen = [];
+  for (let i = 1; i <= 12; i++) seen.push({ type: "line", text: `line ${i}`, seq: i });
+  const { fetchImpl, calls } = makeReconnectableFetch([
+    { events: seen, thenThrow: true },
+    { events: [{ type: "line", text: "line 13", seq: 13 },
+               { type: "end", status: "done", returncode: 0, seq: 14 }] },
+  ]);
+  const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
+  speedUpReconnect(win, { delayMs: 2, maxAttempts: 4 });
+  const lines = await runStreamJob(win, "job9");
+  assert.equal(win.__result.status, "done", "the finished job must not read as disconnected");
+  assert.match(calls[1], /\/events\?after=12$/);
+  assert.equal(lines.length, 13);
+  assert.equal(lines[12], "line 13");
+});

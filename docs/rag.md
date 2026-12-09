@@ -48,6 +48,20 @@ cannot be re-embedded (no embedder reachable, or one that fails part way) the
 command stops with exit 1 and changes nothing: the collection keeps every
 embedding it had. Only `--yes` without `--embed`, or an answered yes, drops them.
 
+An add reports what it left out apart from what failed. A file with no text to
+index (binary data such as audio or compiled kernels, a format localm does not
+read, an empty file) is **skipped**: the result counts it under skipped, by reason
+("200 binary or unsupported format (.opus)", "80 empty file"). A folder walk also
+skips the usual tool folders (`.git`, `.venv`, `node_modules`, `__pycache__`,
+`dist`, `build` and the like) without listing them, and does not enter program
+runtime folders below the folder you picked (localm's `localm_llama_runtime`, the
+`runtimes` folder of a localm data directory, a Python environment's
+`site-packages`); each of those is listed once, as "runtime folder not searched".
+A file that could not be read or parsed (a corrupt document, a permission error)
+is **failed** and listed with its error. `localm rag add` and `localm rag repair`
+exit 1 when any file failed and 0 when files were only skipped, so a script can
+tell a real failure from a folder that holds files with nothing to index.
+
 `rag repair` and `rag resync` say so when a document's source file is gone:
 `repair` lists the vanished sources and leaves their chunks in the index,
 `resync` flags them as missing on every run until the file returns or
