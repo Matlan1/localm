@@ -3366,7 +3366,7 @@ class _LoopMixin:
                                   if c.name == "read_file" and isinstance(c.args, dict)):
             try:
                 problem = self._file_problem((self.cwd / path).resolve()) if path else ""
-            except OSError:
+            except (OSError, ValueError):
                 problem = ""
             if problem:
                 problems.append(f"{path}: {problem}")

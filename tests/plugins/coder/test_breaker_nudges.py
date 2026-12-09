@@ -75,8 +75,6 @@ READ_CONVERT = _tc("read_file", path="convert.py")
 
 
 def test_a_short_unchanged_reread_gets_its_text_again_with_one_line(tmp_path):
-    # The 2-line file of a Qwen2.5-Coder-7B run that re-read it until the
-    # repeat breaker stopped the task.
     (tmp_path / "convert.py").write_text(CONVERT, encoding="utf-8")
     agent = _agent(tmp_path, tf.TOOL_FORMAT_JSON, "Qwen2.5-Coder-7B-Instruct-Q6_K", max_turns=10)
     _run(agent, "make to_int return None on ValueError", [READ_CONVERT, READ_CONVERT, "Done."])
@@ -100,8 +98,6 @@ def test_a_short_unchanged_reread_with_a_syntax_error_names_it(tmp_path):
 
 
 def test_the_resend_limit_lies_between_the_note_and_the_window():
-    # A file whose note would be as long as its text is always sent again, and
-    # sending one again takes at most an eighth of the smallest window.
     from localm.plugins.coder.agent.constants import _DEFAULT_CTX_TOKENS
     longest_note = ("lines 100000-100099 of some/deeper/folder/module_name.py is unchanged "
                     "since you read it 99 turn(s) ago: its whole text is in that earlier "
@@ -162,6 +158,16 @@ def test_a_repeat_nudge_names_the_error_a_read_file_has(tmp_path):
     assert "tic_tac_toe.py: It does not parse" in nudge[0]
     assert "Line 75 reads: `def check_winner(self)`" in nudge[0]
     assert "Fix that with edit_file." in nudge[0]
+
+
+def test_a_repeat_nudge_for_a_path_with_a_nul_names_no_error(tmp_path):
+    from localm.plugins.coder.parser import ToolCall
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    agent._repeat_response_count = 4
+    call = ToolCall(name="read_file", args={"path": "a\x00b.py"}, raw="", start=0, end=0)
+    stops, nudge = agent._repeat_breaker("Reading it.", [call])
+    assert stops is False
+    assert "The file has not changed since you read it: act on what it shows" in nudge
 
 
 def test_the_repeat_breaker_nudges_before_it_stops(tmp_path):

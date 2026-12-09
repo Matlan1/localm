@@ -307,6 +307,25 @@ def test_an_old_result_no_longer_than_its_note_keeps_its_text(proj, home):
     assert "# module 1" in results[2]
 
 
+def test_shortened_arguments_alone_count_as_a_compaction(proj, home):
+    backend = _Backend(window=16384)
+    agent = _agent(proj, backend)
+    big = "z" * 3000
+    agent._messages = [{"role": "user", "content": "go"}]
+    for name in ("a.py", "b.py"):
+        agent._messages += [
+            {"role": "assistant", "content": '<tool_call>\n{"name": "write_file", "args": '
+                                             '{"path": "' + name + '", "content": "' + big
+                                             + '"}}\n</tool_call>'},
+            {"role": "user", "content": '<tool_result name="write_file" status="ok">\nwrote '
+                                        + name + "\n</tool_result>"}]
+    agent._usage_base = (50_000, 1, agent._messages[0], 0)
+    assert agent._compact_to(1, 16384, summarise=False) is True
+    assert big not in agent._messages[1]["content"]
+    assert "wrote a.py" in agent._messages[2]["content"]
+    assert agent._usage_base is None
+
+
 def test_long_write_arguments_in_dropped_turns_are_shortened(proj, home):
     agent = _agent(proj)
     big = "z" * 3000
