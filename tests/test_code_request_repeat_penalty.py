@@ -183,7 +183,23 @@ def test_ollama_generate_follows_the_model(home, raw):
     ("CodeLlama-7b", True), ("Codestral-22B", True), ("Devstral-Small", True),
     ("codegemma-7b", True), ("granite-8b-code-instruct", True),
     ("stable-code-3b", True), ("codeqwen1.5-7b", True),
+    ("deepcoder-14b-preview", True), ("magicoder-s-ds-6.7b", True),
+    ("seed-coder-8b", True), ("tinycoder", True), ("codeshell-7b", True),
+    ("Mellum-4b-base", True),
     ("Qwen3.5-9B", False), ("Llama-3.1-8B", False), ("whisper-decoder", False),
-    ("t5-encoder-decoder", False), ("gemma-4-e4b", False), ("unicode-lm", False)])
+    ("t5-encoder-decoder", False), ("video-transcoder", False),
+    ("gemma-4-e4b", False), ("unicode-lm", False)])
 def test_code_model_names(name, expected):
     assert is_code_model(name) is expected
+
+
+def test_a_config_read_too_slow_keeps_the_configured_default(home, monkeypatch):
+    import localm.config as _cfg
+    from localm.inference import code_sampling
+
+    def slow():
+        raise _cfg.ConfigReadSlow("config.json", 5.0)
+    monkeypatch.setattr(_cfg, "load_config", slow)
+    engine = _engine("Qwen2.5-Coder-7B")
+    assert code_sampling.request_repeat_penalty(None, engine, tools=True) is None
+    assert code_sampling.request_repeat_penalty(1.2, engine, tools=True) == 1.2

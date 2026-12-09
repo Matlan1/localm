@@ -18,12 +18,12 @@ from typing import Optional
 # The repeat_penalty of a coding request: no penalty.
 CODE_REPEAT_PENALTY = 1.0
 
-# Code model family names in a lower-cased model name: "coder" not preceded by a
-# letter (so not "decoder"), the families that join it to a word, and "code"
-# standing between separators.
+# Code model family names in a lower-cased model name: "coder" except in
+# "decoder", "encoder" and "transcoder", the named code families (opencoder
+# among them), and "code" standing between separators.
 _CODE_MODEL_RE = re.compile(
-    r"(?<![a-z])coder|opencoder|wizardcoder|starcoder|codellama|code-llama"
-    r"|codestral|devstral|codegemma|codeqwen|codegeex|[-_]code(?:[-_.]|$)")
+    r"(?<!de)(?<!en)(?<!trans)coder|opencoder|codellama|code-llama|codestral"
+    r"|devstral|codegemma|codeqwen|codegeex|codeshell|mellum|[-_]code(?:[-_.]|$)")
 
 
 def is_code_model(model_id: str) -> bool:
@@ -54,16 +54,23 @@ def request_repeat_penalty(requested: Optional[float], engine, *,
     coding request (*tools*, the request carries tool definitions that may be
     called; or *engine*'s model is a code model, ``is_code_model``) and the
     configured ``repeat_penalty`` is the shipped default; None in every other
-    case."""
+    case, and when the configuration cannot be read in time on the server's
+    event loop (``ConfigReadSlow``)."""
     if requested is not None:
         return requested
     model_id = engine_model_id(engine)
     if not tools and not is_code_model(model_id):
         return None
-    from localm.config import DEFAULT_CONFIG, load_config
-    if load_config().get("repeat_penalty") != DEFAULT_CONFIG["repeat_penalty"]:
-        return None
+    from localm.config import DEFAULT_CONFIG, ConfigReadSlow, load_config
     from localm.debuglog import logger
+    try:
+        configured = load_config().get("repeat_penalty")
+    except ConfigReadSlow as exc:
+        logger.debug("repeat_penalty: config.json could not be read in time (%s); "
+                     "the configured repeat_penalty applies", exc)
+        return None
+    if configured != DEFAULT_CONFIG["repeat_penalty"]:
+        return None
     logger.debug("repeat_penalty %s for a coding request (%s)", CODE_REPEAT_PENALTY,
                  "it carries tools" if tools else f"code model {model_id!r}")
     return CODE_REPEAT_PENALTY
