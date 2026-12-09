@@ -438,6 +438,7 @@ class TestContextCeilingFollowsTheFit:
         b = GgufBackend(str(_tiny_model(tmp_path, vocab=self._VOCAB)), n_ctx=4096,
                         n_gpu_layers=99, ctx_auto=True, n_ctx_max=0)
         b._VRAM_OVERHEAD_BYTES = 1000
+        b._compute_floor_bytes = lambda: 0
         b._gguf_kv_bpt = 10
         return b
 
