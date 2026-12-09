@@ -853,20 +853,32 @@ def real_tk_available(python: str | None = None) -> bool:
     return r.returncode == 0
 
 
-def kill_tree(pid: int) -> None:
-    """Kill the process *pid* and every descendant (children listed before the parent dies)."""
+def kill_tree(pid: int) -> list[str]:
+    """Kill the process *pid* and every descendant (children listed before the parent dies).
+    Returns `name(pid)` of each process the system refused to end (access denied), which may
+    still be running; [] when every one ended or was already gone."""
     import psutil
     try:
         root = psutil.Process(pid)
         procs = root.children(recursive=True) + [root]
     except psutil.NoSuchProcess:
-        return
+        return []
+    except psutil.AccessDenied:
+        return [f"?({pid})"]
+    refused = []
     for p in procs:
         try:
             p.kill()
         except psutil.NoSuchProcess:
             pass
+        except psutil.AccessDenied:
+            try:
+                name = p.name()
+            except psutil.Error:
+                name = "?"
+            refused.append(f"{name}({p.pid})")
     psutil.wait_procs(procs, timeout=15)
+    return refused
 
 
 def _group_members(pgid: int) -> list:
@@ -992,7 +1004,8 @@ class TreeRecord:
 
     def end(self) -> list[str]:
         """Stop sampling, record once more, and end every recorded process still running (the
-        same process: its start time matches) with its descendants; return their `name(pid)`."""
+        same process: its start time matches) with its descendants; return their `name(pid)`, a
+        process the system refused to end as `name(pid) NOT ENDED: access denied`."""
         self._stop.set()
         self._thread.join(timeout=5)
         try:
@@ -1014,8 +1027,10 @@ class TreeRecord:
                 continue
             if name.lower() == "conhost.exe":
                 continue
-            kill_tree(pid)
-            ended.append(f"{name}({pid})")
+            refused = kill_tree(pid)
+            ended += [f"{r} NOT ENDED: access denied" for r in refused]
+            if f"{name}({pid})" not in refused:
+                ended.append(f"{name}({pid})")
         return ended
 
 
