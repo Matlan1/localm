@@ -512,6 +512,37 @@ def kv_in_ram_status(tokens: int) -> StatusText:
     return StatusText(KV_IN_RAM_STATUS.format(**args), "kv_in_ram", args)
 
 
+MOVING_EXPERTS_STATUS = ("Reloading the model with the routed experts of {layers} more "
+                         "layer(s) in system RAM, so the KV cache of a {tokens}-token "
+                         "context stays in VRAM: replies run about 2% slower per layer, "
+                         "far faster than with the KV cache in system RAM")
+
+
+def moving_experts_status(layers: int, tokens: int) -> StatusText:
+    """MOVING_EXPERTS_STATUS for a reload that keeps the routed experts of
+    *layers* more layers in system RAM so a *tokens*-token context keeps its
+    KV cache in VRAM, as a StatusText with code ``moving_experts`` and args
+    ``layers`` and ``tokens``."""
+    args = {"layers": str(int(layers)), "tokens": f"{int(tokens):,}"}
+    return StatusText(MOVING_EXPERTS_STATUS.format(**args), "moving_experts", args)
+
+
+KV_IN_RAM_MOE_SET_STATUS = ("n_cpu_moe is set to {n_cpu_moe} in the settings, so localm does "
+                            "not move more routed experts to system RAM on its own: the KV "
+                            "cache of a {tokens}-token context will not fit the GPU memory "
+                            "free for localm and goes to system RAM, where replies run slower, "
+                            "often at half speed or less. Set n_cpu_moe to 0 (automatic) to "
+                            "let localm move expert layers instead, about 2% slower per layer")
+
+
+def kv_in_ram_moe_set_status(n_cpu_moe: int, tokens: int) -> StatusText:
+    """KV_IN_RAM_MOE_SET_STATUS for a configured *n_cpu_moe* that leaves a
+    *tokens*-token context's KV cache no room in VRAM, as a StatusText with
+    code ``kv_in_ram_moe_set`` and args ``n_cpu_moe`` and ``tokens``."""
+    args = {"n_cpu_moe": str(int(n_cpu_moe)), "tokens": f"{int(tokens):,}"}
+    return StatusText(KV_IN_RAM_MOE_SET_STATUS.format(**args), "kv_in_ram_moe_set", args)
+
+
 def window_short_status(have: int, wanted: int) -> StatusText:
     """WINDOW_SHORT_STATUS for a window of *have* tokens when the request
     wanted *wanted*, as a StatusText with code ``window_short`` and args
@@ -553,6 +584,8 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "load_degraded": ("model", "offloaded", "total"),
     "window_short": ("have", "wanted"),
     "kv_in_ram": ("tokens",),
+    "moving_experts": ("layers", "tokens"),
+    "kv_in_ram_moe_set": ("n_cpu_moe", "tokens"),
 }
 
 
@@ -561,7 +594,7 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
 # page's WARN_STATUS_CODES lists the same codes.
 WARN_STATUS_CODES: frozenset[str] = frozenset({
     "vision_cpu_retry", "audio_cpu_retry", "loading_beside",
-    "load_degraded", "window_short", "kv_in_ram",
+    "load_degraded", "window_short", "kv_in_ram", "moving_experts", "kv_in_ram_moe_set",
 })
 
 

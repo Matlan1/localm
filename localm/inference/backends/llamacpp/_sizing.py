@@ -2426,6 +2426,21 @@ class VramSizingMixin:
             want = min(want, limit)
         return max(n_ctx, want)
 
+    def _apply_moe_cpu_floor(self, budget: _AutoLayerBudget) -> _AutoLayerBudget:
+        """*budget* with ``moe_cpu_layers`` raised to the backend's
+        ``moe_cpu_floor`` (at most the model's routed-expert layers) when this
+        load chooses its own n_cpu_moe (:meth:`_trades_experts_for_context`)
+        and keeps every layer on the GPU; *budget* unchanged otherwise."""
+        floor = int(getattr(self, "moe_cpu_floor", 0) or 0)
+        if (floor <= budget.moe_cpu_layers or budget.layers < self._DEFAULT_GPU_LAYERS
+                or not self._trades_experts_for_context()):
+            return budget
+        by_layer = self._moe_expert_bytes_by_layer()
+        floor = min(floor, max(by_layer) + 1)
+        if floor <= budget.moe_cpu_layers:
+            return budget
+        return budget._replace(moe_cpu_layers=floor)
+
     def _trades_experts_for_context(self) -> bool:
         """True when this load chooses its n_cpu_moe itself for a model with
         routed experts: ``n_gpu_layers_auto`` on with ``n_gpu_layers`` left at
@@ -3025,6 +3040,7 @@ class VramSizingMixin:
                        "n_gpu_layers=%s", self.n_gpu_layers)
             self._record_gpu_sizing("unmeasurable", self.n_gpu_layers)
             return self.n_gpu_layers
+        budget = self._apply_moe_cpu_floor(budget)
         if budget.moe_cpu_layers > 0:
             self.effective_n_cpu_moe = budget.moe_cpu_layers
         auto = budget.layers

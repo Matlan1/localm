@@ -350,6 +350,8 @@ export const I18N_EN = {
   "chat.status.loadingBeside": "Loading '{model}' beside {resident}, which could not be unloaded: not enough GPU memory is free, so part of it will run on the CPU (slower)…",
   "chat.status.loadDegraded": "'{model}' runs partly from disk or the CPU ({offloaded} of {total} layers fully on the GPU): expect slow generation; free memory or pick a smaller model",
   "chat.status.kvInRam": "The KV cache of this {tokens}-token context is kept in system RAM: it does not fit the GPU memory free for localm, so replies run slower, often at half speed or less. A shorter conversation, a lower n_ctx_max or closing other programs that use the GPU brings full speed back",
+  "chat.status.movingExperts": "Reloading the model with the routed experts of {layers} more layer(s) in system RAM, so the KV cache of a {tokens}-token context stays in VRAM: replies run about 2% slower per layer, far faster than with the KV cache in system RAM",
+  "chat.status.kvInRamMoeSet": "n_cpu_moe is set to {n_cpu_moe} in the settings, so localm does not move more routed experts to system RAM on its own: the KV cache of a {tokens}-token context will not fit the GPU memory free for localm and goes to system RAM, where replies run slower, often at half speed or less. Set n_cpu_moe to 0 (automatic) to let localm move expert layers instead, about 2% slower per layer",
   "chat.status.windowShort": "The context window could not grow: it holds {have} tokens and this request wanted {wanted}; free memory or pick a smaller model for a longer one",
   "chat.status.processing": "Processing prompt…",
   "chat.status.processingProgress": "Processing prompt… ({done} of {total} tokens)",

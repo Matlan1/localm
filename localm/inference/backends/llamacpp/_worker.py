@@ -204,13 +204,36 @@ class GgufWorker(VramSizingMixin):
         """``{"n_ctx": int, "kv_in_vram": bool}`` for the loaded model's live
         context: its size in tokens and whether its KV cache is in VRAM (False
         for a load with no layer on the GPU). None with no model or no live
-        context."""
+        context.
+
+        On a load with layers on the GPU it also carries ``kv_per_token``, the
+        KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
+        them), and, when this process's Windows video memory budget is
+        readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
+        ``vram_usage`` in bytes."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
-        return {"n_ctx": int(getattr(llm, "_ctx_capacity", 0) or 0),
-                "kv_in_vram": (self.effective_gpu_layers != 0
-                               and getattr(llm, "_offload_kqv", True) is not False)}
+        live: dict = {"n_ctx": int(getattr(llm, "_ctx_capacity", 0) or 0),
+                      "kv_in_vram": (self.effective_gpu_layers != 0
+                                     and getattr(llm, "_offload_kqv", True) is not False)}
+        gpu_layers = (self.effective_gpu_layers if self.effective_gpu_layers is not None
+                      else self.n_gpu_layers)
+        if gpu_layers:
+            try:
+                parts = self._ctx_grow_charge(live["n_ctx"] + 1, live["n_ctx"], gpu_layers)
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("live context: KV bytes per token unavailable (%s)",
+                           type(exc).__name__)
+                parts = None
+            if parts is not None:
+                live["kv_per_token"] = int(parts[1])
+            from localm.gpu_usage import process_vram_budget
+            budget = process_vram_budget()
+            if budget is not None:
+                live["vram_budget"], live["vram_usage"] = int(budget[0]), int(budget[1])
+        return live
 
     @property
     def spec_report(self) -> Optional[dict]:

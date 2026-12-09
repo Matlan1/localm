@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""On a Mixture-of-Experts model whose placement is automatic, a request whose
+context would take the model's worker past its Windows video memory budget
+reloads the model with the routed experts of more layers in system RAM, so the
+KV cache stays in VRAM. A configured n_cpu_moe is never changed. A reload that
+still does not fit is not repeated.
+
+Driven through the real chat route and switch_engine with a backend stand-in
+that reports its worker's budget the way GgufWorker.live_context does."""
+
+import asyncio
+
+import pytest
+from fastapi.testclient import TestClient
+
+from localm.inference import http_server as hs
+from localm.inference.http_server import create_app
+from tests.test_context_capacity_guard import _SKIP_ROLE_NUDGE_SYSTEM, _EngineWithBackend
+from tests.test_context_window_growth import _GrowableBackend
+
+MIB = 1024 ** 2
+PER_TOKEN = 98304
+LAYER = 474 * MIB
+LAYERS = 48
+
+
+class _MoeBackend(_GrowableBackend):
+    """A MoE backend whose worker usage is its GPU weights (falling by one
+    expert layer per n_cpu_moe step) plus its KV cache; a load applies the
+    ``moe_cpu_floor`` the way the automatic placement does."""
+
+    def __init__(self, *, capacity=65536, n_ctx=20480, loaded_moe=29, budget=14200 * MIB,
+                 configured=0, base=12000 * MIB):
+        super().__init__(capacity)
+        self.n_cpu_moe = configured
+        self.effective_n_cpu_moe = configured or loaded_moe
+        self.moe_cpu_floor = 0
+        self.live_n_ctx = n_ctx
+        self.budget = budget
+        self.base = base
+
+    def _moe_expert_bytes_by_layer(self):
+        return {i: LAYER for i in range(LAYERS)}
+
+    def _trades_experts_for_context(self):
+        return self.n_cpu_moe <= 0
+
+    def load(self):
+        super().load()
+        if self._trades_experts_for_context():
+            self.effective_n_cpu_moe = max(self.effective_n_cpu_moe, self.moe_cpu_floor)
+        if self.ctx_reserve:
+            self.live_n_ctx = max(self.live_n_ctx, self.ctx_reserve)
+
+    @property
+    def live_context(self):
+        usage = (self.base - (self.effective_n_cpu_moe - 29) * LAYER
+                 + self.live_n_ctx * PER_TOKEN)
+        return {"n_ctx": self.live_n_ctx, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
+                "vram_budget": self.budget, "vram_usage": usage}
+
+
+@pytest.fixture(autouse=True)
+def _clean_registries():
+    yield
+    for d in (hs._engines, hs._engines_lru, hs._inference_sems, hs._requested_context):
+        d.clear()
+
+
+def _engine(backend, busy=0):
+    engine = _EngineWithBackend(backend)
+    engine.active_requests = busy
+    return engine
+
+
+def _usage(backend):
+    return backend.live_context["vram_usage"]
+
+
+class TestThePlan:
+    def test_a_window_within_the_budget_needs_no_move(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        assert hs.expert_move_plan(_engine(backend), 24000) is None
+
+    def test_a_window_past_the_budget_moves_the_fewest_layers_that_cover_it(self):
+        backend = _MoeBackend()
+        engine = _engine(backend)
+        plan = hs.expert_move_plan(engine, 24000)
+        short = ((24576 - 20480) * PER_TOKEN - (backend.budget - _usage(backend))
+                 + hs._EXPERT_MOVE_MARGIN)
+        assert plan.target == 24576
+        assert plan.floor == 29 + -(-short // LAYER)
+        assert plan.configured == 0
+
+    def test_a_configured_n_cpu_moe_gets_no_floor_and_is_named(self):
+        plan = hs.expert_move_plan(_engine(_MoeBackend(configured=20)), 24000)
+        assert plan.floor is None and plan.configured == 20
+
+    def test_no_move_when_every_expert_layer_does_not_cover_it(self):
+        backend = _MoeBackend(loaded_moe=47)
+        assert hs.expert_move_plan(_engine(backend), 65536) is None
+
+    def test_no_report_of_the_budget_plans_nothing(self):
+        class _NoBudget(_MoeBackend):
+            live_context = {"n_ctx": 20480, "kv_in_vram": True}
+        assert hs.expert_move_plan(_engine(_NoBudget()), 32768) is None
+
+
+def _move(engine, tokens, said):
+    hs._engines["m"] = engine
+    hs._engines_lru.append("m")
+
+    async def _go():
+        return await hs.move_experts_for_context(engine, tokens, on_status=said.append)
+
+    from unittest.mock import patch
+    with patch("localm.config.load_registry", return_value={}), \
+            patch("localm.model_manager.get_model_info", return_value=None):
+        return asyncio.run(_go())
+
+
+class TestTheMove:
+    def test_the_model_reloads_with_more_experts_in_ram_and_the_kv_cache_fits(self):
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=1)
+        said = []
+        answering = _move(engine, 24000, said)
+        assert answering is engine and backend.loads == 1
+        assert backend.effective_n_cpu_moe > 29
+        assert backend.ctx_reserve == 24576
+        assert hs.expert_move_plan(engine, 24000) is None
+        moved = [s for s in said if getattr(s, "code", None) == "moving_experts"]
+        assert len(moved) == 1
+        assert moved[0].args == {"layers": str(backend.effective_n_cpu_moe - 29),
+                                 "tokens": "24,576"}
+
+    def test_another_request_mid_stream_keeps_the_placement(self):
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=2)
+        said = []
+        assert _move(engine, 24000, said) is engine
+        assert backend.loads == 0 and backend.effective_n_cpu_moe == 29
+        assert backend.moe_cpu_floor == 0
+        assert said == []
+
+    def test_a_reload_that_still_does_not_fit_is_not_repeated(self):
+        backend = _MoeBackend()
+        original = _MoeBackend.load
+
+        def _load_ignoring_the_floor(self=backend):
+            floor, self.moe_cpu_floor = self.moe_cpu_floor, 0
+            original(self)
+            self.moe_cpu_floor = floor
+        backend.load = _load_ignoring_the_floor
+        engine = _engine(backend, busy=1)
+        _move(engine, 24000, [])
+        assert backend.loads == 1
+        assert engine.expert_move_failed == 24576
+        said = []
+        _move(engine, 24000, said)
+        assert backend.loads == 1, "no second reload for the same window"
+        assert said == []
+
+    def test_a_configured_n_cpu_moe_is_never_changed_and_is_named_once(self):
+        backend = _MoeBackend(configured=20)
+        engine = _engine(backend, busy=1)
+        said = []
+        _move(engine, 24000, said)
+        _move(engine, 24000, said)
+        assert backend.loads == 0
+        assert backend.n_cpu_moe == 20 and backend.moe_cpu_floor == 0
+        named = [s for s in said if getattr(s, "code", None) == "kv_in_ram_moe_set"]
+        assert len(named) == 1
+        assert named[0].args == {"n_cpu_moe": "20", "tokens": "24,576"}
+
+
+class TestThroughTheChatRoute:
+    def test_a_request_past_the_budget_is_answered_after_the_move(self):
+        backend = _MoeBackend(n_ctx=100, capacity=65536, base=14000 * MIB,
+                              budget=14000 * MIB + 150 * PER_TOKEN)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        resp = client.post("/v1/chat/completions", json={
+            "model": "test-cap-model", "stream": False,
+            "messages": [_SKIP_ROLE_NUDGE_SYSTEM, {"role": "user", "content": "x" * 300}]})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["choices"][0]["message"]["content"] == "Hello world!"
+        assert backend.loads == 1
+        assert backend.effective_n_cpu_moe > 29
+
+
+class TestDue:
+    def test_a_floor_above_the_loaded_placement_is_due(self):
+        backend = _MoeBackend(capacity=65536)
+        engine = _engine(backend)
+        assert hs._context_grow_due(engine, 1000) is False
+        backend.moe_cpu_floor = 31
+        assert hs._context_grow_due(engine, 1000) is True
+        backend.effective_n_cpu_moe = 31
+        assert hs._context_grow_due(engine, 1000) is False
+
+    def test_reserve_experts_reaches_the_rebuilt_backend(self):
+        from localm.inference.engine import Engine
+        engine = Engine.__new__(Engine)
+        engine._backend_args = {"moe_cpu_floor": None}
+        engine._backend = _MoeBackend()
+        engine.reserve_experts(33)
+        assert engine._backend_args["moe_cpu_floor"] == 33
+        assert engine._backend.moe_cpu_floor == 33
+        assert engine._backend_fresh is False
+
+
+class TestThePlacementFloor:
+    """GgufBackend._apply_moe_cpu_floor raises an automatic placement's
+    n_cpu_moe to the reserved floor and leaves every other placement alone."""
+
+    def _backend(self, tmp_path, n_cpu_moe=0, floor=31):
+        from localm.inference.backends.gguf import GgufBackend
+        f = tmp_path / "model.gguf"
+        f.write_bytes(b"\0" * 4096)
+        b = GgufBackend(str(f), n_gpu_layers=99, n_cpu_moe=n_cpu_moe, moe_cpu_floor=floor)
+        b.n_gpu_layers_auto = True
+        b._moe_expert_bytes_by_layer = lambda: {i: LAYER for i in range(LAYERS)}
+        b._gpu_split_configured = lambda: False
+        return b
+
+    def _budget(self, layers=99, moe=29):
+        from localm.inference.backends.llamacpp._sizing import _AutoLayerBudget
+        return _AutoLayerBudget(layers, 1, 2, 3, 4, 5, 1, moe_cpu_layers=moe)
+
+    def test_an_automatic_placement_keeps_at_least_the_floor(self, tmp_path):
+        assert self._backend(tmp_path)._apply_moe_cpu_floor(self._budget()).moe_cpu_layers == 31
+
+    def test_a_placement_already_past_the_floor_is_kept(self, tmp_path):
+        b = self._backend(tmp_path, floor=20)
+        assert b._apply_moe_cpu_floor(self._budget()).moe_cpu_layers == 29
+
+    def test_the_floor_stops_at_the_expert_layers(self, tmp_path):
+        b = self._backend(tmp_path, floor=99)
+        assert b._apply_moe_cpu_floor(self._budget()).moe_cpu_layers == LAYERS
+
+    def test_a_configured_n_cpu_moe_is_not_raised(self, tmp_path):
+        b = self._backend(tmp_path, n_cpu_moe=20)
+        assert b._apply_moe_cpu_floor(self._budget(moe=20)).moe_cpu_layers == 20
+
+    def test_a_placement_with_layers_off_the_gpu_is_not_raised(self, tmp_path):
+        b = self._backend(tmp_path)
+        assert b._apply_moe_cpu_floor(self._budget(layers=40, moe=48)).moe_cpu_layers == 48
+
+    def test_the_floor_reaches_the_effective_n_cpu_moe(self, tmp_path):
+        from unittest.mock import patch
+        b = self._backend(tmp_path)
+        with patch.object(type(b), "_plan_gpu_placement", return_value=None), \
+             patch.object(type(b), "_auto_gpu_layers_budget", return_value=self._budget()), \
+             patch.object(type(b), "_cached_layer_count", return_value=LAYERS):
+            b._effective_gpu_layers()
+        assert b.effective_n_cpu_moe == 31
+
+
+class TestTheWorkerReport:
+    def test_the_live_context_carries_the_budget_and_kv_bytes(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        w = GgufWorker.__new__(GgufWorker)
+        w.effective_gpu_layers = 99
+        w.n_gpu_layers = 99
+        w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True)
+        with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
+             patch("localm.gpu_usage.process_vram_budget",
+                   return_value=(14200 * MIB, 13900 * MIB)):
+            live = w.live_context
+        assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
+                        "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB}
+
+    def test_no_budget_reading_leaves_the_budget_out(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        w = GgufWorker.__new__(GgufWorker)
+        w.effective_gpu_layers = 99
+        w.n_gpu_layers = 99
+        w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True)
+        with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
+             patch("localm.gpu_usage.process_vram_budget", return_value=None):
+            live = w.live_context
+        assert "vram_budget" not in live and live["kv_per_token"] == PER_TOKEN

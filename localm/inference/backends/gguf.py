@@ -232,6 +232,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         parallel_slots: ParallelSetting = 1,
         kv_cache_type: str = "f16",
         ctx_reserve: int = 0,
+        moe_cpu_floor: int = 0,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
         self.mmproj_path = mmproj_path   # multimodal projection GGUF
@@ -276,6 +277,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.ctx_auto = ctx_auto         # derive n_ctx_max from free VRAM/RAM at load
         # Context window the load keeps usable (VramSizingMixin._ctx_reserve_tokens).
         self.ctx_reserve = max(0, int(ctx_reserve or 0))
+        # The fewest layers whose routed experts a load that chooses its own
+        # n_cpu_moe keeps in system RAM (VramSizingMixin._apply_moe_cpu_floor).
+        self.moe_cpu_floor = max(0, int(moe_cpu_floor or 0))
         # Auto-size how many layers go on the GPU from free VRAM at load, only
         # when n_gpu_layers is left at its everything default. An explicit -g is
         # never overridden.

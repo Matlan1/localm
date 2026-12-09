@@ -1635,7 +1635,21 @@ def _context_grow_due(engine, tokens: int, own_pins: int = 0) -> bool:
     if not callable(can) or can() is not True:
         return False
     capacity = engine.context_capacity()
-    return isinstance(capacity, int) and 0 < capacity < tokens
+    if isinstance(capacity, int) and 0 < capacity < tokens:
+        return True
+    return _experts_move_due(engine)
+
+
+def _experts_move_due(engine) -> bool:
+    """Whether *engine*'s next load keeps more routed-expert layers in system
+    RAM than its loaded one: its backend's ``moe_cpu_floor`` is above the
+    ``effective_n_cpu_moe`` of the loaded placement. Reads state only."""
+    backend = getattr(engine, "_backend", None)
+    floor = getattr(backend, "moe_cpu_floor", 0)
+    if not isinstance(floor, int) or floor <= 0:
+        return False
+    loaded = getattr(backend, "effective_n_cpu_moe", None)
+    return not isinstance(loaded, int) or loaded < floor
 
 
 def _probe_free_reader(probe: switch_admission.VramProbe):
@@ -9015,6 +9029,169 @@ async def grow_context_window(engine, tokens: int, *,
                   "reloading it again for a window of %s or more", name, capacity, target)
         _announce_window_short(name, new_capacity if isinstance(new_capacity, int)
                                else capacity, target, on_status)
+    return answering
+
+
+# VRAM a reload that moves routed experts to system RAM leaves free under the
+# Windows video memory budget beyond the KV cache it makes room for.
+_EXPERT_MOVE_MARGIN = 256 * 1024 ** 2
+
+
+class ExpertMove(NamedTuple):
+    """What a request's context asks of a resident MoE model's expert
+    placement (:func:`expert_move_plan`): the *target* window in tokens, and
+    either the *floor* (layers whose routed experts the reload keeps in system
+    RAM) or the *configured* n_cpu_moe that the plan leaves as set."""
+    target: int
+    floor: Optional[int]
+    configured: int
+
+
+def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
+    """How resident *engine* keeps the KV cache of a *tokens*-token context in
+    VRAM within the Windows video memory budget its worker reported after its
+    last load or reply (``Engine.live_context``: ``vram_budget``,
+    ``vram_usage``, ``kv_per_token``, ``n_ctx``, ``kv_in_vram``).
+
+    The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
+    most ``Engine.context_capacity``. Its charge is the KV growth over the
+    live context while its KV cache is in VRAM, else the whole target. None
+    when the charge fits ``vram_budget - vram_usage``, when the report lacks a
+    budget, or when the model has no routed experts. For a configured
+    n_cpu_moe (above 0) the plan has no floor and names it. For a load that
+    chooses its own n_cpu_moe (``_trades_experts_for_context``) the floor is
+    the loaded n_cpu_moe plus the fewest further layers whose expert bytes
+    (``_moe_expert_bytes_by_layer``) cover the shortfall plus
+    ``_EXPERT_MOVE_MARGIN``; None when every expert layer does not cover it,
+    or for any other load. Reads the model file's header; never raises."""
+    live = getattr(engine, "live_context", None)
+    if not isinstance(live, dict) or not all(
+            isinstance(live.get(k), int) for k in ("vram_budget", "vram_usage",
+                                                    "kv_per_token", "n_ctx")):
+        return None
+    backend = getattr(engine, "_backend", None)
+    try:
+        by_layer = backend._moe_expert_bytes_by_layer()
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("expert move: expert sizes unavailable (%s)", type(exc).__name__)
+        return None
+    if not by_layer:
+        return None
+    target = -(-int(tokens) // _CONTEXT_GROW_STEP) * _CONTEXT_GROW_STEP
+    capacity = engine.context_capacity()
+    if isinstance(capacity, int) and capacity > 0:
+        target = min(target, capacity)
+    per_token = live["kv_per_token"]
+    charge = ((target - live["n_ctx"]) * per_token if live.get("kv_in_vram")
+              else target * per_token)
+    room = live["vram_budget"] - live["vram_usage"]
+    if charge <= 0 or charge <= room:
+        return None
+    configured = int(getattr(backend, "n_cpu_moe", 0) or 0)
+    if configured > 0:
+        return ExpertMove(target, None, configured)
+    trades = getattr(backend, "_trades_experts_for_context", None)
+    if not callable(trades) or not trades():
+        return None
+    short = charge - room + _EXPERT_MOVE_MARGIN
+    layer = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
+    freed = 0
+    while freed < short and layer in by_layer:
+        freed += by_layer[layer]
+        layer += 1
+    if freed < short:
+        return None
+    return ExpertMove(target, layer, 0)
+
+
+async def move_experts_for_context(engine, tokens: int, *,
+                                   on_status: Optional[Callable[[str], None]] = None):
+    """Reload resident *engine*, which the calling request holds pinned, with
+    the routed experts of more layers in system RAM when its context of
+    *tokens* tokens would otherwise take its worker past the Windows video
+    memory budget (:func:`expert_move_plan`), so the KV cache stays in VRAM.
+
+    Returns the engine that answers now, holding the request's pin. Sends
+    *on_status* ``protocol.moving_experts_status`` before such a reload, or
+    ``protocol.kv_in_ram_moe_set_status`` when a configured n_cpu_moe leaves
+    no room (nothing is reloaded then; said once per engine for each larger
+    window, ``moe_set_said``). Nothing is reloaded when another
+    request holds *engine*, or when an earlier move for at least that window
+    did not bring it within the budget (the engine's ``expert_move_failed``,
+    set here when the reloaded placement's report still asks for a move, or
+    when the reload raises); the worker then keeps that context's KV cache in
+    system RAM. A reload that raises loads *engine* again with its earlier
+    placement, as :func:`grow_context_window` does. Logs the move and its
+    reload time at INFO."""
+    from localm.debuglog import logger as _dbg
+    from localm.inference import protocol
+    loop = asyncio.get_running_loop()
+    plan = await loop.run_in_executor(None, expert_move_plan, engine, tokens)
+    if plan is None:
+        return engine
+    if plan.floor is None:
+        said = getattr(engine, "moe_set_said", 0)
+        if on_status is not None and not (isinstance(said, int) and plan.target <= said):
+            engine.moe_set_said = plan.target
+            on_status(protocol.kv_in_ram_moe_set_status(plan.configured, plan.target))
+        return engine
+    failed = getattr(engine, "expert_move_failed", None)
+    if isinstance(failed, int) and plan.target >= failed:
+        return engine
+    if getattr(engine, "active_requests", 0) > 1:
+        return engine
+    name = next((n for n, e in _engines.items() if e is engine), None)
+    if name is None:
+        return engine
+    backend = getattr(engine, "_backend", None)
+    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
+    previous = int(getattr(backend, "moe_cpu_floor", 0) or 0)
+    if on_status is not None:
+        on_status(protocol.moving_experts_status(plan.floor - loaded, plan.target))
+    _dbg.info("context: '%s' needs a %s-token window past its video memory budget; "
+              "reloading it with the routed experts of %s layers (it has %s) in system RAM",
+              name, plan.target, plan.floor, loaded)
+    was_active = _active_model_name == name
+    engine.reserve_experts(plan.floor)
+    started = time.monotonic()
+    try:
+        await switch_engine(name, None, preempt=False, activate=False,
+                            reserve_ctx=plan.target, on_status=on_status, own_pins=1)
+    except LoadBusyError:
+        engine.reserve_experts(previous)
+        if _engines.get(name) is engine and engine.loaded:
+            return engine
+        raise
+    except Exception as exc:
+        _dbg.warning("context: reloading '%s' with the routed experts of %s layers in "
+                     "system RAM failed (%s: %s); loading it again as before", name,
+                     plan.floor, type(exc).__name__, getattr(exc, "detail", exc))
+        engine.reserve_experts(previous)
+        engine.expert_move_failed = plan.target
+        if _engines.get(name) is None:
+            engine.unloading = False
+            _engines[name] = engine
+        await switch_engine(name, None, preempt=False,
+                            activate=was_active and _active_model_name in (None, name),
+                            on_status=on_status)
+    answering = _engines.get(name)
+    if answering is None or not answering.loaded:
+        raise HTTPException(503, f"'{name}' could not be reloaded with its experts in "
+                                 "system RAM; retry the request.")
+    if answering is not engine:
+        _unpin(engine)
+        _pin(answering)
+    now = int(getattr(getattr(answering, "_backend", None), "effective_n_cpu_moe", 0) or 0)
+    again = await loop.run_in_executor(None, expert_move_plan, answering, tokens)
+    if now < plan.floor or (again is not None and again.floor is not None):
+        answering.expert_move_failed = plan.target
+        _dbg.info("context: reloading '%s' with experts in system RAM did not bring a "
+                  "%s-token window within its video memory budget; its KV cache goes to "
+                  "system RAM", name, plan.target)
+    else:
+        _dbg.info("context: reloaded '%s' with the routed experts of %s layers in system "
+                  "RAM in %.1f s", name, now, time.monotonic() - started)
     return answering
 
 
