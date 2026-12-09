@@ -10,7 +10,8 @@ single one-size default.
 
 It tunes generation kwargs only:
   - small models: a steadier ``temperature``.
-  - a localm server: ``repeat_penalty`` 1.0 and ``temperature`` 0.2 (see
+  - a localm server: ``repeat_penalty`` from the ``coding_repeat_penalty``
+    setting (1.0 by default) and ``temperature`` 0.2 (see
     ``backend_gen_defaults``).
   - thinking models: a larger ``max_tokens`` so the answer is not truncated after
     a long <think> scratchpad.
@@ -28,8 +29,6 @@ Two accessors reflect a real asymmetry between the CLI and the GUI:
 """
 
 from __future__ import annotations
-
-from localm.inference.code_sampling import CODE_REPEAT_PENALTY
 
 # Keyed by prompts.detect_model_family() output. gemma and default have no
 # overrides, so they keep baseline behavior.
@@ -66,14 +65,16 @@ def family_profile(model_name: str) -> dict:
 
 def backend_gen_defaults(backend) -> dict:
     """Sampling defaults for code, filled only for a backend that takes localm's
-    sampling extensions (``supports_grammar``): ``repeat_penalty``
-    ``CODE_REPEAT_PENALTY`` in place of the server's own (1.1 by default, which
+    sampling extensions (``supports_grammar``): ``repeat_penalty`` from the
+    ``coding_repeat_penalty`` setting (``code_sampling.coding_repeat_penalty``,
+    1.0 by default) in place of the server's general one (1.1 by default, which
     penalises tokens repeated within the last 64), and ``temperature``
     ``CODE_TEMPERATURE`` in place of the server's chat default (0.8). A model
     family profile and an explicit caller value win over both. Any
     other server is sent nothing it might reject."""
     if getattr(backend, "supports_grammar", False) is True:
-        return {"repeat_penalty": CODE_REPEAT_PENALTY, "temperature": CODE_TEMPERATURE}
+        from localm.inference.code_sampling import coding_repeat_penalty
+        return {"repeat_penalty": coding_repeat_penalty(), "temperature": CODE_TEMPERATURE}
     return {}
 
 

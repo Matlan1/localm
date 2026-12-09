@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The repeat penalty of a coding request on localm's API.
+"""The repeat penalty of a coding request on localm's API and of the coder.
 
 A request that sets no ``repeat_penalty`` and is a coding request is sampled
-with ``CODE_REPEAT_PENALTY`` (no penalty) in place of the configured chat
-default, while that setting is still at its shipped value. A coding request is
-one that carries tool definitions (with a ``tool_choice`` other than
-``"none"``), or one answered by a model whose name marks it as a code model
-(``is_code_model``). A value the client sends is always used as sent, and a
-repeat penalty the user set in the settings applies to every request."""
+with the ``coding_repeat_penalty`` setting (``coding_repeat_penalty()``, 1.0 by
+default) in place of the general ``repeat_penalty`` setting, which every other
+request keeps. A coding request is one that carries tool definitions (with a
+``tool_choice`` other than ``"none"``), or one answered by a model whose name
+marks it as a code model (``is_code_model``). A value the client sends is
+always used as sent."""
 
 from __future__ import annotations
 
@@ -15,8 +15,6 @@ import re
 from pathlib import Path
 from typing import Optional
 
-# The repeat_penalty of a coding request: no penalty.
-CODE_REPEAT_PENALTY = 1.0
 
 # Code model family names in a lower-cased model name: "coder" except in
 # "decoder", "encoder" and "transcoder", the named code families (opencoder
@@ -46,34 +44,48 @@ def engine_model_id(engine) -> str:
     return name
 
 
+def coding_repeat_penalty() -> float:
+    """The ``coding_repeat_penalty`` setting. Its shipped default when
+    config.json cannot be read in time on the server's event loop
+    (``ConfigReadSlow``, logged at DEBUG) or the stored value is not a finite
+    number of 0 or more (logged at WARNING)."""
+    import math
+
+    from localm.config import DEFAULT_CONFIG, ConfigReadSlow, load_config
+    from localm.debuglog import logger
+    default = DEFAULT_CONFIG["coding_repeat_penalty"]
+    try:
+        value = load_config().get("coding_repeat_penalty", default)
+    except ConfigReadSlow as exc:
+        logger.debug("coding_repeat_penalty: config.json could not be read in time "
+                     "(%s); the default %s applies", exc, default)
+        return default
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value < 0):
+        logger.warning("coding_repeat_penalty %r in config.json is not a number of 0 "
+                       "or more; the default %s applies", value, default)
+        return default
+    return float(value)
+
+
 def request_repeat_penalty(requested: Optional[float], engine, *,
                            tools: bool) -> Optional[float]:
     """The ``repeat_penalty`` a request is generated with, or None for the
-    configured default. *requested* is the client's value and is returned as
-    sent when not None. Otherwise ``CODE_REPEAT_PENALTY`` when the request is a
-    coding request (*tools*, the request carries tool definitions that may be
-    called; or *engine*'s model is a code model, ``is_code_model``) and the
-    configured ``repeat_penalty`` is the shipped default; None in every other
-    case, and when the configuration cannot be read in time on the server's
-    event loop (``ConfigReadSlow``)."""
+    general ``repeat_penalty`` setting. *requested* is the client's value and is
+    returned as sent when not None. Otherwise ``coding_repeat_penalty()`` when
+    the request is a coding request (*tools*, the request carries tool
+    definitions that may be called; or *engine*'s model is a code model,
+    ``is_code_model``); None in every other case."""
     if requested is not None:
         return requested
-    model_id = engine_model_id(engine)
-    if not tools and not is_code_model(model_id):
+    if not tools and not is_code_model(engine_model_id(engine)):
         return None
-    from localm.config import DEFAULT_CONFIG, ConfigReadSlow, load_config
+    value = coding_repeat_penalty()
     from localm.debuglog import logger
-    try:
-        configured = load_config().get("repeat_penalty")
-    except ConfigReadSlow as exc:
-        logger.debug("repeat_penalty: config.json could not be read in time (%s); "
-                     "the configured repeat_penalty applies", exc)
-        return None
-    if configured != DEFAULT_CONFIG["repeat_penalty"]:
-        return None
-    logger.debug("repeat_penalty %s for a coding request (%s)", CODE_REPEAT_PENALTY,
-                 "it carries tools" if tools else f"code model {model_id!r}")
-    return CODE_REPEAT_PENALTY
+    logger.debug("repeat_penalty %s for a coding request (%s)", value,
+                 "it carries tools" if tools
+                 else f"code model {getattr(engine, 'display_name', '')!r}")
+    return value
 
 
 def coding_default_source(requested: Optional[float],

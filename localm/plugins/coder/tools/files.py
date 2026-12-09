@@ -1197,7 +1197,7 @@ def _changed_runs(old_lines: list[str], new_lines: list[str]) -> list[tuple[int,
                 if tag != "equal"]
     if len(old_mid) == len(new_mid):
         runs: list[tuple[int, int]] = []
-        for i, (a, b) in enumerate(zip(old_mid, new_mid)):
+        for i, (a, b) in enumerate(zip(old_mid, new_mid, strict=True)):
             if a == b:
                 continue
             number = head + i + 1

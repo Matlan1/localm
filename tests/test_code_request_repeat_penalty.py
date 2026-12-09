@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from localm.inference.code_sampling import CODE_REPEAT_PENALTY, is_code_model
+from localm.inference.code_sampling import is_code_model
 from localm.inference.http_server import create_app
 
 TOOLS = [{"type": "function", "function": {
@@ -91,7 +91,7 @@ def test_a_chat_request_keeps_the_configured_default(home, stream):
 def test_a_request_with_tools_gets_no_repeat_penalty(home, stream):
     engine = _engine("Llama-3.1-8B")
     kwargs = _openai_chat(_client(engine), engine, stream, tools=TOOLS)
-    assert kwargs["repeat_penalty"] == CODE_REPEAT_PENALTY == 1.0
+    assert kwargs["repeat_penalty"] == 1.0
 
 
 def test_tools_that_may_not_be_called_are_not_a_coding_request(home):
@@ -122,11 +122,72 @@ def test_the_value_the_client_sends_is_used(home, stream):
     assert kwargs["repeat_penalty"] == 1.2
 
 
-def test_a_repeat_penalty_the_user_set_applies_to_coding_requests(home):
+def test_the_general_setting_does_not_change_coding_requests(home):
     _set_config(home, {"repeat_penalty": 1.15})
-    engine = _engine("Qwen2.5-Coder-7B")
-    kwargs = _openai_chat(_client(engine), engine, False, tools=TOOLS)
-    assert "repeat_penalty" not in kwargs
+    engine = _engine("Llama-3.1-8B")
+    client = _client(engine)
+    assert _openai_chat(client, engine, False, tools=TOOLS)["repeat_penalty"] == 1.0
+    assert "repeat_penalty" not in _openai_chat(client, engine, False)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_explicit_coding_setting_of_1_1_is_used(home, stream):
+    _set_config(home, {"coding_repeat_penalty": 1.1})
+    general = _engine("Llama-3.1-8B")
+    client = _client(general)
+    assert _openai_chat(client, general, stream, tools=TOOLS)["repeat_penalty"] == 1.1
+    assert "repeat_penalty" not in _openai_chat(client, general, stream)
+    coder = _engine("Qwen2.5-Coder-7B")
+    assert _openai_chat(_client(coder), coder, stream)["repeat_penalty"] == 1.1
+
+
+def test_a_stored_coding_setting_that_is_not_a_number_falls_back_and_warns(home, caplog):
+    _set_config(home, {"coding_repeat_penalty": "high"})
+    from localm.inference.code_sampling import coding_repeat_penalty
+    with caplog.at_level("WARNING", logger="localm"):
+        assert coding_repeat_penalty() == 1.0
+    assert any("coding_repeat_penalty" in r.getMessage() for r in caplog.records)
+
+
+ANTHROPIC_TOOLS = [{"name": "read_file", "description": "Read a file",
+                    "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}}]
+RESPONSES_TOOLS = [{"type": "function", "name": "read_file", "description": "Read a file",
+                    "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}]
+
+
+@pytest.mark.parametrize("setting", [None, 1.1])
+@pytest.mark.parametrize("stream", [False, True])
+def test_anthropic_and_responses_requests_with_tools_use_the_coding_setting(
+        home, setting, stream):
+    if setting is not None:
+        _set_config(home, {"coding_repeat_penalty": setting})
+    expected = 1.0 if setting is None else setting
+    engine = _engine("Llama-3.1-8B")
+    client = _client(engine)
+    r = client.post("/v1/messages", json={
+        "model": "Llama-3.1-8B", "max_tokens": 16, "stream": stream, "tools": ANTHROPIC_TOOLS,
+        "messages": [{"role": "user", "content": "hi"}]})
+    assert r.status_code == 200, r.text
+    assert engine.seen[-1]["repeat_penalty"] == expected
+    r = client.post("/v1/responses", json={
+        "model": "Llama-3.1-8B", "input": "hi", "stream": stream, "tools": RESPONSES_TOOLS})
+    assert r.status_code == 200, r.text
+    assert engine.seen[-1]["repeat_penalty"] == expected
+    r = client.post("/v1/responses", json={"model": "Llama-3.1-8B", "input": "hi",
+                                           "stream": stream})
+    assert r.status_code == 200, r.text
+    assert "repeat_penalty" not in engine.seen[-1]
+
+
+def test_the_coder_sends_the_coding_setting(home):
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.harness_profiles import backend_gen_defaults
+    localm_backend = SimpleNamespace(supports_grammar=True)
+    assert backend_gen_defaults(localm_backend)["repeat_penalty"] == 1.0
+    _set_config(home, {"coding_repeat_penalty": 1.1})
+    assert backend_gen_defaults(localm_backend)["repeat_penalty"] == 1.1
+    assert backend_gen_defaults(SimpleNamespace(supports_grammar=False)) == {}
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -193,15 +254,16 @@ def test_code_model_names(name, expected):
     assert is_code_model(name) is expected
 
 
-def test_a_config_read_too_slow_keeps_the_configured_default(home, monkeypatch):
+def test_a_config_read_too_slow_uses_the_shipped_coding_value(home, monkeypatch):
     import localm.config as _cfg
     from localm.inference import code_sampling
 
     def slow():
         raise _cfg.ConfigReadSlow("config.json", 5.0)
+    _set_config(home, {"coding_repeat_penalty": 1.3})
     monkeypatch.setattr(_cfg, "load_config", slow)
     engine = _engine("Qwen2.5-Coder-7B")
-    assert code_sampling.request_repeat_penalty(None, engine, tools=True) is None
+    assert code_sampling.request_repeat_penalty(None, engine, tools=True) == 1.0
     assert code_sampling.request_repeat_penalty(1.2, engine, tools=True) == 1.2
 
 
@@ -261,3 +323,11 @@ def test_the_route_names_the_coding_default_to_the_engine(home, path, body, sour
     engine = _engine(body["model"])
     assert _client(engine).post(path, json=body).status_code == 200
     assert engine.seen[-1].get("repeat_penalty_source") == source
+
+
+def test_the_code_model_debug_line_names_the_model_not_its_file(home, caplog):
+    engine = _engine("m8", "/models/Qwen3-Coder-30B-A3B-Instruct-Q6_K.gguf")
+    with caplog.at_level("DEBUG", logger="localm"):
+        _openai_chat(_client(engine), engine, False)
+    lines = [r.getMessage() for r in caplog.records if "for a coding request" in r.getMessage()]
+    assert lines == ["repeat_penalty 1.0 for a coding request (code model 'm8')"]
