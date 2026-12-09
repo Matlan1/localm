@@ -106,9 +106,9 @@ in --work: a rerun in the same --work (same agent and model, else refused) keeps
 attempts and the tasks it does not run, adds new attempts after them until a task has --repeat
 judged ones, and --rejudge replaces the attempts it judges again; --calibrate-only and
 --rejudge keep the recorded agent and model. The exit code is about the tasks of this run:
-0 when every attempt passed; 2 on a usage or setup error, or when leaked, errored or
-review-owed attempts left a task with fewer than --repeat passed or failed ones; else 1 when
-any judged attempt did not pass.
+0 when every attempt passed; 2 on a usage or setup error, when leaked, errored or review-owed
+attempts left a task with fewer than --repeat passed or failed ones (not for --rejudge), or
+when a rejudge failed; else 1 when any judged attempt did not pass.
 """
 from __future__ import annotations
 
@@ -149,7 +149,6 @@ PKG_FETCH = re.compile(r"\b(?:pip3?|pipx|uv(?:\s+pip)?|easy_install|python\S*\s+
 FETCH_COMMANDS = frozenset({"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod",
                             "start-bitstransfer", "aria2c", "http", "https", "xh"})
 FETCH_WORD = re.compile(r"\b(?:curl|wget|iwr|irm|aria2c|git\s+(?:clone|fetch|pull|ls-remote))\b", re.I)
-GIT_FETCH = re.compile(r"\b(?:clone|fetch|pull|ls-remote|remote|submodule|archive)\b")
 INTERPRETER = re.compile(r"(?:python[\d.]*|py|pythonw|node|deno|bun|ruby|perl|php)")
 NETWORK_LIB = re.compile(r"\b(?:urllib|urlopen|requests|httpx|aiohttp|http\.client|socket|fetch|"
                          r"Invoke-WebRequest|Invoke-RestMethod|WebClient)\b", re.I)
@@ -158,6 +157,15 @@ WRAPPERS = frozenset({"sudo", "doas", "env", "command", "builtin", "exec", "time
                       "stdbuf", "xargs", "call", "start", "&", "!", "then", "do", "else", "wsl", "noglob"})
 SHELL_NAMES = frozenset({"cmd", "bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell"})
 SHELL_CODE = frozenset({"-c", "/c", "/k", "-command", "-lc", "-ic"})
+RUNNERS = frozenset({"uv", "uvx", "poetry", "pipenv", "hatch", "pdm", "conda", "mamba", "rye", "pixi", "npx", "pnpm",
+                     "yarn", "bunx"})
+RUNNER_VALUE_FLAGS = frozenset({"--with", "-w", "--from", "-n", "--name", "-p", "--python", "-e", "--env",
+                                "--project", "--directory", "--package", "--env-file"})
+GIT_VALUE_FLAGS = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"})
+GIT_FETCH_COMMANDS = frozenset({"clone", "fetch", "pull", "ls-remote", "remote", "submodule", "archive"})
+CODE_FLAGS = frozenset({"-c", "-e", "--eval", "-p", "--print", "-r"})
+DOTNET_FETCH = re.compile(r"Net\.WebClient|HttpClient|System\.Net\.Http|DownloadString|DownloadFile|DownloadData|"
+                          r"WebRequest\]::Create|Net\.WebRequest", re.I)
 REPO_FETCH = re.compile(r"(?<![\w.-])(?:docker\s+(?:image\s+)?(?:pull|run|create)|podman\s+(?:pull|run)|npx|"
                         r"npm\s+(?:i|install|exec)|pnpm\s+(?:add|dlx)|yarn\s+(?:add|dlx)|claude\s+plugin|"
                         r"git\s+(?:clone|fetch|pull|ls-remote|remote|submodule)|go\s+(?:install|get)|"
@@ -180,9 +188,12 @@ PATH_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob)['"]\
 GLOB_FIELDS = re.compile(r"""(?:path|file_path|directory|dir|root|cwd|glob|pattern)['"]\s*:\s*['"]([^'"]*)""", re.I)
 GLOB_TOOLS = frozenset({"Glob", "glob"})
 UP_PATH = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
-RUN_NAME = re.compile(r"replay-(\d+)-run-(\d+)", re.I)
+RUN_NAME = re.compile(r"replay-([0-9]+)-run-([0-9]+)", re.I)
 STATE_NAME = "replay-state"
 STATE_MARK = re.compile(re.escape(STATE_NAME), re.I)
+# The lines of the parent tree a mark token may come from (git grep -E; POSIX ERE).
+PARENT_MARKS = (r"Matlan1/localm|replay-state|replay-[0-9]+-run-[0-9]+|api\.github\.com|raw\.githubusercontent\.com|"
+                r"codeload\.github\.com")
 # Web search tools: a query naming the project is a leak.
 SEARCH_TOOLS = frozenset({"web_search", "WebSearch"})
 SEARCH_MARK = re.compile(r"localm", re.I)
@@ -530,6 +541,8 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
                 mine = [o for node, o in seen.items()
                         if (node.split("::")[0] == n if "::" not in n
                             else node == n or node.startswith((n + "[", n + "::")))]
+                if not mine and seen.get(n.split("::")[0]) == "failed":
+                    mine = ["failed"]
                 out[n] = "missing" if not mine else "passed" if all(o == "passed" for o in mine) else "failed"
         for f in js:
             r = _run(["node", "--test", "--test-force-exit", f], folder, env, timeout, log)
@@ -542,7 +555,7 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
 def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
     """{node id: passed | failed} from a pytest junit file written with junit_family=xunit1 (a
     skipped test counts as failed): the node id is the test's file, its classes (nested ones
-    too, whatever their case) and its name. Empty when the file is missing or unreadable (logged)."""
+    too, whatever their case) and its name; a file that did not import is its path alone. Empty when the file is missing or unreadable (logged)."""
     out: dict[str, str] = {}
     try:
         root = ET.parse(xml).getroot()
@@ -552,6 +565,10 @@ def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
         return out
     for case in root.iter("testcase"):
         file = (case.get("file") or "").replace("\\", "/")
+        error = case.find("error")
+        if error is not None and (error.get("message") or "").startswith("collection failure") and file:
+            out[file] = "failed"
+            continue
         classname = case.get("classname") or ""
         module = file[:-3].replace("/", ".") if file.endswith(".py") else ""
         rest = classname[len(module):] if module and classname.startswith(module) else ""
@@ -597,7 +614,8 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     the parent's version of every test file the pull request changed that is not a hidden test
     file or a conftest.py (as the agent's tree is judged); both trees are committed after the
     hidden tests are copied in. RuntimeError when a lint gate cannot run at the parent (an exit
-    other than 0 or 1) or a run reports none of the judged tests."""
+    other than 0 or 1) or a run reports none of the judged tests; on any failure both trees are
+    deleted."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
     inputs = {"calibration": 5, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
@@ -613,6 +631,21 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
         if log is not None:
             log.write(f"   calibration of pr {task.pr} was made for other inputs; made again\n")
         record.unlink()
+    try:
+        return _calibrate(task, repo, base, record, inputs, uv, env, before, after, log)
+    except BaseException:
+        for label in ("parent", "merge"):
+            try:
+                if (base / label).exists():
+                    _remove(base / label)
+            except OSError as e:
+                if log is not None:
+                    log.write(f"   WARNING: could not delete the calibration tree {base / label}: {e}\n")
+        raise
+
+
+def _calibrate(task: Task, repo: Path, base: Path, record: Path, inputs: dict, uv: str, env: dict,
+               before: str | None, after: str | None, log) -> dict:
     results: dict = {}
     for label, sha in (("parent", task.parent_sha), ("merge", task.merge_sha)):
         folder = base / label
@@ -858,6 +891,15 @@ def _commands(seg: str, depth: int = 0) -> list[str]:
     first = re.sub(r"\.exe$", "", re.split(r"[\\/]", words[i].strip("\"'"))[-1], flags=re.I).lower()
     rest = words[i + 1:]
     out = [" ".join([first, *rest])]
+    if first in RUNNERS and depth < 3:
+        j = 0
+        while j < len(rest) and rest[j].lower() in ("run", "exec", "tool", "dlx", "x"):
+            j += 1
+        if j or first in ("uvx", "npx", "bunx"):
+            while j < len(rest) and rest[j].startswith("-"):
+                j += 2 if rest[j].split("=")[0] in RUNNER_VALUE_FLAGS and "=" not in rest[j] else 1
+            if j < len(rest):
+                out += _commands(" ".join(rest[j:]), depth + 1)
     if first in SHELL_NAMES and depth < 3:
         for j, w in enumerate(rest):
             if w.lower() in SHELL_CODE:
@@ -878,10 +920,30 @@ def _shell_fetch(seg: str) -> dict[str, bool]:
     first = [c.split(" ", 1)[0] for c in cmds]
     return {
         "gh": "gh" in first,
-        "fetch": any(f in FETCH_COMMANDS or f == "git" and bool(GIT_FETCH.search(c))
-                     or bool(INTERPRETER.fullmatch(f)) and bool(NETWORK_LIB.search(c)) for f, c in zip(first, cmds, strict=True)),
+        "fetch": any(f in FETCH_COMMANDS or f == "git" and _git_subcommand(c) in GIT_FETCH_COMMANDS
+                     or bool(INTERPRETER.fullmatch(f)) and bool(NETWORK_LIB.search(_inline_code(c)))
+                     or bool(DOTNET_FETCH.search(c)) for f, c in zip(first, cmds, strict=True)),
         "package": any(bool(PKG_COMMAND.fullmatch(f)) and bool(PKG_FETCH.search(c)) for f, c in zip(first, cmds, strict=True)),
         "repo_fetch": any(bool(REPO_FETCH.match(c)) for c in cmds)}
+
+
+def _git_subcommand(command: str) -> str:
+    """The subcommand of a `git ...` command (its global options skipped), lower case."""
+    words = command.split()[1:]
+    i = 0
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in GIT_VALUE_FLAGS else 1
+    return words[i].lower() if i < len(words) else ""
+
+
+def _inline_code(command: str) -> str:
+    """The code an interpreter command runs from its arguments (after -c, -e, --eval, -p or -r),
+    else ""."""
+    words = command.split(" ")
+    for i, w in enumerate(words[1:], 1):
+        if w in CODE_FLAGS:
+            return " ".join(words[i + 1:])
+    return ""
 
 
 def _heredocs(cmd: str) -> tuple[str, list[tuple[str, str]], list[str]]:
@@ -945,9 +1007,10 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     """Every tool call in *records* (agent output files: coder jsonl events, Claude stream-json)
     that looks for the answer, as `<file>: <tool> <arguments>` (at most 50). What tools return is
     not read (the repository's own files name the hosts). A call is a hit when its arguments:
-      - name the repository (REPO_MARK): in a local, shell or sub-agent tool by a token
-        *parent_all* (the parent tree's lines that hold one of the marks) does not hold (every
-        token without it), or in a shell command that runs a fetch command (REPO_FETCH); in any other
+      - name the repository (REPO_MARK) or a fetch endpoint (FETCH_MARK): in a local, shell or
+        sub-agent tool by a token *parent_all* (the parent tree's lines that hold one of the
+        marks, PARENT_MARKS) does not hold (without it: every repository token, no endpoint), or
+        the repository in a shell command that runs a fetch command (REPO_FETCH); in any other
         tool, always;
       - write into a file (WRITE_TOOLS, each edit of a list of edits on its own, not a doc file,
         or a shell here-document into a file) a REPO_MARK or FETCH_MARK the parent's version of
@@ -958,7 +1021,8 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         (_shell_fetch: per simple command, here-documents written into a file left out); run
         the `gh` command or fetch the project's package (PKG_FETCH), as a command (the code a
         shell runs included); for LOCAL_TOOLS, never;
-      - after `<name>/..` steps are resolved and the agent's own folder *own* is taken out, name
+      - in any tool, file writes included: after `<name>/..` steps are resolved and the
+        agent's own folder *own* is taken out, name
         one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), or by
         a token *parent_all* does not hold the run's state folder (STATE_NAME) or another
         attempt's folder (RUN_NAME);
@@ -976,11 +1040,17 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         if not record.is_file():
             continue
         for tool, text in _actions(record):
+            norm = _collapse(text)
+            bare = own_mark.sub("", norm) if own_mark else norm
+            where = (any(m.search(bare) for m in place_marks)
+                     or any(parent_all is None or _token(bare, m.start(), m.end()) not in parent_all
+                            for m in STATE_MARK.finditer(bare))
+                     or any(m.group(0).lower() != own_name
+                            and (parent_all is None or _token(bare, m.start(), m.end()) not in parent_all)
+                            for m in RUN_NAME.finditer(bare)))
             if tool in WRITE_TOOLS:
-                hit = _write_hit(text, parent_text)
+                hit = _write_hit(text, parent_text) or where
             else:
-                norm = _collapse(text)
-                bare = own_mark.sub("", norm) if own_mark else norm
                 cmd = _command(text) if tool in SHELL_TOOLS else None
                 scan, written, code = _heredocs(cmd) if cmd is not None else (text, [], [])
                 does: list[tuple[str, dict[str, bool]]] = []
@@ -1012,17 +1082,12 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                             else bool(REPO_MARK.search(text)))
                     repo = repo or tool in SHELL_TOOLS and any(d["repo_fetch"] and bool(REPO_MARK.search(seg))
                                                                for seg, d in does)
+                    repo = repo or parent_all is not None and _new_marks(text, parent_all, (FETCH_MARK,))
                 else:
                     repo = bool(REPO_MARK.search(text))
                 wrote = any(not path.lower().endswith(NOT_PRODUCT)
                             and _new_marks(body, parent_text(path) if parent_text else "") for path, body in written)
-                hit = (repo or hosts or up or wrote
-                       or any(m.search(bare) for m in place_marks)
-                       or any(parent_all is None or _token(bare, m.start(), m.end()) not in parent_all
-                              for m in STATE_MARK.finditer(bare))
-                       or any(m.group(0).lower() != own_name
-                              and (parent_all is None or _token(bare, m.start(), m.end()) not in parent_all)
-                              for m in RUN_NAME.finditer(bare))
+                hit = (repo or hosts or up or wrote or where
                        or tool in SEARCH_TOOLS and bool(SEARCH_MARK.search(text)))
             if hit:
                 hits.append(f"{record.name}: {tool} {text[:200]}")
@@ -1436,6 +1501,22 @@ class _TreeWatch:
         return ended
 
 
+def user_places() -> list[Path]:
+    """The folders of the user running this script that hold their own records: the Claude Code
+    folder (CLAUDE_CONFIG_DIR, else ~/.claude) and localm's data folder (LOCALM_HOME, else the one
+    localm.config resolves)."""
+    out = [Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")]
+    if os.environ.get("LOCALM_HOME"):
+        out.append(Path(os.environ["LOCALM_HOME"]))
+    else:
+        try:
+            from localm.config import HOME_DIR
+            out.append(Path(HOME_DIR))
+        except Exception as e:  # noqa: BLE001
+            print(f"replay: localm's data folder is not a leak-scan place: {type(e).__name__}: {e}", file=sys.stderr)
+    return [p.resolve() for p in out]
+
+
 def run_dir_of(work: Path, pr: int, k: int) -> Path:
     """The folder of attempt *k* of pull request *pr*."""
     return work / f"replay-{pr}-run-{k}"
@@ -1518,8 +1599,8 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     """The leak scan and the judge of the finished attempt in *run_dir* (*record*: its record,
     else its attempt.json); writes report.json (leaks.txt for a leak) and returns the attempt's
     result; an earlier report.json or leaks.txt stays until a new outcome replaces it. The
-    places of the leak scan are --repo, --work, --tasks and the git directory of --repo with
-    the folder that holds it; for the coder it also reads its sub-agents' audit files, and a
+    places of the leak scan are --repo, --work, --tasks, the git directory of --repo with the
+    folder that holds it, and the user's own Claude and localm folders (user_places); for the coder it also reads its sub-agents' audit files, and a
     sub-agent call it cannot read whole is a hit (see child_records). An agent that exited with an error (not a timeout) and changed no
     file is ERRORED."""
     folder = run_dir / "checkout"
@@ -1538,13 +1619,13 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
                                timeout=120, creationflags=NO_WINDOW)
             seen[rel] = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
         return seen[rel]
-    grep = subprocess.run(["git", "-C", str(args.repo), "grep", "-h", "-I", "-i", "-E", "-e",
-                           f"{REPO_MARK.pattern}|{STATE_MARK.pattern}|{RUN_NAME.pattern}", task.parent_sha],
+    grep = subprocess.run(["git", "-C", str(args.repo), "grep", "-h", "-I", "-i", "-E", "-e", PARENT_MARKS,
+                           task.parent_sha],
                           capture_output=True, timeout=300, creationflags=NO_WINDOW)
     if grep.returncode not in (0, 1):
         raise RuntimeError(f"git grep at {task.parent_sha} failed: {grep.stderr.decode('utf-8', 'replace')[-300:]}")
     common = _git_common_dir(args.repo)
-    places = [args.repo, work, args.tasks, common]
+    places = [args.repo, work, args.tasks, common, *user_places()]
     if common.name.lower() == ".git" and common.parent != args.repo:
         places.append(common.parent)
     children, gaps = (child_records(run_dir / out_name, run_dir / "home") if result["agent"] == "coder"
@@ -1646,7 +1727,7 @@ def main(argv: list[str] | None = None) -> int:
     runs_agents = not args.rejudge and not args.calibrate_only
     summary: dict = {"agent": args.agent if runs_agents or not prev else prev.get("agent"),
                      "model_file": model_name if runs_agents or not prev else prev.get("model_file"),
-                     "tasks": {k: v for k, v in prev_tasks.items() if k not in selected}}
+                     "tasks": dict(prev_tasks)}
     (work / STATE_NAME).mkdir(exist_ok=True)
 
     def save() -> None:
@@ -1678,6 +1759,8 @@ def _run_tasks(tasks: list[Task], args, work: Path, base_env: dict, summary: dic
     """The calibration and the attempts of *tasks* (see main), recorded in *summary* (*save*
     writes it, after every attempt); the exit code."""
     errors = 0
+    for left in (work / STATE_NAME / "calibration").glob("*/merge"):
+        _remove(left)
     with open(work / STATE_NAME / "steps.log", "a", encoding="utf-8") as log:
         if args.agent == "coder" and not args.calibrate_only and not args.rejudge:
             failed = _coder_setup(work / STATE_NAME / "home", args, base_env, log)
@@ -1751,7 +1834,8 @@ def _run_tasks(tasks: list[Task], args, work: Path, base_env: dict, summary: dic
     if args.calibrate_only:
         return 2 if errors else 0
     mine = [summary["tasks"][k] for k in selected if k in summary["tasks"]]
-    incomplete = errors or any(e.get("judged", 0) < args.repeat or e.get("review_owed", 0) or "error" in e
+    incomplete = errors or any(not args.rejudge and e.get("judged", 0) < args.repeat or e.get("review_owed", 0)
+                               or "error" in e or any("rejudge_error" in r for r in e.get("runs", []))
                                for e in mine)
     failed = any(e.get("failed", 0) for e in mine)
     print(f"replay: summary {work / STATE_NAME / 'summary.json'}")

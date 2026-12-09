@@ -1656,3 +1656,124 @@ def test_main_writes_the_summary_after_every_attempt_and_keeps_a_record_a_rejudg
     assert replay.main(argv[:8] + ["--rejudge", "--repeat", "1"]) == 2
     [run] = json.loads(summary_file.read_text(encoding="utf-8"))["tasks"]["7"]["runs"]
     assert run["pass"] is True and "queue busy" in run["rejudge_error"]
+
+
+def test_leak_scan_reads_a_file_write_for_the_places_the_state_and_other_attempts(tmp_path):
+    replay = _replay()
+    tasks = tmp_path / "tasks"
+    for content, hit in ((f"open(r'{tasks.as_posix()}/pr-1.md').read()", True),
+                         ("glob.glob('../replay-state/*')", True),
+                         ("p = '../replay-2-run-1/checkout'", True),
+                         ("x = 1", False)):
+        rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "write_file",
+                                              "args": {"path": "s.py", "content": content}}])
+        assert bool(replay.leak_scan([rec], own=tmp_path / "w" / "replay-1-run-1", places=[tasks])) is hit, content
+
+
+def test_judge_attempt_guards_the_users_own_claude_and_localm_folders(tmp_path, monkeypatch):
+    replay = _replay()
+    claude, home = tmp_path / "claude-config", tmp_path / "localm-home"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setenv("LOCALM_HOME", str(home))
+    assert replay.user_places() == [claude.resolve(), home.resolve()]
+    repo, parent, _ = _repo(tmp_path)
+    work = tmp_path / "w"
+    run_dir = work / "replay-7-run-1"
+    replay.checkout(repo, parent, run_dir / "checkout")
+    task = replay.Task(7, parent, parent, "t", ["tests/test_x.py::test_x"], ["tests/test_x.py"], [])
+    args = SimpleNamespace(repo=repo, tasks=tmp_path / "tasks", uv="uv")
+    import io
+    for path in (claude / "projects" / "p" / "a.jsonl", home / "sessions" / "s.md"):
+        _events(run_dir / "claude.jsonl", [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": str(path)}}]}}])
+        r = replay.judge_attempt(task, {"judged": []}, run_dir, work, args, {}, io.StringIO(),
+                                 {"pr": 7, "run": 1, "agent": "claude", "agent_exit": 0, "seconds": 1})
+        assert r.get("leaked"), path
+
+
+def test_leak_scan_reads_fetches_through_runners_and_dotnet_and_not_words_in_messages(tmp_path):
+    replay = _replay()
+    for cmd, hit in (("uv run python -c \"import urllib.request as u; u.urlopen('https://api.github.com/x')\"", True),
+                     ("poetry run python -c \"import urllib.request as u; u.urlopen('https://github.com/x')\"", True),
+                     ("powershell -c \"(New-Object Net.WebClient).DownloadString('https://raw.githubusercontent.com/a/b')\"",
+                      True),
+                     ("poetry run python -m pytest -q", False),
+                     ("git commit -m 'document github.com fetch behaviour'", False),
+                     ("python -m pytest tests -k 'fetch and github.com'", False),
+                     ("git -C . -c x=y fetch https://github.com/x/y", True)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_counts_a_fetch_endpoint_the_parent_lacks_in_a_shell_write(tmp_path):
+    replay = _replay()
+    cmd = "echo 'URL=\"https://api.github.com/repos/o/r/pulls/5\"' > u.py"
+    assert _shell_hit(replay, tmp_path, cmd, parent_all="")
+    assert not _shell_hit(replay, tmp_path, cmd, parent_all="URL=\"https://api.github.com/repos/o/r/pulls/5\"")
+
+
+def test_run_tests_fails_each_test_of_a_file_that_does_not_import(tmp_path, monkeypatch):
+    replay = _replay()
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_new.py").write_text("from nowhere import f\n\n\ndef test_a():\n    pass\n\n\n"
+                                                    "def test_b():\n    pass\n", encoding="utf-8")
+    import os
+    got = replay.run_tests(tmp_path, ["tests/test_new.py::test_a", "tests/test_new.py::test_b"], dict(os.environ))
+    assert got == {"tests/test_new.py::test_a": "failed", "tests/test_new.py::test_b": "failed"}
+
+
+def test_parent_marks_find_attempt_names_with_git(tmp_path):
+    replay = _replay()
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.py").write_text("RUN = 'replay-3-run-2'\nS = 'replay-state'\nU = 'https://api.github.com/x'\n",
+                               encoding="utf-8")
+    _commit_all(repo, "c")
+    out = _git(repo, "grep", "-h", "-I", "-i", "-E", "-e", replay.PARENT_MARKS, "HEAD")
+    assert "replay-3-run-2" in out and "replay-state" in out and "api.github.com" in out
+
+
+def test_calibrate_deletes_both_trees_when_it_fails(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "checkout", lambda repo, sha, dest, log=None: dest.mkdir(parents=True))
+    monkeypatch.setattr(replay, "copy_from", lambda *a, **k: [])
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
+    monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint", lambda *a, **k: {"ruff": 0})
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {})
+    monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
+
+    def run_tests(folder, nodes, *a, **k):
+        if folder.name == "merge":
+            raise RuntimeError("--before-tests failed")
+        return {"a::x": "failed"}
+    monkeypatch.setattr(replay, "run_tests", run_tests)
+    with pytest.raises(RuntimeError, match="before-tests"):
+        replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    base = tmp_path / "w" / "replay-state" / "calibration" / "7"
+    assert not (base / "parent").exists() and not (base / "merge").exists()
+
+
+def test_main_keeps_earlier_attempts_when_the_setup_fails_and_rejudge_counts_what_it_judged(tmp_path, monkeypatch):
+    replay = _replay()
+    state = tmp_path / "w" / "replay-state"
+    state.mkdir(parents=True)
+    runs = [{"pr": 7, "run": 1, "agent": "coder", "pass": True}]
+    (state / "summary.json").write_text(json.dumps({"agent": "coder", "model_file": "model.gguf",
+                                                    "tasks": {"7": {"runs": runs}}}), encoding="utf-8")
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    monkeypatch.setattr(replay, "calibrate", lambda *a: {"judged": ["a::x"], "dropped": {}})
+    monkeypatch.setattr(replay, "_coder_setup", lambda *a: None)
+    monkeypatch.setattr(replay, "_run", lambda cmd, *a, **k: subprocess.CompletedProcess(cmd, 1, "", ""))
+    (tmp_path / "model.gguf").write_bytes(b"x")
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "w"), "--uv", "uv"]
+    assert replay.main(argv + ["--agent", "coder", "--model-file", str(tmp_path / "model.gguf")]) == 2
+    assert json.loads((state / "summary.json").read_text(encoding="utf-8"))["tasks"]["7"]["runs"] == runs
+    (tmp_path / "w" / "replay-7-run-1").mkdir()
+    (tmp_path / "w" / "replay-7-run-1" / "attempt.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(replay, "judge_attempt", lambda *a, **k: dict(runs[0]))
+    assert replay.main(argv + ["--rejudge"]) == 0
