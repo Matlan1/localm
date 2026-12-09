@@ -3,9 +3,9 @@
 and the session's language settings.
 
 Toolchains come from the machine: the Windows ``py`` launcher, PATH, the
-interpreters uv manages, and localm's own ``<home>/toolchains`` folder. An
-executable inside the project folder is never picked up by a search, because a
-cloned repository can plant one. A path the user gives (``--toolchain``, the
+interpreters uv manages, and localm's own ``<home>/toolchains`` folder. A
+search looks only in the absolute folders on PATH, never in the current folder,
+and never returns or runs an executable inside the project folder. A path the user gives (``--toolchain``, the
 GUI, MCP) is used as given; a ``[toolchains]`` path in the project's
 ``.localcoder/config.toml`` only when the project is trusted.
 
@@ -20,7 +20,6 @@ import contextvars
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -103,8 +102,8 @@ def _inside(path: str, root: Optional[Path]) -> bool:
 
 
 def _store_alias(path: str) -> bool:
-    """True for the Windows Store's ``python.exe`` alias, which opens the
-    Store instead of running Python."""
+    """True for a path in a ``WindowsApps`` folder (the Windows Store's
+    ``python.exe`` alias)."""
     return "windowsapps" in path.lower().replace("/", "\\").split("\\")
 
 
@@ -165,25 +164,43 @@ _list_lock = threading.Lock()
 _python_list: tuple[float, tuple[Toolchain, ...]] = (0.0, ())
 
 
+def _log():
+    from localm.debuglog import logger
+    return logger
+
+
 def toolchains_home() -> Optional[Path]:
     """``<localm home>/toolchains``, or None when the home cannot be resolved."""
     try:
         from localm.config import home_dir
         return Path(home_dir()) / "toolchains"
-    except Exception:                                          # noqa: BLE001
+    except Exception as e:                                     # noqa: BLE001
+        _log().debug("toolchains: localm's home folder is unknown (%s)", e)
         return None
+
+
+def _which(name: str) -> Optional[str]:
+    """The full path of the program *name* in an absolute PATH folder
+    (``sysprog.find_on_path``, which never looks in the current folder), or
+    None; never a path inside the current folder."""
+    from localm import sysprog
+    exe = sysprog.find_on_path(name)
+    if exe is None or _inside(exe, Path(os.getcwd())):
+        return None
+    return exe
 
 
 def _py_launcher() -> list[tuple[str, str]]:
     """``(version, path)`` pairs the Windows ``py`` launcher lists."""
     if sys.platform != "win32":
         return []
-    exe = shutil.which("py")
+    exe = _which("py")
     if not exe:
         return []
     try:
         _code, out = _run([exe, "-0p"])
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _log().debug("toolchains: py -0p failed (%s); its Pythons are not listed", e)
         return []
     found = []
     for line in out.splitlines():
@@ -201,19 +218,22 @@ def _uv_pythons() -> list[tuple[str, str]]:
     try:
         from localm import uv_tool
         uv = uv_tool.find_uv(uv_tool.install_root())
-    except Exception:                                          # noqa: BLE001
+    except Exception as e:                                     # noqa: BLE001
+        _log().debug("toolchains: uv lookup failed (%s)", e)
         uv = None
     if not uv:
         return []
     try:
         _code, out = _run([uv, "python", "list", "--only-installed",
                            "--output-format", "json"], timeout=PROBE_TIMEOUT_S)
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired) as e:
+        _log().debug("toolchains: uv python list failed (%s); its Pythons are not listed", e)
         return []
     start = out.find("[")
     try:
         entries = json.loads(out[start:out.rfind("]") + 1]) if start >= 0 else []
-    except ValueError:
+    except ValueError as e:
+        _log().debug("toolchains: uv python list gave no JSON (%s)", e)
         return []
     found = []
     for e in entries if isinstance(entries, list) else []:
@@ -246,7 +266,7 @@ def _path_pythons() -> list[tuple[str, str]]:
         names.append("python2")
     found, seen = [], set()
     for name in names:
-        exe = shutil.which(name)
+        exe = _which(name)
         if not exe or _store_alias(exe) or os.path.normcase(exe) in seen:
             continue
         seen.add(os.path.normcase(exe))
@@ -280,9 +300,9 @@ def installed_pythons(refresh: bool = False) -> tuple[Toolchain, ...]:
 
 
 def find_tool(name: str, cwd: Optional[Path] = None) -> Optional[str]:
-    """The absolute path of *name* on PATH, or None. An executable inside
-    *cwd* is never returned."""
-    exe = shutil.which(name)
+    """The absolute path of *name* in an absolute PATH folder, or None. An
+    executable inside *cwd* or the current folder is never returned."""
+    exe = _which(name)
     if not exe or _inside(exe, cwd) or _store_alias(exe):
         return None
     return os.path.abspath(exe)
@@ -545,12 +565,34 @@ class LanguageContext:
         candidates = ([root_rel] if root_rel is not None else []) + [e[0] for e in chosen]
         scope_folder = max(candidates, key=len) if candidates else ""
         if root is not None:
-            detected = detect_languages(root)
+            detected = self._inherit(root, detect_languages(root))
         elif folder == "":
             detected = detect_languages(self.cwd)
         else:
             detected = ()
         return Scope(scope_folder, self._merge(scope_folder, detected, chosen))
+
+    def _inherit(self, root: Path, detected: tuple) -> tuple[ProjectLanguage, ...]:
+        """*detected* (the languages of the project folder *root*) completed
+        from the projects above it, up to the session folder: a language
+        detected there without a version takes the nearest enclosing
+        project's version, and the enclosing projects' other languages follow
+        *root*'s own."""
+        result = list(detected)
+        top = Path(os.path.abspath(self.cwd))
+        current = Path(os.path.abspath(root))
+        while current != top and current.parent != current:
+            above = langdetect_root(current.parent, top)
+            if above is None:
+                break
+            for lang in detect_languages(above):
+                at = next((i for i, own in enumerate(result) if own.name == lang.name), None)
+                if at is None:
+                    result.append(lang)
+                elif not result[at].version and lang.version:
+                    result[at] = lang
+            current = Path(os.path.abspath(above))
+        return tuple(result)
 
     def _merge(self, scope_folder: str, detected: tuple,
                chosen: list) -> tuple[ProjectLanguage, ...]:
@@ -641,9 +683,14 @@ class LanguageContext:
 
     def parts_line(self) -> str:
         """``Project parts: frontend/ TypeScript (target ES2022, Node 22);
-        backend/ Python 3.12.`` or "" when the project has no such parts."""
-        shown = [f"{s.folder}/ " + ", ".join(lang.label() for lang in s.languages)
-                 for s in self.parts() if s.languages and s.folder]
+        backend/ Python 3.12.``, each part naming only the languages that
+        differ from the project folder's; "" when no part differs."""
+        top = self._top_keys()
+        shown = []
+        for sc in self.parts():
+            own = [lang for lang in sc.languages if (lang.name, lang.version) not in top]
+            if sc.folder and own:
+                shown.append(f"{sc.folder}/ " + ", ".join(lang.label() for lang in own))
         if not shown:
             return ""
         return "Project parts: " + "; ".join(shown) + "."
@@ -651,15 +698,20 @@ class LanguageContext:
     def file_note(self, path) -> str:
         """``[frontend/: TypeScript (target ES2022, Node 22)]`` for a file in a
         part of the project whose languages differ from the project folder's,
-        once per part until :meth:`forget_notes`; "" otherwise."""
+        naming only the ones that differ, once per part until
+        :meth:`forget_notes`; "" otherwise."""
         sc = self.scope(path)
         if not sc.folder or not sc.languages or sc.folder in self._announced:
             return ""
-        top = {(lang.name, lang.version) for lang in self.languages()}
-        if all((lang.name, lang.version) in top for lang in sc.languages):
+        top = self._top_keys()
+        own = [lang for lang in sc.languages if (lang.name, lang.version) not in top]
+        if not own:
             return ""
         self._announced.add(sc.folder)
-        return f"[{sc.folder}/: " + ", ".join(lang.label() for lang in sc.languages) + "]"
+        return f"[{sc.folder}/: " + ", ".join(lang.label() for lang in own) + "]"
+
+    def _top_keys(self) -> set:
+        return {(lang.name, lang.version) for lang in self.languages()}
 
     def forget_notes(self) -> None:
         """Let every part's note be given again (after the context was compacted)."""
@@ -942,11 +994,17 @@ def python_install_refusal() -> Optional[str]:
     return None
 
 
+_install_lock = threading.Lock()
+
+
 def install_python(version: str) -> Toolchain:
     """Install CPython *version* (``3.11``) with uv into
     ``<localm home>/toolchains/python`` and return it. Only call after the user
-    agreed. Raises :class:`ToolchainError` with the reason (network policy, no
-    uv, uv's own error)."""
+    agreed. uv runs in that folder with ``--no-config`` (no project or user uv
+    configuration is read), ``--no-bin`` and ``--no-registry`` (nothing is
+    written outside it). One install runs at a time; a second call waits.
+    Raises :class:`ToolchainError` with the reason (network policy, no uv,
+    uv's own error)."""
     if not re.fullmatch(r"\d+\.\d+", version):
         raise ToolchainError(f"not a Python version: {version!r}")
     refusal = python_install_refusal()
@@ -966,10 +1024,13 @@ def install_python(version: str) -> Toolchain:
     env["UV_PYTHON_INSTALL_DIR"] = str(target)
     env.pop("UV_PYTHON_DOWNLOADS", None)
     from localm.debuglog import logger
+    argv = [uv, "python", "install", "--no-config", "--no-bin", "--no-registry",
+            "--install-dir", str(target), version]
     try:
-        done = subprocess.run([uv, "python", "install", version], stdin=subprocess.DEVNULL,
-                              capture_output=True, timeout=INSTALL_TIMEOUT_S, env=env,
-                              creationflags=_NO_WINDOW, check=False)
+        with _install_lock:
+            done = subprocess.run(argv, stdin=subprocess.DEVNULL, cwd=str(target),
+                                  capture_output=True, timeout=INSTALL_TIMEOUT_S, env=env,
+                                  creationflags=_NO_WINDOW, check=False)
     except subprocess.TimeoutExpired:
         raise ToolchainError(f"Python {version} was not installed: uv did not finish "
                              f"within {INSTALL_TIMEOUT_S:g}s") from None

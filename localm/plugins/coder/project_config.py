@@ -30,7 +30,9 @@ auto_allow_read_only_shell = true         # run provably read-only shell command
                                           # inside the project without asking
 language        = "python@3.13"           # the project's language and version
                                           # (a list for several); overrides
-                                          # detection, the CLI's --language wins
+                                          # detection; for the same folder the
+                                          # CLI's --language wins, and a choice
+                                          # for a deeper folder wins over both
 
 [toolchains]                              # interpreter or compiler per language;
 python = "/usr/bin/python3.13"            # used only once the project is trusted

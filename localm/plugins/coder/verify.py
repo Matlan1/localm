@@ -18,6 +18,7 @@ import re
 import shlex
 import shutil
 import sys
+from contextlib import nullcontext as _nullcontext
 from pathlib import Path
 from typing import Optional, Union
 
@@ -184,7 +185,7 @@ def inconclusive_reason(command: VerifyCommand, code: int,
 #  Auto-detection: is there an obvious project check to run?           #
 # ------------------------------------------------------------------ #
 
-def detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
+def detect_verify_command(cwd: Path, ctx=None) -> Optional[VerifyCommand]:
     """The project's obvious check command, or None when there isn't one.
 
     Resolution order:
@@ -204,6 +205,12 @@ def detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
     test setup, and can its runner actually be started here (see
     :func:`_has_project_check`).
     """
+    from .toolchains import using_context
+    with using_context(ctx) if ctx is not None else _nullcontext():
+        return _detect_verify_command(cwd)
+
+
+def _detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
     from .project_config import ProjectConfigUnreadable, load_project_config
     try:
         configured = load_project_config(cwd).get("verify")
@@ -276,7 +283,7 @@ def _project_pytest_available(cwd: Path) -> bool:
     return True
 
 
-def no_check_reason(cwd: Path) -> Optional[str]:
+def no_check_reason(cwd: Path, ctx=None) -> Optional[str]:
     """Why a project that HAS a test setup gets no automatic check, or None
     when that is not the reason (no setup, or a check was found): a build tool
     that cannot run, a build folder not configured yet, or no Python that can
@@ -284,6 +291,12 @@ def no_check_reason(cwd: Path) -> Optional[str]:
 
     Lets a "no check found" message say what to fix instead of implying the
     test setup itself is missing."""
+    from .toolchains import using_context
+    with using_context(ctx) if ctx is not None else _nullcontext():
+        return _no_check_reason(cwd)
+
+
+def _no_check_reason(cwd: Path) -> Optional[str]:
     from .tools.shell import _detect_test
     kind, value = _detect_test(cwd)
     if kind == "blocked":

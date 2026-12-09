@@ -96,6 +96,23 @@ def compile_python(text: str, name: str = "<syntax check>",
     compile(text, name, "exec")
 
 
+def python_fallback_error(text: str, name: str = "<syntax check>") -> Optional[str]:
+    """The syntax error a fallback judge still refuses: when both the
+    tree-sitter Python grammar (newest Python syntax) and localm's own Python
+    fail to parse *text*, localm's error message; None when either parses it
+    or tree-sitter is not available."""
+    found = _tree_sitter_errors("python", text)
+    if not found:
+        return None
+    try:
+        compile(text, name, "exec")
+    except SyntaxError as e:
+        return str(e)
+    except (ValueError, RecursionError, MemoryError):
+        return None
+    return None
+
+
 def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[str]:
     """For a fallback judge (no interpreter of the project's version): what the
     tree-sitter Python grammar, then localm's own Python, report about *text*,
@@ -250,8 +267,9 @@ _TOOL_ERROR_RE = re.compile(r"(?:<standard input>|<stdin>):(\d+):(\d+):?\s*(.*)"
 
 def _run_formatter(argv: list[str], text: str) -> tuple[Optional[str], Optional[int]]:
     """``(error message, line)`` from a parse-only formatter run on *text* via
-    stdin; ``(None, None)`` when it parsed. Raises OSError or
-    ``subprocess.TimeoutExpired`` when it could not run."""
+    stdin; ``(None, None)`` when it parsed. Raises OSError when it could not
+    run or failed without naming a line of *text* (an option it does not
+    accept), ``subprocess.TimeoutExpired`` when it did not finish."""
     done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True,
                           timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
                           cwd=os.path.dirname(argv[0]) or None, check=False)
@@ -266,7 +284,8 @@ def _run_formatter(argv: list[str], text: str) -> tuple[Optional[str], Optional[
             message = before[-1].removeprefix("error:").strip() if before else "syntax error"
         return message, int(m.group(1))
     first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
-    return (first.removeprefix("error:").strip() or f"exit {done.returncode}"), None
+    raise OSError(f"exit {done.returncode} with no error location: "
+                  f"{first[:200] or 'no message'}")
 
 
 def _toolchain_note(language: str, path: Path, text: str,
@@ -294,8 +313,7 @@ def _toolchain_note(language: str, path: Path, text: str,
         return None
     if message is None:
         return ""
-    where = f"line {line}: " if line else ""
-    return f"{tool} reports a syntax error in {path.name}: {where}{message}"
+    return f"{tool} reports a syntax error in {path.name}: line {line}: {message}"
 
 
 # --------------------------------------------------------------------------- #

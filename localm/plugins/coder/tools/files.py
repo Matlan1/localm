@@ -34,7 +34,9 @@ from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
 from ..pycheck import CheckUnavailable
 from ..syntaxcheck import (CHECKED_SUFFIXES, MAX_TREE_SITTER_BYTES, compile_python,
-                           current_python_judge, other_syntax_note, python_fallback_note)
+                           current_python_judge, other_syntax_note, python_fallback_error,
+                           python_fallback_note)
+
 
 def _render_notebook(nb: dict) -> str:
     """Convert a parsed .ipynb dict to a human-readable text representation."""
@@ -108,16 +110,21 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
     suffix = path.suffix.lower()
     if suffix == ".py":
         judge = current_python_judge(path=path)
-        if not judge.refuses:
-            return None
-        try:
-            compile_python(content, str(path), judge)
-        except SyntaxError as e:
-            return f"Python syntax error: {e}"
-        except CheckUnavailable as e:
-            from localm.debuglog import logger
-            logger.warning("syntax check of %s skipped: %s", path.name, e)
-            return None
+        if judge.refuses:
+            try:
+                compile_python(content, str(path), judge)
+                return None
+            except SyntaxError as e:
+                return f"Python syntax error: {e}"
+            except CheckUnavailable as e:
+                from localm.debuglog import logger
+                logger.warning("syntax check of %s with Python %s gave no answer (%s); "
+                               "checking with tree-sitter and localm's own Python",
+                               path.name, judge.target or "?", e)
+        error = python_fallback_error(content, str(path))
+        if error:
+            return (f"Python syntax error: {error} (the tree-sitter Python grammar "
+                    "reports an error here too)")
     elif suffix == ".json":
         try:
             json.loads(content)
@@ -613,10 +620,10 @@ def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
         return ""
     text = _EOL_RE.sub("\n", raw)
     judge = current_python_judge(path=path)
-    if not judge.refuses:
+    warn = _verify_syntax(path, text)
+    if not judge.refuses and not warn:
         note = python_fallback_note(path, text, judge)
         return f"\n[syntax check] {note}" if note else ""
-    warn = _verify_syntax(path, text)
     if not warn:
         return ""
     return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text, rel)

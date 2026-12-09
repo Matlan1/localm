@@ -434,7 +434,7 @@ def main(
     # never both run.
     session_verify = None
     if not task and not no_verify:
-        session_verify = verify_cmd or _detect_verify(work_dir)
+        session_verify = verify_cmd or _detect_verify(work_dir, language_context)
     elif task and verify_cmd and not until_cmd:
         # Name the flag that does run a one-shot task's check, rather than
         # accepting this one and quietly not using it.
@@ -864,7 +864,7 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
         print_warning(rep["warning"])
 
 
-def _detect_verify(work_dir: Path):
+def _detect_verify(work_dir: Path, language_context=None):
     """The project's obvious check command for an interactive session, or None.
 
     Best-effort: detection reads project files, and a failure to read them is a
@@ -874,8 +874,8 @@ def _detect_verify(work_dir: Path):
     time."""
     try:
         from ..verify import command_text, detect_verify_command, no_check_reason
-        cmd = detect_verify_command(work_dir)
-        reason = None if cmd else no_check_reason(work_dir)
+        cmd = detect_verify_command(work_dir, language_context)
+        reason = None if cmd else no_check_reason(work_dir, language_context)
     except Exception as exc:                                   # noqa: BLE001
         print_warning(f"Could not detect a project check ({exc}); "
                       "no exit-code verification will run this session.")

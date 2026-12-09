@@ -5,7 +5,7 @@ meson and make.
 A :class:`TestPlan` is the ordered steps ``run_tests`` runs (configure, build,
 test), stopping at the first that fails. A wrapper script the project ships
 (``mvnw``, ``gradlew``) comes before the tool on PATH: it is the project's own
-pinned build tool, and ``run_tests`` runs project code anyway.
+pinned build tool.
 
 CMake uses, in order: the project's ``CMakePresets.json`` test preset, an
 existing configured build folder of this source folder (built and tested, never
@@ -231,7 +231,8 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext]) -> TestPlan:
         steps.append(("test", (ctest, "--preset", test, "--output-on-failure")))
         return TestPlan("ctest", tuple(steps),
                         note=f"Used the project's CMake presets: configure '{configure}'"
-                             + (f", build '{build}'" if build else "") + f", test '{test}'.")
+                             + (f", build '{build}'" if build else "") + f", test '{test}'.",
+                        fresh=not configured_cmake_dirs(cwd))
     dirs = configured_cmake_dirs(cwd)
     if dirs:
         rel = dirs[0].relative_to(cwd).as_posix()
@@ -316,22 +317,33 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None) -> T
     raise ValueError(f"unknown build kind {kind!r}")
 
 
-def preferred_order(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
-    """Every runner kind, the user's chosen language's kinds first: the kinds
-    of each language the user set (``--language``, GUI, MCP, config), then the
-    rest in the default order (cargo, go, js, the build kinds, python)."""
+def chosen_kinds(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
+    """The runner kinds of each language the user set for *cwd* (``--language``,
+    GUI, MCP, config), the deepest folder's choice first; empty when the user
+    set none."""
     ctx = ctx if ctx is not None else active_context()
-    default = ["cargo", "go", "js", *BUILD_KINDS, "python"]
     first: list[str] = []
-    if ctx is not None:
-        rel = ctx._folder_of(cwd) or ""
-        entries = list(ctx.settings.languages) + list(ctx.settings.config_languages)
-        entries = [e for e in entries if e[0] == "" or rel == e[0] or rel.startswith(e[0] + "/")]
-        entries.sort(key=lambda e: -len(e[0]))
-        for _, name, _ in entries:
-            for kind in LANGUAGE_KINDS.get(name, ()):
-                if kind not in first:
-                    first.append(kind)
+    if ctx is None:
+        return first
+    rel = ctx._folder_of(cwd) or ""
+    entries = list(ctx.settings.languages) + list(ctx.settings.config_languages)
+    entries = [e for e in entries if e[0] == "" or rel == e[0] or rel.startswith(e[0] + "/")]
+    entries.sort(key=lambda e: -len(e[0]))
+    for _, name, _ in entries:
+        for kind in LANGUAGE_KINDS.get(name, ()):
+            if kind not in first:
+                first.append(kind)
+    return first
+
+
+def preferred_order(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:
+    """Every runner kind, the user's chosen language's kinds first
+    (:func:`chosen_kinds`), then the rest in the default order: cargo, go, js,
+    maven, gradle, dotnet, python, then the generic build tools cmake, meson
+    and make."""
+    first = chosen_kinds(cwd, ctx)
+    default = ["cargo", "go", "js", "maven", "gradle", "dotnet", "python",
+               "cmake", "meson", "make"]
     return first + [k for k in default if k not in first]
 
 
@@ -345,10 +357,18 @@ def shell_join(argv) -> str:
 
 def plan_as_command(plan: TestPlan) -> Union[list, str]:
     """*plan* as one verify command: the argv of a single step, else the steps
-    joined with ``&&`` for the platform shell."""
-    if len(plan.steps) == 1:
+    joined with ``&&`` for the platform shell. A plan with an environment
+    (:func:`run_env`) is always a shell string that sets it first."""
+    if len(plan.steps) == 1 and not plan.env:
         return list(plan.steps[0][1])
-    return " && ".join(shell_join(step) for _, step in plan.steps)
+    parts = [shell_join(step) for _, step in plan.steps]
+    if plan.env:
+        if sys.platform == "win32":
+            parts[:0] = [f'set "{k}={v}"' for k, v in plan.env.items()]
+        else:
+            import shlex
+            parts[:0] = [f"export {k}={shlex.quote(v)}" for k, v in plan.env.items()]
+    return " && ".join(parts)
 
 
 def run_env(plan: TestPlan) -> Optional[dict]:

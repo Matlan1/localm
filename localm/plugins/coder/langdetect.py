@@ -18,6 +18,7 @@ import json
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -65,6 +66,18 @@ _MANIFESTS = frozenset({
     "rust-toolchain", "rust-toolchain.toml",
 })
 _MANIFEST_SUFFIXES = (".csproj", ".fsproj", ".sln")
+# Build files that refine a project's languages but do not make a folder a
+# project of its own when a project file sits above it.
+_AUX_MANIFESTS = frozenset({
+    ".python-version", "requirements.txt", "Makefile", "makefile", "GNUmakefile",
+    "compile_commands.json", "tsconfig.json", ".nvmrc", ".node-version",
+    "rust-toolchain", "rust-toolchain.toml",
+})
+
+
+# Most characters kept of each text field of a ProjectLanguage read from the
+# project; whitespace runs, line breaks included, become one space.
+_FIELD_LIMITS = {"version": 24, "source": 120, "below": 24, "runtime": 24, "target": 24}
 
 
 @dataclass(frozen=True)
@@ -86,6 +99,15 @@ class ProjectLanguage:
     below: str = ""
     runtime: str = ""
     target: str = ""
+
+    def __post_init__(self) -> None:
+        for name, limit in _FIELD_LIMITS.items():
+            value = getattr(self, name)
+            clean = " ".join(str(value).split())
+            if len(clean) > limit:
+                clean = clean[:limit - 3].rstrip() + "..."
+            if clean != value:
+                object.__setattr__(self, name, clean)
 
     def label(self) -> str:
         """``Python 3.14``, ``C++20``, ``Rust (edition 2021)``, ``JavaScript
@@ -154,7 +176,10 @@ def _toml(path: Path) -> dict:
     try:
         import tomllib
         return tomllib.loads(text)
-    except Exception:                                          # noqa: BLE001
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("language detection: %s is not valid TOML (%s); not read",
+                     path.name, e)
         return {}
 
 
@@ -180,17 +205,23 @@ def parse_python_requirement(spec: str) -> tuple[str, bool, str]:
 
     ``==3.11.*`` gives ``("3.11", False, "")``; ``>=3.9,<3.13`` gives
     ``("3.9", True, "3.13")``; ``~=3.10`` and Poetry's ``^3.10`` give
-    ``("3.10", True, "4")``; Poetry's ``~3.11`` gives ``("3.11", False, "")``.
+    ``("3.10", True, "4")``; ``~=3.10.2`` gives ``("3.10", True, "3.11")``;
+    Poetry's ``~3.11`` and a bare ``3.11`` give ``("3.11", False, "")``.
     An exclusive bound is kept as ``below``. ``("", False, "")`` when the
     specifier names no lower bound."""
+    text = (spec or "").strip()
+    if re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9*]+)?", text):
+        return _minor(text), False, ""
     low, at_least, below = "", False, ""
-    for op, ver in _SPEC_RE.findall(spec or ""):
+    for op, ver in _SPEC_RE.findall(text):
         minor = _minor(ver) or (ver.split(".")[0] if ver[:1].isdigit() else "")
         if op in ("==", "~") and minor:
             return minor, False, ""
         if op in (">=", "~=", "^", ">") and minor:
             low, at_least = minor, True
-            if op in ("~=", "^"):
+            if op == "~=" and len(ver.split(".")) >= 3:
+                below = _next_minor(minor)
+            elif op in ("~=", "^"):
                 below = str(int(minor.split(".")[0]) + 1)
         elif op in ("<", "<=") and minor:
             below = minor if op == "<" else _next_minor(minor)
@@ -516,7 +547,11 @@ def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, 
     return tuple(found)
 
 
-_cache: dict[str, tuple[tuple, tuple[ProjectLanguage, ...]]] = {}
+# A cached detection is used while the folder's build files are unchanged, for
+# at most this many seconds (source files and nested project files are not in
+# the cache key).
+_CACHE_TTL_S = 30.0
+_cache: dict[str, tuple[tuple, tuple[ProjectLanguage, ...], float]] = {}
 _cache_lock = threading.Lock()
 
 
@@ -550,21 +585,33 @@ def has_build_file(folder: Path) -> bool:
     return bool(_signature(folder)[1])
 
 
+def has_project_file(folder: Path) -> bool:
+    """True when *folder* holds a build file that makes it a project of its own
+    (``pyproject.toml``, ``package.json``, ``pom.xml``...), not only one that
+    refines a project's languages (``requirements.txt``, ``Makefile``,
+    ``tsconfig.json``...)."""
+    return any(p.name not in _AUX_MANIFESTS for p in _signature(folder)[1])
+
+
 def manifest_root(folder: Path, top: Path) -> Optional[Path]:
-    """The nearest folder from *folder* up to *top* (both included) holding a
-    build file, or None when there is none in between or *folder* is not
-    inside *top*."""
+    """The project folder of *folder*: the nearest folder from *folder* up to
+    *top* (both included) holding a project file (:func:`has_project_file`),
+    else the nearest one holding any build file. None when there is none in
+    between or *folder* is not inside *top*."""
     try:
         current = Path(os.path.abspath(folder))
         stop = Path(os.path.abspath(top))
         current.relative_to(stop)
     except ValueError:
         return None
+    nearest: Optional[Path] = None
     while True:
-        if has_build_file(current):
+        if has_project_file(current):
             return current
+        if nearest is None and has_build_file(current):
+            nearest = current
         if current == stop or current.parent == current:
-            return None
+            return nearest
         current = current.parent
 
 
@@ -586,7 +633,8 @@ _PARTS_LIMIT = 24
 def find_subprojects(cwd: Path) -> list[str]:
     """The folders below *cwd* (at most ``_PARTS_DEPTH`` deep, at most
     ``_PARTS_LIMIT`` of them, skipping the folders the project map skips and
-    hidden ones) that hold a build file, as project-relative POSIX paths."""
+    hidden ones) that are projects of their own (see :func:`manifest_root`),
+    as project-relative POSIX paths."""
     root = Path(cwd)
     found: list[str] = []
     queue = [(root, 0)]
@@ -603,7 +651,8 @@ def find_subprojects(cwd: Path) -> list[str]:
                     or name in ("build", "out", "target", "dist")):
                 continue
             path = Path(entry.path)
-            if has_build_file(path):
+            if has_project_file(path) or (has_build_file(path)
+                                          and manifest_root(path.parent, root) is None):
                 found.append(path.relative_to(root).as_posix())
                 if len(found) >= _PARTS_LIMIT:
                     break
@@ -618,11 +667,12 @@ def detect_languages(cwd: Path) -> tuple[ProjectLanguage, ...]:
     root = Path(cwd)
     key, entries = _signature(root)
     cache_key = os.path.normcase(os.path.abspath(root))
+    now = time.monotonic()
     with _cache_lock:
         hit = _cache.get(cache_key)
-        if hit is not None and hit[0] == key:
+        if hit is not None and hit[0] == key and now - hit[2] < _CACHE_TTL_S:
             return hit[1]
     result = _detect_uncached(root, entries)
     with _cache_lock:
-        _cache[cache_key] = (key, result)
+        _cache[cache_key] = (key, result, now)
     return result

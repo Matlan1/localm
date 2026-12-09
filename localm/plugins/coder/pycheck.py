@@ -100,9 +100,12 @@ class _Checker:
     @staticmethod
     def _pump(proc: subprocess.Popen, lines: queue.Queue[Optional[str]]) -> None:
         assert proc.stdout is not None
-        for raw in proc.stdout:
-            lines.put(raw.decode("utf-8", "replace"))
-        lines.put(None)
+        try:
+            for raw in proc.stdout:
+                lines.put(raw.decode("utf-8", "replace"))
+        finally:
+            lines.put(None)
+            proc.stdout.close()
 
     def stop(self) -> None:
         proc, self.proc = self.proc, None
@@ -111,8 +114,9 @@ class _Checker:
         try:
             if proc.stdin:
                 proc.stdin.close()
-        except OSError:
-            pass
+        except OSError as e:
+            logger.debug("pycheck: closing the checker's input failed (%s); it is "
+                         "stopped below", e)
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:

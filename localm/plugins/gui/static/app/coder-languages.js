@@ -12,8 +12,12 @@ import { pickFile } from "./picker.js";
 
 const state = { detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
 
+/** The first project-wide language typed in the language field (entries
+ *  for one folder, ``frontend/=typescript``, are skipped), else the first
+ *  detected one; "" when there is neither. */
 function primaryLanguage() {
-  const typed = ($("setup-language")?.value || "").split(",")[0].trim();
+  const typed = ($("setup-language")?.value || "").split(",")
+    .map((one) => one.trim()).find((one) => one && !one.includes("/="));
   if (typed) return typed.split("@")[0].trim().toLowerCase();
   return state.detected.length ? state.detected[0].name : "";
 }

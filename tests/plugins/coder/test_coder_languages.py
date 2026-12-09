@@ -3,7 +3,6 @@
 toolchain paths, the version-aware syntax check, and the build-tool test runners."""
 
 import os
-import shutil
 import sys
 from pathlib import Path
 
@@ -75,6 +74,8 @@ def test_python_version_file_beats_requires_python_and_venv_beats_both(tmp_path)
     (">=3.8, <=3.12", ("3.8", True, "3.13")),
     ("^3.11", ("3.11", True, "4")),
     ("~3.11", ("3.11", False, "")),
+    ("~=3.10.2", ("3.10", True, "3.11")),
+    ("3.11", ("3.11", False, "")),
     ("", ("", False, "")),
 ])
 def test_requires_python_specifiers(spec, expected):
@@ -188,7 +189,7 @@ def test_a_search_never_returns_a_program_inside_the_project(tmp_path, monkeypat
     planted = tmp_path / "bin" / "gofmt.exe"
     planted.parent.mkdir()
     planted.write_text("")
-    monkeypatch.setattr(shutil, "which", lambda name: str(planted))
+    monkeypatch.setattr("localm.sysprog.find_on_path", lambda name: str(planted))
     assert toolchains.find_tool("gofmt", tmp_path) is None
     assert toolchains.find_tool("gofmt", tmp_path.parent / "elsewhere") == str(planted)
 
@@ -490,17 +491,17 @@ def test_ruff_is_told_a_python_version_it_cannot_read_from_requires_python(tmp_p
 # --------------------------------------------------------------------------- #
 
 def _monorepo(tmp_path):
-    (tmp_path / "pyproject.toml").write_text(f'[project]\\nrequires-python = "=={_OWN}.*"\\n')
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nrequires-python = "=={_OWN}.*"\n')
     front = tmp_path / "frontend"
     (front / "src").mkdir(parents=True)
     (front / "package.json").write_text('{"engines": {"node": ">=22"}, '
                                         '"devDependencies": {"typescript": "5"}}')
     (front / "tsconfig.json").write_text('{"compilerOptions": {"target": "ES2022"}}')
-    (front / "src" / "app.ts").write_text("export const x: number = 1;\\n")
+    (front / "src" / "app.ts").write_text("export const x: number = 1;\n")
     back = tmp_path / "services" / "api"
     back.mkdir(parents=True)
-    (back / "pyproject.toml").write_text('[project]\\nrequires-python = "==3.99.*"\\n')
-    (back / "main.py").write_text("x = 1\\n")
+    (back / "pyproject.toml").write_text('[project]\nrequires-python = "==3.99.*"\n')
+    (back / "main.py").write_text("x = 1\n")
     return front, back
 
 
@@ -530,7 +531,7 @@ def test_the_part_note_comes_once_per_part_until_compaction(tmp_path):
 def test_a_file_with_no_build_file_above_it_gets_no_language(tmp_path):
     (tmp_path / "docs" / "snippets").mkdir(parents=True)
     path = tmp_path / "docs" / "snippets" / "x.ts"
-    path.write_text("let a = 1;\\n")
+    path.write_text("let a = 1;\n")
     ctx = resolve_context(tmp_path)
     sc = ctx.scope(path)
     assert (sc.folder, sc.languages) == ("", ())
@@ -543,10 +544,10 @@ def test_a_nested_python_part_is_checked_against_its_own_version(tmp_path, monke
     ctx = resolve_context(tmp_path)
     assert ctx.python_judge(back / "main.py").kind == "fallback"
     assert ctx.python_judge(tmp_path / "tool.py").refuses
-    (tmp_path / "tool.py").write_text("def f():\\n    return 1\\n")
+    (tmp_path / "tool.py").write_text("def f():\n    return 1\n")
     with using_context(ctx):
-        root_edit = tool_edit_file(tmp_path, "tool.py", "    return 1\\n", _PY314_ONLY)
-        part_edit = tool_edit_file(back, "main.py", "x = 1\\n", "def f():\\n" + _PY314_ONLY)
+        root_edit = tool_edit_file(tmp_path, "tool.py", "    return 1\n", _PY314_ONLY)
+        part_edit = tool_edit_file(back, "main.py", "x = 1\n", "def f():\n" + _PY314_ONLY)
     assert not root_edit.ok
     assert part_edit.ok, part_edit.output
 
@@ -581,8 +582,8 @@ def test_the_config_takes_a_table_keyed_by_folder(tmp_path):
     cfg.mkdir()
     exe = sys.executable.replace("\\", "/")
     (cfg / "config.toml").write_text(
-        '[language]\\n"." = "python@3.13"\\nfrontend = ["typescript@5.6"]\\n'
-        f'[toolchains.backend]\\npython = "{exe}"\\n')
+        '[language]\n"." = "python@3.13"\nfrontend = ["typescript@5.6"]\n'
+        f'[toolchains.backend]\npython = "{exe}"\n')
     ctx = session_context(tmp_path, trusted=False)
     assert set(ctx.settings.config_languages) == {
         ("", "python", "3.13"), ("frontend", "typescript", "5.6")}
@@ -682,3 +683,206 @@ def test_the_setup_routes_list_the_parts_and_read_a_toolchains_version(tmp_path,
         wrong = client.post("/api/coder/languages/probe", headers=owner,
                             json={"language": "go", "path": sys.executable})
         assert wrong.status_code == 400 and "which is not Go" in wrong.json()["detail"]
+
+
+# --------------------------------------------------------------------------- #
+#  Review fixes                                                                 #
+# --------------------------------------------------------------------------- #
+
+def _python_with_tests(tmp_path):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n')
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("def test_a():\n    pass\n")
+
+
+def test_a_makefile_or_cmake_in_a_python_project_keeps_pytest(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools.shell import _detect_test
+    _fake_tools(monkeypatch, "make", "cmake", "ctest")
+    _python_with_tests(tmp_path)
+    (tmp_path / "Makefile").write_text("test:\n\tpytest\n")
+    (tmp_path / "CMakeLists.txt").write_text("project(ext)\n")
+    kind, command = _detect_test(tmp_path)
+    assert kind == "python" and "pytest" in command
+
+
+def test_a_build_tool_that_cannot_run_falls_through_to_the_next(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools.shell import _detect_test
+    _fake_tools(monkeypatch, "make")
+    (tmp_path / "CMakeLists.txt").write_text("project(x)\n")
+    (tmp_path / "Makefile").write_text("check:\n\techo ok\n")
+    kind, plan = _detect_test(tmp_path)
+    assert kind == "plan" and plan.runner == "make"
+
+
+def test_a_package_json_without_a_test_script_yields_to_maven(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools.shell import _detect_test
+    _fake_tools(monkeypatch, "mvn", "npm")
+    (tmp_path / "pom.xml").write_text("<project/>")
+    (tmp_path / "package.json").write_text('{"scripts": {"build": "vite build"}}')
+    kind, plan = _detect_test(tmp_path)
+    assert kind == "plan" and plan.runner == "maven"
+
+
+def test_a_c_project_with_a_helper_script_runs_make(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools.shell import _detect_test
+    _fake_tools(monkeypatch, "make")
+    (tmp_path / "Makefile").write_text("test:\n\t./run\n")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "gen.py").write_text("print(1)\n")
+    kind, plan = _detect_test(tmp_path)
+    assert kind == "plan" and plan.runner == "make"
+
+
+def test_a_part_without_a_python_version_takes_the_enclosing_projects(tmp_path, monkeypatch):
+    _no_pythons(monkeypatch)
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = "==3.99.*"\n')
+    web = tmp_path / "web"
+    (web / "scripts").mkdir(parents=True)
+    (web / "package.json").write_text("{}")
+    (web / "scripts" / "gen.py").write_text("x = 1\n")
+    ctx = resolve_context(tmp_path)
+    judge = ctx.python_judge(web / "scripts" / "gen.py")
+    assert (judge.kind, judge.target) == ("fallback", "3.99")
+    assert ctx.file_note(web / "scripts" / "gen.py") == "[web/: JavaScript]"
+
+
+def test_an_auxiliary_build_file_does_not_make_a_part(tmp_path):
+    from localm.plugins.coder.tools.shell import _part_of
+    (tmp_path / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.9"\n')
+    for folder, name in (("docs", "requirements.txt"), ("scripts", "Makefile"),
+                         ("tests", "requirements.txt")):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / name).write_text("x\n")
+    (tmp_path / "tests" / "unit").mkdir()
+    (tmp_path / "tests" / "unit" / "test_a.py").write_text("def test_a():\n    pass\n")
+    ctx = resolve_context(tmp_path)
+    assert langdetect.find_subprojects(tmp_path) == []
+    assert ctx.scope(tmp_path / "docs" / "conf.py").folder == ""
+    assert ctx.language("python", tmp_path / "scripts" / "x.py").version == "3.9"
+    assert _part_of(tmp_path, "tests/unit/test_a.py") is None
+
+
+def test_a_folder_with_only_an_auxiliary_file_is_still_a_project_on_its_own(tmp_path):
+    tool = tmp_path / "tool"
+    tool.mkdir()
+    (tool / ".python-version").write_text("3.99\n")
+    ctx = resolve_context(tmp_path)
+    assert langdetect.find_subprojects(tmp_path) == ["tool"]
+    assert ctx.language("python", tool / "x.py").version == "3.99"
+
+
+def test_the_fallback_still_refuses_what_no_python_parses(tmp_path, monkeypatch):
+    _no_pythons(monkeypatch)
+    ctx = _project(tmp_path, "==3.99.*")
+    with using_context(ctx):
+        broken = tool_edit_file(tmp_path, "m.py", "    return 1\n", "    return (1\n")
+        modern = tool_edit_file(tmp_path, "m.py", "    return 1\n", _PY314_ONLY)
+    assert not broken.ok and "was never closed" in broken.output
+    assert modern.ok, modern.output
+
+
+def test_a_checker_with_no_answer_still_refuses_what_no_python_parses(tmp_path, monkeypatch):
+    from localm.plugins.coder import pycheck
+    fake = Toolchain("python", sys.executable, "3.99.0", "test")
+    monkeypatch.setattr(toolchains, "installed_pythons", lambda refresh=False: (fake,))
+
+    def no_answer(*args, **kwargs):
+        raise pycheck.CheckUnavailable("the checker did not answer")
+
+    monkeypatch.setattr(pycheck, "compile_with", no_answer)
+    ctx = _project(tmp_path, "==3.99.*")
+    assert ctx.python_judge().kind == "exact"
+    with using_context(ctx):
+        result = tool_edit_file(tmp_path, "m.py", "    return 1\n", "    return (1\n")
+    assert not result.ok and "was never closed" in result.output
+
+
+def test_the_python_scan_never_runs_a_program_from_the_current_folder(tmp_path, monkeypatch):
+    planted = tmp_path / ("py.exe" if sys.platform == "win32" else "py")
+    planted.write_text("")
+    planted.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.curdir)
+    assert toolchains._which("py") is None
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert toolchains._which("py") is None
+
+
+def test_installing_python_writes_nothing_outside_localms_home(tmp_path, monkeypatch):
+    import subprocess
+    calls = []
+    home = tmp_path / "home" / "toolchains"
+
+    def run(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(toolchains.subprocess, "run", run)
+    monkeypatch.setattr(toolchains, "python_install_refusal", lambda: None)
+    monkeypatch.setattr(toolchains, "toolchains_home", lambda: home)
+    monkeypatch.setattr("localm.uv_tool.find_uv", lambda root: "/bin/uv")
+    monkeypatch.setattr(toolchains, "installed_pythons", lambda refresh=False: (
+        Toolchain("python", "/x/python", "3.11.9", "localm home"),))
+    toolchains.install_python("3.11")
+    (argv, kwargs), = calls
+    assert {"--no-config", "--no-bin", "--no-registry"} <= set(argv)
+    assert argv[argv.index("--install-dir") + 1] == str(home / "python")
+    assert kwargs["cwd"] == str(home / "python")
+
+
+def test_a_formatter_failure_without_a_location_is_not_a_syntax_error():
+    with pytest.raises(OSError) as caught:
+        syntaxcheck._run_formatter(
+            [sys.executable, "-c",
+             "import sys; sys.stderr.write('error: invalid edition 2024'); sys.exit(1)"], "x")
+    assert "invalid edition 2024" in str(caught.value)
+
+
+def test_cmake_presets_with_nothing_configured_are_no_oracle(tmp_path, monkeypatch):
+    from localm.plugins.coder import verify
+    _fake_tools(monkeypatch, "cmake", "ctest")
+    (tmp_path / "CMakeLists.txt").write_text("project(x)\n")
+    (tmp_path / "CMakePresets.json").write_text(
+        '{"version": 6, "configurePresets": [{"name": "dev", "binaryDir": "out"}],'
+        ' "testPresets": [{"name": "t", "configurePreset": "dev"}]}')
+    assert verify.detect_verify_command(tmp_path) is None
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "CMakeCache.txt").write_text(f"CMAKE_HOME_DIRECTORY:INTERNAL={tmp_path}\n")
+    assert "--preset" in verify.detect_verify_command(tmp_path)
+
+
+def test_the_oracle_uses_the_sessions_language_and_toolchain_environment(tmp_path, monkeypatch):
+    from localm.plugins.coder import verify
+    _fake_tools(monkeypatch, "mvn", "npm")
+    (tmp_path / "pom.xml").write_text("<project/>")
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.test.js").write_text("test('a', () => {});\n")
+    ctx = resolve_context(tmp_path, toolchains.settings_from_values(["java"]))
+    assert "npm" in str(verify.detect_verify_command(tmp_path))
+    assert "mvn" in str(verify.detect_verify_command(tmp_path, ctx))
+    plan = testrunners.TestPlan("maven", (("test", ("mvn", "test")),),
+                                env={"JAVA_HOME": "/opt/jdk"})
+    command = testrunners.plan_as_command(plan)
+    assert isinstance(command, str) and "JAVA_HOME" in command and "/opt/jdk" in command
+
+
+def test_project_text_reaches_the_prompt_on_one_short_line(tmp_path):
+    spec = ">=3.9" + ",!=3.9.1" * 200
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nrequires-python = "{spec}"\n')
+    (lang,) = detect_languages(tmp_path)
+    assert lang.version == "3.9"
+    assert len(lang.source) <= 120 and "\n" not in lang.source
+    assert len(resolve_context(tmp_path).context_line()) < 300
+
+
+def test_a_toolchain_on_a_network_share_is_refused_by_the_gui(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    project = tmp_path / "p"
+    project.mkdir()
+    app, owner = _gui_app(tmp_path, monkeypatch, project)
+    with TestClient(app) as client:
+        response = client.post("/api/coder/sessions", headers=owner, json={
+            "cwd": str(project), "toolchains": {"python": r"\\server\share\python.exe"}})
+    assert response.status_code == 400
+    assert "UNC" in response.json()["detail"]

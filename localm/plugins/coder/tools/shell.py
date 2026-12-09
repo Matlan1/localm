@@ -950,24 +950,70 @@ def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
     return cmd + args
 
 
-_PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
-                         "tox.ini", "pytest.ini", "conftest.py")
+_PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
+                         "pytest.ini", "conftest.py", "Pipfile")
+_PY_SCAN_SKIP = {"node_modules", "venv", "env", "build", "dist", "target", "__pycache__"}
+
+
+def _has_py_file(folder: Path, depth: int) -> bool:
+    """True when *folder* or a folder up to *depth* levels below it holds a
+    ``.py`` file, skipping hidden folders, virtual environments and build
+    output."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return False
+    if any(e.suffix == ".py" and e.is_file() for e in entries):
+        return True
+    if depth <= 0:
+        return False
+    return any(_has_py_file(e, depth - 1) for e in entries
+               if e.is_dir() and not e.name.startswith(".") and e.name not in _PY_SCAN_SKIP)
+
+
+def _has_py_test(folder: Path, depth: int) -> bool:
+    """True when *folder* or a folder up to *depth* levels below it holds a
+    ``test_*.py`` or ``*_test.py`` file."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return False
+    if any(e.suffix == ".py" and (e.name.startswith("test_") or e.stem.endswith("_test"))
+           and e.is_file() for e in entries):
+        return True
+    return depth > 0 and any(_has_py_test(e, depth - 1) for e in entries
+                             if e.is_dir() and not e.name.startswith("."))
+
+
+def _python_evidence(cwd: Path) -> str:
+    """How sure *cwd* is a Python project: ``strong`` (a Python packaging or
+    test configuration file, or pytest-style test files in a ``tests`` or
+    ``test`` folder), ``weak`` (a ``requirements.txt`` or a ``.py`` file up to three
+    folders down) or ``none``."""
+    if any((cwd / name).is_file() for name in _PYTHON_PROJECT_FILES):
+        return "strong"
+    if any((cwd / sub).is_dir() and _has_py_test(cwd / sub, 2) for sub in ("tests", "test")):
+        return "strong"
+    if (cwd / "requirements.txt").is_file() or _has_py_file(cwd, 3):
+        return "weak"
+    return "none"
 
 
 def _is_python_project(cwd: Path) -> bool:
-    """True when *cwd* holds a Python project: a Python packaging or test file,
-    or a ``.py`` file in the folder itself or its ``src``, ``tests`` or
-    ``test`` folder."""
-    if any((cwd / name).is_file() for name in _PYTHON_PROJECT_FILES):
-        return True
-    for sub in ("", "src", "tests", "test"):
-        folder = cwd / sub if sub else cwd
-        try:
-            if folder.is_dir() and any(e.suffix == ".py" for e in folder.iterdir()):
-                return True
-        except OSError:
-            continue
-    return False
+    """True when *cwd* shows any sign of a Python project (see
+    :func:`_python_evidence`)."""
+    return _python_evidence(cwd) != "none"
+
+
+def _has_js_test_script(cwd: Path) -> bool:
+    """True when *cwd*'s ``package.json`` declares a ``test`` script."""
+    import json
+    try:
+        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    return isinstance(scripts, dict) and isinstance(scripts.get("test"), str)
 
 
 def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:
@@ -1008,28 +1054,54 @@ def _detect_test(cwd: Path) -> tuple[str, object]:
     """The project's test run as ``(kind, value)``.
 
     *kind* is ``cargo``, ``go``, ``js`` or ``python`` with an argv list,
-    ``plan`` with a ``testrunners.TestPlan``, ``blocked`` with a message (the
-    project's build tool is recognised but its tests cannot run as it is), or
-    ``none`` with a message (nothing recognised). The user's language choice
-    decides which kinds are tried first (``testrunners.preferred_order``)."""
-    from ..testrunners import NotRunnable, build_plan, preferred_order, present_kinds
+    ``plan`` with a ``testrunners.TestPlan``, ``blocked`` with a message (a
+    build tool is recognised but its tests cannot run as the project is, and
+    no other runner fits), or ``none`` with a message (nothing recognised).
+
+    Kinds are tried in ``testrunners.preferred_order``: the user's language
+    choice first, then cargo, go, js, maven, gradle, dotnet, python, cmake,
+    meson, make. A kind that cannot run falls through to the next. A
+    ``package.json`` without a ``test`` script and Python seen only weakly
+    (see :func:`_python_evidence`) are used only when nothing else fits; a
+    Python language choice counts any Python evidence as strong."""
+    from ..testrunners import (NotRunnable, build_plan, chosen_kinds, preferred_order,
+                               present_kinds)
     build = present_kinds(cwd)
+    python = _python_evidence(cwd)
+    if python == "weak" and "python" in chosen_kinds(cwd):
+        python = "strong"
+    blocked: Optional[str] = None
+    late: list[str] = []
     for kind in preferred_order(cwd):
         if kind == "cargo" and (cwd / "Cargo.toml").exists():
             return kind, [resolve_runner("cargo") or "cargo", "test", "--color=never"]
         if kind == "go" and (cwd / "go.mod").exists():
             return kind, [resolve_runner("go") or "go", "test", "./..."]
         if kind == "js" and (cwd / "package.json").exists():
-            lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-            return kind, _js_test_command(cwd, lock)
+            if _has_js_test_script(cwd):
+                return kind, _js_test_command(cwd, _package_manager(cwd))
+            late.append(kind)
         if kind in build:
             try:
                 return "plan", build_plan(kind, cwd)
             except NotRunnable as e:
-                return "blocked", str(e)
-        if kind == "python" and _is_python_project(cwd):
-            return kind, _python_test_command(cwd)
+                blocked = blocked or str(e)
+        if kind == "python":
+            if python == "strong":
+                return kind, _python_test_command(cwd)
+            if python == "weak":
+                late.append(kind)
+    if blocked is not None:
+        return "blocked", blocked
+    for kind in late:
+        if kind == "js":
+            return kind, _js_test_command(cwd, _package_manager(cwd))
+        return kind, _python_test_command(cwd)
     return "none", _no_runner_message(cwd)
+
+
+def _package_manager(cwd: Path) -> str:
+    return "yarn" if (cwd / "yarn.lock").exists() else "npm"
 
 
 def _python_test_command(cwd: Path) -> list[str]:

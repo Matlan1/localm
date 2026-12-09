@@ -420,6 +420,9 @@ def build(engines: EngineCache, coder_shell: bool = False,
             return _text_result(
                 "'toolchains' runs the named programs, so it needs the server to allow "
                 "the coder's shell (--coder-shell).", is_error=True)
+        if any(is_unc_or_device_path(str(v)) for v in (toolchains or {}).values()):
+            return _text_result("A toolchain path must be a local file, not a UNC or "
+                                "device path.", is_error=True)
         language = args.get("language")
         if language is not None and not isinstance(language, (str, list)):
             return _text_result("'language' must be a string such as \"python@3.13\"",

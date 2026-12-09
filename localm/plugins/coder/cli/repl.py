@@ -804,10 +804,10 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             print_info("Verification off - turns finish without an exit-code "
                        "check. The model's own 'done' is the only gate again.")
         elif arg == "auto":
-            detected = detect_verify_command(agent.cwd)
+            detected = detect_verify_command(agent.cwd, agent.language_context)
             agent.verify_cmd = detected
             agent.verify_off = False
-            reason = None if detected else no_check_reason(agent.cwd)
+            reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
                               "can run. " + reason)
@@ -843,9 +843,9 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             print_info("Goal mode off - plain-text messages get a single "
                        "chat turn again.")
         elif arg == "auto":
-            detected = detect_verify_command(agent.cwd)
+            detected = detect_verify_command(agent.cwd, agent.language_context)
             agent.goal_cmd = detected
-            reason = None if detected else no_check_reason(agent.cwd)
+            reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
                               "can run. " + reason)

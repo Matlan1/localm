@@ -947,6 +947,10 @@ async def create_session(req: CreateSessionRequest, request: Request):
     if req.toolchains and restricted:
         raise HTTPException(403, "A toolchain path runs that program; this key's "
                                  "session cannot set one.")
+    for tool_path in (req.toolchains or {}).values():
+        if _is_unc_or_device_path(str(tool_path)):
+            raise HTTPException(400, "A toolchain path must be a local file, not a UNC "
+                                     "or device path.")
     from localm.plugins.coder.project_config import ProjectConfigUnreadable
     from localm.plugins.coder.toolchains import ToolchainError, session_context
     try:
