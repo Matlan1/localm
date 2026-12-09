@@ -1176,15 +1176,22 @@ detection. The version is free text: the coder ships no version table.
 
 The interpreter or compiler comes from this machine: the Windows `py` launcher, PATH,
 the Pythons uv manages, and Pythons installed into localm's home folder. A program
-inside the project folder is never picked up or run by itself, and PATH is searched
-only in its absolute folders, never the current folder. Name one with `--toolchain
+inside the project folder is never picked up or run by itself (a Python on PATH there
+is not even asked its version), and PATH is searched only in its absolute folders,
+never the current folder; the same holds for the build tools `run_tests` runs (cmake,
+ctest, meson, mvn, gradle, dotnet, make), except the project's own `mvnw` or `gradlew`
+wrapper, which is its pinned build tool. Name one with `--toolchain
 LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
 `toolchains` parameter (needs the server's `--coder-shell`), or a `[toolchains]` table
 in `.localcoder/config.toml` (`python = "/usr/bin/python3.13"`, or a
 `[toolchains.frontend]` table for one part), which is used only
-once the project is trusted and otherwise reported as ignored. The version is always
-read from the program itself; a path that does not run or reports another language
-stops the session from starting, with the reason.
+once the project is trusted and otherwise reported as ignored. A restricted session
+runs none of them. The version is always read from the program itself; a path that
+does not run or reports another language stops the session from starting, with the
+reason. For Python the interpreter's version is the version the code is checked
+against. A compiler or runtime is named beside the language version and never
+replaces it: the model is told `C++17, compiler g++ 13.2.0`, and a C++ standard, Rust
+edition or TypeScript version still comes from the project or `--language`.
 
 **Syntax check by version.** After a write or edit, and when a `.py` file is read,
 Python code is checked by an interpreter of the project's version (a long-lived
@@ -1201,7 +1208,10 @@ cache in that folder, without its own configuration files, links or registry ent
 so nothing is written elsewhere). Java, C, C++,
 C#, TypeScript, JavaScript, Go and Rust files get a note from the tree-sitter parser
 (`gofmt -e` and `rustfmt` when installed); such a note never refuses a change, because
-tree-sitter knows only the newest grammar and can mistake macros for errors.
+tree-sitter knows only the newest grammar and can mistake macros for errors. When
+tree-sitter cannot be loaded, the log says so with what stops working, `localm coder
+doctor` shows it on its `syntax` line, and a Python note that could not use it says
+the change was not refused.
 
 **Test runners.** `run_tests` (and the verification check) tries, in order: Cargo, Go,
 npm/yarn (a `package.json` with a `test` script), Maven (`mvnw` first, then `mvn -B -ntp
@@ -1217,7 +1227,13 @@ language you set puts its runners first. A project where none is recognised gets
 answer instead of a pytest run. The verification check never configures a new build
 folder itself. Build-tool runs may take 600 seconds; pick part of the
 tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name`,
-`--filter Name`, `-R regex`).
+`--filter Name`, `-R regex`). `extra_args` reach the runner literally, also when it is
+a `.cmd` or `.bat` script on Windows. In a multi-module build, `run_tests path=<folder>`
+for a module (a folder with its own `pom.xml`, `build.gradle` or `CMakeLists.txt` under
+the root's) runs only that module from the root build: `mvn -pl <folder> -am` (which
+also builds and tests the modules it depends on), `gradle :<folder>:test`, or ctest in
+that folder of the root's build folder. Such a module is not a separate part of the
+project.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs
