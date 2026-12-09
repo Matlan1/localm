@@ -1103,6 +1103,69 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
 # Most lines of an edited region shown after an edit.
 _EDITED_REGION_LIMIT = 40
 _SEARCH_REPLACE_NOTE_FILES = 5
+# Most joined lines named for one file by a search_replace.
+_JOINED_LINES_LIMIT = 5
+
+
+def _joined_lines(rx, replacement: str, text: str,
+                  new_text: str) -> Optional[list[tuple[int, str]]]:
+    """``(line number, line text)`` in *new_text* of up to ``_JOINED_LINES_LIMIT``
+    lines where a match of *rx* in *text* joined two lines: the match spans a
+    line break, its replacement holds none, and text of the first line (before
+    the break) and of the last line (after it) both stay, on that one line. A
+    match whose replacement keeps a line break, or that removes one of the two
+    lines' text (a deleted line), joins nothing. Line numbers count every line
+    break each earlier replacement added or removed. [] when *text* holds no
+    line break; None when the pattern could not be run again within the
+    regex budget. Never raises."""
+    if "\n" not in text:
+        return []
+    try:
+        matches = _run_model_regex(
+            lambda t, timeout: list(rx.finditer(t, timeout=timeout)), text)
+    except (_ModelRegexTooSlow, _ModelRegexTooExpensive):
+        return None
+    new_lines = new_text.split("\n")
+    found: list[tuple[int, str]] = []
+    shift = 0
+    for m in matches:
+        matched = m.group(0)
+        put = m.expand(replacement)
+        number = text.count("\n", 0, m.start()) + 1 + shift
+        shift += put.count("\n") - matched.count("\n")
+        if "\n" not in matched or "\n" in put:
+            continue
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        line_end = text.find("\n", m.end())
+        before = text[line_start:m.start()]
+        after = text[m.end():] if line_end < 0 else text[m.end():line_end]
+        first, last = matched.split("\n")[0], matched.split("\n")[-1]
+        keeps_first = bool(before.strip()) or bool(first.strip() and put.strip())
+        keeps_last = bool(after.strip()) or bool(last.strip() and put.strip())
+        if (keeps_first and keeps_last and 1 <= number <= len(new_lines)
+                and all(n != number for n, _ in found)):
+            found.append((number, new_lines[number - 1]))
+            if len(found) >= _JOINED_LINES_LIMIT:
+                break
+    return found
+
+
+def _joined_lines_note(rel, text: str, new_text: str,
+                       joined: Optional[list[tuple[int, str]]]) -> str:
+    """The warning that a search_replace joined lines of *rel* (``_joined_lines``),
+    the note that this could not be checked when *joined* is None, or "" when
+    *joined* is empty."""
+    if joined is None:
+        return (f"[line breaks] {rel}: not checked for joined lines (the pattern took "
+                "too long to run a second time); read the changed lines below.")
+    if not joined:
+        return ""
+    rows = "\n".join(f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in joined)
+    return (f"[line breaks] {rel}: this replacement joined lines "
+            f"({_line_count(text)} -> {_line_count(new_text)} lines). "
+            "These lines now hold text that was on two lines:\n" + rows + "\n"
+            "`\\s` and a negated class such as `[^x]` also match a line break. If the "
+            "lines were not meant to be joined, put the line breaks back.")
 
 
 def _changed_lines_note(rel, before: str, after: str) -> str:
@@ -2206,6 +2269,8 @@ def tool_search_replace(
     if _overlay is not None:
         candidates = sorted({*candidates, *_overlay.new_files(cwd, glob)})
     changes: list[tuple[Path, Path, str, int, bytes]] = []  # (abs, rel, new_text, count, old_bytes)
+    joins: list[str] = []       # warnings for files whose lines the replacement joined
+    joined_files: set[Path] = set()
     unreadable: list[str] = []  # files we could not read; a replacement may be left partial
     locked: list[str] = []      # matching files a restricted session may not change
     redirects: Optional[tuple[Path, ...]] = None
@@ -2260,6 +2325,7 @@ def tool_search_replace(
             if not matches:
                 continue
             new_text = _run_model_regex(rx.sub, replacement, text)
+            joined = _joined_lines(rx, replacement, text, new_text)
         except (_ModelRegexTooSlow, _ModelRegexTooExpensive) as e:
             # Abort before writing anything: changes is applied after this loop, so
             # returning here leaves the working tree untouched.
@@ -2286,6 +2352,10 @@ def tool_search_replace(
                 f"have a {cut}. Make `replacement` close every bracket, brace and "
                 "string it opens.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
+        note = _joined_lines_note(rel, text, new_text, joined)
+        if note:
+            joins.append(note)
+            joined_files.add(fp)
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
@@ -2349,13 +2419,17 @@ def tool_search_replace(
         for _, rel, _, n, _ in changes
     ]
     report = "\n".join(summary_lines)
+    joins_note = "".join("\n" + j for j in joins[:_SEARCH_REPLACE_NOTE_FILES])
+    if len(joins) > _SEARCH_REPLACE_NOTE_FILES:
+        joins_note += (f"\n[line breaks] {len(joins) - _SEARCH_REPLACE_NOTE_FILES} more "
+                       "file(s) had lines joined; read them before editing.")
 
     if dry_run:
         # Same (path, old_bytes, new_text) shape as the real-apply return below, built
         # from the same matching pass, so a dry run reports the same file set an apply
         # would write.
         return ToolResult.success(
-            f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{locked_note}{oversized_note}{unreadable_note}",
+            f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{joins_note}{locked_note}{oversized_note}{unreadable_note}",
             summary=f"[dry-run] {total} replacement(s) in {len(changes)} file(s)",
             changes=[(str(rel), old_bytes, new_text)
                     for _, rel, new_text, _, old_bytes in changes],
@@ -2390,7 +2464,8 @@ def tool_search_replace(
     for fp, rel, new_text, _, old_bytes in changes:
         before = _EOL_RE.sub("\n", old_bytes.decode("utf-8", "replace"))
         edits.append((fp, before, new_text))
-        warn = _syntax_warning(fp, before, new_text, "edit", rel)
+        warn = _syntax_warning(fp, None if fp in joined_files else before,
+                               new_text, "edit", rel)
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:
@@ -2403,7 +2478,7 @@ def tool_search_replace(
         shown_notes.append(f"(the changed lines of {len(notes) - len(shown_notes)} "
                            "more file(s) are not shown; read them before editing)")
     output = (f"Replaced {total} match(es) in {len(changes)} file(s):\n{report}"
-              f"{locked_note}{oversized_note}{unreadable_note}")
+              f"{joins_note}{locked_note}{oversized_note}{unreadable_note}")
     if shown_notes:
         output += "\n" + "\n".join(shown_notes)
     summary = f"search_replace: {total} replacement(s) in {len(changes)} file(s)"
