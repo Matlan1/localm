@@ -74,7 +74,7 @@ from localm.bugreport.assembly import (
     _format_error, _kv_lines, _app_state_lines, build_report, _report_footer,
     _strip_report_footer, report_for_review, _client_lines, report_title, _TRACE_REPORT_LIMIT,
     trim_trace_for_report, report_title_from_markdown, FEEDBACK_KINDS, build_feedback,
-    feedback_text,
+    feedback_text, build_feedback_edit, edited_feedback_text, without_edit_note,
 )
 from localm.bugreport.persistence import (
     save_report, _SAVE_REPORT_LOCK, save_user_report, read_saved_report, report_digest,
@@ -136,7 +136,8 @@ __all__ = [
     "_recent_hang_traces", "_recent_log_tail", "_recent_log_tail_result",
     "release_crash_trace", "report_failure", "_report_footer",
     "_report_one_crash_marker", "_report_one_stopping_record", "report_title",
-    "report_title_from_markdown", "FEEDBACK_KINDS", "build_feedback", "feedback_text", "read_saved_report", "report_digest",
+    "report_title_from_markdown", "FEEDBACK_KINDS", "build_feedback", "feedback_text", "build_feedback_edit", "edited_feedback_text",
+    "without_edit_note", "read_saved_report", "report_digest",
     "_REPORTED_DISTS", "_retry_after_from", "_ring_activity", "_runtime_libs",
     "_runtime_state", "_SAFE_CONFIG_KEYS", "_safe_config_subset", "save_report",
     "_SAVE_REPORT_LOCK", "save_user_report", "save_feedback", "saved_report_kind", "_scrub_home",

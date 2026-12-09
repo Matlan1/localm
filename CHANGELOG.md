@@ -18,6 +18,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A localm started from inside a folder that holds another copy of localm (a clone of the repository) now starts its own localm for the coder's server, the GUI, background jobs and restarts, not that folder's.
 - `localm coder --output-format jsonl` now also writes a sub-agent's own events, each with an `"agent"` key naming it, and the `final` line is always the last line.
 - The sidebar no longer drops the Coder entry (or other plugin tabs) on a page load when the first plugin-list request fails or a later page setup step errors; the request is retried and each failure shows on the browser console.
+- Feedback and suggestions can be edited in their review box before they are sent, on the Feedback and Suggestion cards in Settings. An edited text is saved and sent as edited; when a secret or a path had to be removed from it, the cleaned text is shown again before anything is sent.
 - Setup and Hugging Face downloads show localm's own output instead of library output. The Hub's note about downloading without a token is one localm line saying that it works and how to add a token for faster downloads; installing the voice plugin shows one progress line for the Whisper model instead of two library progress bars that were redrawn over later lines. `localm plugin setup` exits with status 1 when a plugin's dependencies do not install, and setup.bat (like setup.sh) now says when the optional features did not finish, also under its closing summary.
 
 ## [0.3.5] - 2026-12-03
