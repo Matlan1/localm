@@ -843,6 +843,7 @@ DEFAULT_CONFIG: dict = {
     "top_p": 0.95,
     "top_k": 40,
     "repeat_penalty": 1.1,
+    "coding_repeat_penalty": 1.0,
     # Generation budget per reply. Thinking models (qwen3, deepseek-r1) spend
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.

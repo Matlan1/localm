@@ -915,6 +915,8 @@ class _ContextMixin:
     # later loose calls are not asked about, and the format is re-taught once.
     _loose_run_confirmed: bool = False
     _format_reminder_due: bool = False
+    # True once _call_gen_kwargs has filled the backend's code sampling defaults.
+    _gen_defaults_settled: bool = False
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -2600,7 +2602,8 @@ ws     ::= [ \t\n\r]*
         self._emit("status", code=None, text=(
             "asking the model whether it meant its tool calls to run"))
         while True:
-            kw = {k: v for k, v in self.gen_kwargs.items() if k != "max_tokens"}
+            kw = {k: v for k, v in self._call_gen_kwargs().items()
+                  if k != "max_tokens"}
             if self.can_force_tool_calls():
                 kw["grammar"] = _answer_grammar(answers)
                 kw["temperature"] = 0.0
@@ -2659,7 +2662,7 @@ ws     ::= [ \t\n\r]*
         self._emit("status", code=None, text=(
             f"asking the model which reading of its {call.name} call it meant"))
         while True:
-            kw = dict(self.gen_kwargs)
+            kw = self._call_gen_kwargs()
             if self.can_force_tool_calls():
                 with _grammar_route(self):
                     kw["grammar"] = self.tool_format.choice_grammar(
@@ -2890,6 +2893,25 @@ ws     ::= [ \t\n\r]*
             "tool-call sampling for the rest of this session")
         return True
 
+    def _call_gen_kwargs(self) -> dict:
+        """A copy of gen_kwargs for one model call.
+
+        The first call asks the backend to identify its server (``identify``,
+        which contacts an explicit ``--url`` server that has not answered yet)
+        and then fills the backend's code sampling defaults
+        (``harness_profiles.backend_gen_defaults``) into gen_kwargs for every
+        key it does not hold; a caller or model-profile value is kept. Later
+        calls only copy. See test_url_server_identified_late_gets_code_sampling."""
+        if not self._gen_defaults_settled:
+            identify = getattr(self.backend, "identify", None)
+            if callable(identify):
+                identify()
+            from ..harness_profiles import backend_gen_defaults
+            for key, value in backend_gen_defaults(self.backend).items():
+                self.gen_kwargs.setdefault(key, value)
+            self._gen_defaults_settled = True
+        return dict(self.gen_kwargs)
+
     def _llm_kwargs(self) -> dict:
         """gen_kwargs for an LLM call, adding the tool-call grammar when enabled
         (see :meth:`_tool_call_grammar`).
@@ -2900,7 +2922,7 @@ ws     ::= [ \t\n\r]*
         the grammar the request carries and whether a second trigger (the native
         opener) was armed, or None for a request without a grammar
         (see :meth:`_parse_options`)."""
-        kw = dict(self.gen_kwargs)
+        kw = self._call_gen_kwargs()
         pair = self._tool_call_grammar(
             forced=bool(getattr(self, "_force_tool_grammar", False)))
         self._reply_grammar = None

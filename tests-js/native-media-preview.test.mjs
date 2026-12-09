@@ -17,12 +17,15 @@ function sseFetch(attempts, extra = () => null) {
     calls.push({ url: u, opts });
     const other = extra(u, opts);
     if (other) return other;
-    if (!/\/api\/jobs\/[^/]+\/events$/.test(u)) {
+    if (!/\/api\/jobs\/[^/]+\/events(\?|$)/.test(u)) {
       return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
     }
     const scenario = attempts[Math.min(call, attempts.length - 1)];
     call++;
-    const frames = scenario.events.map((ev) => `data: ${JSON.stringify(ev)}\n\n`);
+    const after = Number((/[?&]after=(\d+)/.exec(u) || [])[1] || 0);
+    const frames = scenario.events
+      .filter((ev) => !Number.isInteger(ev.seq) || ev.seq > after)
+      .map((ev) => `data: ${JSON.stringify(ev)}\n\n`);
     let idx = 0;
     const enc = new TextEncoder();
     return {
@@ -58,21 +61,23 @@ test("streamJob hands preview frames to onFrame and keeps them out of the line s
 });
 
 test("a reconnect does not skip history lines because frames were delivered", async () => {
-  // Attempt 1 delivers line a, two frames and line b, then drops. The server
-  // replays history (a, b, c) plus only the latest frame on reconnect: c must
+  // Attempt 1 delivers line a, two frames and line b, then drops. On reconnect
+  // the server sends the events after b plus only the latest frame: c must
   // arrive exactly once and a, b must not repeat.
-  const { fetchImpl } = sseFetch([
-    { events: [{ type: "line", text: "a" }, FRAME(2), FRAME(4), { type: "line", text: "b" }],
+  const { fetchImpl, calls } = sseFetch([
+    { events: [{ type: "line", text: "a", seq: 1 }, FRAME(2), FRAME(4),
+               { type: "line", text: "b", seq: 2 }],
       thenThrow: true },
-    { events: [{ type: "line", text: "a" }, { type: "line", text: "b" },
-               { type: "line", text: "c" }, FRAME(6),
-               { type: "end", status: "done" }] },
+    { events: [{ type: "line", text: "a", seq: 1 }, { type: "line", text: "b", seq: 2 },
+               { type: "line", text: "c", seq: 3 }, FRAME(6),
+               { type: "end", status: "done", seq: 4 }] },
   ]);
   const { window: win } = loadApp({ fetchImpl, shellToken: "tok" });
   runScript(win, "JOB_RECONNECT_DELAY_MS = 2;");
   const lines = [];
   await win.streamJob("j", (l) => lines.push(l), undefined, () => {});
   assert.deepEqual(lines, ["a", "b", "c"]);
+  assert.match(calls.filter((c) => c.url.includes("/events")).pop().url, /\/events\?after=2$/);
 });
 
 test("a stream with no frame callback still works", async () => {

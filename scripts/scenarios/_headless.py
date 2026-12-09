@@ -936,7 +936,9 @@ class TreeRecord:
     *started* (time.time() taken just before this process started *pid*) says the caller started
     it, so it is recorded also when it has already exited and its parent can no longer be read.
     Never ends pid 0 or 4, this process, one of its ancestors, or a console host (conhost.exe,
-    which ends with its console's last process)."""
+    which ends with its console's last process). `commands` maps each process recorded below
+    *pid* through its parent to (its parent's pid, its command line, "" when it could not be
+    read)."""
 
     INTERVAL = 0.05
 
@@ -946,6 +948,7 @@ class TreeRecord:
         import psutil
         self._psutil = psutil
         self._seen: dict[int, float] = {}
+        self.commands: dict[int, tuple[int | None, str]] = {}
         self._stop = threading.Event()
         self._keep = {0, 4, os.getpid()}
         self._mark = mark
@@ -976,6 +979,11 @@ class TreeRecord:
                     continue
                 if made >= self._seen[parent]:
                     self._seen[pid] = made
+                    try:
+                        line = " ".join(p.cmdline())
+                    except self._psutil.Error:
+                        line = ""
+                    self.commands[pid] = (parent, line)
                     added = True
             if not added:
                 return
@@ -991,6 +999,7 @@ class TreeRecord:
             try:
                 if p.environ().get(self._mark) == "1":
                     self._seen[pid] = made
+                    self.commands[pid] = (p.ppid(), " ".join(p.cmdline()))
             except self._psutil.Error:
                 continue
 

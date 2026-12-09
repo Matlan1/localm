@@ -1073,8 +1073,10 @@ def test_tree_record_ends_what_a_child_that_already_exited_left_running(tmp_path
     proc.wait(timeout=60)
     child = int(pid_file.read_text(encoding="utf-8"))
     try:
-        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        record = _headless.TreeRecord(proc.pid, mark, started)
+        ended = record.end()
         assert any(f"({child})" in e for e in ended), ended
+        assert "time.sleep(120)" in record.commands[child][1], record.commands
     finally:
         _headless.kill_tree(child)
 

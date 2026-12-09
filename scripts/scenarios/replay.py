@@ -124,7 +124,13 @@ ends. --rejudge runs no agent: it judges again every finished
 attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`).
 
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
-and the checkout; `replay-state/summary.json` per task, agent and model, with every attempt
+and the checkout; each attempt's record holds `runner_commit` (the commit the runner, and so the
+coder's localm, ran from), `gated_runs` and `ungated_test_runs` (test runs seen in the agent's
+process tree that never reached the gate, see test_runs; a lower bound: the tree is polled every
+TreeRecord.INTERVAL seconds, so a test run that starts and ends between two polls is not seen),
+`lost_dots` (see lost_dots; every added line counts, comments and prose included) and, for the
+coder, `sampling` (what its localm servers applied, see applied_sampling);
+`replay-state/summary.json` per task, agent and model, with every attempt
 in --work: a rerun in the same --work (same agent and model, else refused) keeps the earlier
 attempts and the tasks it does not run, adds new attempts after them until a task has --repeat
 judged ones, and --rejudge replaces the attempts it judges again; --calibrate-only and
@@ -1703,6 +1709,20 @@ if os.environ.get("REPLAY_GATE_BEFORE") and "unittest.main" not in sys.modules:
 """
 
 
+TEST_RUN = re.compile(r"(?:^|[\\/\s])(?:py\.test|pytest)(?:\.exe)?(?:\s|$)|\s-m\s+(?:pytest|unittest)\b|"
+                      r"\bnode(?:\.exe)?\b.*\s--test(?:\s|$)|[\\/]node_modules[\\/](?:\.bin[\\/])?"
+                      r"(?:jest|vitest|mocha|jasmine|ava|tape|cypress|playwright)", re.I)
+
+
+def test_runs(commands: dict) -> list[str]:
+    """The command lines of the test runs in *commands* ({pid: (parent pid, command line)}, as
+    TreeRecord.commands): each process whose command line starts a test run (pytest, `-m
+    unittest`, `node --test`, a JS test runner under node_modules) and whose parent is not one
+    (a venv launcher's child or a worker of the same run)."""
+    runs = {pid for pid, (_parent, line) in commands.items() if TEST_RUN.search(line)}
+    return [commands[pid][1] for pid in sorted(runs) if commands[pid][0] not in runs]
+
+
 def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
     """*env* with every test run an agent starts wrapped in *before* and *after*: a pytest run
     through the plugin `replay_test_gate` (PYTEST_PLUGINS, its module first on PYTHONPATH) and a
@@ -2111,6 +2131,11 @@ class _TreeWatch:
             except OSError as e:
                 self.note = f"its process group could not be read: {e}"
 
+    def commands(self) -> dict:
+        """{pid: (parent pid, command line)} of the processes recorded below the child (see
+        TreeRecord.commands)."""
+        return dict(self._record.commands)
+
     def end(self) -> list[str]:
         """End every recorded process still running (the same process: its start time matches);
         return their `name(pid)`."""
@@ -2255,12 +2280,19 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
                       f"left running: {[e for e in left if e not in ended]}\n")
         if args.before_tests:
             _hook(args.after_tests, "--after-tests", log)
-    result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took)}
+    result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took),
+              "runner_commit": runner_commit()}
     if args.agent == "claude":
         result["isolation"] = isolation(run_dir / out_name)
     gate_log = run_dir / "test-gate" / "gate.log"
     gate_lines = gate_log.read_text(encoding="utf-8", errors="replace").splitlines() if gate_log.is_file() else []
     result["gated_runs"] = sum(1 for ln in gate_lines if ln.startswith("before exit "))
+    if args.before_tests and tree is not None:
+        seen = test_runs(tree.commands())
+        result["ungated_test_runs"] = max(0, len(seen) - result["gated_runs"])
+        if result["ungated_test_runs"]:
+            log.write(f"   WARNING: pr {task.pr} run {k}: {result['ungated_test_runs']} test run(s) of the agent did not "
+                      f"go through the test gate (test runs seen: {seen[:8]})\n")
     warnings = [ln for ln in gate_lines if ln.startswith("WARNING:")]
     if warnings:
         result["gate_warnings"] = warnings
@@ -2272,6 +2304,11 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
         log.write(f"   pr {task.pr} run {k} ERRORED: processes the agent left could not be ended\n")
         result.update({"errored": "processes the agent left running could not be ended", "pass": False})
         return result
+    if args.agent == "coder":
+        result["sampling"] = applied_sampling(home, marks)
+        if not result["sampling"]["requests"]:
+            log.write(f"   WARNING: pr {task.pr} run {k}: no applied-sampling line in {home / 'logs'} "
+                      f"(the coder's requests are not in the record)\n")
     deaths = _worker_deaths(home, marks) if args.agent == "coder" else []
     if deaths:
         log.write(f"   pr {task.pr} run {k} ERRORED: the inference worker died\n" + "\n".join(deaths[:12]) + "\n")
@@ -2342,7 +2379,70 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
     os.replace(run_dir / "report.json.tmp", run_dir / "report.json")
     result.update({"pass": report["pass"], "review_owed": report["review_owed"],
                    "checks": {n: c["pass"] for n, c in report["checks"].items()}})
+    patch = run_dir / "diff.patch"
+    if patch.is_file():
+        result["lost_dots"] = lost_dots(patch.read_text(encoding="utf-8", errors="replace"), parent_text)
     return result
+
+
+_LOST_DOT = re.compile(r"\b([A-Za-z_]\w*) ([A-Za-z_]\w*)\(")
+_NOT_A_NAME = frozenset({"and", "as", "assert", "async", "await", "class", "def", "del", "elif", "else", "except",
+                         "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or",
+                         "raise", "return", "while", "with", "yield", "new", "function", "typeof", "const", "let",
+                         "var", "case", "throw"})
+
+
+def lost_dots(patch: str, parent_text) -> list[str]:
+    """Lost-dot damage in a git *patch*: each `a b(` on an added line of a file whose text at the
+    parent (*parent_text(path)*) has `a.b(` (`self send_error(` where the parent had
+    `self.send_error(`), `a` not a keyword; returned as `<path>: a b(`."""
+    out, path = [], ""
+    for line in patch.splitlines():
+        if line.startswith("+++ "):
+            path = line[6:] if line.startswith("+++ b/") else ""
+            continue
+        if not path or not line.startswith("+") or line.startswith("+++"):
+            continue
+        for m in _LOST_DOT.finditer(line[1:]):
+            a, b = m.group(1), m.group(2)
+            if a not in _NOT_A_NAME and f"{a}.{b}(" in parent_text(path):
+                out.append(f"{path}: {a} {b}(")
+    return out
+
+
+_SAMPLING = re.compile(r"sampling: model=(?P<model>.+?) temperature=(?P<temperature>\S+) top_p=(?P<top_p>\S+) "
+                       r"top_k=(?P<top_k>\S+) repeat_penalty=(?P<repeat_penalty>\S+) \((?P<source>[^)]*)\)")
+
+
+def applied_sampling(home: Path, marks: dict) -> dict:
+    """What the coder's localm servers applied, from the `sampling: model=... temperature=...
+    top_p=... top_k=... repeat_penalty=... (<source>)` debug lines written to *home*/logs after
+    *marks*: {"requests": n, "<key>": {value: count}} for temperature, top_p, top_k,
+    repeat_penalty and source; {"requests": 0} when no such line was written."""
+    out: dict = {"requests": 0}
+    for f, size in _log_marks(home).items():
+        with open(f, "rb") as fh:
+            fh.seek(marks.get(f, 0) if marks.get(f, 0) <= size else 0)
+            text = fh.read().decode("utf-8", errors="replace")
+        for m in _SAMPLING.finditer(text):
+            out["requests"] += 1
+            for key in ("temperature", "top_p", "top_k", "repeat_penalty", "source"):
+                counts = out.setdefault(key, {})
+                counts[m.group(key)] = counts.get(m.group(key), 0) + 1
+    return out
+
+
+def runner_commit() -> str:
+    """The commit of the repository this runner runs from (the localm a coder attempt runs), with
+    ` (changed)` when its tracked files differ from it, "" when git cannot tell."""
+    here = str(Path(__file__).resolve().parent)
+    head = subprocess.run(["git", "-C", here, "rev-parse", "HEAD"], capture_output=True, text=True,
+                          creationflags=NO_WINDOW)
+    if head.returncode != 0:
+        return ""
+    dirty = subprocess.run(["git", "-C", here, *GIT_QUIET, "diff", "--quiet", "HEAD"], capture_output=True,
+                           creationflags=NO_WINDOW).returncode
+    return head.stdout.strip() + (" (changed)" if dirty else "")
 
 
 def main(argv: list[str] | None = None) -> int:
