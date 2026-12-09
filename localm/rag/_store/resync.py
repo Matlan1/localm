@@ -47,7 +47,8 @@ class _CollectionResync:
                 model_name=model_name)
         else:
             result = {"added": 0, "updated": 0, "skipped": 0, "failed": [],
-                      "not_found": [], "chunks": len(self._chunks)}
+                      "not_indexed": [], "not_found": [],
+                      "chunks": len(self._chunks)}
 
         missing, restored, pruned = self._reconcile_missing(
             skipped_roots, was_missing=was_missing,

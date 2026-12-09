@@ -366,7 +366,7 @@ def test_resync_reports_roots_and_progress_lines(base, docs):
     coll = _indexed(base, docs)
     (docs / "beta.txt").unlink()
     lines: list = []
-    result = coll.resync(on_progress=lines.append)
+    result = coll.resync(on_progress=lambda t, **_: lines.append(t))
     assert result["roots"] == [str(docs.resolve())]
     assert any(line.startswith("missing:") for line in lines)
 

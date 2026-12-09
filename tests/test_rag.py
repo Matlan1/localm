@@ -744,7 +744,7 @@ class TestCollection:
             raise NotImplementedError("GGUF binding has no embeddings")
         messages = []
         result = c.add_paths([docs_dir], embed_fn=boom,
-                             on_progress=messages.append)
+                             on_progress=lambda t, **_: messages.append(t))
         assert result["added"] == 2
         assert c.stats()["has_vectors"] is False
         assert any("lexical-only" in m for m in messages)

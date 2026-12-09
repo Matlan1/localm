@@ -81,6 +81,7 @@ from localm.pathsafe import confined_file as _confined_file
 from localm.pathsafe import is_unc_or_device_path as _is_unc_or_device_path
 from localm.plugins.coder.backends.base import ModelSwitchUnsupported
 from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
+from localm.plugins.coder.turn_limit import MAX_EXTEND
 from localm.executor import get_plugin_executor
 from localm.streaming_response import StreamingResponse
 
@@ -103,7 +104,7 @@ _PORT_SAMPLE_TIMEOUT_S = 5.0
 class CreateSessionRequest(BaseModel):
     cwd: str
     auto_approve: bool = False
-    max_turns: int = 40
+    max_turns: int = Field(40, ge=0)  # 0 = no turn limit
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
     # Proceed with a model switch that answered 409 confirm_required (a busy
@@ -265,6 +266,8 @@ class ConfirmRequest(BaseModel):
     # task; "revise" (approved false) carries the note in feedback.
     verdict: Literal["approve", "autorun", "revise"] | None = None
     feedback: str = Field("", max_length=4000)
+    # A turn-limit question only: the turns to give the task, 0 for no limit.
+    extend_by: int | None = Field(None, ge=0, le=MAX_EXTEND)
 
 
 # ------------------------------------------------------------------ #
@@ -1181,7 +1184,8 @@ async def session_confirm(session_id: str, req: ConfirmRequest, request: Request
     session = request.state.coder_session
     if not session.answer_confirm(req.confirm_id, req.approved,
                                   always_allow=req.always_allow,
-                                  verdict=req.verdict, feedback=req.feedback):
+                                  verdict=req.verdict, feedback=req.feedback,
+                                  extend_by=req.extend_by):
         raise HTTPException(409, "No matching pending confirmation")
     return {"status": "answered", "approved": req.approved,
             "always_allow": req.approved and req.always_allow}

@@ -468,6 +468,10 @@ def tool_dispatch_parallel(
     if refusal is not None:
         return refusal
 
+    from .agents import child_turns_refusal
+    refusal = child_turns_refusal(max_turns, "dispatch_parallel")
+    if refusal is not None:
+        return refusal
     specs, err = _normalise_tasks(tasks)
     if err:
         return ToolResult.error(err)

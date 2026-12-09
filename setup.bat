@@ -999,7 +999,10 @@ echo.
 echo  Optional features (plugins):
 rem SETUP-Q: plugins
 rem SETUP-Q: plugin-deps
+set "PLUGINS_OK=1"
 .venv\Scripts\localm plugin setup
+if errorlevel 1 set "PLUGINS_OK=0"
+if "%PLUGINS_OK%"=="0" echo  [^^!] The optional features did not finish installing. Finish them later with:  .venv\Scripts\localm plugin setup
 
 rem ---- record what we installed (uninstall removes ONLY what we created) -----
 rem  The data folder was recorded when it was chosen (prepare-data).
@@ -1016,6 +1019,7 @@ if exist ".localm-setup-tmp" rmdir /s /q ".localm-setup-tmp" >nul 2>nul
 rem ---- done ------------------------------------------------------------------
 echo.
 echo  Done. Setup complete.
+if "%PLUGINS_OK%"=="0" echo  [^^!] The optional features did not finish installing. Finish them any time with:  .venv\Scripts\localm plugin setup
 if "%RUNTIME_OK%"=="0" echo.
 if "%RUNTIME_OK%"=="0" if defined VCMISSING echo  [^^!] No model can load yet - Windows lacks the Microsoft Visual C++ Redistributable.
 if "%RUNTIME_OK%"=="0" if defined VCMISSING echo      Install it from https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

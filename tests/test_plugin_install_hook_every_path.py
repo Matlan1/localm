@@ -43,7 +43,7 @@ def prefetch(monkeypatch):
     calls = []
     state = {"result": (True, "")}
 
-    def fake(allow_download=None, name=None):
+    def fake(allow_download=None, name=None, tqdm_class=None):
         calls.append((allow_download, name))
         return state["result"]
     monkeypatch.setattr(voice, "prefetch_stt_model", fake)

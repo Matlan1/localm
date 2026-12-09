@@ -7,7 +7,7 @@
 
 // --- ES module imports ---
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
-import { t } from "./i18n.js";
+import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
 
 export const $ = (id) => document.getElementById(id);
@@ -1994,6 +1994,73 @@ export async function cancelJob(jobId) {
     await fetch(`/api/jobs/${jobId}/cancel`,
                 { method: "POST", headers: authHeaders() });
   } catch { /* best-effort - the stream will still end */ }
+}
+
+// Lines a job log keeps on screen; earlier ones are counted, not shown.
+export const JOB_LOG_MAX_LINES = 500;
+
+/** A job's log in the element *pre* that stays responsive however many lines a
+ *  job sends: `line(text)` only buffers, the element is rewritten at most once
+ *  per animation frame, only the last JOB_LOG_MAX_LINES lines are shown after
+ *  a line counting the hidden ones, and `progress(ev)` (a streamJob progress
+ *  event with done/total, and the unit it counts in) keeps one "N of M" line
+ *  above them. The text *pre* holds when this is called stays at the top.
+ *  `flush()` writes any buffered lines now; call it before writing to *pre*
+ *  directly. */
+export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
+  const head = pre.textContent;
+  let lines = [];
+  let hidden = 0;
+  let status = "";
+  let queued = false;
+  const render = () => {
+    queued = false;
+    if (lines.length > maxLines) {
+      hidden += lines.length - maxLines;
+      lines = lines.slice(-maxLines);
+    }
+    pre.textContent = head
+      + (status ? status + "\n" : "")
+      + (hidden ? t("jobLog.hidden", { count: hidden }) + "\n" : "")
+      + (lines.length ? lines.join("\n") + "\n" : "");
+    pre.scrollTop = pre.scrollHeight;
+  };
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { if (queued) render(); });
+  };
+  return {
+    line(text) {
+      lines.push(text);
+      if (lines.length > 2 * maxLines) {
+        hidden += lines.length - maxLines;
+        lines = lines.slice(-maxLines);
+      }
+      schedule();
+    },
+    progress(ev) {
+      if (!ev || ev.done == null || !ev.total) return;
+      const params = { done: ev.done, total: ev.total,
+                       pct: Math.floor((ev.done * 100) / ev.total) };
+      status = ev.unit
+        ? t("jobLog.progressUnit", { ...params, unit: tOr(`jobLog.unit.${ev.unit}`, ev.unit) })
+        : t("jobLog.progress", params);
+      schedule();
+    },
+    flush() { if (queued) render(); },
+  };
+}
+
+/** streamJob(*jobId*) into the element *pre* through createJobLog, flushed
+ *  when the job ends. Resolves with streamJob's end event. */
+export async function streamJobToLog(jobId, pre) {
+  const log = createJobLog(pre);
+  try {
+    return await streamJob(jobId, log.line, log.progress);
+  } finally {
+    log.flush();
+  }
 }
 
 // Reconnect tuning for streamJob, below - overridable by a test so it does not

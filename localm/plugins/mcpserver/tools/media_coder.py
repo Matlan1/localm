@@ -400,6 +400,9 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 max_turns = int(max_turns)
             except (TypeError, ValueError):
                 return _text_result("'max_turns' must be an integer", is_error=True)
+            if max_turns < 0:
+                return _text_result("'max_turns' must be 0 (no turn limit) or more",
+                                    is_error=True)
         # Shell approval is the operator's launch decision (--coder-shell):
         # without it `yes` is not honoured, an unattended run ignores the
         # project's auto_approve, and file writes still happen while run_shell
@@ -486,6 +489,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     browser_enabled=coder_runner.browser_enabled(),
                     max_tokens_explicit=cfg.max_tokens_explicit,
                     server_side=True)
+            from localm.plugins.coder.turn_limit import FOR_MCP
+            agent.turn_limit_reader = FOR_MCP
         except Exception as e:
             _release()
             return _text_result(f"coder task failed to start: {e}", is_error=True)
@@ -577,7 +582,9 @@ def build(engines: EngineCache, coder_shell: bool = False,
                              "description": "Project directory the agent should work in"},
                     "model": MODEL_PARAM,
                     "max_turns": {"type": "integer",
-                                  "description": "Safety cap on agent iterations (default: 40)"},
+                                  "description": ("Turn limit: the most agent turns the task makes "
+                                                  "(default: 40); 0 is no turn limit, "
+                                                  "timeout_seconds still applies")},
                     "yes": {"type": "boolean", "description": yes_description},
                     "timeout_seconds": {"type": "integer",
                                         "description": ("Give up after this long (default 900, "

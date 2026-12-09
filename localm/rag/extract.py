@@ -539,6 +539,24 @@ class ExtractError(Exception):
     where applicable, what to install."""
 
 
+class NoTextToIndex(ExtractError):
+    """A document holds no text to read: an empty file, binary data, or a
+    format no extractor reads. Not a failure of the reader: indexing counts it
+    as skipped. *reason* is a short label shared by every file skipped for the
+    same cause ("empty file", "binary or unsupported format (.opus)"); the
+    message is the full explanation."""
+
+    def __init__(self, message: str, reason: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def binary_skip_reason(suffix: str) -> str:
+    """The ``NoTextToIndex.reason`` for a binary or unsupported file whose
+    extension is *suffix* (lower-cased, with its dot, or empty)."""
+    return f"binary or unsupported format ({suffix or 'no extension'})"
+
+
 def _decode_text(data: bytes) -> str:
     """
     Decode a plain-text file without trusting it to be UTF-8.
@@ -603,9 +621,9 @@ def extract_bytes(data: bytes, filename: str,
         if not inferred:
             listed = (EXTRACTABLE_SUFFIXES if describe_image_fn is not None
                       else EXTRACTABLE_SUFFIXES - _IMAGE_SUFFIXES)
-            raise ExtractError(
+            raise NoTextToIndex(
                 f"Unsupported or binary file format for '{suffix}' ({filename}). Supported: "
-                + ", ".join(sorted(listed)))
+                + ", ".join(sorted(listed)), binary_skip_reason(suffix))
         inferred_ext = inferred
 
     if inferred_ext == ".zip":
@@ -638,9 +656,9 @@ def extract_bytes(data: bytes, filename: str,
         # time and carried into chunk metadata.
         binary = _binary_in_text_file(data)
         if binary:
-            raise ExtractError(
+            raise NoTextToIndex(
                 f"{filename} is named as a text file but holds {binary}; it was "
-                "not read as text.")
+                "not read as text.", f"{binary} under a text name ({suffix})")
         text = _strip_terminal_escapes(_decode_text(data))
     elif inferred_ext in (".html", ".htm"):
         from localm.netpolicy import html_to_text
@@ -652,13 +670,14 @@ def extract_bytes(data: bytes, filename: str,
     elif inferred_ext == ".pdf":
         text = _extract_pdf(data, filename)
     else:
-        raise ExtractError(
+        raise NoTextToIndex(
             f"Unsupported file type '{suffix}' ({filename}). Supported: "
-            + ", ".join(sorted(EXTRACTABLE_SUFFIXES)))
+            + ", ".join(sorted(EXTRACTABLE_SUFFIXES)), binary_skip_reason(suffix))
 
     text = text.strip()
     if not text:
-        raise ExtractError(f"No extractable text in {filename}")
+        raise NoTextToIndex(f"No extractable text in {filename}",
+                            "empty file" if not data.strip() else "no extractable text")
     return text[:MAX_TEXT_CHARS]
 
 
