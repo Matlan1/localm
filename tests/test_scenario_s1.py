@@ -1111,6 +1111,38 @@ def test_tree_record_reports_a_process_it_may_not_end_instead_of_raising(tmp_pat
         _headless.kill_tree(child)
 
 
+def test_tree_record_lists_a_process_whose_tree_it_may_not_read_once_as_not_ended(tmp_path, monkeypatch):
+    import time
+
+    import psutil
+    _headless = _headless_module()
+    pid_file = tmp_path / "gc.pid"
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    code = ("import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={hidden}); open(sys.argv[1], 'w').write(str(c.pid))")
+    env, mark = _headless.tree_mark(None)
+    started = time.time()
+    proc = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c", code, str(pid_file)], env=env,
+                            creationflags=hidden)
+    proc.wait(timeout=60)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    real_children = psutil.Process.children
+
+    def refuse(self, *a, **k):
+        if self.pid == child:
+            raise psutil.AccessDenied(self.pid)
+        return real_children(self, *a, **k)
+
+    try:
+        monkeypatch.setattr(psutil.Process, "children", refuse)
+        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        mine = [e for e in ended if f"({child})" in e]
+        assert mine == [f"?({child}) NOT ENDED: access denied"], ended
+    finally:
+        monkeypatch.undo()
+        _headless.kill_tree(child)
+
+
 def test_repair_kept_reads_a_def_whose_string_starts_at_column_zero(tmp_path):
     broken = 'def usage():\n    return """\nrun it\n"""\n\n\ndef f(self)\n    return 1\n'
     fixed = broken.replace("def f(self)\n", "def f(self):\n")

@@ -421,13 +421,14 @@ def _run(cmd: list[str] | str, cwd: Path | None, env: dict | None = None, timeou
     try:
         code = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        kill_tree(proc.pid)
+        refused = kill_tree(proc.pid)
         try:
             proc.wait(timeout=DRAIN_S)
         except subprocess.TimeoutExpired:
             note += f"\n(it was still running {DRAIN_S} s after the kill)"
         code = 124
-        note += f"\nTIMEOUT after {timeout:.0f} s; its process tree was killed\n"
+        note += (f"\nTIMEOUT after {timeout:.0f} s; its process tree was killed"
+                 + (f", except {', '.join(refused)} (access denied)" if refused else "") + "\n")
     except BaseException:
         kill_tree(proc.pid)
         watch.end()
@@ -1488,7 +1489,8 @@ def child_records(events: Path, home: Path) -> tuple[list[Path], list[str]]:
 GATE_PLUGIN = """\
 \"\"\"pytest plugin of the replay runner: runs the command in REPLAY_GATE_BEFORE before this pytest
 run starts its tests (in the controlling process, not in an xdist worker) and REPLAY_GATE_AFTER
-when it ends. A before command that fails stops the run with its output as a usage error.
+when it ends (only the run that ran the before command runs the after command). A before command
+that fails stops the run with its output as a usage error.
 REPLAY_GATE_HELD in the environment of the processes the run starts keeps a pytest they run
 from waiting for the turn this run holds.\"\"\"
 import os
@@ -1497,16 +1499,13 @@ import subprocess
 
 import pytest
 
-_HELD = []
-
-
 def _cmd(text):
     return text if os.name == "nt" else shlex.split(text)
 
 
 def pytest_configure(config):
     before = os.environ.get("REPLAY_GATE_BEFORE")
-    if not before or _HELD or os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("REPLAY_GATE_HELD"):
+    if not before or os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("REPLAY_GATE_HELD"):
         return
     args = ["python", "-m", "pytest", *config.invocation_params.args]
     env = dict(os.environ, REPLAY_TEST_COMMAND=subprocess.list2cmdline(args) if os.name == "nt"
@@ -1515,14 +1514,14 @@ def pytest_configure(config):
                        errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         raise pytest.UsageError("this test run was not started: " + (r.stdout or "").strip())
-    _HELD.append(1)
+    config._replay_gate_held = True
     os.environ["REPLAY_GATE_HELD"] = "1"
 
 
 def pytest_unconfigure(config):
-    if not _HELD:
+    if not getattr(config, "_replay_gate_held", False):
         return
-    _HELD.clear()
+    config._replay_gate_held = False
     os.environ.pop("REPLAY_GATE_HELD", None)
     after = os.environ.get("REPLAY_GATE_AFTER")
     if after:
@@ -1561,7 +1560,8 @@ def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
     through the plugin `replay_test_gate` (PYTEST_PLUGINS, its module first on PYTHONPATH) and a
     `node --test` run through a --require module (NODE_OPTIONS), both written into *folder*. Test
     runs it starts by other means (another test runner, pytest with that plugin disabled) are not
-    wrapped."""
+    wrapped. A test run ended before it ran *after* (the agent's processes ended at its time
+    limit) is followed by one run of *after* once the agent's processes are ended."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "replay_test_gate.py").write_text(GATE_PLUGIN, encoding="utf-8")
     (folder / "replay_test_gate.cjs").write_text(GATE_NODE, encoding="utf-8")
@@ -2086,6 +2086,8 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
         left = tree.end() if tree is not None else []
         if left:
             log.write(f"   pr {task.pr} run {k}: ended {len(left)} process(es) the agent left running: {left}\n")
+        if args.before_tests:
+            _hook(args.after_tests, "--after-tests", log)
     result = {"pr": task.pr, "run": k, "agent": args.agent, "agent_exit": code, "seconds": round(took)}
     if args.agent == "claude":
         result["isolation"] = isolation(run_dir / out_name)

@@ -1029,7 +1029,7 @@ class TreeRecord:
                 continue
             refused = kill_tree(pid)
             ended += [f"{r} NOT ENDED: access denied" for r in refused]
-            if f"{name}({pid})" not in refused:
+            if not any(r.endswith(f"({pid})") for r in refused):
                 ended.append(f"{name}({pid})")
         return ended
 

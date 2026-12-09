@@ -315,6 +315,35 @@ def test_gate_env_waits_once_for_an_xdist_run_not_per_worker(tmp_path):
     assert words[0] == "before" and words[-1] == "after" and sorted(words[1:-1]) == ["test", "test"], words
 
 
+def test_gate_env_keeps_the_turn_through_a_nested_in_process_pytest_run(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    (tmp_path / "proj" / "tests" / "test_a.py").write_text(
+        "import os\n\nimport pytest\n\n\n"
+        "def test_a(tmp_path):\n"
+        "    (tmp_path / 'test_inner.py').write_text('def test_i():\\n    pass\\n')\n"
+        "    assert pytest.main(['-q', '-p', 'no:cacheprovider', str(tmp_path / 'test_inner.py')]) == 0\n"
+        f"    open(r'{log}', 'a').write('outer-after-inner ' + os.environ.get('REPLAY_GATE_HELD', '-') + '\\n')\n",
+        encoding="utf-8")
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_a.py"],
+                       cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
+                       timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "outer-after-inner", "after"], lines
+    assert lines[1] == "outer-after-inner 1", lines
+
+
+def test_run_timeout_names_a_process_it_was_refused_to_end(tmp_path, monkeypatch):
+    replay = _replay()
+    real = replay.kill_tree
+    monkeypatch.setattr(replay, "kill_tree", lambda pid: (real(pid), ["stuck.exe(123)"])[1])
+    monkeypatch.setattr(replay, "DRAIN_S", 5)
+    r = replay._run([sys.executable, "-c", "import time; time.sleep(60)"], tmp_path, None, 2)
+    assert r.returncode == 124
+    assert "its process tree was killed, except stuck.exe(123) (access denied)" in r.stdout, r.stdout
+
+
 def test_gate_env_wraps_a_node_test_run_once(tmp_path):
     import shutil
     if not shutil.which("node"):
@@ -858,7 +887,7 @@ def test_hook_that_cannot_be_parsed_cannot_start(monkeypatch):
         replay._hook("x", "--before-tests")
 
 
-def _attempt(replay, tmp_path, monkeypatch, agent):
+def _attempt(replay, tmp_path, monkeypatch, agent, **extra):
     seen = {}
 
     class Proc:
@@ -881,10 +910,27 @@ def _attempt(replay, tmp_path, monkeypatch, agent):
     monkeypatch.setattr(replay, "judge_attempt", lambda task, cal, run_dir, *a, **k: {"run_dir": run_dir})
     task = replay.Task(7, "m", "p", "the task", ["a::x"], ["a"], [])
     args = SimpleNamespace(repo=tmp_path, tasks=tmp_path, uv="uv", agent=agent, mode="full", limit=10,
-                           claude_cmd="claude.exe", model_file=tmp_path / "m.gguf")
+                           claude_cmd="claude.exe", model_file=tmp_path / "m.gguf",
+                           **{"before_tests": None, "after_tests": None, **extra})
     import io
     r = replay.one_attempt(task, {"judged": ["a::x"]}, 1, tmp_path / "w", args, {}, io.StringIO())
     return seen, r["run_dir"]
+
+
+@pytest.mark.parametrize("agent", ["coder", "claude"])
+def test_one_attempt_gates_the_agents_test_runs_and_gives_back_the_turn_after_it(tmp_path, monkeypatch, agent):
+    import os
+    replay = _replay()
+    hooks = []
+    monkeypatch.setattr(replay, "_hook", lambda cmd, what, log=None, tests="", cwd=None: hooks.append((cmd, what)))
+    seen, run_dir = _attempt(replay, tmp_path, monkeypatch, agent, before_tests="take", after_tests="give")
+    env = seen["env"]
+    assert env["REPLAY_GATE_BEFORE"] == "take" and env["REPLAY_GATE_AFTER"] == "give"
+    assert "replay_test_gate" in env["PYTEST_PLUGINS"].split(",")
+    assert env["PYTHONPATH"].split(os.pathsep)[0] == str(run_dir / "test-gate")
+    assert (run_dir / "test-gate" / "replay_test_gate.py").is_file()
+    assert (run_dir / "test-gate" / "replay_test_gate.cjs").as_posix() in env["NODE_OPTIONS"]
+    assert hooks == [("give", "--after-tests")]
 
 
 def test_one_attempt_starts_the_coder_outside_the_checkout(tmp_path, monkeypatch):
