@@ -231,6 +231,19 @@ READ = {"type": "tool_call", "tool": "read_file", "args": {"path": "tic_tac_toe.
     ([READ, {"type": "tool_result", "tool": "patch_file", "ok": False,
              "summary": "Hunk 1 could not be applied - the file does not hold the lines the diff expects"},
       {"type": "final", "success": True}], False, "failed"),
+    ([{"agent": "w", "type": "tool_result", "tool": "read_file", "output": "def move(self, i):\n    pass"},
+      {"type": "tool_call", "tool": "edit_file", "args": {"path": "t.py", "old": "def move(self, i):", "new": "x"}},
+      {"type": "final", "success": True}], False, "never shown or written"),
+    ([{"type": "turn"}, {"type": "tool_result", "tool": "read_file", "output": "def move(self, i):\n    pass"},
+      {"agent": "w", "type": "turn"},
+      {"type": "tool_call", "tool": "edit_file", "args": {"path": "t.py", "old": "def move(self, i):", "new": "x"}},
+      {"type": "final", "success": True}], False, "never shown or written"),
+    ([{"agent": "w", "type": "tool_call", "tool": "edit_file",
+       "args": {"path": "tic_tac_toe.py", "old": "def invented(self):", "new": "def hidden(self):"}},
+      {"type": "tool_call", "tool": "edit_file", "args": {"path": "tic_tac_toe.py", "old": "def hidden(self):", "new": "x"}},
+      {"type": "final", "success": True}], True, "undetermined"),
+    ([{"agent": "w", "type": "tool_result", "tool": "edit_file", "ok": False, "summary": "String not found in file"},
+      {"type": "final", "success": True}], False, "failed"),
 ])
 def test_check_events(tmp_path, rows, ok, needle):
     app = app_with(tmp_path, GOOD)
