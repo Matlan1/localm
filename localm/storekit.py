@@ -196,6 +196,13 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
     ``tls`` (which passes ``mode=0o700``), and everything written through
     ``atomic_write_private`` - so each gets the same treatment on both platforms.
     """
+    return restrict_file_perms_why(path, mode=mode) is None
+
+
+def restrict_file_perms_why(path: Path, *, mode: int = 0o600) -> Optional[str]:
+    """:func:`restrict_file_perms`, returning None when the tightening is
+    believed to have happened and otherwise why it did not: the chmod or
+    icacls error, or what was missing to run icacls."""
     try:
         if os.name == "posix":
             os.chmod(path, mode)
@@ -203,16 +210,18 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
             import subprocess
             sid = current_user_sid()
             if not sid:
-                _perm_warn(path, "the process token's user SID could not be read")
-                return False
+                why = "the process token's user SID could not be read"
+                _perm_warn(path, why)
+                return why
             # /inheritance:r drops the inherited ACEs (BUILTIN\Users et al) and
             # /grant:r replaces any existing grant for the token's user (named by
             # SID, "*S-1-..."), so that user holds an explicit full-control ACE
             # (SYSTEM and Administrators may remain).
             icacls = sysprog.find("icacls")
             if not icacls:
-                _perm_warn(path, "icacls was not found in the Windows system folder")
-                return False
+                why = "icacls was not found in the Windows system folder"
+                _perm_warn(path, why)
+                return why
             # Runs icacls without a console of its own, also when the caller has none.
             # See test_restrict_file_perms_runs_icacls_without_a_console.
             grant = f"*{sid}:(OI)(CI)F" if Path(path).is_dir() else f"*{sid}:F"
@@ -223,19 +232,57 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
             if r.returncode != 0:
                 # icacls FAILS without raising (access denied, an unresolvable
                 # principal, a non-NTFS volume), so a non-zero exit is reported
-                # and returned as False rather than read as a lock-down that
-                # happened.
-                _perm_warn(path, (r.stderr or r.stdout or b"").decode(
-                    "utf-8", "replace").strip() or f"icacls exit {r.returncode}")
-                return False
-        return True
+                # and returned as the reason rather than read as a lock-down
+                # that happened. icacls writes in the console code page.
+                why = _oem_text(r.stderr or r.stdout or b"").strip() \
+                    or f"icacls exit {r.returncode}"
+                _perm_warn(path, f"icacls: {why}")
+                return f"icacls: {why}"
+        return None
     except Exception as e:
         # Best-effort (see docstring): a failure (icacls missing, a filesystem
         # without per-file perms) leaves the home-dir scoping in effect and never
-        # raises. It is reported at debug level and returned as False rather than
-        # swallowed, so a caller can retry.
+        # raises. It is reported at debug level and returned as the reason rather
+        # than swallowed, so a caller can retry or report it.
         _perm_warn(path, repr(e))
-        return False
+        return str(e) or repr(e)
+
+
+def _oem_text(data: bytes) -> str:
+    """*data* decoded from the code page a console program writes in: this
+    process's console output code page, or the OEM code page without a console."""
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    return data.decode(f"cp{k32.GetConsoleOutputCP() or k32.GetOEMCP()}", "replace")
+
+
+def filesystem_name(path: Path) -> Optional[str]:
+    """The name of the file system *path* is on (``NTFS``, ``exFAT``, ``ext4``),
+    or None when it cannot be told."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            root = ctypes.create_unicode_buffer(1024)
+            name = ctypes.create_unicode_buffer(64)
+            if (kernel32.GetVolumePathNameW(str(path), root, 1024)
+                    and kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 64)):
+                return name.value or None
+            return None
+        target = os.path.realpath(path)
+        best, kind = "", None
+        with open("/proc/self/mounts", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 3:
+                    mount = parts[1].replace("\\040", " ")
+                    if (target == mount or target.startswith(mount.rstrip("/") + "/")) \
+                            and len(mount) > len(best):
+                        best, kind = mount, parts[2]
+        return kind
+    except OSError as e:
+        logger.debug("could not tell the file system of %s: %r", path, e)
+        return None
 
 
 _ADMIN_SIDS = ("S-1-5-18", "S-1-5-32-544")

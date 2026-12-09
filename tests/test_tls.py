@@ -363,6 +363,28 @@ def test_a_ca_change_stopped_between_its_moves_is_finished(tmp_path):
     _verify_chain(_load(cert_path), _load(tls.ca_cert_path(other)))
 
 
+@pytest.mark.parametrize("stale", ["half written", "other key"])
+def test_a_stale_new_ca_certificate_is_removed_on_the_next_start(tmp_path, stale):
+    """A ca.crt.new that is no whole certificate of ca.key is left over from a
+    change that never moved anything: it goes, and the CA on disk stays."""
+    tls.ensure_cert(tmp_path)
+    _break_leaf(tmp_path)
+    before = _ca_files(tmp_path)
+    new_cert, _ = tls._new_ca_paths(tmp_path)
+    if stale == "half written":
+        new_cert.write_text("-----BEGIN CERTIFICATE-----\nMIIB")
+    else:
+        other = tmp_path / "other"
+        tls.ensure_cert(other)
+        new_cert.write_bytes(tls.ca_cert_path(other).read_bytes())
+
+    cert_path, _ = tls.ensure_cert(tmp_path)
+
+    assert not new_cert.exists()
+    assert _ca_files(tmp_path) == before
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(tmp_path)))
+
+
 def test_a_missing_ca_is_still_made(tmp_path):
     cert_path, _ = tls.ensure_cert(tmp_path)
     assert set(_ca_files(tmp_path)) == {"ca.crt", "ca.key"}
@@ -389,6 +411,36 @@ def test_a_ca_copied_into_a_new_home_is_used(tmp_path):
         from tests._win_acl import aces, only_token_user
         for p in (tls.ca_cert_path(new), tls._ca_key_path(new), tls.tls_dir(new)):
             assert only_token_user(p), (p.name, aces(p))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
+def test_a_home_left_with_empty_acls_is_repaired_on_the_next_start(tmp_path):
+    """A tls folder locked without an inheritable grant leaves a CA copied into
+    it with an empty ACL. The TLS step of the next start (ensure_cert, what a
+    network bind runs) gives the owner access back and uses that same CA."""
+    import shutil
+    import subprocess
+    from localm.storekit import current_user_sid
+    from tests._win_acl import aces, only_token_user
+    src = tmp_path / "old"
+    tls.ensure_cert(src)
+    home = tmp_path / "home"
+    d = tls.tls_dir(home)
+    d.mkdir(parents=True)
+    for p in (tls.ca_cert_path(src), tls._ca_key_path(src)):
+        shutil.copyfile(p, d / p.name)
+    subprocess.run(["icacls", str(d), "/inheritance:r", "/grant:r", f"*{current_user_sid()}:F"],
+                   check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    with pytest.raises(PermissionError):
+        (d / "ca.key").read_bytes()
+    assert aces(d / "ca.key") == []
+
+    cert_path, _ = tls.ensure_cert(home)
+
+    assert tls.ca_cert_path(home).read_bytes() == tls.ca_cert_path(src).read_bytes()
+    _verify_chain(_load(cert_path), _load(tls.ca_cert_path(src)))
+    for p in (tls.ca_cert_path(home), tls._ca_key_path(home)):
+        assert only_token_user(p), (p.name, aces(p))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")

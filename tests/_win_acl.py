@@ -48,7 +48,11 @@ def aces(path) -> list:
 
     out = subprocess.run(["icacls", str(path)], capture_output=True, check=False,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    text = out.stdout.decode("utf-8", "replace").replace(str(path), "")
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    oem = f"cp{k32.GetConsoleOutputCP() or k32.GetOEMCP()}"
+    text = out.stdout.decode(oem, "replace").replace(str(path), "")
     return [ln.strip() for ln in text.splitlines()
             if ln.strip() and ":" in ln and "processed" not in ln]
 

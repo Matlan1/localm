@@ -215,7 +215,6 @@ def test_downgrade_backup_of_secrets_stays_owner_only(env):
 def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch):
     """A backup folder that cannot be limited to the owner is removed before
     anything is copied, and the downgrade is refused with the reason."""
-    import localm.config
     from localm import storekit
     home, _inst = env
     (home / "auth.json").write_text("[]", encoding="utf-8")
@@ -224,14 +223,15 @@ def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch
 
     def refuse(path, *, mode=0o600):
         seen.append((Path(path), sorted(p.name for p in Path(path).iterdir())))
-        return False
+        return "icacls: Access is denied."
 
-    monkeypatch.setattr(localm.config, "restrict_file_perms", refuse)
+    monkeypatch.setattr(storekit, "restrict_file_perms_why", refuse)
     with pytest.raises(LocalmError) as info:
         updater._backup_data_for_downgrade("0.2.0")
 
     assert "could not be limited to your user account" in str(info.value.reason)
     assert "auth.json" in str(info.value.reason)
+    assert "icacls: Access is denied.; file system: " in str(info.value.reason)
     assert len(seen) == 1 and seen[0][1] == []
     assert _data_backups(home) == []
 
@@ -239,11 +239,11 @@ def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch
 def test_downgrade_on_a_volume_without_permissions_goes_on_with_a_warning(env, monkeypatch):
     """Where the backup cannot be limited and no original is limited either (a
     FAT or exFAT drive), the backup is made and the user is warned."""
-    import localm.config
     from localm import storekit
     home, _inst = env
     (home / "auth.json").write_text("[]", encoding="utf-8")
-    monkeypatch.setattr(localm.config, "restrict_file_perms", lambda path, *, mode=0o600: False)
+    monkeypatch.setattr(storekit, "restrict_file_perms_why",
+                        lambda path, *, mode=0o600: "icacls: not supported")
     monkeypatch.setattr(storekit, "is_owner_only", lambda path: False)
     said = []
 
@@ -251,6 +251,7 @@ def test_downgrade_on_a_volume_without_permissions_goes_on_with_a_warning(env, m
 
     assert (dest / "auth.json").read_text(encoding="utf-8") == "[]"
     assert len(said) == 1 and "as readable as your data folder" in said[0]
+    assert "icacls: not supported; file system: " in said[0]
 
 
 def test_is_owner_only_tells_a_limited_file_from_an_open_one(tmp_path):

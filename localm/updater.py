@@ -1007,8 +1007,9 @@ def _backup_data_for_downgrade(new_version: str, say=None) -> Path:
     current user while a file it would hold is, so the downgrade does not go
     ahead without it."""
     from localm.bugreport import LocalmError
-    from localm.config import home_dir, restrict_file_perms
+    from localm.config import home_dir
     from localm.debuglog import logger
+    from localm.storekit import filesystem_name, restrict_file_perms_why
     home = home_dir()
     safe = "".join(c if c.isalnum() or c in ".-_" else "_" for c in new_version)[:40]
     dest = (_updates_dir() / f"data-before-{safe}-{time.strftime('%Y%m%d-%H%M%S')}"
@@ -1018,20 +1019,22 @@ def _backup_data_for_downgrade(new_version: str, say=None) -> Path:
     except OSError as e:
         raise LocalmError("could not back up your data before the downgrade",
                           reason=f"{dest}: {e}") from None
-    if not restrict_file_perms(dest, mode=0o700):
+    why = restrict_file_perms_why(dest, mode=0o700)
+    if why is not None:
+        cause = f"{why}; file system: {filesystem_name(dest) or 'unknown'}"
         limited = _limited_originals(home)
         if limited:
             shutil.rmtree(dest, ignore_errors=True)
             raise LocalmError(
                 "could not back up your data before the downgrade",
-                reason=(f"{dest} could not be limited to your user account, but "
-                        f"{limited[0]} is, and its copy would be readable by other "
+                reason=(f"{dest} could not be limited to your user account ({cause}), "
+                        f"but {limited[0]} is, and its copy would be readable by other "
                         f"accounts. Check that this account may change permissions in "
                         f"{dest.parent} (on Windows, icacls must be in the system "
                         "folder), then try again"))
-        warning = (f"the backup in {dest} could not be limited to your user account; it "
-                   f"is as readable as your data folder {home}, whose files are not "
-                   "limited either")
+        warning = (f"the backup in {dest} could not be limited to your user account "
+                   f"({cause}); it is as readable as your data folder {home}, whose "
+                   "files are not limited either")
         logger.warning(warning)
         if say is not None:
             say(f"Warning: {warning}.")

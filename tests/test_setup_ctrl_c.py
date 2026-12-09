@@ -129,14 +129,11 @@ def test_ctrl_c_at_a_setup_sh_question_stops_setup(tmp_path):
     assert "Setup stopped: Ctrl+C was pressed." in text
 
 
-@windows
-def test_without_powershell_a_question_is_read_with_set_p(tmp_path):
-    """With no PowerShell on PATH the reader falls back to set /p: the
-    question is shown in the same console and the answer is kept exactly,
-    special characters and all."""
+def _ask_driver(tmp_path: Path) -> Path:
+    """A batch file that asks two questions through setup.bat's own :ask and
+    :flush and prints each answer as GOT1=[...] and GOT2=[...]."""
     import re
 
-    from tests import _conpty
     from tests._setup_bat import ask_routine
     bat = (ROOT / "setup.bat").read_text(encoding="utf-8")
     flush = bat[re.search(r"(?m)^:flush$", bat).start():]
@@ -144,17 +141,45 @@ def test_without_powershell_a_question_is_read_with_set_p(tmp_path):
     driver = tmp_path / "driver.bat"
     driver.write_bytes((
         "@echo off\nsetlocal EnableDelayedExpansion\n"
-        'set "ASKQ=  Your answer [blank]: " & call :ask ANS\n'
-        "echo GOT=[!ANS!]\nexit /b 0\n" + flush + "\n" + ask_routine(bat) + "\n"
+        'set "ASKQ=  First answer [blank]: " & call :ask ANS1\n'
+        "echo GOT1=[!ANS1!]\n"
+        'set "ASKQ=  Second answer [blank]: " & call :ask ANS2\n'
+        "echo GOT2=[!ANS2!]\nexit /b 0\n" + flush + "\n" + ask_routine(bat) + "\n"
     ).replace("\n", "\r\n").encode("utf-8"))
+    return driver
+
+
+ANSWER = "\u00e9\u6f22 a&b!c%d^e"
+TWO_ANSWERS = [{"wait": "First answer [blank]: "}, {"sleep": 0.5}, {"send": ANSWER + "\r"},
+               {"wait": "Second answer [blank]: "}, {"sleep": 0.5}, {"send": "\r"},
+               {"wait": "GOT2=["}]
+
+
+@windows
+def test_a_non_ascii_answer_comes_back_exactly(tmp_path):
+    """Through PowerShell's Read-Host, an answer outside the console's code
+    page and with batch special characters is the same string in the batch."""
+    from tests import _conpty
+    r = _conpty.drive(TWO_ANSWERS, ["cmd.exe", "/d", "/c", str(_ask_driver(tmp_path))])
+    assert r["timed_out"] is None, r["text"]
+    assert f"GOT1=[{ANSWER}]" in r["text"], r["text"]
+    assert "GOT2=[]" in r["text"], r["text"]
+    assert "PowerShell was not found" not in r["text"]
+    assert r["exit"] == 0
+
+
+@windows
+def test_without_powershell_a_question_is_read_with_set_p(tmp_path):
+    """With no PowerShell on PATH the reader falls back to set /p, says so once,
+    shows each question in the same console and keeps the answer exactly."""
+    from tests import _conpty
     system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
     env = {**os.environ, "PATH": system32}
-    answer = "\u00e9\u6f22 a&b!c%d^e"
 
-    r = _conpty.drive([{"wait": "Your answer [blank]: "}, {"sleep": 0.5},
-                       {"send": answer + "\r"}, {"wait": "GOT=["}],
-                      ["cmd.exe", "/d", "/c", str(driver)], env=env)
+    r = _conpty.drive(TWO_ANSWERS, ["cmd.exe", "/d", "/c", str(_ask_driver(tmp_path))], env=env)
 
     assert r["timed_out"] is None, r["text"]
-    assert f"GOT=[{answer}]" in r["text"], r["text"]
+    assert f"GOT1=[{ANSWER}]" in r["text"], r["text"]
+    assert "GOT2=[]" in r["text"], r["text"]
+    assert r["text"].count("Windows PowerShell was not found") == 1, r["text"]
     assert r["exit"] == 0

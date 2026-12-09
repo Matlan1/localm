@@ -451,12 +451,13 @@ def _make_ca(home: Path):
 
 
 def _finish_new_ca(home: Path) -> None:
-    """Settle a CA change :func:`_make_ca` did not finish. With both ``.new``
-    files present nothing was moved yet: they are removed and the CA on disk
-    stays. With only ``ca.crt.new`` left, ``ca.key`` is already the new key: the
-    certificate is moved in when it belongs to that key, and left for
-    :func:`_load_or_make_ca` to refuse otherwise. A lone ``ca.key.new`` is
-    removed. Raises OSError when a file cannot be moved or removed."""
+    """Settle a CA change :func:`_make_ca` did not finish. With ``ca.key.new``
+    present nothing was moved yet: both ``.new`` files are removed and the CA on
+    disk stays. With only ``ca.crt.new`` left it is moved over ``ca.crt`` when
+    it belongs to ``ca.key`` (already the new key), removed when it is not a
+    readable certificate or belongs to another key, and left in place when
+    ``ca.key`` cannot be read. Raises OSError when a file cannot be moved or
+    removed."""
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
 
@@ -468,16 +469,23 @@ def _finish_new_ca(home: Path) -> None:
     if not new_cert.exists():
         return
     try:
-        cert = x509.load_pem_x509_certificate(new_cert.read_bytes())
         key = serialization.load_pem_private_key(_ca_key_path(home).read_bytes(),
                                                  password=None)
     except (OSError, ValueError, TypeError):
         return
-    if _same_public_key(cert, key):
+    try:
+        cert = x509.load_pem_x509_certificate(new_cert.read_bytes())
+    except ValueError:
+        cert = None
+    if cert is not None and _same_public_key(cert, key):
         os.replace(new_cert, ca_cert_path(home))
         logger.warning("finished replacing the local CA in %s that an earlier start "
                        "left half done; every device must trust the new CA",
                        tls_dir(home))
+        return
+    new_cert.unlink()
+    logger.info("removed %s, left by an unfinished CA change; it does not belong "
+                "to ca.key", new_cert)
 
 
 def _same_public_key(cert, key) -> bool:
