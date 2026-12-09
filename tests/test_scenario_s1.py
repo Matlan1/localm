@@ -1046,6 +1046,26 @@ def test_run_headless_leaves_no_process_behind(tmp_path, inherit, timeout):
     assert r.returncode == (124 if inherit else 0)
 
 
+def test_tree_record_ends_what_a_child_that_already_exited_left_running(tmp_path):
+    import time
+    _headless = _headless_module()
+    pid_file = tmp_path / "gc.pid"
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    code = ("import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={hidden}); open(sys.argv[1], 'w').write(str(c.pid))")
+    env, mark = _headless.tree_mark(None)
+    started = time.time()
+    proc = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c", code, str(pid_file)], env=env,
+                            creationflags=hidden)
+    proc.wait(timeout=60)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        assert any(f"({child})" in e for e in ended), ended
+    finally:
+        _headless.kill_tree(child)
+
+
 def test_repair_kept_reads_a_def_whose_string_starts_at_column_zero(tmp_path):
     broken = 'def usage():\n    return """\nrun it\n"""\n\n\ndef f(self)\n    return 1\n'
     fixed = broken.replace("def f(self)\n", "def f(self):\n")
