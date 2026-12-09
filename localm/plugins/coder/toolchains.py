@@ -101,6 +101,16 @@ def _inside(path: str, root: Optional[Path]) -> bool:
     return True
 
 
+def _under_text(path: str, folder: Optional[Path]) -> bool:
+    """True when *path* is *folder* or below it, compared as text (absolute,
+    case-folded on Windows, links not resolved); False when *folder* is None."""
+    if folder is None:
+        return False
+    top = os.path.normcase(os.path.abspath(folder))
+    here = os.path.normcase(os.path.abspath(path))
+    return here == top or here.startswith(top.rstrip(os.sep) + os.sep)
+
+
 def _store_alias(path: str) -> bool:
     """True for a path in a ``WindowsApps`` folder (the Windows Store's
     ``python.exe`` alias)."""
@@ -184,15 +194,15 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     """The full path of the program *name* in an absolute PATH folder
     (``sysprog.find_on_path``, which never looks in the current folder), or
     None; never a program in the current folder itself, even when that folder
-    is on PATH (compared as text, without resolving links), nor one inside
-    the folder *exclude* (:func:`_inside`); such a program is passed over and
-    the next PATH folder is searched."""
+    is on PATH, nor one inside the folder *exclude* (both compared as text,
+    without resolving links); such a program is passed over and the next PATH
+    folder is searched."""
     from localm import sysprog
     here = os.path.normcase(os.path.abspath(os.getcwd()))
 
     def skip(candidate: str) -> bool:
-        return (os.path.normcase(os.path.dirname(os.path.abspath(candidate))) == here
-                or _inside(candidate, exclude))
+        folder = os.path.normcase(os.path.dirname(os.path.abspath(candidate)))
+        return folder == here or _under_text(candidate, exclude)
 
     return sysprog.find_on_path(name, skip=skip)
 
@@ -327,7 +337,8 @@ def installed_pythons(refresh: bool = False,
                               ("uv-managed", _uv_pythons()),
                               ("PATH", _path_pythons(exclude))):
             for version, path in pairs:
-                if not os.path.isfile(path) or _store_alias(path) or _inside(path, exclude):
+                if (not os.path.isfile(path) or _store_alias(path)
+                        or _under_text(path, exclude)):
                     continue
                 key = os.path.normcase(os.path.dirname(os.path.realpath(path)))
                 found.setdefault(key, Toolchain("python", path, version, origin))

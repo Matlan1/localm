@@ -491,7 +491,9 @@ class TestCallerArgsReachTheRunner:
 
     @staticmethod
     def _cmd_for(tmp_path, **kwargs) -> list:
-        """The argv ``run_tests`` would launch, with the subprocess stubbed."""
+        """The argv ``run_tests`` would launch, with the subprocess stubbed. The
+        cmd.exe line a ``.cmd`` runner becomes on Windows is left out: the
+        argument order is what is checked here."""
         captured = []
 
         def fake_run(cmd, **_kw):
@@ -500,7 +502,8 @@ class TestCallerArgsReachTheRunner:
             p.stdout, p.stderr, p.returncode = "ok", "", 0
             return p
 
-        with patch_launch(side_effect=fake_run):
+        with patch("localm.plugins.coder.tools.shell._launch_form", lambda cmd: cmd), \
+                patch_launch(side_effect=fake_run):
             tool_run_tests(tmp_path, **kwargs)
         assert len(captured) == 1, captured
         return captured[0]
