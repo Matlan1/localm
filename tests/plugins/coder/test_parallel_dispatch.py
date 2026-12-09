@@ -254,9 +254,16 @@ def test_without_timeout_s_a_slow_child_is_waited_for(repo, monkeypatch):
     past the old 600 s default is waited for and its work comes back."""
     real = time.monotonic
     jumped = threading.Event()
+    waiter = threading.get_ident()
+    reads = []
 
     def clock():
-        return real() + (1000.0 if jumped.is_set() else 0.0)
+        # The waiting thread's first read is the batch start; every later one
+        # is 1000 s on.
+        if threading.get_ident() != waiter:
+            return real()
+        reads.append(1)
+        return real() + (1000.0 if len(reads) > 1 else 0.0)
 
     import types
     monkeypatch.setattr(par, "time", types.SimpleNamespace(monotonic=clock))
