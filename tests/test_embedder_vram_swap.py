@@ -257,9 +257,9 @@ def test_maybe_swap_honors_never_policy(tmp_path, monkeypatch):
 
 def test_get_embedder_invokes_swap_check_before_native_load(monkeypatch, tmp_path):
     p = _touch(tmp_path / "e.gguf")
-    monkeypatch.setattr("localm.config.load_config",
-                        lambda: {"embedding_model": str(p), "n_gpu_layers": 42,
-                                 "net_mode": "off"})
+    from tests._net_config import set_config
+    set_config(monkeypatch, lambda: {"embedding_model": str(p), "n_gpu_layers": 42,
+                                     "net_mode": "off"})
     order = []
     monkeypatch.setattr(emb, "_maybe_swap_for_embedder",
                         lambda path, ngl: order.append(("swap", path, ngl)))
