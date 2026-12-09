@@ -119,8 +119,12 @@ def test_mixed_project_lists_the_language_with_most_sources_first(tmp_path):
     src = tmp_path / "src"
     src.mkdir()
     for n in range(3):
-        (src / f"m{n}.cpp").write_text("int f() { return 0; }\n")
-    (tmp_path / "tool.py").write_text("x = 1\n")
+        (src / f"m{n}.py").write_text("x = 1\n")
+    (src / "ext.cpp").write_text("int f() { return 0; }\n")
+    assert [lang.name for lang in detect_languages(tmp_path)] == ["python", "cpp"]
+    for n in range(5):
+        (src / f"e{n}.cpp").write_text("int f() { return 0; }\n")
+    langdetect._cache.clear()
     assert [lang.name for lang in detect_languages(tmp_path)] == ["cpp", "python"]
 
 
