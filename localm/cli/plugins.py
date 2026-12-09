@@ -282,7 +282,8 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     (coder, browser, image/music/video, rag, web, memory, voice, tts, jobs, mcp). Run by the installer
     after dependencies are in place, and any time afterwards. Plugins that need a
     pip extra have it installed for you (you are asked once; --with-deps/--no-deps
-    or the auto_install_plugin_deps setting decide non-interactively).
+    or the auto_install_plugin_deps setting decide non-interactively). Exits
+    with status 1 when the dependencies of a chosen plugin do not install.
     """
     from rich.markup import escape
 
@@ -387,8 +388,13 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     pending = [n for n in chosen if mgr.plugin_missing_deps(n)]
     if pending and want:
         console.print("\n[bold]Installing plugin dependencies...[/bold]")
-        for n in pending:
-            _install_deps(mgr, n)
+        failed = [n for n in pending if not _install_deps(mgr, n)]
+        if failed:
+            console.print(
+                "\n[red]Not finished:[/red] the dependencies of "
+                f"{', '.join(escape(n) for n in failed)} did not install. Try again "
+                "with:  localm plugin install-deps --all")
+            sys.exit(1)
     elif pending:
         console.print("\n[dim]Skipped dependencies for: "
                       f"{', '.join(escape(n) for n in pending)}. Install later "
