@@ -156,7 +156,7 @@ HOST_BUFFER_MARGIN_BYTES = 1536 * 1024 ** 2
 # Dedicated video memory a context must leave free below the lowest Windows
 # video memory budget its process has read, until a context creation that
 # pushed memory out of VRAM raises it (VramSizingMixin._vram_margin).
-VRAM_MARGIN_BYTES = 1536 * 1024 ** 2
+VRAM_MARGIN_BYTES = 0
 
 # Added to the gap between the budget and the usage read right after a context
 # creation that pushed memory out of VRAM, to give the learned margin.
@@ -2115,7 +2115,8 @@ class VramSizingMixin:
         ``_vram_budget_low``, the lowest a worker reported) less
         :meth:`_vram_margin`, so a load leaves the margin the context gate
         keeps. *free* unchanged when neither budget is known; never below 0.
-        Logs a lowering at DEBUG."""
+        The bytes it lowers *free* by are kept as ``_sizing_margin_held``.
+        Logs a lowering at INFO."""
         from localm.gpu_usage import adapter_vram_budget
         known = [b for b in (adapter_vram_budget(total),
                              getattr(self, "_vram_budget_low", None))
@@ -2125,9 +2126,17 @@ class VramSizingMixin:
         allowed = max(0, min(known) - self._vram_margin())
         if allowed >= free:
             return free
+        self._sizing_margin_held = free - allowed
         from localm.debuglog import logger as _dbg
-        _dbg.debug("free-vram for sizing: %d lowered to %d (lowest budget %d, margin %d)",
-                   free, allowed, min(known), self._vram_margin())
+        if self._vram_margin() > 0:
+            _dbg.info("gpu sizing: %.2f GB of video memory free, sized against %.2f GB: "
+                      "localm keeps %.2f GB free below the %.2f GB Windows video memory "
+                      "budget, learned when a context pushed this model out of VRAM",
+                      free / 1024 ** 3, allowed / 1024 ** 3, self._vram_margin() / 1024 ** 3,
+                      min(known) / 1024 ** 3)
+        else:
+            _dbg.info("gpu sizing: %.2f GB of video memory free, sized against the %.2f GB "
+                      "Windows video memory budget", free / 1024 ** 3, allowed / 1024 ** 3)
         return allowed
 
     def _lowest_vram_budget(self, budget: int) -> int:
@@ -2712,6 +2721,7 @@ class VramSizingMixin:
                 return None                   # unmeasurable - honest fallback (A0)
             total = self._total_vram_bytes()
             split_devices = 1                 # single-device reading - the flat overhead
+        self._sizing_margin_held = 0
         if split_devices == 1 and reading is None:
             free = self._free_within_budget(free, total)
         if self._model_bytes() <= 0:
@@ -2804,6 +2814,11 @@ class VramSizingMixin:
         (d) none of the above: the KV cache for the configured context is
             what tips an otherwise-fitting model over the free budget.
 
+        Before (b): when the Windows video memory budget, less the learned
+        margin, lowered the free reading (``_sizing_margin_held``) and the model
+        with its KV cache would fit without that, the budget and the margin
+        when there is one are named as the cause.
+
         Mirrors the same total-vs-free distinction ``_check_vram()`` already
         draws between "can never fit" and "something else is using the GPU",
         extended with the KV-specific case _check_vram has no need to separate
@@ -2829,6 +2844,16 @@ class VramSizingMixin:
                 else:
                     need += " with every expert on the GPU"
             return need, False
+        held = int(getattr(self, "_sizing_margin_held", 0) or 0)
+        if (held > 0 and total is not None
+                and budget.model + budget.kv <= budget.free + held):
+            if self._vram_margin() > 0:
+                return (f"localm keeps {self._vram_margin() / 1024**3:.1f} GB free below the "
+                        f"Windows video memory budget for this model, learned when a context "
+                        f"pushed it out of VRAM, so {budget.free / 1024**3:.1f} of "
+                        f"{total / 1024**3:.1f} GB are used for it"), False
+            return (f"the Windows video memory budget lets localm use "
+                    f"{budget.free / 1024**3:.1f} of {total / 1024**3:.1f} GB"), False
         if (total is not None and budget.free < total
                 and budget.model + budget.kv > budget.free):
             hint = self._vram_holder_hint().rstrip(".")

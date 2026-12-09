@@ -3129,6 +3129,16 @@ def memory_capped(engine) -> Optional[int]:
     return answer if isinstance(answer, int) else None
 
 
+def overflow_limit(engine, capacity) -> Optional[str]:
+    """What holds *engine*'s window of *capacity* tokens, for
+    :func:`context_overflow_detail`: "memory" when :func:`memory_capped` holds
+    it there, else ``engine_context_limit``'s reason. Reads the model file's
+    header; never raises."""
+    if isinstance(capacity, int) and memory_capped(engine) == capacity:
+        return "memory"
+    return engine_context_limit(engine)[1]
+
+
 def announce_memory_cap(engine, wanted, on_status) -> bool:
     """When :func:`memory_capped` holds *engine*'s window below *wanted*
     tokens, log it at INFO and tell the waiting caller, through *on_status*,
@@ -8266,7 +8276,7 @@ async def _stream_sse_body(
                 prompt_tokens, capacity,
                 encoder_decoder=_engine_is_encoder_decoder(engine),
                 reply_reserve=_engine_reply_reserve(engine),
-                limit=engine_context_limit(engine)[1])
+                limit=overflow_limit(engine, capacity))
         if refusal:
             if ctx is not None:
                 ctx.outcome = "error"
@@ -9107,8 +9117,9 @@ async def grow_context_window(engine, tokens: int, *,
 
 
 # VRAM a reload that moves routed experts to system RAM leaves free under the
-# Windows video memory budget beyond the KV cache it makes room for.
-_EXPERT_MOVE_MARGIN = 1536 * 1024 ** 2
+# Windows video memory budget beyond the KV cache it makes room for, when the
+# worker reports no larger learned margin.
+_EXPERT_MOVE_MARGIN = 0
 
 # The lowest Windows video memory budget a worker of each model file reported,
 # keyed by the backend's ``model_path``. Guarded by _vram_budget_low_lock.
@@ -9120,6 +9131,28 @@ _vram_budget_low_lock = threading.Lock()
 # backend's ``model_path``. Guarded by _load_seconds_lock.
 _load_seconds: dict = {}
 _load_seconds_lock = threading.Lock()
+
+# Reloads each model file may make to bring back memory a context creation
+# pushed out of VRAM, and how many it made, keyed by the backend's
+# ``model_path``. Guarded by _eviction_reloads_lock.
+_EVICTION_RELOADS_MAX = 3
+_eviction_reloads: dict = {}
+_eviction_reloads_lock = threading.Lock()
+
+
+def _take_eviction_reload(engine) -> bool:
+    """Count one eviction reload for *engine*'s model file; False, without
+    counting, once it made ``_EVICTION_RELOADS_MAX``. True for a backend
+    without a ``model_path``."""
+    key = getattr(getattr(engine, "_backend", None), "model_path", None)
+    if not isinstance(key, str):
+        return True
+    with _eviction_reloads_lock:
+        made = _eviction_reloads.get(key, 0)
+        if made >= _EVICTION_RELOADS_MAX:
+            return False
+        _eviction_reloads[key] = made + 1
+        return True
 
 
 def _record_load_seconds(engine, seconds: float) -> None:
@@ -9395,7 +9428,10 @@ async def reload_after_eviction(engine, *,
     is reloaded when another request holds *engine*, nor when the weights the
     load holds in system RAM would not fit the RAM a reload has
     (:func:`_experts_fit_ram`, which then sets ``eviction_reload_failed``):
-    such a reload would memory-map the model file. Sends *on_status*
+    such a reload would memory-map the model file, nor once its model file
+    was reloaded for an eviction ``_EVICTION_RELOADS_MAX`` times
+    (:func:`_take_eviction_reload`, logged at WARNING); both set
+    ``eviction_reload_failed``. Sends *on_status*
     ``protocol.evicted_reload_status``, with the time the model's last load
     took, before the reload, and not the reload's ``GROWING_CONTEXT_STATUS``.
     A reload that raises sets ``eviction_reload_failed`` on *engine* (it is
@@ -9415,6 +9451,13 @@ async def reload_after_eviction(engine, *,
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol
     evicted = engine.live_context["evicted"]
+    if not _take_eviction_reload(engine):
+        engine.eviction_reload_failed = True
+        _dbg.warning("context: a context creation pushed %d MiB of '%s' out of VRAM, and it "
+                     "was reloaded for that %d times already; not reloading it again, so "
+                     "replies run slower until it is loaded again", evicted // 1024 ** 2,
+                     name, _EVICTION_RELOADS_MAX)
+        return engine
     if on_status is not None:
         on_status(protocol.evicted_reload_status(evicted // 1024 ** 2,
                                                  _last_load_seconds(engine)))

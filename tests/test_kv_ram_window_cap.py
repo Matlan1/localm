@@ -99,6 +99,21 @@ class TestTheCapInTheServer:
         assert "fits the free video memory or system RAM" in resp.json()["detail"]
         assert backend.loads == 0
 
+    def test_a_completions_request_past_the_memory_window_names_memory(self):
+        backend = _backend(capacity=4096, n_ctx=50)
+        client = TestClient(create_app(_EngineWithBackend(backend)))
+        with _ram(70):
+            resp = client.post("/v1/completions", json={
+                "model": "test-cap-model", "prompt": "x" * 150, "stream": False})
+        assert resp.status_code == 413
+        assert "fits the free video memory or system RAM" in resp.json()["detail"]
+
+    def test_the_overflow_limit_is_memory_only_when_memory_holds_the_window(self):
+        engine = _EngineWithBackend(_backend(capacity=4096, n_ctx=50))
+        with _ram(70):
+            assert hs.overflow_limit(engine, 120) == "memory"
+            assert hs.overflow_limit(engine, 4096) is None
+
     def test_the_caller_is_told_with_a_window_short_memory_status(self):
         engine = _EngineWithBackend(_backend(n_ctx=50))
         hs._engines["m"] = engine

@@ -83,7 +83,7 @@ class _MoeBackend(_GrowableBackend):
 def _clean_registries():
     yield
     for d in (hs._engines, hs._engines_lru, hs._inference_sems, hs._requested_context,
-              hs._vram_budget_low, hs._load_seconds):
+              hs._vram_budget_low, hs._load_seconds, hs._eviction_reloads):
         d.clear()
 
 
@@ -118,9 +118,11 @@ class TestThePlan:
         backend = _MoeBackend()
         engine = _engine(backend)
         charge = (24576 - 20480) * PER_TOKEN
-        backend.budget = _usage(backend) + charge + hs._EXPERT_MOVE_MARGIN // 2
+        backend.vram_margin_reported = 2 * LAYER
+        backend.budget = _usage(backend) + charge + LAYER
         plan = hs.expert_move_plan(engine, 24000)
-        assert plan is not None and plan.floor == _plan_floor(backend)
+        assert plan is not None
+        assert plan.floor == _plan_floor(backend, margin=backend.vram_margin_reported)
 
     def test_a_window_past_the_budget_moves_the_fewest_layers_that_cover_it(self):
         backend = _MoeBackend()
@@ -256,6 +258,21 @@ class TestTheMove:
         assert _move(engine, 16000, said) is engine
         assert backend.loads == 0 and engine.eviction_reload_failed is True
         assert not [s for s in said if "evicted" in str(getattr(s, "code", ""))]
+
+    def test_push_out_reloads_stop_at_the_cap_and_say_so(self, caplog):
+        import logging
+        backend = _MoeBackend(budget=20000 * MIB)
+        engine = _engine(backend, busy=1)
+        for _ in range(hs._EVICTION_RELOADS_MAX):
+            backend.evicted = 1600 * MIB
+            _move(engine, 16000, [])
+        assert backend.loads == hs._EVICTION_RELOADS_MAX
+        backend.evicted = 1600 * MIB
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            _move(engine, 16000, [])
+        assert backend.loads == hs._EVICTION_RELOADS_MAX
+        assert engine.eviction_reload_failed is True
+        assert [r for r in caplog.records if "not reloading it again" in r.getMessage()]
 
     def test_a_failed_reload_for_a_push_out_is_not_repeated(self):
         backend = _MoeBackend(budget=20000 * MIB)
@@ -415,7 +432,8 @@ class TestTheWorkerReport:
         assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
                         "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB,
                         "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0, "ctx_grow": 4096,
-                        "vram_ctx": 20480, "vram_budget_low": 14200 * MIB}
+                        "vram_ctx": 20480 + (300 * MIB - VRAM_MARGIN_BYTES) // PER_TOKEN,
+                        "vram_budget_low": 14200 * MIB}
 
     def test_no_budget_reading_leaves_the_budget_out(self):
         from types import SimpleNamespace

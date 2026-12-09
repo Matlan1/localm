@@ -811,6 +811,22 @@ class SlotScheduler:
             logger.info("gguf slots: %d cached token(s) restored into the new context",
                         restored)
 
+    def _stops_for_memory(self, slot: _Slot, target: int) -> bool:
+        """Whether *slot*'s reply stops because system RAM cannot hold the KV
+        cache of a *target*-cell context (:meth:`_kv_ram_short`); when it does,
+        logs it at WARNING and puts ``protocol.reply_short_memory_status`` on the
+        reply's stream."""
+        short = self._kv_ram_short(target)
+        if short is None:
+            return False
+        from localm.debuglog import logger
+        from localm.inference import protocol
+        cap = self._ops.capacity()
+        logger.warning("gguf slots: a reply stops at a %d-token context: %s", cap, short)
+        if slot.stream is not None:
+            slot.stream._put(_Status(protocol.reply_short_memory_status(cap)))
+        return True
+
     def _kv_ram_short(self, target: int) -> Optional[str]:
         """``ops.kv_ram_short(target)``: why system RAM cannot hold the KV
         cache of a *target*-cell context, or None when it can or the ops do
@@ -1129,7 +1145,7 @@ class SlotScheduler:
             decision = self._ops.vram_fit(target)
             if others and decision is False:
                 return _WAIT
-            if decision is False and self._kv_ram_short(target) is not None:
+            if decision is False and self._stops_for_memory(slot, target):
                 return False
             try:
                 self._grow(target, decision is not False)
@@ -1170,7 +1186,7 @@ class SlotScheduler:
                 target = self._ops.target_ctx(total)
                 if target < total:
                     return False
-            if decision is False and self._kv_ram_short(target) is not None:
+            if decision is False and self._stops_for_memory(slot, target):
                 return False
             ram_target = None
             if decision is not False:

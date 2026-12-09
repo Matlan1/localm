@@ -693,6 +693,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # _load_native ends the shared reading before it spawns the worker.
         start_shared_gpu_reading()
         try:
+            self._recall_vram_margin()
             # Resolve the effective GPU-layer count once, so _check_vram and
             # _load_native both read the same value.
             self.effective_gpu_layers = self._effective_gpu_layers()
@@ -1413,13 +1414,39 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                          raw, FIRST_TOKEN_TIMEOUT_DEFAULT)
             return FIRST_TOKEN_TIMEOUT_DEFAULT
 
+    def _recall_vram_margin(self) -> None:
+        """Raise ``vram_margin`` to the margin learned for this model file on
+        the GPU the load runs on in an earlier run (``vram_margins.recall``,
+        the GPU named by ``gpu_usage.adapter_name`` for the device's total
+        VRAM, kept as ``_vram_gpu_name``). Logs a raise at INFO. Never
+        raises."""
+        from localm import gpu_usage
+        from localm.inference import vram_margins
+        try:
+            total = self._total_vram_bytes()
+        except Exception:   # noqa: BLE001 - an unreadable total names no GPU
+            total = None
+        self._vram_gpu_name = gpu_usage.adapter_name(total)
+        kept = vram_margins.recall(self.model_path, self._vram_gpu_name)
+        if isinstance(kept, int) and kept > (self.vram_margin or 0):
+            from localm.debuglog import logger as _dbg
+            _dbg.info("gguf: keeping %.2f GB free below the Windows video memory budget for "
+                      "this model on %s, learned in an earlier run (delete %s to reset)",
+                      kept / 1024 ** 3, self._vram_gpu_name, vram_margins.margins_path())
+            self.vram_margin = kept
+
     def _keep_vram_margin(self, context: Optional[dict]) -> None:
         """Raise ``vram_margin`` to *context*'s ``vram_margin`` (a worker's
-        live_context) when that is larger, and lower ``_vram_budget_low`` to
-        its ``vram_budget_low`` when that is smaller."""
+        live_context) when that is larger, and keep it for later runs
+        (``vram_margins.remember``, for the GPU ``_recall_vram_margin`` named);
+        lower ``_vram_budget_low`` to its ``vram_budget_low`` when that is
+        smaller."""
         margin = context.get("vram_margin") if isinstance(context, dict) else None
         if isinstance(margin, int) and margin > (self.vram_margin or 0):
             self.vram_margin = margin
+            from localm.inference import vram_margins
+            vram_margins.remember(self.model_path, getattr(self, "_vram_gpu_name", None),
+                                  margin)
         low = context.get("vram_budget_low") if isinstance(context, dict) else None
         if isinstance(low, int):
             self._lowest_vram_budget(low)

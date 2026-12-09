@@ -16,7 +16,8 @@ MIB = 1024 ** 2
 
 
 def _pushed(budget_mib=13340, usage_mib=13410, moved_mib=1600):
-    return SimpleNamespace(memory_pushed_out=moved_mib * MIB,
+    return SimpleNamespace(memory_pushed_out=moved_mib * MIB, pushed_out_events=1,
+                           pushed_out_last=moved_mib * MIB,
                            pushed_out_reading=(budget_mib * MIB, usage_mib * MIB),
                            _ctx_ptr=1, _ctx_capacity=16384, _offload_kqv=True)
 
@@ -100,3 +101,26 @@ def test_the_backend_keeps_the_largest_margin_reported(tmp_path):
     b._keep_vram_margin({"vram_margin": 1600 * MIB})
     b._keep_vram_margin({"n_ctx": 4096})
     assert b.vram_margin == 2000 * MIB
+
+
+def test_later_checks_after_one_push_out_do_not_raise_the_margin_again():
+    w = _worker_after_a_fit(14052, 10000, 2000)
+    first = w._vram_margin()
+    w._last_vram_fit = (13340 * MIB, 7000 * MIB, 500 * MIB)
+    assert w._vram_margin() == first
+    w._last_vram_fit = (13340 * MIB, 7000 * MIB, 500 * MIB)
+    assert w._vram_margin() == first
+
+
+def test_a_second_push_out_learns_again():
+    w = _worker_after_a_fit(14052, 10000, 2000)
+    first = w._vram_margin()
+    w._last_vram_fit = (13340 * MIB, 9000 * MIB, 1500 * MIB)
+    w._llm.pushed_out_events = 2
+    assert w._vram_margin() == (13340 - 10500) * MIB + sizing.VRAM_MARGIN_STEP_BYTES > first
+
+
+def test_a_push_out_with_no_check_before_it_adds_the_bytes_moved():
+    w = _worker_after_a_fit(14052, 10000, 2000)
+    w._last_vram_fit = None
+    assert w._vram_margin() == sizing.VRAM_MARGIN_BYTES + 1600 * MIB

@@ -55,6 +55,8 @@ def make_bare_llama(**overrides) -> LlamaCpp:
     llm._kv_ram_notice = None
     llm.memory_pushed_out = 0
     llm.pushed_out_reading = None
+    llm.pushed_out_events = 0
+    llm.pushed_out_last = 0
     llm._kv_supported = None
     llm.chat_template_fallback_reason = None
     llm._main_gpu_index = 0
