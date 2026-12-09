@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Every circuit breaker nudges the model first and stops the run only when the
-loop goes on after the nudge; a file read again while unchanged gets a short
-note instead of its whole text. The replies are from two real runs of "write a 2
+loop goes on after the nudge; a file read again while unchanged gets its text
+again when it is short and a short note instead of its whole text when it is
+long. The replies are from two real runs of "write a 2
 player tic tac toe game with gui, players can either be cpu or user controlled":
 a Llama 3.3 8B model re-reading a file with a syntax error until the repeat
 breaker stopped it, and a Gemma 4 E4B model retrying one failing change."""
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 
 from localm.inference import tool_formats as tf
+from localm.plugins.coder.agent.constants import _UNCHANGED_READ_RESEND_TOKENS
 from tests.plugins.coder.test_cut_off_reasons_and_head_fragments import _agent, _run
 
 LLAMA = (tf.TOOL_FORMAT_LLAMA3_JSON, "Llama3.3-8B-Instruct-Thinking-Heretic.i1-Q6_K")
@@ -22,7 +24,7 @@ BROKEN_LINE = "    def check_winner(self)"
 
 def _game() -> str:
     lines = ["import tkinter as tk", "MARKER_ONLY_IN_THE_FULL_TEXT = 1", ""]
-    lines += [f"x{i} = {i}" for i in range(3, 73)]
+    lines += [f"x{i} = {i}  # one of the lines that make this file long" for i in range(3, 73)]
     lines += ["class Board:", BROKEN_LINE, "        return None", ""]
     return "\n".join(lines)
 
@@ -35,12 +37,18 @@ def _tc(name: str, **args) -> str:
     return "<tool_call>" + json.dumps({"name": name, "args": args}) + "</tool_call>"
 
 
+def _measure(text: str) -> int:
+    from localm.inference.compact import token_meter
+    return token_meter()(text)
+
+
 def test_an_unchanged_reread_gets_a_note_with_the_open_syntax_error(tmp_path):
     (tmp_path / "tic_tac_toe.py").write_text(_game(), encoding="utf-8")
     agent = _agent(tmp_path, *LLAMA, max_turns=10)
     _run(agent, TASK, [READ, READ, "I will stop here."])
     results = [u for u in _users(agent) if "<tool_result" in u]
     assert "MARKER_ONLY_IN_THE_FULL_TEXT" in results[0]
+    assert _measure(results[0]) > _UNCHANGED_READ_RESEND_TOKENS
     note = results[1]
     assert "MARKER_ONLY_IN_THE_FULL_TEXT" not in note
     assert "tic_tac_toe.py is unchanged since you read it 1 turn(s) ago" in note
@@ -50,7 +58,8 @@ def test_an_unchanged_reread_gets_a_note_with_the_open_syntax_error(tmp_path):
 
 def test_the_note_for_an_indentation_error_names_the_line_and_not_an_edit(tmp_path):
     lines = ["import tkinter as tk", "MARKER_ONLY_IN_THE_FULL_TEXT = 1", "x = 1",
-             "        y = 2", "z = 3", ""]
+             "        y = 2", "z = 3"] + [f"w{i} = {i}  # a line that makes the file long"
+                                         for i in range(60)] + [""]
     (tmp_path / "tic_tac_toe.py").write_text("\n".join(lines), encoding="utf-8")
     agent = _agent(tmp_path, *LLAMA, max_turns=10)
     _run(agent, TASK, [READ, READ, "I will stop here."])
@@ -58,6 +67,48 @@ def test_the_note_for_an_indentation_error_names_the_line_and_not_an_edit(tmp_pa
     assert "unexpected indent" in note and "Line 4 reads: `y = 2`" in note
     assert "indentation against the lines around it" in note
     assert "`new`" not in note
+
+
+CONVERT = "def to_int(text):\n    return int(text)\n"
+READ_CONVERT = _tc("read_file", path="convert.py")
+
+
+def test_a_short_unchanged_reread_gets_its_text_again_with_one_line(tmp_path):
+    # The 2-line file of a Qwen2.5-Coder-7B run that re-read it until the
+    # repeat breaker stopped the task.
+    (tmp_path / "convert.py").write_text(CONVERT, encoding="utf-8")
+    agent = _agent(tmp_path, tf.TOOL_FORMAT_JSON, "Qwen2.5-Coder-7B-Instruct-Q6_K", max_turns=10)
+    _run(agent, "make to_int return None on ValueError", [READ_CONVERT, READ_CONVERT, "Done."])
+    results = [u for u in _users(agent) if "<tool_result" in u]
+    assert "return int(text)" in results[0] and "unchanged" not in results[0]
+    again = results[1]
+    assert "return int(text)" in again
+    assert "convert.py is unchanged since you read it 1 turn(s) ago." in again
+    assert "Next step" not in again and "earlier result" not in again
+
+
+def test_a_short_unchanged_reread_with_a_syntax_error_names_it(tmp_path):
+    (tmp_path / "convert.py").write_text("def to_int(text)\n    return int(text)\n",
+                                         encoding="utf-8")
+    agent = _agent(tmp_path, tf.TOOL_FORMAT_JSON, "Qwen2.5-Coder-7B-Instruct-Q6_K", max_turns=10)
+    _run(agent, "make to_int return None on ValueError", [READ_CONVERT, READ_CONVERT, "Done."])
+    again = [u for u in _users(agent) if "<tool_result" in u][1]
+    assert "return int(text)" in again
+    assert "convert.py is unchanged since you read it 1 turn(s) ago. It does not parse" in again
+    assert "Line 1 reads: `def to_int(text)`" in again
+
+
+def test_the_resend_limit_lies_between_the_note_and_the_window():
+    # A file whose note would be as long as its text is always sent again, and
+    # sending one again takes at most an eighth of the smallest window.
+    from localm.plugins.coder.agent.constants import _DEFAULT_CTX_TOKENS
+    longest_note = ("lines 100000-100099 of some/deeper/folder/module_name.py is unchanged "
+                    "since you read it 99 turn(s) ago: its whole text is in that earlier "
+                    "result above. Next step: make the change you need with edit_file or "
+                    "write_file, or give your final answer if nothing is left to do. "
+                    "Reading it again shows nothing new.")
+    assert _measure(longest_note) < _UNCHANGED_READ_RESEND_TOKENS
+    assert _UNCHANGED_READ_RESEND_TOKENS <= _DEFAULT_CTX_TOKENS // 8
 
 
 def test_a_reread_after_a_change_or_of_another_range_gets_the_text(tmp_path):
@@ -88,6 +139,28 @@ def test_a_reread_whose_earlier_text_left_the_conversation_gets_the_text(tmp_pat
     agent._add_user = _forgetful
     _run(agent, TASK, [READ, READ, "Done."])
     assert not [u for u in _users(agent) if "is unchanged since" in u]
+
+
+def test_a_repeat_nudge_names_no_error_in_a_file_that_parses(tmp_path):
+    (tmp_path / "convert.py").write_text(CONVERT, encoding="utf-8")
+    agent = _agent(tmp_path, tf.TOOL_FORMAT_JSON, "Qwen2.5-Coder-7B-Instruct-Q6_K", max_turns=20)
+    _run(agent, "make to_int return None on ValueError", [READ_CONVERT] * 12)
+    nudge = [u for u in _users(agent) if "[loop] Your last 5 replies" in u]
+    assert nudge
+    assert "The file has not changed since you read it" in nudge[0]
+    assert "error" not in nudge[0].lower()
+    assert "make the change you need with edit_file" in nudge[0]
+
+
+def test_a_repeat_nudge_names_the_error_a_read_file_has(tmp_path):
+    (tmp_path / "tic_tac_toe.py").write_text(_game(), encoding="utf-8")
+    agent = _agent(tmp_path, *LLAMA, max_turns=20)
+    _run(agent, TASK, [READ] * 12)
+    nudge = [u for u in _users(agent) if "[loop] Your last 5 replies" in u]
+    assert nudge
+    assert "tic_tac_toe.py: It does not parse" in nudge[0]
+    assert "Line 75 reads: `def check_winner(self)`" in nudge[0]
+    assert "Fix that with edit_file." in nudge[0]
 
 
 def test_the_repeat_breaker_nudges_before_it_stops(tmp_path):

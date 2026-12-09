@@ -289,6 +289,24 @@ def test_old_tool_output_is_dropped_and_the_newest_kept(proj, home):
     assert agent._drop_old_tool_output(0) == 0
 
 
+def test_an_old_result_no_longer_than_its_note_keeps_its_text(proj, home):
+    agent = _agent(proj)
+    short = '<tool_result name="read_file" status="ok">\nx = 1\n</tool_result>'
+    agent._messages = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": '<tool_call>\n{"name": "read_file", "args": '
+                                         '{"path": "a.py"}}\n</tool_call>'},
+        {"role": "user", "content": short},
+    ]
+    _read_turn(agent, 0)
+    _read_turn(agent, 1)
+    assert agent._drop_old_tool_output(0) == 1
+    results = [m["content"] for m in agent._messages if agent._is_tool_result(m)]
+    assert results[0] == short
+    assert "Output dropped from the context" in results[1]
+    assert "# module 1" in results[2]
+
+
 def test_long_write_arguments_in_dropped_turns_are_shortened(proj, home):
     agent = _agent(proj)
     big = "z" * 3000

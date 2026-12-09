@@ -1061,8 +1061,8 @@ class _ContextMixin:
         ones that fit *keep_tokens* (the newest one always stays) with a short
         note naming the tool, its targets and the size dropped, and shorten
         long argument values in the assistant messages before them. A message
-        already dropped is left as it is. Returns the number of tool-result
-        messages dropped by this call."""
+        already dropped, or one no longer than its note would be, is left as it
+        is. Returns the number of tool-result messages dropped by this call."""
         from localm.inference.compact import token_meter
         from localm.textguard import neutralise
         measure = token_meter()
@@ -1103,7 +1103,10 @@ class _ContextMixin:
                     "</tool_result>")
             if len(heads) > 8:
                 stubs.append(f"({len(heads) - 8} more result(s) dropped)")
-            msgs[i] = {**m, "content": "\n\n".join(stubs)}
+            stub = "\n\n".join(stubs)
+            if measure(stub) >= size:
+                continue
+            msgs[i] = {**m, "content": stub}
             dropped += 1
         if cutoff is not None:
             schemas = self._call_schemas()
