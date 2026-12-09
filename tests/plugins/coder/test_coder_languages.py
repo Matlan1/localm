@@ -196,7 +196,9 @@ def test_a_search_never_returns_a_program_inside_the_project(tmp_path, monkeypat
     planted = tmp_path / "bin" / "gofmt.exe"
     planted.parent.mkdir()
     planted.write_text("")
-    monkeypatch.setattr("localm.sysprog.find_on_path", lambda name: str(planted))
+    monkeypatch.setattr("localm.sysprog.find_on_path",
+                        lambda name, skip=None: None if skip and skip(str(planted))
+                        else str(planted))
     assert toolchains.find_tool("gofmt", tmp_path) is None
     assert toolchains.find_tool("gofmt", tmp_path.parent / "elsewhere") == str(planted)
 
