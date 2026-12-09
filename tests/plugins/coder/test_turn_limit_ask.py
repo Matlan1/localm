@@ -65,7 +65,7 @@ def _read(path: str) -> str:
 def _workspace(tmp_path, count):
     work = tmp_path / "work"
     work.mkdir()
-    for i in range(count):
+    for i in range(max(count, 60)):
         (work / f"f{i}.txt").write_text(f"line {i}\n", encoding="utf-8")
     return work
 
@@ -77,7 +77,8 @@ def _agent(work, backend, max_turns, **kw):
 
 
 def _reads_then_answer(n):
-    return [_read(f"f{i % 5}.txt") for i in range(n)] + ["All read."]
+    """*n* replies that each read another file, then a final answer."""
+    return [_read(f"f{i}.txt") for i in range(n)] + ["All read."]
 
 
 class _Asker:
@@ -146,7 +147,7 @@ def test_the_limit_is_asked_again_after_the_turns_given_run_out(home, tmp_path):
     work = _workspace(tmp_path, 5)
     backend = _Scripted(_reads_then_answer(6))
     agent = _agent(work, backend, max_turns=3)
-    agent.turn_limit_asker = asker = _Asker(2, 1)
+    agent.turn_limit_asker = asker = _Asker(2, 2)
 
     reply = agent.run_task("Read the files.")
 
@@ -373,7 +374,7 @@ def _gui_run(tmp_path, monkeypatch, script, answer):
     at the limit, then *answer* (a /confirm body, or None to stop the session)."""
     from tests.test_coder_session_controls import _start
     app, proj, owner = _gui(tmp_path, monkeypatch)
-    for i in range(5):
+    for i in range(12):
         (proj / f"f{i}.txt").write_text(f"line {i}\n", encoding="utf-8")
     with TestClient(app) as client:
         sid = _start(client, owner, proj, auto_approve=True, max_turns=2)

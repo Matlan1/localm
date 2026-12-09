@@ -17,7 +17,9 @@ function app() {
   const posts = [];
   const { window } = loadApp({
     fetchImpl: async (url, init) => {
-      posts.push({ url: String(url), body: init && init.body ? JSON.parse(init.body) : null });
+      if (String(url).endsWith("/confirm") && init && init.method === "POST") {
+        posts.push({ url: String(url), body: JSON.parse(init.body) });
+      }
       return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
     },
   });
