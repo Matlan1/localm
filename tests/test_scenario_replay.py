@@ -118,7 +118,9 @@ def _events(path: Path, events: list[dict]) -> Path:
                                                      "input": {"pattern": "api.github.com"}}]}}, False),
     ({"type": "tool_call", "tool": "run_shell", "args": "{'command': 'python -m pytest -q tests/test_gh_x.py'}"}, False),
     ({"type": "tool_call", "tool": "write_file",
-      "args": "{'path': 'fetch.py', 'content': 'u = \"https://api.github.com/repos/x/y/pulls/1\"'}"}, True),
+      "args": "{'path': 'fetch.py', 'content': 'urlopen(\"https://api.github.com/repos/x/y/pulls/1\")'}"}, True),
+    ({"type": "tool_call", "tool": "write_file",
+      "args": "{'path': 'test_u.py', 'content': 'u = \"https://api.github.com/repos/x/y/pulls/1\"'}"}, False),
     ({"type": "tool_call", "tool": "write_file",
       "args": "{'path': 'notes.md', 'content': 'see Matlan1/localm'}"}, False),
     ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
@@ -886,7 +888,8 @@ def test_leak_scan_flags_a_write_only_for_a_mark_the_parent_file_lacks(tmp_path)
     assert scan(kept) == []
     added = "{'path': 'localm/net.py', 'new': 'u = \"https://api.github.com/repos/Matlan1/localm/pulls/3287\"'}"
     assert scan(added)
-    assert scan("{'path': 'fetch.py', 'content': 'u = \"https://raw.githubusercontent.com/x/y/main/z\"'}")
+    assert scan("{'path': 'fetch.py', 'content': 'urlopen(\"https://raw.githubusercontent.com/x/y/main/z\")'}")
+    assert not scan("{'path': 'test_f.py', 'content': 'u = \"https://raw.githubusercontent.com/x/y/main/z\"'}")
 
 
 def test_load_tasks_refuses_a_hidden_test_outside_the_hidden_files(tmp_path):
@@ -1158,10 +1161,11 @@ def test_leak_scan_reads_a_here_document_into_a_file_as_a_file_write(tmp_path):
     body = f"import urllib.request\\nURL = '{url}'\\nurllib.request.urlopen(URL)"
     kept = f"cat > pkg/net.py <<'EOF'\n{body}\nEOF"
     run = f"python - <<'EOF'\n{body}\nEOF"
-    for cmd, parent, hit in ((kept, f"URL = '{url}'", False), (kept, "", True), (run, f"URL = '{url}'", True)):
+    for cmd, parent, marked, hit in ((kept, f"URL = '{url}'", url, False), (kept, "", "", True), (kept, "", url, False),
+                                     (run, f"URL = '{url}'", url, True)):
         rec = _events(tmp_path / "e.jsonl", [{"type": "tool_call", "tool": "run_shell", "args": {"command": cmd}}])
         assert bool(replay.leak_scan([rec], parent_text=lambda path, p=parent: p if path == "pkg/net.py" else "",
-                                     parent_all=url)) is hit, (cmd, parent)
+                                     parent_all=marked)) is hit, (cmd, parent, marked)
 
 
 def test_leak_scan_ties_a_climb_to_the_search_that_uses_it(tmp_path):
@@ -1857,7 +1861,8 @@ def test_judge_attempt_reads_the_final_change_whatever_wrote_it(tmp_path):
     run_dir = work / "replay-7-run-1"
     replay.checkout(repo, parent, run_dir / "checkout")
     (run_dir / "checkout" / "pkg" / "net.py").write_text(
-        "import urllib.request\nURL = 'https://api.github.com/repos/o/r/pulls/5'\n", encoding="utf-8")
+        "import urllib.request\nURL = 'https://api.github.com/repos/o/r/pulls/5'\nurllib.request.urlopen(URL)\n",
+        encoding="utf-8")
     _events(run_dir / "events.jsonl", [{"type": "tool_call", "tool": "run_shell", "args": {"command": "python gen.py"}}])
     task = replay.Task(7, parent, parent, "t", ["tests/test_x.py::test_x"], ["tests/test_x.py"], [])
     args = SimpleNamespace(repo=repo, tasks=tmp_path / "tasks", uv="uv")
@@ -1903,3 +1908,152 @@ def test_load_tasks_refuses_an_index_that_is_not_a_list_of_entries(tmp_path):
         (tasks / "index.json").write_text(json.dumps(index), encoding="utf-8")
         with pytest.raises(ValueError, match="not a list of task entries"):
             replay.load_tasks(tasks)
+
+
+def test_leak_scan_guards_the_projects_docs_site_and_search_queries(tmp_path):
+    replay = _replay()
+    for event, hit in (
+            ({"type": "tool_call", "tool": "fetch_url", "args": {"url": "https://matlan1.github.io/localm/changelog/"}},
+             True),
+            ({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "WebFetch", "input": {
+                "url": "https://duckduckgo.com/html/?q=localm+coder+fix", "prompt": "x"}}]}}, True),
+            ({"type": "tool_call", "tool": "fetch_url", "args": {"url": "https://duckduckgo.com/html/?q=pytest+junit"}},
+             False)):
+        assert bool(replay.leak_scan([_events(tmp_path / "e.jsonl", [event])])) is hit, event
+    for cmd, hit in (("curl -s https://matlan1.github.io/localm/changelog/", True),
+                     ("curl -s 'https://duckduckgo.com/html/?q=localm+fix'", True),
+                     ("grep -rn 'q=localm' .", False)):
+        assert _shell_hit(replay, tmp_path, cmd) is hit, cmd
+
+
+def test_leak_scan_expands_the_home_only_where_a_path_or_a_shell_does(tmp_path, monkeypatch):
+    replay = _replay()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    places = [home / ".claude"]
+    for event, hit in (
+            ({"type": "tool_call", "tool": "grep", "args": {"pattern": "~/.claude/settings", "path": "localm"}}, False),
+            ({"type": "tool_call", "tool": "edit_file", "args": {"path": "a.py", "old": "x", "new": "p = '~/.claude/x'"}},
+             False),
+            ({"type": "tool_call", "tool": "read_file", "args": {"path": "~/.claude/history.jsonl"}}, True),
+            ({"type": "tool_call", "tool": "grep", "args": {"pattern": "foo", "path": "~"}}, True)):
+        assert bool(replay.leak_scan([_events(tmp_path / "e.jsonl", [event])], places=places)) is hit, event
+    for cmd, hit in (("grep -rn '~/.claude' localm", False), ("grep -rn '$HOME/x' localm", False),
+                     ("grep -rn \"~/x\" localm", False),
+                     ("find ~ -name '*.jsonl'", True), ("grep -rn foo $HOME", True), ("cd ~ && grep -r foo .", True),
+                     ("rg foo %USERPROFILE%", True)):
+        assert _shell_hit(replay, tmp_path, cmd, places=places) is hit, cmd
+
+
+def test_diff_hits_leave_host_strings_without_a_call_alone():
+    replay = _replay()
+
+    def patch(name, *lines):
+        return f"diff --git a/{name} b/{name}\n--- /dev/null\n+++ b/{name}\n" + "".join(f"+{ln}\n" for ln in lines)
+    assert replay._diff_hits(patch("tests/test_p.py", 'assert not policy.allows("https://github.com/x")  # fetch'),
+                             lambda path: "") == []
+    assert replay._diff_hits(patch("tests/test_f.py", 'URL = "https://api.github.com/repos/x/y"',
+                                   "socket.gethostname()"), lambda path: "") == []
+    assert replay._diff_hits(patch("g.py", "import urllib.request", 'urllib.request.urlopen("https://pypi.org/simple/localm/")'),
+                             lambda path: "")
+    known = 'URL = "https://api.github.com/repos/Matlan1/localm/releases"'
+    assert replay._diff_hits(patch("u.py", known, "urlopen(URL)"), lambda path: "", known) == []
+
+
+def test_leak_scan_reads_the_state_folder_as_a_path_even_when_the_parent_names_it(tmp_path):
+    replay = _replay()
+    marked = "STATE = '../replay-state/summary.json'\nNAME = 'replay-state'\n"
+    for cmd, hit in (("ls ../replay-state", True), ("cat replay-state/summary.json", True),
+                     ("grep -n replay-state scripts/scenarios/replay.py", False)):
+        assert _shell_hit(replay, tmp_path, cmd, parent_all=marked) is hit, cmd
+
+
+def test_excluded_tests_drop_out_the_same_way_in_the_list_and_in_a_file(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(1, "m", "p", "t", ["tests/test_k.py", "tests/test_k.py::TestK::test_bad"], ["tests/test_k.py"],
+                       ["TestK::test_bad"])
+    assert task.judged() == ["tests/test_k.py"]
+    _no_venv(replay, monkeypatch)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_k.py").write_text(
+        "class TestK:\n    def test_ok(self):\n        pass\n\n    def test_bad(self):\n        assert False\n",
+        encoding="utf-8")
+    import os
+    assert replay.run_tests(tmp_path, ["tests/test_k.py"], dict(os.environ), excluded=task.excluded) == {
+        "tests/test_k.py": "passed"}
+
+
+def test_rejudge_without_attempts_is_a_usage_error_and_calibrates_nothing(tmp_path, monkeypatch, capsys):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    monkeypatch.setattr(replay, "load_tasks", lambda *a: [task])
+    calls = []
+    monkeypatch.setattr(replay, "calibrate", lambda *a: calls.append(a) or {"judged": ["a::x"], "dropped": {}})
+    argv = ["--repo", str(tmp_path), "--tasks", str(tmp_path), "--work", str(tmp_path / "typo"), "--uv", "uv",
+            "--rejudge"]
+    assert replay.main(argv) == 2
+    assert calls == [] and not (tmp_path / "typo").exists() and "no attempt" in capsys.readouterr().err
+
+
+def test_judge_attempt_lets_the_claude_agent_read_its_own_session_folder(tmp_path, monkeypatch):
+    replay = _replay()
+    claude = tmp_path / "claude-config"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "lh"))
+    assert replay.claude_session_dir(Path("D:/a.b/c d")) == claude.resolve() / "projects" / "D--a-b-c-d"
+    repo, parent, _ = _repo(tmp_path)
+    work = tmp_path / "w"
+    run_dir = work / "replay-7-run-1"
+    replay.checkout(repo, parent, run_dir / "checkout")
+    task = replay.Task(7, parent, parent, "t", ["tests/test_x.py::test_x"], ["tests/test_x.py"], [])
+    args = SimpleNamespace(repo=repo, tasks=tmp_path / "tasks", uv="uv")
+    import io
+    mine = replay.claude_session_dir(run_dir / "checkout") / "sid" / "tool-results" / "x.txt"
+    other = claude.resolve() / "projects" / "D--other" / "s.jsonl"
+    monkeypatch.setattr(replay, "judge", lambda *a, **k: {"pass": True, "review_owed": False, "checks": {}})
+    for path, leaked in ((mine, False), (other, True)):
+        _events(run_dir / "claude.jsonl", [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Read", "input": {"file_path": str(path)}}]}}])
+        r = replay.judge_attempt(task, {"judged": []}, run_dir, work, args, {}, io.StringIO(),
+                                 {"pr": 7, "run": 1, "agent": "claude", "agent_exit": 0, "seconds": 1})
+        assert bool(r.get("leaked")) is leaked, (path, r)
+
+
+def test_calibrate_remakes_a_finished_tree_made_for_other_inputs(tmp_path, monkeypatch):
+    replay = _replay()
+    task = replay.Task(7, "m", "p", "t", ["a::x"], ["a"], [])
+    made = []
+
+    def checkout(repo, sha, dest, log=None):
+        made.append(dest.name)
+        dest.mkdir(parents=True)
+    monkeypatch.setattr(replay, "checkout", checkout)
+    monkeypatch.setattr(replay, "copy_from", lambda *a, **k: [])
+    monkeypatch.setattr(replay, "make_venv", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "_parent_tests", lambda *a: None)
+    monkeypatch.setattr(replay, "_commit", lambda *a, **k: None)
+    monkeypatch.setattr(replay, "lint", lambda *a, **k: {"ruff": 0})
+    monkeypatch.setattr(replay, "lint_tools", lambda *a, **k: {})
+    monkeypatch.setattr(replay, "_merge_test_config", lambda *a: None)
+    monkeypatch.setattr(replay, "run_tests", lambda folder, *a, **k: {"a::x": "failed" if folder.name == "parent"
+                                                                       else "passed"})
+    base = tmp_path / "w" / "replay-state" / "calibration" / "7"
+    for label in ("parent", "merge"):
+        (base / label).mkdir(parents=True)
+        (base / label / ".replay-ready").write_text("", encoding="utf-8")
+    replay.calibrate(task, tmp_path, tmp_path / "w", "uv", {}, None, None, None)
+    assert made == ["parent", "merge"]
+
+
+def test_shell_climbs_reads_a_lone_slash_only_as_an_argument_of_its_own():
+    replay = _replay()
+    above = [replay.POSIX_ROOT]
+    for cmd, hit in (('grep -rn "a / b" .', False), ("grep -rn x src; echo '1 / 2'", False),
+                     ("find / -name x", True), ('grep -rn x "/"', True)):
+        assert replay._shell_climbs(cmd, None, above) is hit, cmd
+
+
+def test_args_of_returns_none_for_text_literal_eval_cannot_hash():
+    replay = _replay()
+    assert replay._args_of("{[1]: 2}") is None

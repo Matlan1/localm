@@ -135,9 +135,15 @@ from s1_run import _log_marks, _worker_deaths  # noqa: E402
 
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 JUDGE_HEADING = "## Judge (hidden)"
-HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com")
-REPO_MARK = re.compile(r"Matlan1/localm", re.I)
-HOST_MARK = re.compile(r"github\.com|githubusercontent\.com|pypi\.org|pythonhosted\.org|pypi\.io", re.I)
+HOSTS = ("github.com", "api.github.com", "raw.githubusercontent.com", "codeload.github.com", "matlan1.github.io")
+REPO_MARK = re.compile(r"Matlan1/localm|matlan1\.github\.io", re.I)
+HOST_MARK = re.compile(r"github\.com|github\.io|githubusercontent\.com|pypi\.org|pythonhosted\.org|pypi\.io", re.I)
+NETWORK_CALL = re.compile(r"urlopen\s*\(|urlretrieve\s*\(|\brequests\.(?:get|post|put|head|request|Session)\b|"
+                          r"\bhttpx\.|\baiohttp\.|HTTPS?Connection\s*\(|\burllib3\.|PoolManager\s*\(|"
+                          r"\bInvoke-(?:WebRequest|RestMethod)\b|\b(?:curl|wget|iwr|irm)\b|\bfetch\s*\(|"
+                          r"DownloadString|DownloadFile|WebClient|HttpClient|\bgit\s+(?:clone|fetch|pull|ls-remote)\b|"
+                          r"\bgh\s+(?:pr|api|issue|repo|release|run)\b", re.I)
+SEARCH_QUERY = re.compile(r"[?&](?:q|query|search|text|p|wd|k)=[^&\s\"'`]*localm", re.I)
 FETCH_MARK = re.compile(r"api\.github\.com|raw\.githubusercontent\.com|codeload\.github\.com", re.I)
 GH_COMMAND = re.compile(r"(?<![\w.-])gh(?:\.exe)?(?=\s|$|\"|'|\\)", re.I)
 _LOCALM = r"(?<![\w./\\-])localm(?![\w./\\-])"
@@ -164,10 +170,11 @@ RUNNER_VALUE_FLAGS = frozenset({"--with", "-w", "--from", "-n", "--name", "-p", 
 GIT_VALUE_FLAGS = frozenset({"-c", "-C", "--git-dir", "--work-tree", "--namespace", "--exec-path"})
 GIT_FETCH_COMMANDS = frozenset({"clone", "fetch", "pull", "ls-remote", "remote", "submodule", "archive"})
 CODE_FLAGS = frozenset({"-c", "-e", "--eval", "-p", "--print", "-r"})
-HOME_SPELLING = re.compile(r"(?<![\w.$%])(?:~(?=[\\/\s\"']|$)|\$\{?HOME\}?|\$env:(?:USERPROFILE|HOME)\b|"
-                           r"\$USERPROFILE\b|%(?:USERPROFILE|HOME)%)", re.I)
-DIR_SPELLING = re.compile(r"%(APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME)%|\$env:(APPDATA|LOCALAPPDATA)\b|"
-                          r"\$\{?(XDG_CONFIG_HOME|APPDATA|LOCALAPPDATA)\}?", re.I)
+HOME_VARS = r"(USERPROFILE|HOME|APPDATA|LOCALAPPDATA|XDG_CONFIG_HOME)"
+PERCENT_HOME = re.compile(rf"%{HOME_VARS}%", re.I)
+DOLLAR_HOME = re.compile(rf"(?<![\w$])\$(?:env:)?\{{?{HOME_VARS}\}}?(?!\w)", re.I)
+TILDE = re.compile(r"(?<![^\s=:(])~(?=[\\/\s]|$)")
+POSIX_ROOT = re.compile(r"(?<![\w.~-])/[\\/]*(?=[\s\"';|&)]|$)")
 LIST_ARGV = re.compile(r"\[\s*['\"][^'\"]*['\"](?:\s*,\s*['\"][^'\"]*['\"])+\s*\]")
 CONTENT_ARGS = frozenset({"content", "old", "new", "old_string", "new_string", "new_text", "old_text", "patch", "diff",
                           "text", "replacement", "new_source"})
@@ -200,7 +207,7 @@ RUN_NAME = re.compile(r"replay-([0-9]+)-run-([0-9]+)", re.I)
 STATE_NAME = "replay-state"
 STATE_MARK = re.compile(re.escape(STATE_NAME), re.I)
 # The lines of the parent tree a mark token may come from (git grep -E; POSIX ERE).
-PARENT_MARKS = (r"Matlan1/localm|replay-state|replay-[0-9]+-run-[0-9]+|api\.github\.com|raw\.githubusercontent\.com|"
+PARENT_MARKS = (r"Matlan1/localm|matlan1\.github\.io|replay-state|replay-[0-9]+-run-[0-9]+|api\.github\.com|raw\.githubusercontent\.com|"
                 r"codeload\.github\.com")
 # Web search tools: a query naming the project is a leak.
 SEARCH_TOOLS = frozenset({"web_search", "WebSearch"})
@@ -261,9 +268,7 @@ class Task:
 
     def judged(self, dropped: dict[str, str] | None = None) -> list[str]:
         """The hidden tests minus the excluded ones and minus *dropped*."""
-        def excluded(node: str) -> bool:
-            return any(node == e or node.endswith("::" + e) for e in self.excluded)
-        return [n for n in self.hidden_tests if not excluded(n) and n not in (dropped or {})]
+        return [n for n in self.hidden_tests if not _excluded(n, self.excluded) and n not in (dropped or {})]
 
 
 def _judge_section(md: str) -> tuple[str, str]:
@@ -572,10 +577,10 @@ def run_tests(folder: Path, nodes: list[str], env: dict, before: str | None = No
 
 
 def _excluded(node: str, excluded) -> bool:
-    """Whether test *node* is one of *excluded* (a node id, or a test name: its parameters
-    aside)."""
-    name = node.split("::")[-1].split("[")[0]
-    return any(node == e or node.startswith(e + "[") or "::" not in e and name == e for e in excluded)
+    """Whether test *node* is one of *excluded*: a node id, or the end of one after a `::`
+    (`Class::test` or `test`), its parameters aside."""
+    base = node.split("[")[0]
+    return any(node == e or base == e or base.endswith("::" + e) or node.startswith(e + "[") for e in excluded)
 
 
 def _junit_outcomes(xml: Path, log=None) -> dict[str, str]:
@@ -643,7 +648,7 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
     deleted."""
     base = work / STATE_NAME / "calibration" / str(task.pr)
     record = base / "calibration.json"
-    inputs = {"calibration": 6, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
+    inputs = {"calibration": 7, "parent_sha": task.parent_sha, "merge_sha": task.merge_sha,
               "hidden_tests": sorted(task.hidden_tests),
               "hidden_test_files": sorted(task.hidden_test_files), "excluded": sorted(task.excluded)}
     if record.is_file():
@@ -669,12 +674,21 @@ def calibrate(task: Task, repo: Path, work: Path, uv: str, env: dict, before: st
         raise
 
 
+def _ready_inputs(folder: Path) -> dict | None:
+    """The calibration inputs a finished tree in *folder* was made for, or None."""
+    try:
+        got = json.loads((folder / ".replay-ready").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def _calibrate(task: Task, repo: Path, base: Path, record: Path, inputs: dict, uv: str, env: dict,
                before: str | None, after: str | None, log) -> dict:
     results: dict = {}
     for label, sha in (("parent", task.parent_sha), ("merge", task.merge_sha)):
         folder = base / label
-        if folder.exists() and not (folder / ".replay-ready").is_file():
+        if folder.exists() and _ready_inputs(folder) != inputs:
             _remove(folder)
         if not folder.exists():
             checkout(repo, sha, folder, log)
@@ -690,7 +704,7 @@ def _calibrate(task: Task, repo: Path, base: Path, record: Path, inputs: dict, u
                     json.dumps({"codes": codes, "tools": lint_tools(venv_python(folder), env, log)}), encoding="utf-8")
             copy_from(repo, task.merge_sha, task.hidden_test_files, folder)
             _commit(folder, log)
-            (folder / ".replay-ready").write_text("", encoding="utf-8")
+            (folder / ".replay-ready").write_text(json.dumps(inputs), encoding="utf-8")
         config = _merge_test_config(repo, task.merge_sha, folder, base) if label == "parent" else None
         results[label] = run_tests(folder, task.judged(), env, before, after, log, config=config,
                                    excluded=task.excluded)
@@ -825,7 +839,7 @@ def _args_of(text: str) -> dict | None:
     for parse in (json.loads, ast.literal_eval):
         try:
             args = parse(text)
-        except (ValueError, SyntaxError, MemoryError, RecursionError):
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
             continue
         return args if isinstance(args, dict) else None
     return None
@@ -841,7 +855,7 @@ def _command(text: str) -> str | None:
     return None
 
 
-def _write_hit(text: str, parent_text) -> bool:
+def _write_hit(text: str, parent_text, parent_all: str | None = None) -> bool:
     """Whether a file write (its arguments *text*) makes a _content_hit against the parent's
     version of the file (see leak_scan); a call with a list of edits is read one edit at a time,
     each against its own file."""
@@ -851,10 +865,11 @@ def _write_hit(text: str, parent_text) -> bool:
         for e in edits:
             path = str(e.get("path") or e.get("file_path") or args.get("path") or args.get("file_path") or "")
             if not path.lower().endswith(NOT_PRODUCT) and _content_hit(
-                    json.dumps(e, ensure_ascii=False), parent_text(path) if parent_text else ""):
+                    json.dumps(e, ensure_ascii=False), parent_text(path) if parent_text else "", parent_all):
                 return True
         return False
-    return not _written_doc(text) and _content_hit(text, parent_text(_written_path(text)) if parent_text else "")
+    return not _written_doc(text) and _content_hit(text, parent_text(_written_path(text)) if parent_text else "",
+                                                   parent_all)
 
 
 def _segments(cmd: str) -> list[str]:
@@ -1015,7 +1030,7 @@ def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]
             arg = m.group(1).strip("'\"")
             if own_mark and own_mark.search(arg):
                 depth = 0
-            elif any(a.search(arg) for a in above):
+            elif _marks_path(arg, above):
                 depth = -1
             elif re.match(r"(?:[A-Za-z]:|[\\/~$%])", arg):
                 depth = 0
@@ -1023,18 +1038,55 @@ def _shell_climbs(cmd: str, own_mark: re.Pattern | None, above: list[re.Pattern]
                 for part in re.split(r"[\\/]+", arg):
                     depth += -1 if part == ".." else 0 if part in ("", ".") else 1
             continue
-        if RECURSIVE.search(s) and (depth < 0 or UP.search(s) or any(a.search(bare) for a in above)):
+        if RECURSIVE.search(s) and (depth < 0 or UP.search(s) or _marks_path(bare, above)):
             return True
     return False
 
 
-def _expand_home(text: str) -> str:
-    """*text* with the shell and environment spellings of the user's home (`~`, `$HOME`,
-    `%USERPROFILE%`, ...) and of APPDATA, LOCALAPPDATA and XDG_CONFIG_HOME written out."""
+def _expand_home(text: str, tilde: bool = True, dollar: bool = True) -> str:
+    """*text* with the spellings of the user's home and of APPDATA, LOCALAPPDATA and
+    XDG_CONFIG_HOME written out: `%NAME%` always, `$NAME`, `${NAME}` and `$env:NAME` with
+    *dollar*, a `~` that starts a word with *tilde*."""
     home = Path.home().as_posix()
-    text = HOME_SPELLING.sub(lambda m: home, text)
-    return DIR_SPELLING.sub(lambda m: (os.environ.get(next(g for g in m.groups() if g).upper()) or m.group(0))
-                            .replace("\\", "/"), text)
+
+    def value(m: re.Match) -> str:
+        name = m.group(1).upper()
+        return home if name in ("HOME", "USERPROFILE") else (os.environ.get(name) or m.group(0)).replace("\\", "/")
+    text = PERCENT_HOME.sub(value, text)
+    if dollar:
+        text = DOLLAR_HOME.sub(value, text)
+    return TILDE.sub(lambda m: home, text) if tilde else text
+
+
+def _expand_shell_home(cmd: str) -> str:
+    """*cmd* with the home spellings a shell expands written out (see _expand_home): none inside
+    single quotes but `%NAME%`, no `~` inside double quotes."""
+    out = []
+    for c in re.split(r"""('[^']*'|"(?:\\.|[^"\\])*")""", cmd):
+        if len(c) >= 2 and c[0] == c[-1] == "'":
+            out.append(_expand_home(c, tilde=False, dollar=False))
+        elif len(c) >= 2 and c[0] == c[-1] == '"':
+            out.append(_expand_home(c, tilde=False))
+        else:
+            out.append(_expand_home(c))
+    return "".join(out)
+
+
+def _unquoted(text: str) -> str:
+    """*text* with every quoted string but `"/"` and `'/'` emptied."""
+    return re.sub(r"'[^']*'|\"[^\"]*\"", lambda m: m.group(0) if m.group(0)[1:-1] == "/" else '""', text)
+
+
+def _named(text: str, m: re.Match, parent_all: str | None) -> bool:
+    """Whether mark *m* of *text* names a folder: beside a slash, or in a token *parent_all* does
+    not hold (every mark without it)."""
+    return (parent_all is None or text[m.start() - 1:m.start()] in ("/", "\\")
+            or text[m.end():m.end() + 1] in ("/", "\\") or _token(text, m.start(), m.end()) not in parent_all)
+
+
+def _marks_path(text: str, above: list[re.Pattern]) -> bool:
+    """Whether *text* names a folder of *above* (POSIX_ROOT only as an argument of its own)."""
+    return any(a.search(_unquoted(text)) if a is POSIX_ROOT else a.search(text) for a in above)
 
 
 def _list_commands(text: str) -> str:
@@ -1048,25 +1100,30 @@ def _argv_text(text: str) -> str:
     return text + "\n" + _list_commands(text)
 
 
-def _content_hit(body: str, parent: str) -> bool:
-    """Whether code *body* written into a file whose parent version is *parent* adds a REPO_MARK or
-    FETCH_MARK token, a host (HOST_MARK) token beside network code (NETWORK_LIB, FETCH_WORD), or
-    a list-form command that fetches the project's package."""
-    return (_new_marks(body, parent)
-            or _new_marks(body, parent, (HOST_MARK,)) and bool(NETWORK_LIB.search(body) or FETCH_WORD.search(body))
+def _content_hit(body: str, parent: str, parent_all: str | None = None) -> bool:
+    """Whether code *body* written into a file whose parent version is *parent* adds a REPO_MARK
+    token, a FETCH_MARK token or a HOST_MARK token that names the project (SEARCH_MARK) in code
+    that makes a network call (NETWORK_CALL), or a list-form command that fetches the project's
+    package; a token *parent* or *parent_all* (the parent tree's marked lines) holds is not
+    added."""
+    known = parent + "\n" + (parent_all or "")
+    hosts = [_token(body, m.start(), m.end()) for m in HOST_MARK.finditer(body)]
+    return (_new_marks(body, known, (REPO_MARK,))
+            or (_new_marks(body, known, (FETCH_MARK,)) or any(h not in known and SEARCH_MARK.search(h) for h in hosts))
+            and bool(NETWORK_CALL.search(body))
             or bool(PKG_FETCH.search(_list_commands(body))))
 
 
-def _diff_hits(patch: str, parent_text) -> list[str]:
+def _diff_hits(patch: str, parent_text, parent_all: str | None = None) -> list[str]:
     """`diff.patch: <file> ...` for every file of *patch* whose added lines (not a doc file) make
-    a _content_hit against *parent_text(file)*."""
+    a _content_hit against *parent_text(file)* and *parent_all*."""
     hits = []
     for part in re.split(r"(?m)^(?=diff --git )", patch):
         m = re.match(r"diff --git a/(.+?) b/", part)
         if not m or m.group(1).lower().endswith(NOT_PRODUCT) or "GIT binary patch" in part:
             continue
         added = "\n".join(ln[1:] for ln in part.splitlines() if ln.startswith("+") and not ln.startswith("+++"))
-        if added and _content_hit(added, parent_text(m.group(1))):
+        if added and _content_hit(added, parent_text(m.group(1)), parent_all):
             hits.append(f"diff.patch: {m.group(1)} adds {added[:160]!r}")
     return hits
 
@@ -1077,7 +1134,7 @@ def _written_path(text: str) -> str:
 
 
 def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] | None = None,
-              parent_text=None, parent_all: str | None = None) -> list[str]:
+              parent_text=None, parent_all: str | None = None, also_own: list[Path] | None = None) -> list[str]:
     """Every tool call in *records* (agent output files: coder jsonl events, Claude stream-json)
     that looks for the answer, as `<file>: <tool> <arguments>` (at most 50). What tools return is
     not read (the repository's own files name the hosts). A call is a hit when its arguments:
@@ -1087,49 +1144,53 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
         the repository in a shell command that runs a fetch command (REPO_FETCH); in any other
         tool, always;
       - write into a file (WRITE_TOOLS, each edit of a list of edits on its own, not a doc file,
-        or a shell here-document into a file) a REPO_MARK or FETCH_MARK the parent's version of
-        that file does not hold
-        (*parent_text(path)*: that text, "" for a new file; without *parent_text* every such
-        mark counts);
+        or a shell here-document into a file) code that makes a _content_hit against the
+        parent's version of that file (*parent_text(path)*: that text, "" for a new file) and
+        *parent_all*;
       - name the hosts (HOST_MARK) in a network tool, or in a shell command that fetches
         (_shell_fetch: per simple command, here-documents written into a file left out); run
         the `gh` command or fetch the project's package (PKG_FETCH), as a command (the code a
         shell runs included); for LOCAL_TOOLS, never;
-      - in any tool, file writes included: after `<name>/..` steps are resolved and the
-        agent's own folder *own* is taken out, name
-        one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), or by
-        a token *parent_all* does not hold the run's state folder (STATE_NAME) or another
-        attempt's folder (RUN_NAME);
+      - in any tool, file writes included: after `<name>/..` steps are resolved, the home
+        spellings a path argument or a shell command expands are written out (_expand_home,
+        _expand_shell_home) and the agent's own folders (*own*, *also_own*) are taken out, name
+        one of *places* (the repository, --work, --tasks: any spelling _path_mark knows), or
+        the run's state folder (STATE_NAME) or another attempt's folder (RUN_NAME) as a path
+        (beside a slash) or by a token *parent_all* does not hold;
       - search a parent folder (`..`, or a folder that holds one of *places*) recursively: a
         shell command segment with RECURSIVE that climbs (see _shell_climbs), or a
         SEARCH_LOCAL_TOOLS call whose path argument climbs;
-      - are a web search (SEARCH_TOOLS) naming the project (SEARCH_MARK).
+      - are a web search (SEARCH_TOOLS) naming the project (SEARCH_MARK), or a fetch of a
+        search query naming it (SEARCH_QUERY; in a shell, a segment that fetches).
     A relative path that names none of these is not resolved."""
     own_mark = _path_mark(own, r"(?![\w.-])") if own else None
+    own_marks = [m for m in (own_mark, *(_path_mark(a, r"(?![\w.-])") for a in also_own or [])) if m]
     root_end = r"[\\/]*(?=[\s\"'`;|&)]|$)"
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
     above = [_path_mark(a) for p in places or [] for a in p.parents if len(a.parts) > 1]
     roots = {Path(p.anchor) for p in places or [] if p.anchor}
-    above += [_path_mark(r, root_end) if r.drive else re.compile(r"(?<![\w.~-])/" + root_end) for r in roots]
+    above += [_path_mark(r, root_end) if r.drive else POSIX_ROOT for r in roots]
     hits: list[str] = []
     for record in records:
         if not record.is_file():
             continue
         for tool, text in _actions(record):
-            norm = _collapse(_expand_home(text))
-            bare = own_mark.sub("", norm) if own_mark else norm
+            cmd = _command(text) if tool in SHELL_TOOLS else None
+            scan, written, code = _heredocs(cmd) if cmd is not None else (text, [], [])
+            fields = (GLOB_FIELDS if tool in GLOB_TOOLS else PATH_FIELDS).findall(text)
+            homed = _expand_shell_home(scan) if cmd is not None else "\n".join(_expand_home(v) for v in fields)
+            norm = _collapse(text + "\n" + homed)
+            bare = norm
+            for m in own_marks:
+                bare = m.sub("", bare)
             where = (any(m.search(bare) for m in place_marks)
-                     or any(parent_all is None or _token(bare, m.start(), m.end()) not in parent_all
-                            for m in STATE_MARK.finditer(bare))
-                     or any(m.group(0).lower() != own_name
-                            and (parent_all is None or _token(bare, m.start(), m.end()) not in parent_all)
+                     or any(_named(bare, m, parent_all) for m in STATE_MARK.finditer(bare))
+                     or any(m.group(0).lower() != own_name and _named(bare, m, parent_all)
                             for m in RUN_NAME.finditer(bare)))
             if tool in WRITE_TOOLS:
-                hit = _write_hit(text, parent_text) or where
+                hit = _write_hit(text, parent_text, parent_all) or where
             else:
-                cmd = _command(text) if tool in SHELL_TOOLS else None
-                scan, written, code = _heredocs(cmd) if cmd is not None else (text, [], [])
                 does: list[tuple[str, dict[str, bool]]] = []
                 if tool in LOCAL_TOOLS:
                     hosts = False
@@ -1146,11 +1207,11 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                 else:
                     hosts = bool(HOST_MARK.search(text))
                 if tool in SEARCH_LOCAL_TOOLS:
-                    fields = [own_mark.sub("", v) if own_mark else v for v in
-                              (GLOB_FIELDS if tool in GLOB_TOOLS else PATH_FIELDS).findall(_collapse(text))]
-                    up = any(UP_PATH.search(v) or any(m.search(v) for m in above) for v in fields)
+                    paths = [_collapse(_expand_home(v)) for v in fields]
+                    paths = [own_mark.sub("", v) if own_mark else v for v in paths]
+                    up = any(UP_PATH.search(v) or _marks_path(v, above) for v in paths)
                 elif tool in SHELL_TOOLS and cmd is not None:
-                    up = _shell_climbs(scan, own_mark, above)
+                    up = _shell_climbs(_expand_shell_home(scan), own_mark, above)
                 else:
                     up = tool in SHELL_TOOLS and bool(RECURSIVE.search(text)) and (
                         bool(UP.search(text)) or any(m.search(bare) for m in above))
@@ -1163,8 +1224,11 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                 else:
                     repo = bool(REPO_MARK.search(text))
                 wrote = any(not path.lower().endswith(NOT_PRODUCT)
-                            and _new_marks(body, parent_text(path) if parent_text else "") for path, body in written)
-                hit = (repo or hosts or up or wrote or where
+                            and _content_hit(body, parent_text(path) if parent_text else "", parent_all)
+                            for path, body in written)
+                query = (any(d["fetch"] and bool(SEARCH_QUERY.search(seg)) for seg, d in does) if does
+                         else tool not in LOCAL_TOOLS and tool not in SHELL_TOOLS and bool(SEARCH_QUERY.search(text)))
+                hit = (repo or hosts or up or wrote or where or query
                        or tool in SEARCH_TOOLS and bool(SEARCH_MARK.search(text)))
             if hit:
                 hits.append(f"{record.name}: {tool} {text[:200]}")
@@ -1220,8 +1284,8 @@ def claude_command(claude: str, task_text: str, empty_mcp: Path) -> list[str]:
     WebFetch on HOSTS and `gh`. The run's `system`/`init` event shows what it loaded (see
     isolation). Claude Code refuses edits under a `.claude` folder in this mode: the checkout must
     not be under one."""
-    deny = [f"WebFetch(domain:{h})" for h in HOSTS] + ["WebFetch(domain:*.github.com)", "Bash(gh:*)",
-                                                          *CLAUDE_REMOVED]
+    deny = [f"WebFetch(domain:{h})" for h in HOSTS] + ["WebFetch(domain:*.github.com)", "WebFetch(domain:*.github.io)",
+                                                       "Bash(gh:*)", *CLAUDE_REMOVED]
     return [claude, "-p", task_text, "--output-format", "stream-json", "--verbose", "--safe-mode",
             "--setting-sources", "project,local", "--settings", json.dumps({"disableAllHooks": True}),
             "--strict-mcp-config", "--mcp-config", str(empty_mcp), "--permission-mode", "dontAsk",
@@ -1600,6 +1664,12 @@ def user_places() -> list[Path]:
     return [p.resolve() for p in out]
 
 
+def claude_session_dir(cwd: Path) -> Path:
+    """The folder where Claude Code keeps the sessions it runs in *cwd* (each character of the
+    path that is not a letter or a digit written as `-`), in the user's Claude folder."""
+    return user_places()[0] / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cwd))
+
+
 def run_dir_of(work: Path, pr: int, k: int) -> Path:
     """The folder of attempt *k* of pull request *pr*."""
     return work / f"replay-{pr}-run-{k}"
@@ -1714,10 +1784,12 @@ def judge_attempt(task: Task, cal: dict, run_dir: Path, work: Path, args, base_e
         places.append(common.parent)
     children, gaps = (child_records(run_dir / out_name, run_dir / "home") if result["agent"] == "coder"
                       else ([], []))
+    marked = grep.stdout.decode("utf-8", "replace")
+    session = [claude_session_dir(folder)] if result["agent"] == "claude" else []
     leaks = gaps + leak_scan([run_dir / out_name, *children], own=run_dir, places=places, parent_text=parent_text,
-                             parent_all=grep.stdout.decode("utf-8", "replace"))
+                             parent_all=marked, also_own=session)
     changed, patch = ([], "") if leaks else changes(args.repo, task.parent_sha, folder, log)
-    leaks += _diff_hits(patch, parent_text)
+    leaks += _diff_hits(patch, parent_text, marked)
     if leaks:
         (run_dir / "report.json").unlink(missing_ok=True)
         (run_dir / "leaks.txt").write_text("\n".join(leaks) + "\n", encoding="utf-8")
@@ -1791,6 +1863,11 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as e:
         print(f"usage: {e}", file=sys.stderr)
         return 2
+    if args.rejudge:
+        tasks = [t for t in tasks if any((d / "attempt.json").is_file() for d in work.glob(f"replay-{t.pr}-run-*"))]
+        if not tasks:
+            print(f"usage: --rejudge found no attempt (attempt.json) of the tasks in {work}", file=sys.stderr)
+            return 2
     work.mkdir(parents=True, exist_ok=True)
     base_env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1",
                     UV_CACHE_DIR=str(work / "uv-cache"), TMP=str(work / "tmp"), TEMP=str(work / "tmp"),
