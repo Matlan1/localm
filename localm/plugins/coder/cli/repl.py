@@ -784,6 +784,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             agent.cwd, agent.backend, verify_cmd=agent.verify_cmd,
             verify_off=agent.verify_off and agent.verify_cmd is None,
             project_map=agent._project_map,
+            language_context=agent.language_context,
             trusted_mcp_servers=(hooks.mcp_servers
                                  if hooks is not None and hooks.trusted else None))
         console.print(Text(format_text(checks)), soft_wrap=True)

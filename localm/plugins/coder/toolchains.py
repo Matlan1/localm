@@ -182,15 +182,14 @@ def toolchains_home() -> Optional[Path]:
 def _which(name: str) -> Optional[str]:
     """The full path of the program *name* in an absolute PATH folder
     (``sysprog.find_on_path``, which never looks in the current folder), or
-    None; never a path inside the current folder (compared as text, without
-    resolving links)."""
+    None; never a program in the current folder itself, even when that folder
+    is on PATH (compared as text, without resolving links)."""
     from localm import sysprog
     exe = sysprog.find_on_path(name)
     if exe is None:
         return None
     here = os.path.normcase(os.path.abspath(os.getcwd()))
-    found = os.path.normcase(os.path.abspath(exe))
-    if found == here or found.startswith(here.rstrip(os.sep) + os.sep):
+    if os.path.normcase(os.path.dirname(os.path.abspath(exe))) == here:
         return None
     return exe
 

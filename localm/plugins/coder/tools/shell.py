@@ -1006,14 +1006,17 @@ def _is_python_project(cwd: Path) -> bool:
 
 
 def _has_js_test_script(cwd: Path) -> bool:
-    """True when *cwd*'s ``package.json`` declares a ``test`` script."""
+    """True when *cwd*'s ``package.json`` declares a ``test`` script other than
+    the stub ``npm init`` writes (``echo "Error: no test specified" && exit 1``)."""
     import json
     try:
         data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return False
     scripts = data.get("scripts") if isinstance(data, dict) else None
-    return isinstance(scripts, dict) and isinstance(scripts.get("test"), str)
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    return isinstance(script, str) and bool(script.strip()) and \
+        "no test specified" not in script
 
 
 def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:

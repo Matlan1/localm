@@ -822,6 +822,8 @@ def test_the_python_scan_never_runs_a_program_from_the_current_folder(tmp_path, 
     assert toolchains._which("py") is None
     monkeypatch.setenv("PATH", str(tmp_path))
     assert toolchains._which("py") is None
+    monkeypatch.chdir(tmp_path.parent)
+    assert toolchains._which("py") == str(planted)
 
 
 def test_installing_python_writes_nothing_outside_localms_home(tmp_path, monkeypatch):
@@ -903,3 +905,40 @@ def test_a_toolchain_on_a_network_share_is_refused_by_the_gui(tmp_path, monkeypa
             "cwd": str(project), "toolchains": {"python": r"\\server\share\python.exe"}})
     assert response.status_code == 400
     assert "UNC" in response.json()["detail"]
+
+
+def test_a_part_under_a_folder_with_only_a_makefile_is_listed(tmp_path):
+    (tmp_path / "Makefile").write_text("all:\n\techo\n")
+    (tmp_path / "svc" / "api").mkdir(parents=True)
+    (tmp_path / "svc" / "api" / "requirements.txt").write_text("flask\n")
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "package.json").write_text("{}")
+    ctx = resolve_context(tmp_path)
+    assert langdetect.find_subprojects(tmp_path) == ["svc/api", "web"]
+    assert ctx.scope(tmp_path / "svc" / "api" / "app.py").folder == "svc/api"
+
+
+def test_the_npm_init_stub_is_not_a_test_script(tmp_path):
+    from localm.plugins.coder.tools.shell import _detect_test
+    _python_with_tests(tmp_path)
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+    kind, command = _detect_test(tmp_path)
+    assert kind == "python" and "pytest" in command
+
+
+def test_a_gui_session_and_the_doctor_order_runners_by_the_language(tmp_path, monkeypatch):
+    from localm.plugins.coder.doctor import check_verify
+    from localm.plugins.coder.sessions import CoderSession
+    _fake_tools(monkeypatch, "mvn", "npm")
+    (tmp_path / "pom.xml").write_text("<project/>")
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}')
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.test.js").write_text("test('a', () => {});\n")
+    ctx = resolve_context(tmp_path, toolchains.settings_from_values(["java"]))
+    assert "npm" in str(CoderSession._detect_verify(tmp_path))
+    assert "mvn" in str(CoderSession._detect_verify(tmp_path, ctx))
+    assert "mvn" in check_verify(tmp_path, language_context=ctx).detail
+    (tmp_path / ".localcoder").mkdir()
+    (tmp_path / ".localcoder" / "config.toml").write_text('language = "java"\n')
+    assert "mvn" in check_verify(tmp_path).detail

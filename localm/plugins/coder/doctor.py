@@ -202,18 +202,35 @@ def _first_word(command) -> str:
     return words[0] if words else ""
 
 
+def _config_language_context(work_dir: Path):
+    """A language context from the project config's ``language`` entries only
+    (no toolchain is run), or None when the config cannot be read."""
+    try:
+        from .project_config import load_project_config
+        from .toolchains import LanguageSettings, resolve_context, settings_from_config
+        languages, _ = settings_from_config(load_project_config(work_dir))
+        return resolve_context(work_dir, LanguageSettings(config_languages=tuple(languages)))
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("doctor: no language settings from the project config (%s)", e)
+        return None
+
+
 def check_verify(work_dir: Path, verify_cmd=None, *,
-                 verify_off: bool = False) -> Check:
+                 verify_off: bool = False, language_context=None) -> Check:
     """Is there a verify command, and does its program resolve? ``verify_off``
-    reports a session that has verification turned off."""
+    reports a session that has verification turned off. *language_context* is
+    the session's (its language choice orders the runners); without one, the
+    project config's ``language`` entries are used."""
     from .verify import command_text, detect_verify_command, no_check_reason
     if verify_off:
         return Check("verify", INFO,
                      "verification is off for this session (/verify auto "
                      "turns it back on)")
-    command = verify_cmd or detect_verify_command(work_dir)
+    ctx = language_context if language_context is not None else _config_language_context(work_dir)
+    command = verify_cmd or detect_verify_command(work_dir, ctx)
     if not command:
-        reason = no_check_reason(work_dir)
+        reason = no_check_reason(work_dir, ctx)
         if reason:
             return Check("verify", WARN,
                          "this project has a pytest setup but no check can "
@@ -295,9 +312,11 @@ def check_mcp(work_dir: Path, trusted_servers: Optional[dict] = None) -> list[Ch
 def run_doctor(work_dir: Path, backend, *, verify_cmd=None,
                verify_off: bool = False, project_map=None,
                check_mcp_servers: bool = True,
-               trusted_mcp_servers: Optional[dict] = None) -> list[Check]:
+               trusted_mcp_servers: Optional[dict] = None,
+               language_context=None) -> list[Check]:
     """Run every check and return the results in a fixed order.
-    *trusted_mcp_servers* as for check_mcp."""
+    *trusted_mcp_servers* as for check_mcp; *language_context* as for
+    check_verify."""
     checks: list[Check] = []
     checks += _guard("model", lambda: check_model(backend))
     checks += _guard("tool-calls", lambda: check_tools(backend))
@@ -305,7 +324,8 @@ def run_doctor(work_dir: Path, backend, *, verify_cmd=None,
                      lambda: check_context(backend, work_dir, project_map))
     checks += _guard("git", lambda: check_git(work_dir))
     checks += _guard("verify", lambda: check_verify(work_dir, verify_cmd,
-                                                 verify_off=verify_off))
+                                                 verify_off=verify_off,
+                                                 language_context=language_context))
     checks += _guard("config", lambda: check_project_config(work_dir))
     if check_mcp_servers:
         checks += _guard("mcp", lambda: check_mcp(work_dir, trusted_mcp_servers))

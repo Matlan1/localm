@@ -633,6 +633,19 @@ _PARTS_DEPTH = 3
 _PARTS_LIMIT = 24
 
 
+def _project_file_between(folder: Path, top: Path) -> bool:
+    """True when *folder* or a folder above it, up to *top* (both included),
+    holds a project file (:func:`has_project_file`)."""
+    current = Path(os.path.abspath(folder))
+    stop = Path(os.path.abspath(top))
+    while True:
+        if has_project_file(current):
+            return True
+        if current == stop or current.parent == current:
+            return False
+        current = current.parent
+
+
 def find_subprojects(cwd: Path) -> list[str]:
     """The folders below *cwd* (at most ``_PARTS_DEPTH`` deep, at most
     ``_PARTS_LIMIT`` of them, skipping the folders the project map skips and
@@ -655,7 +668,7 @@ def find_subprojects(cwd: Path) -> list[str]:
                 continue
             path = Path(entry.path)
             if has_project_file(path) or (has_build_file(path)
-                                          and manifest_root(path.parent, root) is None):
+                                          and not _project_file_between(path.parent, root)):
                 found.append(path.relative_to(root).as_posix())
                 if len(found) >= _PARTS_LIMIT:
                     break

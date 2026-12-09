@@ -355,13 +355,13 @@ class CoderSession:
         verify_cmd = None
         if not restricted:
             verify_cmd = verify or (
-                self._detect_verify(cwd) if auto_verify else None)
+                self._detect_verify(cwd, language_context) if auto_verify else None)
         self.verify_cmd = verify_cmd
         self.verify_off = (not restricted and verify_cmd is None
                            and not verify and not auto_verify)
         self.verify_reason = (None if restricted or verify_cmd is not None
                               or self.verify_off
-                              else self._no_check_reason(cwd))
+                              else self._no_check_reason(cwd, language_context))
 
         # Every tool that runs project code keeps its confirmation even under
         # auto_approve. A RESTRICTED session never has those tools, so the set
@@ -417,13 +417,13 @@ class CoderSession:
         )
 
     @staticmethod
-    def _no_check_reason(cwd: Path):
-        """Why the project's check cannot run (see verify.no_check_reason), or
-        None. Best-effort like detection: a failure here is logged and leaves the
+    def _no_check_reason(cwd: Path, ctx=None):
+        """Why the project's check cannot run (see verify.no_check_reason, with
+        the session's language context *ctx*), or None. Best-effort like detection: a failure here is logged and leaves the
         session without a reason, never fails it."""
         try:
             from .verify import no_check_reason
-            return no_check_reason(cwd)
+            return no_check_reason(cwd, ctx)
         except Exception:                                      # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning(
@@ -432,13 +432,14 @@ class CoderSession:
             return None
 
     @staticmethod
-    def _detect_verify(cwd: Path):
-        """The project's obvious check, or None. Best-effort: a detection
+    def _detect_verify(cwd: Path, ctx=None):
+        """The project's obvious check (with the session's language context
+        *ctx*), or None. Best-effort: a detection
         failure means no oracle for this session, never a failed session, and is
         logged as a warning rather than swallowed."""
         try:
             from .verify import detect_verify_command
-            return detect_verify_command(cwd)
+            return detect_verify_command(cwd, ctx)
         except Exception:                                      # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning(
@@ -806,7 +807,7 @@ class CoderSession:
                 "A restricted session runs no commands, so it has no "
                 "verification check to set.")
         if detect:
-            new = self._detect_verify(self.cwd)
+            new = self._detect_verify(self.cwd, self.agent.language_context)
         elif command is None:
             new = None
         else:
@@ -815,7 +816,7 @@ class CoderSession:
         self.verify_cmd = new
         self.verify_off = new is None and not detect
         self.agent.verify_off = self.verify_off
-        self.verify_reason = (self._no_check_reason(self.cwd)
+        self.verify_reason = (self._no_check_reason(self.cwd, self.agent.language_context)
                               if new is None and detect else None)
         return new
 
