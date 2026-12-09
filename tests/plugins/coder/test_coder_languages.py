@@ -458,6 +458,18 @@ def test_settings_reach_a_sub_agent_in_its_own_folder(tmp_path):
     assert child.user_toolchains[("", "python")].path == ctx.user_toolchains[("", "python")].path
 
 
+def test_a_spawned_sub_agent_gets_the_parents_settings(tmp_path):
+    from types import SimpleNamespace
+
+    from localm.plugins.coder.tools.agents import _child_language_context
+    ctx = resolve_context(tmp_path, toolchains.settings_from_values("python@3.13"))
+    parent = SimpleNamespace(language_context=ctx, restricted=True)
+    child = _child_language_context(parent, tmp_path / "wt")
+    assert child.cwd == tmp_path / "wt" and child.restricted
+    assert child.settings == ctx.settings
+    assert _child_language_context(SimpleNamespace(), tmp_path) is None
+
+
 def test_a_settings_value_must_be_well_formed():
     with pytest.raises(ValueError, match="language=path"):
         toolchains.settings_from_values((), ["python"])
