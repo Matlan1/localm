@@ -1103,6 +1103,46 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
 # Most lines of an edited region shown after an edit.
 _EDITED_REGION_LIMIT = 40
 _SEARCH_REPLACE_NOTE_FILES = 5
+# Most joined lines named for one file by a search_replace.
+_JOINED_LINES_LIMIT = 5
+
+
+def _joined_lines(rx, replacement: str, text: str, new_text: str) -> list[tuple[int, str]]:
+    """``(line number, line text)`` in *new_text* of up to ``_JOINED_LINES_LIMIT``
+    lines where a match of *rx* in *text* that held a line break was replaced by
+    text holding fewer of them, so two lines of *text* became one. [] when
+    *new_text* has as many line breaks as *text*. Raises what
+    ``_run_model_regex`` raises."""
+    if new_text.count("\n") >= text.count("\n"):
+        return []
+    matches = _run_model_regex(lambda t, timeout: list(rx.finditer(t, timeout=timeout)), text)
+    new_lines = new_text.split("\n")
+    found: list[tuple[int, str]] = []
+    removed = 0
+    for m in matches:
+        gone = m.group(0).count("\n") - m.expand(replacement).count("\n")
+        if gone <= 0:
+            continue
+        number = text.count("\n", 0, m.start()) + 1 - removed
+        removed += gone
+        if 1 <= number <= len(new_lines) and all(n != number for n, _ in found):
+            found.append((number, new_lines[number - 1]))
+            if len(found) >= _JOINED_LINES_LIMIT:
+                break
+    return found
+
+
+def _joined_lines_note(rel, text: str, new_text: str, joined: list[tuple[int, str]]) -> str:
+    """The warning that a search_replace joined lines of *rel* (``_joined_lines``),
+    or "" when *joined* is empty."""
+    if not joined:
+        return ""
+    rows = "\n".join(f"  line {n}: `{_shorten_tail(line.strip())}`" for n, line in joined)
+    return (f"[line breaks] {rel}: this replacement joined lines "
+            f"({text.count(chr(10)) + 1} -> {new_text.count(chr(10)) + 1} lines). "
+            "These lines now hold text that was on two lines:\n" + rows + "\n"
+            "`\\s` and a negated class such as `[^x]` also match a line break. If the "
+            "lines were not meant to be joined, put the line breaks back.")
 
 
 def _changed_lines_note(rel, before: str, after: str) -> str:
@@ -2206,6 +2246,8 @@ def tool_search_replace(
     if _overlay is not None:
         candidates = sorted({*candidates, *_overlay.new_files(cwd, glob)})
     changes: list[tuple[Path, Path, str, int, bytes]] = []  # (abs, rel, new_text, count, old_bytes)
+    joins: list[str] = []       # warnings for files whose lines the replacement joined
+    joined_files: set[Path] = set()
     unreadable: list[str] = []  # files we could not read; a replacement may be left partial
     locked: list[str] = []      # matching files a restricted session may not change
     redirects: Optional[tuple[Path, ...]] = None
@@ -2260,6 +2302,7 @@ def tool_search_replace(
             if not matches:
                 continue
             new_text = _run_model_regex(rx.sub, replacement, text)
+            joined = _joined_lines(rx, replacement, text, new_text)
         except (_ModelRegexTooSlow, _ModelRegexTooExpensive) as e:
             # Abort before writing anything: changes is applied after this loop, so
             # returning here leaves the working tree untouched.
@@ -2286,6 +2329,10 @@ def tool_search_replace(
                 f"have a {cut}. Make `replacement` close every bracket, brace and "
                 "string it opens.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
+        note = _joined_lines_note(rel, text, new_text, joined)
+        if note:
+            joins.append(note)
+            joined_files.add(fp)
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
@@ -2349,13 +2396,14 @@ def tool_search_replace(
         for _, rel, _, n, _ in changes
     ]
     report = "\n".join(summary_lines)
+    joins_note = "".join("\n" + j for j in joins)
 
     if dry_run:
         # Same (path, old_bytes, new_text) shape as the real-apply return below, built
         # from the same matching pass, so a dry run reports the same file set an apply
         # would write.
         return ToolResult.success(
-            f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{locked_note}{oversized_note}{unreadable_note}",
+            f"[dry-run] Would replace {total} match(es) in {len(changes)} file(s):\n{report}{joins_note}{locked_note}{oversized_note}{unreadable_note}",
             summary=f"[dry-run] {total} replacement(s) in {len(changes)} file(s)",
             changes=[(str(rel), old_bytes, new_text)
                     for _, rel, new_text, _, old_bytes in changes],
@@ -2390,7 +2438,8 @@ def tool_search_replace(
     for fp, rel, new_text, _, old_bytes in changes:
         before = _EOL_RE.sub("\n", old_bytes.decode("utf-8", "replace"))
         edits.append((fp, before, new_text))
-        warn = _syntax_warning(fp, before, new_text, "edit", rel)
+        warn = _syntax_warning(fp, None if fp in joined_files else before,
+                               new_text, "edit", rel)
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:
@@ -2403,7 +2452,7 @@ def tool_search_replace(
         shown_notes.append(f"(the changed lines of {len(notes) - len(shown_notes)} "
                            "more file(s) are not shown; read them before editing)")
     output = (f"Replaced {total} match(es) in {len(changes)} file(s):\n{report}"
-              f"{locked_note}{oversized_note}{unreadable_note}")
+              f"{joins_note}{locked_note}{oversized_note}{unreadable_note}")
     if shown_notes:
         output += "\n" + "\n".join(shown_notes)
     summary = f"search_replace: {total} replacement(s) in {len(changes)} file(s)"
