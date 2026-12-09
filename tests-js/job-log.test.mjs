@@ -88,7 +88,7 @@ test("the Knowledge add streams many lines without writing the log per line",
         for (let i = 1; i <= 6000; i++) {
           onLine("[" + i + "/6000] reading f" + i + ".md...");
           onLine("indexed f" + i + ".md (1 chunk)");
-          onProgress({ type: "progress", done: i, total: 6000, unit: "files" });
+          if (onProgress) onProgress({ type: "progress", done: i, total: 6000, unit: "files" });
         }
         onLine("done: 6000 added, 0 updated, 0 unchanged, 0 skipped, 0 failed - 6000 chunks total");
         return { status: "done" };
