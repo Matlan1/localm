@@ -437,8 +437,8 @@ def test_interactive_parent_without_handler_reaches_its_terminal():
 
 
 def test_concurrent_children_never_prompt_at_the_same_time():
-    """Two children never prompt at the same time: one terminal, one question
-    at a time."""
+    """At a terminal two children never prompt at the same time: one
+    terminal, one question at a time."""
     overlap = []
     inside = []
     lock = threading.Lock()
@@ -452,7 +452,10 @@ def test_concurrent_children_never_prompt_at_the_same_time():
             inside.pop()
         return True
 
-    parent = DummyParent(Path("."), confirm_handler=slow_handler)
+    parent = DummyParent(Path("."))
+    parent.confirm_handler = None
+    parent._interactive = True
+    parent._confirm_tool = slow_handler
     handlers = [par._serialised_confirm_handler(parent, f"child{i}") for i in range(2)]
 
     threads = []
