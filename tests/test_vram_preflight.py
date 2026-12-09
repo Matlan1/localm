@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES
 from localm.inference.backends.gguf import GgufBackend
 
 
@@ -324,9 +325,10 @@ class TestCheckContextFitBudget:
 
     def test_kv_in_ram_is_charged_in_full(self, tmp_path):
         # The whole 8192-token KV (~0.74 GB) is charged when the live KV is in
-        # RAM: 0.5 GB of room holds the net growth but not the whole cache.
+        # RAM: 0.5 GB of room past the margin holds the net growth but not the
+        # whole cache.
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
-        room = (10 * self.GB, 10 * self.GB - 500_000_000)
+        room = (10 * self.GB, 10 * self.GB - VRAM_MARGIN_BYTES - 500_000_000)
         b._llm = SimpleNamespace(_offload_kqv=False)
         assert self._fits(b, room) is False
         b._llm = SimpleNamespace(_offload_kqv=True)
@@ -346,12 +348,13 @@ class TestCheckContextFitBudget:
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         with patch.object(GgufBackend, "_free_vram_bytes", return_value=4 * self.GB), \
              patch("localm.gpu_usage.process_vram_budget",
-                   return_value=(10 * self.GB, 9 * self.GB)), \
+                   return_value=(10 * self.GB, 9 * self.GB - VRAM_MARGIN_BYTES)), \
              caplog.at_level(logging.DEBUG, logger="localm"):
             b._check_context_fit(8192, current_ctx=4096)
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
-        assert f"free={4 * self.GB} budget={10 * self.GB} usage={9 * self.GB}" in line
+        usage = 9 * self.GB - VRAM_MARGIN_BYTES
+        assert f"free={4 * self.GB} budget={10 * self.GB} usage={usage}" in line
         assert line.endswith("-> KV in VRAM")
 
     def test_a_shrink_skips_the_budget_read_when_debug_is_off(self, tmp_path, caplog):

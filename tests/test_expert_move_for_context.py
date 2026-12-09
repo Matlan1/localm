@@ -97,6 +97,18 @@ def _usage(backend):
     return backend.live_context["vram_usage"]
 
 
+AHEAD = 24576 + hs._CONTEXT_GROW_STEP
+
+
+def _plan_floor(backend, window=AHEAD, budget=None, margin=None):
+    """The n_cpu_moe whose freed expert layers cover the KV growth of *window*
+    over the live 20480-token context, with *margin* free below *budget*."""
+    budget = backend.budget if budget is None else budget
+    margin = hs._EXPERT_MOVE_MARGIN if margin is None else margin
+    short = (window - 20480) * PER_TOKEN - (budget - _usage(backend)) + margin
+    return 29 + -(-short // LAYER)
+
+
 class TestThePlan:
     def test_a_window_within_the_budget_needs_no_move(self):
         backend = _MoeBackend(budget=20000 * MIB)
@@ -108,16 +120,14 @@ class TestThePlan:
         charge = (24576 - 20480) * PER_TOKEN
         backend.budget = _usage(backend) + charge + hs._EXPERT_MOVE_MARGIN // 2
         plan = hs.expert_move_plan(engine, 24000)
-        assert plan is not None and plan.floor == 29 + -(-(hs._EXPERT_MOVE_MARGIN // 2) // LAYER)
+        assert plan is not None and plan.floor == _plan_floor(backend)
 
     def test_a_window_past_the_budget_moves_the_fewest_layers_that_cover_it(self):
         backend = _MoeBackend()
         engine = _engine(backend)
         plan = hs.expert_move_plan(engine, 24000)
-        short = ((24576 - 20480) * PER_TOKEN - (backend.budget - _usage(backend))
-                 + hs._EXPERT_MOVE_MARGIN)
         assert plan.target == 24576
-        assert plan.floor == 29 + -(-short // LAYER)
+        assert plan.floor == _plan_floor(backend)
         assert plan.configured == 0
 
     def test_a_configured_n_cpu_moe_gets_no_floor_and_is_named(self):
@@ -134,9 +144,7 @@ class TestThePlan:
         assert hs.expert_move_plan(engine, 16000) is None
         backend.budget = 16200 * MIB
         plan = hs.expert_move_plan(engine, 24000)
-        short = ((24576 - 20480) * PER_TOKEN - (14200 * MIB - _usage(backend))
-                 + hs._EXPERT_MOVE_MARGIN)
-        assert plan is not None and plan.floor == 29 + -(-short // LAYER)
+        assert plan is not None and plan.floor == _plan_floor(backend, budget=14200 * MIB)
 
     def test_a_lower_budget_replaces_the_remembered_one(self):
         backend = _MoeBackend(budget=16200 * MIB)
@@ -149,7 +157,8 @@ class TestThePlan:
     def test_a_move_whose_experts_do_not_fit_ram_is_not_planned(self):
         backend = _MoeBackend()
         engine = _engine(backend)
-        floor = hs.expert_move_plan(engine, 24000).floor
+        floor = _plan_floor(backend, window=24576)
+        assert floor < _plan_floor(backend)
         held = 1024 * MIB + 29 * LAYER
         needed = 1024 * MIB + floor * LAYER
         backend.ram_available = needed + 2048 * MIB - held - 1
@@ -162,9 +171,7 @@ class TestThePlan:
         engine = _engine(backend)
         backend.vram_margin_reported = hs._EXPERT_MOVE_MARGIN + 3 * LAYER
         plan = hs.expert_move_plan(engine, 24000)
-        short = ((24576 - 20480) * PER_TOKEN - (backend.budget - _usage(backend))
-                 + backend.vram_margin_reported)
-        assert plan.floor == 29 + -(-short // LAYER)
+        assert plan.floor == _plan_floor(backend, margin=backend.vram_margin_reported)
 
     def test_no_report_of_the_budget_plans_nothing(self):
         class _NoBudget(_MoeBackend):
@@ -398,6 +405,7 @@ class TestTheWorkerReport:
         w = GgufWorker.__new__(GgufWorker)
         w.effective_gpu_layers = 99
         w.n_gpu_layers = 99
+        w.n_ctx_grow = 4096
         w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True)
         with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
              patch("localm.gpu_usage.process_vram_budget",
@@ -406,7 +414,8 @@ class TestTheWorkerReport:
         from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES
         assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
                         "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB,
-                        "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0}
+                        "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0, "ctx_grow": 4096,
+                        "vram_ctx": 20480, "vram_budget_low": 14200 * MIB}
 
     def test_no_budget_reading_leaves_the_budget_out(self):
         from types import SimpleNamespace
@@ -416,6 +425,7 @@ class TestTheWorkerReport:
         w = GgufWorker.__new__(GgufWorker)
         w.effective_gpu_layers = 99
         w.n_gpu_layers = 99
+        w.n_ctx_grow = 4096
         w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True)
         with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
              patch("localm.gpu_usage.process_vram_budget", return_value=None):

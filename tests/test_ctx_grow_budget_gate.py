@@ -146,7 +146,7 @@ class TestTheGate:
             b._check_context_fit(8192, current_ctx=4096, hint=False)
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
-        assert f"budget={10 * GB} lowest={10 * GB} usage={10 * GB} margin={MARGIN}" in line
+        assert f"budget={10 * GB} usage={10 * GB} lowest={10 * GB} margin={MARGIN}" in line
         assert line.endswith("-> KV in system RAM (past the video memory budget)")
 
 
