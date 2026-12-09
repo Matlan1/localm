@@ -2317,6 +2317,33 @@ def _wait_until(pred, timeout=10.0) -> bool:
     return pred()
 
 
+class _ReplyWatch(io.StringIO):
+    """A stdout that sets ``answered`` once the reply to request *mid* is written."""
+
+    def __init__(self, mid):
+        super().__init__()
+        self._mark = f'"id": {mid},'
+        self.answered = __import__("threading").Event()
+
+    def write(self, text):
+        n = super().write(text)
+        if self._mark in text:
+            self.answered.set()
+        return n
+
+
+class _OpenUntil:
+    """A stdin that yields *text* and stays open (a client still connected)
+    until *event* is set."""
+
+    def __init__(self, text, event):
+        self._text, self._event = text, event
+
+    def __iter__(self):
+        yield from io.StringIO(self._text)
+        assert self._event.wait(60), "the call was never answered"
+
+
 class TestRunCoderTaskInProcess:
     def test_tool_is_listed_when_the_coder_plugin_is_active(self, coder_env):
         server, _ = _coder_server(_scripted_engine_factory(["done"]))
@@ -2359,13 +2386,13 @@ class TestRunCoderTaskInProcess:
             params["_meta"] = meta
         req = json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
                           "params": params}) + "\n"
-        out = io.StringIO()
+        out = _ReplyWatch(5)
         with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
              patch("localm.plugins.coder.agent.make_audit_log"), \
              patch("localm.plugins.coder.agent.load_memory", return_value=""), \
              patch("localm.plugins.coder.agent.context._CALL_PROGRESS_INTERVAL_S", 0):
             MockPM.build.return_value.file_count.return_value = 0
-            server.run_stdio(stdin=io.StringIO(req), stdout=out)
+            server.run_stdio(stdin=_OpenUntil(req, out.answered), stdout=out)
         return [json.loads(line) for line in out.getvalue().splitlines()]
 
     def _char_engine_factory(self):

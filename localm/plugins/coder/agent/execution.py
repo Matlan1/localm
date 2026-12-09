@@ -1396,7 +1396,8 @@ class _ExecutionMixin:
                                     else None)):
                     if self.confirm_handler is not None:
                         approved = invoke_confirm(self.confirm_handler, call,
-                                                  agent=self._confirm_agent_label())
+                                                  agent=self._confirm_agent_label(),
+                                                  asker=self)
                     else:
                         approved = self._confirm_tool(call)
                 if consume_confirm_always() and approved and session_allowable:
@@ -1978,7 +1979,8 @@ class _ExecutionMixin:
             with offering_session_allow(False), requiring_exact_approval(True):
                 if self.confirm_handler is not None:
                     approved = invoke_confirm(self.confirm_handler, call,
-                                              agent=self._confirm_agent_label())
+                                              agent=self._confirm_agent_label(),
+                                              asker=self)
                 else:
                     approved = self._confirm_tool(call)
             consume_confirm_always()

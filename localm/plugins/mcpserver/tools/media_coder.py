@@ -685,6 +685,10 @@ def build(engines: EngineCache, coder_shell: bool = False,
         return text, not result.success
 
     def run_coder_task(args: dict) -> dict:
+        cancel = _srv.call_cancel_event()
+        if cancel is not None and cancel.is_set():
+            return _text_result("coder task cancelled by the caller before it started",
+                                is_error=True)
         run, error = _prepare_coder_run(args)
         if error is not None:
             return error
@@ -702,7 +706,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     f"still working: {_minutes(waited)} so far, {run.agent.turns} turns")
 
         try:
-            text, is_error = _execute(run, _srv.call_cancel_event(), _heartbeat)
+            text, is_error = _execute(run, cancel, _heartbeat)
         finally:
             call_open.clear()
         return _text_result(text, is_error=is_error)

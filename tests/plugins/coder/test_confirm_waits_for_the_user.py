@@ -150,3 +150,26 @@ def test_stopping_the_session_ends_a_pending_turn_limit_card(
         s.stop()
         t.join(5.0)
         assert not t.is_alive() and box["answer"] == STOP
+
+def test_a_sub_agent_card_asked_after_its_run_was_stopped_does_not_wait(
+        tmp_path, monkeypatch, default_config):
+    from localm.plugins.coder.confirm import invoke_confirm
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+
+        class _Child:
+            parent = s.agent
+
+            @property
+            def stop_pending(self):
+                return self.parent.stop_pending
+
+        s.stop()
+        box: dict = {}
+        t = threading.Thread(target=lambda: box.update(approved=invoke_confirm(
+            s._confirm, _call(), agent="helper", asker=_Child())), daemon=True)
+        t.start()
+        t.join(5.0)
+        assert not t.is_alive(), "a sub-agent card asked after the stop waits for an answer"
+        assert box["approved"] is False

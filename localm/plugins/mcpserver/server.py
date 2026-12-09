@@ -49,6 +49,7 @@ above.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import json
 import queue
@@ -1278,6 +1279,10 @@ def build_tools(engines: EngineCache, enable_images: bool = True,
 #  JSON-RPC dispatch
 # ---------------------------------------------------------------------------
 
+# Request ids cancelled before their call was handled that are remembered.
+_CANCELLED_AHEAD_MAX = 256
+
+
 class MCPStdioServer:
     """Dispatches MCP JSON-RPC messages to tool handlers.
 
@@ -1285,16 +1290,22 @@ class MCPStdioServer:
     integer gets a ``notifications/progress`` message, carrying the text as
     ``message``, for each new status its handler passes to
     ``report_progress`` while ``run_stdio`` serves it. A client's
-    ``notifications/cancelled`` for the request being handled sets that call's
-    ``call_cancel_event``; one for any other request is ignored."""
+    ``notifications/cancelled`` sets the ``call_cancel_event`` of the call it
+    names, at once while that call is handled, or when it starts if it is still
+    queued; the end of stdin sets it for the call being handled and every later
+    one."""
 
     def __init__(self, tools: dict[str, dict]) -> None:
         self.tools = tools
         self._out = None
         self._write_lock = threading.Lock()
-        # The request id of the tools/call being handled and its cancel event.
+        # The request id of the tools/call being handled and its cancel event;
+        # the ids of requests cancelled before they were handled; whether the
+        # client closed stdin. All guarded by _inflight_lock.
         self._inflight_lock = threading.Lock()
         self._inflight: Optional[tuple[Any, threading.Event]] = None
+        self._cancelled_ahead: collections.deque = collections.deque(maxlen=_CANCELLED_AHEAD_MAX)
+        self._client_gone = False
 
     def _write(self, msg: dict) -> None:
         with self._write_lock:
@@ -1381,6 +1392,10 @@ class MCPStdioServer:
             _call_cancel = cancel if self._out is not None else None
             with self._inflight_lock:
                 self._inflight = (mid, cancel)
+                if self._client_gone or mid in self._cancelled_ahead:
+                    cancel.set()
+                if mid in self._cancelled_ahead:
+                    self._cancelled_ahead.remove(mid)
             try:
                 result = spec["handler"](params.get("arguments", {}) or {})
             except LoadBusyError as e:
@@ -1411,26 +1426,41 @@ class MCPStdioServer:
 
     def _take_cancel(self, msg) -> bool:
         """When *msg* is a ``notifications/cancelled``, set the cancel event of
-        the call it names if that call is being handled, and return True.
-        Called on the stdin reader thread."""
+        the call it names if that call is being handled, else remember the id
+        so that call starts cancelled, and return True. Called on the stdin
+        reader thread."""
         if not isinstance(msg, dict) or msg.get("method") != "notifications/cancelled" \
                 or "id" in msg:
             return False
         params = msg.get("params")
         rid = params.get("requestId") if isinstance(params, dict) else None
+        if rid is None or isinstance(rid, bool) or not isinstance(rid, (str, int)):
+            return True
         with self._inflight_lock:
             inflight = self._inflight
-        if inflight is not None and rid is not None and not isinstance(rid, bool) \
-                and inflight[0] == rid:
-            _log(f"the client cancelled request {rid!r}")
-            inflight[1].set()
+            if inflight is not None and inflight[0] == rid:
+                inflight[1].set()
+            elif rid not in self._cancelled_ahead:
+                self._cancelled_ahead.append(rid)
+        _log(f"the client cancelled request {rid!r}")
         return True
+
+    def _client_closed(self) -> None:
+        """The client closed stdin (or it could not be read): cancel the call
+        being handled and every call handled after this. Called on the stdin
+        reader thread."""
+        with self._inflight_lock:
+            self._client_gone = True
+            if self._inflight is not None:
+                self._inflight[1].set()
 
     def run_stdio(self, stdin=None, stdout=None) -> None:
         """Blocking loop: read newline-delimited JSON until EOF. A reader thread
         takes the lines off *stdin*, so a cancellation reaches the call being
         handled while it runs; every other message is handled in order on the
-        calling thread. An error reading *stdin* is raised here."""
+        calling thread. The end of *stdin* (the client is gone) cancels the call
+        being handled and every call still queued, which are then answered in
+        order. An error reading *stdin* is raised here, after the same cancel."""
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         self._out = stdout
@@ -1459,8 +1489,10 @@ class MCPStdioServer:
                         continue
                     inbox.put(("message", msg))
             except BaseException as e:      # noqa: BLE001
+                self._client_closed()
                 inbox.put(("raise", e))
                 return
+            self._client_closed()
             inbox.put(("eof", None))
 
         threading.Thread(target=_read, name="mcp-stdin", daemon=True).start()

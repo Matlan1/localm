@@ -179,3 +179,41 @@ def test_the_server_stop_cancels_running_tasks(tmp_path, monkeypatch,
     finally:
         gate.set()
     assert f"Coder task {task_id}: cancelled" in status, status
+
+
+def test_the_client_closing_stdin_cancels_the_running_call(tmp_path, monkeypatch,
+                                                          no_project_scan):
+    import io
+    from localm.plugins.coder import runner as coder_runner
+    monkeypatch.setattr(coder_runner, "STOP_GRACE_SECONDS", 0.5)
+    gate = threading.Event()
+    factory = _scripted_engine_factory(["done"], gate=gate)
+    server, _ = _coder_server(factory)
+    call = json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                       "params": {"name": "run_coder_task",
+                                  "arguments": {"task": "t", "cwd": str(_project(tmp_path))}}})
+    out = io.StringIO()
+    worker = threading.Thread(target=server.run_stdio, args=(io.StringIO(call + "\n"), out),
+                              daemon=True)
+    try:
+        worker.start()
+        worker.join(20)
+        assert not worker.is_alive(), "the call ran on after the client closed stdin"
+    finally:
+        gate.set()
+    reply = json.loads(out.getvalue().splitlines()[-1])
+    assert "cancelled by the caller" in _text(reply["result"])
+
+
+def test_a_cancel_that_arrives_before_its_call_is_handled_still_applies(tmp_path):
+    server, engines = _coder_server(_scripted_engine_factory(["done"]))
+    server._out = object()
+    assert server._take_cancel({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                "params": {"requestId": 7}})
+    result = _call(server, "run_coder_task", {"task": "t", "cwd": str(_project(tmp_path))},
+                   mid=7)
+    assert result["isError"] is True
+    assert "cancelled by the caller before it started" in _text(result)
+    assert engines._engines["stub-model"].calls == []
+    again = _call(server, "coder_task_status", {}, mid=7)
+    assert again["isError"] is False

@@ -517,9 +517,12 @@ class CoderSession:
         or the configured coder_confirm_timeout (none by default) runs out.
         Returns False only when that timeout ran out; a stop or a close answers
         the card as rejected. A stop that came before the card was registered
-        is seen through ``closed``, or, when *own* (the session's own agent
-        asked), through the agent's pending stop."""
-        if self.closed or (own and self.agent.stop_pending):
+        is seen through ``closed`` or through the asking agent's pending stop:
+        the agent :func:`confirm.current_asker` names, else this session's own
+        agent when *own* (it asked)."""
+        from .confirm import current_asker
+        asker = current_asker() or (self.agent if own else None)
+        if self.closed or bool(getattr(asker, "stop_pending", False)):
             pending.approved = False
             pending.answered.set()
         answered = pending.answered.wait(timeout=_confirm_timeout())
