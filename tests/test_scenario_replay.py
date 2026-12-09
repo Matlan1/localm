@@ -2185,14 +2185,15 @@ def test_run_ends_a_process_its_command_started_detached(tmp_path):
             psutil.Process(child).kill()
 
 
-def test_user_places_leaves_this_process_environment_alone(tmp_path, monkeypatch):
-    replay = _replay()
+def test_user_places_leaves_this_process_environment_alone(tmp_path):
     import os
-    monkeypatch.delenv("LOCALM_HOME", raising=False)
-    monkeypatch.setattr(replay, "_LOCALM_HOME", [])
-    before = {k: os.environ.get(k) for k in ("TMP", "TEMP", "TMPDIR", "HF_HOME")}
-    places = replay.user_places()
-    assert {k: os.environ.get(k) for k in before} == before and len(places) >= 2
+    code = ("import os, sys; sys.path.insert(0, sys.argv[1]); import replay; "
+            "before = {k: os.environ.get(k) for k in ('TMP', 'TEMP', 'TMPDIR', 'HF_HOME')}; "
+            "places = replay.user_places(); "
+            "print({k: os.environ.get(k) for k in before} == before, 'localm.config' in sys.modules, len(places))")
+    env = {k: v for k, v in os.environ.items() if k != "LOCALM_HOME"}
+    r = subprocess.run([sys.executable, "-c", code, str(SCEN)], capture_output=True, text=True, env=env, timeout=300)
+    assert r.stdout.split()[-3:] == ["True", "False", "2"], (r.stdout, r.stderr[-2000:])
 
 
 def test_main_reports_a_setup_fault_as_exit_2(tmp_path, monkeypatch, capsys):

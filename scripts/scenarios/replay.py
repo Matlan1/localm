@@ -848,7 +848,6 @@ def _path_mark(path: Path, end: str = r"(?![\w.~$%@+-])") -> re.Pattern:
 def _collapse(text: str) -> str:
     """*text* with every `./` step and every `<name>/..` step removed, as a path resolves it (`.`
     and `..` are not names; inside quotes a name may hold spaces)."""
-    text = re.sub(r"(?<=[\\/])(?:\.[\\/]+)+", "", text)
     step = re.compile(r"(?<![^\\/\s\"':=])(?!\.\.?[\\/])[^\\/\s\"':=]+[\\/]+\.\.(?=[\\/]|$|[\s\"'])")
     quoted_step = re.compile(r"(?<![^\\/\"'])(?!\.\.?[\\/])[^\\/\"':=]+[\\/]+\.\.(?=[\\/]|[\"'])")
     while True:
