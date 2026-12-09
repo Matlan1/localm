@@ -198,3 +198,63 @@ def test_counting_failing_lines_stops_at_its_parse_budget(monkeypatch):
     monkeypatch.setattr(files, "_FAILING_LINES_PARSE_BUDGET", len(BROKEN) * 2)
     note = files._failing_lines_note(Path("game.py"), BROKEN, Path("game.py"))
     assert "the first 7 of at least 7 lines that do not parse" in note
+
+
+def test_a_search_replace_that_joins_lines_names_them(tmp_path):
+    (tmp_path / "j.py").write_text("x = self\ny = 1\nz = 2\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(self)\s+(\w)", r"\1.\2", glob="j.py").output
+    assert "[line breaks] j.py: this replacement joined lines (3 -> 2 lines)" in out
+    assert "line 1: `x = self.y = 1`" in out
+
+
+def test_a_search_replace_that_keeps_every_line_break_is_not_warned(tmp_path):
+    (tmp_path / "k.py").write_text("x = self y\nz = 2\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(self) (\w)", r"\1.\2", glob="k.py").output
+    assert "[line breaks]" not in out
+
+
+def test_a_dry_run_that_would_join_lines_says_so(tmp_path):
+    (tmp_path / "j.py").write_text("x = self\ny = 1\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(self)\s+(\w)", r"\1.\2", glob="j.py",
+                              dry_run=True).output
+    assert "[line breaks] j.py" in out
+    assert (tmp_path / "j.py").read_text(encoding="utf-8") == "x = self\ny = 1\n"
+
+
+def test_joined_lines_are_not_told_an_old_error_was_not_theirs(tmp_path):
+    (tmp_path / "j.py").write_text("a b\nx = self\nreturn_value = 1\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(self)\s+(\w)", r"\1.\2", glob="j.py").output
+    assert "[line breaks] j.py" in out and "[syntax check]" in out
+    assert "did not cause it" not in out
+
+
+def test_a_join_is_named_at_its_line_after_an_earlier_match_added_a_line(tmp_path):
+    (tmp_path / "j.py").write_text("a\n;b\nx = self\ny = 1\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(\n);|(?<=self)\n(?=y)", r"\1\1",
+                              glob="j.py").output
+    assert (tmp_path / "j.py").read_text(encoding="utf-8") == "a\n\nb\nx = selfy = 1\n"
+    assert "joined lines (4 -> 4 lines)" in out
+    assert "line 4: `x = selfy = 1`" in out
+
+
+def test_collapsing_blank_lines_or_deleting_a_line_joins_nothing(tmp_path):
+    (tmp_path / "c.py").write_text("x = self\n\n\ny = 1\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"(self)\s+(\w)", "\\1\n\\2", glob="c.py").output
+    assert "[line breaks]" not in out
+    (tmp_path / "d.py").write_text("import os\nimport sys\n", encoding="utf-8")
+    out = tool_search_replace(tmp_path, r"import os\n", "", glob="d.py").output
+    assert "[line breaks]" not in out
+
+
+def test_a_join_check_the_regex_budget_stops_is_reported_not_raised(monkeypatch):
+    import regex
+
+    from localm.plugins.coder.tools import files
+
+    def too_slow(*_a, **_k):
+        raise files._ModelRegexTooSlow("slow")
+
+    monkeypatch.setattr(files, "_run_model_regex", too_slow)
+    joined = files._joined_lines(regex.compile(r"x\s"), "", "x\ny\n", "y\n")
+    assert joined is None
+    assert "not checked for joined lines" in files._joined_lines_note("j.py", "", "", None)

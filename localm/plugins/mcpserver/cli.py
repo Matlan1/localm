@@ -96,7 +96,9 @@ def main(model, no_images, no_coder, no_memory, memory_write, coder_shell,
         # to stdout; the notes after it go to stderr.
         import os
 
-        server: dict = {"command": sys.executable, "args": ["-m", "localm", *args]}
+        from localm import selfcmd
+        command, *rest = selfcmd.argv(*args)
+        server: dict = {"command": command, "args": rest}
         if os.environ.get("LOCALM_HOME", "").strip():
             from pathlib import Path
 

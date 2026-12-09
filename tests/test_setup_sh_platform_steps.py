@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env
 from tests.test_setup_gpu_detect import (SETUP_SH, _bash, _function_body, _make_uname_stub,
                                          _mark_executable)
 
@@ -32,7 +33,8 @@ def _block(start: str, end: str) -> str:
 
 def _run(script: str, cwd: Path, env: dict | None = None) -> subprocess.CompletedProcess:
     result = subprocess.run([_bash(), "-c", "set -euo pipefail\n" + script],
-                            capture_output=True, text=True, cwd=cwd, env=env, timeout=20)
+                            capture_output=True, text=True, cwd=cwd, env=bash_env(env),
+                            timeout=20)
     assert result.returncode == 0, result.stderr
     return result
 

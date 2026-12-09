@@ -231,6 +231,19 @@ READ = {"type": "tool_call", "tool": "read_file", "args": {"path": "tic_tac_toe.
     ([READ, {"type": "tool_result", "tool": "patch_file", "ok": False,
              "summary": "Hunk 1 could not be applied - the file does not hold the lines the diff expects"},
       {"type": "final", "success": True}], False, "failed"),
+    ([{"agent": "w", "type": "tool_result", "tool": "read_file", "output": "def move(self, i):\n    pass"},
+      {"type": "tool_call", "tool": "edit_file", "args": {"path": "t.py", "old": "def move(self, i):", "new": "x"}},
+      {"type": "final", "success": True}], False, "never shown or written"),
+    ([{"type": "turn"}, {"type": "tool_result", "tool": "read_file", "output": "def move(self, i):\n    pass"},
+      {"agent": "w", "type": "turn"},
+      {"type": "tool_call", "tool": "edit_file", "args": {"path": "t.py", "old": "def move(self, i):", "new": "x"}},
+      {"type": "final", "success": True}], False, "never shown or written"),
+    ([{"agent": "w", "type": "tool_call", "tool": "edit_file",
+       "args": {"path": "tic_tac_toe.py", "old": "def invented(self):", "new": "def hidden(self):"}},
+      {"type": "tool_call", "tool": "edit_file", "args": {"path": "tic_tac_toe.py", "old": "def hidden(self):", "new": "x"}},
+      {"type": "final", "success": True}], True, "undetermined"),
+    ([{"agent": "w", "type": "tool_result", "tool": "edit_file", "ok": False, "summary": "String not found in file"},
+      {"type": "final", "success": True}], False, "failed"),
 ])
 def test_check_events(tmp_path, rows, ok, needle):
     app = app_with(tmp_path, GOOD)
@@ -1044,6 +1057,26 @@ def test_run_headless_leaves_no_process_behind(tmp_path, inherit, timeout):
     assert not alive
     assert took < 40
     assert r.returncode == (124 if inherit else 0)
+
+
+def test_tree_record_ends_what_a_child_that_already_exited_left_running(tmp_path):
+    import time
+    _headless = _headless_module()
+    pid_file = tmp_path / "gc.pid"
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    code = ("import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={hidden}); open(sys.argv[1], 'w').write(str(c.pid))")
+    env, mark = _headless.tree_mark(None)
+    started = time.time()
+    proc = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c", code, str(pid_file)], env=env,
+                            creationflags=hidden)
+    proc.wait(timeout=60)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    try:
+        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        assert any(f"({child})" in e for e in ended), ended
+    finally:
+        _headless.kill_tree(child)
 
 
 def test_repair_kept_reads_a_def_whose_string_starts_at_column_zero(tmp_path):

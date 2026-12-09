@@ -695,13 +695,17 @@ def _shell(cmd, **kw):
     return ToolCall(name="run_shell", args={"command": cmd}, raw="", start=0, end=0, **kw)
 
 
+# A read-only command that prints a.txt with a program every system has.
+_PRINT_A = "type a.txt" if os.name == "nt" else "cat a.txt"
+
+
 def test_read_only_command_runs_without_asking(tmp_path, monkeypatch):
     (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
     agent = _make_agent(tmp_path)
     prompts = []
     monkeypatch.setattr(display.console, "input",
                         lambda prompt="": prompts.append(prompt) or "n")
-    res = agent._execute_tool(_shell("cat a.txt"), interactive=True)
+    res = agent._execute_tool(_shell(_PRINT_A), interactive=True)
     assert res.ok and "hello" in res.output
     assert prompts == []
 
@@ -768,7 +772,7 @@ def test_gui_session_runs_read_only_without_a_card_and_says_so(tmp_path):
     asked, events = [], []
     agent.confirm_handler = lambda call: asked.append(call.name) or False
     agent.on_event = events.append
-    ok = agent._execute_tool(_shell("cat a.txt"), interactive=False)
+    ok = agent._execute_tool(_shell(_PRINT_A), interactive=False)
     denied = agent._execute_tool(_shell("mkdir out"), interactive=False)
     assert ok.ok and asked == ["run_shell"] and not denied.ok
     assert any("ran without asking" in str(e.get("text", "")) for e in events)

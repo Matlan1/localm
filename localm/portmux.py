@@ -320,8 +320,8 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
                                    in_container=in_container)
             return
         crash_dir = bugreport._crash_dir(home=None)
-        relaunch_argv = [sys.executable, "-m", "localm",
-                         *argv_with_port(sys.argv[1:], port)]
+        from localm import selfcmd
+        relaunch_argv = selfcmd.argv(*argv_with_port(sys.argv[1:], port))
         argv = [sys.executable, str(script),
                "--pid", str(os.getpid()),
                "--host", self_connect_host(host),

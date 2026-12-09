@@ -5,6 +5,7 @@
     python scripts/scenarios/s1_run.py --source <project folder> --model-file <model.gguf>
         --work <new empty folder> [--profile game|repair] [--repeat 1] [--mode privacy|full]
         [--limit 5400] [--runs 50] [--file tic_tac_toe.py] [--goal-max-iters 5]
+    python scripts/scenarios/s1_run.py --profile replay ...   (see replay.py)
 
 Setup, inside --work: a throwaway LOCALM_HOME in `home/` with debug and diagnostics on and the
 update and bug-report URLs empty; the coder plugin installed; --model-file registered in place
@@ -191,6 +192,11 @@ def _one_run(log, k: int, work: Path, args, env: dict, localm: list[str], py: st
 
 
 def main(argv: list[str] | None = None) -> int:
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--profile")
+    if pre.parse_known_args(argv)[0].profile == "replay":
+        import replay
+        return replay.main(argv)
     ap = argparse.ArgumentParser(description="Run scenario S1 end to end.")
     ap.add_argument("--source", required=True, type=Path)
     ap.add_argument("--model-file", required=True, type=Path)

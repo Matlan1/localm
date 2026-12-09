@@ -22,7 +22,6 @@ from __future__ import annotations
 import hashlib
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +29,7 @@ from pathlib import Path
 import pytest
 
 from localm import uv_tool
+from tests._bash import find_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -37,29 +37,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _needs_windows = pytest.mark.skipif(os.name != "nt", reason="the .bat setups run only on Windows")
 
 
-def _bash() -> str | None:
-    """A bash that shares this process's file system and keeps the PATH it is
-    given. On Windows that is Git for Windows' MSYS bash, ``<git>/usr/bin/bash.exe``:
-    never the WSL launcher, and never the ``<git>/bin/bash.exe`` shim, which puts
-    its own folders ahead of the PATH it is given. Found next to the bash on PATH, or
-    next to git when the bash on PATH is another one. None when there is none."""
-    found = shutil.which("bash")
-    if os.name != "nt":
-        return found
-    system_roots = tuple(os.path.normcase(os.environ[v]).rstrip("\\") + "\\"
-                         for v in ("SystemRoot", "windir") if os.environ.get(v))
-    candidates = []
-    for exe in (found, shutil.which("git")):
-        if exe and not os.path.normcase(exe).startswith(system_roots):
-            candidates += [Path(exe).parent.parent / "usr" / "bin" / "bash.exe",
-                           Path(exe).with_name("bash.exe")]
-    for bash in candidates:
-        if bash.is_file() and (bash.parent / "msys-2.0.dll").is_file():
-            return str(bash)
-    return None
-
-
-_BASH = _bash()
+_BASH = find_bash()
 _needs_bash = pytest.mark.skipif(
     _BASH is None, reason="needs a bash on this file system (on Windows, Git for Windows' bash)")
 

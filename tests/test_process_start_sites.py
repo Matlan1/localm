@@ -99,7 +99,7 @@ RECORDED = "localm/procs.py:start:Popen"
 STARTED = {
     "launcher.pyw": 1,
     "localm/media/comfy_client.py": 1,
-    "localm/media/koboldcpp/_proc.py": 3,
+    "localm/media/koboldcpp/_proc.py": 4,
     "localm/media/koboldcpp/runtime.py": 1,
     "localm/plugins/coder/background.py": 1,
     "localm/plugins/coder/mcp.py": 1,
@@ -267,7 +267,7 @@ def test_a_localm_child_is_started_as_localm():
             continue
         text = ast.unparse(fn if what != "Popen" or "." not in where
                            else _function(path, where.rsplit(".", 1)[0]))
-        assert "'-m', 'localm" in text, key
+        assert "'-m', 'localm" in text or "selfcmd.argv(" in text, key
 
 
 def test_a_program_of_the_user_is_opened_as_one():
