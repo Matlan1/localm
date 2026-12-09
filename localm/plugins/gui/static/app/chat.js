@@ -252,6 +252,7 @@ export function estimateTokens(text) {
 export function estimateConvTokens(conv) {
   let total = estimateTokens($("p-system").value || "");
   for (const m of conv.messages) {
+    if (m.refused) continue;
     total += estimateTokens(msgText(m)) + msgImages(m).length * 750 +
              msgAudioClips(m).length * 750;
   }
@@ -528,9 +529,10 @@ export async function compactConversation(conv, signal = null) {
   const budget = (chat.ctxMax && chat.ctxMax > 0) ? COMPACT_TARGET * chat.ctxMax : 0;
   let keepCount = 0, used = 0;
   for (let i = conv.messages.length - 1; i >= 0; i--) {
-    const t = estimateTokens(msgText(conv.messages[i])) +
-              msgImages(conv.messages[i]).length * 750 +
-              msgAudioClips(conv.messages[i]).length * 750;
+    const t = conv.messages[i].refused ? 0
+      : estimateTokens(msgText(conv.messages[i])) +
+        msgImages(conv.messages[i]).length * 750 +
+        msgAudioClips(conv.messages[i]).length * 750;
     const overBudget = budget > 0 ? (used + t > budget) : true;
     if (keepCount >= COMPACT_KEEP && overBudget) break;
     used += t;
@@ -3277,15 +3279,15 @@ export function markRefusedBy(conv, type, model, latestOnly = false) {
  *  that the server could not use, so no later request sends them
  *  (wireParts): all of them, or with *latestOnly* those of the turn just sent.
  *  The conversation keeps every part. Returns the number marked. */
-/** Mark the user messages at the end of *conv* (the turn just sent, with the
- *  attachments stored as their own rows) as refused by the server, keeping
- *  *detail* (why) on each. A refused message stays in the chat and is never
- *  sent again. Returns how many messages were marked. */
+/** Mark the user messages and tool events at the end of *conv* (the turn just
+ *  sent, with the attachments and web results stored as their own rows) as
+ *  refused by the server, keeping *detail* (why) on each. A refused row stays
+ *  in the chat and is never sent again. Returns how many rows were marked. */
 export function markLatestTurnRefused(conv, detail) {
   let n = 0;
   for (let i = conv.messages.length - 1; i >= 0; i--) {
     const m = conv.messages[i];
-    if (m.role !== "user" || isToolEvent(m) || m.refused) break;
+    if ((m.role !== "user" && !isToolEvent(m)) || m.refused) break;
     m.refused = detail || true;
     n += 1;
   }

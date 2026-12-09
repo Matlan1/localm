@@ -2371,7 +2371,7 @@ export async function rememberFact(fact) {
 export function memoryConversation(conv = currentConv()) {
   const rows = [];
   for (const m of (conv && conv.messages) || []) {
-    if (isToolEvent(m) || m.origin === "tool" || m.bridge) continue;
+    if (isToolEvent(m) || m.origin === "tool" || m.bridge || m.refused) continue;
     if (m.role === "user") {
       if (m.tag === "kb" || m.tag === "doc") continue;
       rows.push({ role: "user", content: msgText(m) });

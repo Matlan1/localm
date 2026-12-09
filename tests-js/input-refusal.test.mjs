@@ -131,3 +131,37 @@ test("a refused message is not used as the knowledge-search context", async () =
   ] };
   assert.equal(window.previousUserText(conv, "hi"), "what is a tokenizer");
 });
+
+test("a refused turn ending in a web result marks both, and neither is resent", async () => {
+  const { window, calls } = await setup("input-latest");
+  const conv = { id: "c1", title: "t", messages: [
+    { role: "user", content: "look it up" },
+    { role: "assistant", content: "Searching." },
+    { role: "user", content: "/search letters" },
+  ] };
+  runScript(window, `window.__ev = newToolEvent({ tool: "search", status: "done",
+    query: "letters", results: [{ title: "r", url: "https://example.com", snippet: "${RUN}" }] });`);
+  conv.messages.push(window.__ev);
+  activate(window, conv);
+  await window.runCompletion(conv);
+
+  assert.ok(conv.messages[3].refused, "the web result is marked");
+  assert.ok(conv.messages[2].refused, "and the user row before it");
+  assert.equal(conv.messages[1].refused, undefined, "the earlier reply is not");
+
+  conv.messages.push({ role: "user", content: "hi" });
+  await window.runCompletion(conv);
+  assert.equal(JSON.stringify(posted(calls).pop().body.messages).includes(RUN), false,
+    "the refused rows are not resent");
+});
+
+test("refused rows are left out of the memory pass and the token estimate", async () => {
+  const { window } = await setup("input-latest");
+  const plain = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
+  const withRefused = { id: "c2", title: "t", messages: [
+    { role: "user", content: RUN.repeat(40), refused: DETAIL },
+    { role: "user", content: "hi" },
+  ] };
+  assert.equal(JSON.stringify(window.memoryConversation(withRefused)).includes(RUN), false);
+  assert.equal(window.estimateConvTokens(withRefused), window.estimateConvTokens(plain));
+});
