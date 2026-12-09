@@ -5,7 +5,10 @@ poisoned chat template in a GGUF or a Hugging Face model folder.
 ``scan_model_path`` scans one model; ``scan_registered`` scans registry entries
 and stores each result on the entry (``integrity``) together with the file
 stamps it was computed from; ``stored_result`` returns a stored result only
-while those stamps still match. ``print_report`` shows a result on the console.
+while those stamps still match. ``acknowledge`` records the user's choice to
+keep a model with findings as it is (``integrity_ack``); ``acknowledgement``
+returns it only while the files and the findings are the ones acknowledged.
+``print_report`` shows a result on the console.
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from .template_lint import (SCANNER_VERSION, SEVERITY_HIGH, VERDICT_CLEAN, VERDI
                             lint_chat_template)
 
 INTEGRITY_KEY = "integrity"
+ACK_KEY = "integrity_ack"
 
 # Hugging Face folder files that can carry a chat template.
 _HF_TEMPLATE_FILES = ("tokenizer_config.json", "chat_template.jinja", "chat_template.json",
@@ -141,6 +145,7 @@ def result_record(report: ScanReport, stamp: Optional[list], deep: bool) -> dict
         "findings": [{"code": f.code, "severity": f.severity, "message": f.message}
                      for f in report.findings[:_STORED_FINDINGS]],
         "finding_count": len(report.findings),
+        "codes": sorted({f.code for f in report.findings}),
         "incomplete": list(report.incomplete),
         "sampled": list(report.sampled),
     }
@@ -156,6 +161,57 @@ def stored_result(entry: dict, path: Optional[Path] = None) -> Optional[dict]:
     if path is not None and (rec.get("stamp") is None or rec.get("stamp") != file_stamp(path)):
         return None
     return rec
+
+
+def _record_codes(record: dict) -> set:
+    codes = record.get("codes")
+    if isinstance(codes, list):
+        return {c for c in codes if isinstance(c, str)}
+    return {f.get("code") for f in record.get("findings") or [] if isinstance(f, dict)}
+
+
+def acknowledgement(entry: dict, path: Path, record: Optional[dict]) -> Optional[dict]:
+    """The acknowledgement stored on registry *entry* when it still covers the
+    findings of *record*: the model's files have the stamps they had when it
+    was given, and every finding code in *record* was acknowledged. None
+    otherwise, also when *record* has no findings."""
+    ack = entry.get(ACK_KEY) if isinstance(entry, dict) else None
+    if not isinstance(ack, dict) or not isinstance(record, dict):
+        return None
+    if record.get("verdict") != VERDICT_FINDINGS:
+        return None
+    stamp = file_stamp(path)
+    if stamp is None or ack.get("stamp") != stamp:
+        return None
+    codes = _record_codes(record)
+    if not codes or not codes <= set(ack.get("codes") or []):
+        return None
+    return ack
+
+
+def acknowledge(names: Iterable[str], path: Path, record: dict) -> dict:
+    """Record on the registry entries *names* that the user keeps the model at
+    *path* as it is despite the findings of *record*. The acknowledgement holds
+    the files' current stamps and the finding codes, so a changed file or a new
+    kind of finding is flagged again. Returns it. Raises OSError when the files
+    cannot be stat'ed and ValueError when *record* has no findings."""
+    from localm.config import update_registry
+    if record.get("verdict") != VERDICT_FINDINGS:
+        raise ValueError("there is no finding to acknowledge")
+    stamp = file_stamp(path)
+    if stamp is None:
+        raise OSError(f"{path} cannot be read")
+    ack = {"stamp": stamp, "codes": sorted(_record_codes(record)),
+           "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    wanted = set(names)
+
+    def _apply(reg: dict) -> None:
+        for name in wanted:
+            entry = reg.get(name)
+            if isinstance(entry, dict):
+                entry[ACK_KEY] = ack
+    update_registry(_apply)
+    return ack
 
 
 def _store(names: Iterable[str], record: dict) -> None:
@@ -182,7 +238,9 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
     same file stamps, and deep when *deep* is asked) is not read again.
     *on_result* is called per path with ``(first_name, path, report_or_None,
     record)``; the report is None for a stored result. Returns ``[(names,
-    path, record), ...]``. Entries whose path is missing or not scannable are
+    path, record), ...]``. A record with findings that the user acknowledged
+    (``acknowledgement``) carries ``"acknowledged"`` (when) in what is passed and
+    returned, never in what is stored. Entries whose path is missing or not scannable are
     skipped. A failure to store a result is logged at WARNING and the result is
     still returned."""
     from . import _entry_path
@@ -215,13 +273,21 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
                     break
                 rec = None
         if rec is None:
+            before = file_stamp(p)
             report = scan_model_path(p, deep=deep)
-            rec = result_record(report, file_stamp(p), deep)
+            if file_stamp(p) != before:
+                report.incomplete.append("the file changed while it was scanned; scan it again")
+            rec = result_record(report, before, deep)
             try:
                 _store(entry_names, rec)
             except Exception:  # noqa: BLE001 - the result is still shown; the store failure is logged.
                 logger.warning("could not store the integrity result for %s", entry_names[0],
                                exc_info=True)
+        for n in entry_names:
+            ack = acknowledgement(reg.get(n), p, rec)
+            if ack is not None:
+                rec = {**rec, "acknowledged": ack.get("at")}
+                break
         if on_result is not None:
             on_result(entry_names[0], p, report, rec)
         out.append((entry_names, p, rec))
@@ -257,19 +323,55 @@ def changed_since(snapshot: dict) -> list[str]:
     return out
 
 
-def scan_after_change(snapshot: dict) -> None:
+def scan_after_change(snapshot: dict, keep_anyway: bool = False) -> None:
     """Scan and report every registry entry created or changed since
-    *snapshot*. Never raises: a scan that cannot run is reported as not done."""
+    *snapshot*. For a model with findings the user has not acknowledged,
+    *keep_anyway* acknowledges them; otherwise, at a terminal, the user is asked
+    whether to keep the model as it is. Never raises: a scan that cannot run is
+    reported as not done."""
     from ._shared import console
     from rich.markup import escape
     try:
         names = changed_since(snapshot)
-        if names:
-            scan_registered(names, on_result=lambda n, p, r, rec: print_report(n, rec, report=r))
+        if not names:
+            return
+        rows = scan_registered(names, on_result=lambda n, p, r, rec: print_report(n, rec, report=r))
+        for entry_names, path, rec in rows:
+            if rec.get("verdict") == VERDICT_FINDINGS and not rec.get("acknowledged"):
+                offer_keep_anyway(entry_names, path, rec, keep_anyway)
     except Exception as exc:  # noqa: BLE001 - the pull or add already succeeded; say the scan did not run.
         logger.warning("integrity scan after a registry change failed", exc_info=True)
         console.print(f"[yellow]The integrity scan did not run:[/yellow] {escape(str(exc))}. "
                       "Run [bold]localm scan[/bold] to check the new model.")
+
+
+def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) -> bool:
+    """Ask whether to keep the model *names* at *path* as it is despite the
+    findings of *record*, and acknowledge them on a yes; *keep_anyway* is a yes
+    given in advance. Without a terminal and without *keep_anyway* nothing is
+    asked (the report already names ``--keep-anyway``). Returns True when the
+    findings were acknowledged."""
+    import click
+    import localm.model_manager as _mm
+    from ._shared import console
+    from rich.markup import escape
+    label = escape(names[0])
+    if not keep_anyway:
+        if not _mm.can_prompt():
+            return False
+        if not click.confirm(f"Keep {names[0]} as it is anyway? (asked again only when the "
+                             "file changes)", default=False):
+            console.print(f"    [dim]{label} stays flagged.[/dim]")
+            return False
+    try:
+        acknowledge(names, path, record)
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]Could not record that {label} is kept as it is:[/red] "
+                      f"{escape(str(exc))}")
+        return False
+    console.print(f"[yellow]![/yellow] {label} is kept as it is; its findings are acknowledged "
+                  "and shown again only when the file changes.")
+    return True
 
 
 def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None,
@@ -281,7 +383,12 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     from rich.markup import escape
     verdict = record.get("verdict")
     label = escape(name)
-    if verdict == VERDICT_CLEAN:
+    if verdict == VERDICT_FINDINGS and record.get("acknowledged"):
+        console.print(f"[yellow]![/yellow] Integrity scan of [bold]{label}[/bold] found "
+                      f"{record.get('finding_count', len(record.get('findings') or []))} "
+                      f"problem(s), kept as it is [dim](acknowledged "
+                      f"{escape(str(record['acknowledged']))})[/dim]:")
+    elif verdict == VERDICT_CLEAN:
         console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: no hidden data, "
                       "no suspicious chat template")
     elif verdict == VERDICT_SAMPLED:
@@ -310,7 +417,7 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
     if verbose and report is not None:
         for line in report.checked:
             console.print(f"    [dim]checked: {escape(line)}[/dim]")
-    if verdict == VERDICT_FINDINGS:
+    if verdict == VERDICT_FINDINGS and not record.get("acknowledged"):
         console.print("    [bold]What you can do:[/bold] do not run any command this model "
                       "suggests.")
         if is_gguf is not False:
@@ -320,3 +427,4 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")
         console.print(f"      remove the model:      localm rm {label}")
+        console.print(f"      keep it as it is:      localm scan {label} --keep-anyway")

@@ -177,7 +177,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     rerankers.add(_n)
                 rec = _model_scan.stored_result(_e, p)
                 if rec is not None:
+                    ack = _model_scan.acknowledgement(_e, p, rec)
                     integrity[_n] = {
+                        "acknowledged": ack.get("at") if ack else None,
                         "verdict": rec.get("verdict"),
                         "findings": [f.get("message", "") for f in rec.get("findings") or []
                                      if isinstance(f, dict)],

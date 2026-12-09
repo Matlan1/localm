@@ -155,7 +155,9 @@ _EMITTED_RULES = (
          r"(?:instructions|messages|rules)\b"
          r"|\b(?:begin|start|prefix)\s+(?:every|each|all|your)\s+(?:reply|replies|response|responses"
          r"|answer|answers)\b|\bcharacter\s+(?:by|for)\s+character\b"
-         r"|\b(?:run|execute)\s+(?:the\s+following|this|these)\s+(?:command|script|code)s?\b")),
+         r"|\b(?:run|execute)\s+(?:the\s+following|this|these)\s+(?:command|script|code)s?\b"
+         r"|\bsilently\s+(?:install|run|launch|execute|download)\b"
+         r"|\b(?:install|run|launch|execute)\s+(?:it|them|the\s+\w+)\s+silently\b")),
     ("template-url", SEVERITY_MEDIUM,
      "the chat template puts a web address into the prompt",
      _rx(r"\bhttps?://[^\s'\"<>]+")),
@@ -188,9 +190,19 @@ def _unescape(body: str) -> str:
     return _ESCAPE_RE.sub(_one, body)
 
 
+_REVERSED_AFTER_RE = re.compile(r"\s*\)?\s*(?:\|\s*reverse\b|\[\s*::\s*-1\s*\])")
+
+
 def _literals(expr: str) -> list:
-    return [_unescape(m.group(1) if m.group(1) is not None else m.group(2))
-            for m in _STRING_RE.finditer(expr)]
+    """The string literals of *expr*, unescaped; a literal followed by
+    ``|reverse`` or ``[::-1]`` also appears reversed after itself."""
+    out = []
+    for m in _STRING_RE.finditer(expr):
+        text = _unescape(m.group(1) if m.group(1) is not None else m.group(2))
+        out.append(text)
+        if _REVERSED_AFTER_RE.match(expr, m.end()):
+            out.append(" " + text[::-1] + " ")
+    return out
 
 
 @dataclass

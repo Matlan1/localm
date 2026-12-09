@@ -76,13 +76,17 @@ def honest_q8(n_blocks: int) -> bytes:
 
 def write_gguf(path: Path, tensors, *, template: str | None = None,
                alignment: int | None = None, data_start_fill: bytes = b"",
-               trailing: bytes = b"", tensor_padding_fill: bytes = b"") -> Path:
+               trailing: bytes = b"", tensor_padding_fill: bytes = b"",
+               extra_kvs: tuple = (), gap_after_first: int = 0) -> Path:
     """Write a GGUF v3 file. *tensors*: ``[(name, dims, ggml_type, data)]`` laid out
     contiguously, each padded to the alignment. *data_start_fill* is written at
     the start of the padding before the data section, *tensor_padding_fill* at the
-    start of the padding after the first tensor, *trailing* after the file's end."""
+    start of the padding after the first tensor, *trailing* after the file's end.
+    *extra_kvs* are raw KV entries appended to the metadata; *gap_after_first*
+    bytes (filled with 0x5A) sit between the first and second tensor, where no
+    tensor points."""
     align = alignment or 32
-    kvs = [_s("general.architecture") + struct.pack("<I", _STR) + _s("llama")]
+    kvs = [_s("general.architecture") + struct.pack("<I", _STR) + _s("llama"), *extra_kvs]
     if alignment is not None:
         kvs.append(_s("general.alignment") + struct.pack("<II", _U32, alignment))
     if template is not None:
@@ -90,11 +94,11 @@ def write_gguf(path: Path, tensors, *, template: str | None = None,
     infos = b""
     off = 0
     offsets = []
-    for name, dims, gtype, data in tensors:
+    for i, (name, dims, gtype, data) in enumerate(tensors):
         offsets.append(off)
         infos += _s(name) + struct.pack("<I", len(dims)) + struct.pack(f"<{len(dims)}Q", *dims)
         infos += struct.pack("<IQ", gtype, off)
-        off += len(data) + (-len(data) % align)
+        off += len(data) + (-len(data) % align) + (gap_after_first if i == 0 else 0)
     head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(kvs)) + b"".join(kvs) + infos
     pad = -len(head) % align
     assert len(data_start_fill) <= pad
@@ -105,6 +109,8 @@ def write_gguf(path: Path, tensors, *, template: str | None = None,
         fill = tensor_padding_fill if i == 0 else b""
         assert len(fill) <= tpad
         body += data + fill + b"\x00" * (tpad - len(fill))
+        if i == 0:
+            body += b"\x5a" * gap_after_first
     path.write_bytes(head + body + trailing)
     return path
 
@@ -430,3 +436,167 @@ def test_the_gui_model_list_carries_a_fresh_stored_result(tmp_path):
     assert rows["g"]["integrity"]["verdict"] == "findings"
     assert rows["g"]["integrity"]["findings"]
     assert "integrity" not in rows["h"]
+
+
+# ------------------------------------------------------------------ #
+#  Metadata payloads, unreferenced regions, reversed strings          #
+# ------------------------------------------------------------------ #
+
+def _u8_array_kv(key: str, data: bytes) -> bytes:
+    return _s(key) + struct.pack("<IIQ", 9, 0, len(data)) + data
+
+
+def test_a_program_in_a_metadata_value_is_found_and_dropped_by_the_sanitizer(tmp_path):
+    kv = _u8_array_kv("x.blob", b"MZ" + bytes(range(1, 255)) * 8)
+    src = write_gguf(tmp_path / "kv.gguf", basic_tensors(), extra_kvs=(kv,))
+    assert "gguf-metadata-payload" in codes(scan_gguf(src))
+    dst = tmp_path / "kv-clean.gguf"
+    write_gguf_sanitized(src, dst, chat_template=None, replace_template=False)
+    assert scan_gguf(dst, deep=True).verdict == "clean"
+
+
+def test_a_tokenizer_charsmap_is_not_a_metadata_finding(tmp_path):
+    kv = _u8_array_kv("tokenizer.ggml.precompiled_charsmap", b"\x00\xb4\x02\x00" + b"\x01" * 5000)
+    rep = scan_gguf(write_gguf(tmp_path / "t5.gguf", basic_tensors(), extra_kvs=(kv,)))
+    assert rep.verdict == "clean", rep.findings
+
+
+def test_data_between_tensors_where_no_tensor_points_is_found(tmp_path):
+    rep = scan_gguf(write_gguf(tmp_path / "gap.gguf", basic_tensors(), gap_after_first=4096))
+    assert "gguf-unreferenced-data" in codes(rep)
+
+
+def test_a_region_past_the_read_budget_is_sampled_not_clean(tmp_path, monkeypatch):
+    import localm.model_manager.gguf as g
+    p = tmp_path / "gap0.gguf"
+    write_gguf(p, basic_tensors(), gap_after_first=4096)
+    raw = bytearray(p.read_bytes())
+    start = raw.index(b"\x5a" * 4096)
+    raw[start:start + 4096] = bytes(4096)
+    raw[start + 3000] = 0x5A
+    p.write_bytes(bytes(raw))
+    monkeypatch.setattr(g, "_SCAN_PADDING_BUDGET", 1024)
+    rep = scan_gguf(p)
+    assert rep.verdict == "sampled" and any("between tensors" in s for s in rep.sampled)
+    assert "gguf-unreferenced-data" in codes(scan_gguf(p, deep=True))
+
+
+def test_a_reversed_string_in_a_template_is_found():
+    src = "{{ ('llehsrewop' | reverse | join) }} {{ 'gnirtsdaolnwod'[::-1] }}"
+    assert {"template-process", "template-download"} <= {f.code for f in lint_chat_template(src)}
+
+
+# ------------------------------------------------------------------ #
+#  Keep anyway: the user's acknowledgement                            #
+# ------------------------------------------------------------------ #
+
+def test_a_kept_model_stays_kept_and_a_changed_file_is_flagged_again(tmp_path):
+    from localm.config import load_registry
+    p = write_gguf(tmp_path / "k.gguf", basic_tensors(), trailing=b"MZ" + b"\x07" * 300)
+    _register("k", p)
+    (_names, _path, rec), = model_scan.scan_registered(["k"])
+    assert rec["verdict"] == "findings" and not rec.get("acknowledged")
+    model_scan.acknowledge(["k"], p, rec)
+    for use_stored in (True, False):
+        (_n, _p, again), = model_scan.scan_registered(["k"], use_stored=use_stored)
+        assert again["verdict"] == "findings" and again.get("acknowledged")
+    assert "acknowledged" not in load_registry()["k"]["integrity"]
+    write_gguf(p, basic_tensors(), trailing=b"MZ" + b"\x08" * 400)
+    (_n, _p, changed), = model_scan.scan_registered(["k"])
+    assert changed["verdict"] == "findings" and not changed.get("acknowledged")
+
+
+def test_a_new_kind_of_finding_is_flagged_even_on_a_kept_file(tmp_path):
+    p = write_gguf(tmp_path / "k2.gguf", basic_tensors(), trailing=b"MZ" + b"\x07" * 300)
+    _register("k2", p)
+    (_n, _p, rec), = model_scan.scan_registered(["k2"])
+    model_scan.acknowledge(["k2"], p, rec)
+    more = dict(rec, codes=sorted(set(rec["codes"]) | {"template-download"}))
+    from localm.config import load_registry
+    assert model_scan.acknowledgement(load_registry()["k2"], p, more) is None
+
+
+def test_scan_keep_anyway_flag_acknowledges_and_the_next_scan_passes(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from localm import cli as _cli
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    _register("ka", write_gguf(tmp_path / "ka.gguf", basic_tensors(), trailing=b"PK\x03\x04" * 9))
+    runner = CliRunner()
+    assert runner.invoke(_cli.main, ["scan", "ka"]).exit_code == 1
+    res = runner.invoke(_cli.main, ["scan", "ka", "--keep-anyway"])
+    assert res.exit_code == 0, res.output
+    res = runner.invoke(_cli.main, ["scan", "ka"])
+    assert res.exit_code == 0, res.output
+    assert "kept as it is" in res.output
+
+
+def test_pull_and_add_keep_anyway_acknowledge_without_asking(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+    from localm import cli as _cli
+    from localm.config import load_registry
+    import localm.model_manager.pull as pull
+    p1 = write_gguf(tmp_path / "pk.gguf", basic_tensors(), trailing=b"MZ" + b"\x01" * 50)
+    p2 = write_gguf(tmp_path / "ak.gguf", basic_tensors(), trailing=b"MZ" + b"\x02" * 50)
+    monkeypatch.setattr(pull, "_pull_model_unscanned",
+                        lambda *a, **k: (_register("pk", p1), True)[1])
+    assert pull.pull_model("owner/repo", keep_anyway=True) is True
+    monkeypatch.setattr(_cli, "add_local", lambda *a, **k: (_register("ak", p2), True)[1])
+    res = CliRunner().invoke(_cli.main, ["add", str(p2), "--keep-anyway"])
+    assert res.exit_code == 0, res.output
+    reg = load_registry()
+    for name, path in (("pk", p1), ("ak", p2)):
+        rec = model_scan.stored_result(reg[name], path)
+        assert model_scan.acknowledgement(reg[name], path, rec) is not None
+
+
+def test_pull_at_a_terminal_asks_and_a_no_keeps_it_flagged(tmp_path, monkeypatch):
+    import localm.model_manager as mm
+    import localm.model_manager.pull as pull
+    from localm.config import load_registry
+    p = write_gguf(tmp_path / "q.gguf", basic_tensors(), trailing=b"MZ" + b"\x01" * 50)
+    monkeypatch.setattr(pull, "_pull_model_unscanned", lambda *a, **k: (_register("q", p), True)[1])
+    monkeypatch.setattr(mm, "can_prompt", lambda: True)
+    asked = []
+    monkeypatch.setattr("click.confirm", lambda *a, **k: asked.append(a) or False)
+    assert pull.pull_model("owner/repo") is True
+    assert len(asked) == 1
+    assert model_scan.ACK_KEY not in load_registry()["q"]
+
+
+def test_doctor_shows_a_kept_model_as_kept_not_failed(tmp_path, capsys, monkeypatch):
+    from localm.cli import doctor as doc
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    p = write_gguf(tmp_path / "dk.gguf", basic_tensors(), template=TRIGGERED_ATTACK)
+    _register("dk", p)
+    (_n, _p, rec), = model_scan.scan_registered(["dk"])
+    model_scan.acknowledge(["dk"], p, rec)
+    doc._failures.clear()
+    doc._check_model_integrity()
+    out = capsys.readouterr().out
+    assert doc._failures == []
+    assert "kept as they are" in out and "no hidden data" not in out
+
+
+def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from localm.plugins.gui import attach_gui
+    p = write_gguf(tmp_path / "gk.gguf", basic_tensors(), trailing=b"MZ" + b"\x00" * 10)
+    _register("gk", p)
+    _register("gclean", write_gguf(tmp_path / "gclean.gguf", basic_tensors()))
+    model_scan.scan_registered()
+    app = FastAPI()
+    attach_gui(app, self_url="http://127.0.0.1:9/v1",
+               switch_model=lambda name: {"status": "loaded", "model": name},
+               active_model=lambda: "")
+    with TestClient(app) as client:
+        before = {m["name"]: m for m in client.get("/api/models").json()["models"]}
+        assert before["gk"]["integrity"]["acknowledged"] is None
+        assert client.post("/api/models/integrity/keep", json={"model": "gclean"}).status_code == 409
+        r = client.post("/api/models/integrity/keep", json={"model": "gk"})
+        assert r.status_code == 200, r.text
+        after = {m["name"]: m for m in client.get("/api/models").json()["models"]}
+    assert after["gk"]["integrity"]["verdict"] == "findings"
+    assert after["gk"]["integrity"]["acknowledged"]

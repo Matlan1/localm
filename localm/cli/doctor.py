@@ -928,7 +928,9 @@ def _check_model_integrity() -> None:
     """Scan every registered GGUF model and Hugging Face model folder for hidden
     data and a poisoned chat template (``model_scan.scan_registered``; a stored
     result whose files are unchanged is reused). A model with a finding is a
-    failure line, a scan that could not check everything a warning; models with
+    failure line naming how to inspect it and how to keep it as it is; a model
+    whose findings the user acknowledged is an information line, never counted
+    as clean; a scan that could not check everything is a warning; models with
     nothing found are summed up in one line."""
     from rich.markup import escape
     try:
@@ -942,11 +944,18 @@ def _check_model_integrity() -> None:
     for names, _path, rec in rows:
         label = escape(", ".join(names))
         verdict = rec.get("verdict")
-        if verdict == "findings":
+        if verdict == "findings" and rec.get("acknowledged"):
+            console.print(f"  {_HINT_SYM}  model {label}: {rec.get('finding_count', 1)} integrity "
+                          f"finding(s) kept as they are (acknowledged "
+                          f"{escape(str(rec['acknowledged']))}) [dim](localm scan "
+                          f"{escape(names[0])} shows them)[/dim]")
+        elif verdict == "findings":
             first = (rec.get("findings") or [{}])[0].get("message", "")
             _line(_FAIL_SYM, f"model {label}: the integrity scan found "
                              f"{rec.get('finding_count', 1)} problem(s): {escape(first)}")
-            console.print(f"       [dim]details and what to do: localm scan {escape(names[0])}[/dim]")
+            console.print(f"       [dim]details and what to do: localm scan {escape(names[0])}; "
+                          f"keep it as it is: localm scan {escape(names[0])} "
+                          "--keep-anyway[/dim]")
         elif verdict == "incomplete":
             why = "; ".join(rec.get("incomplete") or [])
             console.print(f"  {_WARN_SYM}  model {label}: the integrity scan could not check "

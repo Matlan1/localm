@@ -3471,12 +3471,16 @@ class GgufTensorInfo(NamedTuple):
 
 class GgufScanLayout(NamedTuple):
     """A GGUF header read for the integrity scan. ``kv_spans`` holds each KV
-    entry's ``(key, start, end)`` file offsets; ``alignment_ok`` is False when
-    ``general.alignment`` is present but not a usable u32 power of two."""
+    entry's ``(key, start, end)`` file offsets; ``kv_values`` holds ``(key,
+    size, head)`` for every string value and every array of fixed-width
+    elements (other than the chat templates): the value's byte size and its
+    first 8 data bytes. ``alignment_ok`` is False when ``general.alignment`` is
+    present but not a usable u32 power of two."""
     version: int
     alignment: int
     alignment_ok: bool
     kv_spans: tuple
+    kv_values: tuple
     templates: tuple
     tensors: tuple
     info_end: int
@@ -3514,6 +3518,7 @@ def _gguf_scan_layout(f) -> GgufScanLayout:
     alignment = _GGUF_DEFAULT_ALIGNMENT
     alignment_ok = True
     spans = []
+    values = []
     templates = []
     for _ in range(kv_count):
         start = f.tell()
@@ -3532,7 +3537,22 @@ def _gguf_scan_layout(f) -> GgufScanLayout:
         elif key.startswith(_CHAT_TEMPLATE_KEY_PREFIX) and vtype == _GGUF_TYPE_STRING:
             templates.append((key, _gguf_read_string_stream(f)))
         else:
+            value_start = f.tell()
+            head_at = None
+            if vtype == _GGUF_TYPE_STRING:
+                head_at = value_start + 8
+            elif vtype == _GGUF_TYPE_ARRAY:
+                (elem_type,) = struct.unpack("<I", f.read(4))
+                f.seek(value_start)
+                if elem_type != _GGUF_TYPE_STRING:
+                    head_at = value_start + 12
             _gguf_skip_value_stream(f, vtype)
+            if head_at is not None:
+                end = f.tell()
+                f.seek(head_at)
+                head = f.read(min(8, max(0, end - head_at)))
+                f.seek(end)
+                values.append((key, end - value_start, head))
         spans.append((key, start, f.tell()))
     tensors = []
     for _ in range(tensor_count):
@@ -3543,8 +3563,40 @@ def _gguf_scan_layout(f) -> GgufScanLayout:
         dims = struct.unpack(f"<{n_dims}Q", f.read(8 * n_dims)) if n_dims else ()
         ggml_type, offset = struct.unpack("<IQ", f.read(12))
         tensors.append(GgufTensorInfo(name, tuple(dims), ggml_type, offset))
-    return GgufScanLayout(version, alignment, alignment_ok, tuple(spans), tuple(templates),
-                          tuple(tensors), f.tell())
+    return GgufScanLayout(version, alignment, alignment_ok, tuple(spans), tuple(values),
+                          tuple(templates), tuple(tensors), f.tell())
+
+
+# File signatures that mark a metadata value as an embedded file.
+_KV_FILE_MAGIC = ((b"MZ", "a Windows program"), (b"PK\x03\x04", "a ZIP archive"),
+                  (b"\x7fELF", "a Linux program"), (b"\x1f\x8b", "gzip-compressed data"),
+                  (b"7z\xbc\xaf", "a 7-Zip archive"), (b"Rar!", "a RAR archive"))
+# Smallest metadata value checked for a file signature.
+_KV_MAGIC_MIN_BYTES = 64
+# A metadata value larger than this under a key outside _KV_LARGE_KEYS is
+# reported.
+_KV_LARGE_BYTES = 4 * 1024 * 1024
+_KV_LARGE_KEYS = frozenset({
+    "tokenizer.ggml.tokens", "tokenizer.ggml.merges", "tokenizer.ggml.token_type",
+    "tokenizer.ggml.scores", "tokenizer.ggml.precompiled_charsmap", "tokenizer.huggingface.json",
+})
+
+
+def gguf_suspicious_metadata(layout: GgufScanLayout) -> "dict[str, str]":
+    """``{key: reason}`` for the metadata values of *layout* that look like an
+    embedded file: a value of at least ``_KV_MAGIC_MIN_BYTES`` that starts with
+    a file signature, or one larger than ``_KV_LARGE_BYTES`` under a key outside
+    ``_KV_LARGE_KEYS``."""
+    out = {}
+    for key, size, head in layout.kv_values:
+        for magic, what in _KV_FILE_MAGIC:
+            if head.startswith(magic) and size >= _KV_MAGIC_MIN_BYTES:
+                out[key] = f"starts like {what}"
+                break
+        else:
+            if size > _KV_LARGE_BYTES and key not in _KV_LARGE_KEYS:
+                out[key] = f"holds {_fmt_bytes(size)}"
+    return out
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -3577,7 +3629,7 @@ def _q8_0_hidden_offsets(chunk: bytes) -> "list[int]":
     -128. A zero-scale block is listed when its scale is -0.0 with any non-zero
     quant, or when its quants are non-zero but break that rule."""
     n = len(chunk) // _Q8_0_BLOCK
-    if not n:
+    if not n or chunk.count(0) == len(chunk):
         return []
     span = n * _Q8_0_BLOCK
     lo = chunk[0:span:_Q8_0_BLOCK]
@@ -3693,6 +3745,11 @@ def scan_gguf(path: Path, deep: bool = False):
             for key, text in layout.templates:
                 report.findings.extend(lint_chat_template(text, key))
             report.checked.append(f"chat templates linted: {len(layout.templates)}")
+            for key, why in gguf_suspicious_metadata(layout).items():
+                report.findings.append(Finding(
+                    "gguf-metadata-payload", SEVERITY_HIGH,
+                    f"the metadata value {key!r} {why}; no loader needs it"))
+            report.checked.append(f"metadata values checked: {len(layout.kv_values)}")
             _scan_gguf_data(f, layout, file_size, deep, report,
                             Finding, SEVERITY_HIGH, SEVERITY_MEDIUM)
     except OSError as exc:
@@ -3775,7 +3832,7 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
     pad_total = sum(max(0, e - s) for s, e in padding)
     pad_nonzero = pad_read = 0
     pad_gaps_bad = 0
-    left = pad_total if budget is None else budget
+    left = pad_total + sum(e - s for s, e in holes) if budget is None else budget
     for s, e in padding:
         if e <= s or left <= 0:
             continue
@@ -3795,10 +3852,19 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
             f"alignment padding: read {_fmt_bytes(pad_read)} of {_fmt_bytes(pad_total)}")
     else:
         report.checked.append(f"alignment padding read in full ({_fmt_bytes(pad_total)})")
-    hole_nonzero = 0
+    hole_nonzero = hole_read = 0
+    hole_total = sum(e - s for s, e in holes)
     for s, e in holes:
-        nz, _rd = _read_nonzero(f, s, e, e - s if deep else _SCAN_PADDING_BUDGET)
+        if left <= 0:
+            break
+        nz, rd = _read_nonzero(f, s, e, left)
+        left -= rd
+        hole_read += rd
         hole_nonzero += nz
+    if hole_read < hole_total:
+        report.sampled.append(
+            f"unreferenced regions between tensors: read {_fmt_bytes(hole_read)} of "
+            f"{_fmt_bytes(hole_total)}")
     if hole_nonzero:
         report.findings.append(Finding(
             "gguf-unreferenced-data", HIGH,
@@ -3840,8 +3906,9 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
                          replace_template: bool) -> None:
     """Write a sanitized copy of the single-file GGUF *src* to *dst*: the same
     metadata and tensors with alignment 32, zero padding, nothing after the last
-    tensor, and every Q8_0 block with a zero scale stored as +0.0 with zero
-    quants (identical dequantized weights). With *replace_template*, every
+    tensor, no metadata value ``gguf_suspicious_metadata`` reports, and every
+    Q8_0 block with a zero scale stored as all zero bytes (identical dequantized
+    weights). With *replace_template*, every
     ``tokenizer.chat_template*`` entry is dropped and *chat_template*, when not
     None, is written as ``tokenizer.chat_template``.
 
@@ -3870,8 +3937,9 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
         out_align = _GGUF_DEFAULT_ALIGNMENT
         kvs = bytearray()
         kv_count = 0
+        dropped = gguf_suspicious_metadata(layout)
         for key, start, end in layout.kv_spans:
-            if key == "general.alignment":
+            if key == "general.alignment" or key in dropped:
                 continue
             if replace_template and key.startswith(_CHAT_TEMPLATE_KEY_PREFIX):
                 continue
@@ -3920,12 +3988,20 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
 
 
 def _q8_0_clear_hidden(chunk: bytes) -> bytes:
-    """*chunk* (whole Q8_0 blocks) with every block ``_q8_0_hidden_offsets``
-    lists set to all zero bytes; returns *chunk* itself when there is none."""
-    offsets = _q8_0_hidden_offsets(chunk)
-    if not offsets:
-        return chunk
-    buf = bytearray(chunk)
-    for b in offsets:
-        buf[b:b + _Q8_0_BLOCK] = bytes(_Q8_0_BLOCK)
-    return bytes(buf)
+    """*chunk* (whole Q8_0 blocks) with every block whose scale is +0.0 or -0.0
+    and whose quants are not all zero set to all zero bytes; returns *chunk*
+    itself when there is none."""
+    n = len(chunk) // _Q8_0_BLOCK
+    span = n * _Q8_0_BLOCK
+    lo = chunk[0:span:_Q8_0_BLOCK]
+    hi = chunk[1:span:_Q8_0_BLOCK]
+    buf = None
+    i = lo.find(0)
+    while i != -1:
+        b = i * _Q8_0_BLOCK
+        if not hi[i] & 0x7F and (hi[i] or chunk.count(0, b + 2, b + _Q8_0_BLOCK) != 32):
+            if buf is None:
+                buf = bytearray(chunk)
+            buf[b:b + _Q8_0_BLOCK] = bytes(_Q8_0_BLOCK)
+        i = lo.find(0, i + 1)
+    return chunk if buf is None else bytes(buf)

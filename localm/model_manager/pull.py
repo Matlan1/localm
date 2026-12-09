@@ -1074,6 +1074,7 @@ def pull_model(
     register: bool = True,
     type_is_hint: bool = False,
     allow_local: bool = True,
+    keep_anyway: bool = False,
 ) -> bool:
     """Download a model from HuggingFace or a URL, then scan it.
 
@@ -1081,15 +1082,29 @@ def pull_model(
     When *register* is True, every registry entry the pull created or changed
     is scanned for hidden data and a poisoned chat template and the result is
     shown and stored on the entry (``model_scan.scan_after_change``); a result
-    never changes what the pull returns."""
+    never changes what the pull returns. *keep_anyway* acknowledges findings
+    without asking; otherwise a terminal user is asked whether to keep a model
+    with findings as it is."""
     from . import model_scan
-    snapshot = model_scan.registry_snapshot() if register else None
+    snapshot = None
+    snapshot_error = None
+    if register:
+        try:
+            snapshot = model_scan.registry_snapshot()
+        except Exception as exc:  # noqa: BLE001 - the pull goes on; the missing scan is reported below.
+            snapshot_error = exc
+            logger.warning("could not read the registry before a pull", exc_info=True)
     ok = _pull_model_unscanned(
         model_spec, name, expected_sha256=expected_sha256, redownload=redownload,
         mmproj_spec=mmproj_spec, model_type=model_type, store=store, dest_dir=dest_dir,
         register=register, type_is_hint=type_is_hint, allow_local=allow_local)
     if snapshot is not None:
-        model_scan.scan_after_change(snapshot)
+        model_scan.scan_after_change(snapshot, keep_anyway=keep_anyway)
+    elif snapshot_error is not None:
+        from rich.markup import escape
+        console.print(f"[yellow]The integrity scan did not run:[/yellow] "
+                      f"{escape(str(snapshot_error))}. Run [bold]localm scan[/bold] to check "
+                      "the new model.")
     return ok
 
 

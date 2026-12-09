@@ -419,11 +419,16 @@ localm unload [MODEL] [--force] # free VRAM on the running server: all models, o
 localm scan                     # every registered model
 localm scan MODEL|PATH [--deep] [-v] [--json]
 localm scan MODEL --sanitize [--chat-template-file FILE | --drop-chat-template]
+localm scan MODEL --keep-anyway # keep a flagged model as it is
 ```
 
 A downloaded GGUF can carry more than weights: data after the last tensor, data in the alignment padding or behind zero-scale Q8_0 blocks, and a chat template that makes the model print a command for you to run or tells a tool-using agent to download and run a script. `localm scan` checks every GGUF part for those hiding places and lints every chat template (in the GGUF, or a Hugging Face folder's `tokenizer_config.json` and `chat_template.jinja`) for commands, downloads, file access, decompression and injected directives, including directives that only appear when a message contains a trigger phrase. It reads the file header, the padding and a sample of the Q8_0 data, never the whole file; `--deep` reads every Q8_0 block and all padding. It runs on its own after `localm pull` and `localm add`, and `localm doctor` reports every registered model.
 
-A scan that cannot check everything (for example a tensor type this localm does not know) says so and is never reported as clean. Exit code 1 means a finding or an incomplete scan. Nothing is changed unless you pass `--sanitize`, which writes `<name>.sanitized.gguf` beside the file: the same weights, nothing after the last tensor, zeroed padding, hidden Q8_0 data cleared. When the chat template is suspicious, the copy takes the reviewed template you pass with `--chat-template-file` (for example the original model's), or none with `--drop-chat-template`. Register the copy with `localm add` and remove the old entry with `localm rm`. See [Model safety](models.md#model-safety).
+A scan that cannot check everything (for example a tensor type this localm does not know) says so and is never reported as clean. Exit code 1 means a finding or an incomplete scan. Nothing is changed unless you pass `--sanitize`, which writes `<name>.sanitized.gguf` beside the file: the same weights, nothing after the last tensor, zeroed padding, hidden Q8_0 data cleared. When the chat template is suspicious, the copy takes the reviewed template you pass with `--chat-template-file` (for example the original model's), or none with `--drop-chat-template`. Register the copy with `localm add` and remove the old entry with `localm rm`.
+
+It is your file and your call: `--keep-anyway` keeps a flagged model as it is. The findings are then shown as kept (acknowledged), never as clean, and flagged again when the file changes or a new kind of finding appears. `localm pull` and `localm add` ask at a terminal whether to keep a flagged model as it is, and take `--keep-anyway` to answer yes without asking; the GUI's model list offers Keep anyway on the badge.
+
+The scan finds what known attacks use, not everything a determined author could hide: data behind zero-scale Q8_0 blocks is found when it does not look like real quantized weights (`--sanitize` clears every such block either way), and a template that builds its text with string filters other than `reverse` can avoid the lint. See [Model safety](models.md#model-safety).
 
 ---
 

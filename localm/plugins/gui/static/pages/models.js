@@ -1076,27 +1076,52 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
+// The stored integrity-scan result of a model row (row.integrity, present only
+// while it matches the model's files): a red "unsafe file" button when the scan
+// found a problem (a click offers Keep anyway), an amber "kept as is" badge once
+// the user kept it, an amber "scan incomplete" badge when it could not check
+// everything, none otherwise. The title lists what was found.
+function integrityBadgeFor(m) {
+  const res = m.integrity;
+  if (!res || (res.verdict !== "findings" && res.verdict !== "incomplete")) return null;
+  const found = res.verdict === "findings";
+  const lines = found ? (res.findings || []) : (res.incomplete || []);
+  if (found && res.acknowledged) {
+    const kept = el("span", "job-state st-warn", t("models.integrity.kept"));
+    kept.title = lines.join("\n") + "\n\n" + t("models.integrity.keptHint",
+      { name: m.name, when: res.acknowledged });
+    return kept;
+  }
+  if (!found) {
+    const partial = el("span", "job-state st-warn", t("models.integrity.incomplete"));
+    partial.title = lines.join("\n") + "\n\n" + t("models.integrity.incompleteHint", { name: m.name });
+    return partial;
+  }
+  const badge = el("button", "job-state st-error", t("models.integrity.findings"));
+  badge.type = "button";
+  badge.title = lines.join("\n") + "\n\n" + t("models.integrity.findingsHint", { name: m.name });
+  badge.onclick = async () => {
+    const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
+      lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
+      t("models.integrity.keepConfirm"));
+    if (!ok) return;
+    const r = await fetch("/api/models/integrity/keep", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return; }
+    toast(t("models.integrity.keptToast", { name: m.name }));
+    refreshModelsPage();
+  };
+  return badge;
+}
+
 /** The vision pill for a `vision` field, or null when there must be no pill.
  *
  *  Shared by the list row and the detail modal. Tests `=== true`, never
  *  truthiness: the server sends true, false, or no key at all, and the absent
  *  case means the model's files could not be inspected. false and absent both
  *  render nothing. */
-// The stored integrity-scan result of a model row (row.integrity, present only
-// while it matches the model's files): a red badge when the scan found a
-// problem, an amber one when it could not check everything, none otherwise.
-// The title lists what was found and how to act on it.
-function integrityBadgeFor(m) {
-  const res = m.integrity;
-  if (!res || (res.verdict !== "findings" && res.verdict !== "incomplete")) return null;
-  const found = res.verdict === "findings";
-  const badge = el("span", "job-state " + (found ? "st-error" : "st-warn"),
-    t(found ? "models.integrity.findings" : "models.integrity.incomplete"));
-  const lines = found ? (res.findings || []) : (res.incomplete || []);
-  badge.title = lines.join("\n") + "\n\n" + t(found ? "models.integrity.findingsHint"
-    : "models.integrity.incompleteHint", { name: m.name });
-  return badge;
-}
 
 function visionBadge(v) {
   if (v !== true) return null;
