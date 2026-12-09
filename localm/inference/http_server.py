@@ -9121,10 +9121,6 @@ async def grow_context_window(engine, tokens: int, *,
 # worker reports no larger learned margin.
 _EXPERT_MOVE_MARGIN = 0
 
-# The lowest Windows video memory budget a worker of each model file reported,
-# keyed by the backend's ``model_path``. Guarded by _vram_budget_low_lock.
-_vram_budget_low: dict = {}
-_vram_budget_low_lock = threading.Lock()
 
 
 # Seconds the last completed load of each model file took, keyed by the
@@ -9140,19 +9136,42 @@ _eviction_reloads: dict = {}
 _eviction_reloads_lock = threading.Lock()
 
 
-def _take_eviction_reload(engine) -> bool:
-    """Count one eviction reload for *engine*'s model file; False, without
-    counting, once it made ``_EVICTION_RELOADS_MAX``. True for a backend
+def _eviction_reloads_left(engine) -> bool:
+    """Whether *engine*'s model file made fewer than ``_EVICTION_RELOADS_MAX``
+    eviction reloads (:func:`_count_eviction_reload`). True for a backend
     without a ``model_path``."""
     key = getattr(getattr(engine, "_backend", None), "model_path", None)
     if not isinstance(key, str):
         return True
     with _eviction_reloads_lock:
-        made = _eviction_reloads.get(key, 0)
-        if made >= _EVICTION_RELOADS_MAX:
-            return False
-        _eviction_reloads[key] = made + 1
-        return True
+        return _eviction_reloads.get(key, 0) < _EVICTION_RELOADS_MAX
+
+
+def _count_eviction_reload(engine) -> None:
+    """Count one eviction reload that ran for *engine*'s model file."""
+    key = getattr(getattr(engine, "_backend", None), "model_path", None)
+    if isinstance(key, str):
+        with _eviction_reloads_lock:
+            _eviction_reloads[key] = _eviction_reloads.get(key, 0) + 1
+
+
+def _clear_eviction_reloads(engine) -> None:
+    """Forget the eviction reloads of *engine*'s model file once a reply
+    after the last one finished with nothing pushed out of VRAM: its backend
+    finished more replies (``replies_done``) than when that reload ended
+    (``eviction_reload_replies``), and ``live_context`` ``evicted`` is 0."""
+    mark = getattr(engine, "eviction_reload_replies", None)
+    backend = getattr(engine, "_backend", None)
+    done = getattr(backend, "replies_done", None)
+    live = getattr(engine, "live_context", None)
+    if not (isinstance(mark, int) and isinstance(done, int) and done > mark
+            and isinstance(live, dict) and live.get("evicted") == 0):
+        return
+    engine.eviction_reload_replies = None
+    key = getattr(backend, "model_path", None)
+    if isinstance(key, str):
+        with _eviction_reloads_lock:
+            _eviction_reloads.pop(key, None)
 
 
 def _record_load_seconds(engine, seconds: float) -> None:
@@ -9175,21 +9194,6 @@ def _last_load_seconds(engine) -> Optional[float]:
         return _load_seconds.get(key)
 
 
-def _planning_budget(backend, budget: int) -> int:
-    """The budget a move is planned against: the lowest of *budget* and every
-    budget a worker of *backend*'s model file reported before, which this call
-    records. *budget* itself when the backend has no ``model_path``."""
-    key = getattr(backend, "model_path", None)
-    if not isinstance(key, str):
-        return budget
-    with _vram_budget_low_lock:
-        low = _vram_budget_low.get(key)
-        if low is None or budget < low:
-            _vram_budget_low[key] = budget
-            return budget
-        return low
-
-
 class ExpertMove(NamedTuple):
     """What a request's context asks of a resident MoE model's expert
     placement (:func:`expert_move_plan`): the *target* window in tokens, and
@@ -9204,9 +9208,9 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     """How resident *engine* keeps the KV cache of a *tokens*-token context in
     VRAM within the Windows video memory budget its worker reported after its
     last load or reply (``Engine.live_context``: ``vram_budget``,
-    ``vram_usage``, ``kv_per_token``, ``n_ctx``, ``kv_in_vram``), or within
-    the lowest budget a worker of the same model file reported before
-    (:func:`_planning_budget`, which records this report's budget).
+    ``vram_usage``, ``kv_per_token``, ``n_ctx``, ``kv_in_vram``), once a
+    margin was learned for it (the report's ``vram_margin`` above 0); None
+    before that.
 
     The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
     most ``Engine.context_capacity``. Its charge is the KV growth over the
@@ -9234,7 +9238,10 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     backend = getattr(engine, "_backend", None)
     if backend is None:
         return None
-    budget = _planning_budget(backend, live["vram_budget"])
+    learned = live.get("vram_margin")
+    if not (isinstance(learned, int) and learned > 0):
+        return None
+    budget = live["vram_budget"]
     try:
         by_layer = backend._moe_expert_bytes_by_layer()
     except Exception as exc:
@@ -9254,8 +9261,7 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
                 else window * per_token)
     charge = charge_for(target)
     room = budget - live["vram_usage"]
-    learned = live.get("vram_margin")
-    margin = max(_EXPERT_MOVE_MARGIN, learned if isinstance(learned, int) else 0)
+    margin = max(_EXPERT_MOVE_MARGIN, learned)
     if charge <= 0 or charge <= room - margin:
         return None
     configured = int(getattr(backend, "n_cpu_moe", 0) or 0)
@@ -9341,9 +9347,16 @@ async def move_experts_for_context(engine, tokens: int, *,
     when the reload raises); the worker then keeps that context's KV cache in
     system RAM. A reload that raises loads *engine* again with its earlier
     placement, as :func:`grow_context_window` does. Logs the move and its
-    reload time at INFO."""
+    reload time at INFO.
+
+    The expert floor a move set (``Engine.reserve_experts``) is lowered back,
+    for later loads only, when the move did not bring the window within the
+    budget, and when a request needs at most half the window it was set for
+    (``moe_floor_window``, :func:`_lower_expert_floor`)."""
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol
+    _clear_eviction_reloads(engine)
+    _lower_expert_floor(engine, tokens)
     engine = await reload_after_eviction(engine, on_status=on_status)
     loop = asyncio.get_running_loop()
     plan = await loop.run_in_executor(None, expert_move_plan, engine, tokens)
@@ -9407,13 +9420,33 @@ async def move_experts_for_context(engine, tokens: int, *,
     again = await loop.run_in_executor(None, expert_move_plan, answering, tokens)
     if now < plan.floor or (again is not None and again.floor is not None):
         answering.expert_move_failed = plan.target
+        answering.reserve_experts(previous)
         _dbg.info("context: reloading '%s' with experts in system RAM did not bring a "
                   "%s-token window within its video memory budget; its KV cache goes to "
                   "system RAM", name, plan.target)
     else:
+        answering.moe_floor_window = plan.target
         _dbg.info("context: reloaded '%s' with the routed experts of %s layers in system "
                   "RAM in %.1f s", name, now, time.monotonic() - started)
     return answering
+
+
+def _lower_expert_floor(engine, tokens: int) -> None:
+    """Set *engine*'s expert floor back to 0 for later loads
+    (``Engine.reserve_experts``; the loaded placement stays) when *tokens* is
+    at most half the window a move set it for (``moe_floor_window``, then
+    cleared). Logs a lowering at INFO."""
+    window = getattr(engine, "moe_floor_window", None)
+    if not (isinstance(window, int) and tokens * 2 <= window):
+        return
+    engine.moe_floor_window = None
+    reserve = getattr(engine, "reserve_experts", None)
+    if callable(reserve):
+        reserve(0)
+        from localm.debuglog import logger as _dbg
+        _dbg.info("context: a request needs %s tokens, at most half the %s-token window "
+                  "the routed experts were moved for; the next load places them as before",
+                  tokens, window)
 
 
 async def reload_after_eviction(engine, *,
@@ -9429,9 +9462,12 @@ async def reload_after_eviction(engine, *,
     load holds in system RAM would not fit the RAM a reload has
     (:func:`_experts_fit_ram`, which then sets ``eviction_reload_failed``):
     such a reload would memory-map the model file, nor once its model file
-    was reloaded for an eviction ``_EVICTION_RELOADS_MAX`` times
-    (:func:`_take_eviction_reload`, logged at WARNING); both set
-    ``eviction_reload_failed``. Sends *on_status*
+    was reloaded for an eviction ``_EVICTION_RELOADS_MAX`` times without a
+    clean reply since (:func:`_eviction_reloads_left`, logged at WARNING);
+    both set ``eviction_reload_failed``. A reload that ran is counted
+    (:func:`_count_eviction_reload`), one refused with ``LoadBusyError`` is
+    not, and the engine keeps its backend's ``replies_done`` as
+    ``eviction_reload_replies``. Sends *on_status*
     ``protocol.evicted_reload_status``, with the time the model's last load
     took, before the reload, and not the reload's ``GROWING_CONTEXT_STATUS``.
     A reload that raises sets ``eviction_reload_failed`` on *engine* (it is
@@ -9451,7 +9487,7 @@ async def reload_after_eviction(engine, *,
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol
     evicted = engine.live_context["evicted"]
-    if not _take_eviction_reload(engine):
+    if not _eviction_reloads_left(engine):
         engine.eviction_reload_failed = True
         _dbg.warning("context: a context creation pushed %d MiB of '%s' out of VRAM, and it "
                      "was reloaded for that %d times already; not reloading it again, so "
@@ -9474,6 +9510,7 @@ async def reload_after_eviction(engine, *,
             return engine
         raise
     except Exception as exc:
+        _count_eviction_reload(engine)
         _dbg.warning("context: reloading '%s' after memory was pushed out of VRAM failed "
                      "(%s: %s); loading it again as before", name, type(exc).__name__,
                      getattr(exc, "detail", exc))
@@ -9484,12 +9521,16 @@ async def reload_after_eviction(engine, *,
         await switch_engine(name, None, preempt=False,
                             activate=was_active and _active_model_name in (None, name),
                             on_status=on_status)
+    else:
+        _count_eviction_reload(engine)
     answering = _engines.get(name)
     if answering is None or not answering.loaded:
         raise HTTPException(503, f"'{name}' could not be reloaded; retry the request.")
     if answering is not engine:
         _unpin(engine)
         _pin(answering)
+    answering.eviction_reload_replies = getattr(
+        getattr(answering, "_backend", None), "replies_done", 0)
     return answering
 
 

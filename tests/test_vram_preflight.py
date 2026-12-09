@@ -291,15 +291,17 @@ class TestCheckContextFit:
 
 
 class TestCheckContextFitBudget:
-    """GgufBackend._check_context_fit() keeps a growth's KV cache in VRAM only
-    while usage + charge stays within the Windows per-process video memory
-    budget (gpu_usage.process_vram_budget), charged as for free VRAM: the net
-    growth while the live KV is in VRAM, the whole target while it is in system
-    RAM. A shrink never reads the budget."""
+    """Once a margin was learned, GgufBackend._check_context_fit() keeps a
+    growth's KV cache in VRAM only while usage + charge stays that margin
+    within the Windows per-process video memory budget
+    (gpu_usage.process_vram_budget), charged as for free VRAM: the net growth
+    while the live KV is in VRAM, the whole target while it is in system RAM.
+    A shrink never reads the budget. The tests learn a 1-byte margin."""
 
     GB = 1024 ** 3
 
-    def _fits(self, b, budget, n_ctx=8192, current=4096):
+    def _fits(self, b, budget, n_ctx=8192, current=4096, margin=1):
+        b.vram_margin = margin
         with patch.object(GgufBackend, "_free_vram_bytes", return_value=4 * self.GB), \
              patch("localm.gpu_usage.process_vram_budget", return_value=budget):
             return b._check_context_fit(n_ctx, current, hint=False)
@@ -308,6 +310,10 @@ class TestCheckContextFitBudget:
         # Net growth 4096 -> 8192 at 90 KB/token is ~0.37 GB; 0.1 GB of room.
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
         assert self._fits(b, (10 * self.GB, 10 * self.GB - 100_000_000)) is False
+
+    def test_without_a_learned_margin_growth_past_the_budget_stays_in_vram(self, tmp_path):
+        b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)
+        assert self._fits(b, (9 * self.GB, 10 * self.GB), margin=None) is True
 
     def test_growth_within_the_budget_stays_in_vram(self, tmp_path):
         b = _backend(tmp_path, size_bytes=9_000_000_000, n_ctx=4096)

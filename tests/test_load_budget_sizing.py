@@ -1,30 +1,46 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A load is sized against the lowest Windows video memory budget known, the
-adapter's budget for this process or the lowest a worker of the model
-reported, less the margin the context gate keeps; the lowest budget is
-reported by the worker, kept by the backend and carried into a reload."""
+"""A load is sized against the Windows video memory budget read now less the
+margin learned for the model, and only once a margin was learned; the margin
+is kept per model file and GPU in vram_margins.json, recalled at load, capped
+at a quarter of the GPU's video memory, and learned from a worker that died
+before a reply."""
 
+import logging
+import sys
 from types import SimpleNamespace
 
+import pytest
+
 from localm import gpu_usage
+from localm.inference import vram_margins
+from localm.inference.backends.base import WorkerDiedError
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import _sizing as sizing
-from tests.test_gguf_worker import _worker
 
 GIB = 1024 ** 3
+MIB = 1024 ** 2
 _REAL_ADAPTER_BUDGET = gpu_usage.adapter_vram_budget
 
 
 def _backend(tmp_path, **kw):
     f = tmp_path / "m.gguf"
     f.write_bytes(b"\0" * 4096)
-    return GgufBackend(str(f), n_gpu_layers=99, n_ctx=4096, **kw)
+    kw.setdefault("n_gpu_layers", 99)
+    return GgufBackend(str(f), n_ctx=4096, **kw)
+
+
+def test_without_a_learned_margin_free_vram_is_left_as_master_sizes_it(tmp_path,
+                                                                     monkeypatch):
+    asked = []
+    monkeypatch.setattr(gpu_usage, "adapter_vram_budget",
+                        lambda total=None: asked.append(total) or 15 * GIB)
+    assert _backend(tmp_path)._free_within_budget(16 * GIB) == 16 * GIB
+    assert asked == []
 
 
 def test_free_vram_is_lowered_to_the_adapter_budget_less_a_learned_margin(tmp_path,
                                                                           monkeypatch):
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: 15 * GIB)
-    assert _backend(tmp_path)._free_within_budget(16 * GIB) == 15 * GIB
     b = _backend(tmp_path, vram_margin=GIB)
     assert b._free_within_budget(16 * GIB) == 14 * GIB
     assert b._free_within_budget(10 * GIB) == 10 * GIB
@@ -34,46 +50,39 @@ def test_the_margin_starts_at_zero():
     assert sizing.VRAM_MARGIN_BYTES == 0
 
 
-def test_a_lower_budget_a_worker_reported_and_a_learned_margin_lower_it_further(
-        tmp_path, monkeypatch):
-    monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: 15 * GIB)
-    b = _backend(tmp_path, vram_budget_low=13 * GIB, vram_margin=2 * GIB)
-    assert b._free_within_budget(16 * GIB) == 11 * GIB
+def test_sizing_reads_the_budget_now_not_a_lower_one_read_before(tmp_path, monkeypatch):
+    budgets = iter([13 * GIB, 15 * GIB])
+    monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: next(budgets))
+    b = _backend(tmp_path, vram_margin=GIB)
+    assert b._free_within_budget(16 * GIB) == 12 * GIB
+    assert b._free_within_budget(16 * GIB) == 14 * GIB
 
 
 def test_no_budget_known_leaves_free_vram(tmp_path):
-    assert _backend(tmp_path)._free_within_budget(16 * GIB) == 16 * GIB
+    assert _backend(tmp_path, vram_margin=GIB)._free_within_budget(16 * GIB) == 16 * GIB
 
 
 def test_the_auto_budget_sizes_against_the_lowered_reading(tmp_path, monkeypatch):
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: 15 * GIB)
-    b = _backend(tmp_path)
+    b = _backend(tmp_path, vram_margin=GIB)
     monkeypatch.setattr(b, "_split_free_total_bytes", lambda: (None, None, 1))
     monkeypatch.setattr(b, "_free_vram_bytes", lambda: 16 * GIB)
     monkeypatch.setattr(b, "_total_vram_bytes", lambda: 16 * GIB)
     monkeypatch.setattr(b, "_model_bytes", lambda: 0)
-    assert b._auto_gpu_layers_budget().free == 15 * GIB
+    assert b._auto_gpu_layers_budget().free == 14 * GIB
 
 
-def test_the_backend_keeps_the_lowest_budget_a_worker_reported(tmp_path):
-    b = _backend(tmp_path)
-    b._keep_vram_margin({"vram_budget_low": 14 * GIB})
-    b._keep_vram_margin({"vram_budget_low": 15 * GIB})
-    assert b._vram_budget_low == 14 * GIB
-
-
-def test_the_worker_starts_from_and_reports_the_lowest_budget():
-    w = _worker("m.gguf", vram_budget_low=13 * GIB)
-    assert w._lowest_vram_budget(14 * GIB) == 13 * GIB
+def test_the_worker_report_carries_no_lowest_budget():
+    from tests.test_gguf_worker import _worker
+    w = _worker("m.gguf")
     w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=4096, _offload_kqv=True,
                              memory_pushed_out=0, pushed_out_reading=None)
     w.effective_gpu_layers = 0
-    assert w.live_context["vram_budget_low"] == 13 * GIB
+    assert "vram_budget_low" not in w.live_context
 
 
-def test_a_reload_carries_the_lowest_budget(monkeypatch):
+def _reload_args(monkeypatch, backend):
     from localm.inference import engine as engine_mod
-
     seen = {}
 
     class _Built(Exception):
@@ -87,19 +96,17 @@ def test_a_reload_carries_the_lowest_budget(monkeypatch):
     e.model_path = "m.gguf"
     e._backend_args = {"n_ctx": 4096}
     e._backend_fresh = False
-    e._backend = SimpleNamespace(vram_margin=None, _vram_budget_low=13 * GIB)
-    try:
+    e._backend = backend
+    with pytest.raises(_Built):
         e._load_locked()
-    except _Built:
-        pass
-    assert seen["vram_budget_low"] == 13 * GIB
+    return seen
 
 
-def test_the_factory_hands_the_lowest_budget_to_a_gguf_backend(tmp_path):
-    from localm.inference.engine import create_backend
-    f = tmp_path / "m.gguf"
-    f.write_bytes(b"\0" * 4096)
-    assert create_backend(str(f), vram_budget_low=13 * GIB)._vram_budget_low == 13 * GIB
+def test_a_reload_carries_the_margin_only_when_no_gpu_is_named_to_keep_it(monkeypatch):
+    named = SimpleNamespace(vram_margin=GIB, _vram_gpu_name="Card")
+    assert "vram_margin" not in _reload_args(monkeypatch, named)
+    unnamed = SimpleNamespace(vram_margin=GIB, _vram_gpu_name=None)
+    assert _reload_args(monkeypatch, unnamed)["vram_margin"] == GIB
 
 
 def _adapters(monkeypatch, *readings):
@@ -138,7 +145,7 @@ def test_the_auto_budget_passes_the_device_total(tmp_path, monkeypatch):
     asked = []
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget",
                         lambda total=None: asked.append(total) or None)
-    b = _backend(tmp_path)
+    b = _backend(tmp_path, vram_margin=GIB)
     monkeypatch.setattr(b, "_split_free_total_bytes", lambda: (None, None, 1))
     monkeypatch.setattr(b, "_free_vram_bytes", lambda: 16 * GIB)
     monkeypatch.setattr(b, "_total_vram_bytes", lambda: 16 * GIB)
@@ -158,12 +165,7 @@ def _partial(b, held):
 def test_a_partial_offload_a_learned_margin_caused_names_the_margin(tmp_path):
     cause = _partial(_backend(tmp_path, vram_margin=int(1.5 * GIB)), int(1.5 * GIB))
     assert "keeps 1.5 GB free below the Windows video memory budget" in cause
-    assert "another program" not in cause
-
-
-def test_a_partial_offload_the_budget_caused_names_the_budget(tmp_path):
-    cause = _partial(_backend(tmp_path), GIB)
-    assert "the Windows video memory budget lets localm use 13.5 of 16.0 GB" in cause
+    assert "vram_margins.json" in cause and "resets it" in cause
     assert "another program" not in cause
 
 
@@ -181,10 +183,15 @@ def test_the_lowering_is_logged_at_info(tmp_path, monkeypatch, caplog):
             if r.levelno == logging.INFO and "keeps 1.50 GB free below" in r.getMessage()]
 
 
-def test_a_learned_margin_is_kept_and_recalled_per_model_file_and_gpu(tmp_path, monkeypatch):
-    from localm.inference import vram_margins
+def _gpu(monkeypatch, tmp_path, name="Card A", total=16 * GIB):
     monkeypatch.setattr(vram_margins, "margins_path", lambda: tmp_path / "vram_margins.json")
-    monkeypatch.setattr(gpu_usage, "adapter_name", lambda total=None: "Card A")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(gpu_usage, "adapter_name", lambda total=None: name)
+    monkeypatch.setattr(GgufBackend, "_total_vram_bytes", lambda self: total)
+
+
+def test_a_learned_margin_is_kept_and_recalled_per_model_file_and_gpu(tmp_path, monkeypatch):
+    _gpu(monkeypatch, tmp_path)
     b = _backend(tmp_path)
     b._recall_vram_margin()
     assert b.vram_margin is None
@@ -198,9 +205,256 @@ def test_a_learned_margin_is_kept_and_recalled_per_model_file_and_gpu(tmp_path, 
     assert other_gpu.vram_margin is None
 
 
+def test_a_recall_is_logged_at_info_with_the_file_and_how_to_reset(tmp_path, monkeypatch,
+                                                                   caplog):
+    _gpu(monkeypatch, tmp_path)
+    first = _backend(tmp_path)
+    first._recall_vram_margin()
+    first._keep_vram_margin({"vram_margin": 2 * GIB})
+    with caplog.at_level(logging.INFO, logger="localm"):
+        _backend(tmp_path)._recall_vram_margin()
+    lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO
+             and "learned when a context pushed it out of VRAM" in r.getMessage()]
+    assert lines and str(tmp_path / "vram_margins.json") in lines[0]
+    assert "delete that file to reset" in lines[0]
+
+
+def test_deleting_the_file_resets_a_loaded_backends_margin_at_its_next_load(tmp_path,
+                                                                            monkeypatch):
+    _gpu(monkeypatch, tmp_path)
+    b = _backend(tmp_path)
+    b._recall_vram_margin()
+    b._keep_vram_margin({"vram_margin": 2 * GIB})
+    (tmp_path / "vram_margins.json").unlink()
+    b._recall_vram_margin()
+    assert b.vram_margin is None
+
+
+def test_the_load_recalls_the_margin_before_it_sizes_the_layers(tmp_path, monkeypatch):
+    b = _backend(tmp_path)
+    order = []
+
+    class _Stop(Exception):
+        pass
+    monkeypatch.setattr(GgufBackend, "_recall_vram_margin",
+                        lambda self: order.append("recall"))
+
+    def _layers(self):
+        order.append("layers")
+        raise _Stop()
+    monkeypatch.setattr(GgufBackend, "_effective_gpu_layers", _layers)
+    monkeypatch.setattr(GgufBackend, "_check_adapters", lambda self: None)
+    monkeypatch.setattr(GgufBackend, "_set_parallel_copies", lambda self, n: None)
+    import localm.model_manager as mm
+    monkeypatch.setattr(mm, "gguf_is_mmproj", lambda p: False)
+    monkeypatch.setattr(mm, "gguf_adapter_chat_refusal", lambda p: None)
+    monkeypatch.setattr(mm, "gguf_pretokenizer", lambda p: None)
+    with pytest.raises(_Stop):
+        b.load()
+    assert order == ["recall", "layers"]
+
+
+@pytest.mark.parametrize("platform,layers", [("win32", 0), ("linux", 99)])
+def test_a_cpu_only_or_non_windows_load_reads_no_total_vram(tmp_path, monkeypatch,
+                                                            platform, layers):
+    monkeypatch.setattr(sys, "platform", platform)
+    probed = []
+    monkeypatch.setattr(GgufBackend, "_total_vram_bytes",
+                        lambda self: probed.append(1) or 16 * GIB)
+    b = _backend(tmp_path, n_gpu_layers=layers, vram_margin=GIB)
+    b._recall_vram_margin()
+    assert probed == [] and b.vram_margin == GIB
+
+
+def test_a_recalled_margin_is_capped_at_a_quarter_of_the_gpu_with_a_warning(tmp_path,
+                                                                             monkeypatch,
+                                                                             caplog):
+    _gpu(monkeypatch, tmp_path, total=16 * GIB)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"\0" * 4096)
+    vram_margins.remember(str(model), "Card A", 6 * GIB)
+    b = _backend(tmp_path)
+    with caplog.at_level(logging.INFO, logger="localm"):
+        b._recall_vram_margin()
+    assert b.vram_margin == 4 * GIB
+    assert [r for r in caplog.records if r.levelno == logging.WARNING
+            and "capped at 4.00 GB" in r.getMessage()]
+
+
+def test_a_learned_margin_is_capped_at_a_quarter_of_the_gpu(tmp_path, monkeypatch):
+    _gpu(monkeypatch, tmp_path, total=16 * GIB)
+    b = _backend(tmp_path)
+    b._recall_vram_margin()
+    b._keep_vram_margin({"vram_margin": 9 * GIB})
+    assert b.vram_margin == 4 * GIB
+    assert vram_margins.recall(b.model_path, "Card A") == 4 * GIB
+
+
+def test_the_worker_caps_what_it_learns(caplog):
+    from tests.test_gguf_worker import _worker
+    w = _worker("m.gguf", vram_margin_cap=4 * GIB)
+    w._llm = SimpleNamespace(pushed_out_events=1, pushed_out_last=9 * GIB)
+    w._last_vram_fit = None
+    with caplog.at_level(logging.INFO, logger="localm"):
+        assert w._vram_margin() == 4 * GIB
+    assert [r for r in caplog.records if r.levelno == logging.WARNING
+            and "capped at 4.00 GB" in r.getMessage()]
+
+
+def _died(tmp_path, monkeypatch, before_reply, **live):
+    _gpu(monkeypatch, tmp_path)
+    b = _backend(tmp_path)
+    b._recall_vram_margin()
+    b.effective_ctx_max = 32768
+    b.live_context = {"n_ctx": 8192, "kv_in_vram": True, "vram_budget": 14 * GIB,
+                      "vram_usage": 13 * GIB, "kv_per_token": 64 * 1024, "ctx_grow": 4096,
+                      **live}
+
+    class _Runner:
+        last_done = None
+
+        def chat_stream(self, **kw):
+            raise WorkerDiedError("Native inference fault", before_reply=before_reply)
+            yield ""
+
+        def shutdown(self, grace=0):
+            pass
+    b._runner = _Runner()
+    monkeypatch.setattr(b, "unload", lambda: setattr(b, "_runner", None))
+    with pytest.raises(WorkerDiedError):
+        list(b.chat_stream([{"role": "user", "content": "hi"}]))
+    return b
+
+
+def test_a_worker_that_dies_before_a_reply_raises_and_keeps_the_margin(tmp_path,
+                                                                        monkeypatch):
+    b = _died(tmp_path, monkeypatch, before_reply=True)
+    grow = 4096 * 64 * 1024
+    expected = sizing.learned_vram_margin(0, 14 * GIB, 13 * GIB + grow)
+    assert expected > 0
+    assert b.vram_margin == expected
+    assert vram_margins.recall(b.model_path, "Card A") == expected
+    restarted = _backend(tmp_path)
+    restarted._recall_vram_margin()
+    monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: 14 * GIB)
+    assert restarted._free_within_budget(16 * GIB) == 14 * GIB - expected
+    assert _backend(tmp_path)._free_within_budget(16 * GIB) == 16 * GIB
+
+
+@pytest.mark.parametrize("before_reply,live", [
+    (False, {}),
+    (True, {"kv_in_vram": False}),
+    (True, {"n_ctx": 32768}),
+    (True, {"vram_budget": None}),
+], ids=["mid-reply", "kv-in-ram", "window-at-its-ceiling", "no-budget-reading"])
+def test_a_death_no_grow_could_cause_teaches_no_margin(tmp_path, monkeypatch, before_reply,
+                                                       live):
+    b = _died(tmp_path, monkeypatch, before_reply, **live)
+    assert b.vram_margin is None
+    assert vram_margins.recall(b.model_path, "Card A") is None
+
+
+def test_a_death_whose_grow_passed_the_budget_learns_one_step(tmp_path, monkeypatch):
+    b = _died(tmp_path, monkeypatch, True, vram_usage=14 * GIB)
+    assert b.vram_margin == sizing.VRAM_MARGIN_STEP_BYTES
+
+
+def test_a_margin_the_file_could_not_keep_is_carried_into_the_reload(tmp_path, monkeypatch):
+    _gpu(monkeypatch, tmp_path)
+    monkeypatch.setattr(vram_margins, "remember", lambda *a: False)
+    b = _backend(tmp_path)
+    b._recall_vram_margin()
+    b._keep_vram_margin({"vram_margin": 2 * GIB})
+    assert b._vram_margin_saved is False
+    args = _reload_args(monkeypatch, b)
+    assert args["vram_margin"] == 2 * GIB
+    reloaded = _backend(tmp_path, vram_margin=args["vram_margin"])
+    reloaded._recall_vram_margin()
+    assert reloaded.vram_margin == 2 * GIB
+
+
+def test_a_kept_margin_is_not_carried_so_deleting_the_file_resets_it(tmp_path, monkeypatch):
+    _gpu(monkeypatch, tmp_path)
+    b = _backend(tmp_path)
+    b._recall_vram_margin()
+    b._keep_vram_margin({"vram_margin": 2 * GIB})
+    assert b._vram_margin_saved is True
+    assert "vram_margin" not in _reload_args(monkeypatch, b)
+
+
+def test_a_crash_log_names_the_capped_margin(tmp_path, monkeypatch, caplog):
+    with caplog.at_level(logging.INFO, logger="localm"):
+        b = _died(tmp_path, monkeypatch, True, vram_usage=4 * GIB)
+    assert b.vram_margin == 4 * GIB
+    assert [r for r in caplog.records if r.levelno == logging.WARNING
+            and "keeping 4.00 GB free below the budget" in r.getMessage()]
+
+
+def test_a_corrupt_file_is_kept_aside_with_a_warning_and_not_overwritten(tmp_path,
+                                                                         monkeypatch,
+                                                                         caplog):
+    path = tmp_path / "vram_margins.json"
+    monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"\0" * 4096)
+    bad = '{"Card|other.gguf|1": {"margin": 1},}'
+    path.write_text(bad, encoding="utf-8")
+    with caplog.at_level(logging.INFO, logger="localm"):
+        assert vram_margins.recall(str(model), "Card") is None
+    aside = list(tmp_path.glob("vram_margins.json.corrupt-*"))
+    assert len(aside) == 1 and aside[0].read_text(encoding="utf-8") == bad
+    assert not path.exists()
+    assert [r for r in caplog.records if r.levelno == logging.WARNING
+            and "not a valid margins file" in r.getMessage()]
+    assert vram_margins.remember(str(model), "Card", GIB) is True
+    assert vram_margins.recall(str(model), "Card") == GIB
+
+
+@pytest.mark.parametrize("text", ["[1, 2]", '"x"', "[" * 200000 + "]" * 200000],
+                         ids=["list", "string", "deep"])
+def test_a_file_that_is_not_an_object_is_kept_aside(tmp_path, monkeypatch, text):
+    path = tmp_path / "vram_margins.json"
+    monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
+    (tmp_path / "m.gguf").write_bytes(b"\0" * 4096)
+    path.write_text(text, encoding="utf-8")
+    assert vram_margins.recall(str(tmp_path / "m.gguf"), "Card") is None
+    assert len(list(tmp_path.glob("vram_margins.json.corrupt-*"))) == 1
+
+
+def test_an_unreadable_file_is_neither_applied_nor_overwritten(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "vram_margins.json"
+    monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"\0" * 4096)
+    path.write_text("{}", encoding="utf-8")
+    real = type(path).read_text
+
+    def _locked(self, *a, **k):
+        if self == path:
+            raise PermissionError("in use")
+        return real(self, *a, **k)
+    monkeypatch.setattr(type(path), "read_text", _locked)
+    with caplog.at_level(logging.INFO, logger="localm"):
+        assert vram_margins.remember(str(model), "Card", GIB) is False
+    assert [r for r in caplog.records if r.levelno == logging.WARNING
+            and "could not be read" in r.getMessage()]
+
+
+@pytest.mark.parametrize("margin", [True, -5, "1", None])
+def test_a_hand_edited_margin_that_is_not_a_positive_int_is_ignored(tmp_path, monkeypatch,
+                                                                    margin):
+    import json
+    path = tmp_path / "vram_margins.json"
+    monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"\0" * 4096)
+    key = vram_margins.margin_key(str(model), "Card")
+    path.write_text(json.dumps({key: {"margin": margin}}), encoding="utf-8")
+    assert vram_margins.recall(str(model), "Card") is None
+
+
 def test_a_smaller_margin_does_not_replace_a_kept_one_and_deleting_the_file_resets(tmp_path,
                                                                                     monkeypatch):
-    from localm.inference import vram_margins
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     model = tmp_path / "m.gguf"
@@ -213,7 +467,6 @@ def test_a_smaller_margin_does_not_replace_a_kept_one_and_deleting_the_file_rese
 
 
 def test_no_gpu_name_keeps_nothing(tmp_path, monkeypatch):
-    from localm.inference import vram_margins
     path = tmp_path / "vram_margins.json"
     monkeypatch.setattr(vram_margins, "margins_path", lambda: path)
     assert vram_margins.remember(str(tmp_path / "m.gguf"), None, GIB) is False

@@ -295,7 +295,6 @@ def create_backend(
     ctx_reserve: Optional[int] = None,
     moe_cpu_floor: Optional[int] = None,
     vram_margin: Optional[int] = None,
-    vram_budget_low: Optional[int] = None,
 ) -> BaseBackend:
     """
     Return the appropriate backend for the given model path, without loading it.
@@ -323,9 +322,6 @@ def create_backend(
     vram_margin:  the margin below the Windows video memory budget a GGUF
                   backend starts from (``GgufBackend.vram_margin``); None for
                   the default.
-    vram_budget_low: the lowest Windows video memory budget a GGUF backend
-                  sizes its loads against until a lower one is read; None
-                  for none known.
     """
     cfg = load_config()
 
@@ -376,7 +372,6 @@ def create_backend(
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
             moe_cpu_floor=int(moe_cpu_floor or 0),
             vram_margin=vram_margin,
-            vram_budget_low=vram_budget_low,
         )
 
     raise ValueError(
@@ -540,6 +535,8 @@ class Engine:
         self.moe_set_said = 0
         self.expert_move_failed: Optional[int] = None
         self.eviction_reload_failed = False
+        self.eviction_reload_replies: Optional[int] = None
+        self.moe_floor_window: Optional[int] = None
         # Set True by an unload/eviction path for the duration of the native
         # free, so get_engine()/switch_engine()'s fast paths refuse to hand this
         # engine back, and so refuse to let a request pin it, while it is being
@@ -612,14 +609,15 @@ class Engine:
         if args is not None and not getattr(self, "_backend_fresh", True):
             # A reload builds a new backend: config-read settings take their
             # current values, the explicit arguments are kept, and so is the
-            # margin below the video memory budget the old one learned and
-            # the lowest budget it read.
+            # margin below the video memory budget the old one learned when
+            # vram_margins does not hold it.
             margin = getattr(self._backend, "vram_margin", None)
-            if isinstance(margin, int):
+            if isinstance(margin, int) and not (
+                    getattr(self._backend, "_vram_gpu_name", None)
+                    and getattr(self._backend, "_vram_margin_saved", True)):
                 args["vram_margin"] = margin
-            low = getattr(self._backend, "_vram_budget_low", None)
-            if isinstance(low, int):
-                args["vram_budget_low"] = low
+            else:
+                args.pop("vram_margin", None)
             self._backend = create_backend(self.model_path, **args)
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)

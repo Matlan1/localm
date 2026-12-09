@@ -1324,7 +1324,9 @@ class ModelRunner:
                                     f"{opening} (worker exit "
                                     f"{self._exit_reason()}).{clause} The model has "
                                     "been unloaded and will reload on the next "
-                                    "request." + detail
+                                    "request." + detail,
+                                    before_reply=(awaiting_first
+                                                  or self._last_crash_phase == "context"),
                                 ) from e
                             if time.monotonic() > deadline:
                                 self.shutdown(grace=0)
@@ -1560,7 +1562,9 @@ class ModelRunner:
                             raise WorkerDiedError(
                                 f"{opening} (worker exit {self._exit_reason()}).{clause} "
                                 "The model has been unloaded and will reload on the next "
-                                "request." + detail) from e
+                                "request." + detail,
+                                before_reply=(awaiting_first
+                                              or self._last_crash_phase == "context")) from e
                         if time.monotonic() > deadline:
                             self.shutdown(grace=0)
                             if awaiting_first:

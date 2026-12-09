@@ -5,7 +5,9 @@ A context creation that pushed a model's memory out of VRAM on Windows raises
 the margin that model keeps free below the Windows video memory budget
 (``GgufWorker._vram_margin``). The largest margin learned for a model file on a
 GPU is kept in ``<data dir>/vram_margins.json`` and applied to later loads of
-that file on that GPU. Deleting the file resets every learned margin.
+that file on that GPU. Deleting the file resets every learned margin from the
+next load of each model. A file that cannot be parsed is kept aside as
+``vram_margins.json.corrupt-<time>`` (logged at WARNING) and not overwritten.
 
 The file holds one entry per model file and GPU: the GPU's name, the model
 file's name and size, the margin in bytes and when it was learned. It holds no
@@ -41,12 +43,37 @@ def margin_key(model_path: str, gpu: str) -> Optional[str]:
     return f"{gpu}|{os.path.basename(model_path)}|{size}"
 
 
-def _read(path: Path) -> dict:
+def _read(path: Path) -> Optional[dict]:
+    """The entries in *path*: {} when it does not exist; None when it could
+    not be read (logged at WARNING). A file whose text is not a JSON object is
+    renamed to ``<name>.corrupt-<time>`` and read as {} (logged at WARNING;
+    when the rename fails, None). Caller holds ``_lock``."""
+    from localm.debuglog import logger
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except OSError as exc:
+        logger.warning("vram margins: %s could not be read (%s); learned margins are not "
+                       "applied or kept until it can be", path, exc)
+        return None
+    try:
+        data = json.loads(text)
+    except (ValueError, RecursionError):
+        data = None
+    if isinstance(data, dict):
+        return data
+    aside = path.with_name(f"{path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}")
+    try:
+        path.rename(aside)
+    except OSError as exc:
+        logger.warning("vram margins: %s is not a valid margins file and could not be "
+                       "moved aside (%s); learned margins are not applied or kept until "
+                       "it is fixed or deleted", path, exc)
+        return None
+    logger.warning("vram margins: %s was not a valid margins file; it is kept as %s and "
+                   "learned margins start over", path, aside)
+    return {}
 
 
 def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
@@ -59,16 +86,19 @@ def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
     if key is None:
         return None
     with _lock:
-        entry = _read(margins_path()).get(key)
+        data = _read(margins_path())
+    entry = data.get(key) if data is not None else None
     margin = entry.get("margin") if isinstance(entry, dict) else None
-    return margin if isinstance(margin, int) and margin > 0 else None
+    if isinstance(margin, bool) or not isinstance(margin, int) or margin <= 0:
+        return None
+    return margin
 
 
 def remember(model_path: str, gpu: Optional[str], margin: int) -> bool:
     """Keep *margin* bytes for *model_path* on the GPU named *gpu* when it is
     larger than the one kept. True when it was written; False when it was not
-    larger, *gpu* is None, or the file could not be written (logged at
-    WARNING). Logs a write at INFO. Never raises."""
+    larger, *gpu* is None, or the file could not be read or written (logged
+    at WARNING). Logs a write at INFO. Never raises."""
     from localm.debuglog import logger
     if not gpu or not isinstance(margin, int) or margin <= 0:
         return False
@@ -78,6 +108,8 @@ def remember(model_path: str, gpu: Optional[str], margin: int) -> bool:
     path = margins_path()
     with _lock:
         data = _read(path)
+        if data is None:
+            return False
         old = data.get(key)
         if isinstance(old, dict) and isinstance(old.get("margin"), int) and old["margin"] >= margin:
             return False
@@ -92,6 +124,7 @@ def remember(model_path: str, gpu: Optional[str], margin: int) -> bool:
                            os.path.basename(model_path), path, exc)
             return False
     logger.info("vram margins: keeping %.2f GB free below the Windows video memory budget "
-                "for %s on %s from now on, also after a restart (delete %s to reset)",
-                margin / 1024 ** 3, os.path.basename(model_path), gpu, path)
+                "for %s on %s from now on, also after a restart (delete %s to reset; that "
+                "applies from the next load)", margin / 1024 ** 3,
+                os.path.basename(model_path), gpu, path)
     return True

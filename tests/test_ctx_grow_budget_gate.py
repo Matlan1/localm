@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A context grow that would take the process within its margin
-(_vram_margin, VRAM_MARGIN_BYTES unless a larger one was given or learned) of
-the lowest Windows video memory budget it has read keeps the full window with
-the KV cache in system RAM.
+"""Once a margin was learned (_vram_margin above 0), a context grow that would
+take the process within that margin of the Windows video memory budget read
+now keeps the full window with the KV cache in system RAM. Without a learned
+margin the budget is not checked.
 
 GgufBackend._check_context_fit is the one check every grow path asks (the slot
 scheduler's admission, extension and promised extension, the single-reply
@@ -24,16 +24,15 @@ from tests.test_slot_scheduler import (
     PROMPTS, _collect, _reference, _Sampler, _SimContext, _take_step)
 from localm.inference.backends.llamacpp._slots import SlotScheduler
 
-from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES as MARGIN
-
 GB = 1024 ** 3
+MARGIN = 256 * 1024 ** 2
 BUDGET = "localm.gpu_usage.process_vram_budget"
 
 
 def _backend(tmp_path, n_ctx=4096, per_token=None):
     f = tmp_path / "model.gguf"
     f.write_bytes(b"\0" * 4096)
-    b = GgufBackend(str(f), n_gpu_layers=99, n_ctx=n_ctx)
+    b = GgufBackend(str(f), n_gpu_layers=99, n_ctx=n_ctx, vram_margin=MARGIN)
     b._model_bytes = lambda: 9_000_000_000
     b._llm = SimpleNamespace(_offload_kqv=True)
     if per_token is not None:
@@ -72,15 +71,20 @@ class TestTheGate:
         with patch(BUDGET, return_value=(10 * GB, room)):
             assert b._check_context_fit(8192, current_ctx=4096) is True
 
-    def test_the_lowest_budget_read_is_kept(self, tmp_path):
+    def test_the_budget_read_now_is_used_not_a_lower_one_read_before(self, tmp_path):
         b = _backend(tmp_path, per_token=1000)
         room = 10 * GB - 4096 * 1000 - MARGIN
+        with patch(BUDGET, return_value=(10 * GB - 1, room)):
+            assert b._check_context_fit(8192, current_ctx=4096) is False
         with patch(BUDGET, return_value=(10 * GB, room)):
             assert b._check_context_fit(8192, current_ctx=4096) is True
-        with patch(BUDGET, return_value=(10 * GB - 1, room)):
-            b._check_context_fit(8192, current_ctx=4096)
-        with patch(BUDGET, return_value=(12 * GB, room)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
+
+    @pytest.mark.parametrize("margin", [None, 0])
+    def test_without_a_learned_margin_the_budget_is_not_checked(self, tmp_path, margin):
+        b = _backend(tmp_path)
+        b.vram_margin = margin
+        with patch(BUDGET, return_value=(10 * GB, 10 * GB)):
+            assert b._check_context_fit(8192, current_ctx=4096) is True
 
     def test_a_larger_margin_given_to_the_load_is_used(self, tmp_path):
         b = _backend(tmp_path, per_token=1000)
@@ -146,7 +150,7 @@ class TestTheGate:
             b._check_context_fit(8192, current_ctx=4096, hint=False)
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
-        assert f"budget={10 * GB} usage={10 * GB} lowest={10 * GB} margin={MARGIN}" in line
+        assert f"budget={10 * GB} usage={10 * GB} margin={MARGIN}" in line
         assert line.endswith("-> KV in system RAM (past the video memory budget)")
 
 

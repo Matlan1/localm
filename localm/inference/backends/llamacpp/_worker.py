@@ -75,7 +75,7 @@ class GgufWorker(VramSizingMixin):
         use_mmap: Optional[bool] = None,
         no_host: bool = False,
         vram_margin: Optional[int] = None,
-        vram_budget_low: Optional[int] = None,
+        vram_margin_cap: Optional[int] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -124,7 +124,7 @@ class GgufWorker(VramSizingMixin):
         self.use_mmap = use_mmap
         self.no_host = bool(no_host)
         self.vram_margin = vram_margin
-        self._vram_budget_low = vram_budget_low if isinstance(vram_budget_low, int) else None
+        self.vram_margin_cap = vram_margin_cap if isinstance(vram_margin_cap, int) else None
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
@@ -208,24 +208,20 @@ class GgufWorker(VramSizingMixin):
     def _vram_margin(self) -> int:
         """VramSizingMixin._vram_margin, after learning once from each context
         creation of the loaded model that pushed memory out of VRAM
-        (``LlamaCpp.pushed_out_events`` above the events learned from): the
-        budget read right after it (``LlamaCpp.pushed_out_reading``) joins the
-        lowest budget, and ``vram_margin`` is raised by ``learned_vram_margin``
-        from the context gate's last budget check before it (``_last_vram_fit``:
-        the lowest budget, against the usage plus the charge it allowed), or,
-        with no such check, by the bytes that creation moved
-        (``LlamaCpp.pushed_out_last``). ``_last_vram_fit`` is cleared after
-        learning, so a later check never learns from the same push-out. Logs a
-        raise at INFO."""
+        (``LlamaCpp.pushed_out_events`` above the events learned from):
+        ``vram_margin`` is raised by ``learned_vram_margin`` from the context
+        gate's last budget check before it (``_last_vram_fit``: the budget,
+        against the usage plus the charge it allowed), or, with no such check,
+        by the bytes that creation moved (``LlamaCpp.pushed_out_last``), at most
+        ``vram_margin_cap`` (a cap that applies is logged at WARNING).
+        ``_last_vram_fit`` is cleared after learning, so a later check never
+        learns from the same push-out. Logs a raise at INFO."""
         from localm.inference.backends.llamacpp._sizing import (
-            VRAM_MARGIN_BYTES, learned_vram_margin)
+            VRAM_MARGIN_BYTES, capped_vram_margin, learned_vram_margin)
         llm = self._llm
         events = int(getattr(llm, "pushed_out_events", 0) or 0) if llm is not None else 0
         if events > getattr(self, "_learned_events", 0):
             self._learned_events = events
-            reading = getattr(llm, "pushed_out_reading", None)
-            if isinstance(reading, tuple):
-                self._lowest_vram_budget(int(reading[0]))
             fit = getattr(self, "_last_vram_fit", None)
             self._last_vram_fit = None
             old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
@@ -233,6 +229,12 @@ class GgufWorker(VramSizingMixin):
                 new = learned_vram_margin(old, fit[0], fit[1] + fit[2])
             else:
                 new = old + int(getattr(llm, "pushed_out_last", 0) or 0)
+            new, capped = capped_vram_margin(new, getattr(self, "vram_margin_cap", None))
+            if capped:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("gguf worker: the margin learned below the Windows video memory "
+                             "budget is capped at %.2f GB, a quarter of this GPU's video "
+                             "memory", new / 1024 ** 3)
             if new > old:
                 from localm.debuglog import logger as _dbg
                 _dbg.info("gguf worker: a context creation pushed memory out of VRAM; "
@@ -260,10 +262,9 @@ class GgufWorker(VramSizingMixin):
         positive int, ``ctx_grow``, the step the context grows in. When the model's KV bytes per token are
         known it carries them as ``kv_ram_per_token`` (what a KV cache in
         system RAM takes), and with ``vram_budget`` also ``vram_ctx``: the
-        tokens whose KV cache fits the lowest budget read less the usage and
-        the margin (the live context's own cells counted when its KV cache is
-        in VRAM). Once a budget was read it carries the lowest one,
-        ``vram_budget_low``."""
+        tokens whose KV cache fits that budget less the usage and the margin
+        (the live context's own cells counted when its KV cache is in
+        VRAM)."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
@@ -296,13 +297,9 @@ class GgufWorker(VramSizingMixin):
                 live["vram_budget"], live["vram_usage"] = int(budget[0]), int(budget[1])
                 per_vram = live.get("kv_per_token")
                 if isinstance(per_vram, int) and per_vram > 0:
-                    room = (self._lowest_vram_budget(live["vram_budget"])
-                            - live["vram_usage"] - live["vram_margin"])
+                    room = live["vram_budget"] - live["vram_usage"] - live["vram_margin"]
                     own = live["n_ctx"] if live["kv_in_vram"] else 0
                     live["vram_ctx"] = own + max(0, room) // per_vram
-        low = getattr(self, "_vram_budget_low", None)
-        if isinstance(low, int):
-            live["vram_budget_low"] = low
         return live
 
     @property

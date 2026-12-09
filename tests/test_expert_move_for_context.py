@@ -41,7 +41,7 @@ class _MoeBackend(_GrowableBackend):
         self.budget = budget
         self.base = base
         self.evicted = 0
-        self.vram_margin_reported = None
+        self.vram_margin_reported = LEARNED
 
     ram_available = 64 * 1024 * MIB
     _DEFAULT_GPU_LAYERS = 99
@@ -83,7 +83,7 @@ class _MoeBackend(_GrowableBackend):
 def _clean_registries():
     yield
     for d in (hs._engines, hs._engines_lru, hs._inference_sems, hs._requested_context,
-              hs._vram_budget_low, hs._load_seconds, hs._eviction_reloads):
+              hs._load_seconds, hs._eviction_reloads):
         d.clear()
 
 
@@ -97,6 +97,7 @@ def _usage(backend):
     return backend.live_context["vram_usage"]
 
 
+LEARNED = 256 * MIB
 AHEAD = 24576 + hs._CONTEXT_GROW_STEP
 
 
@@ -104,7 +105,7 @@ def _plan_floor(backend, window=AHEAD, budget=None, margin=None):
     """The n_cpu_moe whose freed expert layers cover the KV growth of *window*
     over the live 20480-token context, with *margin* free below *budget*."""
     budget = backend.budget if budget is None else budget
-    margin = hs._EXPERT_MOVE_MARGIN if margin is None else margin
+    margin = max(hs._EXPERT_MOVE_MARGIN, LEARNED) if margin is None else margin
     short = (window - 20480) * PER_TOKEN - (budget - _usage(backend)) + margin
     return 29 + -(-short // LAYER)
 
@@ -140,21 +141,18 @@ class TestThePlan:
         backend = _MoeBackend(loaded_moe=47)
         assert hs.expert_move_plan(_engine(backend), 65536) is None
 
-    def test_the_plan_keeps_the_lowest_budget_a_worker_of_the_model_reported(self):
+    @pytest.mark.parametrize("margin", [None, 0])
+    def test_without_a_learned_margin_nothing_is_moved(self, margin):
+        backend = _MoeBackend()
+        backend.vram_margin_reported = margin
+        assert hs.expert_move_plan(_engine(backend), 24000) is None
+
+    def test_the_plan_reads_the_budget_now_not_a_lower_one_read_before(self):
         backend = _MoeBackend(budget=14200 * MIB)
         engine = _engine(backend)
-        assert hs.expert_move_plan(engine, 16000) is None
-        backend.budget = 16200 * MIB
-        plan = hs.expert_move_plan(engine, 24000)
-        assert plan is not None and plan.floor == _plan_floor(backend, budget=14200 * MIB)
-
-    def test_a_lower_budget_replaces_the_remembered_one(self):
-        backend = _MoeBackend(budget=16200 * MIB)
-        engine = _engine(backend)
-        assert hs.expert_move_plan(engine, 24000) is None
-        backend.budget = 14200 * MIB
         assert hs.expert_move_plan(engine, 24000) is not None
-        assert hs._vram_budget_low["moe.gguf"] == 14200 * MIB
+        backend.budget = 20000 * MIB
+        assert hs.expert_move_plan(engine, 24000) is None
 
     def test_a_move_whose_experts_do_not_fit_ram_is_not_planned(self):
         backend = _MoeBackend()
@@ -274,6 +272,48 @@ class TestTheMove:
         assert engine.eviction_reload_failed is True
         assert [r for r in caplog.records if "not reloading it again" in r.getMessage()]
 
+    def test_a_push_out_reload_refused_as_busy_is_not_counted(self, monkeypatch):
+        from localm.inference.load_lease import LoadBusyError
+        backend = _MoeBackend(budget=20000 * MIB)
+        engine = _engine(backend, busy=1)
+        backend.evicted = 1600 * MIB
+
+        async def _busy(*a, **k):
+            raise LoadBusyError("another model is loading")
+        monkeypatch.setattr(hs, "switch_engine", _busy)
+        for _ in range(hs._EVICTION_RELOADS_MAX + 1):
+            assert _move(engine, 16000, []) is engine
+        assert hs._eviction_reloads_left(engine) is True
+        assert getattr(engine, "eviction_reload_failed", False) is False
+
+    def test_a_clean_reply_after_a_push_out_reload_resets_the_cap(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.replies_done = 0
+        engine = _engine(backend, busy=1)
+        for _ in range(hs._EVICTION_RELOADS_MAX):
+            backend.evicted = 1600 * MIB
+            _move(engine, 16000, [])
+        assert hs._eviction_reloads_left(engine) is False
+        backend.replies_done += 1
+        _move(engine, 16000, [])
+        assert hs._eviction_reloads_left(engine) is True
+        backend.evicted = 1600 * MIB
+        loads = backend.loads
+        _move(engine, 16000, [])
+        assert backend.loads == loads + 1
+
+    def test_a_reply_that_was_pushed_out_again_does_not_reset_the_cap(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.replies_done = 0
+        engine = _engine(backend, busy=1)
+        for _ in range(hs._EVICTION_RELOADS_MAX):
+            backend.evicted = 1600 * MIB
+            _move(engine, 16000, [])
+        backend.replies_done += 1
+        backend.evicted = 1600 * MIB
+        _move(engine, 16000, [])
+        assert hs._eviction_reloads_left(engine) is False
+
     def test_a_failed_reload_for_a_push_out_is_not_repeated(self):
         backend = _MoeBackend(budget=20000 * MIB)
         backend.evicted = 1600 * MIB
@@ -290,6 +330,21 @@ class TestTheMove:
         _move(engine, 16000, [])
         assert engine.eviction_reload_failed is True
         assert hs._eviction_reload_due(engine) is False
+
+    def test_a_request_needing_half_the_moved_for_window_sets_the_floor_back(self, caplog):
+        import logging
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=1)
+        _move(engine, 24000, [])
+        floor = backend.moe_cpu_floor
+        assert floor > 29 and engine.moe_floor_window == 24576
+        _move(engine, 12289, [])
+        assert backend.moe_cpu_floor == floor
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _move(engine, 12288, [])
+        assert backend.moe_cpu_floor == 0 and engine.moe_floor_window is None
+        assert backend.effective_n_cpu_moe == floor, "the loaded placement stays"
+        assert [r for r in caplog.records if "places them as before" in r.getMessage()]
 
     def test_another_request_mid_stream_keeps_the_placement(self):
         backend = _MoeBackend()
@@ -313,6 +368,7 @@ class TestTheMove:
         _move(engine, 24000, [])
         assert backend.loads == 1
         assert engine.expert_move_failed == 24576
+        assert backend.moe_cpu_floor == 0, "the floor of a move that did not help is set back"
         said = []
         _move(engine, 24000, said)
         assert backend.loads == 1, "no second reload for the same window"
@@ -432,8 +488,7 @@ class TestTheWorkerReport:
         assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
                         "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB,
                         "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0, "ctx_grow": 4096,
-                        "vram_ctx": 20480 + (300 * MIB - VRAM_MARGIN_BYTES) // PER_TOKEN,
-                        "vram_budget_low": 14200 * MIB}
+                        "vram_ctx": 20480 + (300 * MIB - VRAM_MARGIN_BYTES) // PER_TOKEN}
 
     def test_no_budget_reading_leaves_the_budget_out(self):
         from types import SimpleNamespace
@@ -463,7 +518,7 @@ def test_the_reload_statuses_are_warnings_a_stream_keeps(status):
 class TestTheMoveLooksOneStepAhead:
     def _floor(self, backend, window):
         short = ((window - 20480) * PER_TOKEN - (backend.budget - _usage(backend))
-                 + hs._EXPERT_MOVE_MARGIN)
+                 + max(hs._EXPERT_MOVE_MARGIN, LEARNED))
         return 29 + -(-short // LAYER)
 
     def test_a_move_covers_the_next_grow_step_too(self):

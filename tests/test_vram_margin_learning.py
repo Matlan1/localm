@@ -34,12 +34,6 @@ def test_a_push_out_raises_the_margin_from_the_gates_last_check():
     assert w._vram_margin() == (14052 - 12000) * MIB + sizing.VRAM_MARGIN_STEP_BYTES
 
 
-def test_a_push_out_lowers_the_lowest_budget_to_the_reading_after_it():
-    w = _worker_after_a_fit(14052, 10000, 2000)
-    w._vram_margin()
-    assert w._vram_budget_low == 13340 * MIB
-
-
 def test_a_gap_below_the_margin_keeps_it():
     w = _worker_after_a_fit(14052, 10000, 2000, vram_margin=3000 * MIB)
     assert w._vram_margin() == 3000 * MIB
