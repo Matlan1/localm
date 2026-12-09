@@ -101,14 +101,53 @@ def _inside(path: str, root: Optional[Path]) -> bool:
     return True
 
 
+def _text(path) -> str:
+    """*path* absolute, normalised and case-folded on Windows."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def _short_name(path: str) -> Optional[str]:
+    """The Windows 8.3 short form of the existing folder *path*, or None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        size = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+    except (OSError, AttributeError):
+        return None
+    return buf.value if 0 < size < len(buf) else None
+
+
+def _spellings(folder) -> set[str]:
+    """The text forms of *folder* a PATH entry may use: as given, with links
+    and junctions resolved, and the 8.3 short form of each, all through
+    :func:`_text`. Only *folder* itself is resolved."""
+    forms = {_text(folder)}
+    try:
+        forms.add(_text(os.path.realpath(folder)))
+    except (OSError, ValueError):
+        pass
+    for form in list(forms):
+        short = _short_name(form)
+        if short:
+            forms.add(_text(short))
+    return forms
+
+
+def _under_any(path: str, spellings: set[str]) -> bool:
+    """True when *path* (as text, never resolved) is one of *spellings* or
+    below one of them."""
+    here = _text(path)
+    return any(here == top or here.startswith(top.rstrip(os.sep) + os.sep)
+               for top in spellings)
+
+
 def _under_text(path: str, folder: Optional[Path]) -> bool:
-    """True when *path* is *folder* or below it, compared as text (absolute,
-    case-folded on Windows, links not resolved); False when *folder* is None."""
-    if folder is None:
-        return False
-    top = os.path.normcase(os.path.abspath(folder))
-    here = os.path.normcase(os.path.abspath(path))
-    return here == top or here.startswith(top.rstrip(os.sep) + os.sep)
+    """True when *path* is *folder* or below it, *path* compared as text
+    against every spelling of *folder* (:func:`_spellings`); False when
+    *folder* is None."""
+    return folder is not None and _under_any(path, _spellings(folder))
 
 
 def _store_alias(path: str) -> bool:
@@ -194,15 +233,18 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     """The full path of the program *name* in an absolute PATH folder
     (``sysprog.find_on_path``, which never looks in the current folder), or
     None; never a program in the current folder itself, even when that folder
-    is on PATH, nor one inside the folder *exclude* (both compared as text,
-    without resolving links); such a program is passed over and the next PATH
-    folder is searched."""
+    is on PATH, nor one inside the folder *exclude*. A PATH entry is compared
+    as text (case, slashes and a trailing separator normalised) against every
+    spelling of those two folders (:func:`_spellings`), so it is never itself
+    resolved; such a program is passed over and the next PATH folder is
+    searched."""
     from localm import sysprog
-    here = os.path.normcase(os.path.abspath(os.getcwd()))
+    here = _spellings(os.getcwd())
+    project = _spellings(exclude) if exclude is not None else set()
 
     def skip(candidate: str) -> bool:
-        folder = os.path.normcase(os.path.dirname(os.path.abspath(candidate)))
-        return folder == here or _under_text(candidate, exclude)
+        folder = _text(os.path.dirname(os.path.abspath(candidate)))
+        return folder in here or _under_any(candidate, project)
 
     return sysprog.find_on_path(name, skip=skip)
 

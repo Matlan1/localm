@@ -689,6 +689,7 @@ def _gui_app(tmp_path, monkeypatch, project):
 
 def test_the_setup_routes_list_the_parts_and_read_a_toolchains_version(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
+    _no_pythons(monkeypatch)
     project = tmp_path / "mono"
     project.mkdir()
     front, back = _monorepo(project)
@@ -1248,3 +1249,41 @@ def test_an_interpreter_of_another_version_judges_edits_through_the_checker(tmp_
     assert good.ok, good.output
     assert not bad.ok and "Python syntax error" in bad.output
     assert used and set(used) == {sys.executable}
+
+
+
+def _link_to(target: Path, link: Path) -> bool:
+    """Make *link* a junction (Windows) or symlink to the folder *target*;
+    False when this system does not allow it."""
+    try:
+        if sys.platform == "win32":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            os.symlink(target, link, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        return False
+    return True
+
+
+def test_a_project_folder_spelled_differently_on_path_is_still_skipped(tmp_path, monkeypatch):
+    project = tmp_path / "Proj"
+    tools = project / "bin"
+    tools.mkdir(parents=True)
+    exe = tools / ("cmake.exe" if sys.platform == "win32" else "cmake")
+    exe.write_text("")
+    exe.chmod(0o755)
+    monkeypatch.chdir(tmp_path)
+    entries = [str(tools) + os.sep]
+    if sys.platform == "win32":
+        entries += [str(tools).upper(), str(tools).replace("\\", "/"),
+                    toolchains._short_name(str(tools)) or str(tools)]
+    for entry in entries:
+        monkeypatch.setenv("PATH", entry)
+        assert toolchains.find_tool("cmake", project) is None, entry
+    monkeypatch.setenv("PATH", str(tools))
+    assert toolchains.find_tool("cmake", tmp_path / "elsewhere") is not None
+    link = tmp_path / "opened-through"
+    if not _link_to(project, link):
+        pytest.skip("this system does not allow a folder link")
+    assert toolchains.find_tool("cmake", link) is None
