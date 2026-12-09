@@ -116,8 +116,8 @@ left out) before its tests run, and the copies are deleted after. All must hold 
 Every test run (calibration and judge) is wrapped in --before-tests and --after-tests, commands
 the caller gives to queue test runs on a shared machine (no shell runs them; a --before-tests
 that fails makes the attempt an error; REPLAY_TEST_COMMAND names the test command and
-REPLAY_TEST_CWD its folder). So is every pytest or `node --test` run the agent starts (see
-gate_env): a pytest plugin and a node --require module in the attempt's `test-gate/` run them in
+REPLAY_TEST_CWD its folder). So is every pytest, unittest or node test run the agent starts (see
+gate_env): a pytest plugin, a sitecustomize and a node --require module in the attempt's `test-gate/` run them in
 that run's own process before its tests start (with REPLAY_GATE_PID, that process's pid; a
 --before-tests that fails stops that test run with its output, for the agent to retry) and when it
 ends. --rejudge runs no agent: it judges again every finished
@@ -1576,12 +1576,19 @@ def pytest_unconfigure(config):
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 """
 GATE_NODE = """\
-// Replay runner gate for `node --test`: in the test runner's own process (not in a test file
+// Replay runner gate for a node test run (`node --test`, or node running a JS test runner such
+// as jest, vitest or mocha): in the test runner's own process (not in a test file or worker
 // process it starts) runs REPLAY_GATE_BEFORE first, exits 1 with its output when it fails, and
 // runs REPLAY_GATE_AFTER when the process exits. REPLAY_GATE_HELD skips both.
 const cp = require("child_process");
+const path = require("path");
 const env = process.env;
-const isRunner = process.execArgv.includes("--test") && !env.NODE_TEST_CONTEXT;
+const RUNNERS = new Set(["jest", "jest-cli", "vitest", "mocha", "mocha-cli", "jasmine", "ava", "tape", "tap",
+                         "cypress", "playwright", "wdio", "karma"]);
+const RUNNER_PATH = /[\\\\/]node_modules[\\\\/](\\.bin[\\\\/])?(jest|vitest|mocha|jasmine|ava|tape|cypress|playwright|\\.bin[\\\\/]wdio)/i;
+const script = process.argv[1] || "";
+const isRunner = (process.execArgv.includes("--test") && !env.NODE_TEST_CONTEXT)
+  || RUNNERS.has(path.basename(script).replace(/\\.(c|m)?js$/, "")) || RUNNER_PATH.test(script);
 if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
   const r = cp.spawnSync(env.REPLAY_GATE_BEFORE, {
     shell: true, windowsHide: true, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8",
@@ -1601,17 +1608,90 @@ if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
 }
 """
 
+GATE_UNITTEST = """\
+\"\"\"Replay runner gate for unittest (a sitecustomize module on PYTHONPATH): once `unittest.main`
+is imported, `unittest.TestProgram.runTests` (what `python -m unittest` and `unittest.main()`
+run) runs REPLAY_GATE_BEFORE first and REPLAY_GATE_AFTER when it ends; a before command that fails
+ends the process with its output (exit 5). REPLAY_GATE_HELD skips both.\"\"\"
+import importlib.abc
+import importlib.util
+import os
+import shlex
+import subprocess
+import sys
+
+
+def _cmd(text):
+    return text if os.name == "nt" else shlex.split(text)
+
+
+def _wrap(program):
+    real = program.runTests
+
+    def runTests(self, *a, **k):
+        before = os.environ.get("REPLAY_GATE_BEFORE")
+        if not before or os.environ.get("REPLAY_GATE_HELD"):
+            return real(self, *a, **k)
+        argv = list(getattr(sys, "orig_argv", sys.argv))
+        env = dict(os.environ, REPLAY_TEST_COMMAND=subprocess.list2cmdline(argv) if os.name == "nt"
+                   else shlex.join(argv), REPLAY_TEST_CWD=os.getcwd(), REPLAY_GATE_PID=str(os.getpid()))
+        r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
+                           errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            sys.stderr.write("this test run was not started: " + (r.stdout or "").strip() + "\\n")
+            raise SystemExit(5)
+        os.environ["REPLAY_GATE_HELD"] = "1"
+        try:
+            return real(self, *a, **k)
+        finally:
+            os.environ.pop("REPLAY_GATE_HELD", None)
+            after = os.environ.get("REPLAY_GATE_AFTER")
+            if after:
+                subprocess.run(_cmd(after), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    program.runTests = runTests
+
+
+class _UnittestMain(importlib.abc.MetaPathFinder):
+    busy = False
+
+    def find_spec(self, name, path, target=None):
+        if name != "unittest.main" or self.busy:
+            return None
+        self.busy = True
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            self.busy = False
+        if spec is None or spec.loader is None:
+            return spec
+        loader = spec.loader
+        real_exec = loader.exec_module
+
+        def exec_module(module):
+            real_exec(module)
+            _wrap(module.TestProgram)
+        loader.exec_module = exec_module
+        return spec
+
+
+if os.environ.get("REPLAY_GATE_BEFORE") and "unittest.main" not in sys.modules:
+    sys.meta_path.insert(0, _UnittestMain())
+"""
+
 
 def gate_env(env: dict, folder: Path, before: str, after: str | None) -> dict:
     """*env* with every test run an agent starts wrapped in *before* and *after*: a pytest run
     through the plugin `replay_test_gate` (PYTEST_PLUGINS, its module first on PYTHONPATH) and a
-    `node --test` run through a --require module (NODE_OPTIONS), both written into *folder*. Test
-    runs it starts by other means (another test runner, pytest with that plugin disabled) are not
-    wrapped. A test run ended before it ran *after* (the agent's processes ended at its time
+    node test run (`node --test`, or a JS test runner such as jest, vitest or mocha) through a
+    --require module (NODE_OPTIONS), and a unittest run (`python -m unittest`, `unittest.main()`)
+    through a `sitecustomize` module, all written into *folder*. Test runs it starts by other
+    means (pytest with that plugin disabled, an interpreter started isolated) are not wrapped. A test run ended before it ran *after* (the agent's processes ended at its time
     limit) is followed by one run of *after* once the agent's processes are ended."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "replay_test_gate.py").write_text(GATE_PLUGIN, encoding="utf-8")
     (folder / "replay_test_gate.cjs").write_text(GATE_NODE, encoding="utf-8")
+    (folder / "sitecustomize.py").write_text(GATE_UNITTEST, encoding="utf-8")
     plugins = ",".join(p for p in (env.get("PYTEST_PLUGINS", ""), "replay_test_gate") if p)
     node = " ".join(p for p in (env.get("NODE_OPTIONS", ""), f'--require "{(folder / "replay_test_gate.cjs").as_posix()}"') if p)
     out = dict(env, PYTHONPATH=os.pathsep.join(p for p in (str(folder), env.get("PYTHONPATH", "")) if p),

@@ -346,6 +346,59 @@ def test_run_timeout_names_a_process_it_was_refused_to_end(tmp_path, monkeypatch
     assert "its process tree was killed, except stuck.exe(123) (access denied)" in r.stdout, r.stdout
 
 
+def _unittest_project(tmp_path, log, main=False):
+    (tmp_path / "proj" / "tests" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "proj" / "tests" / "test_u.py").write_text(
+        "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_u(self):\n"
+        f"        open(r'{log}', 'a').write('test\\n')\n"
+        + ("\n\nif __name__ == '__main__':\n    unittest.main()\n" if main else ""), encoding="utf-8")
+
+
+@pytest.mark.parametrize("how", ["-m unittest", "unittest.main()"])
+def test_gate_env_wraps_a_unittest_run_in_before_and_after(tmp_path, how):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    _unittest_project(tmp_path, log, main=how == "unittest.main()")
+    argv = ["-m", "unittest", "tests.test_u"] if how == "-m unittest" else ["tests/test_u.py"]
+    r = subprocess.run([sys.executable, *argv], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
+
+
+def test_gate_env_stops_a_unittest_run_the_before_command_refuses(tmp_path):
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log, before="refuse")
+    _unittest_project(tmp_path, log)
+    r = subprocess.run([sys.executable, "-m", "unittest", "tests.test_u"], cwd=tmp_path / "proj", env=env,
+                       capture_output=True, text=True, creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 5 and "this test run was not started: no turn for you" in r.stderr, r.stderr
+    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["refuse"]
+
+
+def test_gate_env_wraps_a_js_test_runner_once_and_not_its_workers(tmp_path):
+    import shutil
+    if not shutil.which("node"):
+        pytest.skip("node is not on PATH")
+    gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
+    env = _gated_project(tmp_path, gate, log)
+    runner = tmp_path / "proj" / "node_modules" / "jest" / "bin" / "jest.js"
+    runner.parent.mkdir(parents=True)
+    worker = tmp_path / "proj" / "node_modules" / "jest-worker" / "worker.js"
+    worker.parent.mkdir(parents=True)
+    worker.write_text(f"require('fs').appendFileSync({json.dumps(str(log))}, 'test\\n');\n", encoding="utf-8")
+    runner.write_text(f"require('child_process').spawnSync(process.execPath, [{json.dumps(str(worker))}], "
+                      "{stdio: 'inherit'});\n", encoding="utf-8")
+    r = subprocess.run(["node", str(runner)], cwd=tmp_path / "proj", env=env, capture_output=True, text=True,
+                       creationflags=NO_WINDOW, timeout=300)
+    assert r.returncode == 0, r.stdout + r.stderr
+    lines = log.read_text().splitlines()
+    assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
+    assert "jest.js" in lines[0], lines
+
+
 def test_gate_env_wraps_a_node_test_run_once(tmp_path):
     import shutil
     if not shutil.which("node"):
