@@ -1978,13 +1978,15 @@ class TestNewToolCalls:
         it is now refused, so use a known key to exercise the same success path.
         The refusal itself is covered in tests/test_config_admin_gating.py."""
         server, _ = _server()
-        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve:
+        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve, \
+             patch("localm.inference.embedder.probe_embedding_model", return_value=384) as mock_probe:
             resp = _req(server, "tools/call",
                         {"name": "setup_embeddings",
                          "arguments": {"model": "bge-small-en-v1.5"}})
         assert resp["result"]["isError"] is False
         assert "ready" in resp["result"]["content"][0]["text"]
         mock_resolve.assert_called_once()
+        mock_probe.assert_called_once_with("fake-path")
 
     def test_remove_model(self):
         server, _ = _server()
