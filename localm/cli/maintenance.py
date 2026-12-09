@@ -201,8 +201,10 @@ def setup_embeddings(model, yes=False):
             f"'off').{kept}")
         sys.exit(1)
     console.print("Loading it and embedding a test string ...")
+    from ..debuglog import native_console_paused
     try:
-        dim = probe_embedding_model(path)
+        with native_console_paused():
+            dim = probe_embedding_model(path)
     except EmbeddingProbeFailed as e:
         console.print(
             f"[red]{escape(name)} cannot be used as the embedding model:[/red] "

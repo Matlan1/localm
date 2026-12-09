@@ -60,13 +60,19 @@ async function setup(refusal) {
   return { window, calls, toasts };
 }
 
+/** Makes *conv* the active conversation (chat is a top-level const, reachable
+ *  only from a script in the page's realm). */
+function activate(window, conv) {
+  window.__testConv = conv;
+  runScript(window, "chat.conversations = [window.__testConv]; chat.activeId = window.__testConv.id;");
+}
+
 const posted = (calls) => calls.filter((c) => c.url === "/v1/chat/completions");
 
 test("a refused turn is marked, kept, and never sent again; the next message is answered", async () => {
   const { window, calls, toasts } = await setup("input-latest");
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: RUN }] };
-  window.chat.conversations = [conv];
-  window.chat.activeId = "c1";
+  activate(window, conv);
   await window.runCompletion(conv);
 
   assert.equal(conv.messages.length, 1, "no reply is saved for the refused turn");
@@ -91,8 +97,7 @@ test("a refused turn is marked, kept, and never sent again; the next message is 
 test("the refused turn shows its reason in the transcript", async () => {
   const { window } = await setup("input-latest");
   const conv = { id: "c1", title: "t", messages: [{ role: "user", content: RUN }] };
-  window.chat.conversations = [conv];
-  window.chat.activeId = "c1";
+  activate(window, conv);
   await window.runCompletion(conv);
   window.renderChat();
 
@@ -108,8 +113,7 @@ test("a refusal of earlier text says so and marks nothing", async () => {
     { role: "assistant", content: RUN },
     { role: "user", content: "hi" },
   ] };
-  window.chat.conversations = [conv];
-  window.chat.activeId = "c1";
+  activate(window, conv);
   await window.runCompletion(conv);
 
   assert.equal(conv.messages.some((m) => m.refused), false, "nothing is marked");
