@@ -853,20 +853,32 @@ def real_tk_available(python: str | None = None) -> bool:
     return r.returncode == 0
 
 
-def kill_tree(pid: int) -> None:
-    """Kill the process *pid* and every descendant (children listed before the parent dies)."""
+def kill_tree(pid: int) -> list[str]:
+    """Kill the process *pid* and every descendant (children listed before the parent dies).
+    Returns `name(pid)` of each process the system refused to end (access denied), which may
+    still be running; [] when every one ended or was already gone."""
     import psutil
     try:
         root = psutil.Process(pid)
         procs = root.children(recursive=True) + [root]
     except psutil.NoSuchProcess:
-        return
+        return []
+    except psutil.AccessDenied:
+        return [f"?({pid})"]
+    refused = []
     for p in procs:
         try:
             p.kill()
         except psutil.NoSuchProcess:
             pass
+        except psutil.AccessDenied:
+            try:
+                name = p.name()
+            except psutil.Error:
+                name = "?"
+            refused.append(f"{name}({p.pid})")
     psutil.wait_procs(procs, timeout=15)
+    return refused
 
 
 def _group_members(pgid: int) -> list:
@@ -924,7 +936,9 @@ class TreeRecord:
     *started* (time.time() taken just before this process started *pid*) says the caller started
     it, so it is recorded also when it has already exited and its parent can no longer be read.
     Never ends pid 0 or 4, this process, one of its ancestors, or a console host (conhost.exe,
-    which ends with its console's last process)."""
+    which ends with its console's last process). `commands` maps each process recorded below
+    *pid* through its parent to (its parent's pid, its command line, "" when it could not be
+    read)."""
 
     INTERVAL = 0.05
 
@@ -934,6 +948,7 @@ class TreeRecord:
         import psutil
         self._psutil = psutil
         self._seen: dict[int, float] = {}
+        self.commands: dict[int, tuple[int | None, str]] = {}
         self._stop = threading.Event()
         self._keep = {0, 4, os.getpid()}
         self._mark = mark
@@ -964,6 +979,11 @@ class TreeRecord:
                     continue
                 if made >= self._seen[parent]:
                     self._seen[pid] = made
+                    try:
+                        line = " ".join(p.cmdline())
+                    except self._psutil.Error:
+                        line = ""
+                    self.commands[pid] = (parent, line)
                     added = True
             if not added:
                 return
@@ -979,6 +999,7 @@ class TreeRecord:
             try:
                 if p.environ().get(self._mark) == "1":
                     self._seen[pid] = made
+                    self.commands[pid] = (p.ppid(), " ".join(p.cmdline()))
             except self._psutil.Error:
                 continue
 
@@ -992,7 +1013,8 @@ class TreeRecord:
 
     def end(self) -> list[str]:
         """Stop sampling, record once more, and end every recorded process still running (the
-        same process: its start time matches) with its descendants; return their `name(pid)`."""
+        same process: its start time matches) with its descendants; return their `name(pid)`, a
+        process the system refused to end as `name(pid) NOT ENDED: access denied`."""
         self._stop.set()
         self._thread.join(timeout=5)
         try:
@@ -1014,8 +1036,10 @@ class TreeRecord:
                 continue
             if name.lower() == "conhost.exe":
                 continue
-            kill_tree(pid)
-            ended.append(f"{name}({pid})")
+            refused = kill_tree(pid)
+            ended += [f"{r} NOT ENDED: access denied" for r in refused]
+            if not any(r.endswith(f"({pid})") for r in refused):
+                ended.append(f"{name}({pid})")
         return ended
 
 

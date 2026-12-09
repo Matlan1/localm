@@ -483,7 +483,13 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("repeat_penalty", Widget.NUMBER, "Repeat penalty",
                  "How strongly to discourage reusing tokens. 1.0 is no penalty; "
-                 "higher reduces loops.",
+                 "higher reduces loops. Coding requests use Coding repeat penalty "
+                 "instead.",
+                 group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
+    SettingField("coding_repeat_penalty", Widget.NUMBER, "Coding repeat penalty",
+                 "Repeat penalty for the coder and for API requests with callable "
+                 "tools (any client) or to a code model, unless they send their own. "
+                 "1.0 is none; higher can drop the dot in self.name.",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
                  "Upper limit on tokens per reply, a runaway guard not a target. "

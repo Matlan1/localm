@@ -10,7 +10,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 import localm.plugins.coder.agent as _agent
 from ..display import (
@@ -836,14 +836,31 @@ def _other_method(tool: str) -> str:
     return "use a different tool, or other arguments that the errors above point to"
 
 
-def _repeat_nudge(times: int, calls: list) -> str:
+def _invented_result_note(calls: int) -> str:
+    """The note after the results of *calls* calls whose reply went on with a
+    <tool_result> the model wrote itself, which was cut off: it names the
+    results above as the real ones and asks for nothing."""
+    if calls == 1:
+        return ("[invented result] The <tool_result> above is the real result of your "
+                "call. The one you wrote yourself after it was dropped.")
+    return ("[invented result] The <tool_result> blocks above are the real results of "
+            "your calls. The one you wrote yourself after them was dropped.")
+
+
+def _repeat_nudge(times: int, calls: list, problems: Sequence[str] = ()) -> str:
     """The nudge of the repeated-response breaker after *times* near-identical
-    replies whose calls are *calls*."""
+    replies whose calls are *calls*. *problems* are the syntax problems localm
+    finds in the files those calls read (``_ExecutionMixin._file_problem``,
+    each naming its file); a nudge for read_file calls names an error only
+    when *problems* has one."""
     names = sorted({c.name for c in calls})
     what = f" (the same {', '.join(names)} call)" if names else ""
-    if names == ["read_file"]:
+    if names == ["read_file"] and problems:
+        hint = ("The file has not changed since you read it. " + " ".join(problems)
+                + " Fix that with edit_file.")
+    elif names == ["read_file"]:
         hint = ("The file has not changed since you read it: act on what it shows, "
-                "for example fix the error it has with edit_file.")
+                "for example make the change you need with edit_file.")
     else:
         hint = "Use what the earlier results already told you and take another step."
     return (f"[loop] Your last {times} replies were essentially the same{what}, and "
@@ -871,6 +888,9 @@ class _LoopMixin:
 
         def _add_user_with_plan_note(self, content) -> None: ...
         def _end_plan_autorun(self) -> None: ...
+
+        # Set by Agent (core.py) through _ExecutionMixin.
+        def _file_problem(self, path: Path) -> str: ...
 
         # Set by Agent (core.py).
         parent: Any
@@ -1511,11 +1531,7 @@ class _LoopMixin:
                     result_blocks.append(
                         "[tool-call format] " + _call_rule(self.tool_format))
                 if invented:
-                    result_blocks.append(
-                        "[invented result] Your reply went on with a <tool_result> "
-                        "you wrote yourself. It was cut off there and dropped: only "
-                        "the results above are real. Make a call, stop, and read its "
-                        "real result before the next step.")
+                    result_blocks.append(_invented_result_note(len(calls)))
 
                 # parse_tool_calls silently drops a tool-call-shaped block whose
                 # body could not be recovered, and the only downstream check
@@ -3347,8 +3363,19 @@ class _LoopMixin:
         if self._repeat_response_count < _REPEAT_RESPONSE_ABORT - 1:
             return False, ""
         times = self._repeat_response_count + 1
+        problems = []
+        for path in dict.fromkeys(str(c.args.get("path", "")) for c in calls
+                                  if c.name == "read_file" and isinstance(c.args, dict)):
+            try:
+                problem = self._file_problem((self.cwd / path).resolve()) if path else ""
+            except (OSError, ValueError) as e:
+                from localm.debuglog import logger
+                logger.debug("coder: repeat nudge: no syntax check of %r: %s", path, e)
+                problem = ""
+            if problem:
+                problems.append(f"{path}: {problem}")
         stops, text = self._breaker_trip(
-            "repeat", nudge=_repeat_nudge(times, calls),
+            "repeat", nudge=_repeat_nudge(times, calls, problems),
             stop=("[circuit breaker: the model repeated essentially the "
                   f"same response {times} times with no progress, also "
                   "after a note that asked it to change its approach - "

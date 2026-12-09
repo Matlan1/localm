@@ -553,7 +553,8 @@ class TestEmbeddingWarmupRoute:
                          "Loading into memory (synthetic stage text)...",
                          "Ready (5-dim)."]
         assert events[-1] == {"type": "end", "status": "done",
-                              "returncode": None, "result": None}
+                              "returncode": None, "result": None,
+                              "seq": len(events)}
 
     def test_warmup_already_loaded_reports_instantly_without_reloading(
             self, gui_app, monkeypatch):

@@ -1073,9 +1073,75 @@ def test_tree_record_ends_what_a_child_that_already_exited_left_running(tmp_path
     proc.wait(timeout=60)
     child = int(pid_file.read_text(encoding="utf-8"))
     try:
-        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        record = _headless.TreeRecord(proc.pid, mark, started)
+        ended = record.end()
         assert any(f"({child})" in e for e in ended), ended
+        assert "time.sleep(120)" in record.commands[child][1], record.commands
     finally:
+        _headless.kill_tree(child)
+
+
+def test_tree_record_reports_a_process_it_may_not_end_instead_of_raising(tmp_path, monkeypatch):
+    import time
+
+    import psutil
+    _headless = _headless_module()
+    pid_file = tmp_path / "gc.pid"
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    code = ("import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={hidden}); open(sys.argv[1], 'w').write(str(c.pid))")
+    env, mark = _headless.tree_mark(None)
+    started = time.time()
+    proc = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c", code, str(pid_file)], env=env,
+                            creationflags=hidden)
+    proc.wait(timeout=60)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    real_kill = psutil.Process.kill
+
+    def refuse(self):
+        if self.pid == child:
+            raise psutil.AccessDenied(self.pid)
+        return real_kill(self)
+
+    try:
+        monkeypatch.setattr(psutil.Process, "kill", refuse)
+        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        assert any(e.endswith(f"({child}) NOT ENDED: access denied") for e in ended), ended
+        assert psutil.Process(child).is_running()
+    finally:
+        monkeypatch.undo()
+        _headless.kill_tree(child)
+
+
+def test_tree_record_lists_a_process_whose_tree_it_may_not_read_once_as_not_ended(tmp_path, monkeypatch):
+    import time
+
+    import psutil
+    _headless = _headless_module()
+    pid_file = tmp_path / "gc.pid"
+    hidden = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    code = ("import subprocess, sys; c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], "
+            f"creationflags={hidden}); open(sys.argv[1], 'w').write(str(c.pid))")
+    env, mark = _headless.tree_mark(None)
+    started = time.time()
+    proc = subprocess.Popen([getattr(sys, "_base_executable", sys.executable), "-c", code, str(pid_file)], env=env,
+                            creationflags=hidden)
+    proc.wait(timeout=60)
+    child = int(pid_file.read_text(encoding="utf-8"))
+    real_children = psutil.Process.children
+
+    def refuse(self, *a, **k):
+        if self.pid == child:
+            raise psutil.AccessDenied(self.pid)
+        return real_children(self, *a, **k)
+
+    try:
+        monkeypatch.setattr(psutil.Process, "children", refuse)
+        ended = _headless.TreeRecord(proc.pid, mark, started).end()
+        mine = [e for e in ended if f"({child})" in e]
+        assert mine == [f"?({child}) NOT ENDED: access denied"], ended
+    finally:
+        monkeypatch.undo()
         _headless.kill_tree(child)
 
 
@@ -1523,7 +1589,13 @@ def test_check_names_imports_no_module_outside_its_list(tmp_path, monkeypatch):
 def test_check_names_is_an_error_when_ruff_does_not_run(tmp_path, monkeypatch):
     check = _check_module()
     (tmp_path / "m.py").write_text("x = 1\n", encoding="utf-8")
-    monkeypatch.setattr(check.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "No module named ruff"))
+    real_run = check.subprocess.run
+
+    def no_ruff(cmd, *a, **k):
+        if "ruff" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "No module named ruff")
+        return real_run(cmd, *a, **k)
+    monkeypatch.setattr(check.subprocess, "run", no_ruff)
     with pytest.raises(RuntimeError, match="ruff did not run"):
         check.check_names(tmp_path, ["m.py"])
 

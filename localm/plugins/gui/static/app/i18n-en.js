@@ -1056,6 +1056,7 @@ export const I18N_EN = {
 
   // ---- Job logs ----
   "jobLog.hidden": "({count} earlier lines not shown)",
+  "jobLog.missed": "({count} log entries were not kept by the server and are missing here)",
   "jobLog.progress": "Progress: {done} of {total} ({pct}%)",
   "jobLog.progressUnit": "Progress: {done} of {total} {unit} ({pct}%)",
   "jobLog.unit.chunks": "chunks",
@@ -2132,7 +2133,9 @@ export const I18N_EN = {
   "settings.field.topK.label": "Top-k",
   "settings.field.topK.help": "Consider only the k most likely tokens at each step. 0 turns it off.",
   "settings.field.repeatPenalty.label": "Repeat penalty",
-  "settings.field.repeatPenalty.help": "How strongly to discourage reusing tokens. 1.0 is no penalty; higher reduces loops.",
+  "settings.field.repeatPenalty.help": "How strongly to discourage reusing tokens. 1.0 is no penalty; higher reduces loops. Coding requests use Coding repeat penalty instead.",
+  "settings.field.codingRepeatPenalty.label": "Coding repeat penalty",
+  "settings.field.codingRepeatPenalty.help": "Repeat penalty for the coder and for API requests with callable tools (any client) or to a code model, unless they send their own. 1.0 is none; higher can drop the dot in self.name.",
   "settings.field.maxTokens.label": "Max tokens per reply",
   "settings.field.maxTokens.help": "Upper limit on tokens per reply, a runaway guard not a target. Thinking models need plenty of room. 0 = unlimited.",
   "settings.field.chatToolGrammar.label": "Grammar-constrain chat tool calls",
