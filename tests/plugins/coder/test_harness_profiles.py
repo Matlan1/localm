@@ -202,3 +202,65 @@ def test_project_config_bad_repeat_penalty_warns_and_keeps_default(
         gen_kw = runner.resolve_task_config(proj).gen_kw
     assert "repeat_penalty" not in gen_kw
     assert any("repeat_penalty" in r.getMessage() for r in caplog.records)
+
+
+# --------------------------------------------------------------------------- #
+#  An explicit --url server identified after the agent was built              #
+# --------------------------------------------------------------------------- #
+
+def _late_url_backend(answer: dict):
+    """An HTTPBackend for an explicit off-machine --url whose identity probe has
+    not run yet, answering *answer* when it does; returns (backend, probes)."""
+    from localm.plugins.coder.backends.http import HTTPBackend
+    probes: list = []
+    with patch("localm.netpolicy.check_url", lambda url, **kw: None):
+        backend = HTTPBackend("http://192.0.2.10:8080/v1", "m", gate_mode="full",
+                              user_typed_remote=True)
+
+    def _answer(url):
+        probes.append(url)
+        return answer
+    backend._read_identity = _answer
+    backend.assume_ctx_window = True
+    return backend, probes
+
+
+def test_url_server_identified_late_gets_code_sampling(tmp_path):
+    backend, probes = _late_url_backend({"app": "localm"})
+    agent = _agent_over(tmp_path, backend)
+    assert probes == [] and "repeat_penalty" not in agent.gen_kwargs
+    body = _body_of(agent, backend)
+    assert probes == ["http://192.0.2.10:8080/whoami"]
+    assert body["repeat_penalty"] == 1.0
+    assert body["temperature"] == 0.2
+
+
+def test_url_server_identified_late_keeps_explicit_values(tmp_path):
+    backend, _ = _late_url_backend({"app": "localm"})
+    agent = _agent_over(tmp_path, backend, repeat_penalty=1.15, temperature=0.7)
+    body = _body_of(agent, backend)
+    assert body["repeat_penalty"] == 1.15
+    assert body["temperature"] == 0.7
+
+
+def test_url_server_identified_late_keeps_the_family_temperature(tmp_path):
+    backend, _ = _late_url_backend({"app": "localm"})
+    backend._model = "phi3-mini"
+    from localm.plugins.coder.agent import Agent
+    with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        MockPM.build.return_value.file_count.return_value = 0
+        agent = Agent(backend=backend, cwd=tmp_path)
+    body = _body_of(agent, backend)
+    assert body["temperature"] == 0.3
+    assert body["repeat_penalty"] == 1.0
+
+
+def test_url_server_that_is_not_localm_gets_no_code_sampling(tmp_path):
+    backend, probes = _late_url_backend({"app": "something-else"})
+    agent = _agent_over(tmp_path, backend)
+    body = _body_of(agent, backend)
+    assert len(probes) == 1
+    assert "repeat_penalty" not in body
+    assert "temperature" not in body

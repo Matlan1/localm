@@ -1287,6 +1287,7 @@ class Engine:
         on_logprobs: Optional[Callable[[list], None]] = None,
         cache_prompt: Optional[bool] = None,
         raw_prompt: Optional[str] = None,
+        repeat_penalty_source: Optional[str] = None,
     ) -> Iterator[str]:
         """Stream the reply to *messages*, or with *raw_prompt* the continuation
         of that text, tokenised as given with no chat template (*messages* are
@@ -1299,7 +1300,13 @@ class Engine:
         first. *logprobs* and *on_logprobs* are passed only when *logprobs* is
         set; check :attr:`supports_logprobs` first. ``cache_prompt=False`` is
         passed on (see the backend's ``chat_stream``); ``None`` and ``True`` keep
-        the prompt cache. The other parameters default to the config values."""
+        the prompt cache. The other parameters default to the config values.
+
+        Each call writes one DEBUG line with the sampling the backend gets:
+        ``sampling: model=<name> temperature=<t> top_p=<p> top_k=<k>
+        repeat_penalty=<r> (<source>)``, where *source* is
+        *repeat_penalty_source* when given, else ``client`` for a given
+        *repeat_penalty* and ``server default`` for the configured one."""
         if raw_prompt is not None and not self.supports_raw_prompt:
             from localm.inference.backends.base import UnsupportedInputError
             raise UnsupportedInputError(RAW_PROMPT_UNSUPPORTED_MESSAGE)
@@ -1318,6 +1325,15 @@ class Engine:
                     _livefeed.kick("model loaded")
 
         cfg = load_config()
+        temperature = temperature if temperature is not None else cfg["temperature"]
+        top_p = top_p if top_p is not None else cfg["top_p"]
+        top_k = top_k if top_k is not None else cfg["top_k"]
+        source = repeat_penalty_source or (
+            "client" if repeat_penalty is not None else "server default")
+        repeat_penalty = repeat_penalty if repeat_penalty is not None else cfg["repeat_penalty"]
+        logger.debug("sampling: model=%s temperature=%s top_p=%s top_k=%s "
+                     "repeat_penalty=%s (%s)", self.display_name, temperature,
+                     top_p, top_k, repeat_penalty, source)
         extra: dict = {"thinking": thinking} if thinking is not None else {}
         for key, value in (("min_p", min_p), ("presence_penalty", presence_penalty),
                            ("frequency_penalty", frequency_penalty)):
@@ -1337,10 +1353,10 @@ class Engine:
         return scrub_stream(self._backend.chat_stream(
             messages,
             max_tokens=max_tokens if max_tokens is not None else cfg["max_tokens"],
-            temperature=temperature if temperature is not None else cfg["temperature"],
-            top_p=top_p if top_p is not None else cfg["top_p"],
-            top_k=top_k if top_k is not None else cfg["top_k"],
-            repeat_penalty=repeat_penalty if repeat_penalty is not None else cfg["repeat_penalty"],
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            repeat_penalty=repeat_penalty,
             grammar=grammar,
             grammar_lazy=grammar_lazy,
             grammar_triggers=grammar_triggers,
