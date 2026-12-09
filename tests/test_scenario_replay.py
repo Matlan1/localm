@@ -792,6 +792,7 @@ def test_one_attempt_starts_the_coder_outside_the_checkout(tmp_path, monkeypatch
     seen, run_dir = _attempt(replay, tmp_path, monkeypatch, "coder")
     assert run_dir == tmp_path / "w" / "replay-7-run-1"
     assert seen["env"]["TMP"] == str(run_dir / "tmp") and seen["env"]["UV_CACHE_DIR"] == str(run_dir / "uv-cache")
+    assert seen["env"]["PYTHONSAFEPATH"] == "1"
     assert seen["cwd"] == run_dir and seen["cmd"][seen["cmd"].index("-c") + 1] == str(run_dir / "checkout")
     seen, run_dir = _attempt(replay, tmp_path / "c", monkeypatch, "claude")
     assert seen["cwd"] == run_dir / "checkout"

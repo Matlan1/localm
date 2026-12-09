@@ -39,7 +39,9 @@ the agent run with the task text and a time limit (--limit seconds), the leak sc
 judge. The agent's environment has no GH_TOKEN or GITHUB_TOKEN, none of the variables of a
 Claude Code session that runs this script (CLAUDE*), an empty GH_CONFIG_DIR, and
 GIT_CEILING_DIRECTORIES at the attempt folder (git finds no repository above the checkout, its
-own `.git` removed or not); its network tools refuse the code-hosting hosts (HOSTS):
+own `.git` removed or not), its temp and uv cache folders in the attempt folder, and
+PYTHONSAFEPATH set (`python -m localm` started in the checkout runs the localm the interpreter
+installs, not the checkout's folder); its network tools refuse the code-hosting hosts (HOSTS):
   coder   `python -m localm coder -c <checkout> --ci --yes --pin-model --output-format jsonl`,
           started in the attempt folder (the localm it runs is the runner's, not the
           checkout's), with its own throwaway LOCALM_HOME (`home/`) whose config denies HOSTS
@@ -1025,7 +1027,7 @@ def one_attempt(task: Task, cal: dict, k: int, work: Path, args, base_env: dict,
     env = _agent_path(agent_env(base_env, run_dir / "gh-empty", ceiling=run_dir), folder)
     (run_dir / "tmp").mkdir()
     env.update(TMP=str(run_dir / "tmp"), TEMP=str(run_dir / "tmp"), TMPDIR=str(run_dir / "tmp"),
-               UV_CACHE_DIR=str(run_dir / "uv-cache"))
+               UV_CACHE_DIR=str(run_dir / "uv-cache"), PYTHONSAFEPATH="1")
     (run_dir / "task.md").write_text(task.text, encoding="utf-8")
     home = run_dir / "home"
     if args.agent == "coder":
