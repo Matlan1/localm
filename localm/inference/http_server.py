@@ -3058,7 +3058,8 @@ _GB = 1024 ** 3
 def _announce_load_degraded(name: str, engine, on_status) -> None:
     """Tell the waiting caller, through *on_status*, that the load of *name*
     just committed runs partly on the CPU (``_layers_moved_off_gpu``, or the
-    routed experts of some layers in system RAM, ``_experts_chosen_in_ram``;
+    routed experts of more layers in system RAM, ``_experts_chosen_in_ram``,
+    than an expert move asked for, the backend's ``moe_cpu_floor``;
     ``offloaded`` then counts the layers wholly on the GPU) or reads
     its weights from disk (``Engine.mmap_state``: ``mmap_cpu_from_disk`` or
     ``mmap_ram_short``), as a ``load_degraded`` status. Nothing for a load
@@ -3073,7 +3074,9 @@ def _announce_load_degraded(name: str, engine, on_status) -> None:
         from_disk = bool(mmap_state.get("mmap_cpu_from_disk")
                          or mmap_state.get("mmap_ram_short"))
         moe = _experts_chosen_in_ram(engine)
-        if not (_layers_moved_off_gpu(engine) or moe or from_disk):
+        floor = getattr(getattr(engine, "_backend", None), "moe_cpu_floor", 0)
+        floor = floor if isinstance(floor, int) else 0
+        if not (_layers_moved_off_gpu(engine) or moe > floor or from_disk):
             return
         placement = getattr(engine, "gpu_placement", None)
         placement = placement if isinstance(placement, dict) else {}
@@ -9126,7 +9129,9 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
     most ``Engine.context_capacity``. Its charge is the KV growth over the
     live context while its KV cache is in VRAM, else the whole target. None
-    when the charge fits that budget less ``vram_usage``, when the report lacks a
+    when the charge fits that budget less ``vram_usage`` and the margin (the
+    larger of ``_EXPERT_MOVE_MARGIN`` and the report's ``vram_margin``, the
+    one the worker's context gate keeps), when the report lacks a
     budget, or when the model has no routed experts. For a configured
     n_cpu_moe (above 0) the plan has no floor and names it. For a load that
     chooses its own n_cpu_moe (``_trades_experts_for_context``) the floor is
@@ -9143,6 +9148,8 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
                                                     "kv_per_token", "n_ctx")):
         return None
     backend = getattr(engine, "_backend", None)
+    if backend is None:
+        return None
     budget = _planning_budget(backend, live["vram_budget"])
     try:
         by_layer = backend._moe_expert_bytes_by_layer()
@@ -9160,7 +9167,9 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     charge = ((target - live["n_ctx"]) * per_token if live.get("kv_in_vram")
               else target * per_token)
     room = budget - live["vram_usage"]
-    if charge <= 0 or charge <= room:
+    learned = live.get("vram_margin")
+    margin = max(_EXPERT_MOVE_MARGIN, learned if isinstance(learned, int) else 0)
+    if charge <= 0 or charge <= room - margin:
         return None
     configured = int(getattr(backend, "n_cpu_moe", 0) or 0)
     if configured > 0:
@@ -9168,8 +9177,6 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     trades = getattr(backend, "_trades_experts_for_context", None)
     if not callable(trades) or not trades():
         return None
-    learned = live.get("vram_margin")
-    margin = max(_EXPERT_MOVE_MARGIN, learned if isinstance(learned, int) else 0)
     short = charge - room + margin
     layer = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
     freed = 0

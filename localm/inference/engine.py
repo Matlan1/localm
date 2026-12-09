@@ -294,6 +294,7 @@ def create_backend(
     spec_draft_model: Optional[str] = None,
     ctx_reserve: Optional[int] = None,
     moe_cpu_floor: Optional[int] = None,
+    vram_margin: Optional[int] = None,
 ) -> BaseBackend:
     """
     Return the appropriate backend for the given model path, without loading it.
@@ -318,6 +319,9 @@ def create_backend(
                   or path overrides it the same way.
     ctx_reserve:  None reads the ``ctx_reserve`` config key; an int raises it
                   for this backend only (the larger of the two applies).
+    vram_margin:  the margin below the Windows video memory budget a GGUF
+                  backend starts from (``GgufBackend.vram_margin``); None for
+                  the default.
     """
     cfg = load_config()
 
@@ -367,6 +371,7 @@ def create_backend(
             parallel_slots=resolve_parallel_slots(cfg),
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
             moe_cpu_floor=int(moe_cpu_floor or 0),
+            vram_margin=vram_margin,
         )
 
     raise ValueError(
@@ -525,6 +530,11 @@ class Engine:
         # Set by http_server.switch_engine after a load placed partly on the
         # CPU: a PlacementHeal naming what held the VRAM, else None.
         self.placement_heal = None
+        # Set by http_server's expert move and recovery reload
+        # (move_experts_for_context, reload_after_eviction).
+        self.moe_set_said = 0
+        self.expert_move_failed: Optional[int] = None
+        self.eviction_reload_failed = False
         # Set True by an unload/eviction path for the duration of the native
         # free, so get_engine()/switch_engine()'s fast paths refuse to hand this
         # engine back, and so refuse to let a request pin it, while it is being
@@ -596,7 +606,11 @@ class Engine:
         args = getattr(self, "_backend_args", None)
         if args is not None and not getattr(self, "_backend_fresh", True):
             # A reload builds a new backend: config-read settings take their
-            # current values, the explicit arguments are kept.
+            # current values, the explicit arguments are kept, and so is the
+            # margin below the video memory budget the old one learned.
+            margin = getattr(self._backend, "vram_margin", None)
+            if isinstance(margin, int):
+                args["vram_margin"] = margin
             self._backend = create_backend(self.model_path, **args)
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)

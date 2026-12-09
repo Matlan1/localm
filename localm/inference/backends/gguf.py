@@ -233,6 +233,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         kv_cache_type: str = "f16",
         ctx_reserve: int = 0,
         moe_cpu_floor: int = 0,
+        vram_margin: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
         self.mmproj_path = mmproj_path   # multimodal projection GGUF
@@ -296,7 +297,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.live_context: Optional[dict] = None
         # The largest margin below its video memory budget a worker of this
         # backend reported (live_context "vram_margin"), passed to every load.
-        self.vram_margin: Optional[int] = None
+        self.vram_margin: Optional[int] = vram_margin if isinstance(vram_margin, int) else None
         # The n_cpu_moe the last load used: the configured value, or the one
         # automatic GPU sizing chose. None before the first sizing.
         self.effective_n_cpu_moe: Optional[int] = None

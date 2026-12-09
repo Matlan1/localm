@@ -102,6 +102,14 @@ class TestThePlan:
         backend = _MoeBackend(budget=20000 * MIB)
         assert hs.expert_move_plan(_engine(backend), 24000) is None
 
+    def test_a_charge_within_the_budget_but_not_its_margin_is_moved_for(self):
+        backend = _MoeBackend()
+        engine = _engine(backend)
+        charge = (24576 - 20480) * PER_TOKEN
+        backend.budget = _usage(backend) + charge + hs._EXPERT_MOVE_MARGIN // 2
+        plan = hs.expert_move_plan(engine, 24000)
+        assert plan is not None and plan.floor == 29 + -(-(hs._EXPERT_MOVE_MARGIN // 2) // LAYER)
+
     def test_a_window_past_the_budget_moves_the_fewest_layers_that_cover_it(self):
         backend = _MoeBackend()
         engine = _engine(backend)

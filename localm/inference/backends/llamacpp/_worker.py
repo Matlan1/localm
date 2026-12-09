@@ -204,24 +204,33 @@ class GgufWorker(VramSizingMixin):
         return str(getattr(self._llm, "mtp_skipped", "") or "") if self._llm is not None else ""
 
     def _vram_margin(self) -> int:
-        """VramSizingMixin._vram_margin, after raising ``vram_margin`` by
-        ``learned_vram_margin`` when the loaded model's last context creation
-        pushed memory out of VRAM (``LlamaCpp.memory_pushed_out``) and the
-        budget reading taken right after it is known. Logs a raise at INFO."""
+        """VramSizingMixin._vram_margin, after learning from a context creation
+        of the loaded model that pushed memory out of VRAM
+        (``LlamaCpp.memory_pushed_out``): the budget read right after it
+        (``LlamaCpp.pushed_out_reading``) joins the lowest budget, and
+        ``vram_margin`` is raised by ``learned_vram_margin`` from the context
+        gate's last budget check before it (``_last_vram_fit``: the lowest
+        budget, against the usage plus the charge it allowed). Logs a raise at
+        INFO."""
         from localm.inference.backends.llamacpp._sizing import (
             VRAM_MARGIN_BYTES, learned_vram_margin)
         llm = self._llm
-        reading = getattr(llm, "pushed_out_reading", None) if llm is not None else None
-        if getattr(llm, "memory_pushed_out", 0) and isinstance(reading, tuple):
-            old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
-            new = learned_vram_margin(old, reading[0], reading[1])
-            if new > old:
-                from localm.debuglog import logger as _dbg
-                _dbg.info("gguf worker: a context creation pushed memory out of VRAM at "
-                          "%.2f GB used of a %.2f GB budget; keeping %.2f GB free below "
-                          "the budget from now on (was %.2f GB)", reading[1] / 1024 ** 3,
-                          reading[0] / 1024 ** 3, new / 1024 ** 3, old / 1024 ** 3)
-                self.vram_margin = new
+        if llm is not None and getattr(llm, "memory_pushed_out", 0):
+            reading = getattr(llm, "pushed_out_reading", None)
+            if isinstance(reading, tuple):
+                self._lowest_vram_budget(int(reading[0]))
+            fit = getattr(self, "_last_vram_fit", None)
+            if isinstance(fit, tuple):
+                old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
+                new = learned_vram_margin(old, fit[0], fit[1] + fit[2])
+                if new > old:
+                    from localm.debuglog import logger as _dbg
+                    _dbg.info("gguf worker: a context creation to %.2f GB used of a %.2f GB "
+                              "budget pushed memory out of VRAM; keeping %.2f GB free below "
+                              "the budget from now on (was %.2f GB)",
+                              (fit[1] + fit[2]) / 1024 ** 3, fit[0] / 1024 ** 3,
+                              new / 1024 ** 3, old / 1024 ** 3)
+                    self.vram_margin = new
         return super()._vram_margin()
 
     @property

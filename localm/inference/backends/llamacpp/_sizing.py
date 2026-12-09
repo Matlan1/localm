@@ -165,9 +165,9 @@ VRAM_MARGIN_STEP_BYTES = 256 * 1024 ** 2
 
 def learned_vram_margin(margin: int, budget: int, usage: int) -> int:
     """*margin* raised, when it is smaller, to the gap between *budget* and
-    *usage* (the Windows video memory budget and this process's usage read
-    right after a context creation that pushed memory out of VRAM) plus
-    :data:`VRAM_MARGIN_STEP_BYTES`."""
+    *usage* (the lowest Windows video memory budget the context gate read
+    before a context creation that pushed memory out of VRAM, and the usage
+    that creation was to reach) plus :data:`VRAM_MARGIN_STEP_BYTES`."""
     return max(int(margin), int(budget) - int(usage) + VRAM_MARGIN_STEP_BYTES)
 
 
@@ -2110,7 +2110,9 @@ class VramSizingMixin:
 
     def _lowest_vram_budget(self, budget: int) -> int:
         """The lowest Windows video memory budget this object has read,
-        *budget* included, kept as ``_vram_budget_low``."""
+        *budget* included, kept as ``_vram_budget_low``. The context gate
+        keeps the lowest budget, usage and charge of its last budget check as
+        ``_last_vram_fit``."""
         low = getattr(self, "_vram_budget_low", None)
         if not isinstance(low, int) or budget < low:
             self._vram_budget_low = low = int(budget)
@@ -2178,10 +2180,11 @@ class VramSizingMixin:
             budget = process_vram_budget()
         margin = self._vram_margin()
         low = None
+        past_budget = False
         if budget is not None:
             low = self._lowest_vram_budget(budget[0])
-        past_budget = (0 < charge <= free and budget is not None
-                       and charge > low - budget[1] - margin)
+            past_budget = 0 < charge <= free and charge > low - budget[1] - margin
+            self._last_vram_fit = (low, int(budget[1]), int(charge))
         in_vram = charge <= free and not past_budget
         if debug:
             _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s lowest=%s usage=%s "
@@ -2197,7 +2200,7 @@ class VramSizingMixin:
         # emitted once per loaded-model session.
         if hint and not self._ram_kv_hint_shown:
             self._ram_kv_hint_shown = True
-            if past_budget:
+            if past_budget and budget is not None and low is not None:
                 _dbg.warning(
                     "large context (%s tokens): growing the KV cache in VRAM by %.2f GB "
                     "would take this process within %.2f GB of its Windows video memory "

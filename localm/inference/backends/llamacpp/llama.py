@@ -4153,15 +4153,16 @@ class LlamaCpp:
         before = _shared_gpu_bytes() if offload_kqv else None
         self._new_slots_context(model, target, offload_kqv)
         after = _shared_gpu_bytes() if before is not None else None
-        if after is not None and after - before > self._KV_SPILL_BYTES:
+        moved = after - before if after is not None and before is not None else 0
+        if moved > self._KV_SPILL_BYTES:
             from localm.gpu_usage import process_vram_budget
-            self.memory_pushed_out = max(self.memory_pushed_out, after - before)
+            self.memory_pushed_out = max(self.memory_pushed_out, moved)
             self.pushed_out_reading = process_vram_budget()
             from localm.debuglog import logger as _dbg
             _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
                          "process's GPU memory to system RAM (shared GPU memory); replies "
                          "run slower until the model is reloaded", target,
-                         (after - before) // 1024 ** 2)
+                         moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
 
