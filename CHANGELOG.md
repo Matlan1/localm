@@ -17,6 +17,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - The coder's `search_replace` says when a replacement joined lines (a `\s` in the pattern also matches a line break), names the joined lines and the file's line count before and after, and no longer tells such an edit that an error it may have made was already in the file.
 - A localm started from inside a folder that holds another copy of localm (a clone of the repository) now starts its own localm for the coder's server, the GUI, background jobs and restarts, not that folder's.
 - `localm coder --output-format jsonl` now also writes a sub-agent's own events, each with an `"agent"` key naming it, and the `final` line is always the last line.
+- The sidebar no longer drops the Coder entry (or other plugin tabs) on a page load when the first plugin-list request fails or a later page setup step errors; the request is retried and each failure shows on the browser console.
 
 ## [0.3.5] - 2026-12-03
 

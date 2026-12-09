@@ -79,7 +79,12 @@ test("a capabilities read that gets no answer runs every plugin read instead of 
     return json({});
   };
   const { window } = loadApp({ fetchImpl });
+  window.console.warn = () => {};
+  window.console.error = () => {};
+  runScript(window, "PLUGIN_REFRESH_RETRY_MS.length = 0; PLUGIN_REFRESH_RETRY_MS.push(5, 5, 5);");
   await tick();
+  assert.equal(urls.filter((x) => x === "/api/capabilities").length, 4,
+    "the capabilities read is retried before the plugin reads fall back");
   for (const u of PLUGIN_URLS) assert.equal(urls.filter((x) => x === u).length, 1, `${u} read once`);
   const mic = window.document.getElementById("chat-mic");
   assert.ok(!mic.classList.contains("unavailable"), "the mic is not greyed as not installed");
