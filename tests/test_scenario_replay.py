@@ -254,7 +254,8 @@ def _gate_script(tmp_path):
     script = tmp_path / "gate_stub.py"
     script.write_text("import os, sys\n"
                       "word, log = sys.argv[1], sys.argv[2]\n"
-                      "open(log, 'a').write(word + ' ' + os.environ.get('REPLAY_TEST_COMMAND', '') + '\\n')\n"
+                      "open(log, 'a').write(word + ' ' + os.environ.get('REPLAY_TEST_COMMAND', '') + ' pid='\n"
+                      "                      + os.environ.get('REPLAY_GATE_PID', '') + '\\n')\n"
                       "if word == 'refuse':\n"
                       "    print('no turn for you')\n"
                       "    sys.exit(3)\n", encoding="utf-8")
@@ -265,7 +266,7 @@ def test_hook_gives_the_test_command_and_folder_to_the_before_command(tmp_path):
     replay = _replay()
     gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
     replay._hook(gate("before", log), "--before-tests", None, "python -m pytest tests/test_a.py", tmp_path)
-    assert log.read_text().splitlines() == ["before python -m pytest tests/test_a.py"]
+    assert log.read_text().splitlines() == ["before python -m pytest tests/test_a.py pid="]
 
 
 def _gated_project(tmp_path, gate, log, before="before"):
@@ -288,6 +289,7 @@ def test_gate_env_wraps_an_agents_pytest_run_in_before_and_after(tmp_path):
     lines = log.read_text().splitlines()
     assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
     assert "-m pytest" in lines[0] and "tests/test_a.py" in lines[0], lines
+    assert lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
 
 
 def test_gate_env_stops_an_agents_pytest_run_the_before_command_refuses(tmp_path):
@@ -358,7 +360,7 @@ def test_gate_env_wraps_a_node_test_run_once(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     lines = log.read_text().splitlines()
     assert [ln.split(" ")[0] for ln in lines] == ["before", "test", "after"], lines
-    assert "--test" in lines[0], lines
+    assert "--test" in lines[0] and lines[0].rsplit(" pid=", 1)[1].isdigit(), lines
 
 
 def test_calibrate_drops_a_test_green_at_the_parent_or_not_green_at_the_merge(tmp_path, monkeypatch):

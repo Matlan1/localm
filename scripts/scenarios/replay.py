@@ -114,8 +114,9 @@ the caller gives to queue test runs on a shared machine (no shell runs them; a -
 that fails makes the attempt an error; REPLAY_TEST_COMMAND names the test command and
 REPLAY_TEST_CWD its folder). So is every pytest or `node --test` run the agent starts (see
 gate_env): a pytest plugin and a node --require module in the attempt's `test-gate/` run them in
-that run's own process before its tests start (a --before-tests that fails stops that test run
-with its output) and when it ends. --rejudge runs no agent: it judges again every finished
+that run's own process before its tests start (with REPLAY_GATE_PID, that process's pid; a
+--before-tests that fails stops that test run with its output, for the agent to retry) and when it
+ends. --rejudge runs no agent: it judges again every finished
 attempt in --work (each `replay-<pr>-run-<k>/` with an `attempt.json`).
 
 Records: `calibration.json` per task; per attempt `attempt.json`, `report.json`, the agent output
@@ -1509,7 +1510,8 @@ def pytest_configure(config):
         return
     args = ["python", "-m", "pytest", *config.invocation_params.args]
     env = dict(os.environ, REPLAY_TEST_COMMAND=subprocess.list2cmdline(args) if os.name == "nt"
-               else shlex.join(args), REPLAY_TEST_CWD=str(config.invocation_params.dir))
+               else shlex.join(args), REPLAY_TEST_CWD=str(config.invocation_params.dir),
+               REPLAY_GATE_PID=str(os.getpid()))
     r = subprocess.run(_cmd(before), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, text=True,
                        errors="replace", creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
@@ -1539,7 +1541,7 @@ if (env.REPLAY_GATE_BEFORE && !env.REPLAY_GATE_HELD && isRunner) {
   const r = cp.spawnSync(env.REPLAY_GATE_BEFORE, {
     shell: true, windowsHide: true, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8",
     env: Object.assign({}, env, {REPLAY_TEST_COMMAND: ["node", ...process.execArgv, ...process.argv.slice(1)].join(" "),
-                                 REPLAY_TEST_CWD: process.cwd()}),
+                                 REPLAY_TEST_CWD: process.cwd(), REPLAY_GATE_PID: String(process.pid)}),
   });
   if (r.status !== 0) {
     process.stderr.write("this test run was not started: " + (r.stdout || "").trim() + "\\n");
