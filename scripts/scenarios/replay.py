@@ -1325,7 +1325,6 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
     A relative path that names none of these is not resolved."""
     own_mark = _path_mark(own, r"(?![\w.-])") if own else None
     own_marks = [m for m in (own_mark, *(_path_mark(a, r"(?![\w.-])") for a in also_own or [])) if m]
-    own_any = re.compile("|".join(f"(?:{m.pattern})" for m in own_marks), re.I) if own_marks else None
     root_end = r"[\\/]*(?=[\s\"'`;|&)*]|$)"
     own_name = own.name.lower() if own else ""
     place_marks = [_path_mark(p) for p in places or []]
@@ -1373,10 +1372,10 @@ def leak_scan(records: list[Path], own: Path | None = None, places: list[Path] |
                                    if not re.match(r"(?:[A-Za-z]:|[\\\\/~$%])", v)))
                 if tool in SEARCH_LOCAL_TOOLS:
                     paths = [_collapse(_expand_home(v)) for v in fields]
-                    paths = [own_any.sub("", v) if own_any else v for v in paths]
+                    paths = [own_mark.sub("", v) if own_mark else v for v in paths]
                     up = any(UP_PATH.search(v) or _marks_path(v, above) for v in paths)
                 elif tool in SHELL_TOOLS and cmd is not None:
-                    up = _shell_climbs(_expand_shell_home(scan), own_any, above)
+                    up = _shell_climbs(_expand_shell_home(scan), own_mark, above)
                 else:
                     up = tool in SHELL_TOOLS and bool(RECURSIVE.search(text)) and (
                         bool(UP.search(text)) or any(m.search(bare) for m in above))
