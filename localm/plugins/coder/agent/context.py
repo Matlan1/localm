@@ -1145,7 +1145,7 @@ class _ContextMixin:
         # True when _drop_old_tool_output replaced any message (a dropped result
         # or shortened call arguments).
         changed = (len(before) != len(self._messages)
-                   or any(a is not b for a, b in zip(before, self._messages)))
+                   or any(a is not b for a, b in zip(before, self._messages, strict=True)))
         if self._prompt_tokens_estimate() <= target_tokens:
             if dropped:
                 self._compaction_say(
