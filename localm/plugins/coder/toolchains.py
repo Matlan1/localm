@@ -185,17 +185,16 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     (``sysprog.find_on_path``, which never looks in the current folder), or
     None; never a program in the current folder itself, even when that folder
     is on PATH (compared as text, without resolving links), nor one inside
-    the folder *exclude* (:func:`_inside`)."""
+    the folder *exclude* (:func:`_inside`); such a program is passed over and
+    the next PATH folder is searched."""
     from localm import sysprog
-    exe = sysprog.find_on_path(name)
-    if exe is None:
-        return None
     here = os.path.normcase(os.path.abspath(os.getcwd()))
-    if os.path.normcase(os.path.dirname(os.path.abspath(exe))) == here:
-        return None
-    if _inside(exe, exclude):
-        return None
-    return exe
+
+    def skip(candidate: str) -> bool:
+        return (os.path.normcase(os.path.dirname(os.path.abspath(candidate))) == here
+                or _inside(candidate, exclude))
+
+    return sysprog.find_on_path(name, skip=skip)
 
 
 def _py_launcher(exclude: Optional[Path] = None) -> list[tuple[str, str]]:
@@ -339,9 +338,10 @@ def installed_pythons(refresh: bool = False,
 
 def find_tool(name: str, cwd: Optional[Path] = None) -> Optional[str]:
     """The absolute path of *name* in an absolute PATH folder, or None. An
-    executable inside *cwd* or the current folder is never returned."""
-    exe = _which(name)
-    if not exe or _inside(exe, cwd) or _store_alias(exe):
+    executable inside *cwd* or the current folder is never returned; the next
+    PATH folder is searched instead."""
+    exe = _which(name, cwd)
+    if not exe or _store_alias(exe):
         return None
     return os.path.abspath(exe)
 
