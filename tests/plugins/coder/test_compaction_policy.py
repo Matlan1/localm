@@ -289,6 +289,43 @@ def test_old_tool_output_is_dropped_and_the_newest_kept(proj, home):
     assert agent._drop_old_tool_output(0) == 0
 
 
+def test_an_old_result_no_longer_than_its_note_keeps_its_text(proj, home):
+    agent = _agent(proj)
+    short = '<tool_result name="read_file" status="ok">\nx = 1\n</tool_result>'
+    agent._messages = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": '<tool_call>\n{"name": "read_file", "args": '
+                                         '{"path": "a.py"}}\n</tool_call>'},
+        {"role": "user", "content": short},
+    ]
+    _read_turn(agent, 0)
+    _read_turn(agent, 1)
+    assert agent._drop_old_tool_output(0) == 1
+    results = [m["content"] for m in agent._messages if agent._is_tool_result(m)]
+    assert results[0] == short
+    assert "Output dropped from the context" in results[1]
+    assert "# module 1" in results[2]
+
+
+def test_shortened_arguments_alone_count_as_a_compaction(proj, home):
+    backend = _Backend(window=16384)
+    agent = _agent(proj, backend)
+    big = "z" * 3000
+    agent._messages = [{"role": "user", "content": "go"}]
+    for name in ("a.py", "b.py"):
+        agent._messages += [
+            {"role": "assistant", "content": '<tool_call>\n{"name": "write_file", "args": '
+                                             '{"path": "' + name + '", "content": "' + big
+                                             + '"}}\n</tool_call>'},
+            {"role": "user", "content": '<tool_result name="write_file" status="ok">\nwrote '
+                                        + name + "\n</tool_result>"}]
+    agent._usage_base = (50_000, 1, agent._messages[0], 0)
+    assert agent._compact_to(1, 16384, summarise=False) is True
+    assert big not in agent._messages[1]["content"]
+    assert "wrote a.py" in agent._messages[2]["content"]
+    assert agent._usage_base is None
+
+
 def test_long_write_arguments_in_dropped_turns_are_shortened(proj, home):
     agent = _agent(proj)
     big = "z" * 3000

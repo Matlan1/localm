@@ -1063,8 +1063,9 @@ class _ContextMixin:
         ones that fit *keep_tokens* (the newest one always stays) with a short
         note naming the tool, its targets and the size dropped, and shorten
         long argument values in the assistant messages before them. A message
-        already dropped is left as it is. Returns the number of tool-result
-        messages dropped by this call."""
+        already dropped, or one no longer than its note would be, is left as it
+        is. The reported prompt count is forgotten when any message changed.
+        Returns the number of tool-result messages dropped by this call."""
         from localm.inference.compact import token_meter
         from localm.textguard import neutralise
         measure = token_meter()
@@ -1105,8 +1106,12 @@ class _ContextMixin:
                     "</tool_result>")
             if len(heads) > 8:
                 stubs.append(f"({len(heads) - 8} more result(s) dropped)")
-            msgs[i] = {**m, "content": "\n\n".join(stubs)}
+            stub = "\n\n".join(stubs)
+            if measure(stub) >= size:
+                continue
+            msgs[i] = {**m, "content": stub}
             dropped += 1
+        shortened_any = False
         if cutoff is not None:
             schemas = self._call_schemas()
             for i in range(cutoff):
@@ -1116,7 +1121,8 @@ class _ContextMixin:
                     shortened = _shorten_call_args(content, schemas)
                     if shortened != content:
                         msgs[i] = {**m, "content": shortened}
-        if dropped:
+                        shortened_any = True
+        if dropped or shortened_any:
             self._usage_base = None
         return dropped
 
@@ -1135,19 +1141,24 @@ class _ContextMixin:
         return changed
 
     def _compact_to_inner(self, target_tokens: int, window: int, *, summarise: bool) -> bool:
+        before = list(self._messages)
         dropped = self._drop_old_tool_output(int(window * _COMPACT_KEEP_OUTPUT_RATIO))
         if self._prompt_tokens_estimate() > target_tokens:
             dropped += self._drop_old_tool_output(0)
+        # True when _drop_old_tool_output replaced any message (a dropped result
+        # or shortened call arguments).
+        changed = (len(before) != len(self._messages)
+                   or any(a is not b for a, b in zip(before, self._messages, strict=True)))
         if self._prompt_tokens_estimate() <= target_tokens:
             if dropped:
                 self._compaction_say(
                     f"Dropped the output of {dropped} earlier tool call(s) from the "
                     "context to free space; the model runs a tool again when it "
                     "needs that output.")
-            return bool(dropped)
+            return changed
         if not summarise:
-            return bool(dropped)
-        return self._compact_history(target_tokens=target_tokens) or bool(dropped)
+            return changed
+        return self._compact_history(target_tokens=target_tokens) or changed
 
     def compact(self) -> bool:
         """
