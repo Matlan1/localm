@@ -151,7 +151,7 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
 
 # Shared video memory a load must leave free beyond the weights it keeps in
 # pinned host memory for them to be pinned.
-PINNED_HOST_MARGIN_BYTES = 1536 * 1024 ** 2
+HOST_BUFFER_MARGIN_BYTES = 1536 * 1024 ** 2
 
 # Dedicated video memory a context must leave free below the lowest Windows
 # video memory budget its process has read, until a context creation that
@@ -196,7 +196,7 @@ def decide_host_pinning(windows: bool, gpu_layers: int, use_mmap: Optional[bool]
     load that holds no weights in system RAM (*host_bytes* 0), the runtime's
     default (pinned) is kept. On Windows a load is pinned only when it reads
     its weights into memory (*use_mmap* False) and its *host_bytes* plus
-    :data:`PINNED_HOST_MARGIN_BYTES` fit *shared_room* (the shared system
+    :data:`HOST_BUFFER_MARGIN_BYTES` fit *shared_room* (the shared system
     memory Windows lets the process use as video memory, which pinned memory
     counts against and cannot be paged out of) and its *host_bytes* plus
     :data:`HOST_RAM_HEADROOM_BYTES` fit *ram_available*. A memory-mapped
@@ -212,7 +212,7 @@ def decide_host_pinning(windows: bool, gpu_layers: int, use_mmap: Optional[bool]
         return HostPinning(False, "mmap", *reading)
     if host_bytes is None or shared_room is None or ram_available is None:
         return HostPinning(False, "unknown", *reading)
-    if host_bytes + PINNED_HOST_MARGIN_BYTES > shared_room:
+    if host_bytes + HOST_BUFFER_MARGIN_BYTES > shared_room:
         return HostPinning(False, "exceeds_shared_budget", *reading)
     if host_bytes + HOST_RAM_HEADROOM_BYTES > ram_available:
         return HostPinning(False, "exceeds_ram", *reading)
@@ -235,7 +235,7 @@ def describe_host_pinning(pinning: HostPinning) -> str:
         "mmap": "the model file is memory-mapped, and a pinned copy would take the "
                 "weights out of the file cache",
         "unknown": "the shared video memory or RAM reading is unavailable",
-        "exceeds_shared_budget": f"{held} plus {gb(PINNED_HOST_MARGIN_BYTES)} do not fit "
+        "exceeds_shared_budget": f"{held} plus {gb(HOST_BUFFER_MARGIN_BYTES)} do not fit "
                                  f"the {gb(pinning.shared_room)} of shared video memory "
                                  f"Windows allows",
         "exceeds_ram": f"{held} plus {gb(HOST_RAM_HEADROOM_BYTES)} do not fit "

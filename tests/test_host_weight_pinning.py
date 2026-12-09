@@ -48,7 +48,7 @@ def test_the_default_keeps_the_runtime_pinned_buffer(monkeypatch, no_host):
 
 
 GIB = 1024 ** 3
-MARGIN = sizing.PINNED_HOST_MARGIN_BYTES
+MARGIN = sizing.HOST_BUFFER_MARGIN_BYTES
 HEADROOM = sizing.HOST_RAM_HEADROOM_BYTES
 
 
