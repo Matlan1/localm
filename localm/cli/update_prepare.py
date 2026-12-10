@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -147,9 +146,9 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
 
 
 def _run_localm(args: list, say: Say) -> tuple:
+    from localm import selfcmd
     from localm.update_mechanism import steps_update
-    return steps_update.run_child([sys.executable, "-m", "localm", *args], cwd=os.getcwd(),
-                                  env=os.environ, say=say)
+    return steps_update.run_child(selfcmd.argv(*args), cwd=os.getcwd(), env=os.environ, say=say)
 
 
 def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dict,

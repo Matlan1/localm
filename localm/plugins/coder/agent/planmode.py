@@ -104,6 +104,7 @@ class _PlanModeMixin:
         cwd: Path
         restricted: bool
         verify_cmd: Any
+        language_context: Any
         _auto_approve: bool
 
         def _emit(self, event_type: str, **data) -> None: ...
@@ -184,7 +185,7 @@ class _PlanModeMixin:
         if self.verify_cmd is None and not self.restricted:
             try:
                 from ..verify import detect_verify_command
-                self.verify_cmd = detect_verify_command(self.cwd)
+                self.verify_cmd = detect_verify_command(self.cwd, self.language_context)
             except Exception as e:
                 from localm.debuglog import logger
                 logger.debug("plan auto-run: verify command detection failed: %r", e)

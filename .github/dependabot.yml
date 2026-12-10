@@ -30,6 +30,7 @@ updates:
           - "playwright"
           - "tokenizers"
           - "transformers"
+          - "tree-sitter*"
         update-types:
           - "minor"
           - "patch"

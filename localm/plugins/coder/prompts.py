@@ -436,6 +436,7 @@ def build_system_prompt(
     role_brief: str = "",
     native_tools: bool = False,
     tool_format=None,
+    language_line: str = "",
 ) -> GuardedText:
     """
     Build the system prompt for the main agent.
@@ -481,6 +482,9 @@ def build_system_prompt(
         The ``tool_formats.ToolFormat`` the session's calls are written in: the
         TOOL USE block and every example call come from it. The json format
         when None.
+    language_line:
+        The project's language and version (``LanguageContext.context_line``),
+        shown on the line after the working directory; omitted when empty.
 
     While ``search_tools`` is enabled (and the family is not small), deferred
     tools (``deferred_tool_names``) get no full block: built-in ones are listed
@@ -554,6 +558,8 @@ def build_system_prompt(
             f"Working directory: {shown_cwd}{cwd_note}"
         )
 
+    if language_line:
+        identity += "\n" + language_line
     extra_section = (compose("\n", extra_tool_docs, "\n")
                      if extra_tool_docs else "")
 

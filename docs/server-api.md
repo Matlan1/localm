@@ -1237,6 +1237,16 @@ the localm version, and nothing else, as `<kind>-<stamp>.md` and never files it
 anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
 scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
 
+With `"edited": true`, `text` is the whole text edited on review, saved as it is
+with its closing note, and the response adds `text_changed`, true when a secret
+or a path was removed from it (review it again before sending). An edited text
+may name the draft it replaces, `"replaces": {"filename": ..., "sha256": ...}`
+(a saved file of the same kind and the `report_sha256` it was shown with): once
+the edit is saved that draft is deleted, so text edited out of it does not stay
+on disk. The response then carries `replaced`, and `replace_error` with the
+reason when the draft was left in place (another kind, a changed text, or a
+file that could not be deleted). A `replaces` that is not an object is a `400`.
+
 ### `POST /api/bug-report/send`
 
 Scope: `config:write`.

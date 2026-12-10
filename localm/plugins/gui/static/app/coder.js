@@ -7,6 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
+import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
@@ -473,6 +474,7 @@ export function showCoderUI(hasSession) {
     renderSessionSelect();
     refreshResumable();   // reveal "Continue last session" if the cwd has one (CODER-2)
     refreshDormant();     // and list past sessions across every remembered project
+    refreshLanguages();   // and what the folder's language and toolchain are
   }
   $("setup-cancel").style.display =
     !hasSession && coder.sessions.size > 0 ? "" : "none";
@@ -1657,6 +1659,7 @@ export async function startCoderSession(opts = {}) {
       // for the plain "continue last session" button, which still means "the
       // most recent here".
       resume_checkpoint_id: opts.checkpointId || null,
+      ...languageRequestFields(),
     };
     // Blank = the server's own default (sessions.py), matching temperature two
     // lines below - a hardcoded "|| 40" here duplicated that default instead
@@ -1806,11 +1809,15 @@ export async function refreshResumable() {
   } catch { btn.style.display = "none"; }
 }
 
-export async function reattachSessions() {
+/** Register the coder sessions /api/coder/sessions lists and open the newest
+ *  when none is active. *isCurrent* is checked after each read; once it returns
+ *  false nothing is registered. */
+export async function reattachSessions(isCurrent = () => true) {
   try {
     const r = await fetch("/api/coder/sessions", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     _deferRebalance = true;
     try {
       for (const info of data.sessions) {
@@ -2092,8 +2099,11 @@ $("setup-start").onclick = () => startCoderSession();
 export let _resumeProbeTimer = null;
 $("setup-cwd").addEventListener("input", () => {
   clearTimeout(_resumeProbeTimer);
-  _resumeProbeTimer = setTimeout(() => { refreshResumable(); refreshDormant(); }, 350);
+  _resumeProbeTimer = setTimeout(() => {
+    refreshResumable(); refreshDormant(); refreshLanguages();
+  }, 350);
 });
+initCoderLanguages();
 $("setup-cancel").onclick = () => {
   // Return to the session we left (or any remaining one) without starting
   const id = coder.sessions.has(coder.lastActiveId)
@@ -2116,6 +2126,7 @@ $("setup-browse").onclick = async () => {
     lsSetScoped("localm.coderCwd", dir);
     refreshResumable();   // setting .value does not fire 'input' (CODER-2)
     refreshDormant();
+    refreshLanguages();
   }
 };
 $("coder-send").onclick = sendCoderTask;
