@@ -253,6 +253,22 @@ def test_the_browser_a_very_low_localm_opens_runs_at_normal_priority(tmp_path):
     assert Path(out).read_text() == "5"
 
 
+def _fake_startfile():
+    """A stand-in for ``os.startfile`` with its module and name."""
+    def startfile(*args, **kwargs):
+        return None
+    startfile.__module__ = "nt"
+    return startfile
+
+
+def _fake_browser(name):
+    """A stand-in for ``webbrowser.<name>`` with its module and name."""
+    def opener(*args, **kwargs):
+        return True
+    opener.__module__, opener.__name__ = "webbrowser", name
+    return opener
+
+
 @pytest.mark.parametrize("call_name, arg, kind", [
     ("startfile", "C:/x.txt", "startfile"),
     ("open", "http://127.0.0.1:1/", "browser"),
@@ -261,14 +277,13 @@ def test_the_browser_a_very_low_localm_opens_runs_at_normal_priority(tmp_path):
 def test_open_for_user_opens_through_the_normal_priority_trampoline(monkeypatch, call_name, arg,
                                                                     kind):
     import os
-    import webbrowser
     from localm import procs
     monkeypatch.setattr(procs.sys, "platform", "win32")
     if call_name == "startfile":
-        monkeypatch.setattr(os, "startfile", lambda *a, **k: None, raising=False)
+        monkeypatch.setattr(os, "startfile", _fake_startfile(), raising=False)
         call = os.startfile  # type: ignore[attr-defined]
     else:
-        call = getattr(webbrowser, call_name)
+        call = _fake_browser(call_name)
     started = []
 
     class _Proc:
@@ -302,7 +317,7 @@ def test_a_failed_startfile_trampoline_raises(monkeypatch):
     import os
     from localm import procs
     monkeypatch.setattr(procs.sys, "platform", "win32")
-    monkeypatch.setattr(os, "startfile", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(os, "startfile", _fake_startfile(), raising=False)
 
     class _Proc:
         def wait(self, timeout=None):
@@ -315,7 +330,6 @@ def test_a_failed_startfile_trampoline_raises(monkeypatch):
 
 
 def test_a_browser_trampoline_that_cannot_start_returns_false(monkeypatch, caplog):
-    import webbrowser
     from localm import procs
     monkeypatch.setattr(procs.sys, "platform", "win32")
 
@@ -325,6 +339,6 @@ def test_a_browser_trampoline_that_cannot_start_returns_false(monkeypatch, caplo
     monkeypatch.setattr(procs, "start_at_normal_memory_priority", _fail)
     monkeypatch.setattr(procs, "_own_children", lambda: set())
     with caplog.at_level(logging.WARNING, logger="localm"):
-        assert procs.open_for_user(webbrowser.open, "http://127.0.0.1:1/") is False
+        assert procs.open_for_user(_fake_browser("open"), "http://127.0.0.1:1/") is False
     assert any("opening the browser failed: no interpreter" in r.getMessage()
                for r in caplog.records)

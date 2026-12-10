@@ -85,10 +85,6 @@ USERS = {
     "localm/plugins/gui/cli.py:_open_attached:open": "web browser",
     "localm/plugins/gui/cli.py:_open_when_ready:open": "web browser",
     "localm/plugins/gui/cli.py:_serve_beside_native_window:open": "web browser",
-    "localm/procs.py:_opener_kind:open": "web browser, opened by open_for_user's opener",
-    "localm/procs.py:_opener_kind:open_new": "web browser, opened by open_for_user's opener",
-    "localm/procs.py:_opener_kind:open_new_tab": "web browser, opened by open_for_user's opener",
-    "localm/procs.py:_opener_kind:startfile": "file viewer, opened by open_for_user's opener",
 }
 #: The default of a parameter that is called through procs.open_for_user.
 USERS_DEFAULT = {

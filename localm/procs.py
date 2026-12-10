@@ -753,15 +753,19 @@ _TRAMPOLINE_CODE = {
 }
 
 
+_OPENER_KINDS = {
+    ("nt", "startfile"): "startfile",
+    ("webbrowser", "open"): "browser",
+    ("webbrowser", "open_new"): "browser",
+    ("webbrowser", "open_new_tab"): "browser",
+}
+
+
 def _opener_kind(call):
     """``"startfile"`` for ``os.startfile``, ``"browser"`` for
-    ``webbrowser.open`` and its variants, else None."""
-    import webbrowser
-    if call is getattr(os, "startfile", None):
-        return "startfile"
-    if call in (webbrowser.open, webbrowser.open_new, webbrowser.open_new_tab):
-        return "browser"
-    return None
+    ``webbrowser.open`` and its variants, by the callable's module and name;
+    else None."""
+    return _OPENER_KINDS.get((getattr(call, "__module__", None), getattr(call, "__name__", None)))
 
 
 def _open_at_normal_priority(call, args, kwargs):
