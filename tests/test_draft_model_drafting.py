@@ -1474,6 +1474,7 @@ def test_a_cpu_draft_is_logged_by_its_cause(tmp_path, gpu_layers, level):
          patch("localm.inference.pretokenizer_guard.load_refusal", return_value=None), \
          patch.object(GgufBackend, "_decide_draft_placement", return_value=False), \
          patch.object(GgufBackend, "_effective_gpu_layers", return_value=gpu_layers), \
+         patch.object(GgufBackend, "_recall_vram_margin"), \
          patch.object(GgufBackend, "_check_vram"), \
          patch.object(GgufBackend, "_load_native"), \
          patch("localm.debuglog.logger") as log:
