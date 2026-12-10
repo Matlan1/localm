@@ -145,7 +145,10 @@ def test_the_cli_entry_lowers_its_memory_priority():
 def test_the_helper_sets_very_low_reads_it_back_and_children_inherit_it():
     code = (
         "import subprocess, sys\n"
+        "import ctypes\n"
         "from localm._mp_spawn import lower_and_report_memory_priority, memory_priority\n"
+        "from localm.procs import _set_memory_priority\n"
+        "_set_memory_priority(ctypes.windll.kernel32.GetCurrentProcess(), 5)\n"
         "before = memory_priority()\n"
         "after = lower_and_report_memory_priority('test')\n"
         "child = subprocess.run([sys.executable, '-c', 'from localm._mp_spawn import "
