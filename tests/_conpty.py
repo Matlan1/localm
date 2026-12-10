@@ -27,6 +27,8 @@ import threading
 import time
 from ctypes import wintypes
 
+# Cursor-forward by n columns, which the pseudo console writes for a run of n spaces.
+_CUF = re.compile(r"\x1b\[(\d*)C")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[=>]")
 
 
@@ -120,7 +122,8 @@ def _run(steps: list, cmdline: str) -> dict:
 
     def text() -> str:
         with lock:
-            return _ANSI.sub("", raw.decode("utf-8", "replace"))
+            s = _CUF.sub(lambda m: " " * int(m.group(1) or 1), raw.decode("utf-8", "replace"))
+            return _ANSI.sub("", s)
 
     timed_out = None
     for st in steps:
