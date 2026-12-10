@@ -66,6 +66,31 @@ def test_an_unknown_value_is_the_default_and_warns_once(monkeypatch, mode, caplo
     assert sum("everywhere" in r.getMessage() for r in caplog.records) == 1
 
 
+def test_an_unreadable_config_is_the_default_and_warns_once(monkeypatch, caplog):
+    def broken():
+        raise OSError("disk gone")
+    set_config(monkeypatch, broken)
+    monkeypatch.setattr(http_ssl, "_WARNED_UNREADABLE", False)
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        assert http_ssl.credential_mode() == "same_host"
+        assert http_ssl.credential_mode() == "same_host"
+    said = [r.levelno for r in caplog.records if "disk gone" in r.getMessage()]
+    assert said == [logging.WARNING, logging.DEBUG]
+
+
+def test_a_slow_config_read_is_the_default_at_debug(monkeypatch, caplog):
+    from localm.config import ConfigReadSlow
+
+    def slow():
+        raise ConfigReadSlow("config.json", 5.0)
+    set_config(monkeypatch, slow)
+    monkeypatch.setattr(http_ssl, "_WARNED_UNREADABLE", False)
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        assert http_ssl.credential_mode() == "same_host"
+    said = [r.levelno for r in caplog.records if "config read is slow" in r.getMessage()]
+    assert said == [logging.DEBUG]
+
+
 def test_the_setting_is_an_owner_select_with_the_three_values():
     from localm import settings_schema as ss
     from localm.config import DEFAULT_CONFIG

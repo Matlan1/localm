@@ -110,19 +110,29 @@ def credential_note(exc) -> str:
 
 
 _WARNED_INVALID_MODE = False
+_WARNED_UNREADABLE = False
 
 
 def credential_mode() -> str:
     """The ``credential_redirects`` setting, one of
-    :data:`localm.credential_redirects.MODES`. Missing or unreadable config is
-    the default; an unknown value is the default and logs one WARNING per
+    :data:`localm.credential_redirects.MODES`. Missing config is the default.
+    Unreadable config is the default and logs the error: at DEBUG when the read
+    is only slow (``ConfigReadSlow``), else at WARNING once per process and at
+    DEBUG after that. An unknown value is the default and logs one WARNING per
     process. Never raises."""
-    global _WARNED_INVALID_MODE
+    global _WARNED_INVALID_MODE, _WARNED_UNREADABLE
     from localm import credential_redirects as cr
+    from localm.config import ConfigReadSlow, load_config
     try:
-        from localm.config import load_config
         raw = load_config().get(cr.SETTING)
-    except Exception:
+    except ConfigReadSlow as e:
+        logger.debug("%s: config read is slow (%s); using %s", cr.SETTING, e, cr.DEFAULT)
+        return cr.DEFAULT
+    except Exception as e:
+        log = logger.debug if _WARNED_UNREADABLE else logger.warning
+        _WARNED_UNREADABLE = True
+        log("%s: config could not be read (%s: %s); using %s",
+            cr.SETTING, type(e).__name__, e, cr.DEFAULT)
         return cr.DEFAULT
     value = cr.normalize(raw)
     if value is not None:
