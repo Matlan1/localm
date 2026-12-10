@@ -765,7 +765,7 @@ def _opener_kind(call):
     """``"startfile"`` for ``os.startfile``, ``"browser"`` for
     ``webbrowser.open`` and its variants, by the callable's module and name;
     else None."""
-    return _OPENER_KINDS.get((getattr(call, "__module__", None), getattr(call, "__name__", None)))
+    return _OPENER_KINDS.get((str(getattr(call, "__module__", "")), str(getattr(call, "__name__", ""))))
 
 
 def _open_at_normal_priority(call, args, kwargs):
