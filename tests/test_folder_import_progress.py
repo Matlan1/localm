@@ -144,9 +144,18 @@ class TestGuiJobChannel:
         lines = [e["text"] for e in events if e.get("type") == "line"]
         first_registered = _index(lines, "Registered")
         assert _index(lines, "Scanning") < first_registered
-        assert "Done: 3 registered" in lines[-1]
-        assert job.summary()["detail"].startswith("Done: 3 registered")
+        assert lines[-1].startswith("Done: 3 registered"), lines[-6:]
+        assert lines[-1].endswith("with scan findings (see the Models page)"), lines[-1]
+        assert job.summary()["detail"] == lines[-1]
         assert job.summary()["phase"] == "import"
+
+    def test_scan_findings_in_a_job_point_at_the_models_page_not_the_cli(self, tmp_path):
+        job = self._run(tmp_path, _folder(tmp_path / "pile"))
+        lines = [e["text"] for e in job._history if e.get("type") == "line"]
+        report = [ln for ln in lines if "Integrity scan of" in ln]
+        assert report, lines
+        assert any("choose Keep anyway" in ln for ln in lines), lines
+        assert not any("--keep-anyway" in ln or "localm rm" in ln for ln in lines), lines
 
 
 class TestManifestProbeSkipsModelFiles:
@@ -185,3 +194,26 @@ class TestOtherFolderBranches:
         assert "Done: 3 registered" in printed[-1]
         assert {p.name for p in (home / "models").glob("*.gguf")} == {
             "alpha.gguf", "beta.gguf", "gamma.gguf"}
+
+
+class TestScanReportWording:
+    _REC = {"verdict": "findings", "severity": "high", "finding_count": 1,
+            "findings": [{"code": "x", "severity": "high", "message": "hidden data"}]}
+
+    def test_terminal_report_keeps_the_command_line_hints(self, printed):
+        from localm.model_manager import model_scan
+        model_scan.print_report("gamma", self._REC, gui=False)
+        assert any("localm scan gamma --keep-anyway" in ln for ln in printed), printed
+        assert any("localm rm gamma" in ln for ln in printed), printed
+
+    def test_gui_report_names_the_models_page_action(self, printed):
+        from localm.model_manager import model_scan
+        model_scan.print_report("gamma", self._REC, gui=True)
+        assert any("choose Keep anyway" in ln for ln in printed), printed
+        assert not any("--keep-anyway" in ln or "localm rm" in ln for ln in printed), printed
+
+    def test_gui_mode_is_read_from_the_job_environment(self, printed, monkeypatch):
+        from localm.model_manager import model_scan
+        monkeypatch.setenv("LOCALM_PROGRESS_JSON", "1")
+        model_scan.print_report("gamma", self._REC)
+        assert any("choose Keep anyway" in ln for ln in printed), printed

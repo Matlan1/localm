@@ -79,11 +79,31 @@ def _emit_progress(downloaded: int, total: int, *, phase: str = "download",
     sys.stdout.flush()
 
 
+_IMPORT_SUMMARY: "str | None" = None
+
+
+def _gui_job() -> bool:
+    """True when this process runs as a GUI job (LOCALM_PROGRESS_JSON=1)."""
+    return os.environ.get("LOCALM_PROGRESS_JSON") == "1"
+
+
+def _take_import_summary() -> "str | None":
+    """The summary line of the last folder import that ended this process, once;
+    None when there is none."""
+    global _IMPORT_SUMMARY
+    text, _IMPORT_SUMMARY = _IMPORT_SUMMARY, None
+    return text
+
+
 def _import_status(text: str, *, log: bool = True, done: int = 0, total: int = 0,
-                   rate: "float | None" = None) -> None:
+                   rate: "float | None" = None, summary: bool = False) -> None:
     """Say what a folder import is doing: a console line (unless *log* is False)
     and, in GUI mode, an ``import`` progress frame carrying *text* as its detail
-    so the page and the Activity list show it."""
+    so the page and the Activity list show it. *summary* marks *text* as the
+    import's closing summary, which ``_take_import_summary`` returns."""
+    global _IMPORT_SUMMARY
+    if summary:
+        _IMPORT_SUMMARY = text
     if log:
         console.print(text, markup=False, highlight=False, style="dim")
     if os.environ.get("LOCALM_PROGRESS_JSON") == "1":
