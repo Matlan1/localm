@@ -691,3 +691,43 @@ def run_env(plan: TestPlan) -> Optional[dict]:
     env.update(plan.env)
     return env
 
+
+# A test run stopped for printing nothing this long (seconds). A run that keeps
+# printing is never cut.
+TEST_IDLE_TIMEOUT_S = 300
+
+# A shell command that runs a project's tests: a known runner, or a python
+# call of a script named like a test file. Pipes and ';' are excluded by the
+# caller, because the exit code is then not the runner's.
+_RUNNER_PREFIX = r"[\"']?(?:[^\s\"']*[/\\])?"
+_RE_TEST_RUNNER = re.compile(
+    r"^" + _RUNNER_PREFIX + r"(?:"
+    r"pytest|py\.test|tox|nosetests|ctest|rspec|phpunit"
+    r"|python[\d.]*(?:\.exe)?[\"']?\s+-m\s+(?:pytest|unittest|tox)"
+    r"|(?:npm|yarn|pnpm)(?:\.cmd)?\s+(?:run\s+)?test|npm\s+t"
+    r"|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test"
+    r")(?:\.exe)?(?=$|[\s\"'])", re.IGNORECASE)
+_RE_TEST_SCRIPT = re.compile(
+    r"^" + _RUNNER_PREFIX + r"python[\d.]*(?:\.exe)?[\"']?\s+(?:-\w+\s+)*"
+    r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
+    r"(?=$|[\s\"'])", re.IGNORECASE)
+def is_test_command(command: str) -> bool:
+    """True when *command* is one test run whose exit code is the runner's: no
+    pipe or ';' or line break, and the last ``&&`` part runs a test runner."""
+    text = str(command or "").strip()
+    if not text or any(c in text for c in "|;\r\n"):
+        return False
+    last = text.split("&&")[-1].strip()
+    return bool(_RE_TEST_RUNNER.match(last) or _RE_TEST_SCRIPT.match(last))
+
+
+_RE_COMMAND_PARTS = re.compile(r"&&|\|\||[|;\r\n]")
+
+
+def runs_tests(command: str) -> bool:
+    """True when any part of the shell *command* (split at ``&&``, ``||``,
+    ``|``, ``;`` and line breaks) starts a test runner. Unlike
+    :func:`is_test_command` the exit code need not be the runner's, so a piped
+    or chained test run counts."""
+    return any(_RE_TEST_RUNNER.match(part.strip()) or _RE_TEST_SCRIPT.match(part.strip())
+               for part in _RE_COMMAND_PARTS.split(str(command or "")))

@@ -185,6 +185,8 @@ class _SessionMixin:
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
+        _session_tests: Any
+
         def _init_tool_hooks(self, cwd: Path) -> None: ...
 
         def _call_schemas(self) -> dict: ...
@@ -226,6 +228,7 @@ class _SessionMixin:
         # dropped is not a verdict about anything. _loop re-arms this at the start
         # of every run as well.
         self._last_verify_state = None
+        self._session_tests.reset()
         # Clearing the conversation also drops the evidence a failure lesson would
         # be built from (history, error trace), so the session-level failure marker
         # goes with it and /clear leaves no close-time reflection armed.

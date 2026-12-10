@@ -163,7 +163,7 @@ def test_run_tests_results_are_read_from_the_real_tool(tmp_path):
 
 
 def test_a_killed_or_timed_out_run_did_not_finish_and_an_unreadable_one_is_ignored():
-    timed_out = ToolResult.error("Test run timed out after 120s")
+    timed_out = ToolResult.error("Test run timed out: no output for 300s")
     assert read_test_run("run_tests", "", timed_out) == {
         "state": "did not finish", "detail": "timed out"}
     killed = ToolResult.error("Command killed: the run was stopped or cancelled")

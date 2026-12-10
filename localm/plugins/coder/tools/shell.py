@@ -426,10 +426,19 @@ def _privacy_env(_privacy: bool) -> dict | None:
     return subprocess_privacy_env()
 
 
+DEFAULT_SHELL_TIMEOUT_S = 30
+
+
+def _idle_cut_message(what: str, idle_s: int) -> str:
+    """The result text of a test run stopped for printing nothing for *idle_s* seconds."""
+    return (f"{what} timed out: no output for {idle_s}s. A test run is stopped only "
+            "when it goes silent that long; pass timeout=N to set a wall-clock limit.")
+
+
 def tool_run_shell(
     cwd: Path,
     command: str,
-    timeout: int = 30,
+    timeout: int | None = None,
     _privacy: bool = False,
     _cancel=None,
 ) -> ToolResult:
@@ -437,6 +446,11 @@ def tool_run_shell(
     Execute a shell command and wait for it to finish.
 
     Argument-list vs shell routing is decided by :func:`_shell_argv`.
+
+    *timeout* is the wall-clock limit in seconds. Left out, a command gets
+    ``DEFAULT_SHELL_TIMEOUT_S``, except a test run (``testrunners.runs_tests``):
+    that has no wall-clock limit and is stopped when it prints nothing for
+    ``TEST_IDLE_TIMEOUT_S`` seconds.
 
     In privacy mode (``_privacy=True``) the subprocess environment has
     shell-history variables zeroed. ``_cancel`` is the run's cancel check: once
@@ -448,15 +462,28 @@ def tool_run_shell(
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
 
+    from ..testrunners import TEST_IDLE_TIMEOUT_S, runs_tests
+    idle = None
+    defaulted = timeout is None
+    if defaulted:
+        if runs_tests(command):
+            idle = TEST_IDLE_TIMEOUT_S
+        else:
+            timeout = DEFAULT_SHELL_TIMEOUT_S
     result = run_subprocess(shell_cmd, cwd, timeout=timeout, env=env,
-                            cancel=_cancel)
+                            cancel=_cancel, idle_timeout=idle)
 
     if result.cancelled:
         return ToolResult.error(
             f"Command killed: the run was stopped or cancelled{_partial_on_timeout(result)}")
     if result.timed_out:
+        if result.idle_timed_out:
+            return ToolResult.error(
+                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}")
+        hint = (" (the default limit for a command; pass timeout=N for more)"
+                if defaulted else "")
         return ToolResult.error(
-            f"Command timed out after {timeout}s{_partial_on_timeout(result)}")
+            f"Command timed out after {timeout}s{hint}{_partial_on_timeout(result)}")
     if result.error is not None:
         return ToolResult.error(result.error)
 
@@ -1147,6 +1174,41 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     return "none", _no_runner_message(cwd)
 
 
+_JS_TEST_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+
+
+def _path_language(cwd: Path, path: str) -> Optional[tuple[str, Any]]:
+    """``(kind, command)`` of the runner for the files *path* names when they
+    are one language's tests (a ``.py`` file, a JavaScript or TypeScript file, or
+    a folder holding Python tests and no JavaScript ones), else None: the
+    project's own detection then decides. A language whose runner cannot be
+    built answers ``("blocked", reason)``."""
+    if not path or path == ".":
+        return None
+    target = (cwd / path).resolve()
+    if target.is_dir():
+        if not _has_py_test(target, 3) or any(
+                f.suffix in _JS_TEST_SUFFIXES and (".test." in f.name or ".spec." in f.name)
+                for f in target.rglob("*") if "node_modules" not in f.parts):
+            return None
+        language = "python"
+    elif target.suffix == ".py":
+        language = "python"
+    elif target.suffix in _JS_TEST_SUFFIXES:
+        language = "js"
+    else:
+        return None
+    from ..testrunners import NotRunnable
+    if language == "python":
+        return "python", _python_test_command(cwd)
+    if not (cwd / "package.json").exists() or not _has_js_test_script(cwd):
+        return None
+    try:
+        return "js", _js_test_command(cwd, _package_manager(cwd))
+    except NotRunnable as e:
+        return "blocked", str(e)
+
+
 def _package_manager(cwd: Path) -> str:
     return "yarn" if (cwd / "yarn.lock").exists() else "npm"
 
@@ -1441,7 +1503,11 @@ def tool_run_tests(
     if runner in _BUILD_RUNNERS:
         return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel)
     if runner == "auto":
-        kind, value = _detect_test(cwd)
+        own = _path_language(cwd, path)
+        if own is not None:
+            kind, value = own
+        else:
+            kind, value = _detect_test(cwd)
         if kind in ("none", "blocked"):
             return ToolResult.error(str(value))
         if kind == "plan":
@@ -1496,7 +1562,9 @@ def tool_run_tests(
         launch = _launch_form(cmd)
     except CommandNotRunnable as e:
         return ToolResult.error(str(e))
-    result = run_subprocess(launch, cwd, timeout=120, cancel=_cancel)
+    from ..testrunners import TEST_IDLE_TIMEOUT_S
+    result = run_subprocess(launch, cwd, timeout=None, cancel=_cancel,
+                            idle_timeout=TEST_IDLE_TIMEOUT_S)
 
     if result.not_found:
         return ToolResult.error(
@@ -1508,7 +1576,7 @@ def tool_run_tests(
             f"Test run killed: the run was stopped or cancelled{_partial_on_timeout(result)}")
     if result.timed_out:
         return ToolResult.error(
-            f"Test run timed out after 120s{_partial_on_timeout(result)}")
+            f"{_idle_cut_message('Test run', TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}")
     if result.error is not None:
         return ToolResult.error(result.error)
 

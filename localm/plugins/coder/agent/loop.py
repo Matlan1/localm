@@ -1013,7 +1013,13 @@ class _LoopMixin:
         cwd: Path
         _unverified_writes: set
         verify_cmd: Any
+        verify_off: bool
+        verify_max_retries: int
+        restricted: bool
+        _session_tests: Any
         _audit: Any
+
+        def _cancel_check(self) -> bool: ...
 
         def _add_user(self, content) -> None: ...
 
@@ -1206,6 +1212,7 @@ class _LoopMixin:
                                            # label this run failed. _had_any_failure is
                                            # the session-wide flag, set in the finally.
         self._last_test_run = None         # per-run: no test run seen yet
+        self._session_tests.reset()
         self._last_verify_state = None     # per-run: this run is unverified until
                                            # its own gate says otherwise
         self._plan_refusals = {}           # per-run: plan-mode refusals per tool
@@ -2302,6 +2309,8 @@ class _LoopMixin:
         attempt = not examples and looks_like_tool_attempt(response, tool_names)
         if not attempt:
             gated = self._run_verify_gate(response, interactive, st)
+            if gated is None:
+                gated = self._run_session_tests_gate(response, interactive, st)
             if gated is not None:
                 return gated
 
@@ -3042,6 +3051,7 @@ class _LoopMixin:
             parts.append(f"created and deleted again: {', '.join(gone)}")
         if self._last_test_run:
             parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
+        parts += self._session_tests_record()
         verify_reported = self.verify_cmd is not None and self._last_verify_state
         untested = self.untested_files()
         if untested:
@@ -3056,6 +3066,27 @@ class _LoopMixin:
             parts.append(f"{len(jobs)} background job(s) still running: "
                          f"{', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
+
+    def _session_tests_record(self) -> list[str]:
+        """The session-record entries for the run's own tests: the result of the
+        pre-done run and the assertions a failing test lost."""
+        tests = self._session_tests
+        parts = []
+        result = tests.result
+        if result is not None:
+            names = ", ".join(result["files"])
+            if result["state"] == "passed":
+                parts.append(f"session tests passed: {names}")
+            elif result["state"] == "failed":
+                parts.append(f"session tests FAILED: {names}")
+            else:
+                parts.append(f"session tests not run: {names}")
+            if result["unrun"]:
+                parts.append("no runner for: " + ", ".join(result["unrun"]))
+        for rel, removed in tests.weakened().items():
+            shown = "; ".join(removed[:3])
+            parts.append(f"assertions removed from {rel} after it failed: {shown}")
+        return parts
 
     def untested_files(self) -> list[str]:
         """The code files changed since the last test run that still exist,
@@ -3317,6 +3348,91 @@ class _LoopMixin:
         self._add_assistant(_with_notices(response, notice))
         # The grounding footer is unconditional. _last_verify_state is already
         # "failed" here, so the same call includes it.
+        return (True, response + notice + self._grounding_footer()
+                + self._sensitive_changes_notice())
+
+    def _run_session_tests_gate(self, response, interactive, st):
+        """The pre-done check of a run that has no project check (``verify_cmd``):
+        a test that failed in this run and lost assertions afterwards is refused
+        once, and the test files this run wrote, plus those whose last run failed,
+        run again with the language's own runner. A red result is fed back, up to
+        ``verify_max_retries`` times, then ends the answer as not verified.
+
+        Returns None to go on, or the ``(should_break, final_response)`` pair
+        ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
+        mode, in a restricted session, or when verification is off."""
+        if (self.verify_cmd is not None or self.verify_off or self.plan_mode
+                or self.restricted or self.dry_run or self.patch_mode):
+            return None
+        tests = self._session_tests
+        if not getattr(st, "weakened_refused", False) and self._task_turns_left():
+            weakened = tests.weakened()
+            if weakened:
+                st.weakened_refused = True
+                from ..session_tests import weakened_feedback
+                self._add_assistant(response)
+                self._add_user(weakened_feedback(weakened))
+                msg = ("a test that failed lost assertions: asking the agent to fix "
+                       "the code or say why the assertion was wrong")
+                self._emit("info", text=msg)
+                self._audit.notice("test_weakened", ", ".join(sorted(weakened)))
+                if interactive:
+                    _agent.print_warning(f"({msg})")
+                return (False, "")
+        if getattr(st, "session_tests_settled", False):
+            return None
+        files = tests.to_rerun([f["path"] for f in self._written_files()])
+        if not files:
+            return None
+        from ..session_tests import SessionRun, run_session_tests, tests_feedback
+        label = "tests: " + ", ".join(files)
+        refusal = self._verify_refusal(label, interactive)
+        if refusal is not None:
+            st.session_tests_settled = True
+            tests.settle(SessionRun("inconclusive", files, unrun=list(files)))
+            msg = (f"the tests of this run were not run: they run code the project "
+                   f"controls and {refusal} - nothing was actually verified")
+            self._emit("info", text=msg)
+            _agent.print_warning(msg)
+            return None
+        self._emit("info", text=f"running the tests of this run: {', '.join(files)}")
+        if interactive:
+            print_info(f"(running the tests of this run: {', '.join(files)})")
+            with ActivitySpinner("Running the tests of this run..."):
+                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+        else:
+            outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+        tests.settle(outcome)
+        if outcome.state == "passed" and not any(
+                state == "failed" for state in tests.state.values()):
+            self._last_test_run = {"state": "passed", "detail": ""}
+            self._unverified_writes.clear()
+        if outcome.state != "failed":
+            if outcome.state == "inconclusive":
+                st.session_tests_settled = True
+                _agent.print_warning(
+                    "the tests of this run could not be run or collected nothing: "
+                    + (outcome.output or ", ".join(outcome.unrun or files)))
+            return None
+        retries = getattr(st, "session_tests_retries", 0)
+        if retries < self.verify_max_retries and self._task_turns_left():
+            st.session_tests_retries = retries + 1
+            self._add_assistant(response)
+            self._add_user(tests_feedback(outcome))
+            msg = (f"the tests of this run failed; asking for a fix "
+                   f"({st.session_tests_retries}/{self.verify_max_retries})")
+            self._emit("info", text=msg)
+            if interactive:
+                _agent.print_warning(f"({msg})")
+            return (False, "")
+        st.session_tests_settled = True
+        self._last_run_ok = False
+        notice = (f"\n\n[session tests FAILED] {', '.join(outcome.files)} still fail "
+                  f"after {self.verify_max_retries} fix attempt(s). This task is NOT "
+                  "verified.")
+        self._emit("info", text=f"the tests of this run still fail: {', '.join(outcome.files)}")
+        _agent.print_warning(notice.strip())
+        self._add_assistant(_with_notices(response, notice))
         return (True, response + notice + self._grounding_footer()
                 + self._sensitive_changes_notice())
 

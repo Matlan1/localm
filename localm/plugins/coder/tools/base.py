@@ -473,7 +473,8 @@ class SubprocessResult:
     in text mode (a CPython ``TimeoutExpired`` quirk) - pass the result straight
     to :func:`_partial_on_timeout` to format it. A launch failure sets
     *not_found* (missing executable) or *error* (any other exception); *ok* is
-    always False for either.
+    always False for either. A run stopped for printing nothing for its
+    *idle_timeout* sets *timed_out* and *idle_timed_out*.
     """
     ok: bool
     returncode: Optional[int] = None
@@ -483,6 +484,7 @@ class SubprocessResult:
     not_found: bool = False
     error: Optional[str] = None
     cancelled: bool = False
+    idle_timed_out: bool = False
 
 
 def platform_shell(command: str) -> Union[list, str]:
@@ -555,13 +557,19 @@ def run_subprocess(
     argv_or_cmd: Union[list, str],
     cwd: Path,
     *,
-    timeout: float,
+    timeout: Optional[float],
     shell_wrap: bool = False,
     env: Optional[dict] = None,
     cancel: Optional[Callable[[], bool]] = None,
+    idle_timeout: Optional[float] = None,
 ) -> SubprocessResult:
     """
     Run a subprocess, capturing stdout+stderr as text with a timeout.
+
+    *timeout* is the wall-clock limit in seconds, or None for none. With
+    *idle_timeout* the process is also killed once it has written nothing to
+    stdout or stderr for that many seconds; the result then has *timed_out* and
+    *idle_timed_out* set.
 
     *argv_or_cmd* is an argument list, run directly, unless *shell_wrap* is
     true - then it must be a command STRING, routed through the platform
@@ -586,17 +594,21 @@ def run_subprocess(
     argv = platform_shell(argv_or_cmd) if shell_wrap else argv_or_cmd
     from localm.config import user_command_env
     env = user_command_env(env)
-    return _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel)
+    return _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
+                            idle_timeout=idle_timeout)
 
 
-def _read_pipe(stream, sink: bytearray) -> None:
-    """Append everything *stream* yields to *sink* until EOF or a read error."""
+def _read_pipe(stream, sink: bytearray, last_output: Optional[list] = None) -> None:
+    """Append everything *stream* yields to *sink* until EOF or a read error;
+    each chunk stamps ``last_output[0]`` with the time it arrived."""
     try:
         while True:
             chunk = stream.read1(65536)
             if not chunk:
                 return
             sink.extend(chunk)
+            if last_output is not None:
+                last_output[0] = time.monotonic()
     except (OSError, ValueError):
         return
 
@@ -634,11 +646,13 @@ def _reap(proc) -> None:
         pass
 
 
-def _run_cancellable(argv, cwd: Path, *, timeout: float, env: Optional[dict],
-                     cancel: Optional[Callable[[], bool]]) -> SubprocessResult:
+def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional[dict],
+                     cancel: Optional[Callable[[], bool]],
+                     idle_timeout: Optional[float] = None) -> SubprocessResult:
     """The body of :func:`run_subprocess`: the process is polled every
     _CANCEL_POLL_SECONDS against *cancel* (when given) and killed the moment it
-    answers True, or at *timeout*, keeping the output captured so far.
+    answers True, at *timeout* (None: no wall-clock limit), or after
+    *idle_timeout* seconds without output, keeping the output captured so far.
 
     stdout and stderr are read by daemon threads, so the wait on the process
     never depends on the pipes reaching EOF. stdin is the null device: the
@@ -654,23 +668,27 @@ def _run_cancellable(argv, cwd: Path, *, timeout: float, env: Optional[dict],
         return SubprocessResult(ok=False, error=str(e))
 
     sinks = (bytearray(), bytearray())
+    last_output = [time.monotonic()]
     readers = [
-        threading.Thread(target=_read_pipe, args=(stream, sink), daemon=True)
+        threading.Thread(target=_read_pipe, args=(stream, sink, last_output), daemon=True)
         for stream, sink in zip((proc.stdout, proc.stderr), sinks, strict=True)
     ]
     for t in readers:
         t.start()
 
-    deadline = time.monotonic() + timeout
+    deadline = None if timeout is None else time.monotonic() + timeout
     try:
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            now = time.monotonic()
+            remaining = _CANCEL_POLL_SECONDS if deadline is None else deadline - now
+            idle = idle_timeout is not None and now - last_output[0] >= idle_timeout
+            if remaining <= 0 or idle:
                 _kill_tree(proc)
                 _reap(proc)
                 stdout, stderr = _drain(proc, readers, sinks)
                 return SubprocessResult(
-                    ok=False, timed_out=True, stdout=stdout, stderr=stderr)
+                    ok=False, timed_out=True, idle_timed_out=idle and remaining > 0,
+                    stdout=stdout, stderr=stderr)
             if cancel is not None and cancel():
                 _kill_tree(proc)
                 _reap(proc)

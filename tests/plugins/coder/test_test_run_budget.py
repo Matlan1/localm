@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A test run is not cut by the 30 s a quick command gets, and run_tests on a
+file of one language runs that language's runner."""
+
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder.testrunners import TEST_IDLE_TIMEOUT_S, runs_tests
+from localm.plugins.coder.tools import shell
+from localm.plugins.coder.tools.base import SubprocessResult, run_subprocess
+
+
+@pytest.fixture
+def launches(monkeypatch):
+    """Every call of run_subprocess made by the shell tools, answered with a
+    finished empty run."""
+    seen = []
+
+    def fake(argv, cwd, **kwargs):
+        seen.append(kwargs)
+        return SubprocessResult(ok=True, returncode=0, stdout="ok\n")
+
+    monkeypatch.setattr(shell, "run_subprocess", fake)
+    return seen
+
+
+@pytest.mark.parametrize("command", [
+    "pytest -q",
+    "cd tests && python -m pytest test_a.py",
+    "python -m pytest tests/ 2>&1 | tail -20",
+    "npm test",
+    "cargo test --all",
+    "pytest -x; echo done",
+])
+def test_a_shell_test_run_has_no_wall_clock_limit(launches, tmp_path, command):
+    shell.tool_run_shell(tmp_path, command)
+    assert launches[0]["timeout"] is None
+    assert launches[0]["idle_timeout"] == TEST_IDLE_TIMEOUT_S
+
+
+@pytest.mark.parametrize("command", ["ls -la", "echo pytest", "python app.py"])
+def test_any_other_command_keeps_the_short_default(launches, tmp_path, command):
+    shell.tool_run_shell(tmp_path, command)
+    assert launches[0]["timeout"] == 30
+    assert launches[0].get("idle_timeout") is None
+
+
+def test_a_timeout_the_model_gave_is_honoured_for_a_test_run(launches, tmp_path):
+    shell.tool_run_shell(tmp_path, "pytest -q", timeout=7)
+    assert launches[0]["timeout"] == 7
+    assert launches[0].get("idle_timeout") is None
+
+
+def test_run_tests_has_no_wall_clock_limit(launches, tmp_path):
+    (tmp_path / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    shell.tool_run_tests(tmp_path, runner="pytest")
+    assert launches[0]["timeout"] is None
+    assert launches[0]["idle_timeout"] == TEST_IDLE_TIMEOUT_S
+
+
+def test_a_silent_test_run_says_which_limit_stopped_it(monkeypatch, tmp_path):
+    cut = SubprocessResult(ok=False, timed_out=True, idle_timed_out=True,
+                           stdout="3 passed\n")
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: cut)
+    result = shell.tool_run_shell(tmp_path, "pytest -q")
+    assert result.ok is False
+    assert result.output.startswith(
+        f"Command timed out: no output for {TEST_IDLE_TIMEOUT_S}s")
+    assert "3 passed" in result.output
+
+
+def test_the_default_cut_of_a_quick_command_names_the_default(monkeypatch, tmp_path):
+    cut = SubprocessResult(ok=False, timed_out=True)
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: cut)
+    result = shell.tool_run_shell(tmp_path, "sleep 99")
+    assert result.output.startswith("Command timed out after 30s")
+    assert "timeout" in result.output
+
+
+@pytest.mark.parametrize("command, expected", [
+    ("pytest -q", True),
+    ("cd a && pytest", True),
+    ("pytest | head", True),
+    ("npm run test", True),
+    ("echo pytest", False),
+    ("ls | grep test", False),
+    ("", False),
+])
+def test_runs_tests(command, expected):
+    assert runs_tests(command) is expected
+
+
+_PROGRESS = textwrap.dedent("""\
+    import sys, time
+    for i in range(6):
+        print("tick", i, flush=True)
+        time.sleep(0.4)
+""")
+
+
+def test_a_run_that_keeps_printing_is_not_cut_by_the_idle_limit(tmp_path):
+    script = tmp_path / "progress.py"
+    script.write_text(_PROGRESS, encoding="utf-8")
+    result = run_subprocess([sys.executable, str(script)], tmp_path,
+                            timeout=None, idle_timeout=1.5)
+    assert result.timed_out is False
+    assert result.returncode == 0
+    assert "tick 5" in result.stdout
+
+
+def test_a_run_that_goes_silent_is_cut_and_keeps_its_output(tmp_path):
+    script = tmp_path / "silent.py"
+    script.write_text("import time\nprint('first', flush=True)\ntime.sleep(60)\n",
+                      encoding="utf-8")
+    result = run_subprocess([sys.executable, str(script)], tmp_path,
+                            timeout=None, idle_timeout=1.0)
+    assert result.timed_out is True
+    assert result.idle_timed_out is True
+    assert "first" in result.stdout
+
+
+def _mixed_project(tmp_path: Path) -> Path:
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"test": "node nothing.js"}}', encoding="utf-8")
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_a.py").write_text("def test_a():\n    assert True\n",
+                                     encoding="utf-8")
+    return tests / "test_a.py"
+
+
+def test_run_tests_on_a_python_file_uses_pytest_in_a_project_with_a_js_suite(tmp_path):
+    _mixed_project(tmp_path)
+    result = shell.tool_run_tests(tmp_path, path="tests/test_a.py")
+    assert "<runner>" in result.output
+    assert "npm" not in result.output.split("</runner>")[0]
+    assert result.ok is True
+    assert "1 passed" in result.output

@@ -448,6 +448,10 @@ class Agent(
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
+        # Per-run: which tests failed, which the run wrote, and what a failing
+        # test asserted (see session_tests.py).
+        from ..session_tests import SessionTests
+        self._session_tests = SessionTests(self.cwd)
         # Session-level: True once ANY run this session failed. The close-time
         # episodic reflection (session.py) needs the session-wide answer and
         # reads this one, so _last_run_ok being per-run does not narrow "did this
