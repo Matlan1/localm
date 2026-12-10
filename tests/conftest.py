@@ -811,6 +811,44 @@ def _no_home_bound_work_left_running(request):
 
 
 @pytest.fixture(autouse=True)
+def _no_stop_state_left_behind(request):
+    """Fail the test, by name, that ends with a coder session still live in this
+    process, or with ``localm.vram.MEDIA_CLOSING`` set, when it was not so before
+    the test. Either one makes a later test's stop wait for lessons or skip a
+    chat-model reload. A closing flag left set is cleared after the failure is
+    recorded, so the tests after it run as they would alone. See
+    tests/_stop_state_guard.py."""
+    from tests._stop_state_guard import (clear_media_closing, live_coder_sessions,
+                                         media_closing)
+    sessions_before = set(live_coder_sessions())
+    closing_before = media_closing()
+    yield
+    problems = [desc for key, desc in live_coder_sessions().items()
+                if key not in sessions_before]
+    if media_closing() and not closing_before:
+        clear_media_closing()
+        problems.append("localm.vram.MEDIA_CLOSING is set (a stop that never ended)")
+    if problems:
+        pytest.fail(f"{request.node.nodeid} left stop state behind:\n  "
+                    + "\n  ".join(problems)
+                    + "\nClose the sessions it opened, or end the stop it began, "
+                    "before the test ends.", pytrace=False)
+
+
+@pytest.fixture
+def close_coder_sessions():
+    """Close, when the test ends, the coder sessions it opened in this process,
+    each close finished before the next test starts. For a test that opens
+    sessions through an app it does not stop: the app's sessions are otherwise
+    closed only by the server's exit path. A file opts in with
+    ``pytestmark = pytest.mark.usefixtures("close_coder_sessions")``."""
+    from tests._stop_state_guard import close_coder_sessions_except, live_coder_sessions
+    before = set(live_coder_sessions())
+    yield
+    close_coder_sessions_except(before)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_owner_key_env(monkeypatch):
     """Every test starts in open mode: the invoking shell's LOCALM_API_KEY is not visible to it."""
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)

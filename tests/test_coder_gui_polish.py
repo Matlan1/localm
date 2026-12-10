@@ -15,6 +15,9 @@ from tests.test_coder_resume import _coder_app, _seed_checkpoint
 from fastapi.testclient import TestClient
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 def test_turn_count_has_a_singular():
     assert count_turns(1) == "1 turn"
     assert count_turns(2) == "2 turns"

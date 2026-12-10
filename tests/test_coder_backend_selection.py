@@ -35,6 +35,9 @@ from localm.plugins.builtin.coder.plug import (
 )
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 # --------------------------------------------------------------------------- #
 #  The leaf gate                                                               #
 # --------------------------------------------------------------------------- #
