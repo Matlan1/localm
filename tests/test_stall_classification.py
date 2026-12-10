@@ -59,7 +59,7 @@ def test_a_thread_that_used_the_cpu_is_the_gil_holder_and_the_idle_loop_is_said(
     kind, cause, frames, where = _classify(threads, holder=WORKER, proven=True, seconds=12.0,
                                            schedule=RAN)
     assert (kind, cause) == ("gil", "thread-cpu")
-    assert "used 12.0 s of CPU in native_call.py:12 in call_into_driver" in where
+    assert "used 12.0 s of CPU in localm/native_call.py:12 in call_into_driver" in where
     assert "the event loop thread was idle in" in where and "_poll" in where
     assert frames == NATIVE_CALL
 
@@ -93,7 +93,7 @@ def test_a_holder_that_ended_before_its_cpu_was_read_is_named_when_the_process_u
     kind, cause, frames, where = _classify(threads, holder=WORKER, ended=[WORKER],
                                            schedule=RAN, proc_cpu=13.9)
     assert (kind, cause) == ("gil", "thread-cpu")
-    assert "ended after running in native_call.py:12 in call_into_driver" in where
+    assert "ended after running in localm/native_call.py:12 in call_into_driver" in where
     assert "the process used 13.9 s of CPU" in where and "without using CPU" not in where
     assert frames == NATIVE_CALL
 
@@ -202,7 +202,7 @@ def test_the_report_carries_every_reading_taken_at_the_stall():
         "schedule": STOPPED,
         "server": {"loads": [{"model": "big-model", "running_s": 31.2,
                               "stage": "Loading the model"}],
-                   "jobs": [{"kind": "pull", "label": "some job", "phase": "download",
+                   "jobs": [{"kind": "pull", "phase": "download",
                              "pct": 40.0}],
                    "engines": {"other-model": "idle"},
                    "requests": [{"label": "POST /v1/chat/completions", "age_s": 12.5}]},
@@ -213,7 +213,7 @@ def test_the_report_carries_every_reading_taken_at_the_stall():
     for needle in (
             "Cause: the whole process was not scheduled",
             "Model load in progress: big-model for 31.2 s, last stage: Loading the model",
-            "Running job: pull / some job / download 40%",
+            "Running job: pull / download 40%",
             "Requests in flight: 1", "POST /v1/chat/completions for 12.5 s",
             "was not scheduled for about 9.8 s",
             "RAM: 0.5 GB free of 32.0 GB", "9.0 GB free before it",
@@ -296,16 +296,21 @@ def test_a_keeper_that_resumes_with_no_dump_records_a_system_stall(monkeypatch):
 
     monkeypatch.setattr(faulthandler, "dump_traceback_later", lambda *a, **k: None)
     w = sw.StallWatch(threshold=0.4, poll=0.05, heartbeat_gap=lambda: None, loop_thread=None)
-    real_read = w._cpu.read
-    calls = []
 
-    def slow_read():
-        calls.append(1)
-        if len(calls) == 2:
-            time.sleep(0.6)
-        return real_read()
+    class _LateStop:
+        def __init__(self, real):
+            self.real, self.calls = real, 0
 
-    monkeypatch.setattr(w._cpu, "read", slow_read)
+        def wait(self, timeout=None):
+            self.calls += 1
+            if self.calls == 2:
+                time.sleep(0.7)
+            return self.real.wait(timeout)
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    w._stop = _LateStop(w._stop)
     w.start()
     try:
         deadline = time.monotonic() + 5

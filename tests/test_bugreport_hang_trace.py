@@ -191,7 +191,7 @@ def test_saved_report_carries_the_loop_thread_first_and_every_thread(tmp_path, m
     assert path is not None
     text = path.read_text(encoding="utf-8")
     section = text.split("## Server stall", 1)[1].split("\n## ", 1)[0]
-    assert "event loop thread is listed first" in section
+    assert "the event loop thread first" in section
     headers = [ln for ln in section.splitlines() if ln.startswith("Thread 0x")]
     assert headers[0].startswith(f"Thread 0x{loop.ident:08x} "), headers[:2]
     assert '"report-loop"' in headers[0] and "[event loop thread]" in headers[0]
