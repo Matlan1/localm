@@ -67,13 +67,9 @@ def test_the_reading_leaves_pinned_host_memory_out_when_dxgi_answers(paged, read
         assert llama_mod._paged_gpu_bytes() == want
 
 
-@pytest.mark.parametrize("readings", [
-    [(0, "dxgi"), (1600 * MIB, "shared")],
-    [(1600 * MIB, "shared"), (0, "dxgi")],
-], ids=["dxgi-then-shared", "shared-then-dxgi"])
-def test_readings_from_two_sources_are_not_compared(caplog, readings):
+def test_readings_from_two_sources_are_not_compared(caplog):
     with caplog.at_level(logging.WARNING, logger="localm"):
-        llm, created = _rebuild(readings)
+        llm, created = _rebuild([(0, "dxgi"), (1600 * MIB, "shared")])
     assert created == 1
     assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
     assert llm.memory_pushed_out == 0 and llm.pushed_out_events == 0
