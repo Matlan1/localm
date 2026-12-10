@@ -144,14 +144,22 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
 def _runtime_in_use() -> str:
     """A sentence naming the llama.cpp runtime in use and the release this
     localm ships: the ``LLAMA_CPP_LIB`` library when that is set, else the build
-    ``setup-llama`` recorded (``installed_build``), else an unrecorded build."""
+    ``setup-llama`` recorded (``installed_build``), else an unrecorded build. An
+    amd-rocm build (``<rocm tag>-cpu-<llama.cpp tag>``) is named by the
+    llama.cpp release it is built from, with the ROCm build tag after it."""
     from localm.setup_llama.pins import _PINNED_TAG
-    from localm.setup_llama.runtime_dir import installed_build
+    from localm.setup_llama.runtime_dir import installed_backend, installed_build
     if os.environ.get("LLAMA_CPP_LIB"):
         running = "the library LLAMA_CPP_LIB names"
     else:
         build = installed_build()
-        running = f"llama.cpp {build}" if build else "a llama.cpp build of an unrecorded release"
+        rocm_tag, sep, upstream_tag = (build or "").partition("-cpu-")
+        if sep and rocm_tag and upstream_tag and installed_backend() == "amd-rocm":
+            running = f"llama.cpp {upstream_tag} (AMD ROCm build {rocm_tag})"
+        elif build:
+            running = f"llama.cpp {build}"
+        else:
+            running = "a llama.cpp build of an unrecorded release"
     return f"The runtime in use is {running}; this localm ships llama.cpp {_PINNED_TAG}"
 
 

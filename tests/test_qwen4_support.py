@@ -209,6 +209,16 @@ def test_the_load_error_names_the_recorded_runtime_build(monkeypatch):
     assert "The runtime in use is llama.cpp b9999;" in msg
 
 
+def test_the_load_error_names_the_llama_cpp_release_of_a_rocm_build(monkeypatch):
+    monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
+    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_build",
+                        lambda: "b1400-cpu-b13029")
+    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_backend",
+                        lambda: "amd-rocm")
+    msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
+    assert "The runtime in use is llama.cpp b13029 (AMD ROCm build b1400);" in msg
+
+
 def test_the_load_error_names_a_runtime_from_llama_cpp_lib(monkeypatch):
     monkeypatch.setenv("LLAMA_CPP_LIB", "C:/x/llama.dll")
     msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
