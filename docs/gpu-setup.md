@@ -414,22 +414,25 @@ Settings page has the same field ("Memory-map model files").
 
 ## Unpinned host weights: when loading a large model freezes the desktop
 
-A GPU model's weights that stay in system RAM (MoE experts kept off the GPU, the
-token embeddings) and are read into memory go to the GPU driver's pinned host
-memory, which is llama.cpp's default, only as far as pinning would succeed on the
-same machine without a page file: localm pins them only while the machine's commit
-charge plus the pinned bytes stay under the commit limit without page files (the
-commit limit less the size of every page file) less a 250 MB buffer. When all of them fit, all are pinned; otherwise the
-experts of the first layers are pinned while they fit, and the rest stay in normal
-memory, which Windows can page out instead of other programs. The decision and
-its figures are logged at INFO level as a `pinning:` line, and it is the same with
-or without a page file. A model memory-mapped from disk is not pinned.
+On Windows, a GPU model's weights that stay in system RAM (MoE experts kept off
+the GPU, the token embeddings) and are read into memory stay in the GPU driver's
+pinned host memory, which is llama.cpp's default, only as far as pinning would
+succeed on the same machine without a page file. Once the model's runtime has
+loaded, localm keeps them pinned only while the machine's commit charge plus those
+weights stays under the commit limit without page files (the commit limit less the
+size of every page file) less a 250 MB buffer; otherwise all of them go to normal
+memory, which Windows can page out instead of other programs. The decision and its
+figures are logged at INFO level as a `pinning:` line; when a figure cannot be
+read, the weights go to normal memory and the line is a warning. A model
+memory-mapped from disk is not pinned, and on Linux and macOS llama.cpp's default
+is kept.
 
-Every localm process, and every process localm starts, also runs at the lowest
+Every localm process, and every localm process it starts, also runs at the lowest
 memory priority Windows has (very low), so when RAM runs short Windows takes
 localm's memory before the desktop's and other programs'. Each process logs it
 once at INFO level as `memory priority very low`, or a warning when it could not be
-set. Linux and macOS have no per-process memory priority, so nothing is set there.
+set. A browser or file viewer localm opens for you runs at normal memory priority.
+Linux and macOS have no per-process memory priority, so nothing is set there.
 
 Pinned memory is locked in RAM, so a large amount of it can make Windows page
 other programs out, which can freeze the desktop for seconds while a large model

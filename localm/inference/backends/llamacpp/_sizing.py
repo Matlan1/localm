@@ -178,64 +178,33 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
     return MmapDecision(None, "exceeds_ram", *reading, commit_available)
 
 
-# Bytes the pin plan keeps free below the commit limit without page files.
+# Bytes a load keeps free below the commit limit without page files when it
+# decides whether its host-held weights may stay pinned.
 PIN_COMMIT_BUFFER_BYTES = 250 * 1024 ** 2
 
 
-class PinPlan(NamedTuple):
-    """How much of a load's host-held weights goes to the GPU's pinned host
-    buffer. *pinned_layers* None: the runtime's default, every host-held
-    weight pinned. An int: the routed experts of the first *pinned_layers*
-    expert layers pinned, every other host-held weight in plain memory.
-    *pinned_bytes* is what the plan pins; *host_bytes*, *charge* and *limit*
-    (the commit limit without page files) are the figures it was decided
-    from."""
-    pinned_layers: Optional[int]
-    host_bytes: int
-    pinned_bytes: int
-    charge: int
-    limit: int
-
-
-def plan_pinning(host_bytes: Optional[int], expert_bytes_by_layer: dict[int, int],
-                 n_cpu_moe: int, charge: Optional[int],
-                 limit: Optional[int]) -> Optional[PinPlan]:
-    """The :class:`PinPlan` for a load that reads *host_bytes* of weights into
-    system RAM, with the routed experts of the first *n_cpu_moe* layers
-    (*expert_bytes_by_layer*) among them, on a machine whose commit charge is
-    *charge* bytes and whose commit limit without page files is *limit* bytes.
-    Pinned bytes are kept to what the commit charge plus them leaves under
-    *limit* less :data:`PIN_COMMIT_BUFFER_BYTES`: everything when *host_bytes*
-    fits that room, else the experts of the first layers, in layer order, while
-    they fit (none when the first does not). None when *host_bytes*, *charge*
-    or *limit* is unknown."""
-    if host_bytes is None or charge is None or limit is None:
-        return None
-    room = limit - PIN_COMMIT_BUFFER_BYTES - charge
-    if host_bytes <= room:
-        return PinPlan(None, host_bytes, host_bytes, charge, limit)
-    layers = 0
-    pinned = 0
-    for layer in range(max(0, int(n_cpu_moe))):
-        size = expert_bytes_by_layer.get(layer, 0)
-        if pinned + size > room:
-            break
-        pinned += size
-        layers += 1
-    return PinPlan(layers, host_bytes, pinned, charge, limit)
-
-
-def describe_pin_plan(plan: PinPlan) -> str:
-    """One line naming what *plan* pins and the figures it was decided from."""
+def pin_host_weights(host_bytes: Optional[int], charge: Optional[int],
+                     limit: Optional[int]) -> tuple[Optional[bool], str]:
+    """Whether a load that keeps *host_bytes* of weights in system RAM may
+    leave them in the GPU's pinned host buffer, on a machine whose commit
+    charge is *charge* bytes and whose commit limit without page files is
+    *limit* bytes: True when *charge* + *host_bytes* stays under *limit* less
+    :data:`PIN_COMMIT_BUFFER_BYTES`, False when it does not, None when a figure
+    is unknown. The second item is a ``pinning:`` line naming the outcome and
+    the figures."""
     gib = 1024 ** 3
-    figures = (f"commit charge {plan.charge / gib:.1f} GB, commit limit without page files "
-               f"{plan.limit / gib:.1f} GB, {PIN_COMMIT_BUFFER_BYTES >> 20} MB buffer")
-    if plan.pinned_layers is None:
-        return (f"pinning: all {plan.host_bytes / gib:.1f} GB of weights held in system RAM "
-                f"pinned ({figures})")
-    return (f"pinning: {plan.pinned_bytes / gib:.1f} GB pinned (the experts of "
-            f"{plan.pinned_layers} layers), {(plan.host_bytes - plan.pinned_bytes) / gib:.1f} GB "
-            f"of weights held in system RAM in normal memory ({figures})")
+    if host_bytes is None or charge is None or limit is None:
+        missing = ", ".join(name for name, value in (
+            ("the weights held in system RAM", host_bytes), ("the commit charge", charge),
+            ("the commit limit without page files", limit)) if value is None)
+        return None, (f"pinning: cannot read {missing}; the weights held in system RAM "
+                      f"stay in normal memory")
+    figures = (f"{host_bytes / gib:.1f} GB of weights held in system RAM, commit charge "
+               f"{charge / gib:.1f} GB, commit limit without page files {limit / gib:.1f} GB, "
+               f"{PIN_COMMIT_BUFFER_BYTES >> 20} MB buffer")
+    if charge + host_bytes <= limit - PIN_COMMIT_BUFFER_BYTES:
+        return True, f"pinning: pinned ({figures})"
+    return False, f"pinning: normal memory, not pinned ({figures})"
 
 
 # Dedicated video memory a context must leave free below the lowest Windows
@@ -3041,19 +3010,6 @@ class VramSizingMixin:
         """Bytes the machine can still commit (:func:`commit_reading`)."""
         return commit_reading()
 
-    @staticmethod
-    def _commit_charge_reading() -> tuple[Optional[int], Optional[int]]:
-        """``(charge, limit)`` bytes (:func:`commit_charge_reading`)."""
-        return commit_charge_reading()
-
-    def _pin_plan(self, host_bytes: Optional[int], n_cpu_moe: int) -> Optional[PinPlan]:
-        """The :func:`plan_pinning` for a load that reads *host_bytes* into
-        system RAM with the routed experts of the first *n_cpu_moe* layers
-        among them, from the commit charge read now. None when a figure is
-        unknown."""
-        charge, limit = self._commit_charge_reading()
-        experts = self._moe_expert_bytes_by_layer() if n_cpu_moe > 0 else {}
-        return plan_pinning(host_bytes, experts, n_cpu_moe, charge, limit)
 
     def _mmap_byte_counts(self, gpu_layers: int, on_gpu: bool, n_cpu_moe: int
                           ) -> tuple[Optional[int], Optional[int], bool]:

@@ -636,4 +636,3 @@ def _last_error() -> int:
         return int(get_last_error()) if get_last_error else 0
     except Exception:
         return 0
-

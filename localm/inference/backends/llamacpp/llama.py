@@ -1317,18 +1317,40 @@ MOE_SKIP_MESSAGES = {
 }
 
 
-def _apply_cpu_moe(mp, n_layers: int, model_path: str,
-                   pinned_layers: Optional[int] = None):
-    """Keep the first *n_layers* layers' EXPERT weights in system RAM.
+def _pin_check(host_bytes: Optional[int]) -> bool:
+    """Whether a load that keeps *host_bytes* of weights in system RAM may leave
+    them pinned, from the commit charge and the commit limit without page
+    files read now (``_sizing.pin_host_weights``). Logs the ``pinning:`` line
+    at INFO, or at WARNING when a figure cannot be read, and then returns
+    False."""
+    from localm.debuglog import logger as _dbg
+    from ._sizing import commit_charge_reading, pin_host_weights
+    charge, limit = commit_charge_reading()
+    pin, line = pin_host_weights(host_bytes, charge, limit)
+    if pin is None:
+        _dbg.warning(line)
+        return False
+    _dbg.info(line)
+    return pin
 
-    *pinned_layers* None leaves the buffer type to llama.cpp, which puts them
-    in the GPU's pinned host buffer unless ``mp.no_host`` is set. An int puts
-    the experts of the first *pinned_layers* layers in the pinned host buffer
-    llama.cpp would pick for the load's devices (``mp.devices``,
-    :func:`._loader.gpu_host_buffer_type`) and the rest in the plain CPU
-    buffer; the caller sets ``mp.no_host`` and clears ``mp.use_extra_bufts``
-    for that load. When no device has a host buffer type, every layer goes to
-    the plain CPU buffer and a WARNING says so.
+
+def _unpin_host_weights(mp) -> None:
+    """Put the weights a load keeps in system RAM in the plain CPU buffer:
+    ``mp.no_host`` set and ``mp.use_extra_bufts`` cleared. A WARNING when the
+    build has no ``no_host`` field, and the weights stay pinned."""
+    if hasattr(mp, "no_host"):
+        mp.no_host = True
+        mp.use_extra_bufts = False
+        return
+    from localm.debuglog import logger as _dbg
+    _dbg.warning("this llama.cpp build has no no_host load parameter; "
+                 "weights held in system RAM stay pinned")
+
+
+def _apply_cpu_moe(mp, n_layers: int, model_path: str):
+    """Keep the first *n_layers* layers' EXPERT weights in system RAM: in the
+    GPU's pinned host buffer, llama.cpp's default, or in the plain CPU buffer
+    when ``mp.no_host`` is set.
 
     Points ``mp.tensor_buft_overrides`` at a NULL-terminated override array and
     returns ``(keepalive, skip_reason)``: *keepalive* is the ``(array,
@@ -1385,32 +1407,22 @@ def _apply_cpu_moe(mp, n_layers: int, model_path: str,
                      "loading without a tensor placement override", n_layers)
         return None, "buffer_unresolved"
 
-    pinned = n_layers if pinned_layers is None else max(0, min(int(pinned_layers), n_layers))
-    host_buft = None
-    if pinned_layers is not None and pinned > 0:
-        from ._loader import gpu_host_buffer_type
-        host_buft = gpu_host_buffer_type(getattr(mp, "devices", None))
-        if not host_buft:
-            _dbg.warning("n_cpu_moe=%d: no GPU device of this load has a pinned host "
-                         "buffer type; the experts of all %d layers go to plain memory "
-                         "instead of pinning %d", n_layers, n_layers, pinned)
-            pinned = 0
     patterns = [(_MOE_TENSOR_PREFIX + str(i) + _MOE_TENSOR_SUFFIX).encode("ascii")
                 for i in range(n_layers)]
     array = (LlamaModelTensorBuftOverride * (len(patterns) + 1))()
     for i, pattern in enumerate(patterns):
         array[i].pattern = pattern
-        array[i].buft = host_buft if host_buft and i < pinned else buft
+        array[i].buft = buft
     # NULL-pattern sentinel: how the native side finds the end of the array.
     array[len(patterns)].pattern = None
     array[len(patterns)].buft = None
     mp.tensor_buft_overrides = ctypes.cast(array, ctypes.c_void_p)
-    if pinned_layers is None:
-        _dbg.info("n_cpu_moe=%d: expert weights of layers 0-%d pinned to system RAM",
+    if getattr(mp, "no_host", False):
+        _dbg.info("n_cpu_moe=%d: expert weights of layers 0-%d in system RAM, not pinned",
                   n_layers, n_layers - 1)
     else:
-        _dbg.info("n_cpu_moe=%d: expert weights of layers 0-%d in system RAM, "
-                  "%d of those layers in pinned memory", n_layers, n_layers - 1, pinned)
+        _dbg.info("n_cpu_moe=%d: expert weights of layers 0-%d pinned to system RAM",
+                  n_layers, n_layers - 1)
     return (array, patterns), None
 
 
@@ -1535,7 +1547,8 @@ class LlamaCpp:
         kv_cache_type: Optional[str] = None,
         moe_cache_size: int = 0,
         no_host: bool = False,
-        pin_expert_layers: Optional[int] = None,
+        pin_check: bool = False,
+        pin_host_bytes: Optional[int] = None,
         **_ignored,
     ) -> None:
         self._n_ctx       = n_ctx
@@ -1640,24 +1653,15 @@ class LlamaCpp:
             mp.load_mtp = True
         # no_host keeps weights held in system RAM out of the GPU backend's
         # pinned host buffer; unset (False) is llama.cpp's default, pinned.
-        # pin_expert_layers sets it too and clears use_extra_bufts, so every
-        # host-held weight sits in the plain CPU buffer except the experts
-        # _apply_cpu_moe pins.
-        if no_host or pin_expert_layers is not None:
+        if no_host:
             from localm.debuglog import logger
             if hasattr(mp, "no_host"):
                 mp.no_host = True
-                if no_host:
-                    logger.info("Loading with host weights unpinned "
-                                "(gguf_unpin_host_weights is on)")
-                else:
-                    mp.use_extra_bufts = False
-            elif no_host:
+                logger.info("Loading with host weights unpinned "
+                            "(gguf_unpin_host_weights is on)")
+            else:
                 logger.warning("gguf_unpin_host_weights is on but this llama.cpp "
                                "build has no no_host load parameter; weights stay pinned")
-            else:
-                logger.warning("this llama.cpp build has no no_host load parameter; "
-                               "weights held in system RAM stay pinned")
         # use_mmap True or False forces that load mode; None keeps the build's
         # default (mmap on every device that supports it).
         if use_mmap is not None:
@@ -1819,11 +1823,11 @@ class LlamaCpp:
         _load_failure_detail = ""
         with _mirror_ctx(), _load_ctx() as captured:
             api.llama_backend_init()
+            if pin_check and not no_host and not _pin_check(pin_host_bytes):
+                _unpin_host_weights(mp)
             if n_cpu_moe > 0:
-                pinned = (pin_expert_layers if pin_expert_layers is not None
-                          else 0 if no_host else None)
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
-                    mp, n_cpu_moe, model_path, pinned)
+                    mp, n_cpu_moe, model_path)
             self._model_ptr = api.llama_model_load_from_file(model_path, mp)
             if captured is not None:
                 if self._model_ptr:

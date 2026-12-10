@@ -186,3 +186,123 @@ def test_the_outcome_is_logged_once_at_its_level(monkeypatch, caplog, platform, 
     records = [r for r in caplog.records if r.name == "localm"]
     assert [r.levelno for r in records] == [level]
     assert records[0].getMessage().startswith("w: ")
+
+
+# --------------------------------------------------------------------------- #
+#  programs opened for the user start at normal memory priority                #
+# --------------------------------------------------------------------------- #
+
+_READ_PRIORITY = (
+    "import sys; sys.path.insert(0, {root!r}); "
+    "from localm._mp_spawn import memory_priority; "
+    "open({out!r}, 'w').write(str(memory_priority()))"
+)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="memory priority is a Windows setting")
+def test_a_program_started_for_the_user_and_its_children_run_at_normal_priority(tmp_path):
+    out = str(tmp_path / "prio.txt")
+    grandchild = _READ_PRIORITY.format(root=str(ROOT.parent), out=out)
+    code = (
+        "import subprocess, sys\n"
+        f"sys.path.insert(0, {str(ROOT.parent)!r})\n"
+        "from localm._mp_spawn import lower_memory_priority, memory_priority\n"
+        "from localm.procs import start_at_normal_memory_priority\n"
+        "lower_memory_priority()\n"
+        "child = [sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "
+        f"\"-c\", {grandchild!r}], creationflags=0x08000000)']\n"
+        "print(memory_priority(), start_at_normal_memory_priority(child).wait(60))\n"
+    )
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120, creationflags=0x08000000)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.split() == ["1", "0"]
+    assert Path(out).read_text() == "5"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="memory priority is a Windows setting")
+def test_the_browser_a_very_low_localm_opens_runs_at_normal_priority(tmp_path):
+    out = str(tmp_path / "prio.txt")
+    script = tmp_path / "browser.py"
+    script.write_text(_READ_PRIORITY.format(root=str(ROOT.parent), out=out))
+    browser = f'"{sys.executable}" "{script}" %s'.replace("\\", "/")
+    code = (
+        "import sys, webbrowser\n"
+        f"sys.path.insert(0, {str(ROOT.parent)!r})\n"
+        "from localm._mp_spawn import lower_memory_priority, memory_priority\n"
+        "from localm import procs\n"
+        "lower_memory_priority()\n"
+        "print(memory_priority(), procs.open_for_user(webbrowser.open, 'http://127.0.0.1:9/'))\n"
+    )
+    import os
+    env = dict(os.environ, BROWSER=browser)
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120, env=env, creationflags=0x08000000)
+    assert res.returncode == 0, res.stderr
+    assert res.stdout.split() == ["1", "True"]
+    import time
+    deadline = time.monotonic() + 30
+    while not Path(out).exists() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert Path(out).read_text() == "5"
+
+
+@pytest.mark.parametrize("call_name, arg, kind", [
+    ("startfile", "C:/x.txt", "startfile"),
+    ("open", "http://127.0.0.1:1/", "browser"),
+    ("open_new_tab", "http://127.0.0.1:1/", "browser"),
+])
+def test_open_for_user_opens_through_the_normal_priority_trampoline(monkeypatch, call_name, arg,
+                                                                    kind):
+    import os
+    import webbrowser
+    from localm import procs
+    monkeypatch.setattr(procs.sys, "platform", "win32")
+    if call_name == "startfile":
+        monkeypatch.setattr(os, "startfile", lambda *a, **k: None, raising=False)
+        call = os.startfile  # type: ignore[attr-defined]
+    else:
+        call = getattr(webbrowser, call_name)
+    started = []
+
+    class _Proc:
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(procs, "start_at_normal_memory_priority",
+                        lambda argv: started.append(argv) or _Proc())
+    monkeypatch.setattr(procs, "_own_children", lambda: set())
+    procs.open_for_user(call, arg)
+    assert len(started) == 1
+    assert started[0][-1] == arg and started[0][-2] == procs._TRAMPOLINE_CODE[kind]
+
+
+def test_other_calls_and_platforms_are_called_directly(monkeypatch):
+    import webbrowser
+    from localm import procs
+    calls = []
+    monkeypatch.setattr(procs, "start_at_normal_memory_priority",
+                        lambda argv: pytest.fail("trampoline used"))
+    monkeypatch.setattr(procs, "_own_children", lambda: set())
+    monkeypatch.setattr(procs.sys, "platform", "win32")
+    procs.open_for_user(lambda *a: calls.append(a), ["xdg-open", "f"])
+    monkeypatch.setattr(procs.sys, "platform", "linux")
+    monkeypatch.setattr(webbrowser, "open", lambda url: calls.append(url) or True)
+    procs.open_for_user(webbrowser.open, "http://x/")
+    assert calls == [(["xdg-open", "f"],), "http://x/"]
+
+
+def test_a_failed_startfile_trampoline_raises(monkeypatch):
+    import os
+    from localm import procs
+    monkeypatch.setattr(procs.sys, "platform", "win32")
+    monkeypatch.setattr(os, "startfile", lambda *a, **k: None, raising=False)
+
+    class _Proc:
+        def wait(self, timeout=None):
+            return 1
+
+    monkeypatch.setattr(procs, "start_at_normal_memory_priority", lambda argv: _Proc())
+    monkeypatch.setattr(procs, "_own_children", lambda: set())
+    with pytest.raises(OSError, match="could not open"):
+        procs.open_for_user(os.startfile, "C:/missing.txt")  # type: ignore[attr-defined]

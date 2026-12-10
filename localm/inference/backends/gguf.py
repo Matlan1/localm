@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -1096,14 +1097,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["moe_cache_size"] = self._MOE_CACHE_BYTES
         if gpu_layers != 0 and cfg.get("gguf_unpin_host_weights") is True:
             params["no_host"] = True
-        elif gpu_layers != 0 and mmap_decision.use_mmap is False:
-            pin_plan = self._pin_plan(mmap_decision.host_bytes, self._load_n_cpu_moe())
-            if pin_plan is not None:
-                from localm.debuglog import logger as _dbg
-                from .llamacpp._sizing import describe_pin_plan
-                _dbg.info(describe_pin_plan(pin_plan))
-                if pin_plan.pinned_layers is not None:
-                    params["pin_expert_layers"] = pin_plan.pinned_layers
+        elif gpu_layers != 0 and mmap_decision.use_mmap is False and sys.platform == "win32":
+            params["pin_check"] = True
+            params["pin_host_bytes"] = mmap_decision.host_bytes
         timeout = self._load_timeout_seconds()
 
         cap_label = f"→{ctx_max}" if ctx_max else "→∞"

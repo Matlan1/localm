@@ -250,15 +250,7 @@ def _windows_page_file_bytes() -> int | None:
     import ctypes
     from ctypes import wintypes
 
-    class _UnicodeString(ctypes.Structure):
-        _fields_ = [("Length", wintypes.USHORT), ("MaximumLength", wintypes.USHORT),
-                    ("Buffer", ctypes.c_void_p)]
-
-    class _PageFileInformation(ctypes.Structure):
-        _fields_ = [("NextEntryOffset", wintypes.ULONG), ("TotalSize", wintypes.ULONG),
-                    ("TotalInUse", wintypes.ULONG), ("PeakUsage", wintypes.ULONG),
-                    ("PageFileName", _UnicodeString)]
-
+    _PageFileInformation = page_file_information_type()
     system_page_file_information = 18
     status_info_length_mismatch = 0xC0000004
     ntdll = ctypes.WinDLL("ntdll")
@@ -281,15 +273,39 @@ def _windows_page_file_bytes() -> int | None:
         from localm.debuglog import logger
         logger.debug("page file size: NtQuerySystemInformation failed (status %#x)", status)
         return None
+    return _page_file_pages(buf, int(returned.value), _PageFileInformation) * _windows_page_size()
+
+
+def page_file_information_type():
+    """The ctypes ``SYSTEM_PAGEFILE_INFORMATION`` structure."""
+    import ctypes
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort),
+                    ("Buffer", ctypes.c_void_p)]
+
+    class _PageFileInformation(ctypes.Structure):
+        _fields_ = [("NextEntryOffset", ctypes.c_uint32), ("TotalSize", ctypes.c_uint32),
+                    ("TotalInUse", ctypes.c_uint32), ("PeakUsage", ctypes.c_uint32),
+                    ("PageFileName", _UnicodeString)]
+
+    return _PageFileInformation
+
+
+def _page_file_pages(buf, length: int, entry_type) -> int:
+    """The summed ``TotalSize`` (pages) of the ``SYSTEM_PAGEFILE_INFORMATION``
+    entries in the first *length* bytes of *buf*, laid out as *entry_type*
+    and chained by ``NextEntryOffset``. 0 when *length* is 0 (no page file)."""
+    import ctypes
     pages = 0
     offset = 0
-    while returned.value and offset + ctypes.sizeof(_PageFileInformation) <= returned.value:
-        entry = _PageFileInformation.from_buffer(buf, offset)
+    while length and offset + ctypes.sizeof(entry_type) <= length:
+        entry = entry_type.from_buffer(buf, offset)
         pages += int(entry.TotalSize)
         if not entry.NextEntryOffset:
             break
         offset += int(entry.NextEntryOffset)
-    return pages * _windows_page_size()
+    return pages
 
 
 def _windows_page_size() -> int:
