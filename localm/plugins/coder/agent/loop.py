@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Sequence
@@ -983,7 +983,9 @@ class _LoopMixin:
         # Set by Agent (core.py) through _ExecutionMixin.
         def _hooks_may_ask(self, calls) -> bool: ...
 
-        def _may_need_terminal_confirm(self, calls, interactive: bool) -> bool: ...
+        def _may_ask_at_terminal(self, calls, interactive: bool) -> bool: ...
+
+        def asking_user(self) -> bool: ...
 
         def _verify_refusal(self, label: str, interactive: bool) -> str | None: ...
 
@@ -3633,7 +3635,7 @@ class _LoopMixin:
                 self._abandoned_peers = abandoned
                 still_live = abandoned
             if (destructive or len(group) == 1 or self._hooks_may_ask(group)
-                    or self._may_need_terminal_confirm(group, interactive)):
+                    or self._may_ask_at_terminal(group, interactive)):
                 # Serial execution
                 for call in group:
                     if still_live:
@@ -3673,8 +3675,7 @@ class _LoopMixin:
                 if interactive:
                     batch_spinner.start()
                 try:
-                    for fut in as_completed(futures,
-                                            timeout=self._PARALLEL_BATCH_TIMEOUT_S):
+                    for fut in self._completed_within_batch_deadline(futures):
                         i, call = futures[fut]
                         try:
                             result = fut.result()
@@ -3738,8 +3739,32 @@ class _LoopMixin:
                 pass
         return [(f, n) for f, n in abandoned if not f.done()]
 
-    # Wall-clock deadline for one parallel batch of non-destructive tools
+    # Wall-clock deadline for one parallel batch of non-destructive tools,
+    # not counting the time an approval question of this agent is open.
     _PARALLEL_BATCH_TIMEOUT_S = 120
+
+    # Seconds between two checks of a parallel batch's deadline.
+    _BATCH_POLL_S = 0.25
+
+    def _completed_within_batch_deadline(self, futures):
+        """Yield each of *futures* as it completes. Raises ``TimeoutError``
+        once ``_PARALLEL_BATCH_TIMEOUT_S`` seconds have passed with no approval
+        question of this agent open: the time a call waits for the user's
+        answer does not count against the batch."""
+        from concurrent.futures import FIRST_COMPLETED, wait
+        pending = set(futures)
+        spent = 0.0
+        last = time.monotonic()
+        while pending:
+            done, pending = wait(pending, timeout=self._BATCH_POLL_S,
+                                 return_when=FIRST_COMPLETED)
+            now = time.monotonic()
+            if not self.asking_user():
+                spent += now - last
+            last = now
+            yield from done
+            if pending and spent >= self._PARALLEL_BATCH_TIMEOUT_S:
+                raise TimeoutError
 
     # Extra grace a destructive tool gives an abandoned non-destructive peer from
     # the same batch to finish before it refuses to run beside it.

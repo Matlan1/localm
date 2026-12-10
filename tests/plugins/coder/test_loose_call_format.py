@@ -354,7 +354,7 @@ def test_the_gui_session_allows_a_meant_call_once_allowed(tmp_path):
     session = CoderSession.__new__(CoderSession)
     session.agent, session.cwd = agent, tmp_path
     session.allowed_tools, session._pending = set(), {}
-    session._lock = threading.Lock()
+    session._lock, session.closed = threading.Lock(), False
     cards = []
 
     def push(event):

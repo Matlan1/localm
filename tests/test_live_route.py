@@ -20,6 +20,7 @@ import threading
 import time
 import types
 import uuid
+import weakref
 from pathlib import Path
 
 import httpx
@@ -115,13 +116,13 @@ class Server:
 
 
 @pytest.fixture(autouse=True)
-def _no_stopped_server_left_registered():
-    """A server a test stopped leaves portmux's registry, so portmux.stopping()
-    cannot end the next test's stream at once."""
-    yield
-    for s in list(portmux._servers):
-        if getattr(s, "should_exit", False):
-            portmux._servers.discard(s)
+def _own_server_registry(monkeypatch):
+    """portmux's server registry holds only the servers this test starts, so
+    portmux.stopping() reads none that another test left stopping. Yields the
+    registry the rest of the process uses."""
+    outside = portmux._servers
+    monkeypatch.setattr(portmux, "_servers", weakref.WeakSet())
+    yield outside
 
 
 @pytest.fixture
@@ -357,7 +358,9 @@ def test_another_principals_job_never_appears_in_your_stream(app, server):
         assert ra.wait_for(lambda: any(
             op["id"] == job.id for _, ev in ra.frames("activity")
             for op in ev["operations"])), "the owner does not see its own job"
-        assert rb.wait_for(lambda: rb.frames("activity") and rb.frames("stats"))
+        assert rb.wait_for(lambda: rb.frames("activity") and rb.frames("stats")), (
+            f"B's stream ended: status {rb.status}, dropped {rb.dropped}, "
+            f"lines {[line for _, line in rb.lines][:5]}")
         time.sleep(0.3)
         seen = "\n".join(line for _, line in rb.lines)
         assert job.id not in seen and "private/repo" not in seen, \
@@ -365,6 +368,26 @@ def test_another_principals_job_never_appears_in_your_stream(app, server):
     finally:
         ra.close()
         rb.close()
+
+
+class _ElsewhereServer:
+    should_exit = False
+
+
+def test_a_server_stopping_elsewhere_in_the_process_does_not_end_a_stream(
+        app, server, _own_server_registry):
+    other = _ElsewhereServer()
+    other.should_exit = True
+    _own_server_registry.add(other)
+    r = Reader(server.url)
+    r.start()
+    try:
+        assert r.wait_for(lambda: r.frames("stats")), (
+            f"the stream ended: status {r.status}, dropped {r.dropped}")
+        assert r.is_alive()
+    finally:
+        _own_server_registry.discard(other)
+        r.close()
 
 
 def test_the_same_job_is_in_every_open_mode_stream(app, server):

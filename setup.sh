@@ -139,6 +139,9 @@ fetch_uv_installer() {  # fetch_uv_installer DEST  ->  0 only when DEST holds th
 HB_SEQ=0
 HB_FLAG=""
 trap '[ -n "$HB_FLAG" ] && { : > "$HB_FLAG" 2>/dev/null || true; }' EXIT
+# Ctrl+C (SIGINT), at a question or during a step, ends setup with a message and
+# exit status 130; the EXIT trap above still runs.
+trap 'printf "\n  Setup stopped: Ctrl+C was pressed. Run ./setup.sh again when you are ready.\n" >&2; exit 130' INT
 heartbeat_start() {
   local secs="$1" msg="$2"
   HB_SEQ=$((HB_SEQ + 1))

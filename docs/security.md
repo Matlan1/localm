@@ -481,6 +481,37 @@ nothing about whether the content that comes back is trustworthy. Fetched pages
 and search snippets are untrusted input to the model, and
 [docs/network.md](network.md) is explicit about that.
 
+### Credentials on redirects
+
+When a request to a server you named carries your key or a password and follows
+a redirect, the `credential_redirects` setting (Settings > Security, owner only)
+decides whether the credential goes along. It covers the key sent to a server
+named with `--url` or `LOCALM_URL` (including `localm rag --url`) and the music
+runtime's password:
+
+| Value | The credential goes along to |
+|---|---|
+| `same_origin` | the same scheme, host and port only |
+| `same_host` (default) | the same scheme, host and port, and an `http` to `https` upgrade on the same host with the default ports |
+| `any` | every redirect target; each send to another origin is logged at WARNING with both addresses |
+
+A redirect the setting does not allow is still followed, without the
+credential: the `Authorization`, `Proxy-Authorization`, `X-Localm-Token`,
+`X-Api-Key` and `Cookie` headers and any cookies or login the request carried
+are dropped. If that target answers 401 or 403, the error names the redirect
+target and the setting: use the final address, or change `credential_redirects`.
+
+Under every value, a redirect from `https` to anything else is refused (the
+reply would travel in cleartext), and so is a redirect to a scheme other than
+`http` or `https` (such as `file:` or `ftp:`). The error names the target.
+
+The coder's `--url` backend, remote coder jobs and peer routing never follow a
+redirect, whatever this setting says. A redirect there is an error that names
+its target: put that final address in `--url` (or the server entry) instead.
+
+The update check, the update download and the bug-report upload are not
+governed by this setting; they keep their own handling.
+
 ## Transport security on a network bind
 
 - **Automatic past loopback, not before it.** A bind beyond loopback generates a
@@ -498,7 +529,13 @@ and search snippets are untrusted input to the model, and
   addresses shown on the phone-pairing card - not the certificate's SANs.
 - **Regeneration.** The leaf is regenerated when it no longer covers a required
   name or address, nears expiry (about 30 days before), or no longer chains to
-  the CA on disk.
+  the CA on disk. A CA that cannot be read, is damaged, is half missing or whose
+  key does not match its certificate is never replaced on its own: an explicit
+  `-H` bind exits and a Settings bind falls back to loopback, each naming the
+  problem and how to recover (`localm tls regenerate-ca` replaces it on purpose,
+  after asking), since a
+  silently replaced CA leaves every device that trusted the old one failing
+  with no explanation.
 - **Key file permissions.** The CA and leaf private keys are written 0600 from
   the moment they exist (on Windows, where a file mode sets no ACL, they are
   created inside the already-restricted `tls` folder), then restricted to the current user: `chmod` on
@@ -552,7 +589,13 @@ update`, or the GUI "Update now" button). The client is signature-verifying:
   confirmed (matched by its SHA-256). A build that does not verify never changes the
   keys in use. Over HTTP this needs the `admin` scope. Before a downgrade, localm
   copies your settings, model registry, coder sessions, memory and plugins to
-  `updates/data-before-<version>-<date>-<time>-<8 hex>/` in the data directory. An older build
+  `updates/data-before-<version>-<date>-<time>-<8 hex>/` in the data directory. That
+  folder is limited to your user account before anything is copied into it, so the
+  copies of the key store and sign-in sessions are as private as the originals; when
+  it cannot be limited while the files it would copy are, the downgrade does not go
+  ahead; on a drive without permissions (FAT, exFAT), where the originals are not
+  limited either, it goes ahead with a warning that the copy is as readable as the
+  data directory. An older build
   installed this way keeps the keys in use: a release from before 0.3.2 gets this
   build's signature check alongside it, so it can still verify and install newer
   releases and refuses the retired keys, and a release that would look `uv` up on PATH for a dependency update

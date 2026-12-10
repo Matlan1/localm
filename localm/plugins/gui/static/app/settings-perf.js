@@ -1549,9 +1549,12 @@ export const voice = { rec: null, chunks: [], available: true, reason: "",
 
 /** Grey out the mic up front when the server lacks the [voice] extra,
  *  instead of letting the user record and only then failing. */
-export async function refreshVoiceStatus() {
+/** Read /api/voice/status into ``voice`` and the mic button. *isCurrent* is
+ *  checked after each read; once it returns false nothing is written. */
+export async function refreshVoiceStatus(isCurrent = () => true) {
   try {
     const r = await fetch("/api/voice/status", { headers: authHeaders() });
+    if (!isCurrent()) return;
     if (!r.ok) {
       // 404 = the voice plugin is not installed/active (its routes are
       // unmounted). Grey the mic with an actionable hint instead of leaving it
@@ -1565,6 +1568,7 @@ export async function refreshVoiceStatus() {
       return;
     }
     const data = await r.json();
+    if (!isCurrent()) return;
     voice.available = data.available;
     voice.reason = data.reason || "";
     voice.modelCached = data.model_cached !== false;
@@ -1958,9 +1962,25 @@ export const caps = { fsAccess: "none", fsSave: false, networkBind: false };
 // Resolved in a `finally` so it settles on every exit path, including a non-ok
 // response and an unreachable server: a consumer awaiting a promise that never
 // resolves would hang the page forever, which is a worse failure than the one this
-// fixes.
+// fixes. A failed first attempt also resolves it, before the retries; an answer a
+// retry brings later is applied then and announced with "localm:plugins-changed"
+// (detail.firstAnswer true).
 let _markCapsReady;
 export const capsReady = new Promise((resolve) => { _markCapsReady = resolve; });
+// True when capsReady resolved before any answer, so the first answer, when it
+// comes, changes what the waiting readers decided.
+let _capsReadyUnanswered = false;
+function _capsReadyWithoutAnswer() {
+  if (_capsAnswered) return;
+  _capsReadyUnanswered = true;
+  _markCapsReady();
+}
+
+// Resolves once the first /api/capabilities load has finished, its retries
+// included: only a decision that needs the plugin list itself (a `?view=` deep
+// link to a plugin tab) waits for it.
+let _markCapsLoaded;
+export const capsLoaded = new Promise((resolve) => { _markCapsLoaded = resolve; });
 
 // R50: signal other same-origin tabs that the installed/enabled plugin set
 // changed (a new value is required for the storage event to fire, so use the
@@ -1992,8 +2012,9 @@ function _step(label, fn) {
 }
 
 /** Read /api/capabilities, retrying a failed or non-ok answer. Returns the parsed
- *  body, or null once every attempt failed (each failure is logged). */
-async function _fetchCapabilities() {
+ *  body, or null once every attempt failed (each failure is logged). *onFailure*
+ *  runs after each failed attempt. */
+async function _fetchCapabilities(onFailure = () => {}) {
   const attempts = PLUGIN_REFRESH_RETRY_MS.length + 1;
   for (let i = 0; i < attempts; i++) {
     let why;
@@ -2005,6 +2026,7 @@ async function _fetchCapabilities() {
     } catch (e) {
       why = String((e && e.message) || e);
     }
+    onFailure();
     const last = i === attempts - 1;
     (last ? console.error : console.warn)(
       `plugin list: /api/capabilities failed (${why})` + (last ? "; the sidebar may be missing plugin tabs until a reload"
@@ -2020,7 +2042,7 @@ export async function refreshPluginCommands() {
     // /api/capabilities returns ONLY what THIS key may use (scope-filtered) and
     // the core-tab flags, so the nav shows just the usable tabs without needing
     // plugins:read. The Plugins management page still uses /api/plugins.
-    const data = await _fetchCapabilities();
+    const data = await _fetchCapabilities(_capsReadyWithoutAnswer);
     if (!data) return;
     const map = {};
     for (const p of data.plugins || []) {
@@ -2032,7 +2054,10 @@ export async function refreshPluginCommands() {
     pluginCommands.suggest = data.suggest_plugins !== false;
     const activeKey = (list) => list.filter((p) => p && p.active)
       .map((p) => p.name).sort().join(",");
-    const activeChanged = _capsAnswered && activeKey(pluginState) !== activeKey(data.plugins || []);
+    const wasAnswered = _capsAnswered;
+    const activeChanged = wasAnswered
+      ? activeKey(pluginState) !== activeKey(data.plugins || [])
+      : _capsReadyUnanswered;
     pluginState = data.plugins || [];
     _capsAnswered = true;
     caps.fsAccess = data.fs_access || "none";
@@ -2084,9 +2109,12 @@ export async function refreshPluginCommands() {
     });
     await loadClientPlugins(pluginState);
     _step("render the sidebar", renderNav);
-    if (activeChanged) window.dispatchEvent(new CustomEvent("localm:plugins-changed"));
+    if (activeChanged) {
+      window.dispatchEvent(new CustomEvent("localm:plugins-changed",
+        { detail: { firstAnswer: !wasAnswered } }));
+    }
   } catch (e) { console.error("plugin list: refresh failed", e); }
-  finally { _markCapsReady(); }   // see capsReady: must settle on EVERY exit path
+  finally { _markCapsReady(); _markCapsLoaded(); }   // see capsReady: must settle on EVERY exit path
 }
 
 // One quiet update check per ~6h (a startup auto-surface). Calls the check only -
@@ -2299,11 +2327,14 @@ export const memory = { text: "", writable: false, corrections: [],
                          canDownloadEmbedder: false, embedderModel: null,
                          embedderMissing: null };
 
-export async function refreshMemory() {
+/** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
+ *  once it returns false nothing is written. */
+export async function refreshMemory(isCurrent = () => true) {
   try {
     const r = await fetch("/api/memory", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     memory.text = data.text || "";
     memory.writable = !!data.writable;
     // Pending supersede proposals: the system spotted a later statement that
@@ -2583,9 +2614,12 @@ export const PERSONA_PARAM_IDS = {
 
 export let personaCache = [];
 
-export async function refreshPersonas() {
+/** Read /api/prompts into the persona list. *isCurrent* is checked after each
+ *  read; once it returns false nothing is written or shown. */
+export async function refreshPersonas(isCurrent = () => true) {
   try {
     const r = await fetch("/api/prompts", { headers: authHeaders() });
+    if (!isCurrent()) return;
     if (!r.ok) {
       // A failed LIST must not fall through to an empty dropdown: "(none)"
       // renders a library we could not READ identically to one the user
@@ -2593,10 +2627,13 @@ export async function refreshPersonas() {
       // now refuses (a 500 rather than {"prompts": []}). Say so, or the user
       // concludes their personas are gone and rebuilds them from scratch.
       const detail = await r.json().then((d) => d.detail).catch(() => null);
+      if (!isCurrent()) return;
       toast(t("persona.loadFailed", { message: detail || r.statusText }), true);
       return;
     }
-    personaCache = (await r.json()).prompts;
+    const prompts = (await r.json()).prompts;
+    if (!isCurrent()) return;
+    personaCache = prompts;
     const sel = $("p-persona");
     const current = sel.value;
     sel.replaceChildren();
@@ -3747,10 +3784,13 @@ export function clearKbSelect() {
   sel.replaceChildren(none);
 }
 
-export async function refreshKbSelect() {
+/** Read /api/rag/collections into the chat drawer's collection list. *isCurrent*
+ *  is checked after the read; once it returns false nothing is written. */
+export async function refreshKbSelect(isCurrent = () => true) {
   try {
     const r = await fetch("/api/rag/collections", { headers: authHeaders() });
     const data = r.ok ? await r.json() : { collections: [] };
+    if (!isCurrent()) return;
     const sel = $("p-kb");
     const current = sel.value;
     sel.replaceChildren();

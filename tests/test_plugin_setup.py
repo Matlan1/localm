@@ -35,7 +35,7 @@ def home_env(tmp_path, monkeypatch):
     # Whisper model inline in this app-free process: stub it, no network here.
     import localm.voice as voice
     monkeypatch.setattr(voice, "prefetch_stt_model",
-                        lambda allow_download=None, name=None: (False, "stubbed in tests"))
+                        lambda allow_download=None, name=None, tqdm_class=None: (True, ""))
     return tmp_path
 
 

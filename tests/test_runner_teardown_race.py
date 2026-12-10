@@ -17,6 +17,7 @@ has no attribute 'is_alive'. Provision or repair it with localm setup-llama" -
 telling the user to repair a healthy install.
 """
 
+import functools
 import multiprocessing as mp
 import queue as _queue
 
@@ -201,7 +202,10 @@ def test_a_genuinely_dead_child_is_reported_as_dead_not_unloaded(
     property is "reported as a death, with the code", not the particular
     wording, so the distinction is guarded on the teardown path here and not
     only in tests/test_worker_exit_code_decoding.py."""
-    monkeypatch.setattr("localm._mp_spawn.os.name", "posix")
+    from localm import _mp_spawn
+    for decoder in ("describe_exit_code", "death_was_a_native_fault"):
+        monkeypatch.setattr(_mp_spawn, decoder,
+                            functools.partial(getattr(_mp_spawn, decoder), posix=True))
     r = _runner_with(_AlwaysEmpty(), proc=_FakeProc(alive=False))
     r._proc.exitcode = exitcode
     with pytest.raises(RuntimeError) as ei:

@@ -39,6 +39,7 @@ from localm.inference.backends.base import (
 from localm.inference.chat_pipeline import ChatHookContext
 from localm.inference.code_sampling import coding_default_source, request_repeat_penalty
 from localm.inference.load_lease import LoadBusyError
+from localm.inference.compact import reply_reserve
 from localm.inference.gbnf import check_grammar_structure, validate_trigger_patterns
 from localm.inference.inference_gate import InferenceGate, exclusively
 from localm.inference.openai_compat import (
@@ -221,12 +222,14 @@ def register(app: FastAPI, ctx) -> None:
                     # routed: only models routing loaded may be unloaded for
                     # it, and a load that would need the user's yes is refused;
                     # a route the request accepted in advance loads like a
-                    # model the user picked, under the unload_for_room setting.
+                    # model the user picked, under the unload_for_room setting,
+                    # except that no model answering a request is unloaded.
                     loaded_before = _hs._is_reusable(_hs._engines.get(_cand))
                     engine = await _hs.get_engine(_cand, activate=False,
                                                   skip_if_latched=True,
                                                   routed=not route.accepted,
-                                                  on_status=_say_routed)
+                                                  on_status=_say_routed,
+                                                  spare_busy=route.accepted)
                     if route.accepted and not loaded_before:
                         _hs.mark_routing_loaded(_cand)
                 except _hs.LoadSkipped as e:
@@ -537,6 +540,10 @@ def register(app: FastAPI, ctx) -> None:
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted, on_status=say)
                 capacity = engine.context_capacity()
+            if isinstance(prompt_tokens, int):
+                engine = await _hs.move_experts_for_context(
+                    engine, prompt_tokens + reply_reserve(capacity), on_status=say)
+                capacity = engine.context_capacity()
             compacted_here = False
             compact_in_stream = False
             if (_hs._needs_compaction(capacity, prompt_tokens, messages,
@@ -569,6 +576,11 @@ def register(app: FastAPI, ctx) -> None:
                         wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
                         if wanted is not None:
                             engine = await _hs.grow_context_window(engine, wanted, on_status=say)
+                            capacity = engine.context_capacity()
+                        if isinstance(prompt_tokens, int):
+                            engine = await _hs.move_experts_for_context(
+                                engine, prompt_tokens + reply_reserve(capacity),
+                                on_status=say)
                             capacity = engine.context_capacity()
 
             if (not compact_in_stream and isinstance(capacity, int) and capacity > 0
@@ -674,6 +686,11 @@ def register(app: FastAPI, ctx) -> None:
                 min_context=req.min_context, autoswitch=req.model_autoswitch))
         if req.route_without_asking:
             route = route.accept_suggestion()
+            if route.accepted:
+                _fit = route.fits.get(route.resolved or "")
+                _in_use = _hs.models_in_use(_fit.evicts_user if _fit else ())
+                if _in_use:
+                    raise _hs.model_in_use_refusal(route.resolved or "", _in_use)
 
         # An empty model means "no preference" and resolves the same way the None
         # default does. Still a 400 when there is nothing to resolve to.
@@ -1131,6 +1148,10 @@ def register(app: FastAPI, ctx) -> None:
             wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted)
+                capacity = engine.context_capacity()
+            if isinstance(prompt_tokens, int):
+                engine = await _hs.move_experts_for_context(
+                    engine, prompt_tokens + reply_reserve(capacity))
                 capacity = engine.context_capacity()
             if (isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
