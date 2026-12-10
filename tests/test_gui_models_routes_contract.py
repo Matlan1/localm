@@ -270,6 +270,7 @@ def _requests_for(app):
         ("POST", "/api/models/adapters/attach", {"adapter": "nope", "base": "nope"}),
         ("POST", "/api/models/adapters/detach", {"adapter": "nope"}),
         ("POST", "/api/models/type", {"model": "nope", "model_type": "llm"}),
+        ("POST", "/api/models/integrity/keep", {"model": "nope"}),
         ("POST", "/api/models/relocate", {"model": "nope", "new_path": "Z:/x.gguf"}),
         ("GET", "/api/discover/search?q=x", None),
         ("GET", "/api/discover/files?repo=a/b", None),
