@@ -9218,22 +9218,26 @@ class ExpertMove(NamedTuple):
     """What a request's context asks of a resident MoE model's expert
     placement (:func:`expert_move_plan`): the *target* window in tokens, and
     either the *floor* (layers whose routed experts the reload keeps in system
-    RAM) or the *configured* n_cpu_moe that the plan leaves as set."""
+    RAM) or the *configured* n_cpu_moe that the plan leaves as set. *window*
+    is the window the floor was sized for (None: the *target*)."""
     target: int
     floor: Optional[int]
     configured: int
+    window: Optional[int] = None
 
 
 def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     """How resident *engine* keeps the KV cache of a *tokens*-token context in
     VRAM, from what its worker reported after its last load or reply
     (``Engine.live_context``: ``vram_free``, ``kv_per_token``, ``n_ctx``,
-    ``kv_in_vram``, ``compute_growth``); None when the report lacks them.
+    ``kv_in_vram``, ``compute_live``); None when the report lacks them.
 
     The target window is *tokens* rounded up to ``_CONTEXT_GROW_STEP``, at
     most ``Engine.context_capacity``. Its charge is the KV growth over the
     live context while its KV cache is in VRAM, else the whole target, plus
-    ``compute_growth``. None when the charge fits the reported free VRAM
+    the growth of the compute buffer over ``compute_live``, as the backend's
+    worker measures it for that window (``compute_buffers``; none is charged
+    for a window it cannot measure). None when the charge fits the reported free VRAM
     (``_sizing.grow_fits``, the rule the worker's context gate keeps), or when
     the model has no routed experts. For a configured
     n_cpu_moe (above 0) the plan has no floor and names it. For a load that
@@ -9265,12 +9269,23 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     if isinstance(capacity, int) and capacity > 0:
         target = min(target, capacity)
     per_token = live["kv_per_token"]
-    compute = live["compute_growth"] if isinstance(live.get("compute_growth"), int) else 0
+    ahead = target + _CONTEXT_GROW_STEP
+    if isinstance(capacity, int) and capacity > 0:
+        ahead = min(ahead, capacity)
+    measure = getattr(backend, "compute_buffers", None)
+    try:
+        measured = measure([target, ahead]) if callable(measure) else {}
+    except Exception as exc:
+        from localm.debuglog import logger as _dbg
+        _dbg.debug("expert move: compute buffers not measured (%s)", type(exc).__name__)
+        measured = {}
+    live_compute = live["compute_live"] if isinstance(live.get("compute_live"), int) else 0
 
     def charge_for(window: int) -> int:
         kv = ((window - live["n_ctx"]) * per_token if live.get("kv_in_vram")
               else window * per_token)
-        return kv + compute
+        buffer = measured.get(window) if isinstance(measured, dict) else None
+        return kv + (max(0, buffer - live_compute) if isinstance(buffer, int) else 0)
     charge = charge_for(target)
     room = live["vram_free"]
     if charge <= 0 or grow_fits(charge, room):
@@ -9282,13 +9297,10 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     if not callable(trades) or not trades():
         return None
     loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    ahead = target + _CONTEXT_GROW_STEP
-    if isinstance(capacity, int) and capacity > 0:
-        ahead = min(ahead, capacity)
     for window in dict.fromkeys((ahead, target)):
         floor = _expert_floor(by_layer, loaded, grow_shortfall(charge_for(window), room))
         if floor is not None:
-            return ExpertMove(target, floor, 0)
+            return ExpertMove(target, floor, 0, window)
     return None
 
 
@@ -9410,7 +9422,8 @@ async def move_experts_for_context(engine, tokens: int, *,
         _unpin(engine)
         _pin(answering)
     now = int(getattr(getattr(answering, "_backend", None), "effective_n_cpu_moe", 0) or 0)
-    again = await loop.run_in_executor(None, expert_move_plan, answering, tokens)
+    again = await loop.run_in_executor(None, expert_move_plan, answering,
+                                       plan.window or plan.target)
     if now < plan.floor or (again is not None and again.floor is not None):
         answering.expert_move_failed = plan.target
         answering.reserve_experts(previous)

@@ -620,6 +620,13 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
                 resp_q.put(("error", str(e)))
             continue
 
+        if name == "compute_buffers":
+            try:
+                resp_q.put(("ok", worker.compute_buffers(payload)))
+            except Exception as e:
+                resp_q.put(("error", str(e)))
+            continue
+
         if name == "check_grammar":
             try:
                 worker.check_grammar(payload)
@@ -1815,6 +1822,10 @@ class ModelRunner:
 
     def count_messages_tokens(self, messages: list) -> int:
         return self._simple_request("count_messages_tokens", messages, try_lock=True)
+
+    def compute_buffers(self, windows: list) -> dict:
+        # try_lock: the plan that asks never queues behind a live generation.
+        return self._simple_request("compute_buffers", windows, try_lock=True)
 
     def check_grammar(self, grammar: str) -> None:
         # try_lock: validate_grammar (the only caller) runs SYNCHRONOUSLY on the

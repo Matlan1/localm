@@ -2112,7 +2112,8 @@ class VramSizingMixin:
         in VRAM, only the NET growth is charged: recreation frees that KV back to
         VRAM, and ``free`` was measured with it still resident. When a prior grow
         already moved the KV to system RAM, the GPU holds none, so the FULL target
-        is charged. Either way the charge adds the growth of the compute buffer
+        is charged. Either way the charge adds the growth of the compute buffer,
+        measured for the target before the context is created
         (:meth:`_compute_growth_bytes`); the weights are resident and are not
         charged.
 
@@ -2138,17 +2139,19 @@ class VramSizingMixin:
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
         if parts is None:
             return None
-        charge, per_token, kv_in_ram = parts
+        kv_charge, per_token, kv_in_ram = parts
+        self._compute_target = None
+        compute = (self._compute_growth_bytes(n_ctx)
+                   if kv_in_ram or n_ctx > max(int(current_ctx), self.n_ctx) else 0)
+        charge = kv_charge + compute
         from localm.debuglog import logger as _dbg
         in_vram = grow_fits(charge, free)
         self._grow_prediction = (int(n_ctx), int(free), int(charge), bool(in_vram))
         if _dbg.isEnabledFor(logging.DEBUG):
-            live, largest = (self._llm.compute_buffer_bytes()
-                             if callable(getattr(self._llm, "compute_buffer_bytes", None))
-                             else (None, 0))
-            _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d charge=%d "
-                       "(compute live=%s largest=%d) kv_in_ram=%s -> KV in %s", n_ctx,
-                       free, per_token, charge, live, largest, kv_in_ram,
+            measured = self._compute_target[1] if self._compute_target else None
+            _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d kv=%d compute=%d "
+                       "(measured %s) charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
+                       per_token, kv_charge, compute, measured, charge, kv_in_ram,
                        "VRAM" if in_vram else "system RAM")
         if in_vram:
             return True
@@ -2181,15 +2184,17 @@ class VramSizingMixin:
         from localm.debuglog import logger as _dbg
         _target, free, charge, in_vram = prediction
         after = self._free_vram_bytes()
+        logged = getattr(self._llm, "compute_buffer_bytes", lambda: None)()
         _dbg.debug("ctx-grow outcome: target=%d kv_in_vram=%s free_before=%d charge=%d "
-                   "predicted_free_after=%d free_after=%d", n_ctx, in_vram, free, charge,
-                   free - charge, after if after is not None else -1)
+                   "predicted_free_after=%d free_after=%d compute_logged=%s", n_ctx, in_vram,
+                   free, charge, free - charge, after if after is not None else -1, logged)
 
     def _ctx_grow_charge(self, n_ctx: int, current_ctx: int,
                          gpu_layers: int) -> Optional[tuple[int, int, bool]]:
-        """``(charge, per_token, kv_in_ram)`` for growing the live context to
+        """``(kv_charge, per_token, kv_in_ram)`` for growing the live context to
         *n_ctx* tokens with *gpu_layers* layers on the GPU: the bytes of KV
-        cache that must newly land in VRAM, the KV bytes per token charged, and
+        cache that must newly land in VRAM (the compute buffer is
+        :meth:`_compute_growth_bytes`), the KV bytes per token charged, and
         whether the live KV cache is in system RAM. None when the model keeps
         no per-token KV on the GPU.
 
@@ -2209,23 +2214,40 @@ class VramSizingMixin:
         kv_in_ram = getattr(self._llm, "_offload_kqv", True) is False
         current = max(int(current_ctx), self.n_ctx)
         charge = n_ctx * per_token if kv_in_ram else (n_ctx - current) * per_token
-        charge += self._compute_growth_bytes()
         return charge, per_token, kv_in_ram
 
-    def _compute_growth_bytes(self) -> int:
-        """Bytes the compute buffer of a recreated context may add to the live
-        one's: the largest compute buffer llama.cpp logged for any context of
-        this load, less the live context's (the whole largest one when the live
-        context's was not logged). When llama.cpp logged none for this load, the
-        configured ``_VRAM_OVERHEAD_BYTES``, the reserve the load was sized
-        with."""
-        report = getattr(self._llm, "compute_buffer_bytes", None)
-        if not callable(report):
+    def _compute_growth_bytes(self, n_ctx: int) -> int:
+        """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
+        live context's: the buffer llama.cpp reserves for *n_ctx* cells,
+        measured before the context is created (``LlamaCpp.measure_compute_buffer``),
+        less the live context's logged one (all of it when that was not logged),
+        never below 0. 0 when the target cannot be measured, with one WARNING
+        per load: the charge is then the KV cache alone. Never raises."""
+        measure = getattr(self._llm, "measure_compute_buffer", None)
+        if not callable(measure):
             return 0
-        live, largest = report()
-        if largest <= 0:
-            return int(self._VRAM_OVERHEAD_BYTES)
-        return max(0, largest - (live or 0))
+        try:
+            target = measure(int(n_ctx))
+            live = self._llm.compute_buffer_bytes()
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("compute buffer of the %d-token context not measured (%s)",
+                       n_ctx, type(exc).__name__)
+            target, live = None, None
+        if target is None:
+            if not self._compute_unmeasured_warned:
+                self._compute_unmeasured_warned = True
+                from localm.debuglog import logger as _dbg
+                _dbg.warning(
+                    "The compute buffer of a larger context could not be measured before "
+                    "it is created (llama.cpp reported none for a metadata-only handle "
+                    "of this model), so a context growth is charged its KV cache alone.")
+            return 0
+        self._compute_target = (int(n_ctx), int(target))
+        return max(0, int(target) - int(live or 0))
+
+    _compute_unmeasured_warned = False
+    _compute_target = None
 
     # Bounds for VRAM-derived context ceilings
     _AUTO_CTX_MIN = 4096

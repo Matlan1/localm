@@ -4,17 +4,21 @@
 ``localm.inference.backends.llamacpp._logtap`` parses it.
 
 The context-growth gate charges the compute buffer llama.cpp logs when it
-creates a context (``<device> compute buffer size = N MiB``). A llama.cpp build
-that rewords that line leaves the gate charging the configured reserve instead,
-so a pin bump runs this check.
+creates a context (``<device> compute buffer size = N MiB``), and measures the
+buffer of a larger context before creating it on a model handle loaded without
+its weights (``LlamaCpp.measure_compute_buffer``). A llama.cpp build that
+rewords that line, or logs only host (CPU) lines, leaves the gate with no
+measurement, so a pin bump runs this check on a machine whose GPU the runtime
+uses.
 
 Usage:
     python scripts/check_llama_log_contract.py --model PATH_TO_A_SMALL.gguf
 
 The runtime is the one the loader resolves (``LLAMA_CPP_LIB`` selects another).
-Loads the model with every layer on the CPU, creates a context, and exits 0
-when at least one compute buffer line parsed, 1 when none did (with the
-native log it saw), 2 when the model could not be loaded.
+Loads the model with every layer on the GPU and creates a context. Exits 0
+when a DEVICE compute buffer line parsed for that context and for the
+metadata-only measurement of a larger one, 1 when either gave none (with the
+lines it saw, host lines included), 2 when the model could not be loaded.
 """
 from __future__ import annotations
 
@@ -35,19 +39,25 @@ def main(argv: list[str] | None = None) -> int:
     from localm.inference.backends.llamacpp.llama import LlamaCpp
     position = _logtap.mark()
     try:
-        llm = LlamaCpp(str(path), n_ctx=512, n_gpu_layers=0, verbose=True)
+        llm = LlamaCpp(str(path), n_ctx=512, n_gpu_layers=99, verbose=True)
     except Exception as exc:
         print(f"the model did not load: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2
     try:
-        found = _logtap.lines_since(position)
+        seen = _logtap.lines_since(position)
+        live = llm.compute_buffer_bytes()
+        measured = llm.measure_compute_buffer(1024)
     finally:
         llm.close()
-    if not found:
-        print("FAIL: llama.cpp logged no '<device> compute buffer size = N MiB' line "
-              "the log tap parses; the wording changed. Update _logtap._COMPUTE_RE.")
+    shown = ", ".join(f"{name} {size / 1024 ** 2:.2f} MiB" for name, size in seen) or "none"
+    if live is None or measured is None:
+        which = ("the created context" if live is None else "the metadata-only measurement")
+        print(f"FAIL: no DEVICE '<device> compute buffer size = N MiB' line parsed for "
+              f"{which} (lines seen: {shown}). Either the wording changed (update "
+              f"_logtap._COMPUTE_RE) or no GPU device was used (run on a GPU machine).")
         return 1
-    print("PASS: " + ", ".join(f"{name} {size / 1024 ** 2:.2f} MiB" for name, size in found))
+    print(f"PASS: created context {live / 1024 ** 2:.2f} MiB, measured 1024-cell context "
+          f"{measured / 1024 ** 2:.2f} MiB (lines seen: {shown})")
     return 0
 
 

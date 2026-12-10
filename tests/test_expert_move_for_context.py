@@ -41,7 +41,9 @@ class _MoeBackend(_GrowableBackend):
         self.budget = budget
         self.base = base
         self.evicted = 0
-        self.compute_growth = 0
+        self.compute_live = 0
+        self.compute_by_window = {}
+        self.compute_asked = []
 
     ram_available = 64 * 1024 * MIB
     _DEFAULT_GPU_LAYERS = 99
@@ -60,6 +62,10 @@ class _MoeBackend(_GrowableBackend):
     def _trades_experts_for_context(self):
         return self.n_cpu_moe <= 0
 
+    def compute_buffers(self, windows):
+        self.compute_asked.append(list(windows))
+        return {w: self.compute_by_window[w] for w in windows if w in self.compute_by_window}
+
     def load(self):
         super().load()
         if self._trades_experts_for_context():
@@ -73,7 +79,7 @@ class _MoeBackend(_GrowableBackend):
         usage = (self.base - (self.effective_n_cpu_moe - 29) * LAYER
                  + self.live_n_ctx * PER_TOKEN)
         return {"n_ctx": self.live_n_ctx, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
-                "vram_free": self.budget - usage, "compute_growth": self.compute_growth,
+                "vram_free": self.budget - usage, "compute_live": self.compute_live,
                 "evicted": self.evicted}
 
 
@@ -101,7 +107,8 @@ AHEAD = 24576 + hs._CONTEXT_GROW_STEP
 def _plan_floor(backend, window=AHEAD):
     """The n_cpu_moe whose freed expert layers cover the KV growth of *window*
     over the live 20480-token context, beyond the free VRAM."""
-    short = (window - 20480) * PER_TOKEN + backend.compute_growth - _free(backend)
+    grown = max(0, backend.compute_by_window.get(window, 0) - backend.compute_live)
+    short = (window - 20480) * PER_TOKEN + grown - _free(backend)
     return 29 + -(-short // LAYER)
 
 
@@ -121,16 +128,36 @@ class TestThePlan:
         plan = hs.expert_move_plan(engine, 24000)
         assert plan is not None and plan.floor is not None
 
-    def test_the_compute_growth_is_part_of_the_charge(self):
+    def test_the_measured_compute_buffer_of_the_target_is_part_of_the_charge(self):
         backend = _MoeBackend()
         engine = _engine(backend)
         charge = (24576 - 20480) * PER_TOKEN
         backend.budget = (backend.base - (backend.effective_n_cpu_moe - 29) * LAYER
                           + backend.live_n_ctx * PER_TOKEN) + charge
-        backend.compute_growth = 300 * MIB
+        assert hs.expert_move_plan(engine, 24000) is None
+        backend.compute_live = 1400 * MIB
+        backend.compute_by_window = {24576: 1400 * MIB + 300 * MIB,
+                                     24576 + hs._CONTEXT_GROW_STEP: 1400 * MIB + 330 * MIB}
         plan = hs.expert_move_plan(engine, 24000)
         assert plan is not None
+        assert backend.compute_asked[-1] == [24576, 24576 + hs._CONTEXT_GROW_STEP]
         assert plan.floor == _plan_floor(backend, window=24576 + hs._CONTEXT_GROW_STEP)
+
+    def test_a_window_the_worker_cannot_measure_is_charged_its_kv_alone(self):
+        backend = _MoeBackend()
+        backend.compute_live = 1400 * MIB
+        plan = hs.expert_move_plan(_engine(backend), 24000)
+        assert plan.floor == _plan_floor(backend)
+
+    def test_a_backend_that_cannot_measure_is_charged_its_kv_alone(self):
+        backend = _MoeBackend()
+        backend.compute_buffers = None
+        plan = hs.expert_move_plan(_engine(backend), 24000)
+        assert plan.floor == _plan_floor(backend)
+
+    def test_the_plan_names_the_window_its_floor_was_sized_for(self):
+        plan = hs.expert_move_plan(_engine(_MoeBackend()), 24000)
+        assert plan.target == 24576 and plan.window == 24576 + hs._CONTEXT_GROW_STEP
 
     def test_a_window_past_the_free_vram_moves_the_fewest_layers_that_cover_it(self):
         backend = _MoeBackend()
@@ -207,6 +234,20 @@ class TestTheMove:
         timed = said[codes.index("moving_experts_timed")]
         assert timed.args["seconds"] == "62" and timed.endswith("took 62 s")
         assert hs.GROWING_CONTEXT_STATUS not in said
+
+    def test_the_check_after_the_reload_judges_the_window_the_floor_was_sized_for(self):
+        from unittest.mock import patch
+        backend = _MoeBackend()
+        engine = _engine(backend, busy=1)
+        asked = []
+        real = hs.expert_move_plan
+
+        def spy(eng, tokens):
+            asked.append(tokens)
+            return real(eng, tokens)
+        with patch.object(hs, "expert_move_plan", spy):
+            _move(engine, 24000, [])
+        assert asked == [24000, 24576 + hs._CONTEXT_GROW_STEP]
 
     def test_the_reload_records_its_own_load_time(self):
         backend = _MoeBackend()
@@ -541,7 +582,8 @@ class TestTheWorkerReport:
         w.effective_gpu_layers = 99
         w.n_gpu_layers = 99
         w.n_ctx_grow = 4096
-        w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True)
+        w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True,
+                                 compute_buffer_bytes=lambda: 1400 * MIB)
         with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
              patch.object(GgufWorker, "_free_vram_bytes", classmethod(lambda cls: 700 * MIB)), \
              patch("localm.gpu_usage.process_vram_budget",
@@ -549,7 +591,7 @@ class TestTheWorkerReport:
             live = w.live_context
         from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES
         assert live == {"n_ctx": 20480, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
-                        "vram_free": 700 * MIB, "compute_growth": 0,
+                        "vram_free": 700 * MIB, "compute_live": 1400 * MIB,
                         "vram_budget": 14200 * MIB, "vram_usage": 13900 * MIB,
                         "vram_margin": VRAM_MARGIN_BYTES, "evicted": 0, "ctx_grow": 4096,
                         "vram_ctx": 20480 + (300 * MIB - VRAM_MARGIN_BYTES) // PER_TOKEN}
@@ -570,6 +612,47 @@ class TestTheWorkerReport:
             live = w.live_context
         assert "vram_budget" not in live and "vram_free" not in live
         assert live["kv_per_token"] == PER_TOKEN
+
+    def test_a_context_that_logged_no_compute_buffer_leaves_it_out(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        w = GgufWorker.__new__(GgufWorker)
+        w.effective_gpu_layers = 99
+        w.n_gpu_layers = 99
+        w.n_ctx_grow = 4096
+        w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=20480, _offload_kqv=True,
+                                 compute_buffer_bytes=lambda: None)
+        with patch.object(GgufWorker, "_ctx_grow_charge", return_value=(0, PER_TOKEN, False)), \
+             patch.object(GgufWorker, "_free_vram_bytes", classmethod(lambda cls: 700 * MIB)), \
+             patch("localm.gpu_usage.process_vram_budget", return_value=None):
+            live = w.live_context
+        assert "compute_live" not in live and live["vram_free"] == 700 * MIB
+
+    def test_the_worker_measures_each_window_and_leaves_an_unmeasurable_one_out(self):
+        from types import SimpleNamespace
+
+        from localm.inference.backends.llamacpp._worker import GgufWorker
+        w = GgufWorker.__new__(GgufWorker)
+        sizes = {24576: 1500 * MIB, 28672: 1530 * MIB}
+        w._llm = SimpleNamespace(measure_compute_buffer=lambda n: sizes.get(n))
+        assert w.compute_buffers([24576, 28672, 32768]) == sizes
+
+    def test_a_loaded_backend_asks_its_worker_and_a_busy_or_unloaded_one_answers_none(self):
+        from unittest.mock import MagicMock
+
+        from localm.inference.backends.gguf import GgufBackend
+        from localm.inference.backends.llamacpp._runner import RunnerBusy
+        b = GgufBackend.__new__(GgufBackend)
+        b._loaded = True
+        b._runner = MagicMock()
+        b._runner.compute_buffers.return_value = {24576: 5}
+        assert b.compute_buffers([24576]) == {24576: 5}
+        b._runner.compute_buffers.side_effect = RunnerBusy()
+        assert b.compute_buffers([24576]) == {}
+        b._runner = None
+        assert b.compute_buffers([24576]) == {}
 
 
 @pytest.mark.parametrize("status", [

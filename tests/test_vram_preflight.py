@@ -3,12 +3,10 @@
 
 import logging
 import sys
-from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from localm.inference.backends.llamacpp._sizing import VRAM_MARGIN_BYTES
 from localm.inference.backends.gguf import GgufBackend
 
 

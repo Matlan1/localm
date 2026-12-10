@@ -41,6 +41,13 @@ def _backend(tmp_path, n_ctx=4096, per_token=None):
     return b
 
 
+def _with_compute(live, measured):
+    """A stand-in llama with its live compute buffer *live* bytes and the sizes
+    ``measure_compute_buffer`` returns by cells (None for an absent one)."""
+    return SimpleNamespace(_offload_kqv=True, compute_buffer_bytes=lambda: live,
+                           measure_compute_buffer=lambda n: measured.get(n))
+
+
 def _free(monkeypatch, value):
     """Make the gate read *value* bytes (or ``value()``) as the free VRAM."""
     read = value if callable(value) else (lambda: value)
@@ -125,45 +132,74 @@ class TestTheGate:
 
     def test_the_debug_line_states_the_prediction_and_the_verdict(self, tmp_path, monkeypatch, caplog):
         b = _backend(tmp_path, per_token=1000)
-        b._llm = SimpleNamespace(_offload_kqv=True, compute_buffer_bytes=lambda: (700, 900))
+        b._llm = _with_compute(live=700, measured={8192: 1_000})
         _free(monkeypatch, 5000)
         with caplog.at_level(logging.DEBUG, logger="localm"):
             b._check_context_fit(8192, current_ctx=4096, hint=False)
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
-        assert "free=5000" in line and "charge=4096200" in line
-        assert "compute live=700 largest=900" in line
+        assert "free=5000" in line and "charge=4096300" in line
+        assert "kv=4096000 compute=300" in line
         assert line.endswith("-> KV in system RAM")
 
 
 class TestTheComputeBufferIsCharged:
-    def _with(self, tmp_path, live, largest):
+    """The growth of the compute buffer is the one measured for the target
+    context before it is created, less the live context's logged one."""
+
+    def _with(self, tmp_path, live, measured):
         b = _backend(tmp_path, per_token=1000)
-        b._llm = SimpleNamespace(_offload_kqv=True, compute_buffer_bytes=lambda: (live, largest))
+        b._llm = _with_compute(live, measured)
         return b
 
-    def test_the_growth_over_the_live_compute_buffer_is_added(self, tmp_path):
-        b = self._with(tmp_path, live=1_000_000, largest=1_600_000)
-        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000 + 600_000
-
-    def test_a_live_buffer_at_the_largest_adds_nothing(self, tmp_path):
-        b = self._with(tmp_path, live=1_600_000, largest=1_600_000)
-        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000
-
-    def test_an_unlogged_live_buffer_charges_the_largest_whole(self, tmp_path):
-        b = self._with(tmp_path, live=None, largest=1_600_000)
-        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000 + 1_600_000
-
-    def test_no_logged_buffer_charges_the_configured_reserve(self, tmp_path, monkeypatch):
-        b = self._with(tmp_path, live=None, largest=0)
-        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000 + 15_000_000
-
-    def test_the_compute_growth_decides_the_placement(self, tmp_path, monkeypatch):
-        b = self._with(tmp_path, live=1_000_000, largest=1_600_000)
+    def test_the_target_compute_buffer_over_the_live_one_is_added(self, tmp_path, monkeypatch):
+        b = self._with(tmp_path, live=1_000_000, measured={8192: 1_600_000})
         _free(monkeypatch, 4096 * 1000 + 600_000 - 1)
         assert b._check_context_fit(8192, current_ctx=4096, hint=False) is False
         _free(monkeypatch, 4096 * 1000 + 600_000)
         assert b._check_context_fit(8192, current_ctx=4096, hint=False) is True
+
+    def test_a_target_buffer_no_larger_than_the_live_one_adds_nothing(self, tmp_path):
+        b = self._with(tmp_path, live=1_600_000, measured={8192: 1_600_000})
+        assert b._compute_growth_bytes(8192) == 0
+
+    def test_an_unlogged_live_buffer_charges_the_target_whole(self, tmp_path):
+        b = self._with(tmp_path, live=None, measured={8192: 1_600_000})
+        assert b._compute_growth_bytes(8192) == 1_600_000
+
+    def test_the_kv_in_system_ram_charges_the_whole_kv_and_the_compute_growth(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000, measured={8192: 1_600_000})
+        b._llm._offload_kqv = False
+        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 8192 * 1000
+        assert b._compute_growth_bytes(8192) == 600_000
+
+    def test_a_shrink_measures_nothing(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000, measured={})
+        asked = []
+        b._llm.measure_compute_buffer = lambda n: asked.append(n)
+        assert b._check_context_fit(4096, current_ctx=8192, hint=False) is True
+        assert asked == []
+
+    def test_an_unmeasurable_target_charges_the_kv_alone_and_warns_once(
+            self, tmp_path, monkeypatch, caplog):
+        b = self._with(tmp_path, live=1_000_000, measured={})
+        _free(monkeypatch, 4096 * 1000)
+        with caplog.at_level(logging.WARNING, logger="localm"):
+            assert b._check_context_fit(8192, current_ctx=4096, hint=False) is True
+            assert b._check_context_fit(12288, current_ctx=8192, hint=False) is True
+        warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warned) == 1 and "could not be measured" in warned[0]
+
+    def test_a_backend_that_cannot_measure_charges_the_kv_alone(self, tmp_path):
+        b = _backend(tmp_path, per_token=1000)
+        assert b._compute_growth_bytes(8192) == 0
+
+    def test_a_measurement_that_raises_charges_the_kv_alone(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000, measured={})
+        def boom(n):
+            raise RuntimeError("probe failed")
+        b._llm.measure_compute_buffer = boom
+        assert b._compute_growth_bytes(8192) == 0
 
 
 class TestAProcessOverItsVideoMemoryBudget:
@@ -188,7 +224,8 @@ class TestAProcessOverItsVideoMemoryBudget:
         llm._cached_tokens = []
         llm._tokenizer.is_eog.return_value = False
         llm._vram_check = b._check_context_fit
-        llm._compute_bytes = llm._compute_largest = 1_000_000
+        llm._compute_bytes = 1_000_000
+        llm.measure_compute_buffer = lambda n: 1_000_000
         b._llm = llm
         _free(monkeypatch, 4096 * 98304)
         api, _cp, created = _capacity_api(llm)
@@ -299,7 +336,8 @@ class TestTheSingleReplyPath:
         llm._cached_tokens = []
         llm._tokenizer.is_eog.return_value = False
         llm._vram_check = b._check_context_fit
-        llm._compute_bytes = llm._compute_largest = 1_000_000
+        llm._compute_bytes = 1_000_000
+        llm.measure_compute_buffer = lambda n: 1_000_000
         b._llm = llm
         _free(monkeypatch, lambda: (room - (llm._ctx_capacity if llm._offload_kqv else 0))
               * PER_TOKEN)
