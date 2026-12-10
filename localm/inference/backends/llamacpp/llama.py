@@ -1390,6 +1390,11 @@ def _apply_cpu_moe(mp, n_layers: int, model_path: str):
     return (array, patterns), None
 
 
+class PrefillStopped(Exception):
+    """A prompt decode stopped because the stop check of
+    :meth:`LlamaCpp.stopping_decodes` asked it to."""
+
+
 class LlamaCpp:
     """
     In-process GGUF inference backed by the native llama.dll.
@@ -2530,6 +2535,8 @@ class LlamaCpp:
             # detail never lands here - see _DECODE_PROGRESS_INTERVAL.
             from localm.debuglog import logger
             logger.info("gguf generate: prefill starting, %d prompt token(s)", n_prompt)
+            from localm.inference.backends.base import published_stream_stop_check
+            prefill_stop = published_stream_stop_check()
             _t0 = time.monotonic()
             tokens_generated = 0
             in_decode = False
@@ -2565,7 +2572,7 @@ class LlamaCpp:
                         needed = self._step_reserve(
                             full_needed, n_prompt + self.RESERVE_STEP + self.RESERVE_PAD)
                     reuse = self._can_reuse_kv(needed)
-                    with _ctx():
+                    with _ctx(), self.stopping_decodes(prefill_stop):
                         if reuse and self._rightsize_context(prompt_tokens, needed,
                                                              keep_prefix=cache_prompt):
                             reuse = False
@@ -2939,6 +2946,11 @@ class LlamaCpp:
                     "gguf generate: aborted (cancelled) during %s, %d token(s) generated",
                     "decode" if in_decode else "prefill", tokens_generated)
                 raise
+            except PrefillStopped as e:
+                logger.info("gguf generate: stopped by the caller during prefill after "
+                            "%.2fs (%s)", time.monotonic() - _t0, e)
+                self.last_finish_reason = "stop"
+                return
             except Exception:
                 failed = True
                 logger.info(
@@ -5252,6 +5264,74 @@ class LlamaCpp:
 
         self._cached_tokens = list(prompt_tokens)
 
+    def _prefill_stopped(self, done: int, total: int):
+        """Drop the prompt cache and raise :class:`PrefillStopped` for a
+        prompt decode stopped after *done* of *total* tokens."""
+        self._cached_tokens = []
+        self._checkpoints = []
+        raise PrefillStopped(f"prompt decode stopped at token {done} of {total}")
+
+    # The stop check of the prompt decodes running under stopping_decodes.
+    _decode_stop: Optional[Callable[[], bool]] = None
+    _abort_fn = None
+    _abort_check_failed = False
+
+    @contextlib.contextmanager
+    def stopping_decodes(self, check: Optional[Callable[[], bool]]):
+        """Within the block, a prompt decode on this model stops once *check*
+        returns True (see :meth:`_decode_prompt` and :meth:`abortable_decode`).
+        *check* None changes nothing. Caller holds ``_gen_lock``."""
+        if check is None:
+            yield
+            return
+        previous = self._decode_stop
+        self._decode_stop = check
+        try:
+            yield
+        finally:
+            self._decode_stop = previous
+
+    @contextlib.contextmanager
+    def abortable_decode(self):
+        """Within the block, a ``llama_decode`` on the live context stops early
+        (returns 2) once the check of :meth:`stopping_decodes` returns True:
+        llama.cpp's abort callback is installed on the context for the block
+        and removed after it. On the CPU backend it is asked between graph
+        nodes; a GPU backend finishes the batch it is computing. Nothing is
+        installed when no check is set or the runtime lacks the callback.
+        Caller holds ``_gen_lock``."""
+        ctx = self._ctx_ptr
+        if self._decode_stop is None or not ctx:
+            yield
+            return
+        if self._abort_fn is None:
+            self._abort_fn = api.LLAMA_ABORT_CALLBACK(self._abort_requested)
+        installed = api.llama_set_abort_callback(ctx, self._abort_fn)
+        try:
+            yield
+        finally:
+            if installed:
+                api.llama_set_abort_callback(ctx, None)
+
+    def _abort_requested(self, _data) -> bool:
+        """The native abort callback: the check of :meth:`stopping_decodes`.
+        Never raises."""
+        check = self._decode_stop
+        return check is not None and self._stop_check_says_stop(check)
+
+    def _stop_check_says_stop(self, check: Callable[[], bool]) -> bool:
+        """*check*(), read as False when it raises (logged at WARNING once per
+        model). Never raises."""
+        try:
+            return bool(check())
+        except Exception:
+            if not self._abort_check_failed:
+                self._abort_check_failed = True
+                from localm.debuglog import logger
+                logger.warning("gguf: a decode stop check raised; it is read as "
+                               "not stopping", exc_info=True)
+            return False
+
     CHECKPOINT_TAIL = CHECKPOINT_TAIL
     # Called with (tokens done, prompt tokens) after each prompt batch
     # _decode_prompt finishes, while _prefill_progress_to is active.
@@ -5312,11 +5392,15 @@ class LlamaCpp:
         boundary is placed ``CHECKPOINT_TAIL`` tokens before the end and a
         checkpoint is taken there. Returns 0, or the first failing
         ``llama_decode`` code (the KV cache then holds a partial prompt).
-        Raises RuntimeError when the model is unloaded partway."""
+        Raises RuntimeError when the model is unloaded partway, and
+        :class:`PrefillStopped` once the stop check of
+        :meth:`stopping_decodes` returns True, before a chunk or during one;
+        the prompt cache is then dropped."""
         n = len(prompt_tokens)
         cut = n - self.CHECKPOINT_TAIL
         if not (start < cut and self._state_checkpoints_wanted()):
             cut = -1
+        check = self._decode_stop
         i = start
         while i < n:
             if self._ctx_ptr is None:
@@ -5324,14 +5408,21 @@ class LlamaCpp:
                 raise RuntimeError(
                     "Model was unloaded during prefill - request aborted."
                 )
+            if check is not None and self._stop_check_says_stop(check):
+                self._prefill_stopped(i, n)
             end = min(i + step, n)
             if i < cut < end:
                 end = cut
             chunk = prompt_tokens[i:end]
             batch = self._create_batch(chunk, i, logits_at_last_only=True)
-            ret = api.llama_decode(self._ctx_ptr, batch)
-            api.llama_batch_free(batch)
+            try:
+                with self.abortable_decode():
+                    ret = api.llama_decode(self._ctx_ptr, batch)
+            finally:
+                api.llama_batch_free(batch)
             if ret != 0:
+                if check is not None and self._stop_check_says_stop(check):
+                    self._prefill_stopped(i, n)
                 return ret
             self._after_prefill_chunk(chunk, i)
             if end == cut:

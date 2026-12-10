@@ -1401,25 +1401,23 @@ class GgufBackend(VramSizingMixin, BaseBackend):
 
     @staticmethod
     def _first_token_timeout_seconds() -> float:
-        """How long to wait for a reply's FIRST token, from config
-        (``gguf_first_token_timeout_s``) or the generous built-in default.
-        Configurable for the same reason as the load timeout above: it covers
-        prompt PREFILL, whose duration varies enormously by install (CPU vs GPU,
-        partial offload, prompt length). This is not the per-token ceiling - see
-        FIRST_TOKEN_TIMEOUT_DEFAULT."""
+        """How long a reply may go without progress before its FIRST token
+        (``gguf_first_token_timeout_s``, see FIRST_TOKEN_TIMEOUT_DEFAULT):
+        ``math.inf`` when the setting is 0 or inside a
+        ``base.no_stall_limits`` block, the default when it is unset."""
         from localm.inference.backends.llamacpp._runner import FIRST_TOKEN_TIMEOUT_DEFAULT
-        from localm.config import load_config
-        raw = load_config().get("gguf_first_token_timeout_s")
-        try:
-            return float(raw or FIRST_TOKEN_TIMEOUT_DEFAULT)
-        except (TypeError, ValueError):
-            # A present-but-unparseable value is a misconfiguration, not a silent
-            # fall-through.
-            from localm.debuglog import logger as _dbg
-            _dbg.warning("gguf_first_token_timeout_s is set but not a valid "
-                         "number (%r); using the default %.0fs",
-                         raw, FIRST_TOKEN_TIMEOUT_DEFAULT)
-            return FIRST_TOKEN_TIMEOUT_DEFAULT
+        from localm.inference.backends.base import stall_limit_seconds
+        return stall_limit_seconds("gguf_first_token_timeout_s", FIRST_TOKEN_TIMEOUT_DEFAULT)
+
+    @staticmethod
+    def _token_timeout_seconds() -> float:
+        """How long a reply may go without a token or status once its first
+        token came (``gguf_token_timeout_s``): ``math.inf`` when the setting is
+        0 or inside a ``base.no_stall_limits`` block, the default when it is
+        unset."""
+        from localm.inference.backends.llamacpp._runner import _STREAM_CHUNK_TIMEOUT
+        from localm.inference.backends.base import stall_limit_seconds
+        return stall_limit_seconds("gguf_token_timeout_s", _STREAM_CHUNK_TIMEOUT)
 
     def _recall_vram_margin(self) -> None:
         """For a GPU load on Windows: name the GPU the load runs on
@@ -1904,6 +1902,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                    "It will reload on the next request.")
             yield from runner.chat_stream(
                 first_chunk_timeout=self._first_token_timeout_seconds(),
+                chunk_timeout=self._token_timeout_seconds(),
                 on_status=on_status,
                 stop_on_request=self.is_diffusion,
                 on_logprobs=on_logprobs,
