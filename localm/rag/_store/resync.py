@@ -19,19 +19,42 @@ class _CollectionResync:
     """Mixin of ``Collection``: re-walking the indexed folders and reconciling
     vanished documents."""
 
-    def _resync_locked(self, *, embed_fn, classify_fn, describe_image_fn,
-                       on_progress, policy, force, prune_missing,
-                       allow_vector_loss=False, model_name=None,
-                       transcribe_audio_fn=None) -> dict:
-        """The resync body. MUST run under _collection_lock after _load()."""
-        say = on_progress or (lambda _t: None)
+    def _resync_targets(self, policy, say):
+        """``(targets, unavailable, blocked, skipped_roots)`` of a re-sync: the
+        available roots and the re-indexable document files, the roots that are
+        unavailable or refused, and the roots nothing under which is touched.
+        Reads the loaded collection only."""
         available, unavailable, blocked = self._partition_roots(policy, say)
         # Roots we could not judge: nothing under them is indexed or flagged
         # this run, and only credential-folder documents are pruned.
         skipped_roots = [Path(r["root"]) for r in (unavailable + blocked)]
-
         targets: list = list(available)
         targets.extend(self._resyncable_files(skipped_roots, policy, say))
+        return targets, unavailable, blocked, skipped_roots
+
+    def _prepare_resync_reads(self, *, describe_image_fn=None, transcribe_audio_fn=None,
+                              on_progress=None, policy=None, force=False) -> dict:
+        """``_prepare_model_reads`` for what a re-sync would index, without the
+        collection locks: the answer for ``_resync_locked(prepared=)``."""
+        if not (describe_image_fn or transcribe_audio_fn):
+            return {}
+        self._load()
+        targets = self._resync_targets(policy, lambda _t, **_: None)[0]
+        if not targets:
+            return {}
+        return self._prepare_model_reads(
+            targets, describe_image_fn=describe_image_fn,
+            transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
+            policy=policy, force=force)
+
+    def _resync_locked(self, *, embed_fn, classify_fn, describe_image_fn,
+                       on_progress, policy, force, prune_missing,
+                       allow_vector_loss=False, model_name=None,
+                       transcribe_audio_fn=None, prepared=None) -> dict:
+        """The resync body. MUST run under _collection_lock after _load().
+        *prepared*: see ``_add_paths_locked``."""
+        say = on_progress or (lambda _t: None)
+        targets, unavailable, blocked, skipped_roots = self._resync_targets(policy, say)
 
         # Snapshot the flagged-missing set BEFORE indexing: re-indexing a document
         # REPLACES its docs entry wholesale (_add_paths_locked), dropping the
@@ -46,11 +69,13 @@ class _CollectionResync:
                 describe_image_fn=describe_image_fn,
                 transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                 policy=policy, force=force, allow_vector_loss=allow_vector_loss,
-                model_name=model_name)
+                model_name=model_name, prepared=prepared)
         else:
             result = {"added": 0, "updated": 0, "skipped": 0, "failed": [],
-                      "not_indexed": [], "not_found": [],
+                      "not_indexed": [], "truncated": [], "not_found": [],
                       "chunks": len(self._chunks)}
+        if self._forget_tried_gone(skipped_roots):
+            self._save_meta()
 
         missing, restored, pruned = self._reconcile_missing(
             skipped_roots, was_missing=was_missing,
@@ -153,6 +178,26 @@ class _CollectionResync:
             not str(key).startswith("upload:") and _path_within(Path(key), root)
             for key in self._meta.get("docs", {})
         )
+
+    def _forget_tried_gone(self, skipped_roots: list) -> bool:
+        """Drop the recorded reading outcomes of files that no longer exist,
+        leaving those under *skipped_roots* alone; whether any was dropped."""
+        tried = self._meta.get("tried")
+        if not isinstance(tried, dict):
+            return False
+        gone = []
+        for key in tried:
+            p = Path(key)
+            if str(key).startswith("upload:") or any(_path_within(p, r) for r in skipped_roots):
+                continue
+            try:
+                if not p.is_file():
+                    gone.append(key)
+            except OSError:
+                continue
+        for key in gone:
+            del tried[key]
+        return bool(gone)
 
     def _resyncable_files(self, skipped_roots: list, policy: Optional[dict],
                           say: ProgressFn) -> list:

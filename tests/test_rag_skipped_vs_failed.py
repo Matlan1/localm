@@ -15,6 +15,12 @@ from localm.rag import extract
 from localm.rag.store import Collection, not_indexed_summary
 
 
+@pytest.fixture(autouse=True)
+def _whole_audio_files(monkeypatch):
+    from localm.rag import audio_split
+    monkeypatch.setattr(audio_split, "can_split", lambda: False)
+
+
 @pytest.fixture
 def mixed(tmp_path):
     """A folder like a runtime or source tree: text, binaries the walk does not

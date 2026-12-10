@@ -10,8 +10,10 @@ import time
 import zipfile
 from pathlib import Path
 
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 import io
+
+from localm.cancellation import Cancelled
 
 # Seam for tests: patch extract._monotonic, never time.monotonic globally.
 _monotonic = time.monotonic
@@ -68,9 +70,14 @@ _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 AUDIO_SUFFIXES = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac"}
 MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
 AUDIO_NO_TRANSCRIBER_REASON = "audio, not transcribed here (needs a speech model)"
-AUDIO_TOO_LARGE_REASON = "audio over 25 MB (not transcribed)"
+AUDIO_TOO_LARGE_REASON = ("audio over 25 MB (transcribing it in parts needs PyAV: "
+                          "pip install \"localm[voice]\")")
 AUDIO_NO_SPEECH_REASON = "audio with no speech"
 AUDIO_NO_SPEECH_MODEL_REASON = "audio (no speech model installed)"
+AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON = (
+    "audio (the speech model is not downloaded: download it once with the mic "
+    "button in the chat, or set net_mode=allow)")
+DESCRIPTION_CUT_NOTE = "[description cut short: the vision model's output limit was reached]"
 _ARCHIVE_SUFFIXES = {".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz"}
 
 EXTRACTABLE_SUFFIXES = _PLAIN_SUFFIXES | {".pdf", ".docx", ".html", ".htm", ".ipynb"} | _IMAGE_SUFFIXES | _ARCHIVE_SUFFIXES
@@ -544,7 +551,13 @@ def _binary_in_text_file(data: bytes) -> Optional[str]:
 
 class ExtractError(Exception):
     """A document could not be converted to text. The message says why and,
-    where applicable, what to install."""
+    where applicable, what to install. *remember* is set when the outcome
+    depends only on the file's content, so an index may record it and not
+    read the unchanged file again."""
+
+    def __init__(self, message: str = "", *, remember: bool = False):
+        super().__init__(message)
+        self.remember = remember
 
 
 class NoTextToIndex(ExtractError):
@@ -552,11 +565,34 @@ class NoTextToIndex(ExtractError):
     format no extractor reads. Not a failure of the reader: indexing counts it
     as skipped. *reason* is a short label shared by every file skipped for the
     same cause ("empty file", "binary or unsupported format (.opus)"); the
-    message is the full explanation."""
+    message is the full explanation. *remember*: see ``ExtractError``."""
 
-    def __init__(self, message: str, reason: str):
-        super().__init__(message)
+    def __init__(self, message: str, reason: str, *, remember: bool = False):
+        super().__init__(message, remember=remember)
         self.reason = reason
+
+
+class PartialDescription(str):
+    """An image description a model's output limit cut short."""
+
+
+class ExtractedText(str):
+    """Extracted text with ``cut_short``: the parts of the document ("page 3",
+    "the image", "notes.zip, page 2") whose description a model's output limit
+    cut short. Each such part carries ``DESCRIPTION_CUT_NOTE`` in the text."""
+
+    cut_short: tuple = ()
+
+    def __new__(cls, text: str, cut_short=()):
+        obj = super().__new__(cls, text)
+        obj.cut_short = tuple(cut_short)
+        return obj
+
+
+def _with_cut(text: str, cut: list) -> str:
+    """*text* as ``ExtractedText`` carrying *cut*, or *text* unchanged when
+    *cut* is empty."""
+    return ExtractedText(text, cut) if cut else text
 
 
 def binary_skip_reason(suffix: str) -> str:
@@ -594,42 +630,107 @@ def _strip_terminal_escapes(text: str) -> str:
 
 def extract_text(path: Path,
                  describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
-                 transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None) -> str:
+                 transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None, *,
+                 on_progress: Optional[Callable[[str], None]] = None) -> str:
     """Return the plain text of *path*. Raises ExtractError on failure. An
-    audio file over ``MAX_TRANSCRIBE_BYTES`` raises ``NoTextToIndex`` without
-    being read."""
+    audio file is never read whole: it is decoded as a stream and transcribed
+    in pieces (see ``_transcribe``). *on_progress*: see ``extract_bytes``."""
     path = Path(path)
     if not path.is_file():
         raise ExtractError(f"Not a file: {path}")
     if path.suffix.lower() in AUDIO_SUFFIXES:
-        try:
-            size = path.stat().st_size
-        except OSError as e:
-            raise ExtractError(f"Cannot read {path.name}: {e}") from e
-        if size > MAX_TRANSCRIBE_BYTES:
-            raise NoTextToIndex(f"{path.name} is audio over 25 MB; it is not transcribed.",
-                                AUDIO_TOO_LARGE_REASON)
+        return _transcribe(path, path.name, transcribe_audio_fn, on_progress)
     try:
         data = path.read_bytes()
     except OSError as e:
         raise ExtractError(f"Cannot read {path.name}: {e}") from e
     return extract_bytes(data, path.name, describe_image_fn=describe_image_fn,
-                         transcribe_audio_fn=transcribe_audio_fn)
+                         transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress)
+
+
+def _clock(seconds: float) -> str:
+    """*seconds* as "h:mm:ss" or "m:ss"."""
+    s = int(seconds)
+    return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def _transcribe(source: Union[Path, bytes], filename: str,
+                transcribe_audio_fn: Optional[Callable[[bytes, str], str]],
+                on_progress: Optional[Callable[[str], None]]) -> str:
+    """The transcript of audio *source* (a path or the file's bytes).
+
+    With PyAV installed the audio is decoded as a stream into WAV pieces of
+    ``audio_split.PIECE_SECONDS`` and each piece goes to *transcribe_audio_fn*,
+    so the file's length and size do not matter. Without PyAV the file goes
+    whole, and one over ``MAX_TRANSCRIBE_BYTES`` raises ``NoTextToIndex`` with
+    ``AUDIO_TOO_LARGE_REASON`` without being read. *on_progress* is called
+    before each piece: with a line naming the piece when the recording is
+    longer than one piece, else with "".
+
+    Raises ``NoTextToIndex`` with no transcriber, with what the transcriber
+    raises itself, and (remembered) for an empty transcript; ``ExtractError``
+    (remembered) when the audio cannot be decoded or transcribing a piece
+    fails; ``Cancelled`` as raised."""
+    from . import audio_split
+    name = Path(filename).name
+    if transcribe_audio_fn is None:
+        raise NoTextToIndex(f"{name} is audio; it is indexed by its transcript "
+                            "when a speech model can transcribe it.",
+                            AUDIO_NO_TRANSCRIBER_REASON)
+    if audio_split.can_split():
+        pieces = audio_split.wav_pieces(source)
+        piece_name = f"{Path(name).stem}.wav"
+    else:
+        try:
+            size = source.stat().st_size if isinstance(source, Path) else len(source)
+            if size > MAX_TRANSCRIBE_BYTES:
+                raise NoTextToIndex(f"{name} is audio over 25 MB; transcribing it in "
+                                    "parts needs PyAV.", AUDIO_TOO_LARGE_REASON)
+            data = source.read_bytes() if isinstance(source, Path) else source
+        except OSError as e:
+            raise ExtractError(f"Cannot read {name}: {e}") from e
+        pieces = iter([(data, 0.0, None)])
+        piece_name = name
+    texts = []
+    try:
+        for wav, start, total in pieces:
+            if on_progress is not None:
+                long = total is not None and total > audio_split.PIECE_SECONDS
+                on_progress(f"{name}: transcribing from {_clock(start)} of {_clock(total)}"
+                            if long else "")
+            try:
+                texts.append((transcribe_audio_fn(wav, piece_name) or "").strip())
+            except (NoTextToIndex, Cancelled):
+                raise
+            except Exception as e:
+                raise ExtractError(f"Transcription of {name} failed: {e}",
+                                   remember=True) from e
+    except audio_split.AudioUndecodable as e:
+        raise ExtractError(f"Transcription of {name} failed: {e}", remember=True) from e
+    text = "\\n".join(t for t in texts if t)
+    if not text:
+        raise NoTextToIndex(f"No speech was heard in {name}", AUDIO_NO_SPEECH_REASON,
+                            remember=True)
+    return text
 
 
 def extract_bytes(data: bytes, filename: str,
                   describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
                   *, transcribe_audio_fn: Optional[Callable[[bytes, str], str]] = None,
+                  on_progress: Optional[Callable[[str], None]] = None,
                   _depth: int = 0) -> str:
     """Extract plain text from in-memory file content (chat attachments) -
     nothing is written to disk, so privacy mode stays trace-free.
 
-    An audio file (``AUDIO_SUFFIXES``) is indexed by its transcript from
-    ``transcribe_audio_fn(data, filename)``; without one, or over
-    ``MAX_TRANSCRIBE_BYTES``, or with an empty transcript, ``NoTextToIndex`` is
-    raised. ``transcribe_audio_fn`` may raise ``NoTextToIndex`` itself; any
-    other exception from it becomes an ``ExtractError``. Audio inside an
-    archive is not transcribed.
+    An audio file (``AUDIO_SUFFIXES``) is indexed by its transcript, see
+    ``_transcribe``. Audio inside an archive is not transcribed.
+
+    *on_progress*, when given, is called with a line before each scanned PDF
+    page is described and before each piece of audio is transcribed; an
+    exception it raises ends the extraction. A description cut short by the
+    model's output limit (``PartialDescription``) is marked in the text and
+    named in the returned ``ExtractedText.cut_short``. ``Cancelled`` raised by
+    a describer, a transcriber or *on_progress* passes through unchanged.
 
     ``_depth`` is an INTERNAL recursion counter: the archive/compression handlers
     re-enter this function on contained or decompressed bytes with ``_depth + 1``,
@@ -654,6 +755,7 @@ def extract_bytes(data: bytes, filename: str,
                 + ", ".join(sorted(listed)), binary_skip_reason(suffix))
         inferred_ext = inferred
 
+    cut: tuple = ()
     if inferred_ext == ".zip":
         text = _extract_zip(data, filename, describe_image_fn, _depth=_depth)
     elif inferred_ext in _TAR_LIKE_SUFFIXES:
@@ -674,27 +776,18 @@ def extract_bytes(data: bytes, filename: str,
 
         try:
             desc = describe_image_fn(data, mime_type)
+        except Cancelled:
+            raise
         except Exception as e:
             raise ExtractError(f"Image description failed: {e}") from e
         if not desc or not desc.strip():
             raise ExtractError(f"Active model returned empty description for {filename}")
         text = desc
+        if isinstance(desc, PartialDescription):
+            text = f"{desc.strip()}\\n{DESCRIPTION_CUT_NOTE}"
+            cut = ("the image",)
     elif suffix in AUDIO_SUFFIXES:
-        if transcribe_audio_fn is None:
-            raise NoTextToIndex(f"{filename} is audio; it is indexed by its transcript "
-                                "when a speech model can transcribe it.",
-                                AUDIO_NO_TRANSCRIBER_REASON)
-        if len(data) > MAX_TRANSCRIBE_BYTES:
-            raise NoTextToIndex(f"{filename} is audio over 25 MB; it is not transcribed.",
-                                AUDIO_TOO_LARGE_REASON)
-        try:
-            text = transcribe_audio_fn(data, filename) or ""
-        except NoTextToIndex:
-            raise
-        except Exception as e:
-            raise ExtractError(f"Transcription of {filename} failed: {e}") from e
-        if not text.strip():
-            raise NoTextToIndex(f"No speech was heard in {filename}", AUDIO_NO_SPEECH_REASON)
+        text = _transcribe(data, filename, transcribe_audio_fn, on_progress)
     elif inferred_ext in _PLAIN_SUFFIXES:
         # The format label is derived separately by classify_format() at index
         # time and carried into chunk metadata.
@@ -712,17 +805,18 @@ def extract_bytes(data: bytes, filename: str,
     elif inferred_ext == ".ipynb":
         text = _extract_ipynb(data, filename)
     elif inferred_ext == ".pdf":
-        text = _extract_pdf(data, filename, describe_image_fn)
+        text = _extract_pdf(data, filename, describe_image_fn, on_progress)
     else:
         raise NoTextToIndex(
             f"Unsupported file type '{suffix}' ({filename}). Supported: "
             + ", ".join(sorted(EXTRACTABLE_SUFFIXES)), binary_skip_reason(suffix))
 
+    cut = cut or getattr(text, "cut_short", ())
     text = text.strip()
     if not text:
         raise NoTextToIndex(f"No extractable text in {filename}",
                             "empty file" if not data.strip() else "no extractable text")
-    return text[:MAX_TEXT_CHARS]
+    return _with_cut(text[:MAX_TEXT_CHARS], list(cut))
 
 
 def _archive_log():
@@ -776,6 +870,7 @@ def _extract_zip(data: bytes, filename: str,
     at the end of the text."""
     import io
     texts: list = []
+    cut: list = []
     total = 0
     processed = 0
     inflated = 0
@@ -826,6 +921,9 @@ def _extract_zip(data: bytes, filename: str,
                             block = f"[file: {member}]\n{txt}"
                             texts.append(block)
                             total += len(block)
+                            cut.extend(f"{member}, {c}" for c in getattr(txt, "cut_short", ()))
+                except Cancelled:
+                    raise
                 except _MemberNotUnpacked as e:
                     not_read += 1
                     _archive_log().warning("rag: an archive member is packed in a way localm "
@@ -834,9 +932,11 @@ def _extract_zip(data: bytes, filename: str,
                 except Exception as e:
                     _archive_log().debug("rag: could not read archive member %s in %s: %s",
                                          member, filename, e)
+    except Cancelled:
+        raise
     except Exception as e:
         raise ExtractError(f"Cannot parse {filename} as zip: {e}") from e
-    return _join_archive(texts, truncated, not_read)
+    return _with_cut(_join_archive(texts, truncated, not_read), cut)
 
 
 def _extract_tar_or_stream(data: bytes, filename: str,
@@ -871,6 +971,7 @@ def _extract_tar_or_stream(data: bytes, filename: str,
 
 def _extract_tar_members(tf, filename: str, describe_image_fn, *, _depth: int = 0) -> str:
     texts: list = []
+    cut: list = []
     total = 0
     inflated = 0
     truncated = False
@@ -932,12 +1033,18 @@ def _extract_tar_members(tf, filename: str, describe_image_fn, *, _depth: int = 
                         block = f"[file: {member.name}]\n{txt}"
                         texts.append(block)
                         total += len(block)
+                        cut.extend(f"{member.name}, {c}"
+                                   for c in getattr(txt, "cut_short", ()))
+            except Cancelled:
+                raise
             except Exception as e:
                 _archive_log().debug("rag: could not read archive member %s in %s: %s",
                                      member.name, filename, e)
+    except Cancelled:
+        raise
     except Exception as e:
         raise ExtractError(f"Cannot parse {filename} as tar archive: {e}") from e
-    return _join_archive(texts, truncated)
+    return _with_cut(_join_archive(texts, truncated), cut)
 
 
 def _decompress_single_stream(data: bytes, filename: str) -> bytes:
@@ -1175,8 +1282,8 @@ def _page_image(page) -> Optional[tuple[bytes, str]]:
 
 
 def _extract_pdf(data: bytes, filename: str,
-                 describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None
-                 ) -> str:
+                 describe_image_fn: Optional[Callable[[bytes, str], Optional[str]]] = None,
+                 on_progress: Optional[Callable[[str], None]] = None) -> str:
     """Text of PDF *data*, page by page. A page with no text layer and an image
     is read through *describe_image_fn* when given (up to
     ``MAX_PDF_DESCRIBED_PAGES`` pages; time spent describing does not count
@@ -1186,7 +1293,12 @@ def _extract_pdf(data: bytes, filename: str,
     ``SCANNED_PDF_REASON`` when no page has text, no description was tried or
     every one came back empty, and at least one page is an image; raises
     ``ExtractError`` when the PDF cannot be read or no page has text and a
-    description failed."""
+    description failed.
+
+    *on_progress* is called with "<filename>: describing page N of M" before
+    each page is described; an exception it raises ends the extraction. A
+    page whose description was cut short carries ``DESCRIPTION_CUT_NOTE`` and
+    is named in the returned ``ExtractedText.cut_short``."""
     import io
     try:
         from pypdf import PdfReader
@@ -1203,11 +1315,13 @@ def _extract_pdf(data: bytes, filename: str,
         unread_scans: list[int] = []
         described = 0
         describe_error: Optional[str] = None
+        cut: list[str] = []
         # enumerate() calls len(reader.pages) once, up front, which walks
         # pypdf's whole page tree (capped by its own page_tree_maximum_entries,
         # raising past it - caught below). deadline is taken before this call
         # so that walk counts against it rather than adding to it. See
         # test_a_pathological_page_tree_is_caught_not_crashed.
+        n_pages = len(reader.pages)
         for i, page in enumerate(reader.pages):
             if i >= MAX_PDF_PAGES:
                 note = f"[pdf truncated: page cap of {MAX_PDF_PAGES} pages reached]"
@@ -1233,9 +1347,16 @@ def _extract_pdf(data: bytes, filename: str,
                         or described >= MAX_PDF_DESCRIBED_PAGES):
                     unread_scans.append(i + 1)
                     continue
+                if on_progress is not None:
+                    on_progress(f"{filename}: describing page {i + 1} of {n_pages}")
                 started = _monotonic()
+                partial = False
                 try:
-                    txt = (describe_image_fn(*picture) or "").strip()
+                    raw = describe_image_fn(*picture) or ""
+                    partial = isinstance(raw, PartialDescription)
+                    txt = raw.strip()
+                except Cancelled:
+                    raise
                 except Exception as e:
                     describe_error = str(e) or type(e).__name__
                     txt = ""
@@ -1244,6 +1365,9 @@ def _extract_pdf(data: bytes, filename: str,
                 if not txt:
                     unread_scans.append(i + 1)
                     continue
+                if partial:
+                    txt = f"{txt}\\n{DESCRIPTION_CUT_NOTE}"
+                    cut.append(f"page {i + 1}")
             entry = f"[page {i + 1}]\n{txt}"
             pages.append(entry)
             total_chars += len(entry) + 2   # + the "\n\n" join separator
@@ -1265,8 +1389,8 @@ def _extract_pdf(data: bytes, filename: str,
             _archive_log().warning("rag: PDF has scanned pages that were not read (%s)", scans)
             _archive_identity_debug("%s has scanned pages that were not read (%s)", filename, scans)
             note = scans if note is None else f"{note}\n{scans}"
-        return _join_pdf(pages, note)
-    except (NoTextToIndex, _PageDescribeError):
+        return _with_cut(_join_pdf(pages, note), cut)
+    except (NoTextToIndex, _PageDescribeError, Cancelled):
         raise
     except Exception as e:
         raise ExtractError(f"Cannot extract text from {filename}: {e}") from e

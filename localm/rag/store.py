@@ -376,9 +376,13 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         actually embedded - passing it when *embed_fn* is None is harmless, it is
         simply never reached.
         """
-        # Serialise the whole read-modify-write per collection, re-reading the
-        # latest committed state under the lock. The _load() must happen INSIDE
-        # both locks.
+        # Files read with a model are read before the locks are taken; the
+        # read-modify-write is serialised per collection, re-reading the latest
+        # committed state INSIDE both locks.
+        prepared = self._prepare_model_reads(
+            paths, describe_image_fn=describe_image_fn,
+            transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
+            policy=policy, force=force)
         with _collection_lock(self.name), self._write_lock("an index", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -387,7 +391,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     describe_image_fn=describe_image_fn,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, policy=policy, force=force,
-                    allow_vector_loss=allow_vector_loss, model_name=model_name)
+                    allow_vector_loss=allow_vector_loss, model_name=model_name,
+                    prepared=prepared)
 
     @contextlib.contextmanager
     def _unchanged_on_refusal(self):
@@ -445,6 +450,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         ``vector_degrade_reason`` (why semantic search is degraded after this run,
         None when it is fine).
         """
+        prepared = self._prepare_resync_reads(
+            describe_image_fn=describe_image_fn,
+            transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
+            policy=policy, force=force)
         with _collection_lock(self.name), self._write_lock("a re-sync", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -453,7 +462,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     describe_image_fn=describe_image_fn,
                     transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
                     policy=policy, force=force, prune_missing=prune_missing,
-                    allow_vector_loss=allow_vector_loss, model_name=model_name)
+                    allow_vector_loss=allow_vector_loss, model_name=model_name,
+                    prepared=prepared)
 
     def add_uploads(self, uploads: list, *, embed_fn: Optional[EmbedFn] = None,
                     classify_fn: Optional[ClassifyFn] = None,
@@ -483,6 +493,10 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         the first time this collection is actually embedded. *force* and
         *allow_vector_loss*: see ``add_paths()``.
         """
+        prepared = self._prepare_model_uploads(
+            uploads, describe_image_fn=describe_image_fn,
+            transcribe_audio_fn=transcribe_audio_fn, on_progress=on_progress,
+            force=force)
         with _collection_lock(self.name), self._write_lock("an upload", on_progress):
             self._load_reporting(on_progress)
             with self._unchanged_on_refusal():
@@ -491,7 +505,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                     describe_image_fn=describe_image_fn,
                     transcribe_audio_fn=transcribe_audio_fn,
                     on_progress=on_progress, force=force,
-                    allow_vector_loss=allow_vector_loss, model_name=model_name)
+                    allow_vector_loss=allow_vector_loss, model_name=model_name,
+                    prepared=prepared)
 
     def reembed(self, *, embed_fn: EmbedFn, model_name: Optional[str] = None,
                 on_progress: Optional[ProgressFn] = None,

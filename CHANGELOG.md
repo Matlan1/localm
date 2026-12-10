@@ -13,7 +13,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ### Added
 
-- Knowledge collections index audio files (.mp3, .wav, .ogg, .opus, .flac, .m4a, .aac) by their transcript, through Whisper or an installed model that hears audio, in `localm rag add` and in the GUI. Audio was skipped before.
+- Knowledge collections index audio files (.mp3, .wav, .ogg, .opus, .flac, .m4a, .aac) by their transcript: in the GUI through Whisper or an installed model that hears audio, in `localm rag add`, `repair` and `resync` through Whisper. A recording is transcribed in five-minute parts, so its length does not matter. A recording with no speech, or one whose transcription failed, is not transcribed again until it changes or you repair the collection. Audio was skipped before.
 
 ### Fixed
 
@@ -39,7 +39,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A running localm (the GUI or `localm serve`) now switches to the embedding model `localm setup-embeddings` or the settings API chose, on its next embedding, instead of embedding with the old model until a restart. The new model is loaded first: a model that cannot be found or loaded leaves the working one in use, and the reason is shown with the embedding status. Existing Knowledge collections built with another model are searched by keywords only (BM25), with a note saying so, until they are re-embedded with `localm rag reembed <name>` or Re-embed on the Knowledge page. A collection records each batch of vectors as built with the model that actually made it, also when the model changes while documents are being added (the collection is then marked as mixed), and a re-embed during which the model changes stops and keeps the previous index. `/v1/embeddings` names the embedding model that made the vectors in `model`.
 - Typing a space first in Settings' "Search all settings" no longer throws an error. A query of only spaces shows the settings in their groups, as an empty query does.
 - Describing images while indexing no longer takes the chat model away from you: when loading the vision model would unload a chat model that is answering or was used in the last two minutes, the job waits until it is idle and says so in its log, and a vision model that would read its weights from disk is not used.
-- A scanned PDF (pages that are only images) is now read through a vision model when one is installed. Without one, it is listed as "scanned PDF, no text layer" instead of being lumped in with empty files, and a PDF with some text names the scanned pages it could not read.
+- A scanned PDF (pages that are only images) is now read through a vision model when one is installed. Without one, it is listed as "scanned PDF, no text layer" instead of being lumped in with empty files, and a PDF with some text names the scanned pages it could not read. The job log shows each page as it is described and cancelling stops between pages. A page whose text does not fit one answer of the vision model is continued; one still cut short is marked in the index and listed in the job's summary. Images, PDFs and audio are read before the collection is locked, so a long read does not hold up other changes to it.
 - `localm rag add` with a file named on the command line that is not added (an audio file, an empty file) now prints "not added" with the reason and exits 1.
 
 ## [0.3.5] - 2026-12-03

@@ -268,6 +268,10 @@ def _make_self_classify(self_url: str, active_model):
 # Seconds an image description may take end to end, including any wait for a
 # vision model to load. See test_the_waits_leave_an_image_description_a_minute_for_load_and_reply.
 _DESCRIBE_TIMEOUT_S = 180
+_DESCRIBE_MAX_TOKENS = 1000
+_DESCRIBE_CONTINUATIONS = 4
+_CONTINUE_PROMPT = ("Continue exactly where your answer stopped, without repeating "
+                    "anything you already wrote.")
 
 # Longest previous-message context a Knowledge query uses, in characters.
 _QUERY_CONTEXT_CHARS = 600
@@ -390,14 +394,18 @@ def _make_self_transcribe_audio(self_url: str):
     The returned ``transcribe(data, filename, on_wait=None)`` gives the
     transcript text. It raises ``NoTextToIndex`` with
     ``AUDIO_NO_SPEECH_MODEL_REASON`` when the server has no speech model (501),
-    and ``RuntimeError`` with the server's message for any other error. While
+    with ``AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON`` when the network mode
+    keeps its speech model from being downloaded (409), and ``RuntimeError``
+    with the server's message for any other error. While
     the server answers that a model is in use it waits (``_send_while_in_use``,
     *on_wait*)."""
     def _transcribe(data: bytes, filename: str,
                     on_wait: Optional[Callable[[str], None]] = None) -> str:
         from localm.audit import request_privacy_headers
         from localm.jsonreply import response_json
-        from localm.rag.extract import AUDIO_NO_SPEECH_MODEL_REASON, NoTextToIndex
+        from localm.rag.extract import (AUDIO_NO_SPEECH_MODEL_REASON,
+                                        AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON,
+                                        NoTextToIndex)
         from localm.selfclient import self_request
         r = _send_while_in_use(
             lambda: self_request(
@@ -408,12 +416,19 @@ def _make_self_transcribe_audio(self_url: str):
                 headers=request_privacy_headers()),
             on_wait, _AUDIO_WAIT)
         if r.ok:
-            return str(response_json(r).get("text") or "")
+            answer = response_json(r)
+            if not isinstance(answer, dict):
+                raise RuntimeError("the transcription route answered with "
+                                   f"{type(answer).__name__}, not a JSON object")
+            return str(answer.get("text") or "")
         try:
             body = r.json()
         except (ValueError, RecursionError):
             body = None
         detail = str(body.get("detail") or "") if isinstance(body, dict) else r.text[:500]
+        if r.status_code == 409:
+            raise NoTextToIndex(f"{filename} was not transcribed: {detail}",
+                                AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON)
         if r.status_code == 501:
             raise NoTextToIndex(f"{filename} was not transcribed: {detail}",
                                 AUDIO_NO_SPEECH_MODEL_REASON)
@@ -439,6 +454,17 @@ def _describer_with_notes(describe, say):
     return _describe
 
 
+def _joined(parts: list) -> str:
+    """The pieces of one answer given over several requests, as one text: a
+    space between two pieces that would otherwise run two words together."""
+    out = ""
+    for piece in parts:
+        if out and piece and not out[-1].isspace() and not piece[0].isspace():
+            out += " "
+        out += piece
+    return out.strip()
+
+
 def _make_self_describe_image(self_url: str, active_model):
     """Describe image via this server's own /chat/completions (vision support).
 
@@ -454,7 +480,12 @@ def _make_self_describe_image(self_url: str, active_model):
     after each ``Retry-After``; ``on_wait(line)``, when given, is called once
     with a line naming that model, then with "" about once a second while
     waiting (an exception it raises ends the wait), and once more with a line
-    when the wait is over."""
+    when the wait is over.
+
+    An answer the model's output limit stopped (``finish_reason`` "length") is
+    continued with up to ``_DESCRIBE_CONTINUATIONS`` follow-up requests; one
+    still cut short, or whose follow-up request failed, is returned as a
+    ``PartialDescription``."""
     def _self_describe_image(image_bytes: bytes, mime_type: str,
                              on_note: Optional[Callable[[str, str], None]] = None,
                              on_wait: Optional[Callable[[str], None]] = None
@@ -463,44 +494,65 @@ def _make_self_describe_image(self_url: str, active_model):
         from localm.audit import request_privacy_headers
         b64 = base64.b64encode(image_bytes).decode("utf-8")
         data_url = f"data:{mime_type};base64,{b64}"
+        from localm.jsonreply import response_json
+        from localm.rag.extract import PartialDescription
         prompt = "Describe this image in detail. Extract any visible text, handwriting, diagram structure, or code verbatim."
+        question = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
         body = {
             "model": active_model() or "localm",
             "pin_model": False,
             "model_autoswitch": "image",
             "route_without_asking": True,
-            "messages": [{
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                ],
-            }],
+            "messages": [question],
             "temperature": 0.2,
-            "max_tokens": 1000,
+            "max_tokens": _DESCRIBE_MAX_TOKENS,
         }
-        r = _send_while_in_use(
-            lambda: self_request("POST", "/chat/completions", json=body,
-                                 timeout=_DESCRIBE_TIMEOUT_S, base_url=self_url,
-                                 headers=request_privacy_headers()),
-            on_wait, _IMAGE_WAIT)
-        if r.ok:
-            from localm.jsonreply import response_json
-            body = response_json(r)["choices"][0]
-            note = _routing_note(r) if on_note is not None else None
-            if note is not None and on_note is not None:
-                on_note(*note)
-            if body.get("finish_reason") == "error":
+        parts: list[str] = []
+        for _ in range(_DESCRIBE_CONTINUATIONS + 1):
+            if parts:
+                body["messages"] = [question,
+                                    {"role": "assistant", "content": _joined(parts)},
+                                    {"role": "user", "content": _CONTINUE_PROMPT}]
+            r = _send_while_in_use(
+                lambda: self_request("POST", "/chat/completions", json=body,
+                                     timeout=_DESCRIBE_TIMEOUT_S, base_url=self_url,
+                                     headers=request_privacy_headers()),
+                on_wait, _IMAGE_WAIT)
+            if not r.ok:
+                if parts:
+                    logger.info("rag: continuing a cut-short image description failed "
+                                "(HTTP %s); it is indexed as cut short", r.status_code)
+                    return PartialDescription(_joined(parts))
+                break
+            choice = response_json(r)["choices"][0]
+            if not parts and on_note is not None:
+                note = _routing_note(r)
+                if note is not None:
+                    on_note(*note)
+            if choice.get("finish_reason") == "error":
+                if parts:
+                    logger.info("rag: continuing a cut-short image description failed; "
+                                "it is indexed as cut short")
+                    return PartialDescription(_joined(parts))
                 # The backend caught a generation crash (e.g. the vision worker
                 # died on undecodable image bytes) and rendered it as a normal
                 # 200 (http_server._complete's design, for the chat UI) - the
                 # content is an internal error message, never a real
                 # description. Raise so extract_bytes records a clean per-file
                 # failure instead of indexing the crash text as content.
-                raise RuntimeError(body["message"]["content"].strip())
-            # "" means the model answered with an empty description. A request
-            # failure propagates below.
-            return body["message"]["content"].strip()
+                raise RuntimeError(choice["message"]["content"].strip())
+            parts.append(choice["message"]["content"] or "")
+            if choice.get("finish_reason") != "length":
+                # "" means the model answered with an empty description.
+                return _joined(parts)
+        else:
+            return PartialDescription(_joined(parts))
         # Not OK: surface the endpoint's real error. A transport error from
         # self_request propagates rather than being swallowed to None.
         err_detail = ""
@@ -840,6 +892,19 @@ def _push_index_summary(job, result: dict) -> None:
     if len(result["failed"]) > 10:
         job.push({"type": "line",
                   "text": f"  ... and {len(result['failed']) - 10} more failed"})
+    truncated = result.get("truncated") or []
+    if truncated:
+        job.push({"type": "line", "text": (
+            f"  cut short ({len(truncated)}): indexed with part of a description "
+            "missing, the vision model's output limit was reached:")})
+        for t in truncated[:10]:
+            parts = t.get("parts") or []
+            more = f" and {len(parts) - 5} more" if len(parts) > 5 else ""
+            job.push({"type": "line",
+                      "text": f"    {t['path']}: {', '.join(parts[:5])}{more}"})
+        if len(truncated) > 10:
+            job.push({"type": "line",
+                      "text": f"    ... and {len(truncated) - 10} more cut short"})
 
 
 async def _write_off_loop(call):

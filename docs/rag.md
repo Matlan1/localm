@@ -182,6 +182,11 @@ machine's terminal; the owner's own reach, and open mode
   read images is installed, up to 200 scanned pages per PDF. Without one, a PDF
   that is scanned throughout is skipped as "scanned PDF, no text layer", and a
   PDF with some text keeps its text and notes which scanned pages were not read.
+  The job log names each page as it is described ("describing page 3 of 120"),
+  and cancelling the job stops between two pages. A page whose text is longer
+  than one answer of the vision model is continued with follow-up requests; a
+  page still cut short is indexed with a note saying so and listed under "cut
+  short" in the job's summary.
 - **Archives** `.zip` / `.tar` (and `.gz .bz2 .xz .tgz .tbz .txz`) are unpacked in
   memory and each text member is indexed.
 - **Images** `.png .jpg .jpeg .webp .gif` are indexed by their description: localm
@@ -193,13 +198,23 @@ machine's terminal; the owner's own reach, and open mode
   When loading the vision model would unload your chat model while you are
   using it (it is answering, or answered in the last two minutes), the job
   waits until it is idle and says so in its log; a reply is never cut off.
+  Images, PDFs and audio are read before the collection is locked for writing,
+  so a long description or transcription does not hold up other changes to it.
 - **Audio** `.mp3 .wav .ogg .oga .opus .flac .m4a .aac` is indexed by its
-  transcript, through Whisper or an installed model that hears audio (the same
-  engines as `/v1/audio/transcriptions`), up to 25 MB per file. Without a speech
-  model the file is skipped as "audio (no speech model installed)"; a recording
-  with no speech is skipped as "audio with no speech". As with images, the job
-  waits instead of unloading your chat model while you are using it. A scheduled
-  re-sync does not transcribe, and audio inside an archive is not transcribed.
+  transcript. From the Knowledge page the transcript comes from Whisper or an
+  installed model that hears audio (the same engines as
+  `/v1/audio/transcriptions`), and, as with images, the job waits instead of
+  unloading your chat model while you are using it. `localm rag add`, `repair`
+  and `resync` use Whisper only. A recording is decoded and transcribed in
+  five-minute parts, so its length does not matter; decoding needs PyAV (part of
+  the `voice` extra), and without it a file over 25 MB is skipped without being
+  read. Without a speech model the file is skipped as "audio (no speech model
+  installed)", and when the network mode keeps the Whisper model from being
+  downloaded it is skipped with how to download it. A recording with no speech
+  is skipped as "audio with no speech". A recording with no speech, or one whose
+  transcription failed, is remembered by its content and not transcribed again
+  until the file changes or you repair the collection. A scheduled re-sync does
+  not transcribe, and audio inside an archive is not transcribed.
   Video files are not indexed.
 - A file with an unfamiliar extension is content-sniffed: if its bytes decode as
   text it is indexed as text, otherwise a genuinely binary file is refused rather

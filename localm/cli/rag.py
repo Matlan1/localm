@@ -137,15 +137,22 @@ def _report_not_indexed(console, result):
 def _transcribe_audio(data: bytes, filename: str) -> str:
     """The Whisper transcript of audio *data* (``localm.voice``). Raises
     ``NoTextToIndex`` with ``AUDIO_NO_SPEECH_MODEL_REASON`` when faster-whisper
-    is not installed, ``VoiceError`` for any other failure."""
-    from localm.rag.extract import AUDIO_NO_SPEECH_MODEL_REASON, NoTextToIndex
+    is not installed, with ``AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON`` when the
+    network mode keeps the Whisper model from being downloaded, and
+    ``VoiceError`` for any other failure."""
+    from localm.rag.extract import (AUDIO_NO_SPEECH_MODEL_REASON,
+                                    AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON, NoTextToIndex)
     from localm.voice import VoiceError, transcribe_detailed
     try:
         return str(transcribe_detailed(data).get("text") or "")
     except VoiceError as e:
-        if getattr(e, "code", "") == "needs-faster-whisper":
+        code = getattr(e, "code", "")
+        if code == "needs-faster-whisper":
             raise NoTextToIndex(f"{filename} was not transcribed: {e}",
                                 AUDIO_NO_SPEECH_MODEL_REASON) from e
+        if code == "download-blocked":
+            raise NoTextToIndex(f"{filename} was not transcribed: {e}",
+                                AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON) from e
         raise
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections import namedtuple
 import stat as _stat
 import time
 from pathlib import Path
@@ -15,8 +16,11 @@ from localm.debuglog import logger as _log
 from localm.pathsafe import resolve_keeping_mapped_drive
 from localm.rag import store as _st
 
+from .. import audio_split
 from ..chunk import chunk_text
-from ..extract import (BLACKLISTED_SUFFIXES, UNINDEXABLE_SUFFIXES,
+from ..extract import (_ARCHIVE_SUFFIXES, _IMAGE_SUFFIXES, AUDIO_NO_TRANSCRIBER_REASON,
+                       AUDIO_SUFFIXES, AUDIO_TOO_LARGE_REASON, BLACKLISTED_SUFFIXES,
+                       MAX_TRANSCRIBE_BYTES, UNINDEXABLE_SUFFIXES,
                        ExtractError, NoTextToIndex, binary_skip_reason,
                        classify_format, extract_text, is_secret_index_name)
 from .confine import is_credential_path
@@ -38,6 +42,59 @@ _RUNTIME_DIRS = {"localm_llama_runtime", "site-packages"}
 
 # The sub-folders that mark a "runtimes" folder as a localm home's runtime store.
 _HOME_RUNTIMES = ("sdcpp", "koboldcpp")
+
+
+_HASH_BLOCK = 1 << 20
+
+# A file read with a model, before the collection locks are taken: its size,
+# mtime_ns and content hash when read, and its text or the ExtractError reading
+# it raised (None when it needed no reading: unchanged, or tried before).
+_Ready = namedtuple("_Ready", "size mtime_ns digest outcome")
+
+
+def _sha256_file(path: Path) -> str:
+    """The SHA-256 of *path*'s content, read in blocks. Raises ``OSError``."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(_HASH_BLOCK), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _checked(fn, say):
+    """*fn* calling ``say("")`` before each call, so a cancel *say* raises ends
+    the work between two model calls; None for None."""
+    if fn is None:
+        return None
+
+    def call(*args):
+        say("")
+        return fn(*args)
+    return call
+
+
+def _model_suffixes(describe_image_fn, transcribe_audio_fn) -> frozenset:
+    """The suffixes of the files whose reading asks a model, given which of
+    the two model functions an add has."""
+    out: set = set()
+    if describe_image_fn is not None:
+        out |= _IMAGE_SUFFIXES | {".pdf"} | _ARCHIVE_SUFFIXES
+    if transcribe_audio_fn is not None:
+        out |= AUDIO_SUFFIXES
+    return frozenset(out)
+
+
+def _audio_not_read(path: Path, size: int, transcribe_audio_fn) -> Optional[str]:
+    """The skip reason of an audio *path* of *size* bytes that is not read at
+    all: no transcriber, or over ``MAX_TRANSCRIBE_BYTES`` when the audio cannot
+    be transcribed in pieces. None for any other file."""
+    if path.suffix.lower() not in AUDIO_SUFFIXES:
+        return None
+    if transcribe_audio_fn is None:
+        return AUDIO_NO_TRANSCRIBER_REASON
+    if size > MAX_TRANSCRIBE_BYTES and not audio_split.can_split():
+        return AUDIO_TOO_LARGE_REASON
+    return None
 
 
 def _is_runtime_dir(path: str, name: str) -> bool:
@@ -259,9 +316,14 @@ class _CollectionIndexing:
                           policy: Optional[dict] = None,
                           force: bool = False,
                           allow_vector_loss: bool = False,
-                          model_name: Optional[str] = None) -> dict:
+                          model_name: Optional[str] = None,
+                          prepared: Optional[dict] = None) -> dict:
         """The add_paths read-modify-write body. MUST run under
-        _collection_lock(self.name) after a fresh _load() (see add_paths)."""
+        _collection_lock(self.name) after a fresh _load() (see add_paths).
+
+        *prepared* is ``_prepare_model_reads``' answer: a file in it whose size
+        and mtime are unchanged takes its hash and reading from there instead
+        of being read again."""
         say = on_progress or (lambda _t: None)
         guarded = (self._sources_with_vectors()
                    if force and not allow_vector_loss else frozenset())
@@ -280,12 +342,16 @@ class _CollectionIndexing:
             if roots_changed:
                 self._save_meta()   # metadata only: this add indexed nothing
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
-                    "not_indexed": not_indexed,
+                    "not_indexed": not_indexed, "truncated": [],
                     "not_found": not_found, "chunks": len(self._chunks)}
 
         added = updated = skipped = 0
         meta_dirty = False
         failed: list = []
+        truncated: list = []
+        prepared = prepared or {}
+        describe = _checked(describe_image_fn, say)
+        transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
         n_total = len(files)
         last_report = [float("-inf")]
@@ -320,13 +386,22 @@ class _CollectionIndexing:
                 failed.append({"path": key, "error": str(e)})
                 _finished(index, f"failed {f.name}: {e}")
                 continue
+            unread = _audio_not_read(f, stat.st_size, transcribe_audio_fn)
+            if unread is not None:
+                not_indexed.append({"path": key, "reason": unread})
+                _finished(index, f"skip {f.name}: {unread}")
+                continue
             known = self._meta["docs"].get(key)
+            ready = prepared.get(key)
+            if ready is not None and (ready.size, ready.mtime_ns) != (stat.st_size,
+                                                                      stat.st_mtime_ns):
+                ready = None
             # Size and content hash decide, not mtime: a same-size edit with an
             # unchanged mtime is re-indexed, and a touched file with the same
             # content is skipped. Legacy entries lacking "hash" compare unequal
             # and self-heal on the next add.
             try:
-                digest = hashlib.sha256(f.read_bytes()).hexdigest()
+                digest = ready.digest if ready is not None else _sha256_file(f)
             except OSError as e:
                 failed.append({"path": key, "error": str(e)})
                 _finished(index, f"failed {f.name}: {e}")
@@ -340,18 +415,35 @@ class _CollectionIndexing:
                 skipped += 1
                 _finished(index)
                 continue
-            say(f"[{index}/{len(files)}] reading {f.name}...")
-            try:
-                text = extract_text(f, describe_image_fn=describe_image_fn,
-                                    transcribe_audio_fn=transcribe_audio_fn)
-            except NoTextToIndex as e:
-                not_indexed.append({"path": key, "reason": e.reason})
-                _finished(index, f"skip {f.name}: {e.reason}")
+            tried = None if force else self._tried_before(key, stat.st_size, digest)
+            if tried is not None:
+                self._report_tried(tried, key, f.name, not_indexed, failed,
+                                   lambda line, i=index: _finished(i, line))
                 continue
-            except ExtractError as e:
-                failed.append({"path": key, "error": str(e)})
-                _finished(index, f"failed {f.name}: {e}")
+            if ready is not None and ready.outcome is not None:
+                outcome = ready.outcome
+            else:
+                say(f"[{index}/{len(files)}] reading {f.name}...")
+                try:
+                    outcome = extract_text(f, describe_image_fn=describe,
+                                           transcribe_audio_fn=transcribe,
+                                           on_progress=say)
+                except ExtractError as e:
+                    outcome = e
+            if isinstance(outcome, ExtractError):
+                if outcome.remember:
+                    self._remember_tried(key, stat.st_size, digest, outcome)
+                    meta_dirty = True
+                if isinstance(outcome, NoTextToIndex):
+                    not_indexed.append({"path": key, "reason": outcome.reason})
+                    _finished(index, f"skip {f.name}: {outcome.reason}")
+                else:
+                    failed.append({"path": key, "error": str(outcome)})
+                    _finished(index, f"failed {f.name}: {outcome}")
                 continue
+            text = outcome
+            meta_dirty |= self._forget_tried(key)
+            self._note_cut_short(text, key, f.name, truncated, say)
             new_chunks = chunk_text(text)
             # Heuristic-first format label; the LLM tie-break is consulted only
             # for an unknown extension whose structure is unclear AND a chat model
@@ -390,8 +482,151 @@ class _CollectionIndexing:
             # return above.
             self._save_meta()
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "not_indexed": not_indexed,
+                "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "not_found": not_found, "chunks": len(self._chunks)}
+
+    def _tried_before(self, key: str, size: int, digest: str) -> Optional[dict]:
+        """The recorded outcome of an earlier reading of document *key* when it
+        had this *size* and content *digest*, else None."""
+        entry = (self._meta.get("tried") or {}).get(key)
+        if isinstance(entry, dict) and entry.get("size") == size \
+                and entry.get("hash") == digest:
+            return entry
+        return None
+
+    def _remember_tried(self, key: str, size: int, digest: str,
+                        error: ExtractError) -> None:
+        """Record that reading document *key* (*size* bytes, content *digest*)
+        ended in *error*, so the unchanged file is not read again."""
+        entry: dict = {"size": size, "hash": digest}
+        if isinstance(error, NoTextToIndex):
+            entry["reason"] = error.reason
+        else:
+            entry["error"] = str(error)
+        self._meta.setdefault("tried", {})[key] = entry
+
+    def _forget_tried(self, key: str) -> bool:
+        """Drop the recorded outcome of document *key*; whether there was one."""
+        tried = self._meta.get("tried")
+        return isinstance(tried, dict) and tried.pop(key, None) is not None
+
+    @staticmethod
+    def _report_tried(entry: dict, key: str, name: str, not_indexed: list,
+                      failed: list, finished) -> None:
+        """Report a document whose unchanged content was read before, with the
+        outcome recorded then (*entry*, from ``_tried_before``)."""
+        again = "unchanged since it was last read; a repair reads it again"
+        if "reason" in entry:
+            not_indexed.append({"path": key, "reason": entry["reason"]})
+            finished(f"skip {name}: {entry['reason']} ({again})")
+        else:
+            error = f"{entry.get('error') or 'reading failed'} ({again})"
+            failed.append({"path": key, "error": error})
+            finished(f"failed {name}: {error}")
+
+    @staticmethod
+    def _note_cut_short(text: str, key: str, name: str, truncated: list,
+                        say) -> None:
+        """Add document *key* to *truncated* and say so when its *text* names
+        parts a model's output limit cut short (``ExtractedText.cut_short``)."""
+        cut = list(getattr(text, "cut_short", ()))
+        if cut:
+            truncated.append({"path": key, "parts": cut})
+            say(f"note {name}: the description of {', '.join(cut[:5])}"
+                + (f" and {len(cut) - 5} more" if len(cut) > 5 else "")
+                + " was cut short by the vision model's output limit")
+
+    def _prepare_model_reads(self, paths: list, *, describe_image_fn=None,
+                             transcribe_audio_fn=None,
+                             on_progress: Optional[ProgressFn] = None,
+                             policy: Optional[dict] = None,
+                             force: bool = False) -> dict:
+        """Read, WITHOUT the collection locks, the files under *paths* whose
+        reading asks a model (images, PDFs and archives with
+        *describe_image_fn*, audio with *transcribe_audio_fn*), so a long
+        description or transcription never holds a writer lock. Unchanged files
+        and files read before with the same content are only hashed.
+
+        Returns ``{path: _Ready}`` for ``_add_paths_locked(prepared=)``, empty
+        when neither model function is given. Reads the collection without a
+        lock, as a search does. Raises ``ValueError`` as ``_add_paths_locked``'s
+        confinement does, and ``Cancelled`` as a model function or
+        *on_progress* raises it."""
+        slow = _model_suffixes(describe_image_fn, transcribe_audio_fn)
+        if not slow:
+            return {}
+        self._load()
+        confined = [_st.confine_index_path(p, policy) for p in paths]
+        todo = [f for f in self._expand(confined, policy, [])
+                if f.suffix.lower() in slow]
+        if not todo:
+            return {}
+        say = on_progress or (lambda _t, **_: None)
+        describe = _checked(describe_image_fn, say)
+        transcribe = _checked(transcribe_audio_fn, say)
+        docs = self._meta.get("docs") or {}
+        ready: dict = {}
+        for n, f in enumerate(todo, 1):
+            key = str(f)
+            try:
+                stat = f.stat()
+                if _audio_not_read(f, stat.st_size, transcribe_audio_fn) is not None:
+                    continue
+                digest = _sha256_file(f)
+            except OSError:
+                continue
+            known = docs.get(key) if isinstance(docs, dict) else None
+            unchanged = (isinstance(known, dict) and known.get("size") == stat.st_size
+                         and known.get("hash") == digest)
+            outcome = None
+            if force or not (unchanged
+                             or self._tried_before(key, stat.st_size, digest)):
+                say(f"reading {f.name} ({n} of {len(todo)} read with a model)...",
+                    phase="reading with a model", done=n - 1, total=len(todo),
+                    unit="files")
+                try:
+                    outcome = extract_text(f, describe_image_fn=describe,
+                                           transcribe_audio_fn=transcribe,
+                                           on_progress=say)
+                except ExtractError as e:
+                    outcome = e
+            ready[key] = _Ready(stat.st_size, stat.st_mtime_ns, digest, outcome)
+        return ready
+
+    def _prepare_model_uploads(self, uploads: list, *, describe_image_fn=None,
+                               transcribe_audio_fn=None,
+                               on_progress: Optional[ProgressFn] = None,
+                               force: bool = False) -> dict:
+        """``_prepare_model_reads`` for *uploads*: ``{content hash: text or
+        ExtractError}`` for each upload whose reading asks a model, read
+        without the collection locks. Unchanged uploads are left out."""
+        slow = _model_suffixes(describe_image_fn, transcribe_audio_fn)
+        todo = [u for u in uploads
+                if Path(str(u.get("filename") or "")).suffix.lower() in slow]
+        if not todo:
+            return {}
+        self._load()
+        say = on_progress or (lambda _t, **_: None)
+        describe = _checked(describe_image_fn, say)
+        transcribe = _checked(transcribe_audio_fn, say)
+        docs = self._meta.get("docs") or {}
+        ready: dict = {}
+        for n, up in enumerate(todo, 1):
+            filename = (str(up.get("filename") or "").strip() or "upload")
+            data = up.get("data") or b""
+            digest = hashlib.sha256(data).hexdigest()
+            known = docs.get(f"upload:{filename}") if isinstance(docs, dict) else None
+            if not force and isinstance(known, dict) and known.get("hash") == digest:
+                continue
+            say(f"reading {filename} ({n} of {len(todo)} read with a model)...",
+                phase="reading with a model", done=n - 1, total=len(todo), unit="files")
+            try:
+                ready[digest] = _st.extract_bytes(data, filename, describe_image_fn=describe,
+                                                  transcribe_audio_fn=transcribe,
+                                                  on_progress=say)
+            except ExtractError as e:
+                ready[digest] = e
+        return ready
 
     def _add_uploads_locked(self, uploads: list, *,
                             embed_fn: Optional[EmbedFn] = None,
@@ -401,8 +636,10 @@ class _CollectionIndexing:
                             on_progress: Optional[ProgressFn] = None,
                             force: bool = False,
                             allow_vector_loss: bool = False,
-                            model_name: Optional[str] = None) -> dict:
+                            model_name: Optional[str] = None,
+                            prepared: Optional[dict] = None) -> dict:
         """The add_uploads body. MUST run under _collection_lock after _load().
+        *prepared* is ``_prepare_model_uploads``' answer.
 
         Mirrors the per-document body of _add_paths_locked (chunk -> embed ->
         replace-prior-chunks -> record meta), but sourced from in-memory bytes with
@@ -413,6 +650,10 @@ class _CollectionIndexing:
         added = updated = skipped = 0
         failed: list = []
         not_indexed: list = []
+        truncated: list = []
+        prepared = prepared or {}
+        describe = _checked(describe_image_fn, say)
+        transcribe = _checked(transcribe_audio_fn, say)
         embed_broken = embed_fn is None
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
@@ -438,18 +679,34 @@ class _CollectionIndexing:
                 skipped += 1
                 _finished(n_done, f"skip {filename} (unchanged)")
                 continue
-            say(f"[{n_done}/{n_total}] reading {filename}...")
-            try:
-                text = _st.extract_bytes(data, filename, describe_image_fn=describe_image_fn,
-                                         transcribe_audio_fn=transcribe_audio_fn)
-            except NoTextToIndex as e:
-                not_indexed.append({"path": key, "reason": e.reason})
-                _finished(n_done, f"skip {filename}: {e.reason}")
+            tried = None if force else self._tried_before(key, len(data), digest)
+            if tried is not None:
+                self._report_tried(tried, key, filename, not_indexed, failed,
+                                   lambda line, n=n_done: _finished(n, line))
                 continue
-            except ExtractError as e:
-                failed.append({"path": key, "error": str(e)})
-                _finished(n_done, f"failed {filename}: {e}")
+            if digest in prepared:
+                outcome = prepared[digest]
+            else:
+                say(f"[{n_done}/{n_total}] reading {filename}...")
+                try:
+                    outcome = _st.extract_bytes(data, filename, describe_image_fn=describe,
+                                                transcribe_audio_fn=transcribe,
+                                                on_progress=say)
+                except ExtractError as e:
+                    outcome = e
+            if isinstance(outcome, ExtractError):
+                if outcome.remember:
+                    self._remember_tried(key, len(data), digest, outcome)
+                if isinstance(outcome, NoTextToIndex):
+                    not_indexed.append({"path": key, "reason": outcome.reason})
+                    _finished(n_done, f"skip {filename}: {outcome.reason}")
+                else:
+                    failed.append({"path": key, "error": str(outcome)})
+                    _finished(n_done, f"failed {filename}: {outcome}")
                 continue
+            text = outcome
+            self._forget_tried(key)
+            self._note_cut_short(text, key, filename, truncated, say)
             new_chunks = chunk_text(text)
             # Same heuristic-first labeling as add_paths (see there).
             fmt = classify_format(text, filename, classify_fn=classify_fn)
@@ -476,7 +733,7 @@ class _CollectionIndexing:
 
         self._save(on_progress)
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "not_indexed": not_indexed,
+                "failed": failed, "not_indexed": not_indexed, "truncated": truncated,
                 "chunks": len(self._chunks)}
 
     def _embed_doc(self, new_chunks: list, position: str, label: str, *,

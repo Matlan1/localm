@@ -11,6 +11,12 @@ import pytest
 from localm.rag import extract
 
 
+@pytest.fixture(autouse=True)
+def _whole_audio_files(monkeypatch):
+    from localm.rag import audio_split
+    monkeypatch.setattr(audio_split, "can_split", lambda: False)
+
+
 def _audio(n=512):
     return os.urandom(n)
 
