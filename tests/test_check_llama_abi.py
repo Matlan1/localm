@@ -1455,9 +1455,21 @@ def test_localm_calls_none_of_the_b12470_deprecations_unconditionally():
     assert sorted(n for n in _DEPRECATED_AT_B12470 & set(bound) if bound[n].required) == []
 
 
+def test_a_field_named_like_a_native_function_outside_the_backend_is_not_a_binding(tmp_path):
+    pkg = tmp_path / "localm" / "model_manager"
+    pkg.mkdir(parents=True)
+    (pkg / "gguf.py").write_text(
+        "class Info:\n"
+        "    ggml_type = 0\n"
+        "\n"
+        "def size(info):\n"
+        "    return info.ggml_type\n", encoding="utf-8")
+    assert "ggml_type" not in abichk.bound_functions(tmp_path)
+
+
 def test_an_attribute_of_a_held_api_module_is_not_a_binding(tmp_path):
-    pkg = tmp_path / "localm"
-    pkg.mkdir()
+    pkg = tmp_path / "localm" / "inference" / "backends" / "llamacpp"
+    pkg.mkdir(parents=True)
     (pkg / "user.py").write_text(
         "def run(self, lib):\n"
         "    self._api.llama_batch_free(None)\n"

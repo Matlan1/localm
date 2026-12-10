@@ -824,7 +824,9 @@ _PROBE_CALLS = frozenset({"hasattr", "_has_symbol", "_ggml_sym", "_sym",
 # Python modules whose attributes share the C names; their attributes (also when
 # held as an attribute, such as self._api) are not bindings.
 _PYTHON_ALIASES = frozenset({"api", "_api"})
-# Packages whose tuples of native names are probe lists.
+# Packages whose tuples of native names are probe lists, and whose attribute
+# reads (lib.llama_x) are bindings; elsewhere an attribute that looks like a
+# native name is an ordinary field.
 _PROBE_LIST_DIRS = (("localm", "inference", "backends", "llamacpp"),)
 # A different native library with its own headers.
 _SKIP_DIRS = (("localm", "media"),)
@@ -861,7 +863,8 @@ def _scopes(tree) -> dict:
 
 def _native_references(tree, probe_lists: bool):
     """(name, node, is_bind) for every native function name *tree* binds or
-    probes; tuples of names count as probes when *probe_lists*."""
+    probes; when *probe_lists*, tuples of names count as probes and attributes
+    read off a loaded library count as bindings."""
     import ast
 
     for node in ast.walk(tree):
@@ -877,7 +880,8 @@ def _native_references(tree, probe_lists: bool):
                 if (isinstance(arg, ast.Constant) and isinstance(arg.value, str)
                         and _NATIVE_NAME.match(arg.value)):
                     yield arg.value, node, is_bind
-        elif isinstance(node, ast.Attribute) and _NATIVE_NAME.match(node.attr):
+        elif (probe_lists and isinstance(node, ast.Attribute)
+                and _NATIVE_NAME.match(node.attr)):
             base = node.value
             if not ((isinstance(base, ast.Name) and base.id in _PYTHON_ALIASES)
                     or (isinstance(base, ast.Attribute) and base.attr in _PYTHON_ALIASES)):
