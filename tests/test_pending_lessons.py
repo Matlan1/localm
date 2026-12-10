@@ -139,6 +139,19 @@ def test_a_lesson_cut_by_the_stop_keeps_its_file_and_the_next_start_stores_it_on
     assert len(EpisodeStore(tmp_path / "proj", root=episodes_root).all()) == 1
 
 
+def test_an_empty_model_reply_discards_the_file_and_logs_its_name(
+        tmp_path, home, caplog):
+    path = _put(tmp_path, "0001-a.json")
+    with caplog.at_level(logging.INFO):
+        assert pending_lessons.recover(lambda prompt: "",
+                                       store_root=tmp_path / "ep") == 1
+    assert not path.exists()
+    assert EpisodeStore(tmp_path / "proj", root=tmp_path / "ep").all() == []
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any("0001-a.json" in m and "no usable lesson" in m for m in messages)
+    assert not any("distilled and stored" in m for m in messages)
+
+
 def test_a_model_call_that_fails_keeps_the_file_and_counts_the_attempt(
         tmp_path, home):
     path = _put(tmp_path, "0001-a.json")
@@ -222,6 +235,36 @@ def test_a_claim_of_a_process_that_is_gone_is_taken_over(tmp_path, home):
 
     assert pending_lessons.recover(lambda p: _LESSON, store_root=tmp_path / "ep") == 1
     assert not path.exists() and not claim.exists()
+
+
+@pytest.mark.parametrize("transient, warned", [(True, False), (False, True)])
+def test_a_refused_claim_leaves_the_lesson_and_warns_unless_the_refusal_is_transient(
+        tmp_path, home, monkeypatch, caplog, transient, warned):
+    path = _put(tmp_path, "0001-a.json")
+
+    def refuse(*_a, **_kw):
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(pending_lessons.os, "open", refuse)
+    monkeypatch.setattr(pending_lessons, "lock_create_refusal_is_transient",
+                        lambda e: transient)
+    calls: list = []
+    with caplog.at_level(logging.INFO):
+        assert pending_lessons.recover(lambda prompt: calls.append(1) or _LESSON,
+                                       store_root=tmp_path / "ep") == 0
+    assert path.exists() and not calls
+    assert any(r.levelno == logging.WARNING and "claim" in r.getMessage()
+               for r in caplog.records) is warned
+
+
+def test_a_pending_file_nested_too_deep_to_parse_is_set_aside(tmp_path, home, caplog):
+    root = pending_lessons.pending_root()
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "0001-deep.json").write_text("[" * 200000, encoding="utf-8")
+    with caplog.at_level(logging.INFO):
+        assert pending_lessons.recover(lambda prompt: _LESSON,
+                                       store_root=tmp_path / "ep") == 0
+    assert [p.name for p in _bad()] == ["0001-deep.json.bad"]
 
 
 def test_a_pending_file_that_cannot_be_written_is_a_warning_not_a_failure(
