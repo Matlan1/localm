@@ -1652,6 +1652,34 @@ class _CancelCriteria:
 
 # Shown when audio is attached to a model whose processor has no audio
 # capability.
+class _TextStopCriteria:
+    """Duck-typed transformers StoppingCriteria (see :class:`_CancelCriteria`)
+    that ends generation at the token that completes one of *text_stops* in
+    the reply: the last tokens generated after the *prompt_len* prompt tokens
+    are decoded with *tokenizer*, special tokens kept, and checked on the
+    generation thread at every token. A hit sets *stopped*; a *stopped* set
+    elsewhere (the reply stream's own text check) also ends generation.
+    Returns a torch.BoolTensor of shape (batch_size,)."""
+
+    def __init__(self, tokenizer, text_stops, prompt_len: int,
+                 stopped: threading.Event):
+        self._tokenizer = tokenizer
+        self._stops = tuple(text_stops)
+        self._start = int(prompt_len)
+        self._tail = max(len(stop) for stop in self._stops) + 8
+        self._stopped = stopped
+
+    def __call__(self, input_ids, scores, **kwargs):
+        import torch
+        if not self._stopped.is_set():
+            tail = input_ids[0, self._start:][-self._tail:].tolist()
+            text = self._tokenizer.decode(tail, skip_special_tokens=False)
+            if any(stop in text for stop in self._stops):
+                self._stopped.set()
+        return torch.full((input_ids.shape[0],), self._stopped.is_set(), dtype=torch.bool,
+                          device=input_ids.device)
+
+
 _AUDIO_UNSUPPORTED_MESSAGE = (
     "This model cannot accept audio input, so the attached clip would be "
     "ignored. Load a HuggingFace-format model whose processor exposes a "
@@ -2945,10 +2973,13 @@ class HFWorker:
         criteria = StoppingCriteriaList([finish_observer])
         if stop_ids:
             criteria.append(_StopTokenCriteria(stop_ids))
-        # Set when a text stop ends the reply; generate() then stops within a token.
+        # Set when a text stop ends the reply; generate() stops at the token that completes it.
         text_stopped = threading.Event()
         if text_stops:
-            criteria.append(_CancelCriteria(text_stopped))
+            prompt_ids = inputs.get("input_ids")
+            criteria.append(_TextStopCriteria(
+                tokenizer, text_stops,
+                int(prompt_ids.shape[-1]) if prompt_ids is not None else 0, text_stopped))
 
         gen_kwargs: dict = {
             **inputs,
