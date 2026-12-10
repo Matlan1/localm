@@ -157,7 +157,7 @@ def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) ->
         build, VRAM pressure) writes a trace, and nothing ever prunes them. With
         no filter, an ordinary report about something else entirely ("the model
         gave a wrong answer") would attach whatever freeze happened to be
-        newest, rendered under "## Server hang trace" asserting "the server
+        newest, rendered under "## Server stall" asserting "the server
         froze".
       * A pid alone is not an identity (pids get reused), so an ancient trace
         carrying this run's pid would still slip through; the age bound stops it.
