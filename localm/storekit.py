@@ -250,7 +250,11 @@ def restrict_file_perms_why(path: Path, *, mode: int = 0o600) -> Optional[str]:
 
 def _oem_text(data: bytes) -> str:
     """*data* decoded from the code page a console program writes in: this
-    process's console output code page, or the OEM code page without a console."""
+    process's console output code page, or the OEM code page without a console.
+    Off Windows, the locale's preferred encoding."""
+    if sys.platform != "win32":
+        import locale
+        return data.decode(locale.getpreferredencoding(False), "replace")
     import ctypes
     k32 = ctypes.windll.kernel32
     return data.decode(f"cp{k32.GetConsoleOutputCP() or k32.GetOEMCP()}", "replace")
@@ -260,7 +264,7 @@ def filesystem_name(path: Path) -> Optional[str]:
     """The name of the file system *path* is on (``NTFS``, ``exFAT``, ``ext4``),
     or None when it cannot be told."""
     try:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import ctypes
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             root = ctypes.create_unicode_buffer(1024)
@@ -306,6 +310,8 @@ def is_owner_only(path: Path) -> Optional[bool]:
 
 
 def _windows_owner_only(path: Path) -> Optional[bool]:
+    if sys.platform != "win32":
+        return None
     import ctypes
     from ctypes import wintypes
 
@@ -336,20 +342,22 @@ def _windows_owner_only(path: Path) -> Optional[bool]:
         logger.debug("GetNamedSecurityInfoW(%s) failed: %d", path, rc)
         return None
     try:
-        if not dacl.value:
+        acl = dacl.value
+        if not acl:
             return False
-        count = ctypes.c_ushort.from_address(dacl.value + 4).value
+        count = ctypes.c_ushort.from_address(acl + 4).value
         for i in range(count):
             ace = ctypes.c_void_p()
-            if not advapi32.GetAce(dacl, i, ctypes.byref(ace)):
+            if not advapi32.GetAce(dacl, i, ctypes.byref(ace)) or not ace.value:
                 return None
-            ace_type = ctypes.c_ubyte.from_address(ace.value).value
+            entry = ace.value
+            ace_type = ctypes.c_ubyte.from_address(entry).value
             if ace_type == 1:
                 continue
             if ace_type != 0:
                 return None
             text = wintypes.LPWSTR()
-            if not advapi32.ConvertSidToStringSidW(ace.value + 8, ctypes.byref(text)):
+            if not advapi32.ConvertSidToStringSidW(entry + 8, ctypes.byref(text)):
                 return None
             try:
                 sid = text.value or ""
