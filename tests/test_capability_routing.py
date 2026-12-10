@@ -507,13 +507,26 @@ class TestRoutingOverHTTP:
         from localm.inference.protocol import WAITING_FOR_MODEL_STATUS
         client, engines = server
         real_get_engine = hs.get_engine
+        real_stream_after_prep = hs.stream_after_prep
+        status_sent = asyncio.Event()
 
         async def waiting_get_engine(*args, **kwargs):
             kwargs["on_status"](WAITING_FOR_MODEL_STATUS)
-            await asyncio.sleep(hs.PREP_STATUS_GRACE_S + 0.5)
+            try:
+                await asyncio.wait_for(status_sent.wait(), timeout=10)
+            except TimeoutError:  # the assertion below reports a status that never arrived
+                pass
             return await real_get_engine(*args, **kwargs)
 
+        async def stream_that_reports_the_status(*args, **kwargs):
+            async for line in real_stream_after_prep(*args, **kwargs):
+                yield line
+                if WAITING_FOR_MODEL_STATUS in line:
+                    status_sent.set()
+
+        monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", 0.05)
         monkeypatch.setattr(hs, "get_engine", waiting_get_engine)
+        monkeypatch.setattr(hs, "stream_after_prep", stream_that_reports_the_status)
         body = {"required_capabilities": ["tool_use"]} if routed else {}
         r = _ask(client, stream=True, **body)
         assert WAITING_FOR_MODEL_STATUS in r.text
