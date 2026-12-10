@@ -12,6 +12,7 @@ runner.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -33,6 +34,14 @@ _FAILURE_LINE = re.compile(
 _JS_TEST_NAME = re.compile(r"\.(?:test|spec)\.(?:js|mjs|cjs|jsx|ts|tsx)$")
 
 _MAX_SHOWN = 5
+_MAX_COVERING_PER_FILE = 15
+_MAX_TEST_FILES_SCANNED = 5000
+_MAX_TEST_BYTES = 400_000
+_SKIPPED_DIRS = frozenset({
+    ".git", "node_modules", "__pycache__", ".venv", "venv", "env", "build", "dist",
+    "target", ".localcoder", ".pytest_cache", ".tox", ".mypy_cache"})
+_CODE_SUFFIXES = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js",
+                  ".jsx": "js", ".ts": "js", ".tsx": "js"}
 
 
 def _squash(line: str) -> str:
@@ -74,18 +83,27 @@ def _digest(text: str) -> str:
 class SessionTests:
     """What one run did with its tests; see the module docstring."""
 
-    def __init__(self, cwd: Path):
+    def __init__(self, cwd: Path, written: Optional[Callable[[], list]] = None):
         self.cwd = Path(cwd)
+        self.written = written or (lambda: [])
         self.state: dict[str, str] = {}
         self.passed_digest: dict[str, str] = {}
         self.baseline: dict[str, str] = {}
         self.result: Optional[dict] = None
+        self.uncovered: list[str] = []
 
     def reset(self) -> None:
         self.state.clear()
         self.passed_digest.clear()
         self.baseline.clear()
         self.result = None
+        self.uncovered = []
+
+    def _stamp(self, rel: str) -> str:
+        """A digest of the test file *rel* and of every file this run has written:
+        a pass counts only until one of them changes."""
+        parts = [self._text(rel)] + [self._text(p) for p in sorted(self.written())]
+        return _digest("\\x00".join(parts))
 
     def _text(self, rel: str) -> str:
         try:
@@ -136,7 +154,7 @@ class SessionTests:
             for rel in list(self.state) + sorted(files):
                 if self._covers(rel, files, folders):
                     self.state[rel] = "passed"
-                    self.passed_digest[rel] = _digest(self._text(rel))
+                    self.passed_digest[rel] = self._stamp(rel)
                     if not self._removed(rel):
                         self.baseline.pop(rel, None)
             return
@@ -162,16 +180,19 @@ class SessionTests:
 
     def to_rerun(self, written: list[str]) -> list[str]:
         """The test files to run before the run is done: the test files the run
-        wrote and the ones whose last run failed, except those that passed with
-        the content they have now."""
+        wrote, the ones whose last run failed, and the ones that cover the code
+        files it wrote (``covering_tests``), except those that passed since the
+        last change to any file the run wrote."""
         wanted = {Path(p).as_posix() for p in written if test_file_kind(p)}
         wanted |= {rel for rel, state in self.state.items() if state == "failed"}
+        covering, self.uncovered = covering_tests(self.cwd, written)
+        wanted |= set(covering)
         out = []
         for rel in sorted(wanted):
             if not (self.cwd / rel).is_file():
                 continue
             if (self.state.get(rel) == "passed"
-                    and self.passed_digest.get(rel) == _digest(self._text(rel))):
+                    and self.passed_digest.get(rel) == self._stamp(rel)):
                 continue
             out.append(rel)
         return out
@@ -183,9 +204,95 @@ class SessionTests:
         for rel in outcome.files:
             if outcome.state == "passed":
                 self.state[rel] = "passed"
-                self.passed_digest[rel] = _digest(self._text(rel))
+                self.passed_digest[rel] = self._stamp(rel)
             elif outcome.state == "failed":
                 self.state[rel] = "failed"
+
+
+def _code_files(written: list[str]) -> list[str]:
+    """The written Python and JavaScript/TypeScript files that are not test files."""
+    return sorted({Path(p).as_posix() for p in written
+                   if Path(p).suffix in _CODE_SUFFIXES and not test_file_kind(p)
+                   and Path(p).name != "conftest.py"})
+
+
+def _test_files(cwd: Path) -> list[str]:
+    """Every test file under *cwd* (``test_file_kind``), skipping tool and
+    dependency folders, at most ``_MAX_TEST_FILES_SCANNED`` of them."""
+    found: list[str] = []
+    for root, dirs, names in os.walk(cwd):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIPPED_DIRS)
+        for name in sorted(names):
+            if test_file_kind(name):
+                found.append((Path(root) / name).relative_to(cwd).as_posix())
+                if len(found) >= _MAX_TEST_FILES_SCANNED:
+                    return found
+    return found
+
+
+def _python_patterns(rel: str) -> tuple[re.Pattern, re.Pattern]:
+    """``(name, import)`` patterns of the test files that cover the Python file
+    *rel*: a test named for it, and one that imports or names its module."""
+    path = Path(rel)
+    parts = list(path.with_suffix("").parts)
+    stem = parts[-1]
+    if stem == "__init__" and len(parts) > 1:
+        parts = parts[:-1]
+        stem = parts[-1]
+    dotted = re.escape(".".join(parts))
+    name = re.compile(
+        rf"(?:^|/)(?:test_{re.escape(stem)}(?:_\w+)?|{re.escape(stem)}_test)\.py$")
+    imports = [rf"(?<![\w.]){dotted}\b"]
+    if len(parts) > 1:
+        package = re.escape(".".join(parts[:-1]))
+        imports.append(
+            rf"from\s+{package}\s+import\s+(?:\([^)]*|[^\n(]*)\b{re.escape(stem)}\b")
+    return name, re.compile("|".join(imports))
+
+
+def _js_patterns(rel: str) -> tuple[re.Pattern, re.Pattern]:
+    """The ``(name, import)`` patterns of the test files that cover the
+    JavaScript or TypeScript file *rel*."""
+    stem = re.escape(Path(rel).stem)
+    name = re.compile(rf"(?:^|/){stem}\.(?:test|spec)\.\w+$")
+    imports = re.compile(rf"""(?:from|require\()\s*['"][^'"]*[/.]{stem}(?:\.\w+)?['"]""")
+    return name, imports
+
+
+def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]:
+    """``(tests, uncovered)``: the test files that cover the code files in
+    *written* (a test named for the file, or one that imports its module), at most
+    ``_MAX_COVERING_PER_FILE`` per file with the named ones first, and the written
+    code files no test was found for."""
+    code = _code_files(written)
+    if not code:
+        return [], []
+    candidates = _test_files(cwd)
+    texts: dict[str, str] = {}
+
+    def text_of(rel: str) -> str:
+        if rel not in texts:
+            try:
+                with open(cwd / rel, encoding="utf-8", errors="replace") as handle:
+                    texts[rel] = handle.read(_MAX_TEST_BYTES)
+            except OSError:
+                texts[rel] = ""
+        return texts[rel]
+
+    tests: list[str] = []
+    uncovered: list[str] = []
+    for rel in code:
+        kind = _CODE_SUFFIXES[Path(rel).suffix]
+        name, imports = _python_patterns(rel) if kind == "python" else _js_patterns(rel)
+        same_kind = [t for t in candidates if test_file_kind(t) == kind]
+        named = [t for t in same_kind if name.search(t)]
+        imported = [t for t in same_kind if t not in named and imports.search(text_of(t))]
+        mine = (named + imported)[:_MAX_COVERING_PER_FILE]
+        if mine:
+            tests += [t for t in mine if t not in tests]
+        else:
+            uncovered.append(rel)
+    return tests, uncovered
 
 
 @dataclass

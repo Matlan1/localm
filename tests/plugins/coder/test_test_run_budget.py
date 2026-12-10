@@ -72,6 +72,18 @@ def test_a_silent_test_run_says_which_limit_stopped_it(monkeypatch, tmp_path):
     assert "3 passed" in result.output
 
 
+def test_an_idle_cut_is_a_tool_limit_and_not_a_test_failure(monkeypatch, tmp_path):
+    from localm.plugins.coder.agent.execution import read_test_run
+    cut = SubprocessResult(ok=False, timed_out=True, idle_timed_out=True)
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: cut)
+    for result in (shell.tool_run_shell(tmp_path, "pytest -q"),
+                   shell.tool_run_tests(tmp_path, runner="pytest")):
+        assert "not a test failure" in result.output
+        assert "says nothing about your change" in result.output
+    shell_run = shell.tool_run_shell(tmp_path, "pytest -q")
+    assert read_test_run("run_shell", "pytest -q", shell_run)["state"] == "did not finish"
+
+
 def test_the_default_cut_of_a_quick_command_names_the_default(monkeypatch, tmp_path):
     cut = SubprocessResult(ok=False, timed_out=True)
     monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: cut)
@@ -139,3 +151,29 @@ def test_run_tests_on_a_python_file_uses_pytest_in_a_project_with_a_js_suite(tmp
     assert "npm" not in result.output.split("</runner>")[0]
     assert result.ok is True
     assert "1 passed" in result.output
+
+
+def _python_project_with_a_js_suite(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"test": "node nothing.js"}}', encoding="utf-8")
+    (tmp_path / "mod.py").write_text("def value():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "test_mod.py").write_text(
+        "import mod\ndef test_value():\n    assert mod.value() == 1\n", encoding="utf-8")
+    js_first = ("js", [sys.executable, "-c", "raise SystemExit(7)"])
+    monkeypatch.setattr(shell, "_detect_test", lambda cwd: js_first)
+
+
+def test_run_tests_with_no_path_runs_the_language_of_the_changed_files(tmp_path, monkeypatch):
+    _python_project_with_a_js_suite(tmp_path, monkeypatch)
+    result = shell.tool_run_tests(tmp_path, _changed=["mod.py"])
+    assert result.ok is True
+    assert "1 passed" in result.output
+
+
+@pytest.mark.parametrize("changed", [[], ["mod.py", "app.js"], ["notes.md"]])
+def test_run_tests_with_no_path_keeps_the_projects_own_choice_otherwise(
+        tmp_path, monkeypatch, changed):
+    _python_project_with_a_js_suite(tmp_path, monkeypatch)
+    result = shell.tool_run_tests(tmp_path, _changed=changed)
+    assert result.ok is False
+    assert "exit 7" in result.output

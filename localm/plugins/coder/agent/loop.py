@@ -3083,6 +3083,8 @@ class _LoopMixin:
                 parts.append(f"session tests not run: {names}")
             if result["unrun"]:
                 parts.append("no runner for: " + ", ".join(result["unrun"]))
+        if tests.uncovered:
+            parts.append("no test found for: " + ", ".join(tests.uncovered))
         for rel, removed in tests.weakened().items():
             shown = "; ".join(removed[:3])
             parts.append(f"assertions removed from {rel} after it failed: {shown}")

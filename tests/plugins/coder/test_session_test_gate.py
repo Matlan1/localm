@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from localm.plugins.coder.session_tests import removed_assertions
+from localm.plugins.coder.session_tests import covering_tests, removed_assertions
 
 _PY = Path(sys.executable).as_posix()
 
@@ -185,3 +185,86 @@ def test_fixing_the_code_and_not_the_test_is_not_refused(tmp_path):
 ])
 def test_removed_assertions(before, after, removed):
     assert removed_assertions(before, after) == removed
+
+
+_PASSING_MOD = "def value():\n    return 1\n"
+_BROKEN_MOD = "def value():\n    return 2\n"
+
+
+def _covered_project(tmp_path: Path) -> None:
+    (tmp_path / "mod.py").write_text(_PASSING_MOD, encoding="utf-8")
+    (tmp_path / "test_mod.py").write_text(_COUNTING_TEST, encoding="utf-8")
+
+
+def test_the_tests_that_cover_a_changed_file_must_pass_before_done(tmp_path):
+    _covered_project(tmp_path)
+    result, used = _run(_make_agent(tmp_path), "change value()", [
+        _call("write_file", path="mod.py", content=_BROKEN_MOD),
+        "Done.",
+        _call("write_file", path="mod.py", content=_PASSING_MOD),
+    ])
+    assert used == 4
+    assert _runs(tmp_path) == 2
+    assert "FAILED" not in result
+
+
+def test_a_covering_test_that_passed_after_the_last_change_is_not_run_again(tmp_path):
+    _covered_project(tmp_path)
+    _run(_make_agent(tmp_path), "change value()", [
+        _call("write_file", path="mod.py", content=_PASSING_MOD + "\n"),
+        _call("run_shell", command=_pytest("test_mod.py")),
+    ])
+    assert _runs(tmp_path) == 1
+
+
+def test_a_change_after_a_passing_run_makes_the_covering_test_run_again(tmp_path):
+    _covered_project(tmp_path)
+    _run(_make_agent(tmp_path), "change value()", [
+        _call("write_file", path="mod.py", content=_PASSING_MOD + "\n"),
+        _call("run_shell", command=_pytest("test_mod.py")),
+        _call("write_file", path="mod.py", content=_PASSING_MOD + "\n\n"),
+    ])
+    assert _runs(tmp_path) == 2
+
+
+def test_a_changed_file_no_test_covers_is_named_in_the_record(tmp_path):
+    result, _ = _run(_make_agent(tmp_path), "add a helper", [
+        _call("write_file", path="lonely.py", content="x = 1\n"),
+    ])
+    assert "no test found for: lonely.py" in result
+
+
+def test_run_tests_with_no_path_in_a_project_of_two_languages_runs_the_changed_one(
+        tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import shell
+    (tmp_path / "package.json").write_text(
+        '{"scripts": {"test": "node nothing.js"}}', encoding="utf-8")
+    _covered_project(tmp_path)
+    monkeypatch.setattr(shell, "_detect_test", lambda cwd: (
+        "js", [sys.executable, "-c", "raise SystemExit(7)"]))
+    agent = _make_agent(tmp_path)
+    _run(agent, "change value()", [
+        _call("write_file", path="mod.py", content=_PASSING_MOD + "\n"),
+        _call("run_tests"),
+    ])
+    assert agent._last_test_run == {"state": "passed", "detail": ""}
+
+
+def test_covering_tests_by_name_and_by_import(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "lonely.py").write_text("", encoding="utf-8")
+    for name, text in {
+        "test_mod.py": "",
+        "test_by_import.py": "from pkg.mod import x\n",
+        "test_by_package.py": "from pkg import (\n    other,\n    mod,\n)\n",
+        "test_unrelated.py": "import pkg.module\n",
+    }.items():
+        (tmp_path / "tests" / name).write_text(text, encoding="utf-8")
+    tests, uncovered = covering_tests(tmp_path, ["pkg/mod.py", "lonely.py", "tests/test_mod.py"])
+    assert tests[0] == "tests/test_mod.py"
+    assert sorted(tests) == [
+        "tests/test_by_import.py", "tests/test_by_package.py", "tests/test_mod.py"]
+    assert "tests/test_unrelated.py" not in tests
+    assert uncovered == ["lonely.py"]

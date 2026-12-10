@@ -322,6 +322,8 @@ class _ExecutionMixin:
         restricted: bool
         _session_tests: Any
         language_context: Any
+        def _written_files(self, captured: bool = False,
+                           keep_gone: bool = False) -> list[dict]: ...
         _undo_stack: list
         @property
         def stop_pending(self) -> bool: ...
@@ -1602,6 +1604,10 @@ class _ExecutionMixin:
         # process rather than waiting out its timeout.
         if call.name in _CANCELLABLE_SUBPROCESS_TOOLS:
             args["_cancel"] = self._cancel_check
+        # run_tests picks the runner of the language this run changed. Injected
+        # after the copy, so a model-supplied "_changed" cannot win.
+        if call.name == "run_tests":
+            args["_changed"] = [f["path"] for f in self._written_files()]
 
         # Timed around the invocation ONLY, not the bookkeeping below, so this is
         # how long the tool took - the number the GUI shows next to the card.

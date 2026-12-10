@@ -451,7 +451,8 @@ class Agent(
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).
         from ..session_tests import SessionTests
-        self._session_tests = SessionTests(self.cwd)
+        self._session_tests = SessionTests(
+            self.cwd, written=lambda: [f["path"] for f in self._written_files()])
         # Session-level: True once ANY run this session failed. The close-time
         # episodic reflection (session.py) needs the session-wide answer and
         # reads this one, so _last_run_ok being per-run does not narrow "did this
