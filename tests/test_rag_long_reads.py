@@ -52,10 +52,25 @@ def test_a_big_audio_file_is_transcribed_in_pieces_without_being_read_whole(
         return real_read_bytes(self)
 
     monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    import builtins
+
+    def bounded_open(path, mode="r", *a, **k):
+        fh = builtins.open(path, mode, *a, **k)
+        if Path(path).name == "lecture.flac":
+            real_read = fh.read
+
+            def read(n=-1):
+                if n is None or n < 0 or n > 4 << 20:
+                    pytest.fail(f"the audio file was read {n} bytes at once")
+                return real_read(n)
+            fh.read = read
+        return fh
+
+    monkeypatch.setattr(indexing, "open", bounded_open, raising=False)
 
     def pieces(source, seconds=audio_split.PIECE_SECONDS):
         assert isinstance(source, Path)
-        with open(source, "rb") as fh:
+        with bounded_open(source, "rb") as fh:
             for n in range(3):
                 block = fh.read(1 << 20)
                 yield block, float(n * seconds), 3.0 * seconds
