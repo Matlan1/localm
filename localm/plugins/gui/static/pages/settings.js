@@ -1507,6 +1507,12 @@ function filterTextOf(root, skipFields, parts = []) {
   return parts;
 }
 
+/** The search terms of the current query, lowercased; empty for a query of
+ *  nothing but whitespace, which shows the grouped view. */
+function settingsFilterTerms() {
+  return _settingsFilterQuery.toLowerCase().split(/\s+/).filter(Boolean);
+}
+
 /** Every term must appear (AND), case-insensitively, so "gpu split" narrows. */
 function filterMatches(text, terms) {
   const hay = text.toLowerCase();
@@ -1524,7 +1530,7 @@ export function applySettingsFilter() {
   const content = $("settings-content");
   if (!content) return;
   const note = $("settings-filter-empty");
-  const terms = _settingsFilterQuery.toLowerCase().split(/\s+/).filter(Boolean);
+  const terms = settingsFilterTerms();
 
   if (!terms.length) {
     for (const n of content.querySelectorAll(".filter-hidden")) n.classList.remove("filter-hidden");
@@ -1583,7 +1589,7 @@ export function showSettingsGroup(groupId) {
   // While a search is live the page shows matches from every group at once. An
   // async rebuild (the owner-only keys panel resolving, a post-save re-render)
   // must not yank the user back to a single group mid-search.
-  if (_settingsFilterQuery) { applySettingsFilter(); return; }
+  if (settingsFilterTerms().length) { applySettingsFilter(); return; }
   for (const sec of content.querySelectorAll(".settings-section")) {
     sec.classList.toggle("active", sectionTopGroup(sec) === groupId);
   }

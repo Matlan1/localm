@@ -387,7 +387,7 @@ class TestEmbedderParentPreflight:
                             lambda: {"embedding_model": "e.gguf",
                                      "n_gpu_layers": 0, "net_mode": "off"})
         monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                            lambda *, allow_download=None: path)
+                            lambda *, allow_download=None, spec=None: path)
         monkeypatch.setattr(emb, "_maybe_swap_for_embedder", lambda *a, **k: None)
         monkeypatch.setattr(emb, "_choose_embedder_gpu_layers",
                             lambda *a, **k: (0, None))

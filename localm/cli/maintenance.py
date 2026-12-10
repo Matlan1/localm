@@ -124,7 +124,12 @@ def setup_embeddings(model, yes=False):
     of lexical. Respects net_mode=off (a hard kill switch). A freshly downloaded
     known model is also synced into the Model Manager registry (type "embedding")
     so it shows up in `localm list` / the GUI Models page; this sync is best-effort
-    and never touches an already-registered or user-pointed model."""
+    and never touches an already-registered or user-pointed model.
+
+    Before anything is written, the model is loaded on the CPU and embeds a test
+    string (``probe_embedding_model``). A model that cannot is reported with the
+    reason and the command exits 1; with ``--model`` the configured embedding
+    model then stays as it was."""
     from pathlib import Path
 
     from rich.markup import escape
@@ -132,19 +137,22 @@ def setup_embeddings(model, yes=False):
     from ..config import load_config, update_config
     from ..inference.embedder import (DEFAULT_EMBEDDING_MODEL,
                                       KNOWN_EMBEDDING_MODELS,
-                                      embedding_model_refusal,
+                                      EmbeddingProbeFailed,
+                                      embedding_model_refusal, last_error,
+                                      probe_embedding_model,
                                       resolve_embedding_model_path)
     # Whether the ready banner below prints its "existing collections stay
     # lexical" reminder. See
     # TestSetupEmbeddingsPreSwitchConfirm.test_switch_to_model_matching_existing_collection_skips_reembed_note.
     reembed_hint = True
+    current = str(load_config().get("embedding_model") or "")
+    switching = bool(model) and model != current
     if model:
         refusal = embedding_model_refusal(model)
         if refusal:
             console.print(f"[red]Not switching the embedding model:[/red] {escape(refusal)}")
             sys.exit(1)
-        current = str(load_config().get("embedding_model") or "")
-        if model != current:
+        if switching:
             # The third writer of embedding_model, alongside the RAG picker
             # (POST /api/rag/embedding) and PATCH /v1/config. Like those two, it
             # warns what the switch is about to invalidate BEFORE it happens.
@@ -178,16 +186,32 @@ def setup_embeddings(model, yes=False):
                         raise click.Abort()
             else:
                 reembed_hint = bool(lexical_only_collection_names())
-        update_config(lambda c: c.update({"embedding_model": model}))
-    name = str(load_config().get("embedding_model") or DEFAULT_EMBEDDING_MODEL)
+    name = (model or current or DEFAULT_EMBEDDING_MODEL).strip()
+    kept = (f" The embedding model stays {escape(current or DEFAULT_EMBEDDING_MODEL)}."
+            if switching else "")
     console.print(f"Installing embedding model: [bold cyan]{escape(name)}[/bold cyan]")
-    path = resolve_embedding_model_path(allow_download=True)
+    path = resolve_embedding_model_path(allow_download=True, spec=name)
     if not path:
+        why = last_error()
         console.print(
-            "[red]Could not install the embedding model.[/red] It must be a known "
-            f"key {tuple(KNOWN_EMBEDDING_MODELS)}, a registered model, or a GGUF "
-            "path, and network must be enabled (net_mode is not 'off').")
+            "[red]Could not install the embedding model.[/red] "
+            + (f"{escape(why)} " if why else "")
+            + f"It must be a known key {tuple(KNOWN_EMBEDDING_MODELS)}, a registered "
+            "model, or a GGUF path, and network must be enabled (net_mode is not "
+            f"'off').{kept}")
         sys.exit(1)
+    console.print("Loading it and embedding a test string ...")
+    from ..debuglog import native_console_paused
+    try:
+        with native_console_paused():
+            dim = probe_embedding_model(path)
+    except EmbeddingProbeFailed as e:
+        console.print(
+            f"[red]{escape(name)} cannot be used as the embedding model:[/red] "
+            f"{escape(str(e))}.{kept}")
+        sys.exit(1)
+    if switching:
+        update_config(lambda c: c.update({"embedding_model": model}))
 
     synced_note = ""
     try:
@@ -268,10 +292,13 @@ def setup_embeddings(model, yes=False):
         "`localm rag reembed <name>` for each (works from the chunk text already "
         "stored, no original files needed), or click 're-embed' on the Knowledge "
         "page.") if reembed_hint else ""
+    server_note = ("\nA running localm server switches to it with its next embedding."
+                   if switching else "")
     console.print(
-        f"[green]Embedding model ready:[/green] {escape(str(path))}{synced_note}{mem_note}\n"
+        f"[green]Embedding model ready:[/green] {escape(str(path))} ({dim}-dim)"
+        f"{synced_note}{mem_note}\n"
         "New memory items are embedded as they are written."
-        f"{reembed_note}")
+        f"{reembed_note}{server_note}")
 
 
 @main.command("make-launcher")
