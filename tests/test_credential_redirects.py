@@ -158,8 +158,9 @@ def test_send_drops_every_credential_on_a_cross_host_redirect(monkeypatch, extra
     set_config(monkeypatch, lambda: {})
     fake = _Scripted([(302, "http://b.example/y"), (200, None)])
     monkeypatch.setattr(requests, "request", fake)
-    http_ssl.send("GET", "http://a.example/x", generic=True, timeout=5,
-                  headers={"Accept": "application/json"}, **extra)
+    kw = dict(extra)
+    kw["headers"] = {"Accept": "application/json", **kw.get("headers", {})}
+    http_ssl.send("GET", "http://a.example/x", generic=True, timeout=5, **kw)
     first, second = fake.calls[0][2], fake.calls[1][2]
     assert not gone(first)
     assert gone(second)
