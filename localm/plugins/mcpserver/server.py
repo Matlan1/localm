@@ -1483,8 +1483,11 @@ class MCPStdioServer:
             params = msg.get("params", {}) or {}
             if not isinstance(params, dict):
                 return self._error(mid, -32602, "Invalid params: expected a JSON object")
-            name = params.get("name", "")
-            spec = self.tools.get(name) if isinstance(name, str) else None
+            name = params.get("name")
+            if not isinstance(name, str):
+                return self._error(mid, -32602, "Invalid params: 'name' must be a string "
+                                                f"naming a tool, not {_json_type(name)}")
+            spec = self.tools.get(name)
             if spec is None:
                 return self._error(mid, -32602, f"Unknown tool: {name}")
             arguments = params.get("arguments")
@@ -1642,11 +1645,16 @@ class MCPStdioServer:
     RUNS_OFF_THREAD = frozenset({"run_coder_task"})
 
     def _runs_off_thread(self, msg) -> bool:
-        """Whether *msg* is a ``tools/call`` of a tool in ``RUNS_OFF_THREAD``."""
+        """Whether *msg* is a ``tools/call`` of a tool in ``RUNS_OFF_THREAD``.
+        A tool name that is not a string is never one; :meth:`handle` answers it
+        Invalid params. Never raises."""
         if not isinstance(msg, dict) or msg.get("method") != "tools/call":
             return False
         params = msg.get("params")
-        return isinstance(params, dict) and params.get("name") in self.RUNS_OFF_THREAD
+        if not isinstance(params, dict):
+            return False
+        name = params.get("name")
+        return isinstance(name, str) and name in self.RUNS_OFF_THREAD
 
     def _handle_and_reply(self, msg: dict) -> None:
         """Handle *msg* and write its reply. Never raises."""

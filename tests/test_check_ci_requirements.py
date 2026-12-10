@@ -173,11 +173,18 @@ def test_main_exits_1_on_an_advisory_and_2_when_the_lookup_cannot_run(monkeypatc
     assert mod.main(["--only", "advisories"]) == 2
 
 
-def test_the_workflow_runs_the_script_on_a_schedule_never_on_pull_request():
+def test_the_workflow_runs_the_script_on_a_schedule_and_on_a_pull_request_that_edits_a_set():
     doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     triggers = doc.get(True, doc.get("on"))
-    assert {"schedule", "workflow_dispatch", "push"} <= set(triggers)
-    assert "pull_request" not in triggers
+    assert {"schedule", "workflow_dispatch", "push", "pull_request"} <= set(triggers)
+    # A pull request runs only when it changes a set, the check or this workflow, never
+    # for a lock or dependency change alone, and compares drift only (no advisory lookup).
+    assert set(triggers["pull_request"]["paths"]) == {
+        ".github/requirements/**", "scripts/check_ci_requirements.py",
+        ".github/workflows/requirements-currency.yml"}
+    run = next(s["run"] for s in doc["jobs"]["committed-sets"]["steps"]
+               if "check_ci_requirements.py" in s.get("run", ""))
+    assert 'if [ "$EVENT_NAME" = "pull_request" ]' in run and "--only drift" in run
     assert doc["permissions"] == {"contents": "read"}
     runs = "\n".join(s.get("run", "") for s in doc["jobs"]["committed-sets"]["steps"])
     assert "scripts/check_ci_requirements.py" in runs
