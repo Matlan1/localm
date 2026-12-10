@@ -46,7 +46,6 @@ def _functions(tree):
 def _imported(tree, module_name):
     """Names a module imports from another localm module: name -> module."""
     out = {}
-    package = module_name.rsplit(".", 1)[0]
     for n in ast.walk(tree):
         if isinstance(n, ast.ImportFrom):
             if n.level:
