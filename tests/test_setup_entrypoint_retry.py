@@ -21,12 +21,13 @@ Also covers localm.sh's own diagnosis of this failure mode: it must not report
 from __future__ import annotations
 
 import os
-import shutil
 import stat
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests._bash import bash_env, find_bash
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_SH = ROOT / "setup.sh"
@@ -34,7 +35,7 @@ LOCALM_SH = ROOT / "localm.sh"
 
 
 def _bash() -> str | None:
-    return shutil.which("bash")
+    return find_bash()
 
 
 pytestmark = pytest.mark.skipif(_bash() is None, reason="no bash on PATH")
@@ -121,6 +122,7 @@ def _run_install_block(tmp_path: Path, *, call_specs: dict[int, tuple[int, bool]
     )
     env = dict(os.environ)
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env = bash_env(env)
     for n, (rc, creates) in call_specs.items():
         env[f"STUB_RC_{n}"] = str(rc)
         env[f"STUB_CREATE_{n}"] = "1" if creates else "0"
@@ -289,6 +291,7 @@ def _run_provision_block(tmp_path: Path, *, localm_bin_ok: bool, backend: str,
     )
     env = dict(os.environ)
     env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+    env = bash_env(env)
     return subprocess.run([_bash(), "-c", script], capture_output=True, text=True,
                           env=env, cwd=str(tmp_path), timeout=15)
 
@@ -377,7 +380,8 @@ def _run_localm_sh(tmp_path: Path, *, venv_python: bool, venv_localm: bool,
     script_copy.write_text(LOCALM_SH.read_text(encoding="utf-8"), encoding="utf-8")
     script_copy.chmod(script_copy.stat().st_mode | stat.S_IEXEC)
     args = [_bash(), str(script_copy), *(localm_args or [])]
-    return subprocess.run(args, capture_output=True, text=True, cwd=str(tmp_path), timeout=15)
+    return subprocess.run(args, capture_output=True, text=True, cwd=str(tmp_path), timeout=15,
+                          env=bash_env())
 
 
 def test_localm_sh_reports_no_venv_when_venv_truly_absent(tmp_path):

@@ -286,6 +286,21 @@ class TestReconciliation:
         assert snap[0]["label"] == "Pull tiny/model.gguf"
         assert snap[0]["cancellable"] is False
 
+    def test_a_rebuilt_job_resumes_from_its_first_event(self, store_root):
+        """A rebuilt job numbers its events from 1 again, so a reader resuming
+        with a number from before the restart still gets its note and its end."""
+        import asyncio
+        _write_record(store_root, pid=DEAD_PID, rows=[_row()])
+        job = J.JobManager().get("aaaaaaaaaaaa")
+        assert job.renumbered is True
+
+        async def preload():
+            q = job.subscribe_numbered(after=2)
+            return [q.get_nowait() for _ in range(q.qsize())]
+
+        items = asyncio.run(preload())
+        assert [(seq, e["type"]) for seq, e in items] == [(1, "line"), (2, "end")]
+
     def test_interrupted_is_not_failed(self, store_root):
         """A row from a dead writer is reported as "interrupted", never as
         "failed"."""

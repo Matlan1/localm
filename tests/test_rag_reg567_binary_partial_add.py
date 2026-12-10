@@ -91,7 +91,7 @@ class TestMixedBatchIndexesTheGoodFiles:
     def _coll(self, tmp_path):
         return Collection("kb", base=tmp_path / "rag").create()
 
-    def test_mixed_batch_indexes_text_and_reports_binary_as_failed(self, tmp_path):
+    def test_mixed_batch_indexes_text_and_reports_binary_as_skipped(self, tmp_path):
         good = tmp_path / "notes.txt"
         good.write_text("the quick brown fox jumps over the lazy dog",
                         encoding="utf-8")
@@ -103,9 +103,10 @@ class TestMixedBatchIndexesTheGoodFiles:
         result = coll.add_paths([good, binary], policy=policy)
 
         assert result["added"] == 1, "the good file must still index"
-        failed_paths = [f["path"] for f in result["failed"]]
-        assert str(binary.resolve()) in failed_paths, \
+        skipped_paths = [f["path"] for f in result["not_indexed"]]
+        assert str(binary.resolve()) in skipped_paths, \
             "the binary must be reported, not silently dropped"
+        assert result["failed"] == []
         assert result["chunks"] > 0
 
     def test_the_binary_failure_says_why(self, tmp_path):
@@ -115,9 +116,11 @@ class TestMixedBatchIndexesTheGoodFiles:
         result = coll.add_paths(
             [binary], policy={"mode": "blacklist", "denied": [], "allowed": []})
         assert result["added"] == 0
-        assert len(result["failed"]) == 1
+        assert result["failed"] == []
         # A reason the user can act on, not a silent skip.
-        assert "no extractable text" in result["failed"][0]["error"]
+        assert result["not_indexed"] == [{
+            "path": str(binary.resolve()),
+            "reason": "binary or unsupported format (.mp4)"}]
 
     def test_a_named_model_weight_is_refused_without_being_read(self, tmp_path):
         """The rag-blacklist-model-files perf guard: reject BEFORE read_bytes, so
@@ -144,7 +147,7 @@ class TestMixedBatchIndexesTheGoodFiles:
             pathlib.Path.read_bytes = orig
 
         assert result["added"] == 0
-        assert len(result["failed"]) == 1
+        assert len(result["not_indexed"]) == 1
         assert str(weights.resolve()) not in read_calls, \
             "the weight file must be refused BEFORE its bytes are read"
 

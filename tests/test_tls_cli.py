@@ -26,6 +26,27 @@ def test_network_bind_generates_cert():
     assert os.path.isfile(cert) and os.path.isfile(key)
 
 
+def test_a_damaged_ca_refuses_the_network_bind_and_says_how_to_recover(capsys):
+    """The serve path exits 2 with the CA message on the console, and the
+    damaged file is still there."""
+    from localm import tls
+    from localm.cli._core import _setup_tls_or_exit
+    from localm.config import home_dir
+    _resolve_tls("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+    home = home_dir()
+    tls._leaf_cert_path(home).unlink()
+    tls.ca_cert_path(home).write_text("not a certificate", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as info:
+        _setup_tls_or_exit("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+
+    assert info.value.code == 2
+    out = " ".join(capsys.readouterr().out.split())
+    assert "the local CA in" in out and "is damaged" in out
+    assert "Restore ca.crt and ca.key from a backup" in out
+    assert tls.ca_cert_path(home).read_text(encoding="utf-8") == "not a certificate"
+
+
 def test_no_tls_forces_plain_http_even_on_network_bind():
     assert _resolve_tls("0.0.0.0", no_tls=True, tls_cert=None, tls_key=None) == (None, None)
 
@@ -115,3 +136,37 @@ def test_ca_endpoint_serves_cert_unauthenticated():
     assert b"BEGIN CERTIFICATE" in r.content
     # It is exactly the CA cert (a public artifact - carries no secret).
     assert r.content == tls.ca_cert_path(home_dir()).read_bytes()
+
+
+def _regenerate(args, home):
+    from click.testing import CliRunner
+    from localm.cli import main
+    return CliRunner().invoke(main, ["tls", "regenerate-ca", *args], input="")
+
+
+def test_regenerate_ca_asks_first_and_changes_nothing_without_a_yes():
+    from localm import tls
+    from localm.config import home_dir
+    _resolve_tls("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+    before = tls.ca_cert_path(home_dir()).read_bytes()
+
+    r = _regenerate([], home_dir())
+
+    assert r.exit_code == 1, r.output
+    assert "must trust the new one" in r.output
+    assert tls.ca_cert_path(home_dir()).read_bytes() == before
+
+
+def test_regenerate_ca_with_yes_makes_a_new_ca_and_says_where_the_old_one_is():
+    from localm import tls
+    from localm.config import home_dir
+    _resolve_tls("0.0.0.0", no_tls=False, tls_cert=None, tls_key=None)
+    before = tls.ca_cert_path(home_dir()).read_bytes()
+
+    r = _regenerate(["--yes"], home_dir())
+
+    assert r.exit_code == 0, r.output
+    assert tls.ca_cert_path(home_dir()).read_bytes() != before
+    (kept,) = tls.tls_dir(home_dir()).glob("old-ca-*")
+    assert (kept / "ca.crt").read_bytes() == before
+    assert "The old CA is in" in " ".join(r.output.split())

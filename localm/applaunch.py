@@ -399,7 +399,8 @@ def bare_start_command() -> tuple:
     env = dict(os.environ)
     if not env.get("LOCALM_DEBUG") and _owns_console():
         env.setdefault("LOCALM_OWN_CONSOLE", "1")
-    return [sys.executable, "-m", "localm", "gui"], env
+    from localm import selfcmd
+    return selfcmd.argv("gui"), env
 
 
 def start_gui_from_bare_exe(run=None, exit_now=None) -> None:

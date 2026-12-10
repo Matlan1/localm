@@ -247,6 +247,18 @@ def test_setup_with_deps_flag(env, monkeypatch):
     assert calls == [["fakeextra"]]
 
 
+def test_setup_fails_when_a_dependency_install_fails(env, monkeypatch):
+    _fake_catalog(monkeypatch)
+    _all_missing(monkeypatch)
+    calls = _record_installs(monkeypatch, ok=False, error="no network")
+    r = CliRunner().invoke(
+        env.main, ["plugin", "setup", "--plugins", "withdeps,plain", "--with-deps"])
+    assert calls == [["fakeextra"]]
+    assert "Dependency install failed for withdeps" in r.output
+    assert "Not finished:" in r.output and "withdeps" in r.output.split("Not finished:")[1]
+    assert r.exit_code == 1, r.output
+
+
 def test_setup_no_deps_flag_notes_pending(env, monkeypatch):
     _fake_catalog(monkeypatch)
     _all_missing(monkeypatch)

@@ -4,6 +4,7 @@ the total) to the caller instead of drawing a bar on the server console."""
 
 from __future__ import annotations
 
+import io
 import logging
 
 import pytest
@@ -81,7 +82,7 @@ class TestDownloadKnown:
         assert lines and lines[0].startswith("Downloading the embedding model bge: ")
         assert "of 3 MB" in lines[0]
 
-    def test_without_a_callback_no_reporter_is_used(self, tmp_path, monkeypatch, allow):
+    def test_without_a_callback_the_download_draws_no_bar(self, tmp_path, monkeypatch, allow):
         seen = {}
 
         def _download(repo, filename, local_dir=None, endpoint=None, **kw):
@@ -94,7 +95,11 @@ class TestDownloadKnown:
         monkeypatch.setattr("huggingface_hub.hf_hub_download", _download)
         embedder._download_known("bge", "org/repo", "model.gguf",
                                  tmp_path / "model.gguf", True)
-        assert "tqdm_class" not in seen
+        buf = io.StringIO()
+        bar = seen["tqdm_class"](total=100, unit="B", disable=False, file=buf, mininterval=0)
+        bar.update(50)
+        bar.close()
+        assert buf.getvalue() == ""
 
 
 class TestWillDownloadOnFirstUse:
@@ -214,7 +219,7 @@ class TestGetEmbedderForwardsProgress:
         set_config(monkeypatch, lambda: {"embedding_model": "bge-small-en-v1.5",
                                      "net_mode": "allow"})
 
-        def _resolve(*, allow_download=None, on_progress=None):
+        def _resolve(*, allow_download=None, on_progress=None, spec=None):
             if allow_download is False:
                 return None
             on_progress("Downloading the embedding model bge: 1 of 24 MB (4%)...")

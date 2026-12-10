@@ -99,8 +99,8 @@ class _LoggedSim(_SimContext):
         super().__init__(**kw)
         self._log = log
 
-    def decode(self, entries):
-        rc = super().decode(entries)
+    def decode(self, entries, stop=None):
+        rc = super().decode(entries, stop)
         self._log.append(("slot", sorted({e[2] for e in entries}),
                           [(e[0], e[1]) for e in entries]))
         return rc

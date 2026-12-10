@@ -113,6 +113,13 @@ def is_credential_set(key: str) -> bool:
 
 
 def get_hf_token() -> Optional[str]:
+    """The Hugging Face token (the saved one, else ``HF_TOKEN``), or None.
+
+    Side effect: installs localm's wording for the Hub server's warnings
+    (:func:`localm.hf_output.use_localm_hub_notices`). Every Hugging Face request
+    localm makes calls this first."""
+    from localm.hf_output import use_localm_hub_notices
+    use_localm_hub_notices()
     return get_credential("hf_token")
 
 

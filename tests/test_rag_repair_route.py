@@ -289,3 +289,24 @@ class TestRepairSkipsASourceTheHardFloorNowRefuses:
             log_text = "\n".join(
                 e.get("text", "") for e in job._history if e.get("type") == "line")
             assert "no document source that may be re-indexed" in log_text, log_text
+
+
+def test_a_source_that_is_now_empty_is_reported_as_skipped(repair_app):
+    app, home = repair_app
+    with TestClient(app) as c:
+        c.post("/api/rag/collections", json={"name": "kb"})
+        good = home / "good.txt"
+        good.write_text("alpha beta gamma about turbines", encoding="utf-8")
+        emptied = home / "emptied.txt"
+        emptied.write_text("delta epsilon about generators", encoding="utf-8")
+        Collection("kb").add_paths([good, emptied])
+        emptied.write_bytes(b"")
+
+        r = c.post("/api/rag/collections/kb/repair", json={})
+        assert r.status_code == 200, r.text
+        job = _await_job(app, r.json()["job_id"])
+        assert job.status == "done", f"job ended {job.status}"
+        lines = [e.get("text", "") for e in job._history if e.get("type") == "line"]
+        assert "  skipped, nothing to index (1):" in lines, lines
+        assert "    1 empty file" in lines, lines
+        assert not any(ln.startswith("  failed:") for ln in lines), lines

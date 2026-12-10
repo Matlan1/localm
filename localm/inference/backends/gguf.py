@@ -172,6 +172,27 @@ def vram_report_after_return():
         _vram_report_deferral.on = previous
 
 
+
+_no_adapter_said = False
+
+
+def _say_no_adapter_name(total) -> None:
+    """Log at INFO, once per process, that no single Windows graphics adapter
+    matches the GPU a load runs on (*total* bytes of VRAM, None when
+    unreadable), so a margin learned below its video memory budget is neither
+    kept in vram_margins.json nor recalled at a later load."""
+    global _no_adapter_said
+    if _no_adapter_said:
+        return
+    _no_adapter_said = True
+    from localm.debuglog import logger as _dbg
+    reason = ("its total video memory could not be read" if total is None else
+              f"no single Windows graphics adapter matches its {total / 1024 ** 3:.1f} GB "
+              "of video memory")
+    _dbg.info("gguf: the GPU this model runs on could not be named (%s), so a margin "
+              "learned below its Windows video memory budget is not kept across restarts "
+              "and none is recalled", reason)
+
 class GgufBackend(VramSizingMixin, BaseBackend):
     """
     Inference backend for GGUF model files.
@@ -232,6 +253,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         parallel_slots: ParallelSetting = 1,
         kv_cache_type: str = "f16",
         ctx_reserve: int = 0,
+        moe_cpu_floor: int = 0,
+        vram_margin: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
         self.mmproj_path = mmproj_path   # multimodal projection GGUF
@@ -276,6 +299,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.ctx_auto = ctx_auto         # derive n_ctx_max from free VRAM/RAM at load
         # Context window the load keeps usable (VramSizingMixin._ctx_reserve_tokens).
         self.ctx_reserve = max(0, int(ctx_reserve or 0))
+        # The fewest layers whose routed experts a load that chooses its own
+        # n_cpu_moe keeps in system RAM (VramSizingMixin._apply_moe_cpu_floor).
+        self.moe_cpu_floor = max(0, int(moe_cpu_floor or 0))
         # Auto-size how many layers go on the GPU from free VRAM at load, only
         # when n_gpu_layers is left at its everything default. An explicit -g is
         # never overridden.
@@ -290,6 +316,21 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # {"n_ctx", "kv_in_vram"} of the worker's live context, from the load
         # report and each reply's done envelope. None before a load reports it.
         self.live_context: Optional[dict] = None
+        # The largest margin below its video memory budget a worker of this
+        # backend reported (live_context "vram_margin"), passed to every load.
+        self.vram_margin: Optional[int] = vram_margin if isinstance(vram_margin, int) else None
+        # Replies this backend finished with a done envelope.
+        self.replies_done = 0
+        # A margin handed in by a reload because the old backend could not
+        # keep it in vram_margins.
+        self._vram_margin_carried = isinstance(vram_margin, int)
+        # Whether vram_margins holds the current learned margin.
+        self._vram_margin_saved = True
+        # The GPU named for the learned margin (vram_margins), set at load.
+        self._vram_gpu_name: Optional[str] = None
+        # A quarter of the load GPU's total video memory, the most a learned
+        # margin may take; set at load, None when unknown.
+        self._vram_margin_cap: Optional[int] = None
         # The n_cpu_moe the last load used: the configured value, or the one
         # automatic GPU sizing chose. None before the first sizing.
         self.effective_n_cpu_moe: Optional[int] = None
@@ -680,6 +721,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # _load_native ends the shared reading before it spawns the worker.
         start_shared_gpu_reading()
         try:
+            self._recall_vram_margin()
             # Resolve the effective GPU-layer count once, so _check_vram and
             # _load_native both read the same value.
             self.effective_gpu_layers = self._effective_gpu_layers()
@@ -1021,6 +1063,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             n_cpu_moe=self._load_n_cpu_moe(),
             mtp_enabled=self.mtp_enabled,
             use_mmap=mmap_decision.use_mmap,
+            vram_margin=self.vram_margin,
+            vram_margin_cap=self._vram_margin_cap,
         )
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
@@ -1049,6 +1093,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["kv_cache_type"] = self.kv_cache_type
         if self._MOE_CACHE_BYTES > 0:
             params["moe_cache_size"] = self._MOE_CACHE_BYTES
+        if gpu_layers != 0 and cfg.get("gguf_unpin_host_weights") is True:
+            params["no_host"] = True
         timeout = self._load_timeout_seconds()
 
         cap_label = f"→{ctx_max}" if ctx_max else "→∞"
@@ -1117,6 +1163,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # offload. Static model metadata, written regardless of privacy mode.
         context = meta.get("context")
         self.live_context = context if isinstance(context, dict) else None
+        self._keep_vram_margin(self.live_context)
         n_layers = meta.get("n_layers")
         if isinstance(n_layers, int) and n_layers > 0:
             from localm.model_meta import store_n_layers
@@ -1375,25 +1422,155 @@ class GgufBackend(VramSizingMixin, BaseBackend):
 
     @staticmethod
     def _first_token_timeout_seconds() -> float:
-        """How long to wait for a reply's FIRST token, from config
-        (``gguf_first_token_timeout_s``) or the generous built-in default.
-        Configurable for the same reason as the load timeout above: it covers
-        prompt PREFILL, whose duration varies enormously by install (CPU vs GPU,
-        partial offload, prompt length). This is not the per-token ceiling - see
-        FIRST_TOKEN_TIMEOUT_DEFAULT."""
+        """How long a reply may go without progress before its FIRST token
+        (``gguf_first_token_timeout_s``, see FIRST_TOKEN_TIMEOUT_DEFAULT):
+        ``math.inf`` when the setting is 0 or inside a
+        ``base.no_stall_limits`` block, the default when it is unset."""
         from localm.inference.backends.llamacpp._runner import FIRST_TOKEN_TIMEOUT_DEFAULT
-        from localm.config import load_config
-        raw = load_config().get("gguf_first_token_timeout_s")
+        from localm.inference.backends.base import stall_limit_seconds
+        return stall_limit_seconds("gguf_first_token_timeout_s", FIRST_TOKEN_TIMEOUT_DEFAULT)
+
+    @staticmethod
+    def _token_timeout_seconds() -> float:
+        """How long a reply may go without a token or status once its first
+        token came (``gguf_token_timeout_s``): ``math.inf`` when the setting is
+        0 or inside a ``base.no_stall_limits`` block, the default when it is
+        unset."""
+        from localm.inference.backends.llamacpp._runner import _STREAM_CHUNK_TIMEOUT
+        from localm.inference.backends.base import stall_limit_seconds
+        return stall_limit_seconds("gguf_token_timeout_s", _STREAM_CHUNK_TIMEOUT)
+
+    def _recall_vram_margin(self) -> None:
+        """For a GPU load on Windows: name the GPU the load runs on
+        (``gpu_usage.adapter_name`` for the device's total VRAM, kept as
+        ``_vram_gpu_name``), set ``_vram_margin_cap`` (``VRAM_MARGIN_MAX_SHARE``
+        of that total), and set ``vram_margin`` to the margin learned for this
+        model file on that GPU in an earlier run (``vram_margins.recall``, at
+        most the cap; a larger margin a reload carried in is kept), or to None
+        when the file holds none and no margin was carried in, so a deleted
+        file resets the margin from the next load. Logs a recalled margin at INFO
+        and a cap that applies at WARNING; when the GPU cannot be named, says
+        once per process at INFO that margins are neither kept nor recalled
+        (:func:`_say_no_adapter_name`). Nothing is read for a load with no
+        GPU layers or off Windows. Never raises."""
+        import sys
+        if sys.platform != "win32" or int(getattr(self, "n_gpu_layers", 0) or 0) == 0:
+            return
+        from localm import gpu_usage
+        from localm.debuglog import logger as _dbg
+        from localm.inference import vram_margins
+        from localm.inference.backends.llamacpp._sizing import (
+            capped_vram_margin, vram_margin_cap)
         try:
-            return float(raw or FIRST_TOKEN_TIMEOUT_DEFAULT)
-        except (TypeError, ValueError):
-            # A present-but-unparseable value is a misconfiguration, not a silent
-            # fall-through.
+            total = self._total_vram_bytes()
+        except Exception as exc:   # noqa: BLE001 - an unreadable total names no GPU
+            _dbg.debug("gguf: total VRAM unreadable for the learned margin (%s: %s)",
+                       type(exc).__name__, exc)
+            total = None
+        self._vram_gpu_name = gpu_usage.adapter_name(total)
+        self._vram_margin_cap = vram_margin_cap(total)
+        if self._vram_gpu_name is None:
+            _say_no_adapter_name(total)
+            return
+        found = vram_margins.recall_entry(self.model_path, self._vram_gpu_name)
+        if found is None:
+            if not self._vram_margin_carried:
+                self.vram_margin = None
+            return
+        kept, source = found
+        kept, capped = capped_vram_margin(kept, self._vram_margin_cap)
+        if capped:
+            _dbg.warning("gguf: the margin learned for this model on %s is capped at %.2f GB, "
+                         "a quarter of its video memory", self._vram_gpu_name,
+                         kept / 1024 ** 3)
+        _dbg.info("gguf: keeping %.2f GB free below the Windows video memory budget for "
+                  "this model on %s, learned from a %s; kept in %s (delete that file to "
+                  "reset; it applies from the next load)", kept / 1024 ** 3,
+                  self._vram_gpu_name, source, vram_margins.margins_path())
+        self.vram_margin = max(kept, self.vram_margin or 0)
+
+    def _raise_vram_margin(self, margin: int, source: Optional[str] = None) -> bool:
+        """Set ``vram_margin`` to *margin*, at most ``_vram_margin_cap`` (a
+        cap that applies is logged at WARNING), when that is larger than the
+        current one, and keep it for later runs (``vram_margins.remember``,
+        for the GPU ``_recall_vram_margin`` named, learned from *source*,
+        ``vram_margins.PUSH_OUT`` when None); ``_vram_margin_saved`` says
+        whether the file holds it. Returns whether the margin was raised."""
+        from localm.inference.backends.llamacpp._sizing import capped_vram_margin
+        margin, capped = capped_vram_margin(margin, getattr(self, "_vram_margin_cap", None))
+        if capped:
             from localm.debuglog import logger as _dbg
-            _dbg.warning("gguf_first_token_timeout_s is set but not a valid "
-                         "number (%r); using the default %.0fs",
-                         raw, FIRST_TOKEN_TIMEOUT_DEFAULT)
-            return FIRST_TOKEN_TIMEOUT_DEFAULT
+            _dbg.warning("gguf: the margin learned below the Windows video memory budget is "
+                         "capped at %.2f GB, a quarter of this GPU's video memory",
+                         margin / 1024 ** 3)
+        if margin <= (self.vram_margin or 0):
+            return False
+        self.vram_margin = margin
+        from localm.inference import vram_margins
+        gpu = getattr(self, "_vram_gpu_name", None)
+        self._vram_margin_saved = (vram_margins.remember(self.model_path, gpu, margin,
+                                                         source or vram_margins.PUSH_OUT)
+                                   or (vram_margins.recall(self.model_path, gpu) or 0) >= margin)
+        return True
+
+    def _keep_vram_margin(self, context: Optional[dict]) -> None:
+        """Raise the margin (:meth:`_raise_vram_margin`) to *context*'s
+        ``vram_margin`` (a worker's live_context)."""
+        margin = context.get("vram_margin") if isinstance(context, dict) else None
+        if isinstance(margin, int):
+            self._raise_vram_margin(margin)
+
+    def _learn_from_crash(self, failure: BaseException) -> None:
+        """After the worker died before a reply's first token
+        (``WorkerDiedError.before_reply``: creating a new context or in its
+        prefill), raise the margin (:meth:`_raise_vram_margin`) when the death is
+        a video memory fault: its exit reason or fault trace names a GPU memory
+        or device fault (``debuglog.GPU_FAULT_RE``, learned as
+        ``vram_margins.DEATH_GPU_FAULT``), or the last ``live_context`` had the
+        KV cache in VRAM, a window below the load's ceiling
+        (``effective_ctx_max``, when known) and less room below its Windows
+        video memory budget (``vram_budget`` less ``vram_usage``) than one grow
+        step of KV cache (``ctx_grow`` tokens at ``kv_per_token``), learned as
+        ``vram_margins.DEATH_AFTER_GROW``. The margin is that room, at least 0,
+        plus ``VRAM_MARGIN_STEP_BYTES``. A raise is logged at WARNING; any other
+        death before the first token learns nothing and is logged at INFO with
+        its exit reason."""
+        if not getattr(failure, "before_reply", False):
+            return
+        from localm.debuglog import logger as _dbg
+        from localm.inference import vram_margins
+        exit_reason = str(getattr(failure, "exit_reason", "") or "")
+        live = self.live_context if isinstance(self.live_context, dict) else {}
+        budget, usage = live.get("vram_budget"), live.get("vram_usage")
+        per, step = live.get("kv_per_token"), live.get("ctx_grow")
+        source = None
+        from localm.debuglog import GPU_FAULT_RE
+        if GPU_FAULT_RE.search(exit_reason + "\n" + str(getattr(failure, "fault_text", "") or "")):
+            source = vram_margins.DEATH_GPU_FAULT
+        elif (isinstance(budget, int) and isinstance(usage, int)
+              and isinstance(per, int) and isinstance(step, int)):
+            ceiling = getattr(self, "effective_ctx_max", None)
+            n_ctx = live.get("n_ctx")
+            could_grow = (live.get("kv_in_vram") is True and isinstance(n_ctx, int) and not (
+                isinstance(ceiling, int) and ceiling > 0 and n_ctx >= ceiling))
+            if could_grow and budget - usage < step * per:
+                source = vram_margins.DEATH_AFTER_GROW
+        if source is None or not (isinstance(budget, int) and isinstance(usage, int)
+                                  and isinstance(per, int) and isinstance(step, int)):
+            _dbg.info("gguf: the model process died before a reply (exit %s) with no sign of a "
+                      "video memory fault; no margin is learned from it", exit_reason or "unknown")
+            return
+        from localm.inference.backends.llamacpp._sizing import (
+            VRAM_MARGIN_BYTES, VRAM_MARGIN_STEP_BYTES)
+        old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
+        if not self._raise_vram_margin(max(0, budget - usage - step * per)
+                                       + VRAM_MARGIN_STEP_BYTES, source):
+            return
+        _dbg.warning("gguf: the model process died before a reply (exit %s, a %s) at %.2f GB used "
+                     "of its %.2f GB Windows video memory budget; keeping %.2f GB free below the "
+                     "budget from now on (was %.2f GB)", exit_reason or "unknown", source,
+                     usage / 1024 ** 3, budget / 1024 ** 3, (self.vram_margin or 0) / 1024 ** 3,
+                     old / 1024 ** 3)
 
     def unload(self) -> None:
         # Ask the isolated worker to close cleanly, killing it if it does not exit
@@ -1749,6 +1926,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                    "It will reload on the next request.")
             yield from runner.chat_stream(
                 first_chunk_timeout=self._first_token_timeout_seconds(),
+                chunk_timeout=self._token_timeout_seconds(),
                 on_status=on_status,
                 stop_on_request=self.is_diffusion,
                 on_logprobs=on_logprobs,
@@ -1770,17 +1948,23 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             # one line; the traceback goes to the debug log only.
             summary = (str(failure).splitlines() or [""])[0]
             stalled = summary.startswith("Generation stalled")
+            from localm.vram import PROCESS_ENDING
+            from .llamacpp._slots import UNLOADED_MESSAGE
             if isinstance(failure, WorkerDiedError):
                 _dbg.debug("worker failure during generation - dropping model "
                            "instance: %s", summary)
             elif stalled:
                 _dbg.warning("reply stopped by the stall limit - dropping model "
                              "instance: %s", summary)
+            elif summary == UNLOADED_MESSAGE and PROCESS_ENDING.is_set():
+                _dbg.info("generation ended by the shutdown unloading the model: "
+                          "%s", summary)
             else:
                 _dbg.error("worker failure during generation - dropping model "
                            "instance: %s", summary)
             if not stalled:
                 _dbg.debug("worker failure traceback", exc_info=True)
+            self._learn_from_crash(failure)
             if self._runner is runner:
                 try:
                     self.unload()
@@ -1799,9 +1983,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             done = getattr(runner, "last_done", None) or {}
             self.last_finish_reason = done.get("finish_reason", "stop")
             self._record_mtp(done)
+            self.replies_done += 1
             context = done.get("context")
             if isinstance(context, dict):
                 self.live_context = context
+                self._keep_vram_margin(context)
             grammar_failed = self._note_grammar_fault(done, grammar, grammar_lazy)
             if done.get("chatml_fallback_reason") and not self._chatml_fallback:
                 # First time this model has needed the ChatML fallback: latch it and

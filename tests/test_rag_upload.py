@@ -49,11 +49,13 @@ class TestAddUploads:
         forced = c.add_uploads([{"filename": "a.txt", "data": b"hello"}], force=True)
         assert forced["updated"] == 1
 
-    def test_unsupported_type_goes_to_failed_not_crash(self, tmp_path):
+    def test_unsupported_type_is_skipped_not_crash(self, tmp_path):
         c = Collection("kb", base=tmp_path / "rag").create()
         res = c.add_uploads([{"filename": "a.bin", "data": b"\x00\x01\x02"}])
         assert res["added"] == 0
-        assert len(res["failed"]) == 1
+        assert res["failed"] == []
+        assert res["not_indexed"] == [{
+            "path": "upload:a.bin", "reason": "binary or unsupported format (.bin)"}]
 
     def test_embeds_when_embed_fn_given(self, tmp_path):
         c = Collection("kb", base=tmp_path / "rag").create()

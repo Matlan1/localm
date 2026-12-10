@@ -36,7 +36,12 @@ class _CollectionEmbedding:
                         model_name: Optional[str] = None,
                         on_progress: Optional[ProgressFn] = None,
                         batch: int = 32) -> dict:
-        """The reembed body. MUST run under _collection_lock after _load()."""
+        """The reembed body. MUST run under _collection_lock after _load().
+
+        The new index is labelled with the model *embed_fn*'s results name
+        (``EmbeddedVectors.model``), else with *model_name*. Raises
+        RuntimeError, leaving the previous index untouched, when the batches
+        name more than one model."""
         if not self._chunks:
             return {"chunks": 0, "dim": None, "model": model_name,
                     "note": "collection has no chunks; nothing to re-embed"}
@@ -44,12 +49,21 @@ class _CollectionEmbedding:
         texts = [c.get("text") or "" for c in self._chunks]
         total = len(texts)
         fresh: list = []
+        labels: list = []
         for i in range(0, total, max(1, batch)):
             part = embed_fn(texts[i:i + max(1, batch)])
             if part is None:
                 raise RuntimeError(
                     "the embedding function returned nothing for chunks "
                     f"{i}-{i + len(texts[i:i + batch])} of {total}")
+            label = getattr(part, "model", None)
+            if label and label not in labels:
+                labels.append(label)
+            if len(labels) > 1:
+                raise RuntimeError(
+                    f"the embedding model changed from {labels[0]} to {labels[1]} "
+                    "while re-embedding; the previous index has been left "
+                    "untouched. Re-embed again.")
             fresh.extend(part)
             if on_progress:
                 done = min(i + batch, total)
@@ -68,6 +82,7 @@ class _CollectionEmbedding:
                 f"embedder returned inconsistent vector sizes {sorted(dims)}; "
                 "the previous index has been left untouched")
 
+        model_name = labels[0] if labels else model_name
         self._vectors = fresh
         self._vec_dim = next(iter(dims))
         # Record the model NAME as well as its dimension, so a later mismatch

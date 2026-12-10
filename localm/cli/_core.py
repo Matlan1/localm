@@ -231,6 +231,8 @@ def _setup_tls_or_exit(host, *, no_tls, tls_cert, tls_key):
     except click.UsageError:
         raise
     except Exception as e:
+        from localm.debuglog import logger
+        logger.error("could not set up built-in TLS for %s, refusing the bind: %s", host, e)
         console.print(f"[bold red]Could not set up built-in TLS: {escape(str(e))}[/bold red]")
         console.print(
             "[bold red]Refusing to serve a network bind in cleartext. Re-run with "
@@ -513,10 +515,14 @@ def server_call(url, headers, method: str, path: str, *, timeout: float = 30.0,
     import requests
 
     from .. import tls
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
-        r = requests.request(method, f"{url}{path}", headers=headers,
-                             params=params, json=json_body, timeout=timeout,
-                             verify=tls.requests_verify(url))
+        r = send(method, f"{url}{path}", generic=True, headers=headers,
+                 params=params, json=json_body, timeout=timeout,
+                 verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        return "unauthorized", str(e)
     except requests.RequestException as e:
         return "unreachable", type(e).__name__
     if r.status_code in (401, 403):
@@ -560,6 +566,9 @@ def report_server_failure(state, payload, what: str) -> None:
     if state == "unreachable":
         console.print(f"[red]Could not reach the localm server[/red] to {what} "
                       f"({escape(str(payload))}).")
+    elif state == "unauthorized" and isinstance(payload, str):
+        console.print(f"[red]The localm server refused this request[/red] "
+                      f"({what}): {escape(payload)}")
     elif state == "unauthorized":
         console.print(f"[red]The localm server refused this request[/red] "
                       f"({what}). Set LOCALM_API_KEY to the server's key, or "

@@ -23,7 +23,7 @@ NIGHTLY = "23 3 * * *"
 WEEKLY = "37 6 * * 1"
 
 NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
-                "proxy-tests"}
+                "proxy-tests", "native-decode"}
 WEEKLY_JOBS = NIGHTLY_JOBS | {
     "abi-check", "comfyui-pin-check", "llama-rocm-pin-check",
     "mutation-scope", "mutation-run", "mutation-test", "web-search-canary", "voice-stack",
@@ -212,7 +212,7 @@ def test_the_push_trigger_runs_the_same_jobs_as_before_the_split():
 
 @pytest.mark.parametrize("labels,expected_present,expected_absent", [
     ((), {"lint", "python-pr-gate-plan", "python-pr-gate", "python-pr-gate-windows", "voice-stack",
-          "proxy-tests", "gui-tests", "optional-stacks", "merge-policy"},
+          "proxy-tests", "gui-tests", "optional-stacks", "merge-policy", "native-decode"},
      {"test", "comfyui-pin-check", "llama-rocm-pin-check"}),
     (("full-ci",), {"lint", "test", "gui-tests", "optional-stacks", "merge-policy"},
      {"python-pr-gate-plan", "python-pr-gate", "python-pr-gate-windows"}),
@@ -285,3 +285,20 @@ def test_the_gui_tests_run_on_an_unlabelled_pull_request_only_for_gui_changes_on
     assert '"$HOST_OS" != "Linux"' in scope["run"]
     after = steps[steps.index(scope) + 1:]
     assert after and all("steps.scope.outputs.run == 'true'" in s.get("if", "") for s in after)
+
+
+def test_the_native_decode_runs_its_steps_on_a_pull_request_only_for_gguf_backend_changes():
+    job = _load()["jobs"]["native-decode"]
+    assert job["strategy"]["matrix"]["os"] == ["windows-latest", "ubuntu-latest"]
+    steps = job["steps"]
+    scope = next(s for s in steps if s.get("id") == "scope")
+    assert steps[0]["with"]["fetch-depth"] == 2
+    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
+    for path in ("localm/inference/backends/llamacpp/", r"tests/test_abort_callback_real_gguf\.py",
+                 r"\.github/workflows/ci\.yml"):
+        assert path in scope["run"], path
+    after = steps[steps.index(scope) + 1:]
+    assert after and all(s.get("if") == "steps.scope.outputs.run == 'true'" for s in after)
+    run = next(s for s in after if s.get("name") == "A real prompt decode survives the abort callback")
+    assert "tests/test_abort_callback_real_gguf.py -m integration" in run["run"]
+    assert "sys.exit(1 if tests == 0 or skipped else 0)" in run["run"]

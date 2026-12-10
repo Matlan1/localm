@@ -641,7 +641,7 @@ def test_embed_texts_none_when_no_model(monkeypatch):
                                  "n_gpu_layers": 99, "net_mode": "allow"})
     downloads = {"n": 0}
 
-    def _resolve(*, allow_download=None, on_progress=None):
+    def _resolve(*, allow_download=None, on_progress=None, spec=None):
         if allow_download is not False:       # the download-permitted probe
             downloads["n"] += 1
         return None
@@ -661,7 +661,7 @@ def test_get_embedder_picks_up_model_installed_mid_session(monkeypatch):
                                  "n_gpu_layers": 99, "net_mode": "ask"})
     state = {"path": None}
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: state["path"])
+                        lambda *, allow_download=None, on_progress=None, spec=None: state["path"])
 
     class _FakeEmbedder:
         dim = 3
@@ -688,7 +688,7 @@ def test_get_embedder_on_progress_announces_stages_on_success(monkeypatch):
     set_config(monkeypatch, lambda: {"embedding_model": "bge-small-en-v1.5",
                                  "n_gpu_layers": 99, "net_mode": "off"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: "/models/bge-small.gguf")
+                        lambda *, allow_download=None, on_progress=None, spec=None: "/models/bge-small.gguf")
 
     class _Ok:
         dim = 5
@@ -741,7 +741,7 @@ def test_get_embedder_progress_states_the_real_load_bound(monkeypatch):
 
     _cfg(monkeypatch)
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: "/models/bge-small.gguf")
+                        lambda *, allow_download=None, on_progress=None, spec=None: "/models/bge-small.gguf")
 
     class _Ok:
         dim = 5
@@ -770,7 +770,7 @@ def test_get_embedder_on_progress_reports_no_model_available(monkeypatch):
     set_config(monkeypatch, lambda: {"embedding_model": "bge-small-en-v1.5",
                                  "n_gpu_layers": 99, "net_mode": "off"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: None)
+                        lambda *, allow_download=None, on_progress=None, spec=None: None)
 
     messages: list[str] = []
     assert emb.get_embedder(on_progress=messages.append) is None
@@ -781,7 +781,7 @@ def test_get_embedder_on_progress_reports_load_failure(monkeypatch):
     set_config(monkeypatch, lambda: {"embedding_model": "x", "n_gpu_layers": 99,
                                  "net_mode": "off"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None: "/models/not-an-embedder.gguf")
+                        lambda *, allow_download=None, spec=None: "/models/not-an-embedder.gguf")
 
     class _Boom:
         def __init__(self, *a, **k):
@@ -806,7 +806,7 @@ def test_get_embedder_recovers_after_the_config_changes_to_a_good_spec(monkeypat
              "good-model.gguf": "/models/good-model.gguf"}
     monkeypatch.setattr(
         emb, "resolve_embedding_model_path",
-        lambda *, allow_download=None: paths.get(cfg["embedding_model"]))
+        lambda *, allow_download=None, spec=None: paths.get(cfg["embedding_model"]))
 
     class _Boom:
         def __init__(self, *a, **k):
@@ -844,7 +844,7 @@ def test_get_embedder_does_not_retry_the_load_for_the_same_still_broken_spec(
                                  "n_gpu_layers": 99, "net_mode": "off"})
     monkeypatch.setattr(
         emb, "resolve_embedding_model_path",
-        lambda *, allow_download=None: "/models/broken-model.gguf")
+        lambda *, allow_download=None, spec=None: "/models/broken-model.gguf")
 
     attempts = []
 
@@ -868,7 +868,7 @@ def test_get_embedder_on_progress_raising_sink_does_not_abort_load(monkeypatch):
     set_config(monkeypatch, lambda: {"embedding_model": "bge-small-en-v1.5",
                                  "n_gpu_layers": 99, "net_mode": "off"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: "/models/bge-small.gguf")
+                        lambda *, allow_download=None, on_progress=None, spec=None: "/models/bge-small.gguf")
 
     class _Ok:
         dim = 5
@@ -894,7 +894,7 @@ def test_loaded_dim_and_last_error_track_state(monkeypatch):
     set_config(monkeypatch, lambda: {"embedding_model": "x", "n_gpu_layers": 99,
                                  "net_mode": "off"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None: "/models/not-an-embedder.gguf")
+                        lambda *, allow_download=None, spec=None: "/models/not-an-embedder.gguf")
     assert emb.loaded_dim() is None and emb.last_error() is None
 
     class _Boom:

@@ -33,7 +33,7 @@ docopt, proxy_tools).
     versions `uv.lock` gives the dev extra so the shared packages agree. The jobs that
     install the project install it before anything else.
 
-Regenerate from the repository root (to move a pin, edit its version in the command; delete `mutmut-constraints.txt` and `editable-constraints.txt` afterwards):
+Regenerate from the repository root (to move a pin, edit its version in the command; delete `mutmut-constraints.txt` and `editable-constraints.txt` afterwards). `--upgrade` makes `uv` ignore the versions already in the output file, so the dependencies below the named roots move to what a fresh regeneration gives; without it the output file keeps its old versions and the check below still reports drift:
 
 ```bash
 printf 'torch==2.13.0+cpu\ntorchvision==0.28.0+cpu\n' | uv pip compile - --no-config --no-emit-package setuptools --generate-hashes --emit-index-url \
@@ -42,14 +42,14 @@ printf 'torch==2.13.0+cpu\ntorchvision==0.28.0+cpu\n' | uv pip compile - --no-co
   --index-strategy unsafe-best-match -o .github/requirements/torch-cpu.txt
 
 uv export --quiet --locked --no-emit-project --extra dev --no-hashes --no-header -o mutmut-constraints.txt
-printf 'mutmut==3.7.0\n' | uv pip compile - --no-config -c mutmut-constraints.txt --generate-hashes \
+printf 'mutmut==3.7.0\n' | uv pip compile - --no-config --upgrade -c mutmut-constraints.txt --generate-hashes \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o .github/requirements/mutmut.txt
 
-printf 'build==1.6.1\nhatchling==1.32.4\ntwine==7.0.0\n' | uv pip compile - --no-config --generate-hashes \
+printf 'build==1.6.1\nhatchling==1.32.4\ntwine==7.0.0\n' | uv pip compile - --no-config --upgrade --generate-hashes \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o .github/requirements/build.txt
 
 uv export --quiet --locked --no-emit-project --extra dev --no-hashes --no-header -o editable-constraints.txt
-printf 'editables==0.5\nhatchling==1.32.4\nsetuptools==84.2.1\n' | uv pip compile - --no-config -c editable-constraints.txt --generate-hashes \
+printf 'editables==0.5\nhatchling==1.32.4\nsetuptools==84.2.1\n' | uv pip compile - --no-config --upgrade -c editable-constraints.txt --generate-hashes \
   --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o .github/requirements/editable.txt
 ```
 
@@ -57,6 +57,8 @@ printf 'editables==0.5\nhatchling==1.32.4\nsetuptools==84.2.1\n' | uv pip compil
 directory and compares the result with the committed files, and looks up every pinned
 version in the OSV database. The `requirements currency` workflow runs it weekly and
 on pushes to master that touch the sets; a red run means regenerate the set (or move
-the pin past the advisory) with the commands above. Dependabot does not manage these
+the pin past the advisory) with the commands above. A pull request that changes a set,
+the check or the workflow runs the drift comparison alone (no advisory lookup) and fails
+when a set differs from a fresh regeneration. Dependabot does not manage these
 files: `torch-cpu.txt` must stay on the CPU index builds, and `mutmut.txt` and `editable.txt` must agree
 with `uv.lock`, which an independent bump of a shared package would break.

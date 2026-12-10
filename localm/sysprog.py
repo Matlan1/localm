@@ -92,10 +92,12 @@ def path_candidates(name: str) -> list:
     return out
 
 
-def find_on_path(name: str) -> Optional[str]:
-    """Full path of the program *name* in the absolute folders on PATH, or None."""
+def find_on_path(name: str, skip=None) -> Optional[str]:
+    """Full path of the program *name* in the absolute folders on PATH, or None.
+    A candidate for which the predicate *skip* returns True is passed over and
+    the search goes on with the next PATH folder."""
     for candidate in path_candidates(name):
-        if _runnable(candidate):
+        if (skip is None or not skip(candidate)) and _runnable(candidate):
             return candidate
     return None
 

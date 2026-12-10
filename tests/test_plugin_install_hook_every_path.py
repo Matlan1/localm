@@ -43,7 +43,7 @@ def prefetch(monkeypatch):
     calls = []
     state = {"result": (True, "")}
 
-    def fake(allow_download=None, name=None):
+    def fake(allow_download=None, name=None, tqdm_class=None):
         calls.append((allow_download, name))
         return state["result"]
     monkeypatch.setattr(voice, "prefetch_stt_model", fake)
@@ -145,6 +145,7 @@ def test_a_plugin_that_cannot_be_imported_still_installs_and_warns(env, caplog):
     with caplog.at_level(logging.WARNING, logger="localm.plugins"):
         mgr.set_installed_state("broken", True)
     assert mgr.is_installed("broken") and mgr.is_enabled("broken")
+    assert mgr.install_unfinished("broken")
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("broken" in m and "on_install" in m and "import exploded" in m
                for m in warned), warned
@@ -217,7 +218,8 @@ def test_a_failing_hook_on_an_app_free_install_warns_and_the_install_stands(env,
     with caplog.at_level(logging.WARNING, logger="localm.plugins"):
         mgr.set_installed_state("boom", True)
     assert mgr.is_installed("boom") and mgr.is_enabled("boom")
-    assert mgr.pop_install_note("boom") is None
+    assert mgr.install_unfinished("boom")
+    assert mgr.pop_install_note("boom") == "Its install step did not finish: hook exploded"
     warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
     assert any("boom" in m and "on_install" in m and "hook exploded" in m
                for m in warned), warned
@@ -244,7 +246,8 @@ def test_voice_hook_without_a_loop_downloads_inline(env, prefetch):
 def test_voice_hook_reports_a_failed_inline_download(env, prefetch):
     calls, state = prefetch
     state["result"] = (False, "Whisper model 'base' download failed (boom)")
-    assert _voice_on_install() == "Whisper model 'base' download failed (boom)"
+    with pytest.raises(RuntimeError, match=r"Whisper model 'base' download failed \(boom\)"):
+        _voice_on_install()
 
 
 def test_voice_hook_downloads_nothing_while_network_access_is_off(env, prefetch):
@@ -319,6 +322,48 @@ def test_cli_plugin_install_voice_with_network_off_downloads_nothing(env, prefet
     assert r.exit_code == 0, r.output
     assert calls == []
     assert "Network access is off" in " ".join(r.output.split())
+
+
+def test_plugin_setup_exits_1_when_the_whisper_download_fails(env, prefetch):
+    from localm.cli import main
+    _, state = prefetch
+    state["result"] = (False, "Whisper model 'base' download failed (boom)")
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    out = " ".join(r.output.split())
+    assert r.exit_code == 1, r.output
+    assert "download failed (boom)" in out
+    assert "Not finished: the install step of voice did not finish" in out
+    assert "localm plugin install voice" in out
+
+
+def test_plugin_install_exits_1_when_the_whisper_download_fails_and_a_retry_clears_it(
+        env, prefetch):
+    from localm.cli import main
+    _, state = prefetch
+    state["result"] = (False, "Whisper model 'base' download failed (boom)")
+    r = CliRunner().invoke(main, ["plugin", "install", "voice", "--no-deps"])
+    assert r.exit_code == 1, r.output
+    assert "Not finished" in r.output
+    state["result"] = (True, "")
+    r = CliRunner().invoke(main, ["plugin", "install", "voice", "--no-deps"])
+    assert r.exit_code == 0, r.output
+    assert "Downloaded the Whisper 'base' speech model" in r.output
+
+
+def test_plugin_setup_runs_the_install_step_again_for_an_installed_plugin(env, prefetch):
+    from localm.cli import main
+    calls, state = prefetch
+    state["result"] = (False, "Whisper model 'base' download failed (boom)")
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    assert r.exit_code == 1, r.output
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    assert r.exit_code == 1, r.output
+    assert "already installed" in r.output and "Not finished" in r.output
+    state["result"] = (True, "")
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    assert r.exit_code == 0, r.output
+    assert "Downloaded the Whisper 'base' speech model" in r.output
+    assert len(calls) == 3
 
 
 def test_plugin_setup_runs_the_voice_hook(env, prefetch):

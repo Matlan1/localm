@@ -178,6 +178,12 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
     directory removes POSIX traversal (x), so every file inside becomes
     unreachable by path even though it still lists in a directory scan.
 
+    On Windows a DIRECTORY's grant carries ``(OI)(CI)``, so the user's entry is
+    inherited by every file and folder in it: those already there and those
+    created, copied or restored into it later. Its contents lose the entries
+    they inherited from above the directory and keep the user's inherited one.
+    See test_dir_lock_down_keeps_contents_readable_by_the_owner.
+
     On Windows ``os.replace`` carries the source's ACL onto the destination,
     overwriting the destination's inherited one, and POSIX rename likewise
     carries the source's mode. So a caller doing the atomic temp+replace dance
@@ -190,6 +196,13 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
     ``tls`` (which passes ``mode=0o700``), and everything written through
     ``atomic_write_private`` - so each gets the same treatment on both platforms.
     """
+    return restrict_file_perms_why(path, mode=mode) is None
+
+
+def restrict_file_perms_why(path: Path, *, mode: int = 0o600) -> Optional[str]:
+    """:func:`restrict_file_perms`, returning None when the tightening is
+    believed to have happened and otherwise why it did not: the chmod or
+    icacls error, or what was missing to run icacls."""
     try:
         if os.name == "posix":
             os.chmod(path, mode)
@@ -197,38 +210,164 @@ def restrict_file_perms(path: Path, *, mode: int = 0o600) -> bool:
             import subprocess
             sid = current_user_sid()
             if not sid:
-                _perm_warn(path, "the process token's user SID could not be read")
-                return False
+                why = "the process token's user SID could not be read"
+                _perm_warn(path, why)
+                return why
             # /inheritance:r drops the inherited ACEs (BUILTIN\Users et al) and
             # /grant:r replaces any existing grant for the token's user (named by
             # SID, "*S-1-..."), so that user holds an explicit full-control ACE
             # (SYSTEM and Administrators may remain).
             icacls = sysprog.find("icacls")
             if not icacls:
-                _perm_warn(path, "icacls was not found in the Windows system folder")
-                return False
+                why = "icacls was not found in the Windows system folder"
+                _perm_warn(path, why)
+                return why
             # Runs icacls without a console of its own, also when the caller has none.
             # See test_restrict_file_perms_runs_icacls_without_a_console.
+            grant = f"*{sid}:(OI)(CI)F" if Path(path).is_dir() else f"*{sid}:F"
             r = subprocess.run(
-                [icacls, str(path), "/inheritance:r", "/grant:r", f"*{sid}:F"],
+                [icacls, str(path), "/inheritance:r", "/grant:r", grant],
                 capture_output=True, check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             if r.returncode != 0:
                 # icacls FAILS without raising (access denied, an unresolvable
                 # principal, a non-NTFS volume), so a non-zero exit is reported
-                # and returned as False rather than read as a lock-down that
-                # happened.
-                _perm_warn(path, (r.stderr or r.stdout or b"").decode(
-                    "utf-8", "replace").strip() or f"icacls exit {r.returncode}")
-                return False
-        return True
+                # and returned as the reason rather than read as a lock-down
+                # that happened. icacls writes in the console code page.
+                why = _oem_text(r.stderr or r.stdout or b"").strip() \
+                    or f"icacls exit {r.returncode}"
+                _perm_warn(path, f"icacls: {why}")
+                return f"icacls: {why}"
+        return None
     except Exception as e:
         # Best-effort (see docstring): a failure (icacls missing, a filesystem
         # without per-file perms) leaves the home-dir scoping in effect and never
-        # raises. It is reported at debug level and returned as False rather than
-        # swallowed, so a caller can retry.
+        # raises. It is reported at debug level and returned as the reason rather
+        # than swallowed, so a caller can retry or report it.
         _perm_warn(path, repr(e))
+        return str(e) or repr(e)
+
+
+def _oem_text(data: bytes) -> str:
+    """*data* decoded from the code page a console program writes in: this
+    process's console output code page, or the OEM code page without a console.
+    Off Windows, the locale's preferred encoding."""
+    if sys.platform != "win32":
+        import locale
+        return data.decode(locale.getpreferredencoding(False), "replace")
+    import ctypes
+    k32 = ctypes.windll.kernel32
+    return data.decode(f"cp{k32.GetConsoleOutputCP() or k32.GetOEMCP()}", "replace")
+
+
+def filesystem_name(path: Path) -> Optional[str]:
+    """The name of the file system *path* is on (``NTFS``, ``exFAT``, ``ext4``),
+    or None when it cannot be told."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            root = ctypes.create_unicode_buffer(1024)
+            name = ctypes.create_unicode_buffer(64)
+            if (kernel32.GetVolumePathNameW(str(path), root, 1024)
+                    and kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, 64)):
+                return name.value or None
+            return None
+        target = os.path.realpath(path)
+        best, kind = "", None
+        with open("/proc/self/mounts", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 3:
+                    mount = parts[1].replace("\\040", " ")
+                    if (target == mount or target.startswith(mount.rstrip("/") + "/")) \
+                            and len(mount) > len(best):
+                        best, kind = mount, parts[2]
+        return kind
+    except OSError as e:
+        logger.debug("could not tell the file system of %s: %r", path, e)
+        return None
+
+
+_OTHERS_ALLOWED_SIDS = ("S-1-5-18", "S-1-5-32-544", "S-1-3-4")
+
+
+def is_owner_only(path: Path) -> Optional[bool]:
+    """Whether *path* is limited to the current user the way
+    :func:`restrict_file_perms` leaves it: on POSIX no group or other mode
+    bits; on Windows every allow entry of its ACL names the process token's
+    user, SYSTEM, Administrators or OWNER RIGHTS (the object's owner). False for an ACL that lets anyone else in,
+    a NULL DACL, or a volume that keeps no permissions (no
+    FILE_PERSISTENT_ACLS, as on FAT or exFAT). None when it cannot be read."""
+    try:
+        if os.name == "posix":
+            import stat
+            return stat.S_IMODE(os.stat(path).st_mode) & 0o077 == 0
+        return _windows_owner_only(Path(path))
+    except Exception as e:
+        logger.debug("could not read the permissions of %s: %r", path, e)
+        return None
+
+
+def _windows_owner_only(path: Path) -> Optional[bool]:
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    root = ctypes.create_unicode_buffer(1024)
+    flags = wintypes.DWORD()
+    if not (kernel32.GetVolumePathNameW(str(path), root, 1024)
+            and kernel32.GetVolumeInformationW(root, None, 0, None, None,
+                                               ctypes.byref(flags), None, 0)):
+        return None
+    if not flags.value & 0x8:
         return False
+    user = current_user_sid()
+    if not user:
+        return None
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    advapi32.GetNamedSecurityInfoW.argtypes = [
+        wintypes.LPCWSTR, ctypes.c_int, wintypes.DWORD, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.GetNamedSecurityInfoW.restype = wintypes.DWORD
+    advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    dacl, sd = ctypes.c_void_p(), ctypes.c_void_p()
+    rc = advapi32.GetNamedSecurityInfoW(str(path), 1, 0x4, None, None,
+                                        ctypes.byref(dacl), None, ctypes.byref(sd))
+    if rc != 0:
+        logger.debug("GetNamedSecurityInfoW(%s) failed: %d", path, rc)
+        return None
+    try:
+        acl = dacl.value
+        if not acl:
+            return False
+        count = ctypes.c_ushort.from_address(acl + 4).value
+        for i in range(count):
+            ace = ctypes.c_void_p()
+            if not advapi32.GetAce(dacl, i, ctypes.byref(ace)) or not ace.value:
+                return None
+            entry = ace.value
+            ace_type = ctypes.c_ubyte.from_address(entry).value
+            if ace_type == 1:
+                continue
+            if ace_type != 0:
+                return None
+            text = wintypes.LPWSTR()
+            if not advapi32.ConvertSidToStringSidW(entry + 8, ctypes.byref(text)):
+                return None
+            try:
+                sid = text.value or ""
+            finally:
+                kernel32.LocalFree(text)
+            if sid != user and sid not in _OTHERS_ALLOWED_SIDS:
+                return False
+        return True
+    finally:
+        kernel32.LocalFree(sd)
 
 
 def atomic_write_private(path: Path, text: str, *, retrying: bool = False) -> bool:

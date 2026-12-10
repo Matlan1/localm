@@ -210,27 +210,39 @@ class TestNeedsShell:
 #  _detect_test_runner
 # ---------------------------------------------------------------------------
 
+def _installed(monkeypatch):
+    """cargo and go found on PATH outside the project, as ``/opt/bin/<name>``."""
+    monkeypatch.setattr("localm.plugins.coder.tools.shell.resolve_tool",
+                        lambda name, project=None: f"/opt/bin/{name}")
+
+
 class TestDetectTestRunner:
     def test_detects_pytest_for_python_project(self, tmp_path):
-        # Empty dir - defaults to pytest
+        (tmp_path / "app.py").write_text("x = 1\n")
         cmd = _detect_test_runner(tmp_path)
         assert "pytest" in " ".join(cmd)
+
+    def test_an_empty_folder_gets_no_runner(self, tmp_path):
+        assert _detect_test_runner(tmp_path) is None
 
     def test_python_runner_uses_current_interpreter(
             self, tmp_path, monkeypatch):
         import sys
         monkeypatch.setattr(
             "localm.plugins.coder.pyenv._path_interpreters", lambda cwd: [])
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
         cmd = _detect_test_runner(tmp_path)
         assert cmd[0] == sys.executable
         assert cmd[1:3] == ["-m", "pytest"]
 
-    def test_detects_cargo_for_rust(self, tmp_path):
+    def test_detects_cargo_for_rust(self, tmp_path, monkeypatch):
+        _installed(monkeypatch)
         (tmp_path / "Cargo.toml").write_text('[package]\nname = "x"\n')
         cmd = _detect_test_runner(tmp_path)
         assert "cargo" in cmd[0]
 
-    def test_detects_go_test(self, tmp_path):
+    def test_detects_go_test(self, tmp_path, monkeypatch):
+        _installed(monkeypatch)
         (tmp_path / "go.mod").write_text("module example.com/x\n")
         cmd = _detect_test_runner(tmp_path)
         assert "go" in cmd[0]
@@ -391,6 +403,10 @@ class TestRunTests:
         return patch_launch(return_value=self._make_proc(**kwargs),
         )
 
+    @pytest.fixture(autouse=True)
+    def _python_project(self, tmp_path):
+        (tmp_path / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
+
     def test_auto_runner_runs_tests(self, tmp_path):
         with self._patch_run(stdout="1 passed\n", returncode=0):
             r = tool_run_tests(tmp_path, runner="auto")
@@ -483,7 +499,9 @@ class TestCallerArgsReachTheRunner:
 
     @staticmethod
     def _cmd_for(tmp_path, **kwargs) -> list:
-        """The argv ``run_tests`` would launch, with the subprocess stubbed."""
+        """The argv ``run_tests`` would launch, with the subprocess stubbed. The
+        cmd.exe line a ``.cmd`` runner becomes on Windows is left out: the
+        argument order is what is checked here."""
         captured = []
 
         def fake_run(cmd, **_kw):
@@ -492,7 +510,8 @@ class TestCallerArgsReachTheRunner:
             p.stdout, p.stderr, p.returncode = "ok", "", 0
             return p
 
-        with patch_launch(side_effect=fake_run):
+        with patch("localm.plugins.coder.tools.shell._launch_form", lambda cmd: cmd), \
+                patch_launch(side_effect=fake_run):
             tool_run_tests(tmp_path, **kwargs)
         assert len(captured) == 1, captured
         return captured[0]
@@ -558,9 +577,10 @@ class TestCallerArgsReachTheRunner:
             == ["test", "--watch"]
 
     @pytest.mark.parametrize("runner", ["pytest", "cargo", "go"])
-    def test_the_other_runners_are_untouched(self, runner, tmp_path):
+    def test_the_other_runners_are_untouched(self, runner, tmp_path, monkeypatch):
         """They parse their own argv, so their flags already arrive; a
         separator here would be an invented argument."""
+        _installed(monkeypatch)
         cmd = self._cmd_for(tmp_path, runner=runner, path="tests",
                             extra_args="--watch")
         assert "--" not in cmd

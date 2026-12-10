@@ -17,6 +17,9 @@ from localm.plugins.coder.sessions import CoderSession, SessionManager, _IDLE_RE
 import pytest
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 @pytest.fixture(autouse=True)
 def _first_party_plugins_available(monkeypatch):
     """Every first-party plugin counts as installed and enabled, so code that

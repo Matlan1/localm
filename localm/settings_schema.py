@@ -288,6 +288,13 @@ CORE_FIELDS: list = [
                  "allows at load: an oversized model runs some layers on CPU and "
                  "still loads instead of being refused. An explicit value is kept.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
+    SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
+                 "Keep host weights unpinned",
+                 "Stops the GPU driver pinning host-held weights. Turn on if "
+                 "loading a large model freezes the desktop. Costs several "
+                 "times slower prompt processing, not generation speed (see "
+                 "the GPU setup guide).",
+                 group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
                  "Speculative drafting on MTP/next-n-head models. Applies only "
                  "while Speculative drafting is Inherit. Off by default: speeds "
@@ -420,10 +427,16 @@ CORE_FIELDS: list = [
     # first token can take minutes.
     SettingField("gguf_first_token_timeout_s", Widget.NUMBER,
                  "GGUF first-token timeout (s)",
-                 "How long a reply may go without progress, before its first token, "
-                 "until the model is treated as hung. Reading each part of a long "
-                 "prompt counts as progress.",
-                 group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
+                 "How long a reply may go without progress before its first token "
+                 "until the model counts as hung. Reading a long prompt counts as "
+                 "progress. 0 means no limit. Coder tasks have none.",
+                 group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
+    SettingField("gguf_token_timeout_s", Widget.NUMBER,
+                 "GGUF between-token timeout (s)",
+                 "How long a reply may go without a new token, once its first came, "
+                 "until the model counts as hung. 0 means no limit. Coder tasks have "
+                 "none.",
+                 group="Timeouts", min=0, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("hf_load_timeout_s", Widget.NUMBER,
                  "HuggingFace load timeout (s)",
                  "How long a HuggingFace-format model load may run in its isolated "
@@ -433,9 +446,10 @@ CORE_FIELDS: list = [
     SettingField("hf_first_token_timeout_s", Widget.NUMBER,
                  "HuggingFace first-token timeout (s)",
                  "How long a HuggingFace-format model's reply may go without "
-                 "progress, before its first token, until it is treated as hung. "
-                 "Each model layer the prompt passes counts as progress.",
-                 group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
+                 "progress before its first token until it counts as hung. Each "
+                 "layer the prompt passes counts. 0 means no limit. Coder tasks "
+                 "have none.",
+                 group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("hf_embed_timeout_s", Widget.NUMBER,
                  "HuggingFace embed timeout (s)",
                  "How long a HuggingFace-format model's embedding or rerank call may run "
@@ -483,7 +497,13 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("repeat_penalty", Widget.NUMBER, "Repeat penalty",
                  "How strongly to discourage reusing tokens. 1.0 is no penalty; "
-                 "higher reduces loops.",
+                 "higher reduces loops. Coding requests use Coding repeat penalty "
+                 "instead.",
+                 group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
+    SettingField("coding_repeat_penalty", Widget.NUMBER, "Coding repeat penalty",
+                 "Repeat penalty for the coder and for API requests with callable "
+                 "tools (any client) or to a code model, unless they send their own. "
+                 "1.0 is none; higher can drop the dot in self.name.",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
                  "Upper limit on tokens per reply, a runaway guard not a target. "
@@ -651,6 +671,12 @@ CORE_FIELDS: list = [
                  "folder. Off refuses them, for keeping localm confined to "
                  "local disks.",
                  group="Security", tier=Tier.OWNER),
+    SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
+                 "Key or password on a redirect from a server you named (--url, LOCALM_URL, "
+                 "music): same_origin = same scheme, host, port; same_host = also http to "
+                 "https; any = always. Not updates, bug reports.",
+                 group="Security", tier=Tier.OWNER,
+                 options=["same_origin", "same_host", "any"]),
     # ---- Interface ----
     # HIDDEN: chosen with the logo picker in the GUI (Settings > System > Logo
     # style), not a form control. Accepted by PATCH /v1/config so the launcher
@@ -958,8 +984,9 @@ CORE_FIELDS: list = [
     # ---- Coder (plugin) ----
     SettingField("coder_confirm_timeout", Widget.NUMBER,
                  "Coder approval timeout (s)",
-                 "Seconds a coder approval card waits for an answer before it is "
-                 "auto-rejected and the agent moves on (0 = wait forever).",
+                 "How long a coder approval card waits for an answer. 0 (the "
+                 "default) waits until you answer or stop the session. A number of "
+                 "seconds rejects the card after that long and the agent moves on.",
                  group="Coder", owner="coder", min=0, step=10, tier=Tier.CONFIG_WRITE),
     SettingField("coder_index_timeout", Widget.NUMBER,
                  "Coder project-scan timeout (s)",

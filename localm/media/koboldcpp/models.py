@@ -18,7 +18,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 import threading
 from pathlib import Path, PureWindowsPath
 from typing import Callable, Optional
@@ -167,7 +166,8 @@ def _pull(spec: str, name: Optional[str], on_progress: Progress,
           cancel_check: CancelCheck, sha256: Optional[str] = None) -> None:
     from localm.model_manager._shared import PROGRESS_SENTINEL
     env = dict(os.environ, LOCALM_PROGRESS_JSON="1", HF_HUB_DISABLE_PROGRESS_BARS="1")
-    argv = [sys.executable, "-X", "utf8", "-m", "localm", "pull"]
+    from localm import selfcmd
+    argv = selfcmd.argv("pull", flags=("-X", "utf8"))
     if name:
         argv += ["--name", name]
     if sha256:

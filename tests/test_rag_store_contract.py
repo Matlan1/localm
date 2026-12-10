@@ -272,9 +272,16 @@ class TestLifecycle:
     def test_add_a_folder(self, base, folder):
         said = []
         c = Collection("kb", base=base).create()
-        res = c.add_paths([folder], on_progress=said.append)
+        res = c.add_paths([folder], on_progress=lambda t, **_: t and said.append(t))
         assert res == {"added": 2, "updated": 0, "skipped": 0, "failed": [],
-                       "not_found": [], "chunks": 2}
+                       "not_indexed": [
+                           {"path": str((folder / "w.gguf").resolve()),
+                            "reason": "binary or unsupported format (.gguf)"},
+                           {"path": str(folder.resolve() / ".git"),
+                            "reason": ".git folder (not searched)"},
+                           {"path": str(folder.resolve() / "node_modules"),
+                            "reason": "node_modules folder (not searched)"}],
+                       "truncated": [], "not_found": [], "chunks": 2}
         rel = sorted(Path(d["path"]).relative_to(folder.resolve()).as_posix()
                      for d in c.docs())
         assert rel == ["a.txt", "sub/b.md"]
@@ -299,24 +306,25 @@ class TestLifecycle:
         assert (res["updated"], res["skipped"]) == (1, 1)
         assert c.add_paths([folder], force=True)["updated"] == 2
 
-    def test_an_explicit_binary_pick_is_a_per_file_failure(self, base, folder):
+    def test_an_explicit_binary_pick_is_a_per_file_skip(self, base, folder):
         said = []
         c = Collection("kb", base=base).create()
         res = c.add_paths([folder / "w.gguf", folder / "a.txt"],
-                          on_progress=said.append)
+                          on_progress=lambda t, **_: t and said.append(t))
         assert res["added"] == 1
-        assert res["failed"] == [{
+        assert res["failed"] == []
+        assert res["not_indexed"] == [{
             "path": str((folder / "w.gguf").resolve()),
-            "error": "w.gguf: no extractable text (binary, media, or model weights)"}]
-        assert said[0] == ("skip w.gguf: no extractable text (binary, media, or "
-                           "model weights)")
+            "reason": "binary or unsupported format (.gguf)"}]
+        assert said[0] == "skip w.gguf: binary or unsupported format (.gguf)"
 
     def test_a_folder_with_nothing_indexable_still_records_its_root(self, base, tmp_path):
         empty = tmp_path / "empty"
         empty.mkdir()
         c = Collection("kb", base=base).create()
         assert c.add_paths([empty]) == {"added": 0, "updated": 0, "skipped": 0,
-                                        "failed": [], "not_found": [], "chunks": 0}
+                                        "failed": [], "not_indexed": [],
+                                        "truncated": [], "not_found": [], "chunks": 0}
         assert Collection("kb", base=base).roots() == [str(empty.resolve())]
 
     def test_query_hybrid_and_lexical(self, base, folder):
@@ -366,9 +374,10 @@ class TestResync:
         (folder / "new.txt").write_text("cherry notes", encoding="utf-8")
         (folder / "a.txt").write_text("alpha turbine notes, edited", encoding="utf-8")
         (folder / "sub" / "b.md").unlink()
-        res = c.resync(on_progress=said.append)
+        res = c.resync(on_progress=lambda t, **_: t and said.append(t))
         assert sorted(res) == sorted([
-            "added", "updated", "skipped", "failed", "not_found", "chunks", "roots",
+            "added", "updated", "skipped", "failed", "not_indexed", "truncated",
+            "not_found", "chunks", "roots",
             "unavailable_roots", "blocked_roots", "missing", "still_missing",
             "restored", "pruned", "missing_total", "vector_degrade_reason"])
         b_key = str((folder / "sub" / "b.md").resolve())
@@ -1284,7 +1293,7 @@ FUNCTION_SIGNATURES = {
     '_plain_rows': "(vectors: 'list') -> 'list'",
     '_provenance_excludable': "(built_with: 'Optional[str]', mixed: 'bool', candidate_model: 'Optional[str]') -> 'bool'",
     '_vectors_finite': "(vectors) -> 'bool'",
-    '_walk_files': "(root: 'Path', *, max_depth: 'int' = 50)",
+    '_walk_files': "(root: 'Path', *, max_depth: 'int' = 50, on_pruned_dir: 'Optional[Callable[[Path, str], None]]' = None)",
     '_warn_numpy_degrade': "(exc: 'Exception', operation: 'str') -> 'None'",
     '_well_formed_vectors': "(vectors) -> 'bool'",
     'check_collection_name': "(name: 'str') -> 'str'",
@@ -1300,15 +1309,15 @@ FUNCTION_SIGNATURES = {
 }
 COLLECTION_METHODS = {
     '__init__': ('function', "(self, name: 'str', base: 'Optional[Path]' = None, *, cache: 'bool' = True, load: 'bool' = True) -> 'None'"),
-    '_add_paths_locked': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
-    '_add_uploads_locked': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    '_add_paths_locked': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None, prepared: 'Optional[dict]' = None) -> 'dict'"),
+    '_add_uploads_locked': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None, prepared: 'Optional[dict]' = None) -> 'dict'"),
     '_atomic_write': ('function', "(self, filename: 'str', content: 'str | Iterable[str]') -> 'None'"),
     '_dim_mismatch_message': ('function', "(self, new_dim: 'int') -> 'str'"),
     '_discard_rejected_vectors': ('function', "(self, why: 'str') -> 'None'"),
     '_doc_is_host_path': ('staticmethod', "(doc_key: 'str') -> 'bool'"),
     '_docs_from_meta': ('staticmethod', "(meta: 'dict') -> 'list[dict]'"),
     '_docs_within_roots': ('classmethod', "(doc_keys, key_roots: 'list') -> 'bool'"),
-    '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None) -> 'list[Path]'"),
+    '_expand': ('staticmethod', "(paths: 'list', policy: 'Optional[dict]' = None, not_indexed: 'Optional[list]' = None) -> 'list[Path]'"),
     '_file_fingerprint': ('function', "(self, save: 'Optional[StagedSave]' = None) -> 'dict'"),
     '_fingerprint_matches': ('staticmethod', "(coll_dir: 'Path', recorded) -> 'bool'"),
     '_free_rejected_name': ('function', '(self)'),
@@ -1327,7 +1336,7 @@ COLLECTION_METHODS = {
     '_record_roots': ('function', "(self, paths: 'list') -> 'bool'"),
     '_rejected_vector_files': ('function', "(self) -> 'list'"),
     '_relevant': ('function', "(self, text: 'str', order: 'list[int]', index: 'BM25', cosines: 'Optional[list[float]]', conversational: 'bool') -> 'list[int]'"),
-    '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None) -> 'dict'"),
+    '_resync_locked': ('function', "(self, *, embed_fn, classify_fn, describe_image_fn, on_progress, policy, force, prune_missing, allow_vector_loss=False, model_name=None, transcribe_audio_fn=None, prepared=None, scan=None) -> 'dict'"),
     '_resyncable_files': ('function', "(self, skipped_roots: 'list', policy: 'Optional[dict]', say: 'ProgressFn') -> 'list'"),
     '_roots_from_meta': ('staticmethod', "(meta: 'dict') -> 'list'"),
     '_save': ('function', "(self, on_progress: 'Optional[ProgressFn]' = None) -> 'None'"),
@@ -1340,8 +1349,8 @@ COLLECTION_METHODS = {
     '_vector_scores': ('function', "(self, text: 'str', embed_fn: 'Optional[EmbedFn]') -> 'Optional[list[float]]'"),
     '_write_files': ('function', "(self, on_progress: 'Optional[ProgressFn]' = None) -> 'None'"),
     '_write_lock': ('function', "(self, op: 'str', on_progress: 'Optional[ProgressFn]' = None)"),
-    'add_paths': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
-    'add_uploads': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    'add_paths': ('function', "(self, paths: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    'add_uploads': ('function', "(self, uploads: 'list', *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, force: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
     'confined_to': ('classmethod', "(name: 'str', key_roots: 'list', base: 'Optional[Path]' = None) -> 'Optional[bool]'"),
     'create': ('function', "(self) -> 'Collection'"),
     'docs': ('function', "(self) -> 'list[dict]'"),
@@ -1356,7 +1365,7 @@ COLLECTION_METHODS = {
     'query': ('function', "(self, text: 'str', k: 'int' = 4, embed_fn: 'Optional[EmbedFn]' = None, *, relevant_only: 'bool' = False, rerank_fn: 'Optional[RerankFn]' = None, rerank_candidates: 'int' = 20, rerank_min_score: 'Optional[float]' = None, rerank_lean_score: 'Optional[float]' = None, context: 'Optional[str]' = None) -> 'list[dict]'"),
     'reembed': ('function', "(self, *, embed_fn: 'EmbedFn', model_name: 'Optional[str]' = None, on_progress: 'Optional[ProgressFn]' = None, batch: 'int' = 32) -> 'dict'"),
     'remove_doc': ('function', "(self, source: 'str') -> 'bool'"),
-    'resync': ('function', "(self, *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, prune_missing: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
+    'resync': ('function', "(self, *, embed_fn: 'Optional[EmbedFn]' = None, classify_fn: 'Optional[ClassifyFn]' = None, describe_image_fn: 'Optional[DescribeImageFn]' = None, transcribe_audio_fn: 'Optional[TranscribeAudioFn]' = None, on_progress: 'Optional[ProgressFn]' = None, policy: 'Optional[dict]' = None, force: 'bool' = False, prune_missing: 'bool' = False, allow_vector_loss: 'bool' = False, model_name: 'Optional[str]' = None) -> 'dict'"),
     'roots': ('function', "(self) -> 'list'"),
     'stats': ('function', "(self) -> 'dict'"),
     'vector_dim': ('function', "(self) -> 'Optional[int]'"),

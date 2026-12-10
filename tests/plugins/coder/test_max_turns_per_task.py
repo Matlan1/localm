@@ -103,8 +103,13 @@ def test_new_task_runs_after_session_used_more_than_max_turns(home, tmp_path):
     assert agent.turns == 8
 
 
-# The end text of a run that used its 3 turns reading 3 files: the notice line, then the record.
-_MAX_TURNS_END = "[max_turns=3 reached]\n\n[session record: no files changed; 3 file(s) read]"
+# The end text of a run that used its 3 turns reading 3 files: how to raise the
+# limit, the notice line, then the record.
+_MAX_TURNS_END = ("[turn limit: This task used all 3 turns of its turn limit. To give a task more turns, "
+                  "raise the limit: --max-turns N on localm coder, max_turns in "
+                  ".localcoder/config.toml, or Max turns in the GUI coder setup. 0 means no "
+                  "turn limit.]\n\n[max_turns=3 reached]\n\n"
+                  "[session record: no files changed; 3 file(s) read]")
 
 
 def test_single_task_still_stops_at_max_turns(home, tmp_path):

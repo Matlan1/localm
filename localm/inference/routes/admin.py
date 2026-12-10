@@ -213,22 +213,56 @@ def register(app: FastAPI, ctx) -> None:
         else, and returns ``filename``, ``path``, ``maintainer``,
         ``report_markdown`` and ``report_sha256`` as ``POST /api/bug-report``
         does; sending is ``POST /api/bug-report/send`` with that filename and
-        digest. For a caller other than the local operator the text is
-        path-scrubbed before it is saved. 400 for another kind or an empty text,
-        500 when the file cannot be written, 504 when saving takes too long.
-        Requires the owner or config-write scope, and a same-origin request."""
+        digest. With ``"edited": true``, *text* is the whole text the person
+        edited on review, saved as it is (without its closing edit note, which is
+        added back), and the response also carries ``text_changed``: True when
+        the saved text is not the text sent in (a secret or a path was scrubbed
+        from it), so it must be reviewed again before it is sent. An edited text
+        may name the draft it replaces, ``"replaces": {"filename", "sha256"}``
+        (the saved file of the same kind and the digest it was shown with): once
+        the edit is saved that draft is deleted, and the response carries
+        ``replaced`` (True when it is gone) and, when it was left in place,
+        ``replace_error`` with the reason. For a caller
+        other than the local operator the text is path-scrubbed before it is
+        saved. 400 for another kind or an empty text, 500 when the file cannot be
+        written, 504 when saving takes too long. Requires the owner or
+        config-write scope, and a same-origin request."""
         from localm import bugreport
         kind, text = body.get("kind"), body.get("text")
+        edited = body.get("edited") is True
         if not isinstance(kind, str) or kind not in bugreport.FEEDBACK_KINDS:
             raise HTTPException(400, 'kind must be "feedback" or "suggestion".')
-        if not isinstance(text, str) or not bugreport.feedback_text(text):
+        if not isinstance(text, str) or not (bugreport.edited_feedback_text(text) if edited
+                                             else bugreport.feedback_text(text)):
             raise HTTPException(400, "Please write something before sending.")
+        replaces = body.get("replaces") if edited else None
+        if replaces is not None and not isinstance(replaces, dict):
+            raise HTTPException(400, 'replaces must be {"filename", "sha256"}.')
         show = _hs.path_formatter(request)
+        removal: dict = {}
 
         def _save():
-            return bugreport.save_feedback(text, kind, scrub=None if show is str else show)
+            path = bugreport.save_feedback(text, kind, scrub=None if show is str else show,
+                                           edited=edited)
+            if path is not None and replaces is not None:
+                removal["error"] = bugreport.remove_feedback_draft(
+                    replaces.get("filename"), replaces.get("sha256"), kind)
+            return path
 
-        return await _saved_report_response(_save, show, kind)
+        result = await _saved_report_response(_save, show, kind)
+        if edited:
+            saved = result.get("report_markdown")
+            result["text_changed"] = (
+                saved is None
+                or bugreport.without_edit_note(saved) != bugreport.without_edit_note(text))
+        if "error" in removal:
+            result["replaced"] = removal["error"] is None
+            if removal["error"] is not None:
+                result["replace_error"] = removal["error"]
+                from localm.debuglog import logger
+                logger.warning("feedback: the earlier %s draft was left in place: %s", kind,
+                               removal["error"])
+        return result
 
     @app.post("/api/bug-report/send",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
