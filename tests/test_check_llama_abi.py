@@ -1456,9 +1456,21 @@ def test_localm_calls_none_of_the_b12470_deprecations_unconditionally():
     assert sorted(n for n in _DEPRECATED_AT_B12470 & set(bound) if bound[n].required) == []
 
 
+def test_a_field_named_like_a_native_function_outside_the_backend_is_not_a_binding(tmp_path):
+    pkg = tmp_path / "localm" / "model_manager"
+    pkg.mkdir(parents=True)
+    (pkg / "gguf.py").write_text(
+        "class Info:\n"
+        "    ggml_type = 0\n"
+        "\n"
+        "def size(info):\n"
+        "    return info.ggml_type\n", encoding="utf-8")
+    assert "ggml_type" not in abichk.bound_functions(tmp_path)
+
+
 def test_an_attribute_of_a_held_api_module_is_not_a_binding(tmp_path):
-    pkg = tmp_path / "localm"
-    pkg.mkdir()
+    pkg = tmp_path / "localm" / "inference" / "backends" / "llamacpp"
+    pkg.mkdir(parents=True)
     (pkg / "user.py").write_text(
         "def run(self, lib):\n"
         "    self._api.llama_batch_free(None)\n"
@@ -1466,6 +1478,26 @@ def test_an_attribute_of_a_held_api_module_is_not_a_binding(tmp_path):
     bound = abichk.bound_functions(tmp_path)
     assert "llama_batch_free" not in bound
     assert bound["llama_raw_call"].required
+
+
+def test_every_native_name_called_through_the_api_module_is_checked_or_a_python_helper():
+    import ast
+
+    backend = ("localm", "inference", "backends", "llamacpp")
+    bound = abichk.bound_functions(_REPO_ROOT)
+    api_tree = ast.parse((_REPO_ROOT.joinpath(*backend) / "_api.py").read_text(encoding="utf-8"))
+    helpers = {n.name for n in ast.walk(api_tree) if isinstance(n, ast.FunctionDef)}
+    called = set()
+    for path in (_REPO_ROOT / "localm").rglob("*.py"):
+        parts = path.relative_to(_REPO_ROOT).parts
+        if parts[:len(backend)] == backend or parts[:2] == ("localm", "media"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Attribute) and abichk._NATIVE_NAME.match(node.attr)
+                    and ast.unparse(node.value).split(".")[-1] in abichk._PYTHON_ALIASES):
+                called.add(node.attr)
+    assert called, "no api.<native name> call found outside the backend package"
+    assert sorted(n for n in called if n not in bound and n not in helpers) == []
 
 
 def test_localm_binds_none_of_the_functions_upstream_pruned():

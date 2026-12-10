@@ -1,0 +1,544 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A stall is told apart by what the event loop was doing and whether the
+process ran: a thread that held the GIL, the event loop running Python code, a
+native call that blocked while holding the GIL, a whole process that was not
+scheduled, or nothing in Python running at all. Each case is built from the
+dump of a real stall, and the report text carries the readings taken at that
+moment."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+import time
+
+import pytest
+
+from localm.inference import _stall_evidence as ev
+from localm.inference import _stall_watch as sw
+
+LOOP = 0x57D4
+WORKER = 0x31BC
+OTHER = 0x49F8
+
+IDLE_LOOP = [
+    ("C:/py/Lib/asyncio/windows_events.py", 774, "_poll"),
+    ("C:/py/Lib/asyncio/windows_events.py", 445, "select"),
+    ("C:/py/Lib/asyncio/base_events.py", 1961, "_run_once"),
+    ("D:/app/localm/portmux.py", 530, "_serve"),
+]
+BUSY_LOOP = [
+    ("D:/app/localm/inference/http_server.py", 4000, "_slow_handler"),
+    ("C:/py/Lib/asyncio/events.py", 84, "_run"),
+    ("D:/app/localm/portmux.py", 530, "_serve"),
+]
+IDLE_WORKER = [("C:/py/Lib/concurrent/futures/thread.py", 90, "_worker")]
+NATIVE_CALL = [("D:/app/localm/native_call.py", 12, "call_into_driver")]
+RAN = {"stopped": False, "late_s": 0.0, "text": "a native timer fired on time"}
+STOPPED = {"stopped": True, "late_s": 9.8,
+           "text": "a native timer due after 5.0 s fired after 14.8 s: this process was "
+                   "not scheduled for about 9.8 s"}
+
+
+def _watch() -> sw.StallWatch:
+    return sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=LOOP)
+
+
+def _classify(threads: dict, *, holder=None, proven=False, ended=(), others=0,
+              seconds=14.7, schedule=None, loop=LOOP, proc_cpu=None):
+    w = sw.StallWatch(threshold=10.0, heartbeat_gap=lambda: None, loop_thread=loop)
+    entries = sw.thread_entries(threads, loop, {t: (f"t{t:x}", False) for t in threads})
+    return w._classify(threads, entries, holder=holder, proven=proven, ended=list(ended),
+                       others=others, seconds=seconds, schedule=schedule,
+                       loop_frames=threads.get(loop) if loop is not None else None,
+                       proc_cpu=proc_cpu)
+
+
+def test_a_thread_that_used_the_cpu_is_the_gil_holder_and_the_idle_loop_is_said():
+    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}
+    kind, cause, frames, where = _classify(threads, holder=WORKER, proven=True, seconds=12.0,
+                                           schedule=RAN)
+    assert (kind, cause) == ("gil", "thread-cpu")
+    assert "used 12.0 s of CPU in localm/native_call.py:12 in call_into_driver" in where
+    assert "the event loop thread was idle in" in where and "_poll" in where
+    assert frames == NATIVE_CALL
+
+
+def test_the_event_loop_thread_using_the_cpu_is_the_holder():
+    kind, cause, frames, where = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER},
+                                           holder=LOOP, proven=True, schedule=RAN)
+    assert (kind, cause) == ("gil", "thread-cpu")
+    assert "_slow_handler" in where and where.endswith("on the event loop thread")
+    assert frames == BUSY_LOOP
+
+
+def test_a_loop_running_python_is_the_cause_when_no_cpu_reading_names_a_holder():
+    kind, cause, _frames, where = _classify({LOOP: BUSY_LOOP, WORKER: IDLE_WORKER},
+                                            schedule=RAN)
+    assert (kind, cause) == ("gil", "loop-running")
+    assert "_slow_handler" in where
+
+
+def test_an_idle_loop_and_a_thread_blocked_in_a_native_call_is_a_blocked_native_stall():
+    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}
+    kind, cause, frames, where = _classify(threads, holder=WORKER, schedule=RAN, proc_cpu=0.2)
+    assert (kind, cause) == ("gil", "blocked-native")
+    assert "held the GIL without using CPU" in where and "call_into_driver" in where
+    assert "the event loop thread was idle" in where
+    assert frames == NATIVE_CALL
+
+
+def test_a_holder_that_ended_before_its_cpu_was_read_is_named_when_the_process_used_cpu():
+    threads = {LOOP: IDLE_LOOP, WORKER: NATIVE_CALL}
+    kind, cause, frames, where = _classify(threads, holder=WORKER, ended=[WORKER],
+                                           schedule=RAN, proc_cpu=13.9)
+    assert (kind, cause) == ("gil", "thread-cpu")
+    assert "ended after running in localm/native_call.py:12 in call_into_driver" in where
+    assert "the process used 13.9 s of CPU" in where and "without using CPU" not in where
+    assert frames == NATIVE_CALL
+
+
+def test_a_process_that_was_not_scheduled_is_a_system_stall_whatever_python_was_in():
+    for loop_frames in (IDLE_LOOP, BUSY_LOOP):
+        kind, cause, _frames, where = _classify({LOOP: loop_frames, WORKER: NATIVE_CALL},
+                                                holder=WORKER, schedule=STOPPED)
+        assert (kind, cause) == ("system", "not-scheduled")
+        assert "was not scheduled for about 9.8 s" in where
+        assert "Python was busy" not in where
+
+
+def test_an_idle_loop_with_nothing_running_is_python_idle_not_python_busy():
+    kind, cause, _frames, where = _classify({LOOP: IDLE_LOOP, WORKER: IDLE_WORKER},
+                                            schedule=RAN)
+    assert (kind, cause) == ("system", "python-idle")
+    assert where.startswith("no Python code was running")
+    assert "_poll" in where and "Python was busy" not in where
+
+
+def test_an_idle_loop_without_a_schedule_reading_does_not_blame_the_loop_wait():
+    """The shape of the reported stall: the event loop in its own idle wait and
+    one thread outside a stdlib wait that used no CPU."""
+    threads = {LOOP: IDLE_LOOP, OTHER: [("C:/py/webview/platforms/winforms.py", 808, "create")],
+               WORKER: IDLE_WORKER}
+    kind, cause, _frames, where = _classify(threads, holder=OTHER, schedule=None)
+    assert (kind, cause) == ("system", "python-idle")
+    assert "no Python code was running" in where
+    assert "could not be measured" in where
+    assert "winforms.py:808 in create" in where
+    assert "Python was busy" not in where
+
+
+def test_a_dump_without_the_event_loop_thread_names_the_candidate():
+    kind, cause, _frames, where = _classify({WORKER: NATIVE_CALL}, holder=WORKER, loop=None)
+    assert (kind, cause) == ("gil", "unproven-thread")
+    assert "call_into_driver" in where
+    kind, cause, _frames, where = _classify({WORKER: IDLE_WORKER}, loop=None)
+    assert (kind, cause) == ("system", "python-idle")
+    assert "every thread was in a wait" in where
+
+
+@pytest.mark.parametrize("fired, age, stopped", [
+    (5.02, 15.0, False),
+    (14.8, 15.0, True),
+    (None, 15.0, True),
+    (5.9, 11.0, False),
+])
+def test_the_schedule_verdict_reads_how_late_the_native_timer_fired(fired, age, stopped):
+    verdict = ev.schedule_verdict({"due_s": 5.0, "fired_after_s": fired, "age_s": age})
+    assert verdict["stopped"] is stopped
+    assert ("not scheduled" in verdict["text"] or "not running" in verdict["text"]) is stopped
+
+
+def test_a_timer_younger_than_its_due_time_proves_nothing():
+    assert ev.schedule_verdict({"due_s": 5.0, "fired_after_s": None, "age_s": 3.0}) is None
+    assert ev.schedule_verdict(None) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the native timer is a Windows one")
+def test_the_native_timer_fires_on_time_while_a_thread_holds_the_gil():
+    probe = ev.ScheduleProbe()
+    try:
+        assert probe.available
+        probe.arm(0.3)
+        ctypes.PyDLL("kernel32").Sleep(1000)
+        verdict = ev.schedule_verdict(probe.read())
+    finally:
+        probe.close()
+    assert verdict is not None and verdict["stopped"] is False
+
+
+def _record(**kw) -> dict:
+    rec = {"id": "r1", "at": time.time() - 15, "seconds": 14.7, "kind": "system",
+           "cause": "python-idle", "where": "no Python code was running", "frames": [],
+           "threads": sw._short_entries(sw.thread_entries(
+               {LOOP: IDLE_LOOP, **{0x100 + i: IDLE_WORKER for i in range(8)}}, LOOP)),
+           "ongoing": False}
+    rec.update(kw)
+    return rec
+
+
+def test_idle_threads_with_the_same_stack_are_one_block_in_the_report():
+    text = sw.render_record(_record())
+    assert text.count("thread.py:90 in _worker") == 1
+    assert "8 threads with the same stack" in text
+    assert "[event loop thread]" in text and "windows_events.py:774 in _poll" in text
+
+
+def test_the_report_carries_every_reading_taken_at_the_stall():
+    before = {"at": 1.0, "ram_total": 32 * 1024 ** 3, "ram_free": 9 * 1024 ** 3,
+              "paged_in_bytes": 0, "paged_out_bytes": 0, "proc_page_faults": 10,
+              "cpu_total_s": 100.0, "cpu_busy_s": 20.0, "proc_cpu_s": 1.0}
+    after = dict(before, at=15.0, ram_free=int(0.5 * 1024 ** 3),
+                 paged_in_bytes=6 * 1024 ** 3, paged_out_bytes=1024 ** 3,
+                 commit_used=60 * 1024 ** 3, commit_limit=63 * 1024 ** 3,
+                 pagefile_total=8 * 1024 ** 3, pagefile_used=7 * 1024 ** 3,
+                 proc_working_set=200 * 1024 ** 2, proc_commit=300 * 1024 ** 2,
+                 proc_page_faults=40, cpu_total_s=200.0, cpu_busy_s=25.0, proc_cpu_s=1.1)
+    evidence = {
+        "system": {"before": before, "after": after},
+        "gpu": {"adapters": [{"dedicated": 14 * 1024 ** 3, "shared": 2 * 1024 ** 3}],
+                "process": {"dedicated": 0, "shared": 0}},
+        "desktop": {"shell_ms": None, "waited_ms": 1000, "hung": True},
+        "schedule": STOPPED,
+        "server": {"loads": [{"model": "big-model", "running_s": 31.2,
+                              "stage": "Loading the model"}],
+                   "jobs": [{"kind": "pull", "phase": "download",
+                             "pct": 40.0}],
+                   "engines": {"other-model": "idle"},
+                   "requests": [{"label": "POST /v1/chat/completions", "age_s": 12.5}]},
+        "log": ["2026-12-04 12:56:05,950 INFO    localm: Register done"],
+    }
+    text = sw.render_record(_record(cause="not-scheduled", evidence=evidence,
+                                    where=STOPPED["text"]))
+    for needle in (
+            "Cause: the whole process was not scheduled",
+            "Model load in progress: big-model for 31.2 s, last stage: Loading the model",
+            "Running job: pull / download 40%",
+            "Requests in flight: 1", "POST /v1/chat/completions for 12.5 s",
+            "was not scheduled for about 9.8 s",
+            "RAM: 0.5 GB free of 32.0 GB", "9.0 GB free before it",
+            "Commit charge: 60.0 GB of 63.0 GB limit",
+            "Pagefile: 7.0 GB in use of 8.0 GB",
+            "6144 MB was paged in from disk", "1024 MB was paged out to disk",
+            "GPU adapter 0: 14.0 GB dedicated (VRAM) in use, 2.0 GB shared",
+            "did not answer within 1000 ms (marked hung by Windows: yes)",
+            "Log lines around the stall", "Register done"):
+        assert needle in text, needle
+    assert ev.memory_pressure(evidence["system"]) is not None
+
+
+def test_a_reading_that_failed_says_why_instead_of_being_left_out():
+    evidence = {"system": {"before": None, "after": {"error": "OSError: no counters"}},
+                "gpu": {"note": "GPU memory is read only on Windows"},
+                "desktop": {"error": "OSError: no shell"}, "schedule": {"note": "unknown"},
+                "server": {"error": "RuntimeError: dict changed size"}, "log": []}
+    text = sw.render_record(_record(evidence=evidence))
+    for needle in ("OSError: no counters", "GPU memory is read only on Windows",
+                   "OSError: no shell", "RuntimeError: dict changed size", "(unknown: unknown)"):
+        assert needle in text, needle
+
+
+def test_log_lines_are_cut_to_the_window_around_the_stall(monkeypatch):
+    lines = [f"2026-12-04 12:{m:02d}:00,000 INFO    localm: line at minute {m}"
+             for m in range(50, 59)]
+    lines.insert(3, "continuation of a long line")
+    import localm.debuglog as dl
+    monkeypatch.setattr(dl, "recent_activity", lambda: lines)
+    at = time.mktime(time.strptime("2026-12-04 12:55:00", "%Y-%m-%d %H:%M:%S"))
+    kept = ev.log_window(at, at + 15)
+    assert kept[0].endswith("minute 54") is False
+    assert [k for k in kept if "minute" in k] == [
+        "2026-12-04 12:55:00,000 INFO    localm: line at minute 55"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the readings are the Windows ones")
+def test_the_windows_readings_name_memory_pagefile_paging_and_the_desktop():
+    first = ev.system_sample()
+    second = ev.system_sample()
+    for key in ("ram_total", "ram_free", "commit_used", "commit_limit", "pagefile_total",
+                "pagefile_used", "paged_in_bytes", "proc_page_faults", "cpu_busy_s",
+                "proc_cpu_s"):
+        assert key in second, (key, second)
+    assert second["ram_free"] <= second["ram_total"]
+    assert second["paged_in_bytes"] >= first["paged_in_bytes"]
+    desktop = ev.desktop_probe()
+    assert "shell_ms" in desktop or "note" in desktop or "error" in desktop
+
+
+def test_the_server_activity_names_the_load_its_stage_and_the_requests(monkeypatch):
+    from localm.inference import http_server as hs
+    from localm.inference._hang_alarm import _TRACKER
+    monkeypatch.setitem(hs._loads_in_flight, "demo-model", 1)
+    monkeypatch.setitem(hs._load_started, "demo-model", time.monotonic() - 20)
+    monkeypatch.setitem(hs._load_stage, "demo-model", "Loading the model")
+    token = _TRACKER.start("POST /v1/chat/completions")
+    try:
+        act = hs.stall_server_activity(None)
+    finally:
+        _TRACKER.finish(token)
+    load = next(row for row in act["loads"] if row["model"] == "demo-model")
+    assert load["stage"] == "Loading the model" and 19 <= load["running_s"] <= 60
+    assert any(r["label"] == "POST /v1/chat/completions" for r in act["requests"])
+
+
+def test_the_notice_for_a_system_stall_does_not_say_python_was_busy():
+    en = open("localm/plugins/gui/static/app/i18n-en.js", encoding="utf-8").read()
+    line = next(row for row in en.splitlines() if '"activity.stall.system"' in row)
+    assert "Python was busy" not in line and "{seconds}" in line and "{where}" in line
+    js = open("localm/plugins/gui/static/app/models-sidebar.js", encoding="utf-8").read()
+    assert '"activity.stall.system"' in js
+
+
+def test_a_keeper_that_resumes_with_no_dump_records_a_system_stall(monkeypatch):
+    """Dump thread suspended with the keeper: the poll that comes a threshold
+    after its arm, with no dump, records the stall from the live stacks."""
+    import faulthandler
+
+    monkeypatch.setattr(faulthandler, "dump_traceback_later", lambda *a, **k: None)
+    w = sw.StallWatch(threshold=0.4, poll=0.05, heartbeat_gap=lambda: None, loop_thread=None)
+
+    class _LateStop:
+        def __init__(self, real):
+            self.real, self.calls = real, 0
+
+        def wait(self, timeout=None):
+            self.calls += 1
+            if self.calls == 2:
+                time.sleep(0.7)
+            return self.real.wait(timeout)
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+    w._stop = _LateStop(w._stop)
+    w.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not w.records() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        w.stop()
+    recs = w.records(with_threads=True)
+    assert recs, "no stall recorded for a keeper that came back late with no dump"
+    assert recs[0]["kind"] in ("system", "gil")
+    assert recs[0]["threads"], "the live stacks were not kept"
+
+
+def test_each_stall_class_has_its_own_notice_and_log_wording():
+    import re
+    en = open("localm/plugins/gui/static/app/i18n-en.js", encoding="utf-8").read()
+    for key, must, must_not in (
+            ("activity.stall.native", "native code", "Python was busy"),
+            ("activity.stall.unproven", "most likely", "Python was busy")):
+        line = next(row for row in en.splitlines() if f'"{key}"' in row)
+        assert must in line and must_not not in line, line
+        assert "{seconds}" in line and "{where}" in line
+    js = open("localm/plugins/gui/static/app/models-sidebar.js", encoding="utf-8").read()
+    assert re.search(r'blocked-native.{0,40}activity\.stall\.native', js, re.S)
+    assert re.search(r'unproven-thread.{0,40}activity\.stall\.unproven', js, re.S)
+    assert sw._LOG_TEXT["blocked-native"] != sw._LOG_TEXT["thread-cpu"]
+    assert "busy" not in sw._LOG_TEXT["blocked-native"]
+    assert "busy" not in sw._LOG_TEXT["unproven-thread"]
+
+
+def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
+    import logging
+    w = _watch()
+    caplog.set_level(logging.WARNING)
+    threads = {0x2222: [("D:/app/localm/native_call.py", 12, "call_into_driver")],
+               0x1111: [("asyncio/windows_events.py", 774, "_poll")]}
+    w._loop_thread = 0x1111
+    w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
+    w._gil_stall("", 9.0, {}, threads)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "blocked-native" in text and "native code held Python" in text
+    assert "Python was busy" not in text
+
+
+def test_a_gpu_reading_that_cannot_get_the_lock_says_so_and_never_blocks():
+    from localm import gpu_usage
+
+    gpu_usage._lock.acquire()
+    try:
+        t0 = time.monotonic()
+        reading = ev.gpu_sample(wait_s=0.1)
+        reader = ev.GpuReader()
+        got = reader.read(wait_s=0.2)
+        reader.close()
+        took = time.monotonic() - t0
+    finally:
+        gpu_usage._lock.release()
+    assert took < 2.0, took
+    if sys.platform == "win32":
+        assert "GPU reading busy" in reading["note"], reading
+        assert "GPU reading busy" in got["note"], got
+    else:
+        assert "note" in reading and "note" in got
+
+
+def test_a_collection_longer_than_the_threshold_does_not_record_a_second_stall():
+    calls = []
+
+    def slow_server():
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(0.9)
+        return {"loads": [], "engines": {}, "requests": []}
+
+    w = sw.StallWatch(threshold=0.4, poll=0.05, heartbeat_gap=lambda: 5.0,
+                      loop_thread=None, server_activity=slow_server).start()
+    try:
+        deadline = time.monotonic() + 10
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(2.5)
+    finally:
+        w.stop()
+    kinds = [r["kind"] for r in w.records()]
+    assert kinds == ["loop"], kinds
+
+
+def test_the_schedule_probe_lifecycle_is_safe_under_repeated_start_and_stop():
+    """Start and stop a watch many times with threads busy, and arm against a
+    close from another thread: no exception, no timer left, arm after close does
+    nothing."""
+    import threading
+
+    stop_load = threading.Event()
+
+    def load():
+        while not stop_load.is_set():
+            sum(i * i for i in range(2000))
+
+    hogs = [threading.Thread(target=load, daemon=True) for _ in range(3)]
+    for h in hogs:
+        h.start()
+    try:
+        for _ in range(12):
+            w = sw.StallWatch(threshold=0.3, poll=0.03, heartbeat_gap=lambda: None,
+                              loop_thread=None).start()
+            time.sleep(0.12)
+            w.stop()
+            assert w._probe._timer is None
+            w._probe.arm(0.1)
+            assert w._probe._timer is None
+            w._probe.close()
+        probe = ev.ScheduleProbe()
+        errors = []
+
+        def hammer_arm():
+            try:
+                for _ in range(300):
+                    probe.arm(0.01)
+            except Exception as e:
+                errors.append(e)
+
+        t = threading.Thread(target=hammer_arm)
+        t.start()
+        time.sleep(0.05)
+        probe.close()
+        probe.close()
+        t.join(10)
+        assert not t.is_alive() and not errors, errors
+        assert probe._timer is None
+        assert probe._buf in ev._PROBE_BUFFERS
+    finally:
+        stop_load.set()
+
+
+def _fake_winapi(delete_result=1):
+    import types
+    calls = {"delete": 0, "create": 0}
+
+    def delete(*args):
+        calls["delete"] += 1
+        return delete_result
+
+    def create(*args):
+        calls["create"] += 1
+        return 1
+
+    k32 = types.SimpleNamespace(DeleteTimerQueueTimer=delete, CreateTimerQueueTimer=create)
+    fake = types.SimpleNamespace(k32=k32, wintypes=types.SimpleNamespace(HANDLE=lambda *a: object()))
+    return fake, calls
+
+
+def _armed_probe(monkeypatch, delete_result=1):
+    fake, calls = _fake_winapi(delete_result)
+    monkeypatch.setattr(ev, "_winapi", lambda: fake)
+    probe = ev.ScheduleProbe()
+    probe.available = True
+    probe._addr = 1
+    probe._timer = object()
+    return probe, calls
+
+
+def test_the_probe_buffer_is_pinned_beyond_every_container():
+    import gc
+
+    probe = ev.ScheduleProbe()
+    buf = probe._buf
+    ev._PROBE_BUFFERS.clear()
+    if probe in ev._LIVE_PROBES:
+        ev._LIVE_PROBES.remove(probe)
+    del probe
+    gc.collect()
+    assert sys.getrefcount(buf) > 2, "nothing but this test holds the timer buffer"
+
+
+def test_every_probe_still_open_is_closed_at_exit(monkeypatch):
+    probe, calls = _armed_probe(monkeypatch)
+    ev._LIVE_PROBES.append(probe)
+    ev._close_live_probes()
+    assert calls["delete"] == 1 and probe._timer is None and probe._closed
+    assert probe not in ev._LIVE_PROBES
+
+
+def test_the_exit_handler_is_registered_with_atexit():
+    import subprocess
+
+    code = ("import atexit; names = []\n"
+            "atexit.register = lambda f, *a, **k: names.append(f.__name__)\n"
+            "import localm.inference._stall_evidence\n"
+            "print(names)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120).stdout
+    assert "_close_live_probes" in out, out
+
+
+def test_a_probe_busy_at_close_is_closed_for_arming_and_left_for_exit(monkeypatch):
+    import threading
+
+    probe, calls = _armed_probe(monkeypatch)
+    ev._LIVE_PROBES.append(probe)
+    probe._CLOSE_WAIT_S = 0.1
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with probe._lock:
+            held.set()
+            release.wait(5)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(5)
+    try:
+        probe.close()
+        assert probe._closed and calls["delete"] == 0 and probe in ev._LIVE_PROBES
+    finally:
+        release.set()
+        t.join(5)
+    probe.arm(1.0)
+    assert calls["create"] == 0
+    ev._close_live_probes()
+    assert calls["delete"] == 1 and probe not in ev._LIVE_PROBES
+
+
+def test_a_timer_that_cannot_be_deleted_closes_the_probe_and_creates_no_other(monkeypatch):
+    probe, calls = _armed_probe(monkeypatch, delete_result=0)
+    old = probe._timer
+    probe.arm(1.0)
+    assert probe._closed and calls["delete"] == 1 and calls["create"] == 0
+    assert probe._timer is old
+    probe.close()
+    assert probe._timer is old and calls["create"] == 0

@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Detect a server-wide stall and keep a small in-memory record of where it was.
 
-Two kinds of stall are recorded:
+Three kinds of stall are recorded:
 
 * GIL: one thread holds the interpreter lock inside a long C call (a large
   ``json.dumps``, a native library called without releasing it) and no other
   Python thread runs.
 * LOOP: the event loop thread runs one long piece of code while other threads
   keep running.
+* SYSTEM: nothing in Python was running. The event loop sat in its own idle
+  wait (or every thread waited) and no thread used CPU, because the whole
+  process was not scheduled (the PC stalled, for example while Windows paged
+  other programs out to load a model, or the process was suspended) or no
+  Python thread had work. ``_classify`` tells the cases apart.
 
 A keeper thread re-arms ``faulthandler.dump_traceback_later`` every *poll*
 seconds. The dump runs on faulthandler's own native thread without the GIL and
@@ -42,6 +47,7 @@ import time
 from typing import Callable, Optional
 
 from localm.debuglog import logger
+from localm.inference import _stall_evidence as _ev
 from localm.pathscrub import short_code_path as short_path
 
 #: Bytes the Windows pipe buffers without a reader; a full dump fits.
@@ -164,6 +170,39 @@ def format_stacks(entries: list) -> str:
     for entry in entries:
         out.append(f"{_thread_header(entry)} (most recent call first):")
         for frame in entry["frames"][:_THREAD_FRAMES]:
+            if isinstance(frame, str):
+                out.append(f"  {frame}")
+            else:
+                path, line, func = frame
+                out.append(f'  File "{path}", line {line} in {func}')
+        out.append("")
+    return "\n".join(out)
+
+
+def format_stacks_compact(entries: list, *, names_shown: int = 6) -> str:
+    """Like ``format_stacks``, but threads with the same frames are one block
+    under a header giving their count and the first *names_shown* names, so
+    twenty idle pool workers cost one stack. The event loop thread is always
+    its own block, first."""
+    groups: list = []
+    index: dict = {}
+    for entry in entries:
+        key = (entry["loop"], tuple(map(str, entry["frames"][:_THREAD_FRAMES])))
+        if key not in index:
+            index[key] = len(groups)
+            groups.append([])
+        groups[index[key]].append(entry)
+    out = []
+    for group in groups:
+        first = group[0]
+        if len(group) == 1:
+            out.append(f"{_thread_header(first)} (most recent call first):")
+        else:
+            names = [e["name"] or hex(e["ident"]) for e in group]
+            more = f", and {len(names) - names_shown} more" if len(names) > names_shown else ""
+            out.append(f"{len(group)} threads with the same stack ("
+                       f"{', '.join(names[:names_shown])}{more}), most recent call first:")
+        for frame in first["frames"][:_THREAD_FRAMES]:
             if isinstance(frame, str):
                 out.append(f"  {frame}")
             else:
@@ -338,18 +377,26 @@ class StallWatch:
 
     *heartbeat_gap* returns seconds since the event loop last ticked, or None
     before its first tick. *loop_thread* is the event loop thread's ident.
-    *trace_sink*, when given, receives the raw text of each native dump."""
+    *trace_sink*, when given, receives the raw text of each native dump.
+    *server_activity*, when given, returns what the server is working on (see
+    ``_stall_evidence.render``); it is called on the keeper thread when a stall
+    is recorded."""
 
     def __init__(self, *, threshold: float,
                  heartbeat_gap: Callable[[], Optional[float]],
                  loop_thread: Optional[int],
                  trace_sink: Optional[Callable[[str], None]] = None,
+                 server_activity: Optional[Callable[[], dict]] = None,
                  poll: float = 1.0) -> None:
         self.threshold = threshold
         self.poll = poll
         self._hb_gap = heartbeat_gap
         self._loop_thread = loop_thread
         self._trace_sink = trace_sink
+        self._server_activity = server_activity
+        self._probe = _ev.ScheduleProbe()
+        self._gpu = _ev.GpuReader()
+        self._samples: collections.deque = collections.deque(maxlen=16)
         self._records: collections.deque = collections.deque(maxlen=_KEEP)
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -377,26 +424,30 @@ class StallWatch:
         try:
             faulthandler.cancel_dump_traceback_later()
         finally:
+            self._probe.close()
+            self._gpu.close()
             if self._sink is not None:
                 self._sink.close()
                 self._sink = None
 
     def records(self, *, with_threads: bool = False) -> list:
         """The kept records, oldest first, each a dict: id, at (epoch
-        seconds), seconds, kind ("gil" or "loop"), where, frames, ongoing.
+        seconds), seconds, kind ("gil", "loop" or "system"), where, frames, ongoing.
         ``frames`` is the event loop thread's stack when the loop thread is
         known, else the stalling thread's. With *with_threads* each record also
         carries ``threads``: every thread's stack at the stall (see
         ``thread_entries``; frames as ``file:line in function`` strings), the
-        event loop thread first."""
+        event loop thread first, and ``evidence`` (the readings of
+        ``_stall_evidence.collect``)."""
         with self._lock:
             out = []
             for r in self._records:
-                rec = {k: v for k, v in r.items() if k != "threads"}
+                rec = {k: v for k, v in r.items() if k not in ("threads", "evidence")}
                 rec["frames"] = list(r["frames"])
                 if with_threads:
                     rec["threads"] = [dict(t, frames=list(t["frames"]))
                                       for t in r.get("threads", [])]
+                    rec["evidence"] = r.get("evidence")
                 out.append(rec)
             return out
 
@@ -407,16 +458,28 @@ class StallWatch:
     def _arm(self, sink: _Sink) -> None:
         faulthandler.dump_traceback_later(self.threshold, repeat=False,
                                           file=sink.fd, exit=False)
+        self._probe.arm(self.threshold / 2)
+        self._samples.append(_ev.system_sample())
+
+    def _sample_before(self, at: float) -> Optional[dict]:
+        """The newest system sample taken before epoch second *at*."""
+        for sample in reversed(self._samples):
+            if sample.get("at", 0) <= at:
+                return sample
+        return self._samples[0] if self._samples else None
 
     def _run(self) -> None:
         """Each poll: drain the sink, then take a CPU reading and re-arm. A
         dump is attributed to the arm that fired it: the current one when
         *threshold* has passed since it, else the one before (a stall that
-        began before the re-arm)."""
+        began before the re-arm). A poll that comes *threshold* seconds after
+        its arm with no dump (the whole process was suspended, the dump thread
+        with it) records a stall from an empty dump."""
         sink = self._sink
         if sink is None:
             return
         try:
+            self._gpu.request()
             cur = (time.monotonic(), self._cpu.read())
             self._names = thread_names()
             self._arm(sink)
@@ -424,11 +487,14 @@ class StallWatch:
             while not self._stop.wait(self.poll):
                 now = time.monotonic()
                 text = sink.drain()
+                faulthandler.cancel_dump_traceback_later()
                 if text:
                     time.sleep(0.05)
                     text += sink.drain()
                     fired = cur if now - cur[0] >= self.threshold else prev
                     self._gil_stall(text, now - fired[0], fired[1])
+                elif now - cur[0] >= self.threshold:
+                    self._gil_stall("", now - cur[0], cur[1], live_frames())
                 else:
                     self._check_loop()
                 cpu = self._cpu.read()
@@ -444,7 +510,8 @@ class StallWatch:
                 logger.debug("stall watch: could not cancel the armed dump",
                              exc_info=True)
 
-    def _gil_stall(self, text: str, away: float, cpu_before: dict) -> None:
+    def _gil_stall(self, text: str, away: float, cpu_before: dict,
+                   live: Optional[dict] = None) -> None:
         """Record the GIL stall a native dump (*text*) caught. *away* is how
         long the keeper could not run. The holder is the thread that used at
         least half of *away* in CPU time, and the stall's length is that CPU
@@ -452,7 +519,9 @@ class StallWatch:
         stdlib wait (those that ended since the dump, when per-thread CPU
         readings exist and any did), newest first; the holder is the first,
         ``where`` says how many others there were, and the length is *away*.
-        Nothing is recorded when there is no candidate.
+        A stall with no candidate is recorded as a ``system`` stall. ``kind``,
+        ``cause`` and ``where`` come from ``_classify``; the record also holds
+        the evidence ``_stall_evidence.collect`` read at that moment.
 
         When the event loop thread is known and in the dump, the record's
         ``where`` and ``frames`` are the loop thread's, and ``where`` adds the
@@ -460,13 +529,17 @@ class StallWatch:
         The trace sink receives the dump's first line (faulthandler's
         ``Timeout`` line), a line naming what the loop thread was in, then
         every thread's stack, the event loop thread first (``format_stacks``);
-        the raw dump when it parses to no thread."""
-        threads = parse_dump(text)
+        the raw dump when it parses to no thread. With an empty *text* the
+        stacks are *live* (``live_frames()`` read when the keeper resumed)."""
+        threads = parse_dump(text) if text else dict(live or {})
         threads.pop(threading.get_ident(), None)
         entries = thread_entries(threads, self._loop_thread, self._names)
         if self._trace_sink is not None:
             head = text.lstrip().split("\n", 1)[0]
             head = "" if _THREAD_RE.match(head) else f"{head}\n"
+            if not text:
+                head = ("(no native dump: the whole process was suspended; "
+                        "the stacks are read as it resumed)\n")
             try:
                 self._trace_sink(f"{head}{loop_summary(entries)}\n{format_stacks(entries)}"
                                  if entries else text)
@@ -488,36 +561,139 @@ class StallWatch:
         if holder is None:
             ended = [t for t in busy if cpu_after and t not in cpu_after]
             candidates = ended or busy
-            if not candidates:
-                logger.info("stall watch: no Python thread ran for %.1f s and every "
-                            "thread was waiting (%s); not recorded as a stall",
-                            away, loop_summary(entries))
-                return
-            holder, others = candidates[0], len(candidates) - 1
+            if candidates:
+                holder, others = candidates[0], len(candidates) - 1
+        schedule = _ev.schedule_verdict(self._probe.read())
         loop_frames = (threads.get(self._loop_thread)
                        if self._loop_thread is not None else None)
-        if loop_frames is not None:
-            frames = loop_frames
-            where = f"{describe(frames)} on the event loop thread"
-            name = next((e["name"] for e in entries if e["ident"] == holder), None)
-            label = f"thread {name or hex(holder)}"
-            if holder != self._loop_thread and proven:
-                where += (f"; {label} used {seconds:.1f} s of CPU "
-                          f"in {describe(threads.get(holder) or [])}")
-            elif holder != self._loop_thread and holder in ended:
-                where += (f"; {label} ended after running "
-                          f"in {describe(threads.get(holder) or [])}")
-        else:
-            frames = threads.get(holder) or []
-            where = describe(frames)
+        at = time.time() - away
+        before = self._sample_before(at)
+        evidence = _ev.collect(before=before, at=at, seconds=away, verdict=schedule,
+                               server=self._server_activity, gpu=self._gpu.read)
+        proc_cpu = _ev.process_cpu_between(before, evidence["system"]["after"])
+        kind, cause, frames, where = self._classify(
+            threads, entries, holder=holder, proven=proven, ended=ended, others=others,
+            seconds=seconds, schedule=schedule, loop_frames=loop_frames, proc_cpu=proc_cpu)
+        if kind == "system":
+            pressure = _ev.memory_pressure(evidence["system"])
+            if pressure:
+                where += f"; {pressure}"
+        self._write_trace(f"[read when the stall ended: {kind} stall, cause {cause}]\n"
+                          f"{where}\n{_ev.render(evidence, seconds)}")
+        self._add({"id": _new_id(), "at": at, "seconds": round(seconds, 1), "kind": kind,
+                   "cause": cause, "where": where,
+                   "frames": [_frame_text(f) for f in frames[:_FRAMES_KEPT]],
+                   "threads": _short_entries(entries), "evidence": evidence,
+                   "ongoing": False})
+        logger.warning("server stall (%s): %s for %.1f s: %s", cause,
+                       _LOG_TEXT.get(cause, "the server stopped"), seconds, where)
+
+    def _write_trace(self, text: str) -> None:
+        """Give *text* to the trace sink, when there is one."""
+        if self._trace_sink is None:
+            return
+        try:
+            self._trace_sink(text)
+        except Exception:
+            logger.debug("stall watch: trace sink failed", exc_info=True)
+
+    def _classify(self, threads: dict, entries: list, *, holder: Optional[int],
+                  proven: bool, ended: list, others: int, seconds: float,
+                  schedule: Optional[dict], loop_frames: Optional[list],
+                  proc_cpu: Optional[float] = None) -> tuple:
+        """(kind, cause, frames, where) of a stall whose dump is *threads*.
+
+        * ``gil``, cause ``thread-cpu``: a thread used at least half of the stall
+          in CPU time, so it held the GIL (the holder; the event loop thread when
+          it is that thread, else another thread, named with the loop's state).
+        * ``gil``, cause ``loop-running``: the event loop thread was inside
+          Python code and no thread proved to be the holder.
+        * ``gil``, cause ``thread-cpu`` also when the holder had ended before its
+          CPU time could be read but the whole process used at least half of the
+          stall in CPU time (*proc_cpu*, seconds, None when unknown).
+        * ``gil``, cause ``blocked-native``: the event loop thread was idle in
+          its wait, the native timer ran on time and a thread sat outside a wait
+          while the process used little CPU: a native call that holds the GIL
+          and blocks.
+        * ``system``, cause ``not-scheduled``: the native timer fired late, so the
+          whole process was not running (the PC stalled, or the process was
+          suspended); Python's frames are where it stood.
+        * ``system``, cause ``python-idle``: the event loop thread was idle in its
+          wait (or every thread was waiting) and no thread used CPU: nothing in
+          Python was running.
+
+        Without the event loop thread in the dump a stall with a candidate is
+        ``gil`` (the candidate), else ``system``."""
+        def label(ident):
+            name = next((e["name"] for e in entries if e["ident"] == ident), None)
+            return f"thread {name or hex(ident)}"
+
+        loop_idle = loop_frames is not None and _waiting(loop_frames)
+        idle_text = (f"the event loop thread was idle in {describe(loop_frames)}"
+                     if loop_idle and loop_frames else "the event loop thread was idle")
+        held = (threads.get(holder) or []) if holder is not None else []
+        if proven:
+            if loop_frames is None:
+                return "gil", "thread-cpu", held, describe(held)
+            if holder == self._loop_thread:
+                return ("gil", "thread-cpu", loop_frames,
+                        f"{describe(loop_frames)} on the event loop thread")
+            if loop_idle:
+                return ("gil", "thread-cpu", held,
+                        f"{label(holder)} used {seconds:.1f} s of CPU in {describe(held)}; "
+                        f"{idle_text}")
+            return ("gil", "thread-cpu", loop_frames,
+                    f"{describe(loop_frames)} on the event loop thread; {label(holder)} "
+                    f"used {seconds:.1f} s of CPU in {describe(held)}")
+        if schedule is not None and schedule["stopped"]:
+            where = schedule["text"]
+            if loop_frames:
+                where += (f" (the event loop thread was idle in {describe(loop_frames)})"
+                          if loop_idle else
+                          f" (the event loop thread was in {describe(loop_frames)})")
+            return "system", "not-scheduled", loop_frames or [], where
+        if loop_frames is not None and not loop_idle:
+            where = f"{describe(loop_frames)} on the event loop thread"
+            if holder is not None and holder != self._loop_thread and holder in ended:
+                where += f"; {label(holder)} ended after running in {describe(held)}"
+            return "gil", "loop-running", loop_frames, where
+        if loop_idle:
+            cpu_bound = proc_cpu is not None and proc_cpu >= 0.5 * seconds
+            if holder is not None and schedule is not None and cpu_bound:
+                state = "ended after running" if holder in ended else "was running"
+                return ("gil", "thread-cpu", held,
+                        f"{label(holder)} {state} in {describe(held)}; the process used "
+                        f"{proc_cpu:.1f} s of CPU; {idle_text}")
+            if holder is not None and schedule is not None:
+                where = (f"{label(holder)} was inside {describe(held)} and held the GIL "
+                         f"without using CPU")
+                if others:
+                    where += f" (or one of {others} other thread{'s' if others > 1 else ''})"
+                return "gil", "blocked-native", held, f"{where}; {idle_text}"
+            where = f"no Python code was running: {idle_text} and no thread used CPU"
+            if holder is not None:
+                where += f"; {label(holder)} was outside a wait, in {describe(held)}"
+            where += ("" if schedule is not None else
+                      "; whether the process itself ran could not be measured here")
+            return "system", "python-idle", loop_frames or [], where
+        if holder is not None:
+            where = describe(held)
             if others:
                 where += f" (or one of {others} other running thread{'s' if others > 1 else ''})"
-        self._add({"id": _new_id(), "at": time.time() - seconds,
-                   "seconds": round(seconds, 1), "kind": "gil", "where": where,
-                   "frames": [_frame_text(f) for f in frames[:_FRAMES_KEPT]],
-                   "threads": _short_entries(entries),
-                   "ongoing": False})
-        logger.warning("server stall: Python was busy for %.1f s in %s", seconds, where)
+            return "gil", "unproven-thread", held, where
+        return ("system", "python-idle", [],
+                "no Python code was running: every thread was in a wait")
+
+    def _collect_loop(self, at: float, seconds: float) -> dict:
+        """The evidence of a LOOP stall that began at epoch second *at* and has
+        lasted *seconds*; the keeper ran throughout, so this process was
+        scheduled."""
+        verdict = {"stopped": False, "late_s": 0.0,
+                   "text": "the stall watch thread kept running, so this process was "
+                           "scheduled; only the event loop was blocked"}
+        return _ev.collect(before=self._sample_before(at), at=at, seconds=seconds,
+                           verdict=verdict, server=self._server_activity,
+                           gpu=self._gpu.read)
 
     def _check_loop(self) -> None:
         """Open a LOOP record on the second consecutive poll that finds the
@@ -534,11 +710,16 @@ class StallWatch:
                 stacks.pop(threading.get_ident(), None)
                 frames = ([] if self._loop_thread is None
                           else stacks.get(self._loop_thread, []))[:_FRAMES_KEPT]
-                rec = {"id": _new_id(), "at": time.time() - gap,
-                       "seconds": round(gap, 1), "kind": "loop",
-                       "where": describe(frames),
+                where = describe(frames)
+                if frames and _waiting(frames):
+                    where += " (its idle wait: the loop was not running Python code)"
+                at = time.time() - gap
+                rec = {"id": _new_id(), "at": at,
+                       "seconds": round(gap, 1), "kind": "loop", "cause": "loop-running",
+                       "where": where,
                        "frames": [_frame_text(f) for f in frames],
                        "threads": _short_entries(thread_entries(stacks, self._loop_thread)),
+                       "evidence": self._collect_loop(at, gap),
                        "ongoing": True}
                 self._open_loop = rec
                 self._add(rec)
@@ -548,8 +729,11 @@ class StallWatch:
             return
         self._loop_suspect = False
         if rec is not None:
+            seconds = time.time() - rec["at"]
+            evidence = self._collect_loop(rec["at"], seconds)
             with self._lock:
-                rec["seconds"] = round(time.time() - rec["at"], 1)
+                rec["seconds"] = round(seconds, 1)
+                rec["evidence"] = evidence
                 rec["ongoing"] = False
             self._open_loop = None
             logger.warning("server stall: the event loop was blocked for %.1f s in %s",
@@ -572,15 +756,47 @@ def recent_stalls(*, with_threads: bool = False) -> list:
     return w.records(with_threads=with_threads) if w is not None else []
 
 
+_LOG_TEXT = {
+    "thread-cpu": "Python was busy",
+    "loop-running": "Python was busy",
+    "blocked-native": "a call into native code held Python",
+    "unproven-thread": "Python was blocked",
+}
+
+_CAUSE_TEXT = {
+    "thread-cpu": "a thread held the GIL (it used the CPU for the stall)",
+    "loop-running": "the event loop thread was running Python code",
+    "blocked-native": "a thread sat in a native call that holds the GIL and does not "
+                      "use the CPU; the process itself kept running",
+    "unproven-thread": "a thread outside a wait is the likeliest GIL holder; no CPU "
+                       "reading proved it",
+    "not-scheduled": "the whole process was not scheduled (the PC or the process "
+                     "stalled), not only Python",
+    "python-idle": "nothing in Python was running (the event loop was idle in its wait)",
+}
+
+
+def render_record(rec: dict) -> str:
+    """The stall record *rec* (``records(with_threads=True)``) as report text:
+    a header with its kind and length, its cause and where it stood, the
+    evidence blocks (``_stall_evidence.render``) and every thread's stack
+    (``format_stacks_compact``), the event loop thread first."""
+    when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec["at"]))
+    head = (f"===== LOCALM STALL WATCH: {rec['kind']} stall of "
+            f"{rec['seconds']:.1f} s at {when} =====\n"
+            f"{rec['where']}\n")
+    cause = _CAUSE_TEXT.get(rec.get("cause") or "")
+    if cause:
+        head += f"Cause: {cause}\n"
+    evidence = rec.get("evidence")
+    body = f"\n{_ev.render(evidence, rec['seconds'])}" if evidence else ""
+    return f"{head}{body}\n-- Thread stacks --\n{format_stacks_compact(rec['threads'])}"
+
+
 def recent_stall_stacks() -> str:
-    """The newest recorded stall that carries thread stacks, as text: one line
-    with its kind, length and ``where``, then every thread's stack, the event
-    loop thread first (``format_stacks``, frames as ``file:line in function``).
-    Empty when no such stall is recorded."""
+    """The newest recorded stall that carries thread stacks, as text
+    (``render_record``). Empty when no such stall is recorded."""
     for rec in reversed(recent_stalls(with_threads=True)):
         if rec.get("threads"):
-            when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(rec["at"]))
-            return (f"===== LOCALM STALL WATCH: {rec['kind']} stall of "
-                    f"{rec['seconds']:.1f} s at {when} =====\n"
-                    f"{rec['where']}\n{format_stacks(rec['threads'])}")
+            return render_record(rec)
     return ""

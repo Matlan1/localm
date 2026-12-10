@@ -374,7 +374,7 @@ def test_bug_report_attaches_a_running_servers_stall_stacks(cli_runner, monkeypa
         rs.stop()
     assert result.exit_code == 0, result.output
     text = _report_text(home)
-    assert "Server hang trace" in text and "ROUTE-STALL-STACKS" in text
+    assert "## Server stall" in text and "ROUTE-STALL-STACKS" in text
     assert "Could not read the stall record" not in result.output
 
 
@@ -384,7 +384,7 @@ def test_bug_report_without_a_running_server_is_unchanged(cli_runner):
     result = cli_runner.invoke(main, ["bug-report", "-m", "it froze"])
     assert result.exit_code == 0, result.output
     text = _report_text(cfg.HOME_DIR)
-    assert "Server hang trace" not in text
+    assert "## Server stall" not in text
     assert "Could not read the stall record" not in result.output
 
 

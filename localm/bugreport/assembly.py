@@ -12,6 +12,14 @@ from localm.bugreport._common import MAINTAINER_EMAIL
 from localm.bugreport.diagnostics import _localm_version, _ring_activity, collect_diagnostics
 import localm.bugreport as _br
 
+#: Longest stall section kept in a report, in characters.
+_HANG_SECTION_CHARS = 20000
+
+
+def _clipped(text: str, limit: int) -> str:
+    """*text* cut to *limit* characters, with a line saying so when it was cut."""
+    return text if len(text) <= limit else text[:limit] + "\n... (stall record truncated)"
+
 
 def _format_error(error: Optional[BaseException]) -> str:
     if error is None:
@@ -152,13 +160,45 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
         parts += ["", "## Recent log (tail)",
                   f"(not collected: {_br._scrub_secrets(str(ctx['log_unavailable']))[:200]})"]
     hang = ctx.get("hang_traces")
-    if hang:
-        parts += ["", "## Server hang trace (event-loop stall)",
-                  "The hang watchdog captured every thread's stack when the server "
-                  "froze. The event loop thread is listed first; its top frame is "
-                  "what the server's event loop was blocked in:",
-                  "```", _br._scrub_secrets(str(hang))[:8000], "```"]
+    hang_text, hang_failure = _redacted(str(hang), "the stall text") if hang else ("", "")
+    if hang_failure:
+        parts += ["", "## Server stall (the server stopped answering)",
+                  f"(not collected: {hang_failure})"]
+    elif hang:
+        parts += ["", "## Server stall (the server stopped answering)",
+                  "The stall watch recorded this when the server froze: what it was "
+                  "doing, whether the process itself kept running, the memory, paging "
+                  "and GPU state of the PC, the log lines around it, and every thread's "
+                  "stack (the event loop thread first; threads with the same stack are "
+                  "grouped):",
+                  "```", _clipped(hang_text, _HANG_SECTION_CHARS), "```"]
+    elif ctx.get("hang_unavailable"):
+        parts += ["", "## Server stall (the server stopped answering)",
+                  f"(not collected: {_br._scrub_secrets(str(ctx['hang_unavailable']))[:200]})"]
     return parts
+
+
+def _redacted(text: str, what: str) -> tuple:
+    """``(scrubbed, "")``, or ``("", reason)`` when ``_scrub_secrets`` raised:
+    the reason names *what* and the exception type only, never the text, and the
+    failure is logged. Never raises."""
+    try:
+        return _br._scrub_secrets(text), ""
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("bugreport: %s could not be redacted and is left out", what,
+                       exc_info=True)
+        return "", f"{what} could not be redacted ({type(e).__name__})"
+
+
+def _source_lines(value) -> list:
+    """The report lines of an ``add_source`` field: a list of text lines, or the
+    ``{"error": ...}`` of a source that raised, which reads "(not collected: ...)"."""
+    if isinstance(value, (list, tuple)):
+        return [str(line) for line in value]
+    if isinstance(value, dict) and "error" in value:
+        return [f"(not collected: {value['error']})"]
+    return [f"(not collected: unexpected {type(value).__name__} from the source)"]
 
 
 def build_report(summary: str, reason: str = "",
@@ -223,6 +263,15 @@ def build_report(summary: str, reason: str = "",
         "## Environment",
         "\n".join(env_lines) if env_lines else "(could not collect environment)",
     ]
+
+    for field, title in (("system_state", "System state"),
+                         ("server_activity", "What the server was doing")):
+        if field in diag:
+            body, failure = _redacted("\n".join(_source_lines(diag[field])),
+                                      f"the {title.lower()} text")
+            lines = [f"(not collected: {failure})"] if failure else body.split("\n")
+            parts += ["", f"## {title} (when this report was made)"] + [
+                f"- {line}" for line in lines]
 
     config_subset = diag.get("config_subset") or {}
     if config_subset:

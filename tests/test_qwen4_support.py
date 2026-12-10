@@ -202,27 +202,19 @@ def test_a_model_newer_than_the_runtime_is_not_blamed_on_the_install(native, nam
     assert "LLAMA_CPP_LIB" not in msg
 
 
-def test_the_load_error_names_the_recorded_runtime_build(monkeypatch):
-    monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
-    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_build", lambda: "b9999")
+@pytest.mark.parametrize("in_use, build, named", [
+    ({"source": "provisioned"}, "b9999", "llama.cpp b9999"),
+    ({"source": "provisioned", "backend": "amd-rocm"}, "b1400-cpu-b13029",
+     "llama.cpp b13029 (AMD ROCm build b1400)"),
+    ({"source": "provisioned", "backend": "cuda"}, "b1400-cpu-b13029",
+     "llama.cpp b1400-cpu-b13029"),
+    ({"source": "LLAMA_CPP_LIB"}, "b9999", "the llama.cpp library LLAMA_CPP_LIB names"),
+])
+def test_the_load_error_names_the_runtime_in_use(monkeypatch, in_use, build, named):
+    monkeypatch.setattr("localm.setup_llama.runtime_dir.runtime_in_use", lambda: in_use)
+    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_build", lambda: build)
     msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
-    assert "The runtime in use is llama.cpp b9999;" in msg
-
-
-def test_the_load_error_names_the_llama_cpp_release_of_a_rocm_build(monkeypatch):
-    monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
-    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_build",
-                        lambda: "b1400-cpu-b13029")
-    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_backend",
-                        lambda: "amd-rocm")
-    msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
-    assert "The runtime in use is llama.cpp b13029 (AMD ROCm build b1400);" in msg
-
-
-def test_the_load_error_names_a_runtime_from_llama_cpp_lib(monkeypatch):
-    monkeypatch.setenv("LLAMA_CPP_LIB", "C:/x/llama.dll")
-    msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
-    assert "The runtime in use is the library LLAMA_CPP_LIB names;" in msg
+    assert f"The runtime in use is {named};" in msg
 
 
 # --------------------------------------------------------------------------- #
