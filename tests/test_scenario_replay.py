@@ -309,14 +309,18 @@ def test_gate_env_waits_once_for_an_xdist_run_not_per_worker(tmp_path):
     pytest.importorskip("xdist")
     gate, log = _gate_script(tmp_path), tmp_path / "gate.log"
     env = _gated_project(tmp_path, gate, log)
-    (tmp_path / "proj" / "tests" / "test_b.py").write_text(
-        f"def test_b():\n    open(r'{log}', 'a').write('test\\n')\n", encoding="utf-8")
+    for name in ("a", "b"):
+        (tmp_path / "proj" / "tests" / f"test_{name}.py").write_text(
+            f"def test_{name}():\n"
+            f"    seen = [ln.split(' ')[0] for ln in open(r'{log}').read().splitlines()]\n"
+            f"    open(r'{tmp_path / ('ran-' + name)}', 'w').write(','.join(seen))\n", encoding="utf-8")
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "tests"],
                        cwd=tmp_path / "proj", env=env, capture_output=True, text=True, creationflags=NO_WINDOW,
                        timeout=300)
     assert r.returncode == 0, r.stdout + r.stderr
-    words = [ln.split(" ")[0] for ln in log.read_text().splitlines()]
-    assert words[0] == "before" and words[-1] == "after" and sorted(words[1:-1]) == ["test", "test"], words
+    assert [ln.split(" ")[0] for ln in log.read_text().splitlines()] == ["before", "after"]
+    assert (tmp_path / "ran-a").read_text() == "before", "test_a ran outside the before/after gate"
+    assert (tmp_path / "ran-b").read_text() == "before", "test_b ran outside the before/after gate"
 
 
 def test_gate_env_keeps_the_turn_through_a_nested_in_process_pytest_run(tmp_path):
@@ -1470,14 +1474,16 @@ def test_main_adds_attempts_after_the_ones_already_in_work(tmp_path, monkeypatch
     assert ks == [4]
 
 
-def test_tree_watch_ends_what_the_agent_left_running(tmp_path):
+@pytest.mark.parametrize("sampler_runs", [True, False], ids=["sampled", "never-sampled"])
+def test_tree_watch_ends_what_the_agent_left_running(tmp_path, monkeypatch, sampler_runs):
     import time
     import psutil
     replay = _replay()
+    if not sampler_runs:
+        monkeypatch.setattr(replay.TreeRecord, "_sample", lambda self: None)
     child = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']);"
              " print(p.pid, flush=True); time.sleep(3)")
-    proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True, creationflags=NO_WINDOW)
-    watch = replay._TreeWatch(proc.pid)
+    proc, watch = replay._start([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
     grandchild = int(proc.stdout.readline())
     proc.wait(timeout=30)
     assert psutil.pid_exists(grandchild)

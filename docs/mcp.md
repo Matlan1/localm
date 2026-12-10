@@ -26,7 +26,7 @@ always present; several are conditional (marked below).
 | `system_stats` | Live CPU/RAM/VRAM/GPU load, for judging model/quant fit | read-only |
 | `search_models` | Search HuggingFace for GGUF repos | read-only |
 | `list_model_files` | A repo's GGUF files with quant, size, and VRAM-fit | read-only |
-| `pull_model` | Download, register, and (by default) load a GGUF. The repo must be the source of an already-registered model or one of a short built-in list; any other repo is refused with the `localm pull` command to run on the host | |
+| `pull_model` | Download, register, and (by default) load a GGUF. The repo must be the source of an already-registered model or one of a short built-in list; any other repo is refused with the `localm pull` command to run on the host. The download is scanned for hidden data and a poisoned chat template ([Model safety](models.md#model-safety)); a model with findings, or one the scan could not fully check, is registered but not loaded, and the reply names the findings. `keep_anyway: true` loads it as it is and records the findings as acknowledged until the file changes | |
 | `setup_embeddings` | Install the on-device embedding model | |
 | `remove_model` | Remove a model and delete its file if under the models dir | **destructive** |
 | `run_doctor` | Run `localm doctor` and return the report | read-only |
@@ -48,7 +48,7 @@ always present; several are conditional (marked below).
 ### Argument types
 
 A tool's boolean arguments (`yes` on `run_coder_task`, `delete_data` on
-`uninstall_plugin`, `with_deps` on `install_plugin`, `load` on `pull_model`) take
+`uninstall_plugin`, `with_deps` on `install_plugin`, `load` and `keep_anyway` on `pull_model`) take
 only a JSON `true` or `false`. Any other value, such as the string `"false"`, a
 number or `null`, is an error that names the argument and its type, and the tool
 does not run. A call's `arguments` must be a JSON object; leaving it out, or
