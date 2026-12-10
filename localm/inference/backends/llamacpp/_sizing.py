@@ -149,10 +149,6 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
     return MmapDecision(None, "exceeds_ram", *reading)
 
 
-# Shared video memory a load must leave free beyond the weights it keeps in
-# pinned host memory for them to be pinned.
-HOST_BUFFER_MARGIN_BYTES = 1536 * 1024 ** 2
-
 # Dedicated video memory a context must leave free below the lowest Windows
 # video memory budget its process has read, until a context creation that
 # pushed memory out of VRAM raises it (VramSizingMixin._vram_margin).

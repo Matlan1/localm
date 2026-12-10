@@ -20,6 +20,9 @@ from localm.plugins.coder.prompts import _full_tool_docs, build_system_prompt
 from localm.plugins.gui.web import attach_gui
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 class _StubBackend:
     model_id = "stub-model"
     native_tools = False

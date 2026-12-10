@@ -22,6 +22,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
 _UNC = "\\\\192.0.2.1\\share"
 
 

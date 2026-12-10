@@ -1511,6 +1511,7 @@ class LlamaCpp:
         n_parallel: int = 1,
         kv_cache_type: Optional[str] = None,
         moe_cache_size: int = 0,
+        no_host: bool = False,
         **_ignored,
     ) -> None:
         self._n_ctx       = n_ctx
@@ -1619,6 +1620,17 @@ class LlamaCpp:
         mp.n_gpu_layers = n_gpu_layers
         if hasattr(mp, "load_mtp") and self._mtp_enabled:
             mp.load_mtp = True
+        # no_host keeps weights held in system RAM out of the GPU backend's
+        # pinned host buffer; unset (False) is llama.cpp's default, pinned.
+        if no_host:
+            from localm.debuglog import logger
+            if hasattr(mp, "no_host"):
+                mp.no_host = True
+                logger.info("Loading with host weights unpinned "
+                            "(gguf_unpin_host_weights is on)")
+            else:
+                logger.warning("gguf_unpin_host_weights is on but this llama.cpp "
+                               "build has no no_host load parameter; weights stay pinned")
         # use_mmap True or False forces that load mode; None keeps the build's
         # default (mmap on every device that supports it).
         if use_mmap is not None:

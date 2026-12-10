@@ -737,7 +737,8 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
                         allow_embedding: bool = False,
                         reserve_ctx: Optional[int] = None,
                         keep_others: bool = False, own_pins: int = 0,
-                        claim: bool = False, ram_ok: bool = False) -> dict:
+                        claim: bool = False, ram_ok: bool = False,
+                        spare_busy: bool = False) -> dict:
     """Make model *name* resident and, with *activate*, the active model.
     An embedding-typed *name* (an embedding model, a reranker, a media text
     encoder) is refused with a 422 unless *allow_embedding*.
@@ -766,6 +767,9 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     on the event loop thread with ``WAITING_FOR_MODEL_STATUS`` while the load
     waits for a busy model to finish and with ``LOADING_MODEL_STATUS`` when it
     goes on.
+
+    With *spare_busy*, no model answering a request when the load is sized is
+    unloaded or waited for to make room; the load goes ahead beside it.
 
     Before a load is sized, this process's idle native media runtimes are
     stopped (``_switch_free_own_media``). A load that is not an explicit switch
@@ -836,7 +840,7 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
             on_status=on_status, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
-            claim=claim, ram_ok=ram_ok)
+            claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
     finally:
         _forget_routing_reading()
         left = _loads_in_flight.get(name, 1) - 1
@@ -927,7 +931,8 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
                                 allow_embedding: bool = False,
                                 reserve_ctx: Optional[int] = None,
                                 keep_others: bool = False, own_pins: int = 0,
-                                claim: bool = False, ram_ok: bool = False) -> dict:
+                                claim: bool = False, ram_ok: bool = False,
+                                spare_busy: bool = False) -> dict:
     """``switch_engine``'s body; takes *lease* before its first VRAM reading."""
     global _engine_factory, _switch_desired
 
@@ -1070,6 +1075,9 @@ async def _switch_engine_leased(name: str, make_engine, lease: _SwitchLease, *,
         if restricted and budget is not None:
             budget = dataclasses.replace(
                 budget, pinned=budget.pinned | _users_models(name))
+        if spare_busy and budget is not None:
+            budget = dataclasses.replace(
+                budget, pinned=budget.pinned | frozenset(_busy_model_names(exclude=name)))
         prior_active = _active_model_name
         loaded = False
         try:
@@ -3275,6 +3283,7 @@ def _forget_removed_model(name: str) -> bool:
         _engines_lru.remove(name)
     _inference_sems.pop(name, None)
     _last_activity_per_model.pop(name, None)
+    _last_request_per_model.pop(name, None)
     if _active_model_name == name:
         _active_model_name = None
         _engine = None
@@ -3290,7 +3299,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                      activate: bool = True, skip_if_latched: bool = False,
                      routed: bool = False,
                      on_status: Optional[Callable[[str], None]] = None,
-                     allow_embedding: bool = False) -> Engine:
+                     allow_embedding: bool = False,
+                     spare_busy: bool = False) -> Engine:
     """Resolve the engine for *model_name*, loading it if necessary. An
     embedding-typed *model_name* (an embedding model, a reranker, a media text
     encoder) is refused with a 422 unless *allow_embedding*, which only
@@ -3314,7 +3324,7 @@ async def get_engine(model_name: str | None, *, load: bool = True,
 
     A resident model left partly on the CPU whose ``_placement_heal_due`` holds
     is passed to switch_engine, which reloads it, instead of being returned as
-    it is. *on_status* is passed to switch_engine.
+    it is. *on_status* and *spare_busy* are passed to switch_engine.
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
@@ -3409,7 +3419,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     res = await switch_engine(name, _engine_factory, preempt=False,
                               activate=activate, skip_if_latched=skip_if_latched,
                               routed=routed, on_status=on_status,
-                              allow_embedding=allow_embedding, claim=claim)
+                              allow_embedding=allow_embedding, claim=claim,
+                              spare_busy=spare_busy)
     if res.get("status") == "superseded":
         raise HTTPException(503, f"Model load was superseded by a newer request: {res.get('by')}")
     if res.get("status") == "cancelled":
@@ -4195,6 +4206,59 @@ async def unload_models_of_backend_plugin(plugin_name: str) -> list[dict]:
 # endpoint, like Ollama's keep_alive (measured from the last request).
 _last_activity: float = time.monotonic()
 _last_activity_per_model: dict[str, float] = {}
+_last_request_per_model: dict[str, float] = {}
+
+
+_IN_USE_RECENT_S = 120.0
+MODEL_IN_USE_RETRY_S = 15
+
+
+def _busy_model_names(*, exclude: str = "") -> list[str]:
+    """Names of the resident models other than *exclude* that are answering a
+    request now."""
+    out = []
+    for n, e in list(_engines.items()):
+        active = getattr(e, "active_requests", 0)
+        if n != exclude and isinstance(active, int) and active > 0:
+            out.append(n)
+    return out
+
+
+def models_in_use(names) -> list[str]:
+    """Those of *names* that are resident and answering a request, or whose
+    last request started or ended less than ``_IN_USE_RECENT_S`` seconds ago.
+    Loading a model is not a request."""
+    now = time.monotonic()
+    busy = set(_busy_model_names())
+    out = []
+    for n in names:
+        if n not in _engines:
+            continue
+        last = _last_request_per_model.get(n)
+        if n in busy or (last is not None and now - last < _IN_USE_RECENT_S):
+            out.append(n)
+    return out
+
+
+def models_in_use_unloaded_by(name: str) -> list[str]:
+    """The models in use (``models_in_use``) that loading *name* would unload,
+    as routing measures it (``routing_fit_assessor``); empty when *name* is
+    already resident. Blocking; must not run on the event loop thread."""
+    if _is_reusable(_engines.get(name)):
+        return []
+    fit = routing_fit_assessor()([name]).get(name)
+    return models_in_use(fit.evicts_user if fit is not None else ())
+
+
+def model_in_use_refusal(model: str, in_use) -> HTTPException:
+    """The 503 for a request that would load *model* and unload the models in
+    *in_use*: ``Retry-After`` and ``X-Localm-Model-In-Use`` naming them."""
+    names = ", ".join(in_use)
+    return HTTPException(
+        503, f"{model} is not loaded now: loading it unloads {names}, which is in use. "
+        "Retry later.",
+        headers={"Retry-After": str(MODEL_IN_USE_RETRY_S),
+                 "X-Localm-Model-In-Use": ",".join(in_use)})
 
 
 def _touch_activity(name: str | None = None) -> None:
@@ -4204,6 +4268,7 @@ def _touch_activity(name: str | None = None) -> None:
     _last_activity = now
     if name:
         _last_activity_per_model[name] = now
+        _last_request_per_model[name] = now
 
 
 def rekey_loaded_model(old_name: str, new_name: str) -> bool:
@@ -4263,6 +4328,9 @@ def rekey_loaded_model(old_name: str, new_name: str) -> bool:
     ts = _last_activity_per_model.pop(old_name, None)
     if ts is not None:
         _last_activity_per_model[new_name] = ts
+    ts = _last_request_per_model.pop(old_name, None)
+    if ts is not None:
+        _last_request_per_model[new_name] = ts
     return True
 
 
@@ -6852,6 +6920,7 @@ def _init_engine_state(engine: Optional[Engine]) -> None:
     _inference_sems.clear()
     _embedder_sem = None
     _last_activity_per_model.clear()
+    _last_request_per_model.clear()
     _routing_latch.clear()
     _routing_loaded.clear()
     # A fresh app boot must never carry over a name remembered from a

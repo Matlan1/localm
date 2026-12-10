@@ -542,7 +542,8 @@ localm rag add NAME PATH... [--embed] [--force] [-y]   # index files/folders int
                                  # (--force without --embed asks before dropping a collection's embeddings;
                                  # with no embedder reachable it stops, exit 1, and drops nothing)
                                  # (prints a count of skipped files and runtime folders, by reason;
-                                 # exits 1 when a file failed, 0 when files were only skipped)
+                                 # exits 1 when a file failed or a file named on the command line
+                                 # was not added, 0 when files found in a folder were only skipped)
 localm rag list                  # collections with doc/chunk counts
 localm rag docs NAME             # list a collection's documents: path, chunks, status
 localm rag query NAME "text" [--embed] [-k N] [--relevant-only] [--context "previous message"] [--rerank|--no-rerank]   # show the top matching excerpts (-k: how many, default 4)
@@ -1249,8 +1250,8 @@ GUI's Install button) offers to install that Python with uv into localm's home f
 only with your yes and only when the network setting allows downloads (uv runs with its
 cache in that folder, without its own configuration files, links or registry entries,
 so nothing is written elsewhere). Java, C, C++,
-C#, TypeScript, JavaScript, Go and Rust files get a note from the tree-sitter parser
-(`gofmt -e` and `rustfmt` when installed); such a note never refuses a change, because
+C#, TypeScript, JavaScript, Go, Rust, Kotlin, PHP, Ruby, Swift and Scala files get a note from the tree-sitter parser
+(`gofmt -e` and `rustfmt` when installed). For Java, C and C++ whose release or standard is known and whose compiler is installed, the file is also compiled without building anything (`javac --release N`, `g++` or `clang++ -fsyntax-only`) and a note names what only the project's own version rejects, such as a `record` in a Java 8 project or C++20 syntax in a C++17 one. Such a note never refuses a change, because
 tree-sitter knows only the newest grammar and can mistake macros for errors. When
 tree-sitter cannot be loaded, the log says so with what stops working, `localm coder
 doctor` shows it on its `syntax` line, and a Python note that could not use it says
