@@ -31,10 +31,12 @@ from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence
 from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
+                   ModelFileNeedsReconversionError,
                    ModelFileUnreadableError, ModelLoadCancelled, PerThread,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
+from .weight_scale import refusal_message, weight_scale_refusal
 
 if TYPE_CHECKING:
     from localm.inference.parallel_setting import ParallelSetting
@@ -110,6 +112,17 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
     else None."""
     match = _OPEN_FAILED_RE.search(str(exc))
     return match.group(1).strip() if match is not None else None
+
+
+def _runtime_label() -> str:
+    """A phrase naming the llama.cpp runtime in use: the ``LLAMA_CPP_LIB``
+    library when that is set, else the build ``setup-llama`` recorded
+    (``installed_build``), else "the llama.cpp runtime"."""
+    from localm.setup_llama.runtime_dir import installed_build
+    if os.environ.get("LLAMA_CPP_LIB"):
+        return "the llama.cpp library LLAMA_CPP_LIB names"
+    build = installed_build()
+    return f"llama.cpp {build}" if build else "the llama.cpp runtime"
 
 
 def _load_failure_message(exc: BaseException, hint: str = "") -> str:
@@ -746,6 +759,10 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                         f"{Path(self.model_path).name} is damaged or not a valid "
                         f"model file: llama.cpp could not read it ({damaged}). "
                         f"Download it again, or use a different file.") from exc
+                scale = weight_scale_refusal(str(exc))
+                if scale is not None:
+                    raise ModelFileNeedsReconversionError(refusal_message(
+                        Path(self.model_path).name, scale, _runtime_label())) from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
