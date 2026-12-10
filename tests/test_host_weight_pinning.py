@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A GPU load keeps the weights it holds in system RAM in the GPU backend's
-pinned host buffer unless the user turns on gguf_unpin_host_weights. The only
-localm code that names no_host is the llama_model_params layout and the opt-in
-path (backend -> worker -> LlamaCpp); nothing decides it from RAM, mmap or a
-VRAM budget."""
+pinned host buffer unless the user turns on gguf_unpin_host_weights or the
+worker's commit check says they do not fit (pin_check). The only localm code
+that names no_host is the llama_model_params layout and the opt-in path
+(backend -> worker -> LlamaCpp); the backend never decides it from RAM, mmap or
+a VRAM budget."""
 
 import ast
 from pathlib import Path

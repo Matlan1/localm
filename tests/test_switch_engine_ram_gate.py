@@ -36,14 +36,16 @@ PLENTY_RAM = 10 ** 12
 
 class PlacingEngine(GatedEngine):
     """A fake engine whose ``predict_placement`` is a real GGUF backend's, under
-    the VRAM and RAM readings the test sets; it records the free VRAM the
+    the VRAM, RAM and commit readings the test sets (*commit_available* None:
+    no commit room reading, as off Windows); it records the free VRAM the
     server asked it to predict with (``seen_free``)."""
 
-    def __init__(self, display_name, backend, *, free, ram_available):
+    def __init__(self, display_name, backend, *, free, ram_available, commit_available=None):
         super().__init__(display_name)
         self.backend = backend
         self.free = free
         self.ram_available = ram_available
+        self.commit_available = commit_available
         self.predicted = 0
         self.seen_free = []
         self.load_calls = 0
@@ -60,17 +62,19 @@ class PlacingEngine(GatedEngine):
                 patch.object(GgufBackend, "_free_vram_bytes", return_value=self.free), \
                 patch.object(GgufBackend, "_total_vram_bytes", return_value=10 ** 12), \
                 patch.object(GgufBackend, "_VRAM_OVERHEAD_BYTES", 10_000), \
-                patch.object(GgufBackend, "_layers_reach_a_gpu", return_value=True):
+                patch.object(GgufBackend, "_layers_reach_a_gpu", return_value=True), \
+                patch.object(GgufBackend, "_commit_reading", return_value=self.commit_available):
             return self.backend.predict_placement(
                 self.free, 10 ** 12, self.ram_available, PLENTY_RAM)
 
 
-def _engine(tmp_path, *, ram_available):
+def _engine(tmp_path, *, ram_available, commit_available=None):
     """An engine whose placement keeps the experts of 4 layers in system RAM
-    (every layer on the GPU), with *ram_available* RAM free."""
+    (every layer on the GPU), with *ram_available* RAM free and
+    *commit_available* bytes the machine can still commit."""
     backend = _backend(_moe_model(tmp_path))
     return PlacingEngine("model-b", backend, free=_free_fitting(backend, 4),
-                         ram_available=ram_available)
+                         ram_available=ram_available, commit_available=commit_available)
 
 
 def _read_bytes(tmp_path) -> int:
@@ -101,6 +105,17 @@ class TestExplicitSwitch:
         assert res["ram_floor_mb"] == HOST_RAM_HEADROOM_BYTES // 1024 ** 2
         assert engine.load_calls == 0 and not engine.loaded
         assert "model-b" not in hs._engines
+
+    def test_weights_the_machine_can_still_commit_are_read_without_asking(
+            self, monkeypatch, tmp_path):
+        read = _read_bytes(tmp_path)
+        engine = _engine(tmp_path, ram_available=read + HOST_RAM_HEADROOM_BYTES - 1,
+                         commit_available=PLENTY_RAM)
+
+        env, res = _switch(monkeypatch, engine)
+
+        assert engine.predict_placement()["mmap"] == "fits_commit"
+        assert res["status"] == "loaded" and engine.load_calls == 1
 
     def test_loads_when_the_weights_fit_free_ram_with_the_floor_to_spare(
             self, monkeypatch, tmp_path):

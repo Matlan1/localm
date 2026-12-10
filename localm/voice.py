@@ -759,6 +759,8 @@ def _worker_main(req_q, resp_q) -> None:
                                    install_parent_death_watchdog)
     from localm.debuglog import attach_child_logging, logger
     attach_child_logging()
+    from localm._mp_spawn import lower_and_report_memory_priority
+    lower_and_report_memory_priority("voice worker")
     install_parent_death_watchdog()   # die with the parent even on a hard kill
                                        # (End Task / force-close); daemon=True is
                                        # atexit-gated and does not cover that, so

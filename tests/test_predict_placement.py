@@ -26,6 +26,7 @@ def _real_load_outcome(b, free, ram_available):
     ``_resolve_use_mmap``."""
     with _Vram(free), \
             patch("localm.sysstats.system_ram", return_value=(PLENTY_RAM, ram_available)), \
+            patch("localm.sysstats.commit_available", return_value=ram_available), \
             patch.object(GgufBackend, "_layers_reach_a_gpu", return_value=True):
         layers = b._effective_gpu_layers()
         decision = b._resolve_use_mmap(layers, [object()])
@@ -33,7 +34,8 @@ def _real_load_outcome(b, free, ram_available):
 
 
 def _predicted(b, free, ram_available):
-    with _Vram(free), patch.object(GgufBackend, "_layers_reach_a_gpu", return_value=True):
+    with _Vram(free), patch.object(GgufBackend, "_layers_reach_a_gpu", return_value=True), \
+            patch("localm.sysstats.commit_available", return_value=ram_available):
         return b.predict_placement(free, 10 ** 12, ram_available, PLENTY_RAM)
 
 
