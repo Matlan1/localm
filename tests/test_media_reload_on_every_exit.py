@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import threading
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -45,6 +46,11 @@ class _Job:
 class _Resp:
     ok = True
     status_code = 200
+
+
+@pytest.fixture(autouse=True)
+def _own_closing_flag(monkeypatch):
+    monkeypatch.setattr(vram, "MEDIA_CLOSING", threading.Event())
 
 
 @pytest.fixture

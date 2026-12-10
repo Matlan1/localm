@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from localm import livefeed as _livefeed
+from localm.cancellation import Cancelled
 from localm import selfcmd
 from localm.model_manager import PROGRESS_SENTINEL
 
@@ -70,7 +71,7 @@ def _safe_put(q: asyncio.Queue, event: dict) -> None:
             pass
 
 
-class JobCancelled(Exception):
+class JobCancelled(Cancelled):
     """Raised by ``Job.raise_if_cancelled`` inside a cancelled job's own work."""
 
 

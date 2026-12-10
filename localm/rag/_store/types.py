@@ -13,6 +13,9 @@ ClassifyFn = Callable[[str], Optional[str]]
 DescribeImageFn = Callable[[bytes, str], Optional[str]]
 
 
+TranscribeAudioFn = Callable[[bytes, str], str]
+
+
 EmbedFn = Callable[[list[str]], list[list[float]]]
 
 

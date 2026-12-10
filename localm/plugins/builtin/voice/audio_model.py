@@ -108,8 +108,9 @@ def _generated_tokens(engine, text: str, budget: int) -> int:
 
 async def transcribe(request: Request, model: str, data: bytes, label: str, *,
                      language: Optional[str], prompt: Optional[str],
-                     temperature: Optional[float]) -> str:
-    """The transcript of *data* from the registered model *model*. Raises
+                     temperature: Optional[float], spare_busy: bool = False) -> str:
+    """The transcript of *data* from the registered model *model*, loaded with
+    ``get_engine``'s *spare_busy* when it is not resident. Raises
     ``HTTPException``: 400 for a model that cannot take audio or a clip it
     rejects, 413 for a clip that does not fit the model's context, 501 when
     non-WAV audio needs the voice extra, 502 for a transcript cut off at the
@@ -117,7 +118,7 @@ async def transcribe(request: Request, model: str, data: bytes, label: str, *,
     import localm.inference.http_server as _hs
     from localm.inference.inference_gate import InferenceGate
 
-    engine = await _hs.get_engine(model, activate=False)
+    engine = await _hs.get_engine(model, activate=False, spare_busy=spare_busy)
     _hs._pin(engine)
     try:
         _hs._touch_activity(engine.display_name)
