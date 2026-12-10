@@ -612,8 +612,9 @@ def process_gpu_memory(pid: Optional[int] = None) -> Optional[tuple[int, int]]:
     process has no counter instance, or when the query fails (logged at DEBUG).
     Sums the adapters on which the process holds at least
     ``_PROC_ADAPTER_MIN_DEDICATED`` of dedicated VRAM; None when there is no
-    such adapter. ``Shared Usage`` counts the process's allocations Windows
-    placed in system memory, including those it moved out of VRAM.
+    such adapter. ``Shared Usage`` counts the process's video memory Windows
+    placed in system memory, including what it moved out of VRAM, and also
+    its pinned host memory (:func:`process_paged_vram` leaves that out).
 
     The query is opened once per *pid* and kept open. Never raises."""
     global _pdh_proc_state
@@ -1146,7 +1147,9 @@ def process_vram_budget() -> Optional[tuple[int, int]]:
 
     *budget* is how much dedicated VRAM Windows currently lets this process
     keep resident; allocations past it are moved to shared system memory.
-    *usage* is how much the process currently holds there. Both come from
+    *usage* is how much video memory the process's allocations on that adapter
+    take, also the part Windows placed in or moved to shared system memory;
+    pinned host memory is not in it. Both come from
     ``IDXGIAdapter3::QueryVideoMemoryInfo`` (LOCAL segment group) and change
     as other processes take or release VRAM.
 
@@ -1166,3 +1169,21 @@ def process_vram_budget() -> Optional[tuple[int, int]]:
                      "VRAM on %d adapters", len(held))
         return None
     return held[0]
+
+
+def process_paged_vram() -> Optional[int]:
+    """Bytes of THIS process's video memory that Windows holds in shared
+    system memory instead of VRAM: the DXGI usage (:func:`process_vram_budget`)
+    less the WDDM dedicated usage (:func:`process_gpu_memory`), at least 0.
+
+    Unlike the WDDM ``Shared Usage`` counter it leaves out pinned host
+    memory (host buffers a GPU runtime allocates for transfers), which is
+    never VRAM. None when either reading is unavailable (every platform but
+    Windows, or a process holding VRAM on several adapters). Never raises."""
+    budget = process_vram_budget()
+    if budget is None:
+        return None
+    reading = process_gpu_memory()
+    if reading is None:
+        return None
+    return max(0, budget[1] - reading[0])

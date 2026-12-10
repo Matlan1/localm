@@ -21,7 +21,7 @@ def _rebuild(readings, offload_kqv=True):
     api, seen = _recording_api()
     shared = iter(readings)
     with patch(API, api), \
-            patch.object(llama_mod, "_shared_gpu_bytes", side_effect=lambda: next(shared)):
+            patch.object(llama_mod, "_paged_gpu_bytes", side_effect=lambda: next(shared)):
         llm._recreate_slots_context(24576, offload_kqv)
     return llm, len(seen)
 
@@ -50,3 +50,18 @@ def test_no_reading_or_a_kv_cache_in_ram_by_choice_is_not_checked(offload_kqv, r
 
 def test_the_threshold_sits_between_a_compute_buffer_step_and_a_spill():
     assert 220 * MIB < llama_mod.LlamaCpp._KV_SPILL_BYTES < 1500 * MIB
+
+
+@pytest.mark.parametrize("paged, reading, platform, want", [
+    (900 * MIB, (9000 * MIB, 1300 * MIB), "win32", 900 * MIB),
+    (None, (9000 * MIB, 1300 * MIB), "win32", 1300 * MIB),
+    (None, None, "win32", None),
+    (900 * MIB, (9000 * MIB, 1300 * MIB), "linux", None),
+], ids=["dxgi-paged", "no-dxgi-shared-counter", "no-reading", "not-windows"])
+def test_the_reading_leaves_pinned_host_memory_out_when_dxgi_answers(paged, reading,
+                                                                      platform, want):
+    import sys
+    with patch("localm.gpu_usage.process_paged_vram", return_value=paged), \
+            patch("localm.gpu_usage.process_gpu_memory", return_value=reading), \
+            patch.object(sys, "platform", platform):
+        assert llama_mod._paged_gpu_bytes() == want

@@ -1272,14 +1272,19 @@ class _GrammarSampler:
             api.llama_sampler_free(self.grammar)
 
 
-def _shared_gpu_bytes() -> Optional[int]:
-    """This process's shared GPU memory in bytes
-    (``gpu_usage.process_gpu_memory``), or None on platforms other than
-    Windows and when it cannot be read."""
+def _paged_gpu_bytes() -> Optional[int]:
+    """Bytes of this process's video memory in shared system memory
+    (``gpu_usage.process_paged_vram``, without pinned host memory), else its
+    WDDM shared GPU memory (``gpu_usage.process_gpu_memory``, with it) when
+    no DXGI reading exists; None on platforms other than Windows and when
+    neither can be read."""
     import sys
     if sys.platform != "win32":
         return None
-    from localm.gpu_usage import process_gpu_memory
+    from localm.gpu_usage import process_gpu_memory, process_paged_vram
+    paged = process_paged_vram()
+    if paged is not None:
+        return paged
     reading = process_gpu_memory()
     return reading[1] if reading else None
 
@@ -3841,14 +3846,17 @@ class LlamaCpp:
         return t
 
     def _note_residency(self) -> None:
-        """On Windows, log at INFO when the WDDM counters show this process
-        holding at least ``_RESIDENCY_SHARED_MIN`` bytes and
-        ``_RESIDENCY_SHARED_RATIO`` of its dedicated VRAM in shared system
-        memory, once per spell: the next line follows only after a reading
-        under that threshold, which is logged at INFO too. The line names this
-        process's own video memory budget (``gpu_usage.process_vram_budget``) as
-        the cause when its dedicated plus shared GPU memory is over that budget,
-        else other programs' VRAM use.
+        """On Windows, log at INFO when this process holds at least
+        ``_RESIDENCY_SHARED_MIN`` bytes and ``_RESIDENCY_SHARED_RATIO`` of its
+        dedicated VRAM (WDDM ``Dedicated Usage``) of video memory in shared
+        system memory, once per spell: the next line follows only after a
+        reading under that threshold, which is logged at INFO too. The amount
+        in shared system memory is the DXGI usage
+        (``gpu_usage.process_vram_budget``) less the dedicated VRAM, which
+        leaves pinned host memory out; without a DXGI reading it is the WDDM
+        ``Shared Usage``, which includes it. The line names this process's own
+        video memory budget as the cause when its DXGI usage is over that
+        budget, else other programs' VRAM use.
 
         Reads at most once per ``_RESIDENCY_RECHECK_S`` seconds, and at the
         first call after a load or a context recreate. Does nothing on other
@@ -3875,12 +3883,14 @@ class LlamaCpp:
                              "unavailable, residency is not checked")
             return
         dedicated, shared = reading
+        budget = gpu_usage.process_vram_budget()
+        if budget is not None:
+            shared = max(0, budget[1] - dedicated)
         over = (shared >= self._RESIDENCY_SHARED_MIN
                 and shared >= self._RESIDENCY_SHARED_RATIO * dedicated)
         if over and not self._residency_reported:
             self._residency_reported = True
-            budget = gpu_usage.process_vram_budget()
-            if budget is not None and dedicated + shared > budget[0]:
+            if budget is not None and budget[1] > budget[0]:
                 cause = (". This model needs more than the %.2f GB of VRAM Windows lets "
                          "this process keep resident; a shorter conversation or a lower "
                          "n_ctx_max keeps it in VRAM" % (budget[0] / 1024 ** 3))
@@ -4148,8 +4158,9 @@ class LlamaCpp:
         recreate.
 
         With *offload_kqv* on Windows, a new context after which this
-        process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
-        ``_KV_SPILL_BYTES`` above its reading before the old context was freed
+        process's video memory in shared system memory
+        (:func:`_paged_gpu_bytes`) is more than ``_KV_SPILL_BYTES`` above its
+        reading before the old context was freed
         is logged at WARNING: Windows moved part of the model's memory to
         system RAM, and replies run slower. The bytes moved are kept as
         ``memory_pushed_out`` and the video memory budget and usage read
@@ -4161,9 +4172,9 @@ class LlamaCpp:
         if not model:
             raise RuntimeError("Model not loaded")
         self._consume_decode_refresh()
-        before = _shared_gpu_bytes() if offload_kqv else None
+        before = _paged_gpu_bytes() if offload_kqv else None
         self._new_slots_context(model, target, offload_kqv)
-        after = _shared_gpu_bytes() if before is not None else None
+        after = _paged_gpu_bytes() if before is not None else None
         moved = after - before if after is not None and before is not None else 0
         if moved > self._KV_SPILL_BYTES:
             from localm.gpu_usage import process_vram_budget

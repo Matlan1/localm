@@ -17,6 +17,7 @@ from tests._fake_batch import fake_batch_init
 
 API = "localm.inference.backends.llamacpp.llama.api"
 READ = "localm.gpu_usage.process_gpu_memory"
+BUDGET = "localm.gpu_usage.process_vram_budget"
 GB = 1024 ** 3
 SAID = "of this model's GPU memory in shared system memory"
 BACK = "moved this model's GPU memory back to VRAM"
@@ -44,9 +45,10 @@ def _api():
     return api, cp
 
 
-def _generate(llm, api, reading, prompt=(1, 2, 3), n=4, platform="win32"):
+def _generate(llm, api, reading, prompt=(1, 2, 3), n=4, platform="win32", budget=None):
     read = MagicMock(return_value=reading)
     with patch(API, api), patch(READ, read), patch.object(sys, "platform", platform), \
+         patch(BUDGET, return_value=budget), \
          patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
         out = list(llm._generate(prompt_tokens=list(prompt), max_new_tokens=n,
                                  temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0))
@@ -86,26 +88,41 @@ class TestReport:
     def test_a_process_over_its_own_budget_is_named_as_the_cause(self, caplog):
         llm = _llm()
         api, _cp = _api()
-        budget = (int(12.5 * GB), int(9.64 * GB))
-        with patch("localm.gpu_usage.process_vram_budget", return_value=budget), \
-             caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, DEMOTED)
+        budget = (int(12.5 * GB), int(12.94 * GB))
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, DEMOTED, budget=budget)
         text = _lines(caplog, SAID)[0].getMessage()
         assert "needs more than the 12.50 GB of VRAM Windows lets this process keep" in text
         assert "other programs" not in text
 
-    @pytest.mark.parametrize("budget", [(int(14 * GB), int(9.64 * GB)), None],
+    @pytest.mark.parametrize("budget", [(int(14 * GB), int(12.94 * GB)), None],
                              ids=["within-budget", "no-budget-reading"])
     def test_other_programs_are_named_when_this_process_fits_its_budget(self, caplog,
                                                                          budget):
         llm = _llm()
         api, _cp = _api()
-        with patch("localm.gpu_usage.process_vram_budget", return_value=budget), \
-             caplog.at_level(logging.INFO, logger="localm"):
-            _generate(llm, api, DEMOTED)
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, DEMOTED, budget=budget)
         text = _lines(caplog, SAID)[0].getMessage()
         assert "until other programs release VRAM and Windows moves it back" in text
         assert "needs more than" not in text
+
+    def test_pinned_host_memory_in_the_shared_counter_is_not_reported(self, caplog):
+        llm = _llm()
+        api, _cp = _api()
+        budget = (int(14 * GB), int(9.64 * GB) + 400 * 1024 ** 2)
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, DEMOTED, budget=budget)
+        assert not _lines(caplog, SAID)
+
+    def test_the_amount_is_the_dxgi_usage_outside_vram(self, caplog):
+        llm = _llm()
+        api, _cp = _api()
+        budget = (int(14 * GB), int(12.94 * GB))
+        with caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, (int(9.64 * GB), int(3.70 * GB)), budget=budget)
+        text = _lines(caplog, SAID)[0].getMessage()
+        assert "Windows holds 3.30 GB of this model's GPU memory in shared system memory" in text
 
     def test_the_context_is_never_recreated_for_it(self):
         llm = _llm()
@@ -242,9 +259,22 @@ class TestSlotSeam:
         from localm.inference.backends.llamacpp._slots import LlamaSlotOps
         llm = _llm(capacity=8192)
         read = MagicMock(return_value=DEMOTED)
-        with patch(READ, read), patch.object(sys, "platform", "win32"):
+        with patch(READ, read), patch(BUDGET, return_value=None), \
+                patch.object(sys, "platform", "win32"):
             assert LlamaSlotOps(llm).rightsize(100, 5000) is None
         assert read.call_count == 1 and llm._residency_reported is True
+
+
+class TestProcessPagedVram:
+    @pytest.mark.parametrize("budget, reading, paged", [
+        ((14 * GB, 13 * GB), (10 * GB, 4 * GB), 3 * GB),
+        ((14 * GB, 9 * GB), (10 * GB, 4 * GB), 0),
+        (None, (10 * GB, 4 * GB), None),
+        ((14 * GB, 13 * GB), None, None),
+    ], ids=["usage-past-dedicated", "usage-under-dedicated", "no-dxgi", "no-pdh"])
+    def test_dxgi_usage_less_dedicated(self, budget, reading, paged):
+        with patch(BUDGET, return_value=budget), patch(READ, return_value=reading):
+            assert gpu_usage.process_paged_vram() == paged
 
 
 def _fake_pdh(arrays, fail=None):
