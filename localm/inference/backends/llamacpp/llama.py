@@ -1771,9 +1771,7 @@ class LlamaCpp:
         # (_CapturedStderr.mapped); None when not reported or not captured.
         self.mmap_mapped: Optional[bool] = None
         _load_failure_detail = ""
-        from localm.working_set import LowRamTrimmer
-        _trim_ctx = LowRamTrimmer if use_mmap is not False else contextlib.nullcontext
-        with _mirror_ctx(), _load_ctx() as captured, _trim_ctx() as trimmer:
+        with _mirror_ctx(), _load_ctx() as captured:
             api.llama_backend_init()
             if n_cpu_moe > 0:
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
@@ -1787,7 +1785,6 @@ class LlamaCpp:
                     _load_failure_detail = captured.tail()
         if self._model_ptr:
             self.moe_cache_bytes = self._resolve_moe_cache(moe_cache_size, n_cpu_moe)
-            self._trim_mapped_load(trimmer)
         if not self._model_ptr:
             # A NULL return when we asked to cancel is an ABORT, not a failure:
             # the load was superseded by a newer model selection. Report it as
@@ -4141,9 +4138,7 @@ class LlamaCpp:
         """Replace the context with an empty one of *target* cells for the slot
         scheduler. Caller holds ``_gen_lock``. Raises RuntimeError when the new
         context cannot be created; the model then has no context until the next
-        recreate. Without *offload_kqv*, a context whose KV cache does not fit
-        system RAM (:meth:`_refuse_kv_past_ram`) is refused with RuntimeError
-        before the live one is freed.
+        recreate.
 
         With *offload_kqv* on Windows, a new context after which this
         process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
@@ -4158,8 +4153,6 @@ class LlamaCpp:
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
-        if not offload_kqv:
-            self._refuse_kv_past_ram(target)
         self._consume_decode_refresh()
         before = _shared_gpu_bytes() if offload_kqv else None
         self._new_slots_context(model, target, offload_kqv)
@@ -4178,37 +4171,6 @@ class LlamaCpp:
                          moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
-
-    def _kv_ram_shortfall(self, target: int) -> Optional[tuple[int, int]]:
-        """``(available, needed)`` bytes when the KV cache of a *target*-cell
-        context (``kv_bytes_per_token`` per cell) plus
-        ``HOST_RAM_HEADROOM_BYTES`` does not fit the available system RAM
-        (``psutil.virtual_memory``) plus what the live context's KV cache holds
-        there when it is in system RAM; None when it fits or the KV bytes per
-        token are unknown."""
-        per_token = int(getattr(self, "kv_bytes_per_token", 0) or 0)
-        if per_token <= 0:
-            return None
-        import psutil
-        from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
-        held = (self._ctx_capacity * per_token
-                if self._ctx_ptr and self._offload_kqv is False else 0)
-        available = psutil.virtual_memory().available + held
-        needed = target * per_token + HOST_RAM_HEADROOM_BYTES
-        return (available, needed) if needed > available else None
-
-    def _refuse_kv_past_ram(self, target: int) -> None:
-        """Raise RuntimeError when :meth:`_kv_ram_shortfall` finds that system
-        RAM cannot hold the KV cache of a *target*-cell context."""
-        short = self._kv_ram_shortfall(target)
-        if short is not None:
-            available, needed = short
-            gib = 1024 ** 3
-            raise RuntimeError(
-                f"Not enough memory to grow the context to {target:,} tokens: its KV cache "
-                f"does not fit the video memory localm keeps free, and system RAM has "
-                f"{available / gib:.1f} GB of the {needed / gib:.1f} GB it needs. Start a "
-                f"new chat or free some memory.")
 
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for
@@ -5296,28 +5258,6 @@ class LlamaCpp:
     _prefill_progress: Optional[Callable[[int, int], None]] = None
     CHECKPOINTS_MAX = CHECKPOINTS_MAX
 
-    def _trim_mapped_load(self, trimmer) -> None:
-        """After a load that memory-mapped the weights (``mmap_mapped`` True)
-        on Windows, trim this process's working set once
-        (``working_set.trim_own_working_set``), so the file pages of tensors
-        copied to VRAM count as available RAM again. Logs the bytes freed, with
-        those *trimmer* (a ``LowRamTrimmer``, or None) freed during the load,
-        at INFO."""
-        import sys
-        if self.mmap_mapped is not True or sys.platform != "win32":
-            return
-        from localm.debuglog import logger
-        from localm.working_set import trim_own_working_set
-        freed = trim_own_working_set()
-        if freed is None:
-            return
-        during = getattr(trimmer, "freed", 0) or 0
-        logger.info("gguf load: the model file is memory-mapped; trimmed %.2f GB of its pages "
-                    "from this process's working set after the load%s, so they count as "
-                    "available RAM again", freed / 1024 ** 3,
-                    f" and {during / 1024 ** 3:.2f} GB during it"
-                    f" ({getattr(trimmer, 'trims', 0)} trims)" if during else "")
-
     def _resolve_moe_cache(self, requested: int, n_cpu_moe: int) -> int:
         """The bytes of MoE expert cache this model's contexts get: *requested*
         when the routed experts of *n_cpu_moe* layers were placed in system RAM
@@ -5528,10 +5468,7 @@ class LlamaCpp:
         *plan*, when given, is the ``(n_ctx, offload_kqv)`` to create, already
         decided by ``_rightsize_plan``; ``_vram_check`` is then not consulted.
         With *ram_fallback*, a context that cannot be created with the KV cache
-        in VRAM is created again at the same size with it in system RAM. A
-        context planned with its KV cache in system RAM that RAM cannot hold
-        (:meth:`_refuse_kv_past_ram`) is refused before the live one is freed,
-        and *ram_fallback* is not taken for a context RAM cannot hold.
+        in VRAM is created again at the same size with it in system RAM.
 
         Otherwise consults ``self._vram_check`` (when set) with the target n_ctx BEFORE
         freeing the live context, so a refusal leaves the old, still-working
@@ -5559,10 +5496,6 @@ class LlamaCpp:
             decision = vram_check(target, self._ctx_capacity)
             if decision is False:
                 offload_kqv = False
-        if not offload_kqv:
-            self._refuse_kv_past_ram(target)
-        elif ram_fallback and self._kv_ram_shortfall(target) is not None:
-            ram_fallback = False
 
         carried = (self._snapshot_cache(prompt_tokens, target)
                    if self._ctx_ptr and keep_prefix else None)

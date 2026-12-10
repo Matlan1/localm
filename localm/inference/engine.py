@@ -637,43 +637,13 @@ class Engine:
         """Load the current backend. When an inference backend a plugin
         registered built it, raises RuntimeError instead of loading when that
         plugin no longer has the backend registered (disabled or uninstalled),
-        and unloads it again and raises when that happened during the load.
-
-        The load runs inside a ``working_set.RamWatch`` on the load's cancel
-        event (``_load_cancel``, or a new one installed on the backend for this
-        load when it has ``set_load_cancel``); raises
-        ``working_set.LoadOutOfRamError``, logged at WARNING, when the watch
-        stopped the load because available system RAM ran low."""
+        and unloads it again and raises when that happened during the load."""
         plugin = self.backend_plugin
         if plugin is not None and not _plugin_backend_registered(plugin):
             raise RuntimeError(
                 f"{self.display_name} was not loaded: plugin {plugin!r}, whose "
                 f"backend runs it, is disabled")
-
-        import threading
-
-        from localm.working_set import LoadOutOfRamError, RamWatch
-        setter = getattr(self._backend, "set_load_cancel", None)
-        cancel = getattr(self, "_load_cancel", None)
-        own = cancel is None and callable(setter)
-        if cancel is None:
-            cancel = threading.Event()
-        if own and callable(setter):
-            setter(cancel)
-        watch = RamWatch(cancel)
-        try:
-            with watch:
-                self._backend.load()
-        except Exception as exc:
-            if watch.low is None:
-                raise
-            from localm.debuglog import logger as _dbg
-            _dbg.warning("engine: stopped loading '%s': available system RAM fell to %.2f GB "
-                         "while it loaded", self.display_name, watch.low / 1024 ** 3)
-            raise LoadOutOfRamError(self.display_name, watch.low) from exc
-        finally:
-            if own and callable(setter):
-                setter(None)
+        self._backend.load()
         if plugin is not None and not _plugin_backend_registered(plugin):
             self._backend.unload()
             raise RuntimeError(
@@ -1120,52 +1090,7 @@ class Engine:
         return self._backend.count_messages_tokens(messages)
 
     def context_capacity(self) -> Optional[int]:
-        """Maximum token capacity of the loaded model's context window: the
-        load's ceiling (:meth:`_ceiling_capacity`), lowered to
-        :meth:`memory_window` when that is smaller."""
-        ceiling = self._ceiling_capacity()
-        window = self.memory_window()
-        if window is not None and (ceiling is None or window < ceiling):
-            return window
-        return ceiling
-
-    def memory_capped(self) -> Optional[int]:
-        """:meth:`memory_window` when it is below the load's ceiling
-        (:meth:`_ceiling_capacity`, None for no ceiling), else None."""
-        window = self.memory_window()
-        if window is None:
-            return None
-        ceiling = self._ceiling_capacity()
-        return window if ceiling is None or window < ceiling else None
-
-    def memory_window(self) -> Optional[int]:
-        """The largest window, in whole ``ctx_grow`` steps and never below the
-        live context, whose KV cache fits either the video memory the context
-        gate allows (:meth:`live_context` ``vram_ctx``) or the available system
-        RAM (``psutil.virtual_memory``, plus what the live KV cache holds there
-        when it is not in VRAM) less ``HOST_RAM_HEADROOM_BYTES``, at
-        ``kv_ram_per_token`` bytes a token. None when the live context does not
-        report those figures, or when its KV cache is in VRAM and no
-        ``vram_ctx`` is reported (the video memory figure is unknown)."""
-        live = self.live_context
-        if not isinstance(live, dict):
-            return None
-        per, n_ctx, grow = live.get("kv_ram_per_token"), live.get("n_ctx"), live.get("ctx_grow")
-        if not (isinstance(per, int) and isinstance(n_ctx, int) and isinstance(grow, int)
-                and per > 0 and n_ctx > 0 and grow > 0):
-            return None
-        import psutil
-        from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
-        vram = live.get("vram_ctx")
-        if live.get("kv_in_vram") and not isinstance(vram, int):
-            return None
-        held = 0 if live.get("kv_in_vram") else n_ctx * per
-        ram = (psutil.virtual_memory().available + held - HOST_RAM_HEADROOM_BYTES) // per
-        best = max(ram, vram if isinstance(vram, int) else 0)
-        return max(n_ctx, best // grow * grow)
-
-    def _ceiling_capacity(self) -> Optional[int]:
-        """The token capacity the last load allows.
+        """Maximum token capacity of the loaded model's context window.
 
         Prefers the RESOLVED ceiling from the last load (VRAM-derived under
         ctx_auto), then the configured ceiling, then the base window. A load

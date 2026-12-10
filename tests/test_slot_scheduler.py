@@ -20,7 +20,6 @@ import time
 import pytest
 
 from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS
-from localm.inference.protocol import status_code_of
 from localm.inference.backends.llamacpp import _slots
 from localm.inference.backends.llamacpp._slots import (
     RESERVE_PAD, UNLIMITED_STEP, UNLOADED_MESSAGE, ExclusiveCancelled, SlotScheduler)
@@ -1803,40 +1802,17 @@ def test_a_privacy_reply_joining_a_running_reply_keeps_its_text_out_of_the_debug
     assert b"ZQX" not in data, data
 
 
-def _ram_short_past(limit):
-    def short(target):
-        return f"Not enough memory to grow the context to {target} tokens" if target > limit else None
-    return short
-
-
-def test_a_reply_whose_kv_cache_fits_neither_vram_nor_ram_is_refused_before_a_rebuild(made):
+def test_a_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
     ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
-    ctx.kv_ram_short = _ram_short_past(768)
     sched = made(ctx, 2)
-    stream = sched.submit(PROMPTS[0], 1000, _Sampler())
-    with pytest.raises(RuntimeError, match="Not enough memory to grow"):
-        list(stream)
-    assert not [r for r in ctx.recreated if r[1] is False]
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
+    assert [r for r in ctx.recreated if r[1] is False]
 
 
-def test_a_promised_reply_stops_where_neither_vram_nor_ram_holds_more(made, caplog):
+def test_a_promised_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
     ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
     ctx.step_choice = _take_step
-    ctx.kv_ram_short = _ram_short_past(768)
-    sched = made(ctx, 2)
-    with caplog.at_level(logging.WARNING, logger="localm"):
-        rec = _collect(sched, PROMPTS[0], 1000)
-    assert rec["reason"] == "length"
-    assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
-    assert not [r for r in ctx.recreated if r[1] is False]
-    assert [s for s in rec["statuses"] if status_code_of(s) == "reply_short_memory"]
-    assert [r for r in caplog.records if "a reply stops" in r.getMessage()]
-
-
-def test_a_kv_cache_ram_can_hold_still_grows_in_system_ram(made):
-    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
-    ctx.step_choice = _take_step
-    ctx.kv_ram_short = _ram_short_past(4096)
     sched = made(ctx, 2)
     rec = _collect(sched, PROMPTS[0], 1000)
     assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)

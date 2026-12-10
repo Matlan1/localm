@@ -90,13 +90,13 @@ units = [
 
 [[tier]]
 name = "foundation"
-role = "Primitives that import nothing from localm at module level: configuration, the debug log, the shared console, JSONL helpers, path and text helpers, ELF and PE dependency inspection, the bounded thread pool, the bind-host and listening-socket helpers, scopes, readline privacy, the version, the venv guard, the localm update that waits for an update it handed over, the spawn fix, the standard-stream setup, the multipart upload parser, the transcription output formats, WAV reading, the KV cache element type, the status-bar sampler that tabs subscribe to, the streaming response every route returns, the list of the native runtime's files, localm's wording for the Hugging Face Hub server's warnings, the rule for credentials on redirects, the process working set and the available RAM a model load keeps."
+role = "Primitives that import nothing from localm at module level: configuration, the debug log, the shared console, JSONL helpers, path and text helpers, ELF and PE dependency inspection, the bounded thread pool, the bind-host and listening-socket helpers, scopes, readline privacy, the version, the venv guard, the localm update that waits for an update it handed over, the spawn fix, the standard-stream setup, the multipart upload parser, the transcription output formats, WAV reading, the KV cache element type, the status-bar sampler that tabs subscribe to, the streaming response every route returns, the list of the native runtime's files, localm's wording for the Hugging Face Hub server's warnings, the rule for credentials on redirects."
 units = [
     "config", "debuglog", "console", "jsonl", "jsonreply", "storeformat", "pathsafe", "pathscrub",
     "textguard", "textnorm", "elf_deps", "pe_deps", "executor", "bindhost", "netlisten", "scopes",
     "readline_privacy", "_version", "_venvguard", "_update_parent", "_mp_spawn", "stdio", "kv_cache",
     "multipartform", "voice_formats", "wav_audio", "livefeed", "loopback_http",
-    "streaming_response", "runtime_files", "hf_output", "credential_redirects", "working_set",
+    "streaming_response", "runtime_files", "hf_output", "credential_redirects",
 ]
 
 [[tier]]

@@ -228,11 +228,8 @@ class SlotScheduler:
     ``is_eog(tok)``, ``seq_rm(seq, p0, p1)``, ``clear_memory()``,
     ``checkpoints_wanted()``, ``state_get(seq)``, ``state_set(seq, data)``,
     ``state_copy_limit()``, ``state_get_all(seq, limit)``, ``state_set_all(seq, data)``,
-    ``free_sampler(sampler)``, ``stderr_scope()``, for a reply submitted
-    with a scorer, ``score(scorer, row, tok)``, and optionally
-    ``kv_ram_short(n)``, why system RAM cannot hold the KV cache of an
-    n-cell context (None when it can): a context whose KV cache the VRAM
-    check sends to system RAM is not grown when it says so.
+    ``free_sampler(sampler)``, ``stderr_scope()``, and, for a reply submitted
+    with a scorer, ``score(scorer, row, tok)``.
 
     A reply submitted with ``timed`` that ran alone for its whole decode and
     ended without an error reports its decode steps, their native seconds
@@ -691,10 +688,6 @@ class SlotScheduler:
         decision = self._ops.vram_fit(target)
         if busy and decision is False:
             return _WAIT
-        if decision is False:
-            short = self._kv_ram_short(target)
-            if short is not None:
-                return RuntimeError(short)
         ram_target = None
         if whole is not None and whole > need and decision is not False:
             ram_target = self._ops.target_ctx(committed + whole)
@@ -810,30 +803,6 @@ class SlotScheduler:
         if restored:
             logger.info("gguf slots: %d cached token(s) restored into the new context",
                         restored)
-
-    def _stops_for_memory(self, slot: _Slot, target: int) -> bool:
-        """Whether *slot*'s reply stops because system RAM cannot hold the KV
-        cache of a *target*-cell context (:meth:`_kv_ram_short`); when it does,
-        logs it at WARNING and puts ``protocol.reply_short_memory_status`` on the
-        reply's stream."""
-        short = self._kv_ram_short(target)
-        if short is None:
-            return False
-        from localm.debuglog import logger
-        from localm.inference import protocol
-        cap = self._ops.capacity()
-        logger.warning("gguf slots: a reply stops at a %d-token context: %s", cap, short)
-        if slot.stream is not None:
-            slot.stream._put(_Status(protocol.reply_short_memory_status(cap)))
-        return True
-
-    def _kv_ram_short(self, target: int) -> Optional[str]:
-        """``ops.kv_ram_short(target)``: why system RAM cannot hold the KV
-        cache of a *target*-cell context, or None when it can or the ops do
-        not check it."""
-        check = getattr(self._ops, "kv_ram_short", None)
-        answer = check(target) if callable(check) else None
-        return answer if isinstance(answer, str) else None
 
     def _grow(self, target: int, offload_kqv: bool,
               ram_target: Optional[int] = None) -> None:
@@ -1145,8 +1114,6 @@ class SlotScheduler:
             decision = self._ops.vram_fit(target)
             if others and decision is False:
                 return _WAIT
-            if decision is False and self._stops_for_memory(slot, target):
-                return False
             try:
                 self._grow(target, decision is not False)
             except Exception:
@@ -1186,8 +1153,6 @@ class SlotScheduler:
                 target = self._ops.target_ctx(total)
                 if target < total:
                     return False
-            if decision is False and self._stops_for_memory(slot, target):
-                return False
             ram_target = None
             if decision is not False:
                 ram_target = self._ops.target_ctx(committed + slot.promise - slot.reserve)
@@ -1319,17 +1284,6 @@ class LlamaSlotOps:
 
     def recreate(self, target: int, offload_kqv: bool) -> None:
         self._llm._recreate_slots_context(target, offload_kqv)
-
-    def kv_ram_short(self, target: int) -> Optional[str]:
-        short = getattr(self._llm, "_kv_ram_shortfall", None)
-        found = short(target) if callable(short) else None
-        if not isinstance(found, tuple):
-            return None
-        gib = 1024 ** 3
-        return (f"Not enough memory to grow the context to {target:,} tokens: its KV cache "
-                f"does not fit the video memory localm keeps free, and system RAM has "
-                f"{found[0] / gib:.1f} GB of the {found[1] / gib:.1f} GB it needs. Start a "
-                f"new chat or free some memory.")
 
     def take_kv_ram_notice(self) -> Optional[int]:
         return self._llm.take_kv_ram_notice()

@@ -57,7 +57,6 @@ from localm.inference.backends.base import (
 )
 from localm.inference import load_lease, residency, switch_admission
 from localm.inference.load_lease import LoadBusyError
-from localm.working_set import LoadOutOfRamError
 from localm.inference.compact import CompactionCache
 from localm.inference.engine import Engine
 from localm.inference.inference_gate import InferenceGate, exclusively, set_capacity
@@ -87,19 +86,6 @@ class RouteRefused(HTTPException):
         self.fit = fit
         self.reason = fit.ask_reason()
         super().__init__(503, f"'{name}' was not loaded: {self.reason}")
-
-
-class LoadOutOfRam(HTTPException):
-    """503 raised instead of a load the engine stopped because available
-    system RAM fell under ``working_set.LOW_RAM_CANCEL_BYTES`` while it ran
-    (``working_set.LoadOutOfRamError``, whose message is the detail).
-    ``available`` is that reading in bytes."""
-
-    def __init__(self, name: str, available: int) -> None:
-        from localm.working_set import LoadOutOfRamError
-        self.model = name
-        self.available = available
-        super().__init__(503, str(LoadOutOfRamError(name, available)))
 
 
 class LoadSkipped(HTTPException):
@@ -2713,10 +2699,6 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     explicit switch (*preempt*) publishes it as ``_switch_cancel`` for the
     duration of the load, so only a newer explicit switch can abort it.
 
-    A load the engine stopped because available system RAM ran low
-    (``working_set.LoadOutOfRamError``) raises :class:`LoadOutOfRam` (logged at
-    WARNING) and is not recorded in ``_routing_latch``.
-
     A load that raises is recorded in ``_routing_latch`` (a cancelled or
     superseded one is not) and a load that succeeds clears the model's record.
     The load fingerprint the record is made under is computed off the event
@@ -2737,8 +2719,6 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
             None, _routing_latch.fingerprint, name)
         await loop.run_in_executor(None, carry_request_privacy(
             functools.partial(_load_for_switch, engine, reading)))
-    except LoadOutOfRamError as e:
-        raise LoadOutOfRam(name, e.available) from e
     except ModelLoadCancelled as e:
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
@@ -3130,72 +3110,6 @@ def _announce_window_short(name: str, have, wanted, on_status) -> None:
     except Exception as exc:
         _dbg.debug("context: the window_short status for '%s' was not sent "
                    "(%s: %s)", name, type(exc).__name__, exc)
-
-
-def _announce_window_short_memory(name: str, have, wanted, on_status) -> None:
-    """Tell the waiting caller, through *on_status*, that the context window
-    of *name* holds *have* tokens although *wanted* are needed because memory
-    ran out, as a ``window_short_memory`` status. A failure building or
-    sending it is logged at debug and never fails the request."""
-    if on_status is None:
-        return
-    from localm.debuglog import logger as _dbg
-    try:
-        from localm.inference.protocol import window_short_memory_status
-        on_status(window_short_memory_status(int(have), int(wanted)))
-    except Exception as exc:
-        _dbg.debug("context: the window_short_memory status for '%s' was not sent "
-                   "(%s: %s)", name, type(exc).__name__, exc)
-
-
-def memory_capped(engine) -> Optional[int]:
-    """*engine*'s ``memory_capped()``: the tokens its window stops at because
-    a larger KV cache fits neither the video memory the context gate allows
-    nor system RAM; None when memory is not what limits it or *engine* does
-    not report it. Never raises (a failure is logged at DEBUG)."""
-    capped = getattr(engine, "memory_capped", None)
-    if not callable(capped):
-        return None
-    try:
-        answer = capped()
-    except Exception as exc:
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("context: memory window unreadable (%s: %s)", type(exc).__name__, exc)
-        return None
-    return answer if isinstance(answer, int) else None
-
-
-def overflow_limit(engine, capacity) -> Optional[str]:
-    """What holds *engine*'s window of *capacity* tokens, for
-    :func:`context_overflow_detail`: "memory" when :func:`memory_capped` holds
-    it there, else ``engine_context_limit``'s reason. Reads the model file's
-    header; never raises."""
-    if isinstance(capacity, int) and memory_capped(engine) == capacity:
-        return "memory"
-    return engine_context_limit(engine)[1]
-
-
-def announce_memory_cap(engine, wanted, on_status) -> bool:
-    """When :func:`memory_capped` holds *engine*'s window below *wanted*
-    tokens, log it at INFO and tell the waiting caller, through *on_status*,
-    as a ``window_short_memory`` status; True then. A failure building or
-    sending the status is logged at debug and never fails the request."""
-    capped = memory_capped(engine)
-    if capped is None or not isinstance(wanted, int) or wanted <= capped:
-        return False
-    from localm.debuglog import logger as _dbg
-    name = next((n for n, e in _engines.items() if e is engine), None)
-    _dbg.info("context: '%s' stops at a %s-token window, a request wanted %s: a larger "
-              "KV cache fits neither the video memory kept free nor system RAM",
-              name, capped, wanted)
-    if on_status is not None:
-        try:
-            from localm.inference.protocol import window_short_memory_status
-            on_status(window_short_memory_status(capped, wanted))
-        except Exception as exc:
-            _dbg.debug("context: the window_short_memory status for '%s' was not sent "
-                       "(%s: %s)", name, type(exc).__name__, exc)
-    return True
 
 
 def _resolve_unnamed_model_name() -> str | None:
@@ -8312,7 +8226,7 @@ async def _stream_sse_body(
                 prompt_tokens, capacity,
                 encoder_decoder=_engine_is_encoder_decoder(engine),
                 reply_reserve=_engine_reply_reserve(engine),
-                limit=overflow_limit(engine, capacity))
+                limit=engine_context_limit(engine)[1])
         if refusal:
             if ctx is not None:
                 ctx.outcome = "error"
@@ -8962,8 +8876,7 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
     reply together. Otherwise *limit* names what keeps the window from growing
     (``Engine.context_reserve_limit``'s reason): "trained" (the model's trained
     window), "n_ctx_max" (the Context window (max) setting with automatic
-    sizing off), "auto_cap" (the automatic size's ceiling) or "memory" (a
-    larger KV cache fits neither free video memory nor system RAM); None when the
+    sizing off) or "auto_cap" (the automatic size's ceiling); None when the
     window could not grow for another reason. The text names settings by
     their Settings label and config key, never a command."""
     if encoder_decoder:
@@ -8982,10 +8895,6 @@ def context_overflow_detail(prompt_tokens: int, capacity: int,
         return (head + f"the {capacity}-token context window set by Context "
                 "window (max) (n_ctx_max). Start a new chat, or raise that "
                 "setting.")
-    if limit == "memory":
-        return (head + f"the {capacity}-token window whose KV cache fits the free "
-                "video memory or system RAM. Start a new chat, shorten the "
-                "conversation, or free some memory.")
     if limit == "auto_cap":
         return (head + f"the {capacity}-token ceiling of the automatic context "
                 "size. Start a new chat, or set Context window (max) "
@@ -9074,13 +8983,9 @@ async def grow_context_window(engine, tokens: int, *,
     registered again and loaded with its earlier window, and returned, the
     active model again when it was before the reload and no other model became
     active meanwhile; the error is raised only when that fails too. A reload
-    stopped because available RAM ran low (:class:`LoadOutOfRam`) is logged at
-    WARNING naming RAM and announced as ``window_short_memory``. A reload
     refused with ``LoadBusyError`` (another load holds the GPU) does not set
     ``context_grow_failed``; it is raised while *engine* is still loaded with
-    its earlier window, else *engine* is loaded again as above. Nothing is
-    reloaded either when memory holds the window below the target
-    (:func:`announce_memory_cap`, which tells the caller). Logs at INFO
+    its earlier window, else *engine* is loaded again as above. Logs at INFO
     (a failed reload at WARNING)."""
     from localm.debuglog import logger as _dbg
     can = getattr(engine, "can_reserve_context", None)
@@ -9094,8 +8999,6 @@ async def grow_context_window(engine, tokens: int, *,
     capacity = engine.context_capacity()
     if not (isinstance(capacity, int) and capacity < target):
         return engine
-    if announce_memory_cap(engine, target, on_status):
-        return engine
     name = next((n for n, e in _engines.items() if e is engine), None)
     failed = getattr(engine, "context_grow_failed", None)
     if isinstance(failed, int) and target >= failed:
@@ -9108,7 +9011,6 @@ async def grow_context_window(engine, tokens: int, *,
               "reloading it with a %s-token window", name, capacity, tokens, target)
     previous = getattr(engine, "ctx_reserve", 0)
     was_active = _active_model_name == name
-    out_of_ram = False
     try:
         await switch_engine(name, None, preempt=False, activate=False,
                             reserve_ctx=target, on_status=on_status, own_pins=1)
@@ -9125,16 +9027,9 @@ async def grow_context_window(engine, tokens: int, *,
                             activate=was_active and _active_model_name in (None, name),
                             on_status=on_status)
     except Exception as exc:
-        if isinstance(exc, LoadOutOfRam):
-            out_of_ram = True
-            _dbg.warning("context: reloading '%s' with a %s-token window stopped: available "
-                         "system RAM fell to %.2f GB while it loaded; loading it again with "
-                         "its %s-token window, which stays at that size", name, target,
-                         exc.available / 1024 ** 3, capacity)
-        else:
-            _dbg.warning("context: reloading '%s' with a %s-token window failed (%s: %s); "
-                         "loading it again with its earlier window", name, target,
-                         type(exc).__name__, getattr(exc, "detail", exc))
+        _dbg.warning("context: reloading '%s' with a %s-token window failed (%s: %s); "
+                     "loading it again with its earlier window", name, target,
+                     type(exc).__name__, getattr(exc, "detail", exc))
         reserve = getattr(engine, "reserve_context", None)
         if callable(reserve):
             reserve(previous)
@@ -9157,11 +9052,8 @@ async def grow_context_window(engine, tokens: int, *,
         answering.context_grow_failed = target
         _dbg.info("context: reloading '%s' did not grow its %s-token window; not "
                   "reloading it again for a window of %s or more", name, capacity, target)
-        have = new_capacity if isinstance(new_capacity, int) else capacity
-        if out_of_ram:
-            _announce_window_short_memory(name, have, target, on_status)
-        else:
-            _announce_window_short(name, have, target, on_status)
+        _announce_window_short(name, new_capacity if isinstance(new_capacity, int)
+                               else capacity, target, on_status)
     return answering
 
 
@@ -9288,9 +9180,8 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     larger, for the window one ``_CONTEXT_GROW_STEP`` past the target (at
     most ``Engine.context_capacity``), or for the target itself when that
     floor is not possible; None when every expert layer does not cover the
-    target, when the weights that load holds in system RAM would not fit it
-    (:func:`_experts_fit_ram`), or for any other load. Reads the model file's
-    header and the RAM reading; never raises."""
+    target, or for any other load. Reads the model file's header; never
+    raises."""
     live = getattr(engine, "live_context", None)
     if not isinstance(live, dict) or not all(
             isinstance(live.get(k), int) for k in ("vram_budget", "vram_usage",
@@ -9337,7 +9228,7 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
         ahead = min(ahead, capacity)
     for window in dict.fromkeys((ahead, target)):
         floor = _expert_floor(by_layer, loaded, charge_for(window) - room + margin)
-        if floor is not None and _experts_fit_ram(backend, loaded, floor):
+        if floor is not None:
             return ExpertMove(target, floor, 0)
     return None
 
@@ -9351,39 +9242,6 @@ def _expert_floor(by_layer: dict, loaded: int, short: int) -> Optional[int]:
         freed += by_layer[layer]
         layer += 1
     return layer if freed >= short else None
-
-
-def _experts_fit_ram(backend, loaded: int, floor: int) -> bool:
-    """Whether a load of *backend*'s model with the routed experts of *floor*
-    layers in system RAM keeps the weights it holds there
-    (``_mmap_byte_counts``) within the available RAM (``_ram_reading``) plus
-    what the load with *loaded* such layers holds, with
-    ``HOST_RAM_HEADROOM_BYTES`` to spare: the test a full-offload load passes
-    to read its weights into memory instead of memory-mapping the model file.
-    True when a byte count or the RAM reading is unavailable; logs a refusal
-    at INFO."""
-    from localm.debuglog import logger as _dbg
-    from localm.inference.backends.llamacpp._sizing import HOST_RAM_HEADROOM_BYTES
-    try:
-        layers = getattr(backend, "effective_gpu_layers", None) or backend._DEFAULT_GPU_LAYERS
-        held = backend._mmap_byte_counts(layers, True, loaded)[0]
-        needed = backend._mmap_byte_counts(layers, True, floor)[0]
-        available = backend._ram_reading()[1]
-    except Exception as exc:
-        _dbg.debug("expert move: RAM check unavailable (%s)", type(exc).__name__)
-        return True
-    if not all(isinstance(v, int) for v in (held, needed, available)):
-        return True
-    if needed + HOST_RAM_HEADROOM_BYTES <= available + held:
-        return True
-    gib = 1024 ** 3
-    _dbg.info("expert move: not moving the routed experts of %s layers to system RAM: "
-              "the %.1f GB of weights that load holds there do not fit %.1f GB of RAM "
-              "(%.1f GB available, %.1f GB held now) with %.0f GB to spare; the KV cache "
-              "goes to system RAM instead", floor, needed / gib,
-              (available + held) / gib, available / gib, held / gib,
-              HOST_RAM_HEADROOM_BYTES / gib)
-    return False
 
 
 async def move_experts_for_context(engine, tokens: int, *,
@@ -9519,14 +9377,10 @@ async def reload_after_eviction(engine, *,
     worker learned (``GgufBackend.vram_margin``).
 
     Returns the engine that answers now, holding the request's pin. Nothing
-    is reloaded when another request holds *engine*, nor when the weights the
-    load holds in system RAM would not fit the RAM a reload has
-    (:func:`_experts_fit_ram`; ``eviction_reload_failed`` is then set by
-    :func:`_eviction_reload_refused`):
-    such a reload would memory-map the model file, nor once its model file
+    is reloaded when another request holds *engine*, nor once its model file
     was reloaded for an eviction ``_EVICTION_RELOADS_MAX`` times without a
-    clean reply since (:func:`_eviction_reloads_left`, logged at WARNING);
-    both set ``eviction_reload_failed``. A reload that ran is counted
+    clean reply since (:func:`_eviction_reloads_left`, logged at WARNING;
+    ``eviction_reload_failed`` is then set by :func:`_eviction_reload_refused`). A reload that ran is counted
     (:func:`_count_eviction_reload`), one refused with ``LoadBusyError`` is
     not, and the engine keeps its backend's ``replies_done`` as
     ``eviction_reload_replies``. Sends *on_status*
@@ -9540,12 +9394,6 @@ async def reload_after_eviction(engine, *,
         return engine
     name = next((n for n, e in _engines.items() if e is engine), None)
     if name is None:
-        return engine
-    backend = getattr(engine, "_backend", None)
-    loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
-    loop = asyncio.get_running_loop()
-    if not await loop.run_in_executor(None, _experts_fit_ram, backend, loaded, loaded):
-        _eviction_reload_refused(engine)
         return engine
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol

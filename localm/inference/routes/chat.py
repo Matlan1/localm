@@ -534,7 +534,6 @@ def register(app: FastAPI, ctx) -> None:
             if (wanted is not None and not declared
                     and await loop.run_in_executor(None, _hs.compaction_avoids_growth, engine,
                                                    messages, prompt_tokens, capacity)):
-                _hs.announce_memory_cap(engine, wanted, say)
                 wanted = None
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted, on_status=say)
@@ -584,8 +583,8 @@ def register(app: FastAPI, ctx) -> None:
 
             if (not compact_in_stream and isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
-                reason = await loop.run_in_executor(
-                    None, _hs.overflow_limit, engine, capacity)
+                _limit, reason = await loop.run_in_executor(
+                    None, _hs.engine_context_limit, engine)
                 raise HTTPException(
                     413, _hs.context_overflow_detail(
                         prompt_tokens, capacity,
@@ -1149,8 +1148,8 @@ def register(app: FastAPI, ctx) -> None:
                 capacity = engine.context_capacity()
             if (isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
-                reason = await loop.run_in_executor(
-                    None, _hs.overflow_limit, engine, capacity)
+                _limit, reason = await loop.run_in_executor(
+                    None, _hs.engine_context_limit, engine)
                 raise HTTPException(
                     413, _hs.context_overflow_detail(prompt_tokens, capacity,
                                                      limit=reason))

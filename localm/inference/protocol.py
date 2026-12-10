@@ -546,33 +546,6 @@ def moving_experts_status(layers: int, tokens: int,
                       "moving_experts_timed", args)
 
 
-WINDOW_SHORT_MEMORY_STATUS = ("The context window stops at {have} tokens: a larger KV cache "
-                              "fits neither the video memory localm keeps free nor system RAM, "
-                              "and this request wanted {wanted}; the conversation is shortened "
-                              "to fit. Free memory or start a new chat for a longer one")
-
-
-def window_short_memory_status(have: int, wanted: int) -> StatusText:
-    """WINDOW_SHORT_MEMORY_STATUS for a window held at *have* tokens by
-    memory although *wanted* are needed, as a StatusText with code
-    ``window_short_memory`` and args ``have`` and ``wanted``."""
-    args = {"have": f"{int(have):,}", "wanted": f"{int(wanted):,}"}
-    return StatusText(WINDOW_SHORT_MEMORY_STATUS.format(**args), "window_short_memory", args)
-
-
-REPLY_SHORT_MEMORY_STATUS = ("The reply stopped at a {tokens}-token context: a larger KV cache "
-                             "fits neither the video memory localm keeps free nor system RAM. "
-                             "Free memory or start a new chat to go on")
-
-
-def reply_short_memory_status(tokens: int) -> StatusText:
-    """REPLY_SHORT_MEMORY_STATUS for a reply stopped at a *tokens*-token
-    context, as a StatusText with code ``reply_short_memory`` and arg
-    ``tokens``."""
-    args = {"tokens": f"{int(tokens):,}"}
-    return StatusText(REPLY_SHORT_MEMORY_STATUS.format(**args), "reply_short_memory", args)
-
-
 EVICTED_RELOAD_STATUS = ("Windows moved {mib} MB of the model's GPU memory to system RAM, "
                          "which slows replies; reloading the model to bring it back, with "
                          "more video memory kept free from now on")
@@ -655,8 +628,6 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "moving_experts_timed": ("layers", "tokens", "seconds"),
     "kv_in_ram_moe_set": ("n_cpu_moe", "tokens"),
     "evicted_reload": ("mib",),
-    "window_short_memory": ("have", "wanted"),
-    "reply_short_memory": ("tokens",),
     "evicted_reload_timed": ("mib", "seconds"),
 }
 
@@ -667,8 +638,7 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
 WARN_STATUS_CODES: frozenset[str] = frozenset({
     "vision_cpu_retry", "audio_cpu_retry", "loading_beside",
     "load_degraded", "window_short", "kv_in_ram", "moving_experts", "moving_experts_timed",
-    "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed", "window_short_memory",
-    "reply_short_memory",
+    "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed",
 })
 
 
