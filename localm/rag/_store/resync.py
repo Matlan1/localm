@@ -6,7 +6,7 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from localm.rag import store as _st
 
@@ -18,6 +18,25 @@ from .types import ProgressFn
 class _CollectionResync:
     """Mixin of ``Collection``: re-walking the indexed folders and reconciling
     vanished documents."""
+
+    if TYPE_CHECKING:
+        _meta: dict
+
+        def _load(self, *, use_cache: Optional[bool] = None) -> None:
+            """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
+
+        def _save_meta(self) -> None:
+            """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
+
+        def _prepare_model_reads(self, paths: list, *, describe_image_fn=None,
+                                 transcribe_audio_fn=None,
+                                 on_progress: Optional[ProgressFn] = None,
+                                 policy: Optional[dict] = None,
+                                 force: bool = False) -> dict:
+            """Provided by ``_CollectionIndexing`` (indexing.py)."""
+            ...
 
     def _resync_targets(self, policy, say):
         """``(targets, unavailable, blocked, skipped_roots)`` of a re-sync: the

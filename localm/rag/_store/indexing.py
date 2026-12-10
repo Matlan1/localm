@@ -218,6 +218,11 @@ class _CollectionIndexing:
 
     if TYPE_CHECKING:
         name: str
+        _meta: dict
+
+        def _load(self, *, use_cache: Optional[bool] = None) -> None:
+            """Provided by ``_CollectionFiles`` (files.py)."""
+            ...
 
     @staticmethod
     def _expand(paths: list,

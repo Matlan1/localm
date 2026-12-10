@@ -695,9 +695,10 @@ def _transcribe(source: Union[Path, bytes], filename: str,
     try:
         for wav, start, total in pieces:
             if on_progress is not None:
-                long = total is not None and total > audio_split.PIECE_SECONDS
-                on_progress(f"{name}: transcribing from {_clock(start)} of {_clock(total)}"
-                            if long else "")
+                if total is not None and total > audio_split.PIECE_SECONDS:
+                    on_progress(f"{name}: transcribing from {_clock(start)} of {_clock(total)}")
+                else:
+                    on_progress("")
             try:
                 texts.append((transcribe_audio_fn(wav, piece_name) or "").strip())
             except (NoTextToIndex, Cancelled):
