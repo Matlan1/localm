@@ -223,22 +223,31 @@ def _sent_params(tmp_path, decision, n_cpu_moe, charge, unpin=None, gpu_layers=9
     return sent, info
 
 
-def test_the_worker_hands_the_pinned_layer_count_to_llamacpp():
-    from localm.inference.backends.llamacpp import _worker
-    w = _worker.GgufWorker(model_path="m.gguf", mmproj_path=None, n_ctx=512, n_gpu_layers=99,
-                           n_ctx_max=None, n_ctx_grow=0, n_cpu_moe=27, pin_expert_layers=0)
-    seen = {}
+@pytest.mark.parametrize("pinned", [0, 7])
+def test_the_worker_hands_the_pinned_layer_count_to_llamacpp(tmp_path, pinned):
+    from unittest.mock import MagicMock
+    from tests.test_gguf_worker import _StubLlm, _worker
+    w = _worker(str(tmp_path / "m.gguf"), n_cpu_moe=27, pin_expert_layers=pinned)
+    fake = MagicMock()
+    fake.LlamaCpp.return_value = _StubLlm()
+    with patch("localm.inference.backends.llamacpp._loader.load_lib"), \
+         patch.dict(sys.modules, {"localm.inference.backends.llamacpp": fake}):
+        w.load()
+    kwargs = fake.LlamaCpp.call_args[1]
+    assert kwargs["pin_expert_layers"] == pinned
+    assert kwargs["n_cpu_moe"] == 27
 
-    class _Llm:
-        def __init__(self, **kwargs):
-            seen.update(kwargs)
-            raise RuntimeError("stop after construction")
 
-    with patch.object(_worker, "LlamaCpp", _Llm):
-        with pytest.raises(RuntimeError, match="stop after construction"):
-            w.load()
-    assert seen["pin_expert_layers"] == 0
-    assert seen["n_cpu_moe"] == 27
+def test_the_worker_hands_no_pinned_layer_count_when_none_was_sent(tmp_path):
+    from unittest.mock import MagicMock
+    from tests.test_gguf_worker import _StubLlm, _worker
+    w = _worker(str(tmp_path / "m.gguf"), n_cpu_moe=27)
+    fake = MagicMock()
+    fake.LlamaCpp.return_value = _StubLlm()
+    with patch("localm.inference.backends.llamacpp._loader.load_lib"), \
+         patch.dict(sys.modules, {"localm.inference.backends.llamacpp": fake}):
+        w.load()
+    assert "pin_expert_layers" not in fake.LlamaCpp.call_args[1]
 
 
 # --------------------------------------------------------------------------- #
@@ -268,7 +277,7 @@ def _overrides(mp, n):
 def test_the_first_pinned_layers_go_to_the_gpu_host_buffer(tmp_path, monkeypatch, pinned,
                                                            expected):
     from localm.inference.backends.llamacpp import llama as llama_mod
-    from localm.inference.backends.llamacpp._structs import LlamaModelParams
+    from localm.inference.backends.llamacpp._structs import LlamaModelParamsV3 as LlamaModelParams
     monkeypatch.setattr("localm.inference.backends.llamacpp._loader.cpu_buffer_type",
                         lambda: 0xBEEF)
     asked = []
@@ -286,7 +295,7 @@ def test_the_first_pinned_layers_go_to_the_gpu_host_buffer(tmp_path, monkeypatch
 
 def test_without_a_gpu_host_buffer_every_layer_goes_to_plain_memory(tmp_path, monkeypatch):
     from localm.inference.backends.llamacpp import llama as llama_mod
-    from localm.inference.backends.llamacpp._structs import LlamaModelParams
+    from localm.inference.backends.llamacpp._structs import LlamaModelParamsV3 as LlamaModelParams
     monkeypatch.setattr("localm.inference.backends.llamacpp._loader.cpu_buffer_type",
                         lambda: 0xBEEF)
     monkeypatch.setattr("localm.inference.backends.llamacpp._loader.gpu_host_buffer_type",

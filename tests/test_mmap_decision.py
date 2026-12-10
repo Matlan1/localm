@@ -12,6 +12,7 @@ RAM reading is patched. The load-param layer drives LlamaCpp.__init__ with the
 real llama_model_params structs of every layout.
 """
 
+import contextlib
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -119,8 +120,16 @@ def _backend(path, **kw):
     return GgufBackend(str(path), n_ctx=64, **kw)
 
 
-def _ram(total, available):
-    return patch("localm.sysstats.system_ram", MagicMock(return_value=(total, available)))
+@contextlib.contextmanager
+def _ram(total, available, commit=None):
+    """System RAM reads ``(total, available)``; the machine can commit *commit*
+    more bytes, by default *available* (no page file beyond RAM). Yields the
+    system_ram mock."""
+    with patch("localm.sysstats.system_ram",
+               MagicMock(return_value=(total, available))) as probe, \
+            patch("localm.sysstats.commit_available",
+                  MagicMock(return_value=available if commit is None else commit)):
+        yield probe
 
 
 class TestSplitAndAdapterBytes:
@@ -609,6 +618,7 @@ def _native_default(cls):
     """A llama_model_params of *cls* with the native default load mode: V1
     use_mmap true, V2 (b10270) MMAP, V3 (b11118) AUTO."""
     mp = cls()
+    mp.use_extra_bufts = True
     if cls is LlamaModelParamsV1:
         mp.use_mmap = True
     elif cls is LlamaModelParamsV2:

@@ -92,13 +92,20 @@ def _reaches_helper(module_name, func, depth=4, seen=None):
     return False
 
 
+def _is_spawn(node):
+    """Whether *node* is a ``<x>.Process(...)`` call that starts a process:
+    any but ``psutil.Process``, which looks one up."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "Process"
+            and not (isinstance(node.func.value, ast.Name) and node.func.value.id == "psutil"))
+
+
 def _process_targets():
     """(module, target name) of every ``*.Process(target=<name>)`` in localm."""
     found = []
     for module_name, tree in MODULES.items():
         for n in ast.walk(tree):
-            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                    and n.func.attr == "Process"):
+            if _is_spawn(n):
                 for kw in n.keywords:
                     if kw.arg == "target" and isinstance(kw.value, ast.Name):
                         found.append((module_name, kw.value.id))
@@ -109,8 +116,7 @@ def test_every_process_call_names_its_target_as_a_plain_function():
     odd = []
     for module_name, tree in MODULES.items():
         for n in ast.walk(tree):
-            if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-                    and n.func.attr == "Process"):
+            if _is_spawn(n):
                 targets = [kw.value for kw in n.keywords if kw.arg == "target"]
                 if n.args or len(targets) != 1 or not isinstance(targets[0], ast.Name):
                     odd.append(f"{module_name}:{n.lineno}")
