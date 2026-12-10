@@ -12,6 +12,7 @@ from __future__ import annotations
 import array
 import io
 import json
+import logging
 import os
 import struct
 import subprocess
@@ -361,6 +362,97 @@ def test_a_port_answered_by_another_program_is_refused(fake_kcpp, tmp_path, monk
         squatter.shutdown()
 
 
+def _redirect_to_target(code, target_status):
+    """A loopback server answering every POST with *code* to a second loopback
+    server on another port, which records each request's headers and answers
+    *target_status*. Returns (redirector port, target url, seen, stop)."""
+    seen = []
+
+    class _Target(BaseHTTPRequestHandler):
+        def _answer(self):
+            seen.append(dict(self.headers))
+            self.send_response(target_status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), _Target)
+    target_url = f"http://127.0.0.1:{target.server_address[1]}/stolen"
+
+    class _Redirector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(code)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirector = ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    for s in (target, redirector):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+
+    def stop():
+        target.shutdown()
+        redirector.shutdown()
+
+    return redirector.server_address[1], target_url, seen, stop
+
+
+def _server_on(port, tmp_path):
+    srv = server._Server(None, tmp_path)
+    srv.port = port
+    srv.password = "kcpp-secret"
+    return srv
+
+
+@pytest.mark.parametrize("code", [301, 302, 303])
+def test_a_redirect_to_another_port_does_not_carry_the_password(tmp_path, monkeypatch, code):
+    monkeypatch.setattr("localm.config.load_config", lambda: {})
+    port, _target_url, seen, stop = _redirect_to_target(code, 200)
+    try:
+        ctype, _data = _server_on(port, tmp_path).request(
+            "/api/extra/generate", {"x": 1}, timeout=10, cancel_check=lambda: False)
+    finally:
+        stop()
+    assert len(seen) == 1
+    assert not any(k.lower() == "authorization" for k in seen[0])
+    assert ctype == "application/json"
+
+
+def test_a_redirect_carries_the_password_under_any(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda: {"credential_redirects": "any"})
+    port, _target_url, seen, stop = _redirect_to_target(302, 200)
+    try:
+        _server_on(port, tmp_path).request(
+            "/api/extra/generate", {"x": 1}, timeout=10, cancel_check=lambda: False)
+    finally:
+        stop()
+    assert seen[0].get("Authorization") == "Bearer kcpp-secret"
+
+
+def test_a_401_after_the_dropped_password_names_target_and_setting(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.config.load_config", lambda: {})
+    port, target_url, _seen, stop = _redirect_to_target(302, 401)
+    try:
+        with pytest.raises(server.ServerError) as caught:
+            _server_on(port, tmp_path).request(
+                "/api/extra/generate", {"x": 1}, timeout=10, cancel_check=lambda: False)
+    finally:
+        stop()
+    assert target_url in str(caught.value)
+    assert "credential_redirects is same_host" in str(caught.value)
+
+
 def test_the_server_dying_mid_request_is_reported_reaped_and_forgotten(
         fake_kcpp, tmp_path, monkeypatch, started):
     monkeypatch.setenv("FAKE_MODE", "dieongen")
@@ -419,20 +511,111 @@ def _start_parent(tmp_path, **popen_kw):
     return parent, info
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="kill-on-close job objects are Windows")
-def test_the_job_object_kills_the_server_when_localm_is_killed(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_kills_the_server_when_localm_is_killed(tmp_path):
     parent, info = _start_parent(tmp_path)
     try:
-        assert _pid_alive(info["child"])
+        assert _pid_alive(info["child"]) and info["watcher"]
         parent.kill()
         parent.wait(10)
-        assert _wait_dead(info["child"])
+        assert _wait_dead(info["child"], 30)
+        assert _wait_dead(info["watcher"], 30)
     finally:
         import psutil
+        for pid in (info["child"], info["watcher"]):
+            if pid is None:
+                continue
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_ends_with_the_server_and_leaves_localm_alone(tmp_path):
+    parent, info = _start_parent(tmp_path)
+    try:
+        import psutil
+        psutil.Process(info["child"]).kill()
+        assert _wait_dead(info["watcher"], 30)
+        assert parent.poll() is None
+    finally:
+        parent.kill()
+        parent.wait(10)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_the_watcher_ends_what_the_server_left_running(tmp_path):
+    import psutil
+
+    from localm.media.koboldcpp import _proc
+    pid_file = tmp_path / "left.pid"
+    code = ("import subprocess, sys, time; c = subprocess.Popen([sys.executable, '-c', 'import time; "
+            "time.sleep(120)'], creationflags=0x08000000); open(sys.argv[1], 'w').write(str(c.pid)); "
+            "time.sleep(3)")
+    mp = _proc.start([BASE_PYTHON, "-c", code, str(pid_file)], cwd=str(tmp_path), env=None)
+    left = None
+    try:
+        mp.proc.wait(timeout=60)
+        left = int(pid_file.read_text(encoding="utf-8"))
+        assert _wait_dead(left, 30)
+        assert _wait_dead(mp._watcher.pid, 30)
+    finally:
+        for pid in (left, getattr(mp._watcher, "pid", None)):
+            if pid is None:
+                continue
+            try:
+                psutil.Process(pid).kill()
+            except psutil.NoSuchProcess:
+                pass
+
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_a_watcher_that_cannot_open_the_server_says_why():
+    done = subprocess.run([BASE_PYTHON, "-I", "-c", _proc._WIN_WATCHER, str(os.getpid()), "0",
+                           "taskkill"], capture_output=True, text=True, timeout=60,
+                          stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert done.returncode == 2
+    assert "the server (pid 0) cannot be opened" in done.stdout
+
+
+def _sleeper(tmp_path):
+    return _proc.start([BASE_PYTHON, "-c", "import time; time.sleep(120)"], cwd=str(tmp_path),
+                       env=None)
+
+
+def _logged(caplog, text, seconds=30.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if text in caplog.text:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_watcher_that_ends_while_the_server_runs_is_logged(tmp_path, caplog):
+    import psutil
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        mp = _sleeper(tmp_path)
         try:
-            psutil.Process(info["child"]).kill()
-        except psutil.NoSuchProcess:
-            pass
+            psutil.Process(mp._watcher.pid).kill()
+            assert _logged(caplog, f"the exit watcher of pid {mp.pid} ended with code")
+            warned = [r for r in caplog.records if "exit watcher" in r.getMessage()]
+            assert warned and warned[-1].levelno == logging.WARNING
+        finally:
+            _proc.kill(mp, grace=10)
+
+
+def test_a_watcher_that_ends_with_a_stop_is_not_a_warning(tmp_path, caplog):
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        mp = _sleeper(tmp_path)
+        watcher = mp._watcher
+        _proc.kill(mp, grace=10)
+        watcher.wait(timeout=30)
+        assert _logged(caplog, f"the exit watcher of pid {mp.pid} ended with code")
+        assert not [r for r in caplog.records
+                    if "exit watcher" in r.getMessage() and r.levelno >= logging.WARNING]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the exit watcher is POSIX")

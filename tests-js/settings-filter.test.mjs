@@ -361,3 +361,25 @@ test("media per-plugin fields are filterable too", async () => {
     doc.querySelector('[data-field-key="fast_dequant"]').classList.contains("filter-hidden"),
     false, "and is not hidden by the filter");
 });
+
+test("a whitespace-only query is no search: no error, the grouped view stays", async () => {
+  const { win, doc, type, activeSections } = await setup();
+  const errors = [];
+  win.addEventListener("error", (e) => errors.push(e.error || e.message));
+
+  for (const q of [" ", "   ", "\t \n"]) {
+    type(q);
+    assert.deepEqual(errors.map(String), [], `typing ${JSON.stringify(q)} throws nothing`);
+    const groups = new Set(activeSections().map((s) => s.dataset.group));
+    assert.equal(groups.size, 1, `${JSON.stringify(q)}: exactly one group is shown`);
+    const activeLinks = [...doc.querySelectorAll("#settings-nav .settings-nav-link.active")];
+    assert.equal(activeLinks.length, 1, `${JSON.stringify(q)}: the group nav keeps its selection`);
+    assert.equal(doc.getElementById("settings-filter-empty").hidden, true,
+      `${JSON.stringify(q)}: no no-match note`);
+  }
+
+  type(" context window");
+  assert.ok(doc.querySelector('[data-field-key="n_ctx"]').closest(".settings-section")
+    .classList.contains("active"), "a leading space before a real query still searches");
+  assert.deepEqual(errors.map(String), [], "and throws nothing");
+});

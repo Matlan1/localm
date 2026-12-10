@@ -354,7 +354,7 @@ def test_the_gui_session_allows_a_meant_call_once_allowed(tmp_path):
     session = CoderSession.__new__(CoderSession)
     session.agent, session.cwd = agent, tmp_path
     session.allowed_tools, session._pending = set(), {}
-    session._lock = threading.Lock()
+    session._lock, session.closed = threading.Lock(), False
     cards = []
 
     def push(event):
@@ -1233,6 +1233,24 @@ def test_a_call_after_an_invented_result_does_not_run(tmp_path):
     assert "wrong content" not in "\n".join(_texts(agent, "assistant"))
 
 
+def test_the_invented_result_note_points_at_the_real_result_and_asks_for_no_call(tmp_path):
+    (tmp_path / "a.txt").write_text("real content")
+    agent = _agent(tmp_path, _Backend([INVENTED, "a.txt holds: real content"]))
+    agent.run_task("copy a.txt to b.txt")
+    fed_back = _texts(agent, "user")[1]
+    note = fed_back[fed_back.index("[invented result]"):]
+    assert note == ("[invented result] The <tool_result> above is the real result of your "
+                    "call. The one you wrote yourself after it was dropped.")
+    assert fed_back.index("real content") < fed_back.index("[invented result]")
+
+
+def test_the_invented_result_note_speaks_of_every_call_that_ran():
+    from localm.plugins.coder.agent.loop import _invented_result_note
+    note = _invented_result_note(2)
+    assert "blocks above are the real results of your calls" in note
+    assert "call" not in note.split("calls.", 1)[1]
+
+
 def test_an_invented_result_never_makes_a_loose_call_trusted(tmp_path):
     (tmp_path / "a.txt").write_text("x")
     reply = (_loose("write_file", path="b.txt", content="1")
@@ -1657,7 +1675,8 @@ def test_a_call_in_the_closing_account_does_not_run(tmp_path):
                        + [_xml("write_file", path="late.txt", content="1")])
     agent = _agent(tmp_path, backend, max_turns=1)
     out = agent.run_task("read a.txt")
-    assert out.startswith("[max_turns=1 reached]")
+    from localm.plugins.coder.turn_limit import raise_hint
+    assert out.startswith(f"[turn limit: {raise_hint(1)}]\n\n[max_turns=1 reached]")
     assert out.count("[session record:") == 1
     assert not (tmp_path / "late.txt").exists()
 

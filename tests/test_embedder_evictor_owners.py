@@ -251,6 +251,7 @@ def test_serve_stdio_registers_its_engine_cache_for_the_run(monkeypatch):
     monkeypatch.setattr(server.MCPStdioServer, "run_stdio", _run)
     monkeypatch.setattr(server, "_redirect_consoles_to_stderr", lambda: None)
     monkeypatch.setattr(server, "build_tools", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_private_stdin", lambda: None)
     server.serve_stdio(model="chat-a")
 
     assert len(seen["evictors"]) == 1
@@ -276,7 +277,7 @@ def _drive_get_embedder(monkeypatch, tmp_path, evictor):
     p = _gguf(tmp_path)
     _cfg(monkeypatch, embedding_model=str(p), n_gpu_layers=99)
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: str(p))
+                        lambda *, allow_download=None, on_progress=None, spec=None: str(p))
     monkeypatch.setattr(vram, "decide_embedder_swap", lambda *a, **k: True)
     monkeypatch.setattr(emb, "_choose_embedder_gpu_layers",
                         lambda path, cfg, **k: (99, None))
@@ -385,6 +386,7 @@ def test_serve_stdio_unregisters_when_the_run_raises(monkeypatch):
     monkeypatch.setattr(server.MCPStdioServer, "run_stdio", _run)
     monkeypatch.setattr(server, "_redirect_consoles_to_stderr", lambda: None)
     monkeypatch.setattr(server, "build_tools", lambda *a, **k: {})
+    monkeypatch.setattr(server, "_private_stdin", lambda: None)
     with pytest.raises(RuntimeError, match="protocol stream broke"):
         server.serve_stdio(model="chat-a")
 

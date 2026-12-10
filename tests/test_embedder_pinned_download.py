@@ -92,7 +92,8 @@ class TestSetupEmbeddingsRegistration:
         model_file.write_bytes(content)
         monkeypatch.setattr(embedder, "_embeddings_dir", lambda: tmp_path)
         monkeypatch.setattr(embedder, "resolve_embedding_model_path",
-                            lambda allow_download=True: str(model_file))
+                            lambda **_: str(model_file))
+        monkeypatch.setattr(embedder, "probe_embedding_model", lambda path: 384)
         result = CliRunner().invoke(setup_embeddings, [])
         assert result.exit_code == 0, result.output
         return [e for n, e in load_registry().items() if n.startswith("embedding-")]
@@ -121,7 +122,8 @@ class TestSetupEmbeddingsBackfillConsole:
         model_file.write_bytes(b"x")
         monkeypatch.setattr(embedder, "_embeddings_dir", lambda: tmp_path)
         monkeypatch.setattr(embedder, "resolve_embedding_model_path",
-                            lambda allow_download=True: str(model_file))
+                            lambda **_: str(model_file))
+        monkeypatch.setattr(embedder, "probe_embedding_model", lambda path: 384)
         monkeypatch.setattr("localm.memory.store._memory_root", lambda ns: tmp_path)
         monkeypatch.setattr("localm.memory.backfill.vectorless_scan",
                             lambda root: (1, 0))

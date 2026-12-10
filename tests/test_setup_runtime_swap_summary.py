@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env
 from tests.test_setup_gpu_detect import _bash
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,7 @@ def test_setup_sh_reports_a_swapped_runtime(tmp_path, picked, installed, ok, swa
     script = ("set -euo pipefail\nsay() { printf '%s\\n' \"$*\"; }\n"
               f"RUNTIME_OK={ok}; BACKEND={picked}\n" + block)
     out = subprocess.run([_bash(), "-c", script], cwd=tmp_path, capture_output=True,
-                         text=True, timeout=60)
+                         text=True, timeout=60, env=bash_env())
     assert out.returncode == 0, out.stderr
     line = f"The {picked} runtime did not load here; {installed} is installed and in use."
     assert (line in out.stdout) is swapped, out.stdout

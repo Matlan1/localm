@@ -762,8 +762,13 @@ DEFAULT_CONFIG: dict = {
     # is sized like the load timeout rather than the per-token ceiling: on CPU,
     # under heavy partial offload, or with a very long prompt, prefill can
     # legitimately take minutes. Raise this only if a genuinely slow box needs
-    # longer than the generous default.
+    # longer than the generous default. 0 means no limit. Coder requests never
+    # have this limit.
     "gguf_first_token_timeout_s": 900.0,
+    # How long a reply may go without a token once its first token came before
+    # the worker is treated as hung. 0 means no limit. Coder requests never have
+    # this limit.
+    "gguf_token_timeout_s": 120.0,
     # Ceiling (seconds) for an HF (HuggingFace-transformers) model load in its
     # isolated worker process (see backends/_hf_runner.py) before it is
     # treated as hung and killed. Same rationale as gguf_load_timeout_s: a
@@ -843,6 +848,7 @@ DEFAULT_CONFIG: dict = {
     "top_p": 0.95,
     "top_k": 40,
     "repeat_penalty": 1.1,
+    "coding_repeat_penalty": 1.0,
     # Generation budget per reply. Thinking models (qwen3, deepseek-r1) spend
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.
@@ -1093,8 +1099,9 @@ DEFAULT_CONFIG: dict = {
     # cosine/keyword floor for any other reranker.
     "rag_rerank_min_score": None,
     # Seconds a GUI coder approval card may sit unanswered before it is
-    # auto-rejected and the agent moves on.
-    "coder_confirm_timeout": 600,
+    # rejected and the agent moves on; 0 waits until it is answered or the
+    # session is stopped or closed.
+    "coder_confirm_timeout": 0,
     # Wall-clock cap on the coder's startup project-map scan. <= 0 disables
     # the deadline (scan to completion however long it takes).
     "coder_index_timeout": 20,
@@ -1206,6 +1213,7 @@ DEFAULT_CONFIG: dict = {
     #           model-initiated request (default)
     #   allow = no confirmation
     "net_mode": "ask",
+    "credential_redirects": "same_host",
     "net_allow": [],            # domains; empty = any. "x.com" covers *.x.com
     "net_deny": [],             # domains always refused (wins over allow)
     "net_allow_private": False, # True = permit loopback/private targets (SSRF guard off)

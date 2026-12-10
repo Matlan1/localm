@@ -94,6 +94,20 @@ class TestLoadDegraded:
         assert len(degraded) == 1
         assert degraded[0].args["offloaded"] == "16"
 
+    def test_experts_an_expert_move_asked_for_are_not_called_degraded(self):
+        backend = _PlacedBackend(offloaded=40, total=40)
+        backend.moe_cpu_layers = 24
+        backend.moe_cpu_floor = 24
+        _result, said = _reload(backend)
+        assert not [s for s in said if status_code_of(s) == "load_degraded"]
+
+    def test_experts_past_the_floor_are_still_called_degraded(self):
+        backend = _PlacedBackend(offloaded=40, total=40)
+        backend.moe_cpu_layers = 24
+        backend.moe_cpu_floor = 20
+        _result, said = _reload(backend)
+        assert len([s for s in said if status_code_of(s) == "load_degraded"]) == 1
+
     def test_the_text_carries_no_path_or_username(self):
         _result, said = _reload(_PlacedBackend())
         text = next(s for s in said if status_code_of(s) == "load_degraded")

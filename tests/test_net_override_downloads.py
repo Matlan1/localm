@@ -373,9 +373,10 @@ def voice_client(tmp_path, monkeypatch):
     hook_names = []
     monkeypatch.setattr(
         _voice, "prefetch_stt_model",
-        lambda allow_download=None, name=None: (hook_calls.append(allow_download)
-                                                or hook_names.append(name)
-                                                or (False, "stubbed")))
+        lambda allow_download=None, name=None, tqdm_class=None: (
+            hook_calls.append(allow_download)
+            or hook_names.append(name)
+            or (False, "stubbed")))
     from localm import auth
     voice_only = auth.create_key("mic", ["voice"], allow_privileged=True)["key"]
     voice_writer = auth.create_key(

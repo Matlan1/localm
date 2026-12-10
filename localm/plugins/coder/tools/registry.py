@@ -660,11 +660,12 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="run_tests",
         fn=tool_run_tests,
         description=(
-            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, or npm/yarn test "
-            "from project files. Returns pass/fail counts and failure output."
+            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, npm/yarn test, "
+            "Maven, Gradle, dotnet test, CMake/ctest, meson or make test from project files. "
+            "Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, maven, gradle, dotnet, ctest, meson, make", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
         },
@@ -839,7 +840,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         params={
             "tasks":     {"type": "array",  "description": "1 or 2 sub-tasks: strings, or objects with task/name/model", "required": True},
             "max_turns": {"type": "int",    "description": "Per-child iteration cap (default 10)", "required": False},
-            "timeout_s": {"type": "int",    "description": "Wall-clock budget in seconds for the whole batch, shared by every child (default 600)", "required": False},
+            "timeout_s": {"type": "int",    "description": "Wall-clock budget in seconds for the whole batch, shared by every child; a child still running then is abandoned. Default: no limit (each child ends at max_turns)", "required": False},
         },
         # Destructive so _execute_tools runs it ALONE: the tool manages its own
         # internal 2-way concurrency, and the batch executor running it alongside

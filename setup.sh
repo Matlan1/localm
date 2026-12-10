@@ -139,6 +139,9 @@ fetch_uv_installer() {  # fetch_uv_installer DEST  ->  0 only when DEST holds th
 HB_SEQ=0
 HB_FLAG=""
 trap '[ -n "$HB_FLAG" ] && { : > "$HB_FLAG" 2>/dev/null || true; }' EXIT
+# Ctrl+C (SIGINT), at a question or during a step, ends setup with a message and
+# exit status 130; the EXIT trap above still runs.
+trap 'printf "\n  Setup stopped: Ctrl+C was pressed. Run ./setup.sh again when you are ready.\n" >&2; exit 130' INT
 heartbeat_start() {
   local secs="$1" msg="$2"
   HB_SEQ=$((HB_SEQ + 1))
@@ -1246,15 +1249,17 @@ say ""
 # `localm plugin setup` prints its own header (it states chat is always on), so
 # this is just a section divider - do not repeat that line here.
 say "  Optional features (plugins):"
+PLUGINS_OK=1
+PLUGINS_UNFINISHED="  [!] The optional features did not finish installing. Finish them any time with:  .venv/bin/localm plugin setup"
 if [ "$LOCALM_BIN_OK" = 1 ] && [ "$YES" = 1 ]; then
   # --yes takes the picker's own default, the recommended set, with its dependencies.
   .venv/bin/localm plugin setup --defaults --with-deps \
-    || say "  [!] Skipped - choose later with:  .venv/bin/localm plugin setup"
+    || { PLUGINS_OK=0; say "$PLUGINS_UNFINISHED"; }
 elif [ "$LOCALM_BIN_OK" = 1 ]; then
   # SETUP-Q: plugins
   # SETUP-Q: plugin-deps
   .venv/bin/localm plugin setup \
-    || say "  [!] Skipped - choose later with:  .venv/bin/localm plugin setup"
+    || { PLUGINS_OK=0; say "$PLUGINS_UNFINISHED"; }
 else
   say "  Skipped - .venv/bin/localm is missing; run later once fixed:"
   say "    .venv/bin/localm plugin setup"
@@ -1287,6 +1292,10 @@ if [ "$LOCALM_BIN_OK" = 1 ]; then
     say "  [!] No model can load yet - the native llama.cpp runtime did not finish"
     say "      provisioning. Finish it any time with:"
     say "        ${RETRY_HINT:-.venv/bin/localm setup-llama --backend $SL_BACKENDS}"
+  fi
+  if [ "$PLUGINS_OK" != 1 ]; then
+    say ""
+    say "$PLUGINS_UNFINISHED"
   fi
   # The backend setup-llama recorded as installed, when it differs from the pick.
   INSTALLED_BACKEND="$(cut -d' ' -f1 runtime/localm_llama_runtime/lib/.localm-backend 2>/dev/null || true)"

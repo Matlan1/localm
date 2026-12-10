@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env, bash_has, find_bash
+
 from localm.bugreport import scrub as br_scrub
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -251,9 +253,9 @@ def _sh_scrub_function() -> str:
 
 
 def test_shell_reporter_redacts_machine_names(tmp_path, monkeypatch):
-    bash = shutil.which("bash")
-    if not bash or "system32" in bash.lower() or not shutil.which("perl"):
-        pytest.skip("no bash with perl on PATH")
+    bash = find_bash()
+    if not bash or not bash_has("perl"):
+        pytest.skip("needs bash with perl (on Windows, Git for Windows' bash)")
     lines = [text for text, _ in _CASES] + [_real_name_line()] + _WORD_LINES
     monkeypatch.setenv("COMPUTERNAME", "SERVER")
     driver = tmp_path / "drive_sh_scrub.sh"
@@ -264,7 +266,7 @@ def test_shell_reporter_redacts_machine_names(tmp_path, monkeypatch):
     outfile = tmp_path / "sh_out.txt"
     env = dict(os.environ, HOME=(tmp_path / "nohome").as_posix(), RI_EMAIL=ri.MAINTAINER_EMAIL)
     proc = subprocess.run([bash, driver.as_posix(), infile.as_posix(), outfile.as_posix()],
-                          capture_output=True, text=True, timeout=120, env=env)
+                          capture_output=True, text=True, timeout=120, env=bash_env(env))
     assert proc.returncode == 0, proc.stderr
     got = outfile.read_text(encoding="utf-8").split("\n")[:-1]
     assert got == [br_scrub._scrub_secrets(t) for t in lines]
