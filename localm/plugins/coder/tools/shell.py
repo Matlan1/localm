@@ -833,6 +833,21 @@ def resolve_runner(name: str) -> str | None:
     return os.path.abspath(found) if found else None
 
 
+def _runner_path(name: str, cwd: Path) -> str:
+    """The full path of the test runner *name* (:func:`resolve_tool`).
+    Raises ``testrunners.NotRunnable`` naming it when it is not on PATH
+    outside the project *cwd* and the current folder; a bare name is never
+    returned."""
+    found = resolve_tool(name, cwd)
+    if found is None:
+        from ..testrunners import NotRunnable
+        raise NotRunnable(
+            f"{name} is not installed: it is not on PATH outside the project folder, so "
+            f"the tests were not run. A {name} inside the project folder is never run; "
+            f"install {name} or put its folder on PATH.")
+    return found
+
+
 def resolve_tool(name: str, project: Optional[Path] = None) -> Optional[str]:
     """The full path of the build tool *name* from the absolute folders on PATH
     (never the current folder, which Windows ``shutil.which`` searches first),
@@ -872,7 +887,7 @@ def _runner_basename(token: str) -> str:
     lowercased.
 
     So a package script's ``node_modules/.bin/jest.cmd`` reads as ``jest``, and
-    the absolute ``...\\nodejs\\npm.CMD`` that :func:`resolve_runner` hands back
+    the absolute ``...\\nodejs\\npm.CMD`` that :func:`resolve_tool` hands back
     reads as ``npm``.
     """
     name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -925,8 +940,11 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
 
     The flag goes only to a runner that HAS it (see
     :data:`_NO_TESTS_OK_RUNNERS`); anything else gets a plain ``<pm> test``.
+
+    Raises ``testrunners.NotRunnable`` when the package manager is not on PATH
+    outside the project (:func:`_runner_path`).
     """
-    cmd = [resolve_runner(package_manager) or package_manager, "test"]
+    cmd = [_runner_path(package_manager, cwd), "test"]
     if _script_runner_takes_no_tests_flag(cwd):
         # npm forwards nothing flag-shaped without the separator; yarn forwards
         # it fine and warns that a future version will pass an explicit `--`
@@ -1095,14 +1113,18 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     blocked: Optional[str] = None
     late: list[str] = []
     for kind in preferred_order(cwd):
-        if kind == "cargo" and (cwd / "Cargo.toml").exists():
-            return kind, [resolve_runner("cargo") or "cargo", "test", "--color=never"]
-        if kind == "go" and (cwd / "go.mod").exists():
-            return kind, [resolve_runner("go") or "go", "test", "./..."]
-        if kind == "js" and (cwd / "package.json").exists():
-            if _has_js_test_script(cwd):
-                return kind, _js_test_command(cwd, _package_manager(cwd))
-            late.append(kind)
+        try:
+            if kind == "cargo" and (cwd / "Cargo.toml").exists():
+                return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
+            if kind == "go" and (cwd / "go.mod").exists():
+                return kind, [_runner_path("go", cwd), "test", "./..."]
+            if kind == "js" and (cwd / "package.json").exists():
+                if _has_js_test_script(cwd):
+                    return kind, _js_test_command(cwd, _package_manager(cwd))
+                late.append(kind)
+        except NotRunnable as e:
+            blocked = blocked or str(e)
+            continue
         if kind in build:
             try:
                 return "plan", build_plan(kind, cwd)
@@ -1117,7 +1139,10 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
         return "blocked", blocked
     for kind in late:
         if kind == "js":
-            return kind, _js_test_command(cwd, _package_manager(cwd))
+            try:
+                return kind, _js_test_command(cwd, _package_manager(cwd))
+            except NotRunnable as e:
+                return "blocked", str(e)
         return kind, _python_test_command(cwd)
     return "none", _no_runner_message(cwd)
 
@@ -1143,9 +1168,9 @@ def _detect_test_runner(cwd: Path):
     recognised one cannot run (see :func:`_detect_test`).
 
     Callers that want positive evidence of a runnable check gate separately -
-    the verify oracle does exactly that in ``verify._has_project_check``. When a
-    runner is not on PATH the bare name is kept, so the caller's "runner not
-    found" message names something the user recognises."""
+    the verify oracle does exactly that in ``verify._has_project_check``. A
+    cargo, go, npm or yarn that is not on PATH outside the project gives None
+    (``blocked`` in :func:`_detect_test`)."""
     kind, value = _detect_test(cwd)
     if kind == "plan":
         from ..testrunners import plan_as_command
@@ -1437,15 +1462,17 @@ def tool_run_tests(
         if python.python is None:
             return ToolResult.error(python.reason)
         cmd = _pytest_command(python.python)
-    elif runner == "cargo":
-        cmd = [resolve_runner("cargo") or "cargo", "test", "--color=never"]
-    elif runner == "go":
-        cmd = [resolve_runner("go") or "go", "test", "./..."]
-    elif runner in ("npm", "yarn"):
-        # Same builder as the auto branch, so an explicitly requested `npm`
-        # gets the same resolved path (a bare name is not launchable as argv[0]
-        # on Windows) and the same --passWithNoTests handling.
-        cmd = _js_test_command(cwd, runner)
+    elif runner in ("cargo", "go", "npm", "yarn"):
+        from ..testrunners import NotRunnable
+        try:
+            if runner == "cargo":
+                cmd = [_runner_path("cargo", cwd), "test", "--color=never"]
+            elif runner == "go":
+                cmd = [_runner_path("go", cwd), "test", "./..."]
+            else:
+                cmd = _js_test_command(cwd, runner)
+        except NotRunnable as e:
+            return ToolResult.error(str(e))
     else:
         return ToolResult.error(
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "

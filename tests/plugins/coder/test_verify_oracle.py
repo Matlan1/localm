@@ -112,8 +112,8 @@ def runners_installed(monkeypatch):
     of TestDetectionConfirmsTheRunnerCanRun; these tests are about which branch
     wins and what shape it returns."""
     monkeypatch.setattr(
-        "localm.plugins.coder.tools.shell.resolve_runner",
-        lambda name: _FAKE_BIN % name)
+        "localm.plugins.coder.tools.shell.resolve_tool",
+        lambda name, project=None: _FAKE_BIN % name)
 
 
 # --------------------------------------------------------------------------- #
@@ -305,8 +305,8 @@ class TestDetectionConfirmsTheRunnerCanRun:
     def _fake_which(monkeypatch, table):
         """Patch runner resolution at its single source (tools/shell)."""
         monkeypatch.setattr(
-            "localm.plugins.coder.tools.shell.resolve_runner",
-            lambda name: table.get(name))
+            "localm.plugins.coder.tools.shell.resolve_tool",
+            lambda name, project=None: table.get(name))
 
     @pytest.mark.parametrize("marker,body,runner", [
         ("Cargo.toml", "[package]\nname='x'\n", "cargo"),

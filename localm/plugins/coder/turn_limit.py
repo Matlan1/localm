@@ -105,8 +105,8 @@ def raise_hint(limit: int, reader: str = FOR_USER) -> str:
                 "max_turns, 1 or more).")
     if reader == FOR_MCP:
         return (f"This task used all {limit} turns of its turn limit. To give it "
-                "more turns, call run_coder_task again with a higher max_turns, or "
-                "max_turns 0 for no turn limit (timeout_seconds still applies).")
+                "more turns, call run_coder_task (or start_coder_task) again with a "
+                "higher max_turns, or max_turns 0 for no turn limit.")
     return (f"This task used all {limit} turns of its turn limit. To give a task "
             "more turns, raise the limit: --max-turns N on localm coder, max_turns "
             "in .localcoder/config.toml, or Max turns in the GUI coder setup. 0 "

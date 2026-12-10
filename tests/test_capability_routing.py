@@ -1049,12 +1049,15 @@ class TestServerCompactionHeader:
         assert r.status_code == 200
         assert r.headers.get("X-Localm-Context-Compacted") == "1"
 
-    def test_a_compacted_stream_carries_the_header(self, server, monkeypatch):
+    @pytest.mark.parametrize("grace_s", [0.0, 30.0], ids=["early-stream", "fast-path"])
+    def test_a_compacted_stream_carries_the_header(self, server, monkeypatch, grace_s):
+        monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", grace_s)
         client, _engines = server
         self._force_compaction(monkeypatch, changed=True)
         r = _ask(client, messages=self.LONG, stream=True)
         assert r.status_code == 200
-        assert r.headers.get("X-Localm-Context-Compacted") == "1"
+        assert _stream_headers(r).get("X-Localm-Context-Compacted") == "1"
+        assert ("X-Localm-Context-Compacted" in r.headers) is (grace_s > 0)
 
     def test_an_uncompacted_reply_has_no_header(self, server, monkeypatch):
         client, _engines = server

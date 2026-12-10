@@ -16,7 +16,7 @@ import click
 @click.option("--no-images", is_flag=True,
               help="Don't expose the generate_image tool.")
 @click.option("--no-coder", is_flag=True,
-              help="Don't expose run_coder_task even if the coder plugin is active.")
+              help="Don't expose the coder tools even if the coder plugin is active.")
 @click.option("--no-memory", is_flag=True,
               help="Don't expose memory_recall even if the memory plugin is active.")
 @click.option("--memory-write", is_flag=True,
@@ -24,14 +24,14 @@ import click
                    "durable memory. Off by default: enabling the memory plugin is "
                    "not consent for an external client to write into it.")
 @click.option("--coder-shell", is_flag=True,
-              help="Let run_coder_task auto-approve shell commands when the "
+              help="Let the coder tools auto-approve shell commands when the "
                    "client passes yes=true (or the project config sets "
                    "auto_approve). Off by default: without it the coder may "
                    "write files but every shell call is denied.")
 @click.option("--coder-root", type=click.Path(file_okay=False, exists=True,
                                               path_type=str),
               default=None,
-              help="Only let run_coder_task work in this folder or below "
+              help="Only let the coder tools work in this folder or below "
                    "[default: any folder].")
 @click.option("--share-loaded-models", "share_loaded", is_flag=True,
               help="Answer chat with a model another localm instance on this "
@@ -58,12 +58,13 @@ def main(model, no_images, no_coder, no_memory, memory_write, coder_shell,
     system_stats, run_doctor, plugin management (list_plugins,
     install_plugin, enable_plugin, disable_plugin, uninstall_plugin), and,
     conditionally, embed, generate_image
-    (unless --no-images), run_coder_task (coder plugin active, unless
+    (unless --no-images), the coder tools run_coder_task, start_coder_task,
+    coder_task_status and cancel_coder_task (coder plugin active, unless
     --no-coder), and memory_recall (memory plugin active, unless --no-memory).
     remove_model and uninstall_plugin are marked destructive.
 
-    run_coder_task never auto-approves shell commands unless you pass
-    --coder-shell, and --coder-root DIR confines the folders it may work in.
+    The coder tools never auto-approve shell commands unless you pass
+    --coder-shell, and --coder-root DIR confines the folders they may work in.
 
     memory_append is NOT exposed unless you pass --memory-write: enabling the
     memory plugin turns on localm's own chat memory, which is a separate

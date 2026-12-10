@@ -639,7 +639,6 @@ def _cli_rag_embed_fn(url):
     _emb_model = str(_lc().get("embedding_model") or DEFAULT_EMBEDDING_MODEL).strip() or "localm"
 
     def _embed(texts: list) -> list:
-        import requests
         from localm import tls as _tls
         from localm.auth import get_api_key
         headers = {}
@@ -648,9 +647,10 @@ def _cli_rag_embed_fn(url):
         key = get_api_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        r = requests.post(embeddings_url, json={"input": texts, "model": _emb_model},
-                          headers=headers, timeout=120,
-                          verify=_tls.requests_verify(embeddings_url))
+        from localm.http_ssl import send
+        r = send("POST", embeddings_url, json={"input": texts, "model": _emb_model},
+                 headers=headers, timeout=120,
+                 verify=_tls.requests_verify(embeddings_url))
         r.raise_for_status()
         from localm.jsonreply import response_json
         from localm.inference.embedder import EmbeddedVectors

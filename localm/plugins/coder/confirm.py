@@ -86,7 +86,18 @@ def handler_accepts_agent(handler: Any) -> bool:
     return False
 
 
-def invoke_confirm(handler: Any, call: Any, agent: Optional[str] = None) -> bool:
+_ASKER: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "coder_confirm_asker", default=None)
+
+
+def current_asker() -> Any:
+    """The agent whose confirmation the calling thread is asking for (the
+    *asker* an enclosing :func:`invoke_confirm` was given), or None."""
+    return _ASKER.get()
+
+
+def invoke_confirm(handler: Any, call: Any, agent: Optional[str] = None,
+                   asker: Any = None) -> bool:
     """Ask *handler* to approve *call*, naming the sub-agent when it can be told.
 
     Returns the handler's answer unchanged; no result is invented here and no
@@ -98,11 +109,21 @@ def invoke_confirm(handler: Any, call: Any, agent: Optional[str] = None) -> bool
     None, so the call shape depends only on the handler's signature and
     ``def handler(call, agent)`` (no default) works on every confirmation.
 
+    *asker*, when given, is the asking agent object itself; the handler and
+    anything it calls read it with :func:`current_asker` (a handler that waits
+    for a human uses it to stop waiting once that agent's run is stopped). A
+    nested call without one keeps the enclosing call's asker.
+
     Inspection runs per call and is never cached. The unanswered flag
     (:func:`mark_unanswered`) is cleared before the handler runs.
     """
     _UNANSWERED.set(False)
     _PLAN_VERDICT.set(None)
-    if handler_accepts_agent(handler):
-        return handler(call, **{_AGENT_KW: agent})
-    return handler(call)
+    token = _ASKER.set(asker) if asker is not None else None
+    try:
+        if handler_accepts_agent(handler):
+            return handler(call, **{_AGENT_KW: agent})
+        return handler(call)
+    finally:
+        if token is not None:
+            _ASKER.reset(token)
