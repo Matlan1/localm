@@ -810,9 +810,14 @@ def _runtime_fields(name):
         console.print("[dim]Start one with[/dim] localm gui  [dim]or[/dim]  "
                       "localm serve <model>[dim], or set LOCALM_URL.[/dim]")
         sys.exit(1)
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
-        resp = requests.get(f"{url}/v1/plugins/settings", headers=headers,
-                            timeout=15, verify=tls.requests_verify(url))
+        resp = send("GET", f"{url}/v1/plugins/settings", headers=headers,
+                    timeout=15, verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        console.print(f"[red]The server refused the request:[/red] {escape(str(e))}")
+        sys.exit(1)
     except requests.RequestException as e:
         # show_url() already returns text safe to interpolate here (it escapes
         # internally, same convention as _server_error/_fmt_field_value below).
@@ -956,10 +961,15 @@ def _runtime_plugin_config(name, key, value):
             next(f for f in fields if f["key"] == key)))
         return
 
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
-        resp = requests.post(f"{url}/v1/plugins/{name}/settings", json={key: value},
-                             headers=headers, timeout=30,
-                             verify=tls.requests_verify(url))
+        resp = send("POST", f"{url}/v1/plugins/{name}/settings", json={key: value},
+                    headers=headers, timeout=30,
+                    verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        console.print(f"[red]The server refused the change:[/red] {escape(str(e))}")
+        sys.exit(1)
     except requests.RequestException as e:
         console.print(f"[red]Could not reach the localm server at "
                       f"{show_url(url)}:[/red] {escape(str(e))}")

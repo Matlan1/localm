@@ -1897,6 +1897,8 @@
   "settings.feedback.title": "Commentaires",
   "settings.feedback.help": "Donnez votre avis ou posez une question. Seuls votre texte et la version de localm sont inclus, sans diagnostic, journal, paramètres ni contenu de conversation. Avant tout envoi, vous voyez le texte complet et vous le confirmez.",
   "settings.feedback.placeholder": "Votre commentaire",
+  "settings.field.credentialRedirects.help": "Clé ou mot de passe lors d'une redirection depuis un serveur que vous avez indiqué (--url, LOCALM_URL, musique) : same_origin = même schéma, hôte, port ; same_host = aussi http vers https ; any = toujours. Pas pour les mises à jour ni les rapports de bug.",
+  "settings.field.credentialRedirects.label": "Identifiants lors des redirections",
   "settings.field.privacyKeep.help": "Ce que le mode privé conserve. Avec media, les images, la musique et les vidéos générées restent dans leur historique. Sans (par défaut), elles peuvent être vues et enregistrées tant que localm fonctionne, puis elles sont supprimées.",
   "settings.field.privacyKeep.label": "Conserver en mode privé",
   "settings.field.privacyKeep.option.media": "Images, musique et vidéos générées",

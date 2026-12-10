@@ -48,6 +48,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - `localm doctor` now checks that an AMD ROCm runtime has GPU kernels for the card in the machine. A runtime built for another card family (after a GPU swap) is a failure line naming the card and the command that installs the right runtime, and the GPU is no longer reported as used for inference. An integrated GPU that is not used for models beside a discrete card is only noted; whether a GPU is integrated comes from the HIP runtime, so a new APU is recognised too.
 - When the process that stops KoboldCpp if localm ends unexpectedly cannot start watching, or ends while KoboldCpp is still running, localm now logs a warning with the reason.
 
+### Security
+
+- **New setting: Credentials on redirects** (`credential_redirects`, Settings > Security). It decides whether your key or a password goes along when localm follows a redirect from a server you named: the key sent with `--url` or `LOCALM_URL` (also `localm rag --url`) and the music runtime's password. `same_origin` sends it only to the same scheme, host and port; `same_host`, the default, also on an `http` to `https` upgrade on the same host; `any` sends it everywhere and logs each send to another address. A redirect it does not go along on is still followed without it, and a 401 or 403 there names the redirect target and the setting. The coder's `--url` backend, remote coder jobs and peer routing never follow redirects; their error now names the target, so you can put the final address in. Updates and bug reports are not affected.
+- **The MCP server reads `false` as false.** `localm mcp` read a boolean argument sent as a string, such as `"yes": "false"` on `run_coder_task`, as true, so under `--coder-shell` the coder ran shell commands the caller had declined; `"delete_data": "false"` on `uninstall_plugin` deleted the plugin's data, `"with_deps": "false"` installed dependencies and `"load": "false"` loaded the model. Every boolean argument must now be a JSON `true` or `false`: anything else (a string, a number, null) is an error naming the argument and its type, and nothing runs. A call whose `arguments` is not a JSON object (or left out) is refused the same way.
+
 ## [0.3.5] - 2026-12-03
 
 ### Added

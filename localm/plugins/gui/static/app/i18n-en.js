@@ -2203,6 +2203,8 @@ export const I18N_EN = {
   "settings.field.requireAuth.help": "Fail closed: if every API key is later removed, refuse requests instead of running open. Can be turned on only while a key exists. Exposing localm on a network needs a strong key either way.",
   "settings.field.allowNetworkDrives.label": "Allow network drives as filesystem locations",
   "settings.field.allowNetworkDrives.help": "Let the folder picker, RAG indexing, and related routes treat a mapped network drive (e.g. Z:\\) as a normal local folder. Off refuses them, for keeping localm confined to local disks.",
+  "settings.field.credentialRedirects.label": "Credentials on redirects",
+  "settings.field.credentialRedirects.help": "Key or password on a redirect from a server you named (--url, LOCALM_URL, music): same_origin = same scheme, host, port; same_host = also http to https; any = always. Not updates, bug reports.",
 
   // Settings > schema fields: Coder
   "settings.field.coderRememberProjects.label": "Remember projects you have coded in",
