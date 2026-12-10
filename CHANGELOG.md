@@ -61,6 +61,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Ctrl+C in `localm coder` on Windows breaks a wait for a `dispatch_parallel` sub-agent or for a model server on this machine at once: the server stops the reply it was generating for that call, and a sub-agent still running is told to stop and keeps its worktree; with no time limit on those waits it could not be stopped.
 - The MCP server no longer writes a stray line on its protocol stream while it shuts down: a warning printed while a cancelled coder task wound down could reach the client as text that is not JSON.
 - The MCP server answers a request whose `id` is null, or anything else that is not a string or an integer, with an Invalid Request error (-32600), where it sent no reply and the client waited forever; only a message without an `id` is a notification.
+- The coder now also learns that the server compacted a conversation when the reply stream opens early (a slow request preparation), not only when the notice arrives with the response headers, so it no longer takes the compacted request's size for the size of its own history.
 
 ### Security
 

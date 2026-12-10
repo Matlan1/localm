@@ -254,7 +254,7 @@ def test_a_runtime_that_cannot_be_put_back_is_installed_again(tmp_path, monkeypa
                         types.SimpleNamespace(LIB_DIR=str(target), lib_dir=lambda: str(target)))
     done = CliRunner().invoke(sl.main, ["--from", str(build), "--yes"])
     assert done.exit_code == 0, done.output
-    assert "is installed again" in done.output
+    assert "is installed again" in " ".join(done.output.split())
     assert (target / sl._lib_name()).read_bytes() == b"new working build"
     assert steps.unsettled(tmp_path) is None and sl.cli._settle(target) is False
 
