@@ -25,6 +25,9 @@ from tests.test_coder_sessions_closed_on_exit import _coder_app, _open_session
 from tests.test_lessons_shutdown import _LESSON, _Backend, _lessons, _session
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
     MEDIA_CLOSING.clear()
