@@ -252,6 +252,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     parallel_note = ""
     draft_status = ""
 
+    # The file the worker loads when it is not model_path (its scale-repaired
+    # copy), and why a refusal for a missing weight scale still stands.
+    _load_path: Optional[str] = None
+    _scale_repair_note: Optional[str] = None
+
     def __init__(
         self,
         model_path: str,
@@ -279,9 +284,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         vram_margin: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
-        # The file the worker loads: model_path, or its scale-repaired copy.
-        self._load_path = self.model_path
-        self._scale_repair_note = None
         self.mmproj_path = mmproj_path   # multimodal projection GGUF
         self.adapters = [(os.path.abspath(p), float(s)) for p, s in (adapters or [])]
         self.applied_adapters = []
@@ -1131,7 +1133,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             self.applied_gpu_split = None
 
         params = dict(
-            model_path=self._load_path,
+            model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
             n_ctx=self.n_ctx,
             n_gpu_layers=gpu_layers,
