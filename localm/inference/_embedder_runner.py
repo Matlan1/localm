@@ -163,6 +163,8 @@ def _runner_main(req_q, resp_q, crash_trace_path=None) -> None:
     from localm._mp_spawn import (ignore_interrupt_signals,
                                    install_parent_death_watchdog,
                                    suppress_native_error_dialogs)
+    from localm._mp_spawn import lower_and_report_memory_priority
+    lower_and_report_memory_priority("embedder worker")
     install_parent_death_watchdog()   # die with the parent even on a hard kill
                                        # (End Task / force-close); daemon=True is
                                        # atexit-gated and does not cover that, so

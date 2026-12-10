@@ -192,6 +192,145 @@ def _platform_ram() -> tuple[int | None, int | None]:
 def _windows_ram() -> tuple[int | None, int | None]:
     """``(ullTotalPhys, ullAvailPhys)`` from ``GlobalMemoryStatusEx``, or
     ``(None, None)`` when the call fails."""
+    status = _windows_memory_status()
+    if status is None:
+        return None, None
+    return int(status.ullTotalPhys), int(status.ullAvailPhys)
+
+
+def commit_available() -> int | None:
+    """Bytes this machine can still commit: on Windows ``ullAvailPageFile`` of
+    ``GlobalMemoryStatusEx`` (the commit limit, RAM plus page files, less the
+    commit charge), elsewhere psutil's available RAM plus free swap. None when
+    it cannot be read. Never raises; a failed read is logged at debug."""
+    try:
+        if sys.platform == "win32":
+            status = _windows_memory_status()
+            return None if status is None else int(status.ullAvailPageFile)
+        import psutil
+        return int(psutil.virtual_memory().available) + int(psutil.swap_memory().free)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("commit_available: read failed: %s", e)
+        return None
+
+
+def commit_charge() -> tuple[int | None, int | None]:
+    """``(charge, limit)``: the bytes committed on this machine now, and the
+    commit limit it would have without page files. On Windows from
+    ``GlobalMemoryStatusEx``: ``ullTotalPageFile`` less ``ullAvailPageFile``
+    (the commit charge), and ``ullTotalPageFile`` less the current size of every
+    configured page file (:func:`_windows_page_file_bytes`). Elsewhere psutil's
+    total RAM less its available RAM, and its total RAM. ``(None, None)`` when
+    either cannot be read. Never raises; a failed read is logged at debug."""
+    try:
+        if sys.platform == "win32":
+            status = _windows_memory_status()
+            page_files = _windows_page_file_bytes()
+            if status is None or page_files is None:
+                return None, None
+            limit = int(status.ullTotalPageFile)
+            return limit - int(status.ullAvailPageFile), limit - page_files
+        import psutil
+        vm = psutil.virtual_memory()
+        return int(vm.total) - int(vm.available), int(vm.total)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("commit_charge: read failed: %s", e)
+        return None, None
+
+
+def _windows_page_file_bytes() -> int | None:
+    """The summed current size in bytes of every page file Windows has
+    configured (``NtQuerySystemInformation`` with ``SystemPageFileInformation``;
+    0 with none), or None off Windows or when the query fails (logged at
+    debug)."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    _PageFileInformation = page_file_information_type()
+    system_page_file_information = 18
+    status_info_length_mismatch = 0xC0000004
+    ntdll = ctypes.WinDLL("ntdll")
+    ntdll.NtQuerySystemInformation.restype = ctypes.c_long
+    ntdll.NtQuerySystemInformation.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                               ctypes.POINTER(wintypes.ULONG)]
+    size = 4096
+    buf = ctypes.create_string_buffer(size)
+    returned = wintypes.ULONG(0)
+    status = status_info_length_mismatch
+    for _ in range(8):
+        buf = ctypes.create_string_buffer(size)
+        returned = wintypes.ULONG(0)
+        status = ntdll.NtQuerySystemInformation(system_page_file_information, buf, size,
+                                                ctypes.byref(returned)) & 0xFFFFFFFF
+        if status != status_info_length_mismatch:
+            break
+        size *= 2
+    if status != 0:
+        from localm.debuglog import logger
+        logger.debug("page file size: NtQuerySystemInformation failed (status %#x)", status)
+        return None
+    return _page_file_pages(buf, int(returned.value), _PageFileInformation) * _windows_page_size()
+
+
+def page_file_information_type():
+    """The ctypes ``SYSTEM_PAGEFILE_INFORMATION`` structure."""
+    import ctypes
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort),
+                    ("Buffer", ctypes.c_void_p)]
+
+    class _PageFileInformation(ctypes.Structure):
+        _fields_ = [("NextEntryOffset", ctypes.c_uint32), ("TotalSize", ctypes.c_uint32),
+                    ("TotalInUse", ctypes.c_uint32), ("PeakUsage", ctypes.c_uint32),
+                    ("PageFileName", _UnicodeString)]
+
+    return _PageFileInformation
+
+
+def _page_file_pages(buf, length: int, entry_type) -> int:
+    """The summed ``TotalSize`` (pages) of the ``SYSTEM_PAGEFILE_INFORMATION``
+    entries in the first *length* bytes of *buf*, laid out as *entry_type*
+    and chained by ``NextEntryOffset``. 0 when *length* is 0 (no page file)."""
+    import ctypes
+    pages = 0
+    offset = 0
+    while length and offset + ctypes.sizeof(entry_type) <= length:
+        entry = entry_type.from_buffer(buf, offset)
+        pages += int(entry.TotalSize)
+        if not entry.NextEntryOffset:
+            break
+        offset += int(entry.NextEntryOffset)
+    return pages
+
+
+def _windows_page_size() -> int:
+    """The system page size in bytes (``GetSystemInfo``); 4096 off Windows."""
+    if sys.platform != "win32":
+        return 4096
+    import ctypes
+    from ctypes import wintypes
+
+    class _SystemInfo(ctypes.Structure):
+        _fields_ = [("wProcessorArchitecture", wintypes.WORD), ("wReserved", wintypes.WORD),
+                    ("dwPageSize", wintypes.DWORD), ("lpMinimumApplicationAddress", ctypes.c_void_p),
+                    ("lpMaximumApplicationAddress", ctypes.c_void_p),
+                    ("dwActiveProcessorMask", ctypes.c_size_t), ("dwNumberOfProcessors", wintypes.DWORD),
+                    ("dwProcessorType", wintypes.DWORD), ("dwAllocationGranularity", wintypes.DWORD),
+                    ("wProcessorLevel", wintypes.WORD), ("wProcessorRevision", wintypes.WORD)]
+
+    info = _SystemInfo()
+    ctypes.windll.kernel32.GetSystemInfo(ctypes.byref(info))
+    return int(info.dwPageSize) or 4096
+
+
+def _windows_memory_status():
+    """The filled ``MEMORYSTATUSEX`` of ``GlobalMemoryStatusEx``, or None when
+    the call fails (logged at debug)."""
     import ctypes
     from ctypes import wintypes
 
@@ -214,8 +353,8 @@ def _windows_ram() -> tuple[int | None, int | None]:
         from localm.debuglog import logger
         logger.debug("system_ram: GlobalMemoryStatusEx failed (error %s)",
                      ctypes.GetLastError())
-        return None, None
-    return int(status.ullTotalPhys), int(status.ullAvailPhys)
+        return None
+    return status
 
 
 def _meminfo_ram(path: Path) -> tuple[int | None, int | None]:

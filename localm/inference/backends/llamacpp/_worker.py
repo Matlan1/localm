@@ -83,6 +83,8 @@ class GgufWorker(VramSizingMixin):
         kv_cache_type: Optional[str] = None,
         moe_cache_size: int = 0,
         no_host: bool = False,
+        pin_check: bool = False,
+        pin_host_bytes: Optional[int] = None,
     ) -> None:
         self.model_path = model_path
         self.mmproj_path = mmproj_path
@@ -139,6 +141,10 @@ class GgufWorker(VramSizingMixin):
         # True keeps weights held in system RAM out of the GPU backend's pinned
         # host buffer (the gguf_unpin_host_weights setting).
         self.no_host = bool(no_host)
+        # True: LlamaCpp decides from the commit charge whether the
+        # pin_host_bytes of weights held in system RAM may stay pinned.
+        self.pin_check = bool(pin_check)
+        self.pin_host_bytes = None if pin_host_bytes is None else int(pin_host_bytes)
         self._llm = None
         self._loaded = False
         self._ram_kv_hint_shown = False
@@ -466,6 +472,9 @@ class GgufWorker(VramSizingMixin):
             optional["moe_cache_size"] = self._MOE_CACHE_BYTES
         if self.no_host:
             optional["no_host"] = True
+        if self.pin_check:
+            optional["pin_check"] = True
+            optional["pin_host_bytes"] = self.pin_host_bytes
         self._llm = LlamaCpp(
             model_path=self.model_path,
             n_ctx=self.n_ctx,

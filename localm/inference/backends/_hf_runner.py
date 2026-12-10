@@ -283,7 +283,9 @@ def prepare_worker_process() -> None:
     from localm._mp_spawn import (add_venv_dll_directories,
                                    ignore_interrupt_signals,
                                    install_parent_death_watchdog,
+                                   lower_and_report_memory_priority,
                                    suppress_native_error_dialogs)
+    lower_and_report_memory_priority("hf worker")
     install_parent_death_watchdog()   # die with the parent even on a hard kill
                                        # (End Task / force-close); daemon=True is
                                        # atexit-gated and does not cover that, so
