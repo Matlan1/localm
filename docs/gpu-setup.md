@@ -425,8 +425,12 @@ localm config gguf_unpin_host_weights true    # unpinned
 localm config gguf_unpin_host_weights false   # pinned - the default
 ```
 
-The cost: prompt processing of a model with weights in system RAM can be up to
-about a third slower. It changes nothing for a model fully on the GPU or a
+The cost: prompt processing of such a model is several times slower. Measured on
+a 16 GB Radeon RX 9070 XT, reading a 2,000-token prompt took 2 to 3 times as long
+for Qwen3-Coder-30B-A3B (Q6_K, experts in system RAM: about 1,500 tokens a second
+pinned, 450 to 780 unpinned) and about 20 times as long for a dense 14B model
+with half its layers on the CPU (about 700 tokens a second, then about 33).
+Generating tokens is not slower. The setting changes nothing for a model fully on the GPU or a
 CPU-only load, and applies at the next model load. A load that runs unpinned says
 so in the log at INFO level.
 

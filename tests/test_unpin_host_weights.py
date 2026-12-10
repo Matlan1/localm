@@ -26,7 +26,7 @@ class TestSetting:
         field = next(f for f in CORE_FIELDS if f.key == KEY)
         assert field.widget == Widget.TOGGLE
         assert field.applies == Applies.NEXT_LOAD
-        assert "a third slower" in field.help
+        assert "several times slower" in field.help
 
     def test_it_is_in_the_load_fingerprint_keys(self):
         from localm.inference.routing_latch import LOAD_CONFIG_KEYS

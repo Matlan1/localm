@@ -293,8 +293,10 @@ CORE_FIELDS: list = [
                  "Off by default. When a GPU model has weights held in system RAM, "
                  "keep them out of the GPU driver's pinned memory. It can help "
                  "when reloading a large model freezes the desktop on Windows. "
-                 "The cost: prompt processing of a model with weights in system "
-                 "RAM can be up to about a third slower.",
+                 "The cost: prompt processing of such a model is several times "
+                 "slower (measured on one 16 GB card: 2 to 3 times for a 30B "
+                 "Mixture-of-Experts model, about 20 times for a dense 14B model "
+                 "with half its layers on the CPU). Generating tokens is not slower.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
                  "Speculative drafting on MTP/next-n-head models. Applies only "

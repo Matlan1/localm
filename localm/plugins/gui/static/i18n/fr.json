@@ -2547,7 +2547,7 @@
   "settings.field.moeCacheMib.label": "Cache GPU des experts MoE (MB)",
   "settings.field.mtpDraftTokens.help": "Tokens que MTP propose par étape quand il est activé. Davantage est rentable quand la plupart des brouillons sont acceptés ; `localm bench-mtp <model> --draft-tokens N` le mesure.",
   "settings.field.mtpDraftTokens.label": "Tokens de brouillon MTP",
-  "settings.field.ggufUnpinHostWeights.help": "Désactivé par défaut. Quand un modèle GPU a des poids en mémoire système, les garde hors de la mémoire épinglée du pilote GPU. Cela peut aider quand le rechargement d'un gros modèle fige le bureau sous Windows. Le coût : le traitement du prompt d'un modèle dont les poids sont en mémoire système peut être jusqu'à environ un tiers plus lent.",
+  "settings.field.ggufUnpinHostWeights.help": "Désactivé par défaut. Quand un modèle GPU a des poids en mémoire système, les garde hors de la mémoire épinglée du pilote GPU. Cela peut aider quand le rechargement d'un gros modèle fige le bureau sous Windows. Le coût : le traitement du prompt d'un tel modèle est plusieurs fois plus lent (mesuré sur une carte de 16 Go : 2 à 3 fois pour un modèle Mixture-of-Experts de 30B, environ 20 fois pour un modèle dense de 14B dont la moitié des couches est sur le CPU). La génération de tokens n'est pas plus lente.",
   "settings.field.ggufUnpinHostWeights.label": "Ne pas épingler les poids hôtes",
   "settings.field.mtpEnabled.help":"Brouillons spéculatifs sur les modèles MTP/next-n-head. S'applique seulement tant que Brouillons spéculatifs vaut Hériter. Désactivé par défaut : accélère certains modèles, en ralentit d'autres. Lancez `localm bench-mtp <model>` pour vérifier le vôtre.",
   "settings.field.mtpEnabled.label": "Multi-Token Prediction (MTP)",
