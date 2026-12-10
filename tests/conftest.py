@@ -811,6 +811,60 @@ def _no_home_bound_work_left_running(request):
 
 
 @pytest.fixture(autouse=True)
+def _no_stop_state_left_behind(request):
+    """Fail the test, by name, that ends with a coder session still live in this
+    process, or with ``localm.vram.MEDIA_CLOSING`` set, when it was not so before
+    the test. Either one makes a later test's stop wait for lessons or skip a
+    chat-model reload. The sessions are closed and the flag is cleared after the
+    failure is recorded, so the tests after it run as they would alone. See
+    tests/_stop_state_guard.py."""
+    from tests._stop_state_guard import (clear_media_closing, close_coder_sessions_except,
+                                         live_coder_sessions, media_closing)
+    sessions_before = set(live_coder_sessions())
+    closing_before = media_closing()
+    yield
+    problems = [desc for key, desc in live_coder_sessions().items()
+                if key not in sessions_before]
+    if problems:
+        close_coder_sessions_except(sessions_before)
+    if media_closing() and not closing_before:
+        clear_media_closing()
+        problems.append("localm.vram.MEDIA_CLOSING is set (a stop that never ended)")
+    if problems:
+        pytest.fail(f"{request.node.nodeid} left stop state behind:\n  "
+                    + "\n  ".join(problems)
+                    + "\nClose the sessions it opened, or end the stop it began, "
+                    "before the test ends.", pytrace=False)
+
+
+@pytest.fixture
+def close_coder_sessions():
+    """Close, when the test ends, the coder sessions it opened in this process,
+    each close finished before the next test starts. For a test that opens
+    sessions through an app it does not stop: the app's sessions are otherwise
+    closed only by the server's exit path. A file opts in with
+    ``pytestmark = pytest.mark.usefixtures("close_coder_sessions")``."""
+    from tests._stop_state_guard import close_coder_sessions_except, live_coder_sessions
+    before = set(live_coder_sessions())
+    yield
+    close_coder_sessions_except(before)
+
+
+@pytest.fixture(autouse=True)
+def _process_stop_flags_start_clear():
+    """Every test starts with the process-wide stop flags clear: a test that ran
+    ``serve_stdio`` or a shutdown path to its end leaves ``PROCESS_ENDING`` and the
+    coder's reflection-abandon flag set for the rest of the run."""
+    vram = sys.modules.get("localm.vram")
+    if vram is not None:
+        vram.PROCESS_ENDING.clear()
+    reflections = sys.modules.get("localm.plugins.coder.agent.session")
+    if reflections is not None:
+        reflections._abandoning.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_owner_key_env(monkeypatch):
     """Every test starts in open mode: the invoking shell's LOCALM_API_KEY is not visible to it."""
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)
@@ -842,6 +896,17 @@ def _restore_gpu_visibility_env():
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
+
+
+@pytest.fixture(autouse=True)
+def _no_adapter_vram_budget(monkeypatch):
+    """Load sizing lowers free VRAM to the adapter's Windows video memory
+    budget (``gpu_usage.adapter_vram_budget``) and keeps learned margins per
+    adapter name (``gpu_usage.adapter_name``); tests see neither unless they
+    set them, whatever GPU the machine running them has."""
+    from localm import gpu_usage
+    monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: None)
+    monkeypatch.setattr(gpu_usage, "adapter_name", lambda total=None: None)
 
 
 @pytest.fixture(autouse=True)

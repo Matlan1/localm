@@ -252,6 +252,7 @@ export function estimateTokens(text) {
 export function estimateConvTokens(conv) {
   let total = estimateTokens($("p-system").value || "");
   for (const m of conv.messages) {
+    if (m.refused) continue;
     total += estimateTokens(msgText(m)) + msgImages(m).length * 750 +
              msgAudioClips(m).length * 750;
   }
@@ -528,9 +529,10 @@ export async function compactConversation(conv, signal = null) {
   const budget = (chat.ctxMax && chat.ctxMax > 0) ? COMPACT_TARGET * chat.ctxMax : 0;
   let keepCount = 0, used = 0;
   for (let i = conv.messages.length - 1; i >= 0; i--) {
-    const t = estimateTokens(msgText(conv.messages[i])) +
-              msgImages(conv.messages[i]).length * 750 +
-              msgAudioClips(conv.messages[i]).length * 750;
+    const t = conv.messages[i].refused ? 0
+      : estimateTokens(msgText(conv.messages[i])) +
+        msgImages(conv.messages[i]).length * 750 +
+        msgAudioClips(conv.messages[i]).length * 750;
     const overBudget = budget > 0 ? (used + t > budget) : true;
     if (keepCount >= COMPACT_KEEP && overBudget) break;
     used += t;
@@ -546,7 +548,7 @@ export async function compactConversation(conv, signal = null) {
   // A summary left by an earlier compaction seeds the rolling passes instead of
   // being re-summarised as one more turn.
   const { summary: earlier, skip } = leadingBridgeSummary(older);
-  const fresh = older.slice(skip);
+  const fresh = older.slice(skip).filter((m) => !m.refused);
   const entries = fresh.map((m) =>
     `${isToolEvent(m) ? "WEB" : m.role.toUpperCase()}: ` +
     truncateAtWord(compactionText(m), 1200));
@@ -3273,6 +3275,21 @@ export function markRefusedBy(conv, type, model, latestOnly = false) {
   return parts.length;
 }
 
+/** Mark the user messages and tool events at the end of *conv* (the turn just
+ *  sent, with the attachments and web results stored as their own rows) as
+ *  refused by the server, keeping *detail* (why) on each. A refused row stays
+ *  in the chat and is never sent again. Returns how many rows were marked. */
+export function markLatestTurnRefused(conv, detail) {
+  let n = 0;
+  for (let i = conv.messages.length - 1; i >= 0; i--) {
+    const m = conv.messages[i];
+    if ((m.role !== "user" && !isToolEvent(m)) || m.refused) break;
+    m.refused = detail || true;
+    n += 1;
+  }
+  return n;
+}
+
 /** Mark the images or audio clips (*type* as for markRefusedBy) of *conv*
  *  that the server could not use, so no later request sends them
  *  (wireParts): all of them, or with *latestOnly* those of the turn just sent.
@@ -4401,7 +4418,11 @@ export function renderChat() {
     if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy()) {
       actions.push([t("chat.action.regenerate"), () => regenerate(conv)]);
     }
-    const noteSuffix = m.failed
+    const noteSuffix = m.refused
+      ? "\n\n*[" + (typeof m.refused === "string"
+        ? t("chat.input.refusedNote", { detail: m.refused })
+        : t("chat.input.refusedNoteBare")) + "]*"
+      : m.failed
       ? "\n\n*[" + t("chat.reply.failedNote") + "]*"
       : m.truncated
       ? "\n\n*[" + t("chat.reply.maxTokensNote") + "]*"
@@ -5127,7 +5148,8 @@ export function mountStatusIndicator(bodyEl, text, isWarn = false) {
 // Status codes (delta.status_code) that call for the warning style, independent
 // of which language the accompanying text is in.
 const WARN_STATUS_CODES = new Set(["vision_cpu_retry", "audio_cpu_retry", "loading_beside",
-  "load_degraded", "window_short"]);
+  "load_degraded", "window_short", "kv_in_ram", "moving_experts", "moving_experts_timed",
+  "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed"]);
 
 /** The chat.status.* catalog key for a snake_case server status code. */
 function statusIndicatorI18nKey(code) {

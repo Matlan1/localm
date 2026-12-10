@@ -448,6 +448,12 @@ _REPEAT_HISTORY_MAX = 12
 # repair thresholds so those more-specific guards fire first.
 _REPEAT_RESPONSE_ABORT = 5
 
+# A read_file of an unchanged file whose earlier result is still in the
+# conversation gets its text again, with one line saying it is unchanged, while
+# that result measures at most this many tokens (localm.inference.compact
+# .token_meter); a larger one gets a short note in place of its text.
+_UNCHANGED_READ_RESEND_TOKENS = 512
+
 # Max entries kept in the per-session tool/command failure trace that feeds the
 # close-time episode reflection. Bounded so a long spin-loop cannot grow it
 # without limit; the NEWEST failures are kept.

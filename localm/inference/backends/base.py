@@ -208,7 +208,17 @@ class ModelRefusedError(RuntimeError):
 class WorkerDiedError(RuntimeError):
     """The model worker process exited during a reply. The runner has already
     logged the phase it died in, so callers that drop the model instance do not
-    log the same failure again at error level."""
+    log the same failure again at error level. ``before_reply`` is True when it
+    died before the reply's first token: creating a new context for the
+    request, or in its prefill. ``exit_reason`` is the decoded exit code and
+    ``fault_text`` the captured native fault trace ("" when none)."""
+
+    def __init__(self, message: str, before_reply: bool = False, exit_reason: str = "",
+                 fault_text: str = "") -> None:
+        super().__init__(message)
+        self.before_reply = before_reply
+        self.exit_reason = exit_reason
+        self.fault_text = fault_text
 
 
 class ModelFileDamagedError(ModelRefusedError):
@@ -240,6 +250,65 @@ class PretokenizerUnusableModelError(ModelRefusedError):
 
 _STREAM_STOP: contextvars.ContextVar[Optional[Callable[[], bool]]] = (
     contextvars.ContextVar("localm_stream_stop", default=None))
+
+_STALL_LIMITS: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("localm_stall_limits", default=True))
+
+
+@contextlib.contextmanager
+def no_stall_limits():
+    """Within the block, a stream this thread or task reads is never ended for
+    being slow: a backend's first-token and between-token limits do not apply
+    to it. A worker process that exits still ends it."""
+    token = _STALL_LIMITS.set(False)
+    try:
+        yield
+    finally:
+        _STALL_LIMITS.reset(token)
+
+
+def stall_limits_apply() -> bool:
+    """False inside a :func:`no_stall_limits` block, and in work started
+    through :func:`carry_stall_limits` from one."""
+    return _STALL_LIMITS.get()
+
+
+def stall_limit_seconds(key: str, default: float) -> float:
+    """The stall limit config *key* sets, in seconds: *default* when unset,
+    ``math.inf`` (no limit) for 0 or inside a :func:`no_stall_limits` block. A
+    value that is not a number, or is negative, is logged as a warning and
+    *default* is used."""
+    import math
+
+    if not stall_limits_apply():
+        return math.inf
+    from localm.config import load_config
+    raw = load_config().get(key)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = -1.0
+    if isinstance(raw, bool) or value < 0 or math.isnan(value):
+        from localm.debuglog import logger
+        logger.warning("%s is set but not a valid number of seconds (%r); using the "
+                       "default %.0fs", key, raw, default)
+        return default
+    return math.inf if value == 0 else value
+
+
+def carry_stall_limits(fn):
+    """*fn* for another thread: called from inside a :func:`no_stall_limits`
+    block, the returned callable runs *fn* inside a block of its own. Outside
+    one it is *fn* itself."""
+    if stall_limits_apply():
+        return fn
+
+    def run(*args, **kwargs):
+        with no_stall_limits():
+            return fn(*args, **kwargs)
+    return run
 
 
 class PerThread:
@@ -298,6 +367,11 @@ def stream_stop_check(check: Callable[[], bool]):
         yield
     finally:
         _STREAM_STOP.reset(token)
+
+
+def published_stream_stop_check() -> Optional[Callable[[], bool]]:
+    """The check :func:`stream_stop_check` published on this thread, or None."""
+    return _STREAM_STOP.get()
 
 
 def stream_stop_requested() -> bool:

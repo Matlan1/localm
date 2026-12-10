@@ -1,0 +1,796 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The languages a project is written in and the version each targets, read
+from the project's own files.
+
+Detection only reads files; it never starts a process. Each language found is a
+:class:`ProjectLanguage` naming the file and key its version came from. The
+primary language comes first. A project with no signal yields an empty tuple,
+never a guess.
+
+Results are cached per project folder, keyed by the names and modification
+times of the build files in it (one directory listing per call), so a change to
+``pyproject.toml`` or ``pom.xml`` is seen on the next call.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from .indexer import _SKIP_DIRS
+
+# Canonical language names and how each is shown.
+DISPLAY_NAMES = {
+    "python": "Python", "java": "Java", "kotlin": "Kotlin", "c": "C", "cpp": "C++",
+    "csharp": "C#", "fsharp": "F#", "javascript": "JavaScript",
+    "typescript": "TypeScript", "go": "Go", "rust": "Rust",
+}
+
+_ALIASES = {
+    "py": "python", "python3": "python", "python2": "python",
+    "c++": "cpp", "cxx": "cpp", "cc": "cpp",
+    "c#": "csharp", "cs": "csharp", "dotnet": "csharp", ".net": "csharp",
+    "f#": "fsharp", "fs": "fsharp",
+    "js": "javascript", "node": "javascript", "nodejs": "javascript",
+    "ts": "typescript", "golang": "go", "rs": "rust", "kt": "kotlin",
+}
+
+# Source file extensions counted to order the languages of a mixed project.
+_EXTENSIONS = {
+    ".py": "python", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
+    ".c": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp", ".hpp": "cpp",
+    ".hh": "cpp", ".hxx": "cpp", ".cs": "csharp", ".fs": "fsharp",
+    ".js": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".jsx": "javascript", ".ts": "typescript", ".tsx": "typescript",
+    ".go": "go", ".rs": "rust",
+}
+
+_COUNT_LIMIT = 2000
+_COUNT_DEPTH = 8
+_READ_LIMIT = 512 * 1024
+
+PROJECT_VENV_NAMES = (".venv", "venv", "env", ".env")
+
+_MANIFESTS = frozenset({
+    "pyproject.toml", ".python-version", "setup.py", "setup.cfg", "requirements.txt",
+    "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle",
+    "settings.gradle.kts", "CMakeLists.txt", "meson.build", "Makefile", "makefile",
+    "GNUmakefile", "compile_commands.json", "global.json", "package.json",
+    "tsconfig.json", ".nvmrc", ".node-version", "go.mod", "Cargo.toml",
+    "rust-toolchain", "rust-toolchain.toml",
+})
+_MANIFEST_SUFFIXES = (".csproj", ".fsproj", ".sln")
+# Build files that refine a project's languages but do not make a folder a
+# project of its own when a project file sits above it.
+_AUX_MANIFESTS = frozenset({
+    ".python-version", "requirements.txt", "Makefile", "makefile", "GNUmakefile",
+    "compile_commands.json", "tsconfig.json", ".nvmrc", ".node-version",
+    "rust-toolchain", "rust-toolchain.toml",
+})
+
+
+# Most characters kept of each text field of a ProjectLanguage read from the
+# project; whitespace runs, line breaks included, become one space.
+_FIELD_LIMITS = {"version": 24, "source": 120, "below": 24, "runtime": 24, "target": 24,
+                 "toolchain": 64}
+
+
+@dataclass(frozen=True)
+class ProjectLanguage:
+    """One language of a project.
+
+    ``name`` is a key of :data:`DISPLAY_NAMES`. ``version`` is "" when unknown;
+    for C and C++ it is the language standard ("20" for C++20), for Rust the
+    edition, for C# the LangVersion or target framework. ``at_least`` marks a
+    version that is a lower bound (``requires-python = ">=3.9"``), and
+    ``below`` an exclusive upper bound from the same declaration ("" for
+    none). ``source`` names where it came from. For TypeScript ``version`` is
+    the TypeScript version, ``target`` the tsconfig target and ``runtime``
+    the Node version; for JavaScript the Node version is ``version``.
+    ``toolchain`` names the compiler or runtime the user set and the version
+    it reports (``compiler g++ 13.2.0``), "" for none; it is never the
+    language version."""
+    name: str
+    version: str = ""
+    source: str = ""
+    at_least: bool = False
+    below: str = ""
+    runtime: str = ""
+    target: str = ""
+    toolchain: str = ""
+
+    def __post_init__(self) -> None:
+        for name, limit in _FIELD_LIMITS.items():
+            value = getattr(self, name)
+            clean = " ".join(str(value).split())
+            if len(clean) > limit:
+                clean = clean[:limit - 3].rstrip() + "..."
+            if clean != value:
+                object.__setattr__(self, name, clean)
+
+    def label(self) -> str:
+        """``Python 3.14``, ``C++20``, ``Rust (edition 2021)``, ``JavaScript
+        (Node 22)``, ``TypeScript 5.6 (target ES2022, Node 22)``, ``Java``;
+        with a toolchain, followed by it (``C++17, compiler g++ 13.2.0``)."""
+        head = self._language_label()
+        return f"{head}, {self.toolchain}" if self.toolchain else head
+
+    def _language_label(self) -> str:
+        shown = DISPLAY_NAMES.get(self.name, self.name)
+        if self.name == "javascript":
+            return f"{shown} (Node {self.version})" if self.version else shown
+        if self.name == "typescript":
+            head = f"{shown} {self.version}" if self.version else shown
+            bits = ([f"target {self.target}"] if self.target else []) + (
+                [f"Node {self.runtime}"] if self.runtime else [])
+            return f"{head} ({', '.join(bits)})" if bits else head
+        if not self.version:
+            return shown
+        if self.name in ("c", "cpp"):
+            return f"{shown}{self.version}"
+        if self.name == "rust":
+            return f"{shown} (edition {self.version})"
+        suffix = " or newer" if self.at_least else ""
+        return f"{shown} {self.version}{suffix}"
+
+
+def canonical_name(name: str) -> Optional[str]:
+    """The canonical language name for *name* (case-insensitive, aliases such
+    as ``c++`` or ``ts`` accepted), or None when it names no known language."""
+    key = name.strip().lower()
+    key = _ALIASES.get(key, key)
+    return key if key in DISPLAY_NAMES else None
+
+
+def parse_language_spec(spec: str) -> tuple[str, str]:
+    """``(name, version)`` from ``name`` or ``name@version`` (``python@3.13``,
+    ``cpp@20``, ``rust@2021``). Raises ``ValueError`` naming the known
+    languages when the name is unknown or the spec is empty."""
+    text = (spec or "").strip()
+    name, _, version = text.partition("@")
+    canon = canonical_name(name) if name.strip() else None
+    if canon is None:
+        known = ", ".join(sorted(DISPLAY_NAMES))
+        raise ValueError(f"unknown language {name.strip()!r} in {text!r}; "
+                         f"use one of: {known} (optionally name@version)")
+    version = version.strip()
+    if canon in ("c", "cpp"):
+        version = re.sub(r"^(?:c\+\+|gnu\+\+|c|gnu)", "", version, flags=re.I)
+    return canon, version
+
+
+# --------------------------------------------------------------------------- #
+#  File reading helpers                                                         #
+# --------------------------------------------------------------------------- #
+
+def _read(path: Path) -> str:
+    """The text of *path* (at most ``_READ_LIMIT`` bytes), "" when unreadable."""
+    try:
+        with open(path, "rb") as f:
+            return f.read(_READ_LIMIT).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _toml(path: Path) -> dict:
+    """*path* parsed as TOML, {} when absent or not valid TOML."""
+    text = _read(path)
+    if not text:
+        return {}
+    try:
+        import tomllib
+        return tomllib.loads(text)
+    except Exception as e:                                     # noqa: BLE001
+        from localm.debuglog import logger
+        logger.debug("language detection: %s is not valid TOML (%s); not read",
+                     path.name, e)
+        return {}
+
+
+def _first_line(path: Path) -> str:
+    for line in _read(path).splitlines():
+        line = line.split("#", 1)[0].strip()
+        if line:
+            return line
+    return ""
+
+
+def _minor(version: str) -> str:
+    """``3.13`` from ``3.13.1``, ``cpython-3.13``, ``pypy3.10``; "" when none."""
+    m = re.search(r"(\d+)\.(\d+)", version)
+    return f"{m.group(1)}.{m.group(2)}" if m else ""
+
+
+_SPEC_RE = re.compile(r"(~=|==|>=|<=|!=|\^|~|>|<)\s*([0-9]+(?:\.[0-9*]+)*)")
+
+
+def parse_python_requirement(spec: str) -> tuple[str, bool, str]:
+    """``(version, at_least, below)`` for a ``requires-python`` specifier.
+
+    ``==3.11.*`` gives ``("3.11", False, "")``; ``>=3.9,<3.13`` gives
+    ``("3.9", True, "3.13")``; ``~=3.10`` and Poetry's ``^3.10`` give
+    ``("3.10", True, "4")``; ``~=3.10.2`` gives ``("3.10", True, "3.11")``;
+    Poetry's ``~3.11`` and a bare ``3.11`` give ``("3.11", False, "")``.
+    An exclusive bound is kept as ``below``. ``("", False, "")`` when the
+    specifier names no lower bound."""
+    text = (spec or "").strip()
+    if re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9*]+)?", text):
+        return _minor(text), False, ""
+    low, at_least, below = "", False, ""
+    for op, ver in _SPEC_RE.findall(text):
+        minor = _minor(ver) or (ver.split(".")[0] if ver[:1].isdigit() else "")
+        if op in ("==", "~") and minor:
+            return minor, False, ""
+        if op in (">=", "~=", "^", ">") and minor:
+            low, at_least = minor, True
+            if op == "~=" and len(ver.split(".")) >= 3:
+                below = _next_minor(minor)
+            elif op in ("~=", "^"):
+                below = str(int(minor.split(".")[0]) + 1)
+        elif op in ("<", "<=") and minor:
+            below = minor if op == "<" else _next_minor(minor)
+    return low, at_least, below
+
+
+def _next_minor(minor: str) -> str:
+    major, _, rest = minor.partition(".")
+    return f"{major}.{int(rest or 0) + 1}"
+
+
+# --------------------------------------------------------------------------- #
+#  Per-language detection                                                       #
+# --------------------------------------------------------------------------- #
+
+def _venv_version(root: Path) -> tuple[str, str]:
+    """``(version, source)`` from a project virtual environment's pyvenv.cfg."""
+    for name in PROJECT_VENV_NAMES:
+        cfg = root / name / "pyvenv.cfg"
+        for line in _read(cfg).splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip().lower() in ("version_info", "version"):
+                minor = _minor(value)
+                if minor:
+                    return minor, f"{name}/pyvenv.cfg"
+    return "", ""
+
+
+def _python(root: Path, names: set[str]) -> Optional[ProjectLanguage]:
+    version, source = _venv_version(root)
+    if version:
+        return ProjectLanguage("python", version, source)
+    if ".python-version" in names:
+        minor = _minor(_first_line(root / ".python-version"))
+        if minor:
+            return ProjectLanguage("python", minor, ".python-version")
+    spec, where = "", ""
+    if "pyproject.toml" in names:
+        data = _toml(root / "pyproject.toml")
+        project = data.get("project", {})
+        if isinstance(project, dict) and isinstance(project.get("requires-python"), str):
+            spec, where = project["requires-python"], "pyproject.toml requires-python"
+        else:
+            tool = data.get("tool")
+            poetry = tool.get("poetry") if isinstance(tool, dict) else None
+            deps = poetry.get("dependencies") if isinstance(poetry, dict) else None
+            if isinstance(deps, dict) and isinstance(deps.get("python"), str):
+                spec, where = deps["python"], "pyproject.toml Poetry python"
+    if not spec and "setup.cfg" in names:
+        m = re.search(r"^\s*python_requires\s*=\s*(.+)$", _read(root / "setup.cfg"), re.M)
+        if m:
+            spec, where = m.group(1), "setup.cfg python_requires"
+    if not spec and "setup.py" in names:
+        m = re.search(r"python_requires\s*=\s*['\"]([^'\"]+)", _read(root / "setup.py"))
+        if m:
+            spec, where = m.group(1), "setup.py python_requires"
+    if spec:
+        version, at_least, below = parse_python_requirement(spec)
+        if version:
+            return ProjectLanguage("python", version, f"{where} {spec.strip()}",
+                                   at_least, below)
+    if names & {"pyproject.toml", "setup.py", "setup.cfg", "requirements.txt",
+                ".python-version"}:
+        return ProjectLanguage("python", "", "Python project files")
+    return None
+
+
+def _java_version(value: str) -> str:
+    value = value.strip().strip("'\"")
+    if value.startswith("1.") and len(value) > 2:
+        value = value[2:]
+    return value.replace("VERSION_", "").replace("_", ".").split(".")[0]
+
+
+_POM_PATTERNS = (("maven.compiler.release", r"<maven\.compiler\.release>\s*([\d.]+)"),
+                 ("release", r"<release>\s*([\d.]+)\s*</release>"),
+                 ("maven.compiler.source", r"<maven\.compiler\.source>\s*([\d.]+)"),
+                 ("java.version", r"<java\.version>\s*([\d.]+)"))
+_GRADLE_PATTERNS = (r"JavaLanguageVersion\.of\(\s*(\d+)\s*\)",
+                    r"(?:sourceCompatibility|targetCompatibility)\s*=\s*(?:JavaVersion\.)?['\"]?([\w.]+)",
+                    r"jvmToolchain\(\s*(\d+)\s*\)", r"jvmTarget\s*(?:=|\.set\()\s*['\"]?(?:JvmTarget\.JVM_)?([\d.]+)")
+
+
+def _jvm(root: Path, names: set[str]) -> list[ProjectLanguage]:
+    found: list[ProjectLanguage] = []
+    if "pom.xml" in names:
+        text = _read(root / "pom.xml")
+        version, key = "", ""
+        for name, pattern in _POM_PATTERNS:
+            m = re.search(pattern, text)
+            if m:
+                version, key = _java_version(m.group(1)), name
+                break
+        found.append(ProjectLanguage("java", version, "pom.xml" + (f" {key}" if key else "")))
+        if "kotlin-maven-plugin" in text or (root / "src" / "main" / "kotlin").is_dir():
+            found.append(ProjectLanguage("kotlin", "", "pom.xml kotlin-maven-plugin"))
+        return found
+    for name in ("build.gradle.kts", "build.gradle"):
+        if name not in names:
+            continue
+        text = _read(root / name)
+        version = ""
+        for pattern in _GRADLE_PATTERNS:
+            m = re.search(pattern, text)
+            if m:
+                version = _java_version(m.group(1))
+                break
+        kotlin = ("kotlin(" in text or "org.jetbrains.kotlin" in text
+                  or (root / "src" / "main" / "kotlin").is_dir())
+        java = (root / "src" / "main" / "java").is_dir() or not kotlin
+        if java:
+            found.append(ProjectLanguage("java", version, name))
+        if kotlin:
+            found.append(ProjectLanguage("kotlin", "", name))
+        return found
+    return found
+
+
+_CMAKE_LANG_RE = re.compile(r"project\s*\(([^)]*)\)", re.I | re.S)
+
+
+def _c_family(root: Path, names: set[str]) -> list[ProjectLanguage]:
+    std = {"c": ("", ""), "cpp": ("", "")}
+    langs: set[str] = set()
+    sources: list[str] = []
+    if "CMakeLists.txt" in names:
+        text = _read(root / "CMakeLists.txt")
+        sources.append("CMakeLists.txt")
+        m = _CMAKE_LANG_RE.search(text)
+        if m:
+            words = m.group(1).upper().split()
+            if "CXX" in words:
+                langs.add("cpp")
+            if "C" in words:
+                langs.add("c")
+        for lang, patterns in (("cpp", (r"CMAKE_CXX_STANDARD\s+(\d+)", r"cxx_std_(\d+)")),
+                               ("c", (r"CMAKE_C_STANDARD\s+(\d+)", r"\bc_std_(\d+)"))):
+            for pattern in patterns:
+                mm = re.search(pattern, text)
+                if mm and not std[lang][0]:
+                    std[lang] = (mm.group(1), "CMakeLists.txt")
+                    langs.add(lang)
+    if "meson.build" in names:
+        text = _read(root / "meson.build")
+        sources.append("meson.build")
+        head = re.search(r"project\s*\(([^)]*)\)", text, re.S)
+        if head:
+            if "'cpp'" in head.group(1) or '"cpp"' in head.group(1):
+                langs.add("cpp")
+            if re.search(r"['\"]c['\"]", head.group(1)):
+                langs.add("c")
+        for lang, pattern in (("cpp", r"cpp_std\s*=\s*(?:c|gnu)\+\+(\d+)"),
+                              ("c", r"\bc_std\s*=\s*(?:c|gnu)(\d+)")):
+            mm = re.search(pattern, text)
+            if mm and not std[lang][0]:
+                std[lang] = (mm.group(1), "meson.build")
+                langs.add(lang)
+    for name in ("compile_commands.json", "Makefile", "makefile", "GNUmakefile"):
+        if name not in names:
+            continue
+        text = _read(root / name)
+        for lang, pattern in (("cpp", r"-std=(?:c|gnu)\+\+(\d+)"), ("c", r"-std=(?:c|gnu)(\d+)\b")):
+            mm = re.search(pattern, text)
+            if mm and not std[lang][0]:
+                std[lang] = (mm.group(1), name)
+                langs.add(lang)
+        if name == "compile_commands.json":
+            sources.append(name)
+    if not sources and not langs:
+        return []
+    if not langs:
+        langs = {"c", "cpp"}
+    return [ProjectLanguage(lang, std[lang][0], std[lang][1] or (sources[0] if sources else ""))
+            for lang in ("cpp", "c") if lang in langs]
+
+
+def _dotnet(root: Path, entries: list[Path]) -> list[ProjectLanguage]:
+    projects = [p for p in entries if p.suffix in (".csproj", ".fsproj")]
+    if not projects:
+        try:
+            for sub in sorted(root.iterdir()):
+                if sub.is_dir() and sub.name not in _SKIP_DIRS and not sub.name.startswith("."):
+                    projects.extend(sorted(p for p in sub.iterdir()
+                                           if p.suffix in (".csproj", ".fsproj")))
+                if len(projects) >= 8:
+                    break
+        except OSError:
+            pass
+    found: list[ProjectLanguage] = []
+    for proj in projects:
+        lang = "fsharp" if proj.suffix == ".fsproj" else "csharp"
+        if any(f.name == lang for f in found):
+            continue
+        text = _read(proj)
+        m = re.search(r"<LangVersion>\s*([^<]+?)\s*</LangVersion>", text)
+        version = m.group(1) if m else ""
+        if not version:
+            mm = re.search(r"<TargetFrameworks?>\s*([^<;]+)", text)
+            version = mm.group(1).strip() if mm else ""
+        rel = proj.relative_to(root).as_posix()
+        found.append(ProjectLanguage(lang, version, rel))
+    return found
+
+
+def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
+    if not names & {"package.json", "tsconfig.json", ".nvmrc", ".node-version"}:
+        return []
+    node, node_source = "", ""
+    for name in (".nvmrc", ".node-version"):
+        if name in names:
+            line = _first_line(root / name).lstrip("v")
+            if line and line[0].isdigit():
+                node, node_source = line, name
+                break
+    typescript = "tsconfig.json" in names
+    ts_version = ""
+    if "package.json" in names:
+        try:
+            pkg = json.loads(_read(root / "package.json") or "{}")
+        except (ValueError, RecursionError) as e:
+            from localm.debuglog import logger
+            logger.debug("language detection: package.json is not valid JSON (%s); "
+                         "not read", type(e).__name__)
+            pkg = {}
+        if isinstance(pkg, dict):
+            engines = pkg.get("engines")
+            if not node and isinstance(engines, dict) and isinstance(engines.get("node"), str):
+                m = re.search(r"(\d+(?:\.\d+)*)", engines["node"])
+                if m:
+                    node, node_source = m.group(1), "package.json engines.node"
+            for key in ("dependencies", "devDependencies"):
+                deps = pkg.get(key)
+                if isinstance(deps, dict) and "typescript" in deps:
+                    typescript = True
+                    m = re.search(r"(\d+(?:\.\d+)?)", str(deps["typescript"]))
+                    ts_version = ts_version or (m.group(1) if m else "")
+    if typescript:
+        target = ""
+        m = re.search(r'"target"\s*:\s*"([^"]+)"', _read(root / "tsconfig.json"))
+        if m:
+            target = m.group(1)
+        return [ProjectLanguage("typescript", ts_version,
+                                "package.json / tsconfig.json", runtime=node, target=target)]
+    return [ProjectLanguage("javascript", node,
+                            node_source or "package.json")]
+
+
+def _go(root: Path, names: set[str]) -> list[ProjectLanguage]:
+    if "go.mod" not in names:
+        return []
+    m = re.search(r"^go\s+(\d+\.\d+(?:\.\d+)?)", _read(root / "go.mod"), re.M)
+    return [ProjectLanguage("go", m.group(1) if m else "", "go.mod")]
+
+
+def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
+    if "Cargo.toml" not in names:
+        return []
+    cargo = _toml(root / "Cargo.toml")
+    raw = cargo.get("package")
+    package: dict = raw if isinstance(raw, dict) else {}
+    edition = package.get("edition")
+    if not isinstance(edition, str):
+        workspace = cargo.get("workspace")
+        wp = workspace.get("package") if isinstance(workspace, dict) else None
+        edition = wp.get("edition") if isinstance(wp, dict) else None
+    source = "Cargo.toml edition"
+    if isinstance(package.get("rust-version"), str):
+        source += f" (rust-version {package['rust-version']})"
+    return [ProjectLanguage("rust", edition if isinstance(edition, str) else "", source)]
+
+
+# --------------------------------------------------------------------------- #
+#  Mixed projects: order by manifest, then by source file count                 #
+# --------------------------------------------------------------------------- #
+
+def _count_sources(root: Path) -> dict[str, int]:
+    """How many source files of each language sit in *root* (at most
+    ``_COUNT_LIMIT`` files and ``_COUNT_DEPTH`` folders deep, skipping the
+    folders the project map skips and the parts with build files of their
+    own)."""
+    counts: dict[str, int] = {}
+    seen = 0
+    stack = [(root, 0)]
+    while stack and seen < _COUNT_LIMIT:
+        folder, depth = stack.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            if seen >= _COUNT_LIMIT:
+                break
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if (depth < _COUNT_DEPTH and entry.name not in _SKIP_DIRS
+                            and not entry.name.startswith(".")
+                            and entry.name not in PROJECT_VENV_NAMES
+                            and not has_build_file(Path(entry.path))):
+                        stack.append((Path(entry.path), depth + 1))
+                    continue
+            except OSError:
+                continue
+            seen += 1
+            lang = _EXTENSIONS.get(os.path.splitext(entry.name)[1].lower())
+            if lang:
+                counts[lang] = counts.get(lang, 0) + 1
+    return counts
+
+
+def _detect_uncached(root: Path, entries: list[Path]) -> tuple[ProjectLanguage, ...]:
+    names = {p.name for p in entries}
+    found: list[ProjectLanguage] = []
+    for group in (_rust(root, names), _go(root, names), _jvm(root, names),
+                  _dotnet(root, entries), _c_family(root, names), _js(root, names)):
+        found.extend(group)
+    python = _python(root, names)
+    if python is not None:
+        found.append(python)
+    if len(found) < 2:
+        return tuple(found)
+    counts = _count_sources(root)
+    c_family = [lang for lang in found if lang.name in ("c", "cpp")]
+    if len(c_family) == 2 and any(counts.get(lang.name) for lang in c_family):
+        found = [lang for lang in found
+                 if lang not in c_family or lang.version or counts.get(lang.name)]
+    found.sort(key=lambda lang: -counts.get(lang.name, 0))
+    return tuple(found)
+
+
+# A cached detection is used while the folder's build files are unchanged, for
+# at most this many seconds (source files and nested project files are not in
+# the cache key).
+_CACHE_TTL_S = 30.0
+_cache: dict[str, tuple[tuple, tuple[ProjectLanguage, ...], float]] = {}
+_cache_lock = threading.Lock()
+
+
+def _signature(root: Path) -> tuple[tuple, list[Path]]:
+    """The cache key of *root* and its build-file entries."""
+    entries: list[Path] = []
+    key: list[tuple] = []
+    try:
+        listing = sorted(os.scandir(root), key=lambda e: e.name)
+    except OSError:
+        return (), []
+    for entry in listing:
+        name = entry.name
+        try:
+            if name in _MANIFESTS or name.endswith(_MANIFEST_SUFFIXES):
+                st = entry.stat()
+                entries.append(Path(entry.path))
+                key.append((name, st.st_mtime_ns, st.st_size))
+            elif name in PROJECT_VENV_NAMES and entry.is_dir():
+                cfg = Path(entry.path) / "pyvenv.cfg"
+                key.append((name, cfg.stat().st_mtime_ns if cfg.is_file() else 0, 0))
+            elif entry.is_dir() and name in ("src", "lib", "app"):
+                key.append((name, entry.stat().st_mtime_ns, 0))
+        except OSError:
+            continue
+    return tuple(key), entries
+
+
+def has_build_file(folder: Path) -> bool:
+    """True when *folder* holds a build file :func:`detect_languages` reads."""
+    return bool(_signature(folder)[1])
+
+
+# A build file of a module of an enclosing build, mapped to the files that mark
+# that build's root folder: a CMakeLists.txt under a folder with a
+# CMakeLists.txt (add_subdirectory), a Gradle build under a settings.gradle
+# (a subproject), a pom.xml under a pom.xml (a Maven module).
+_MEMBER_ROOTS = {
+    "CMakeLists.txt": ("CMakeLists.txt",),
+    "build.gradle": ("settings.gradle", "settings.gradle.kts"),
+    "build.gradle.kts": ("settings.gradle", "settings.gradle.kts"),
+    "pom.xml": ("pom.xml",),
+}
+
+
+def build_root(folder: Path, top: Path, name: str) -> Optional[Path]:
+    """The folder above *folder*, up to *top* (included), whose build the build
+    file *name* in *folder* is a module of: the topmost folder holding a
+    ``CMakeLists.txt`` (for ``CMakeLists.txt``) or a ``pom.xml`` (for
+    ``pom.xml``), the nearest holding a ``settings.gradle(.kts)`` (for
+    ``build.gradle(.kts)``). None when *name* is no such file, no folder in
+    between holds the root file, or *folder* is not below *top*. A folder with
+    a ``settings.gradle(.kts)`` of its own stays a project: that file is a
+    project file that never belongs to an enclosing build."""
+    roots = _MEMBER_ROOTS.get(name)
+    if roots is None:
+        return None
+    try:
+        current = Path(os.path.abspath(folder))
+        stop = Path(os.path.abspath(top))
+        current.relative_to(stop)
+    except ValueError:
+        return None
+    gradle = name.startswith("build.gradle")
+    found: Optional[Path] = None
+    while current != stop and current.parent != current:
+        current = current.parent
+        if any((current / r).is_file() for r in roots):
+            found = current
+            if gradle:
+                break
+    return found
+
+
+def has_project_file(folder: Path, top: Optional[Path] = None) -> bool:
+    """True when *folder* holds a build file that makes it a project of its own
+    (``pyproject.toml``, ``package.json``, ``pom.xml``...), not only one that
+    refines a project's languages (``requirements.txt``, ``Makefile``,
+    ``tsconfig.json``...). With *top*, a build file of a module of an
+    enclosing build below *top* (:func:`build_root`) does not count either."""
+    names = [p.name for p in _signature(folder)[1] if p.name not in _AUX_MANIFESTS]
+    if top is not None:
+        names = [n for n in names if build_root(folder, top, n) is None]
+    return bool(names)
+
+
+def manifest_root(folder: Path, top: Path) -> Optional[Path]:
+    """The project folder of *folder*: the nearest folder from *folder* up to
+    *top* (both included) holding a project file (:func:`has_project_file`,
+    so a module of an enclosing CMake, Gradle or Maven build resolves to that
+    build's root), else the nearest one holding any build file. None when there
+    is none in between or *folder* is not inside *top*."""
+    try:
+        current = Path(os.path.abspath(folder))
+        stop = Path(os.path.abspath(top))
+        current.relative_to(stop)
+    except ValueError:
+        return None
+    nearest: Optional[Path] = None
+    while True:
+        if has_project_file(current, stop):
+            return current
+        if nearest is None and has_build_file(current):
+            nearest = current
+        if current == stop or current.parent == current:
+            return nearest
+        current = current.parent
+
+
+def extension_language(path) -> Optional[str]:
+    """The language of a source file by its extension (``.h`` reads as C),
+    or None."""
+    suffix = os.path.splitext(str(path))[1].lower()
+    if suffix in (".mts", ".cts"):
+        return "typescript"
+    if suffix == ".h":
+        return "c"
+    return _EXTENSIONS.get(suffix)
+
+
+_PARTS_DEPTH = 3
+_PARTS_LIMIT = 24
+# Most folders find_subprojects lists before it stops looking.
+_PARTS_SCAN_LIMIT = 400
+# find_subprojects results by folder and its modification time: (time, parts),
+# kept _PARTS_TTL_S seconds.
+_PARTS_TTL_S = 5.0
+_parts_cache: dict[str, tuple[float, list[str]]] = {}
+
+
+def _project_file_between(folder: Path, top: Path) -> bool:
+    """True when *folder* or a folder above it, up to *top* (both included),
+    holds a project file (:func:`has_project_file`)."""
+    current = Path(os.path.abspath(folder))
+    stop = Path(os.path.abspath(top))
+    while True:
+        if has_project_file(current, stop):
+            return True
+        if current == stop or current.parent == current:
+            return False
+        current = current.parent
+
+
+def find_subprojects(cwd: Path) -> list[str]:
+    """The folders below *cwd* (at most ``_PARTS_DEPTH`` deep, at most
+    ``_PARTS_LIMIT`` of them, skipping the folders the project map skips and
+    hidden ones) that are projects of their own (see :func:`manifest_root`),
+    as project-relative POSIX paths. Empty for a drive or filesystem root; at
+    most ``_PARTS_SCAN_LIMIT`` folders are listed. The result is kept for
+    ``_PARTS_TTL_S`` seconds."""
+    root = Path(os.path.abspath(cwd))
+    if root.parent == root:
+        return []
+    try:
+        stamp = os.stat(root).st_mtime_ns
+    except OSError:
+        return []
+    key = f"{os.path.normcase(str(root))}|{stamp}"
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _parts_cache.get(key)
+        if hit is not None and now - hit[0] < _PARTS_TTL_S:
+            return list(hit[1])
+    found = _find_subprojects(root)
+    with _cache_lock:
+        _parts_cache[key] = (now, found)
+    return list(found)
+
+
+def _find_subprojects(root: Path) -> list[str]:
+    """The walk of :func:`find_subprojects`. Every folder listing (a folder's
+    subfolders, a subfolder's build files) counts against
+    ``_PARTS_SCAN_LIMIT``; the walk stops when it is spent."""
+    found: list[str] = []
+    queue = [(root, 0)]
+    reads = 0
+
+    def spent() -> bool:
+        if reads < _PARTS_SCAN_LIMIT:
+            return False
+        from localm.debuglog import logger
+        logger.debug("language detection: stopped looking for project parts in %s "
+                     "after %d folder reads", root, reads)
+        return True
+
+    while queue and len(found) < _PARTS_LIMIT and not spent():
+        folder, depth = queue.pop(0)
+        reads += 1
+        try:
+            entries = sorted((e for e in os.scandir(folder) if e.is_dir(follow_symlinks=False)),
+                             key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in entries:
+            name = entry.name
+            if (name in _SKIP_DIRS or name.startswith(".") or name in PROJECT_VENV_NAMES
+                    or name in ("build", "out", "target", "dist")):
+                continue
+            if spent():
+                return found
+            path = Path(entry.path)
+            reads += 1
+            if _signature(path)[1] and (
+                    has_project_file(path, root)
+                    or not _project_file_between(path.parent, root)):
+                found.append(path.relative_to(root).as_posix())
+                if len(found) >= _PARTS_LIMIT:
+                    break
+            if depth + 1 < _PARTS_DEPTH:
+                queue.append((path, depth + 1))
+    return found
+
+
+def detect_languages(cwd: Path) -> tuple[ProjectLanguage, ...]:
+    """The languages of the project in *cwd*, primary first; empty when the
+    folder gives no signal. Never raises; never starts a process."""
+    root = Path(cwd)
+    key, entries = _signature(root)
+    cache_key = os.path.normcase(os.path.abspath(root))
+    now = time.monotonic()
+    with _cache_lock:
+        hit = _cache.get(cache_key)
+        if hit is not None and hit[0] == key and now - hit[2] < _CACHE_TTL_S:
+            return hit[1]
+    result = _detect_uncached(root, entries)
+    with _cache_lock:
+        _cache[cache_key] = (key, result, now)
+    return result

@@ -45,6 +45,10 @@ def app(tmp_path, monkeypatch):
     return a
 
 
+def _unnumbered(event):
+    return {k: v for k, v in event.items() if k != "seq"}
+
+
 def _line_events(n):
     return [{"type": "line", "text": f"line {i}"} for i in range(n)]
 
@@ -80,8 +84,9 @@ async def test_two_concurrent_readers_each_get_the_full_preloaded_stream(app):
         )
 
     for events in (events1, events2):
-        assert [e for e in events if e["type"] == "line"] == _line_events(20)
-        assert events[-1] == {"type": "end", "status": "done"}
+        assert [_unnumbered(e) for e in events if e["type"] == "line"] == _line_events(20)
+        assert events[-1] == {"type": "end", "status": "done", "seq": 21}
+        assert [e["seq"] for e in events] == list(range(1, 22))
 
 
 @pytest.mark.anyio
@@ -109,7 +114,8 @@ async def test_two_concurrent_readers_each_get_the_full_live_stream(app):
         events1, events2 = await asyncio.wait_for(asyncio.gather(t1, t2), timeout=10)
 
     for events in (events1, events2):
-        assert [e for e in events if e["type"] == "line"] == _line_events(20)
-        assert events[-1] == {"type": "end", "status": "done"}
+        assert [_unnumbered(e) for e in events if e["type"] == "line"] == _line_events(20)
+        assert events[-1] == {"type": "end", "status": "done", "seq": 21}
+        assert [e["seq"] for e in events] == list(range(1, 22))
 
     assert job.subscriber_count == 0   # both connections unsubscribed on disconnect

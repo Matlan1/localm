@@ -171,8 +171,23 @@ def test_integrated_gpus_are_named_when_alone(name, family):
 
 
 class _FakeHip:
-    def __init__(self, archs):
+    def __init__(self, archs, integrated=None):
         self.archs = archs
+        self.integrated = integrated
+        self.attrs = []
+
+    def __getattr__(self, name):
+        if name == "hipDeviceGetAttribute" and self.integrated is not None:
+            return self._get_attribute
+        raise AttributeError(name)
+
+    def _get_attribute(self, value, attr, i):
+        self.attrs.append(attr.value)
+        flag = self.integrated[i.value]
+        if flag is None:
+            return 1
+        ctypes.cast(value, ctypes.POINTER(ctypes.c_int))[0] = flag
+        return 0
 
     def hipGetDeviceCount(self, count):
         ctypes.cast(count, ctypes.POINTER(ctypes.c_int))[0] = len(self.archs)
@@ -196,8 +211,25 @@ def test_the_driver_probe_prints_every_chip_device_0_first(monkeypatch, capsys):
 
     monkeypatch.setattr(_hip_probe.ctypes, "CDLL", cdll)
     assert _hip_probe.main(["_hip_probe.py", "--driver"]) == 0
-    assert capsys.readouterr().out.split() == ["gfx1201", "gfx1036"]
+    assert capsys.readouterr().out.splitlines() == ["gfx1201 ?", "gfx1036 ?"]
     assert loaded == ["amdhip64_7.dll", "amdhip64_6.dll"]
+
+
+def test_the_probe_prints_whether_each_gpu_is_integrated(monkeypatch, capsys):
+    hip = _FakeHip([b"gfx1201", b"gfx1157", b"gfx1036"], integrated=[0, 1, None])
+    monkeypatch.setattr(_hip_probe.ctypes, "CDLL", lambda name: hip)
+    assert _hip_probe.main(["_hip_probe.py", "--driver"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["gfx1201 0", "gfx1157 1", "gfx1036 ?"]
+    assert hip.attrs == [_hip_probe._ATTR_INTEGRATED] * 3
+
+
+def test_the_windows_chip_list_reads_the_architecture_of_each_probe_line(monkeypatch):
+    class _Done:
+        returncode = 0
+        stdout = "gfx1201 0\ngfx1036 1\ngfx1201 0\ngfx1103\n"
+        stderr = ""
+    monkeypatch.setattr(hwdetect.subprocess, "run", lambda *a, **k: _Done())
+    assert hwdetect._windows_amd_archs() == ["gfx1201", "gfx1036", "gfx1103"]
 
 
 def test_the_driver_probe_without_a_driver_runtime_says_so(monkeypatch, capsys):

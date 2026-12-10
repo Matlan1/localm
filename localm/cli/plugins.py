@@ -146,7 +146,10 @@ def plugin_install_engine(target, force, with_deps, assume_yes):
     installed for you unless you pass --no-deps (or turn the setting off).
 
     Third-party plugins run unsandboxed in-process, so install only code you
-    trust; installing from a directory asks for confirmation first.
+    trust; installing from a directory asks for confirmation first. Exits with
+    status 1 when the plugin's dependencies do not install or its install step
+    (for voice, the Whisper model download) does not finish; the plugin stays
+    installed.
     """
     from rich.markup import escape
 
@@ -168,6 +171,7 @@ def plugin_install_engine(target, force, with_deps, assume_yes):
             sys.exit(1)
         console.print(f"[green]Installed[/green] plugin "
                       f"[bold]{escape(spec.name)}[/bold] v{escape(spec.version)}")
+        unfinished = mgr.install_unfinished(spec.name)
         _print_install_note(mgr, spec.name)
         console.print(f"[dim]Granted scope:[/dim] [bold]{escape(spec.scope)}[/bold] "
                       f"(every route/tool it registers is gated on this "
@@ -180,6 +184,10 @@ def plugin_install_engine(target, force, with_deps, assume_yes):
                 f"[dim]{escape(spec.name)} declares extra dependencies "
                 f"({', '.join(escape(x) for x in spec.requires_extras)}); "
                 f"install per its own instructions.[/dim]")
+        if unfinished:
+            console.print(f"[red]Not finished:[/red] the install step of {escape(spec.name)} "
+                          "did not finish (see its note above).")
+            sys.exit(1)
         return
     from localm.plugins.ids import _is_valid_plugin_name
     if not _is_valid_plugin_name(target):
@@ -196,14 +204,21 @@ def plugin_install_engine(target, force, with_deps, assume_yes):
     run_or_die(mgr.set_installed_state, target, True,
               missing_msg=f"No such plugin: {target}")
     console.print(f"[green]Installed[/green] plugin [bold]{escape(target)}[/bold]")
+    unfinished = mgr.install_unfinished(target)
     _print_install_note(mgr, target)
     _warn_not_runnable(target)
     _warn_missing_requires(mgr, target)
+    deps_ok = True
     if _resolve_with_deps(with_deps):
-        _install_deps(mgr, target)
+        deps_ok = _install_deps(mgr, target)
     elif mgr.plugin_missing_deps(target):
         console.print('[dim]Needs pip extras; install them with:  '
                       f'localm plugin install-deps {escape(target)}[/dim]')
+    if unfinished:
+        console.print(f"[red]Not finished:[/red] the install step of {escape(target)} did not "
+                      "finish (see its note above). Run this command again to retry it.")
+    if unfinished or not deps_ok:
+        sys.exit(1)
 
 
 
@@ -282,7 +297,10 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     (coder, browser, image/music/video, rag, web, memory, voice, tts, jobs, mcp). Run by the installer
     after dependencies are in place, and any time afterwards. Plugins that need a
     pip extra have it installed for you (you are asked once; --with-deps/--no-deps
-    or the auto_install_plugin_deps setting decide non-interactively).
+    or the auto_install_plugin_deps setting decide non-interactively). Exits
+    with status 1 when the dependencies of a chosen plugin do not install, or
+    its install step (for voice, the Whisper model download) does not finish.
+    A chosen plugin that is already installed has its install step run again.
     """
     from rich.markup import escape
 
@@ -356,9 +374,14 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     if not chosen:
         console.print("[dim]No plugins selected.[/dim]")
         return
+    unfinished = []
     for name in chosen:
         if name in installed:
             console.print(f"[dim]{escape(name)} already installed[/dim]")
+            mgr.run_install_step(name)
+            if mgr.install_unfinished(name):
+                unfinished.append(name)
+            _print_install_note(mgr, name)
             continue
         try:
             mgr.set_installed_state(name, True)
@@ -366,6 +389,8 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
             console.print(f"[yellow]Skipped {escape(name)}: {escape(str(e))}[/yellow]")
             continue
         console.print(f"[green]Installed[/green] [bold]{escape(name)}[/bold]")
+        if mgr.install_unfinished(name):
+            unfinished.append(name)
         _print_install_note(mgr, name)
         _warn_missing_requires(mgr, name)
 
@@ -385,14 +410,26 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     if want is None:
         want = _auto_deps_default()
     pending = [n for n in chosen if mgr.plugin_missing_deps(n)]
+    failed = []
     if pending and want:
         console.print("\n[bold]Installing plugin dependencies...[/bold]")
-        for n in pending:
-            _install_deps(mgr, n)
+        failed = [n for n in pending if not _install_deps(mgr, n)]
+        if failed:
+            console.print(
+                "\n[red]Not finished:[/red] the dependencies of "
+                f"{', '.join(escape(n) for n in failed)} did not install. Try again "
+                "with:  localm plugin install-deps --all")
     elif pending:
         console.print("\n[dim]Skipped dependencies for: "
                       f"{', '.join(escape(n) for n in pending)}. Install later "
                       "with:  localm plugin install-deps --all[/dim]")
+    for name in unfinished:
+        console.print(
+            f"\n[red]Not finished:[/red] the install step of {escape(name)} did not finish "
+            f"(see its note above). Try again with:  localm plugin install {escape(name)}  "
+            "(or run this setup again and choose it)")
+    if failed or unfinished:
+        sys.exit(1)
 
 
 
@@ -773,9 +810,14 @@ def _runtime_fields(name):
         console.print("[dim]Start one with[/dim] localm gui  [dim]or[/dim]  "
                       "localm serve <model>[dim], or set LOCALM_URL.[/dim]")
         sys.exit(1)
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
-        resp = requests.get(f"{url}/v1/plugins/settings", headers=headers,
-                            timeout=15, verify=tls.requests_verify(url))
+        resp = send("GET", f"{url}/v1/plugins/settings", headers=headers,
+                    timeout=15, verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        console.print(f"[red]The server refused the request:[/red] {escape(str(e))}")
+        sys.exit(1)
     except requests.RequestException as e:
         # show_url() already returns text safe to interpolate here (it escapes
         # internally, same convention as _server_error/_fmt_field_value below).
@@ -919,10 +961,15 @@ def _runtime_plugin_config(name, key, value):
             next(f for f in fields if f["key"] == key)))
         return
 
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
-        resp = requests.post(f"{url}/v1/plugins/{name}/settings", json={key: value},
-                             headers=headers, timeout=30,
-                             verify=tls.requests_verify(url))
+        resp = send("POST", f"{url}/v1/plugins/{name}/settings", json={key: value},
+                    headers=headers, timeout=30,
+                    verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        console.print(f"[red]The server refused the change:[/red] {escape(str(e))}")
+        sys.exit(1)
     except requests.RequestException as e:
         console.print(f"[red]Could not reach the localm server at "
                       f"{show_url(url)}:[/red] {escape(str(e))}")

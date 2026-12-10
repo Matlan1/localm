@@ -17,6 +17,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env, bash_has, find_bash
+
 from localm import config
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -170,9 +172,9 @@ def test_the_powershell_reporter_reads_the_setting_as_localm(corpus, powershell_
 
 @pytest.fixture(scope="module")
 def bash_reads(corpus, tmp_path_factory):
-    bash = shutil.which("bash")
-    if not bash or "system32" in bash.lower() or not shutil.which("perl"):
-        pytest.skip("no bash with perl on PATH")
+    bash = find_bash()
+    if not bash or not bash_has("perl"):
+        pytest.skip("needs bash with perl (on Windows, Git for Windows' bash)")
     text = (_REPO / "report-issue.sh").read_text(encoding="utf-8")
     start = text.index("ri_home_cfg() {")
     mode_start = text.index("ri_net_mode() {")
@@ -186,7 +188,7 @@ def bash_reads(corpus, tmp_path_factory):
             f"export LOCALM_HOME; printf '%s\\t%s\\n' '{name}' \"$(ri_net_mode | cut -f1)\"")
     (work / "drive.sh").write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     proc = subprocess.run([bash, (work / "drive.sh").as_posix()], cwd=work,
-                          capture_output=True, text=True, timeout=300)
+                          capture_output=True, text=True, timeout=300, env=bash_env())
     assert proc.returncode == 0, proc.stdout + proc.stderr
     return dict(line.split("\t", 1) for line in proc.stdout.splitlines() if "\t" in line)
 
@@ -505,9 +507,9 @@ def test_powershell_ask_and_allow_send(tmp_path, recorder, mode):
 def _sh_case(tmp_path, config_text, answers, *args):
     """Run report-issue.sh's curl fallback (its terminal check dropped) with a fake
     curl that records a call, typing *answers*, passing *args*."""
-    bash = shutil.which("bash")
-    if not bash or "system32" in bash.lower() or not shutil.which("perl"):
-        pytest.skip("no bash with perl on PATH")
+    bash = find_bash()
+    if not bash or not bash_has("perl"):
+        pytest.skip("needs bash with perl (on Windows, Git for Windows' bash)")
     text = (_REPO / "report-issue.sh").read_text(encoding="utf-8")
     fallback = text[text.index("# --- No Python at all"):]
     assert fallback.count("if [ ! -t 0 ]; then") == 1
@@ -533,7 +535,7 @@ def _sh_case(tmp_path, config_text, answers, *args):
          'PATH="$p:$PATH"; w="$2"; shift 3; cd "$w" && bash fallback.sh "$@"',
          "_", fake.as_posix(), work.as_posix(), data.as_posix(), *args],
         input="".join(a + "\n" for a in answers), capture_output=True, text=True,
-        timeout=120, env=env)
+        timeout=120, env=bash_env(env))
     return proc.returncode, " ".join((proc.stdout + proc.stderr).split()), sink.exists()
 
 

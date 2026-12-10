@@ -257,6 +257,24 @@
         </div>
         <div class="grid2">
           <div>
+            <label for="setup-language" title="The project's language and version, such as python@3.13 or cpp@20 (several comma separated). Blank uses what is detected in the project's files. It goes into the model's context and picks the syntax check and the test runner." data-i18n-title="coder.setup.languageTitle" data-i18n="coder.setup.languageLabel">Language and version</label>
+            <input type="text" id="setup-language" list="setup-language-list" placeholder="auto (detected)" spellcheck="false" data-i18n-placeholder="coder.setup.languagePlaceholder">
+            <datalist id="setup-language-list"></datalist>
+          </div>
+          <div>
+            <label for="setup-toolchain" id="setup-toolchain-label" title="The interpreter or compiler to use for the language. Blank uses one installed on this machine. Its version is read from the program." data-i18n-title="coder.setup.toolchainTitle" data-i18n="coder.setup.toolchainLabel">Interpreter or compiler</label>
+            <div class="row">
+              <input type="text" id="setup-toolchain" placeholder="auto (installed)" spellcheck="false" data-i18n-placeholder="coder.setup.toolchainPlaceholder">
+              <button class="btn-secondary" id="setup-toolchain-browse" title="Pick the interpreter or compiler" data-i18n-title="coder.setup.toolchainBrowseTitle" data-i18n="coder.setup.browseBtn">browse…</button>
+            </div>
+          </div>
+        </div>
+        <div class="sub setup-lang-note" id="setup-language-detected"></div>
+        <div id="setup-language-parts"></div>
+        <div class="sub setup-lang-note" id="setup-toolchain-version"></div>
+        <button class="btn-secondary" id="setup-install-python" style="display:none"></button>
+        <div class="grid2">
+          <div>
             <label for="setup-model" data-i18n="coder.setup.modelLabel">Model (switches the active engine)</label>
             <select id="setup-model"></select>
           </div>
@@ -270,7 +288,7 @@
           </div>
           <div>
             <label for="setup-max-turns" data-i18n="coder.setup.maxTurnsLabel">Max turns</label>
-            <input type="number" id="setup-max-turns" placeholder="default (40)" min="1" step="1" data-i18n-placeholder="coder.setup.maxTurnsPlaceholder">
+            <input type="number" id="setup-max-turns" placeholder="default (40), 0: no limit" min="0" step="1" data-i18n-placeholder="coder.setup.maxTurnsPlaceholder">
           </div>
           <div>
             <label for="setup-temperature" data-i18n="coder.setup.temperatureLabel">Temperature</label>
@@ -1199,10 +1217,10 @@
                 <button class="btn-primary" id="feedback-upload" hidden data-i18n="settings.bug.sendButton">Send to maintainer</button>
               </div>
               <div id="feedback-result" class="sub" role="status" aria-live="polite" hidden></div>
-              <!-- The saved text. Nothing is sent until feedback-confirm is pressed. -->
+              <!-- The saved text, editable. Nothing is sent until feedback-confirm is pressed. -->
               <div id="feedback-review" hidden>
-                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
-                <textarea id="feedback-preview" rows="10" readonly aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
+                <textarea id="feedback-preview" rows="10" aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
                 <div class="actions">
                   <button class="btn-primary" id="feedback-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
                   <button class="btn-secondary" id="feedback-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>
@@ -1230,10 +1248,10 @@
                 <button class="btn-primary" id="suggestion-upload" hidden data-i18n="settings.bug.sendButton">Send to maintainer</button>
               </div>
               <div id="suggestion-result" class="sub" role="status" aria-live="polite" hidden></div>
-              <!-- The saved text. Nothing is sent until suggestion-confirm is pressed. -->
+              <!-- The saved text, editable. Nothing is sent until suggestion-confirm is pressed. -->
               <div id="suggestion-review" hidden>
-                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
-                <textarea id="suggestion-preview" rows="10" readonly aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
+                <div class="sub" data-i18n="settings.feedback.reviewHelp">This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.</div>
+                <textarea id="suggestion-preview" rows="10" aria-label="Text to send" data-i18n-aria-label="settings.feedback.previewLabel"></textarea>
                 <div class="actions">
                   <button class="btn-primary" id="suggestion-confirm" data-i18n="settings.feedback.confirmSendButton">Send</button>
                   <button class="btn-secondary" id="suggestion-cancel" data-i18n="settings.bug.cancelSendButton">Don't send</button>

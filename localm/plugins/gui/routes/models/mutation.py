@@ -5,6 +5,7 @@ and relocate a registered model."""
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
 
@@ -18,7 +19,7 @@ from localm.plugins.gui.routes.models._context import (ModelRouteContext,
                                                        _require_registered,
                                                        resident_engine)
 from localm.plugins.gui.web import (AdapterAttachRequest, AdapterDetachRequest,
-                                    AliasRequest, RelocateModelRequest,
+                                    AliasRequest, IntegrityKeepRequest, RelocateModelRequest,
                                     RemoveModelRequest, RenameModelRequest,
                                     SetTypeRequest)
 
@@ -118,6 +119,36 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         if not ok:
             raise HTTPException(400, f"Could not set type for {req.model}")
         return {"status": "typed", "model": req.model, "model_type": req.model_type}
+
+    @app.post("/api/models/integrity/keep", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
+    async def model_integrity_keep(req: IntegrityKeepRequest):
+        """Keep a model as it is despite its integrity findings (the GUI's Keep
+        anyway): the findings of its current stored scan are acknowledged on every
+        entry of the same file until the file changes. 409 when the model has no
+        current scan with findings."""
+        from localm.model_manager import _entry_path, model_scan
+        registry = _require_registered(req.model)
+        ep = _entry_path(registry[req.model])
+
+        def _keep():
+            if ep is None:
+                return None
+            path = Path(ep)
+            rec = model_scan.stored_result(registry[req.model], path)
+            if rec is None or rec.get("verdict") != "findings":
+                return None
+            names = [n for n, e in registry.items() if _entry_path(e) == ep]
+            return model_scan.acknowledge(names, path, rec)
+
+        loop = asyncio.get_running_loop()
+        try:
+            ack = await loop.run_in_executor(get_plugin_executor(), _keep)
+        except OSError as e:
+            raise HTTPException(409, f"The model file cannot be read: {e}") from e
+        if ack is None:
+            raise HTTPException(409, "This model has no current integrity finding to keep; "
+                                     "scan it again (localm scan).")
+        return {"status": "kept", "model": req.model, "acknowledged_at": ack["at"]}
 
     @app.post("/api/models/adapters/attach", dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
     async def model_adapter_attach(req: AdapterAttachRequest):

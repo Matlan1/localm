@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 
 import pytest
 
@@ -64,9 +65,9 @@ def _hf():
     return _hf_bigram_model
 
 
-def _run(folder, max_tokens=200):
+def _run(folder, max_tokens=200, read_delay=0.0):
     """``(reply, finish reason, forward passes)`` of the real HF worker on the
-    model in *folder*, greedy."""
+    model in *folder*, greedy, its reply read *read_delay* seconds a piece."""
     from localm.inference.backends._hf_worker import HFWorker
     worker = HFWorker(str(folder), device="cpu")
     worker.load()
@@ -81,8 +82,12 @@ def _run(folder, max_tokens=200):
             return forward(*args, **kwargs)
 
         model.forward = counted
-        reply = "".join(worker.chat_stream([{"role": "user", "content": "hi"}],
-                                           max_tokens=max_tokens, temperature=0.0))
+        pieces = []
+        for piece in worker.chat_stream([{"role": "user", "content": "hi"}],
+                                        max_tokens=max_tokens, temperature=0.0):
+            pieces.append(piece)
+            time.sleep(read_delay)
+        reply = "".join(pieces)
         return reply, worker.last_finish_reason, calls[0]
     finally:
         worker.unload()
@@ -99,6 +104,14 @@ def test_the_hf_backend_ends_a_reply_at_a_llama3_role_header(tmp_path):
 def test_the_hf_backend_ends_a_reply_at_a_text_marker_its_template_uses(tmp_path):
     bigram = _hf()
     reply, finish, passes = _run(bigram.build_text_stop(tmp_path / "mistral"))
+    assert reply == "Done."
+    assert finish == "stop"
+    assert passes <= 8, "generation went on past the text stop"
+
+
+def test_a_slow_reader_does_not_let_the_hf_backend_generate_past_a_text_stop(tmp_path):
+    bigram = _hf()
+    reply, finish, passes = _run(bigram.build_text_stop(tmp_path / "mistral"), read_delay=0.5)
     assert reply == "Done."
     assert finish == "stop"
     assert passes <= 8, "generation went on past the text stop"

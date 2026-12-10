@@ -4,15 +4,15 @@
 
 // --- ES module imports ---
 import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } from "../app/chat.js";
-import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, toast } from "../app/helpers.js";
+import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { pickPath } from "../app/picker.js";
 import { caps, refreshKbSelect } from "../app/settings-perf.js";
 
-// Selectable file types, matching rag/extract.py EXTRACTABLE_SUFFIXES. Files
-// outside this set are shown greyed in the picker. Folders are indexed
-// recursively, picking up any of these.
+// Selectable file types: rag/extract.py EXTRACTABLE_SUFFIXES plus
+// AUDIO_SUFFIXES. Files outside this set are shown greyed in the picker.
+// Folders are indexed recursively, picking up any of these.
 const RAG_EXTS = [
   ".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv", ".json", ".jsonl",
   ".yaml", ".yml", ".toml", ".ini", ".cfg", ".py", ".js", ".ts", ".jsx", ".tsx",
@@ -21,6 +21,7 @@ const RAG_EXTS = [
   ".pdf", ".docx", ".html", ".htm", ".ipynb",
   ".png", ".jpg", ".jpeg", ".webp", ".gif",
   ".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz",
+  ".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac",
 ];
 
 /* ================================================================ */
@@ -386,10 +387,7 @@ async function applyEmbeddingModel(model) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     // The job's own lines carry the outcome (a leading "error:" means it failed).
     const failed = /(^|\n)error:/i.test(log.textContent) || end.status !== "done";
     toast(failed ? t("knowledge.embed.setupFailed") : t("knowledge.embed.ready"), failed);
@@ -594,10 +592,7 @@ export async function kbRunAdd(name, paths, embed, log, retried = false, reindex
       return kbRunAdd(name, paths, embed, log, true, reindex);   // retry once
     }
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.indexing.finished")
                                 : t("knowledge.indexing.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -626,10 +621,7 @@ export async function kbReembedCollection(name) {
       { method: "POST", headers: authHeaders() });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.reembed.finished")
                                 : t("knowledge.reembed.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -739,10 +731,7 @@ export async function kbRepairCollection(name) {
       data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
     }
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.repair.finished")
                                 : t("knowledge.repair.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -850,10 +839,7 @@ export async function uploadAndIndexFiles(name, files) {
       });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.upload.indexed")
                                 : t("knowledge.upload.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");

@@ -212,7 +212,7 @@ class TestApiModeIndexesHeadless:
         ``GET /api/rag/embedding``."""
         from localm.inference import embedder as emb
         monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                            lambda *, allow_download=None: "/models/embeddings/fake.gguf")
+                            lambda *, allow_download=None, spec=None: "/models/embeddings/fake.gguf")
         api_mode_app.state.self_url = "http://127.0.0.1:1"   # nothing listens
         api_mode_app.state.active_model = lambda: "test-model"
         with TestClient(api_mode_app) as c:
@@ -360,7 +360,7 @@ def test_self_services_derived_from_kernel_state_when_headless(monkeypatch):
     from localm.plugins.builtin.rag import plug
 
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None: "/models/embeddings/fake.gguf")
+                        lambda *, allow_download=None, spec=None: "/models/embeddings/fake.gguf")
     # No self_url / active_model published, but advertise()-style coordinates are.
     req = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
         instance_scheme="http", instance_port=8699)))

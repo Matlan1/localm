@@ -54,9 +54,10 @@ def test_list_is_bounded():
     text = "".join(f"a{i} b{i}\n" for i in range(20))
     found = _python_failing_lines(text)
     assert [n for n, _ in found] == list(range(1, 9))
-    warn = _syntax_warning(Path("m.py"), None, text, "write")
+    warn = _syntax_warning(Path("m.py"), None, text, "write", Path("m.py"))
     assert warn is not None
-    assert "(the first 8; there may be more)" in warn
+    assert "(the first 8 of 20 lines that do not parse." in warn
+    assert "one search_replace call" in warn and "`glob` is m.py" in warn
 
 
 def test_replacement_indent_error_is_not_listed():

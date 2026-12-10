@@ -85,6 +85,7 @@ class TestRealWorkerDeathMidStream:
         text = str(exc)
         assert "Native inference fault" in text
         assert "creating a new context for this request" in text
+        assert getattr(exc, "before_reply", None) is True
         logged = "\n".join(r.getMessage() for r in caplog.records)
         assert "died mid-stream during context creation" in logged
         assert "prefill/dispatch" not in logged
@@ -111,5 +112,6 @@ class TestRealWorkerDeathMidStream:
         with caplog.at_level(logging.ERROR, logger="localm"):
             exc = self._stream_error(monkeypatch, "abort", mux)
         assert "creating a new context" not in str(exc)
+        assert getattr(exc, "before_reply", None) is True, "no token was received yet"
         logged = "\n".join(r.getMessage() for r in caplog.records)
         assert "died mid-stream during prefill/dispatch" in logged

@@ -81,6 +81,7 @@ from localm.pathsafe import confined_file as _confined_file
 from localm.pathsafe import is_unc_or_device_path as _is_unc_or_device_path
 from localm.plugins.coder.backends.base import ModelSwitchUnsupported
 from localm.plugins.coder.sessions import CoderSession, SessionUnavailable
+from localm.plugins.coder.turn_limit import MAX_EXTEND
 from localm.executor import get_plugin_executor
 from localm.streaming_response import StreamingResponse
 
@@ -103,7 +104,7 @@ _PORT_SAMPLE_TIMEOUT_S = 5.0
 class CreateSessionRequest(BaseModel):
     cwd: str
     auto_approve: bool = False
-    max_turns: int = 40
+    max_turns: int = Field(40, ge=0)  # 0 = no turn limit
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
     # Proceed with a model switch that answered 409 confirm_required (a busy
@@ -133,6 +134,12 @@ class CreateSessionRequest(BaseModel):
     # /api/coder/dormant) continues that particular session instead.
     resume_checkpoint_id: str | None = None
     custom_instructions: str | None = None   # extra system-prompt guidance
+    # The project's language(s) and version, "python@3.13" (comma separated for
+    # several); None or "" = detected. The CLI's --language.
+    language: str | None = None
+    # Interpreter or compiler path per language (the CLI's --toolchain). Runs
+    # the named program, so a restricted session may not set it.
+    toolchains: dict[str, str] | None = None
     # Exit-code oracle: a command the HARNESS runs before a turn that changed
     # files may finish. None + auto_verify -> the project's detected check.
     # Ignored for a restricted (scoped-key) session, which has no execution.
@@ -265,6 +272,8 @@ class ConfirmRequest(BaseModel):
     # task; "revise" (approved false) carries the note in feedback.
     verdict: Literal["approve", "autorun", "revise"] | None = None
     feedback: str = Field("", max_length=4000)
+    # A turn-limit question only: the turns to give the task, 0 for no limit.
+    extend_by: int | None = Field(None, ge=0, le=MAX_EXTEND)
 
 
 # ------------------------------------------------------------------ #
@@ -938,6 +947,24 @@ async def create_session(req: CreateSessionRequest, request: Request):
     if req.verify_max_retries is not None:
         verify_kwargs["verify_max_retries"] = req.verify_max_retries
 
+    if req.toolchains and restricted:
+        raise HTTPException(403, "A toolchain path runs that program; this key's "
+                                 "session cannot set one.")
+    for tool_path in (req.toolchains or {}).values():
+        if _is_unc_or_device_path(str(tool_path)):
+            raise HTTPException(400, "A toolchain path must be a local file, not a UNC "
+                                     "or device path.")
+    from localm.plugins.coder.project_config import ProjectConfigUnreadable
+    from localm.plugins.coder.toolchains import ToolchainError, session_context
+    try:
+        language_context = await loop.run_in_executor(
+            get_plugin_executor(),
+            lambda: session_context(cwd, req.language or (), req.toolchains,
+                                    restricted=restricted))
+    except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+        raise HTTPException(400, f"Language settings: {e}") from e
+    notes.extend(language_context.notes)
+
     # Agent construction scans the project (map build) - keep it off the loop
     session = await loop.run_in_executor(get_plugin_executor(), lambda: CoderSession(
         cwd,
@@ -955,6 +982,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
         verify=req.verify,
         auto_verify=req.auto_verify,
         backend_info=backend_info,
+        language_context=language_context,
         **verify_kwargs,
         **gen_kwargs,
     ))
@@ -1181,7 +1209,8 @@ async def session_confirm(session_id: str, req: ConfirmRequest, request: Request
     session = request.state.coder_session
     if not session.answer_confirm(req.confirm_id, req.approved,
                                   always_allow=req.always_allow,
-                                  verdict=req.verdict, feedback=req.feedback):
+                                  verdict=req.verdict, feedback=req.feedback,
+                                  extend_by=req.extend_by):
         raise HTTPException(409, "No matching pending confirmation")
     return {"status": "answered", "approved": req.approved,
             "always_allow": req.approved and req.always_allow}
@@ -2124,6 +2153,129 @@ def _load_hooks(root: Path):
         return ToolHooks.load(root)
     except ProjectConfigUnreadable as e:
         raise HTTPException(422, f"Project config could not be read: {e}") from e
+
+
+def _unrestricted_coder(request: Request) -> bool:
+    """True for a caller whose coder sessions are unrestricted (the owner, or a
+    key holding coder:full)."""
+    from localm import scopes as _S
+    from localm.inference.http_server import caller_grants as _caller_grants
+    return bool(_caller_grants(request, _S.CODER_FULL))
+
+
+@_safe_router.get("/api/coder/languages")
+async def coder_languages(request: Request, cwd: str = ""):
+    """What the coder detects for the project at *cwd* and what is installed,
+    for the setup form's language field.
+
+    ``detected``: ``[{"name", "version", "label", "source"}]``, primary first,
+    for the folder itself. ``parts``: ``[{"folder", "detected": [...]}]``,
+    the project's folders with build files of their own, each with what was
+    detected there (the same entries).
+    ``installed``: the Pythons on this machine ``[{"language", "version",
+    "path", "origin"}]``. ``suggestions``: ``name@version`` values built from
+    both. ``missing_python``: the project's Python version when none of it is
+    installed (else null) and ``install_allowed`` whether localm may download
+    one now. ``notes``: what a session would warn about. A caller whose
+    sessions are restricted gets ``{"authorized": false}``."""
+    if not _unrestricted_coder(request):
+        return {"authorized": False}
+    root = _episode_root(cwd)
+    if not root.is_dir():
+        raise HTTPException(400, f"Not a directory: {cwd}")
+
+    def _read():
+        from localm.plugins.coder.project_config import ProjectConfigUnreadable
+        from localm.plugins.coder.toolchains import (
+            ToolchainError, installed_pythons, missing_python, python_install_refusal,
+            session_context)
+        notes: list[str] = []
+        try:
+            ctx = session_context(root)
+            notes.extend(ctx.notes)
+        except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+            from localm.plugins.coder.toolchains import resolve_context
+            ctx = resolve_context(root)
+            notes.append(f"Language settings: {e}")
+        from localm.plugins.coder.langdetect import detect_languages, find_subprojects
+
+        def _entries(langs):
+            return [{"name": lang.name, "version": lang.version, "label": lang.label(),
+                     "source": lang.source} for lang in langs]
+
+        detected = _entries(detect_languages(root))
+        parts = [{"folder": folder, "detected": _entries(detect_languages(root / folder))}
+                 for folder in find_subprojects(root)]
+        pythons = [{"language": "python", "version": tool.version, "path": tool.path,
+                    "origin": tool.origin} for tool in installed_pythons(exclude=root)]
+        suggestions: list[str] = []
+        for entry in detected + [e for part in parts for e in part["detected"]]:
+            value = f"{entry['name']}@{entry['version']}" if entry["version"] else entry["name"]
+            if value not in suggestions:
+                suggestions.append(value)
+        for tool in pythons:
+            short = ".".join(tool["version"].split(".")[:2])
+            if f"python@{short}" not in suggestions:
+                suggestions.append(f"python@{short}")
+        missing = missing_python(ctx)
+        return {"authorized": True, "cwd": str(root), "detected": detected, "parts": parts,
+                "installed": pythons, "suggestions": suggestions,
+                "missing_python": missing,
+                "install_allowed": bool(missing) and python_install_refusal() is None,
+                "notes": notes}
+
+    return await _hooks_op(_read)
+
+
+class ToolchainProbeRequest(BaseModel):
+    language: str
+    path: str
+
+
+@_safe_router.post("/api/coder/languages/probe")
+async def coder_toolchain_probe(req: ToolchainProbeRequest, request: Request):
+    """The version the interpreter or compiler at *path* reports for
+    *language*: ``{"language", "path", "version"}``; 400 with the reason when
+    it cannot be used (missing, does not run, another language). Runs the
+    program, so only for a caller whose sessions are unrestricted (403)."""
+    if not _unrestricted_coder(request):
+        raise HTTPException(403, "Only an unrestricted coder session can set a toolchain.")
+    if _is_unc_or_device_path(req.path):
+        raise HTTPException(400, "The path must be a local file, not a UNC or device path.")
+
+    def _probe():
+        from localm.plugins.coder.toolchains import (ToolchainError, parse_toolchain_spec,
+                                                     probe_version)
+        try:
+            _folder, language, path = parse_toolchain_spec(f"{req.language}={req.path}")
+            version = probe_version(language, path)
+        except (ValueError, ToolchainError) as e:
+            raise HTTPException(400, str(e)) from e
+        return {"language": language, "path": path, "version": version}
+
+    return await _hooks_op(_probe)
+
+
+class PythonInstallRequest(BaseModel):
+    version: str
+
+
+@_owner_router.post("/api/coder/languages/install-python",
+                    dependencies=[_owner_only(403, "Owner only")])
+async def coder_install_python(req: PythonInstallRequest, request: Request):
+    """Install CPython *version* (``3.11``) with uv into localm's home folder,
+    on the user's request from the setup form: ``{"version", "path"}``; 400
+    with the reason when it was not installed (the network setting, no uv, a
+    uv error)."""
+    def _install():
+        from localm.plugins.coder.toolchains import ToolchainError, install_python
+        try:
+            tool = install_python(req.version.strip())
+        except ToolchainError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"version": tool.version, "path": tool.path}
+
+    return await _hooks_op(_install)
 
 
 @_safe_router.get("/api/coder/hooks")

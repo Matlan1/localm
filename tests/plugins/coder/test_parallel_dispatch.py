@@ -70,7 +70,11 @@ class FakeAgent:
         self.cwd = Path(kwargs["cwd"])
         self.name = kwargs.get("name", "child")
         self.turns = 1
+        self.cancelled = threading.Event()
         FakeAgent.seen_cwds.append(self.cwd)
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        self.cancelled.set()
 
     def run_task(self, task: str) -> str:
         hook = FakeAgent.behaviour.get(self.name)
@@ -249,6 +253,47 @@ def test_a_hung_child_is_bounded_and_reported(repo):
         time.sleep(0.2)
 
 
+def test_without_timeout_s_a_slow_child_is_waited_for(repo, monkeypatch):
+    """With no timeout_s the batch has no deadline: a child still working long
+    past the old 600 s default is waited for and its work comes back."""
+    real = time.monotonic
+    jumped = threading.Event()
+    waiter = threading.get_ident()
+    reads = []
+
+    def clock():
+        # The waiting thread's first read is the batch start; every later one
+        # is 1000 s on.
+        if threading.get_ident() != waiter:
+            return real()
+        reads.append(1)
+        return real() + (1000.0 if len(reads) > 1 else 0.0)
+
+    import types
+    monkeypatch.setattr(par, "time", types.SimpleNamespace(monotonic=clock))
+
+    def slow(agent):
+        jumped.set()
+        time.sleep(0.5)
+        (agent.cwd / "shared.txt").write_text("written by child1\n", encoding="utf-8")
+        return "slow but done"
+
+    FakeAgent.behaviour = {"child1": slow}
+    parent = DummyParent(repo)
+    res = par.tool_dispatch_parallel(repo, tasks=["slow", "fine"], _parent_agent=parent)
+    assert jumped.is_set()
+    assert "budget" not in res.output.lower() and "abandoned" not in res.output.lower()
+    assert "written by child1" in res.output and "written by child2" in res.output
+
+
+def test_timeout_s_zero_means_no_limit_and_a_negative_one_is_refused(repo):
+    parent = DummyParent(repo)
+    res = par.tool_dispatch_parallel(repo, tasks=["a"], timeout_s=0, _parent_agent=parent)
+    assert res.ok and "written by child1" in res.output
+    res = par.tool_dispatch_parallel(repo, tasks=["a"], timeout_s=-1, _parent_agent=parent)
+    assert not res.ok and "timeout_s" in res.output
+
+
 def test_two_hung_children_do_not_double_the_parents_wait(repo, monkeypatch):
     """Both children hanging still cost ONE budget, not one budget each: the
     wait shares a single deadline instead of restarting per future.
@@ -396,8 +441,8 @@ def test_interactive_parent_without_handler_reaches_its_terminal():
 
 
 def test_concurrent_children_never_prompt_at_the_same_time():
-    """Two children never prompt at the same time: one terminal, one question
-    at a time."""
+    """At a terminal two children never prompt at the same time: one
+    terminal, one question at a time."""
     overlap = []
     inside = []
     lock = threading.Lock()
@@ -411,7 +456,10 @@ def test_concurrent_children_never_prompt_at_the_same_time():
             inside.pop()
         return True
 
-    parent = DummyParent(Path("."), confirm_handler=slow_handler)
+    parent = DummyParent(Path("."))
+    parent.confirm_handler = None
+    parent._interactive = True
+    parent._confirm_tool = slow_handler
     handlers = [par._serialised_confirm_handler(parent, f"child{i}") for i in range(2)]
 
     threads = []
@@ -1018,3 +1066,27 @@ def test_a_childs_denied_calls_reach_the_parent_and_the_report(repo):
     assert folded == [("child1", [("write_file", '{"path": "a"}', "lenient")])]
     assert "DENIED: 1 tool call was denied and did not run" in res.output
     assert "write_file: the call was not written in the <tool_call> format" in res.output
+
+
+def test_ctrl_c_stops_the_running_children_and_leaves_their_worktrees(repo, monkeypatch):
+    started, stopped = threading.Event(), threading.Event()
+
+    def hang(agent):
+        started.set()
+        if agent.cancelled.wait(30):
+            stopped.set()
+        return "stopped"
+
+    FakeAgent.behaviour = {"child1": hang}
+
+    def interrupted_wait(fut, deadline):
+        assert started.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(par, "_wait_in_slices", interrupted_wait)
+    with pytest.raises(KeyboardInterrupt):
+        par.tool_dispatch_parallel(repo, tasks=[{"name": "child1", "task": "hang"}],
+                                   _parent_agent=DummyParent(repo))
+    assert stopped.wait(10), "Ctrl+C left the child running"
+    assert len(git_list_child_worktrees(repo)) == 1, \
+        "the worktree of a child that was still running was removed under it"

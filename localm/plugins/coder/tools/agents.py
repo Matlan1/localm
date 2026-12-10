@@ -178,7 +178,18 @@ def inherited_child_kwargs(
         role=role,
         verify_cmd=verify_cmd,
         patch_mode=getattr(parent, "patch_mode", False) is True,
+        language_context=_child_language_context(parent, cwd),
     )
+
+
+def _child_language_context(parent: Any, cwd: Path):
+    """The parent's language settings and toolchains for a child in *cwd*, or
+    None when the parent has none (the child then resolves its own)."""
+    ctx = getattr(parent, "language_context", None)
+    if ctx is None:
+        return None
+    from ..toolchains import for_child
+    return for_child(ctx, cwd, bool(getattr(parent, "restricted", False)))
 
 
 def patch_mode_refusal(parent: Any, tool: str) -> Optional[ToolResult]:
@@ -254,6 +265,23 @@ def model_fallback_detail(model: Any, exc: BaseException) -> str:
             "ran on the parent's model instead")
 
 
+def child_turns_refusal(max_turns: Any, tool: str) -> Optional[ToolResult]:
+    """The error for a sub-agent turn limit that is not a whole number of 1 or
+    more (an ``int``, a float with no fraction, or a string of either; see
+    ``turn_limit.validate_max_turns``), or None. A sub-agent always has a turn
+    limit."""
+    from ..turn_limit import validate_max_turns
+    try:
+        n = validate_max_turns(max_turns)
+    except ValueError:
+        n = 0
+    if n < 1:
+        return ToolResult.error(
+            f"{tool}: max_turns must be a whole number of 1 or more, got "
+            f"{max_turns!r}. A sub-agent always has a turn limit.")
+    return None
+
+
 def _prepare_child(
     cwd: Path,
     task: str,
@@ -290,6 +318,9 @@ def _prepare_child(
     check twice for no gain.
     """
     refusal = patch_mode_refusal(parent, tool)
+    if refusal is not None:
+        return None, refusal
+    refusal = child_turns_refusal(max_turns, tool)
     if refusal is not None:
         return None, refusal
 
@@ -640,7 +671,8 @@ def tool_spawn_agent_background(
     if _parent_agent is None:
         return ToolResult.error(
             "spawn_agent_background requires a running parent agent")
-    refusal = patch_mode_refusal(_parent_agent, "spawn_agent_background")
+    refusal = (patch_mode_refusal(_parent_agent, "spawn_agent_background")
+               or child_turns_refusal(max_turns, "spawn_agent_background"))
     if refusal is not None:
         return refusal
 

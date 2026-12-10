@@ -39,7 +39,7 @@ def estimate_task(agent, task: str) -> dict:
         {"role": "system", "content": agent._system_prompt},
         {"role": "user", "content": estimate_prompt(task)},
     ]
-    response = agent.backend.chat(messages, **agent.gen_kwargs)
+    response = agent.backend.chat(messages, **agent._call_gen_kwargs())
     usage = getattr(agent.backend, "last_usage", {}) or {}
     return {
         "estimate": response,

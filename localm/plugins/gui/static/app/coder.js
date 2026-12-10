@@ -7,6 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
+import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
@@ -473,6 +474,7 @@ export function showCoderUI(hasSession) {
     renderSessionSelect();
     refreshResumable();   // reveal "Continue last session" if the cwd has one (CODER-2)
     refreshDormant();     // and list past sessions across every remembered project
+    refreshLanguages();   // and what the folder's language and toolchain are
   }
   $("setup-cancel").style.display =
     !hasSession && coder.sessions.size > 0 ? "" : "none";
@@ -703,7 +705,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /\[(?:max_turns=\d+ reached|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
+  /\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -856,13 +858,23 @@ export function buildToolCard(ev) {
 /** Mark a confirm card as resolved. Idempotent - fed both by the local
  *  button click and by the confirm_resolved event from the server (which is
  *  also what replay sends for already-answered confirmations). */
-export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict) {
+export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, extendBy) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
   entry.card.classList.add("answered");
   tickCoderBusyIndicator();
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
+  if (entry.turnLimit) {
+    let text = t("coder.turnLimit.stopped");
+    if (timedOut) text = t("coder.turnLimit.timedOut");
+    else if (approved) {
+      text = extendBy === 0 ? t("coder.turnLimit.unlimited")
+        : t("coder.turnLimit.extended", { turns: extendBy });
+    }
+    entry.title.appendChild(document.createTextNode(text));
+    return;
+  }
   if (entry.plan) {
     let key = "coder.plan.revised";
     if (timedOut) key = "coder.plan.timedOut";
@@ -940,8 +952,62 @@ export function buildPlanCard(s, ev) {
   return card;
 }
 
+/** The card for a task at its turn limit: give it more turns (a number, 0
+ *  for no limit) or stop it. Answers through the same /confirm route as every
+ *  other card: approved with extend_by, or rejected to stop. */
+export function buildTurnLimitCard(s, ev) {
+  const args = ev.args || {};
+  const card = el("div", "confirm-card turn-limit-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title", t("coder.turnLimit.cardTitle"));
+  inner.appendChild(title);
+  inner.appendChild(el("div", "turn-limit-body",
+    t("coder.turnLimit.body", { turns: args.turns, max_turns: args.max_turns })));
+  const buttons = el("div", "buttons turn-limit-actions");
+  const label = el("label", "turn-limit-label", t("coder.turnLimit.moreLabel"));
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.max = "100000";
+  input.step = "1";
+  input.className = "turn-limit-input";
+  input.value = String(Number.isInteger(args.extend_by) ? args.extend_by : 40);
+  label.appendChild(input);
+  const extend = el("button", "btn-primary", t("coder.turnLimit.extendBtn"));
+  const unlimited = el("button", "btn-secondary", t("coder.turnLimit.unlimitedBtn"));
+  const stop = el("button", "btn-secondary", t("coder.turnLimit.stopBtn"));
+  const all = [extend, unlimited, stop, input];
+  const answer = async (approved, extendBy) => {
+    for (const b of all) b.disabled = true;
+    const payload = approved ? { approved, extend_by: extendBy } : { approved };
+    const ok = await postConfirmAnswer(s, ev.confirm_id, payload);
+    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, null, extendBy);
+    else for (const b of all) b.disabled = false;
+  };
+  extend.onclick = () => {
+    const raw = String(input.value).trim();
+    const n = Number(raw);
+    if (raw === "" || !Number.isInteger(n) || n < 0 || n > 100000) {
+      toast(t("coder.turnLimit.badNumber"), true);
+      return;
+    }
+    answer(true, n);
+  };
+  unlimited.onclick = () => answer(true, 0);
+  stop.onclick = () => answer(false);
+  buttons.appendChild(label);
+  buttons.appendChild(extend);
+  buttons.appendChild(unlimited);
+  buttons.appendChild(stop);
+  inner.appendChild(buttons);
+  card.appendChild(inner);
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, turnLimit: true, at: Date.now() });
+  return card;
+}
+
 export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
+  if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
   const card = el("div", "confirm-card");
   const inner = el("div", "inner");
   const title = el("div", "title");
@@ -1129,7 +1195,7 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "confirm_resolved": {
-      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict);
+      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict, ev.extend_by);
       break;
     }
     case "job_port": {
@@ -1593,6 +1659,7 @@ export async function startCoderSession(opts = {}) {
       // for the plain "continue last session" button, which still means "the
       // most recent here".
       resume_checkpoint_id: opts.checkpointId || null,
+      ...languageRequestFields(),
     };
     // Blank = the server's own default (sessions.py), matching temperature two
     // lines below - a hardcoded "|| 40" here duplicated that default instead
@@ -1742,11 +1809,15 @@ export async function refreshResumable() {
   } catch { btn.style.display = "none"; }
 }
 
-export async function reattachSessions() {
+/** Register the coder sessions /api/coder/sessions lists and open the newest
+ *  when none is active. *isCurrent* is checked after each read; once it returns
+ *  false nothing is registered. */
+export async function reattachSessions(isCurrent = () => true) {
   try {
     const r = await fetch("/api/coder/sessions", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     _deferRebalance = true;
     try {
       for (const info of data.sessions) {
@@ -2028,8 +2099,11 @@ $("setup-start").onclick = () => startCoderSession();
 export let _resumeProbeTimer = null;
 $("setup-cwd").addEventListener("input", () => {
   clearTimeout(_resumeProbeTimer);
-  _resumeProbeTimer = setTimeout(() => { refreshResumable(); refreshDormant(); }, 350);
+  _resumeProbeTimer = setTimeout(() => {
+    refreshResumable(); refreshDormant(); refreshLanguages();
+  }, 350);
 });
+initCoderLanguages();
 $("setup-cancel").onclick = () => {
   // Return to the session we left (or any remaining one) without starting
   const id = coder.sessions.has(coder.lastActiveId)
@@ -2052,6 +2126,7 @@ $("setup-browse").onclick = async () => {
     lsSetScoped("localm.coderCwd", dir);
     refreshResumable();   // setting .value does not fire 'input' (CODER-2)
     refreshDormant();
+    refreshLanguages();
   }
 };
 $("coder-send").onclick = sendCoderTask;
