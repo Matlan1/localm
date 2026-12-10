@@ -90,13 +90,25 @@ plus localm request extras:
 
 | Field | Notes |
 |---|---|
-| `top_k`, `repeat_penalty`, `min_p` | extra sampling controls; `min_p` (0 to 1) drops tokens less likely than `min_p` times the most likely one |
+| `top_k`, `repeat_penalty`, `min_p` | extra sampling controls; `min_p` (0 to 1) drops tokens less likely than `min_p` times the most likely one. With no `repeat_penalty` a request uses the Repeat penalty setting (`repeat_penalty`, 1.1 by default), except a coding request, which uses the Coding repeat penalty setting (`coding_repeat_penalty`, 1.0 by default): any request with `tools` and a `tool_choice` other than `"none"`, from any client (chat clients included), or one answered by a code model (a name with `coder`, such as `*-Coder-*`, `deepseek-coder` or `starcoder`, or `codellama`, `codestral`, `devstral`, `codegemma`, `*-code-*`). A `repeat_penalty` the request sends is always used. Also on `POST /v1/completions` (by the model) and the Ollama, Anthropic and Responses routes. |
 | `seed` | the sampling seed: the same seed repeats the same random choices (see [Behaviour notes](#behaviour-notes) for why a reply can still differ) |
 | `stop` | A string or a list of up to 16 strings (each up to 1024 characters). The reply is cut before the first match, the generation ends there, and `finish_reason` is `stop`. A stop sequence inside a model's `<think>` block is not applied. Also accepted by `POST /v1/completions`. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools; see [Tool calling](#tool-calling). |
 | `grammar`, `grammar_lazy`, `grammar_triggers` | GBNF grammar constraining the output (local models); a lazy grammar stays unconstrained until a trigger pattern appears, and requires `grammar_triggers` |
 | `cache_prompt` | Default `true`. `false` computes the reply with nothing kept from earlier requests: a GGUF model empties its KV cache and processes the whole prompt, and the reply runs on its own, after the replies already running (it streams `waiting` until then). The same request then gets the same reply whatever came before it or runs beside it, unless speculative drafting is on or the model's context window had to grow (or move its cache to system RAM) in between. Only `true` or `false` is accepted (a string or a number is a 422; a 400 on `/v1/messages` and `/v1/responses`). Also accepted by `POST /v1/completions`, `POST /v1/messages` and `POST /v1/responses`. Other backends keep no prompt cache and accept it with no effect. |
 | `chat_template_kwargs` | `{"enable_thinking": false}` asks a reasoning model that uses `<think>` blocks or the harmony format (gpt-oss) to answer without reasoning. Only `enable_thinking` is applied and must be a boolean (otherwise 422); other keys are accepted and ignored. A model with none of these conventions is unaffected. |
+
+A reply generated without the grammar its request asked for carries
+`localm_grammar: "dropped"` at the top level of the response object, or of the
+finish chunk when streamed; its `finish_reason` is the usual one. This happens
+when a GGUF model's grammar sampler fails at the start of a lazy grammar
+(`grammar_lazy`, or `tools` with `tool_choice` `auto`): the reply is generated
+again without the grammar, and later grammar requests to that model are refused
+until localm restarts. It also happens for `tools` with `tool_choice` `auto` on a
+model whose backend cannot apply grammars. A reply whose grammar was applied, or
+that asked for none, has no `localm_grammar` field, so an absent field means the
+grammar held. A forced grammar that fails (`grammar` without `grammar_lazy`,
+`response_format`, `required` or a named function) fails its reply instead.
 
 While a streaming reply is being prepared, localm reports what it is doing in
 chunks whose `delta` carries `status` (English text) and `status_code` (a
@@ -118,8 +130,12 @@ models), `loading_routed` (capability routing loads another model for this reque
 current one lacks what it needs; its delta also carries `status_args` with `model`, the model being
 loaded, `current`, the model that lacks it, and `needs`, what it lacks in words),
 `load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
-carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all) and
-`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted). A streaming request that is compacted
+carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all),
+`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted),
+`kv_in_ram` (the KV cache of a context of `status_args` `tokens` tokens is kept in system RAM, so replies run slower),
+`moving_experts` and `moving_experts_timed` (a Mixture-of-Experts model reloads with the routed experts of `layers` more layers in system RAM so the KV cache of a `tokens`-token context stays in VRAM; the timed form also carries `seconds`, how long the model's last load took),
+`kv_in_ram_moe_set` (a configured `n_cpu_moe` leaves no room, so the KV cache of a `tokens`-token context goes to system RAM) and
+`evicted_reload` and `evicted_reload_timed` (Windows moved `mib` MB of the model's GPU memory to system RAM and the model reloads to bring it back; the timed form also carries `seconds`). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
 `finish_reason: "error"` instead of an HTTP 413.
@@ -421,7 +437,7 @@ with an installed model that has it when it does not. **A model you named is
 never swapped out from under you** - naming one pins it, gap or no gap, unless
 you also send `"pin_model": false`.
 
-Four localm extensions on the request body steer this:
+Five localm extensions on the request body steer this:
 
 | Field | Meaning |
 |---|---|
@@ -429,6 +445,7 @@ Four localm extensions on the request body steer this:
 | `required_capabilities` | Capabilities the answering model must have, any of `vision`, `audio_input`, `tool_use`, `reasoning`. Vision, audio input and context length never need listing: an image part, an audio part and the prompt's size already say so. |
 | `min_context` | Tokens the answering model's trained context window must hold. The larger of this and what the prompt's own size implies applies. |
 | `model_autoswitch` | One of `off`, `image`, `ask`, `loaded`, `auto`, `eager`: the autoswitch mode this one request is routed under, in place of the `model_autoswitch` setting. Unset: the setting applies. A pinned request is never moved whatever the mode. |
+| `route_without_asking` | `true`: when the model routing would use needs your yes first (loading it unloads a model you chose, it would run on the CPU only or read its weights from disk, or its fit cannot be measured), it answers without asking, loaded under the `unload_for_room` setting. Meant for a client with nobody to ask, such as a background job. The model you chose stays the one an unnamed request resolves to. Ignored for a pinned request. |
 
 Only installed chat models whose file is present are candidates (never an
 embedding, diffusion, VAE, LoRA or projector entry), a candidate is only
@@ -461,8 +478,12 @@ missing something the request needed - the response also carries an
 model that has not been inspected yet); `unmet` lists what the model that
 answered still lacks because no installed model could provide it, or none
 could be loaded, in which case `load_errors` says why. A pinned request
-reports its gaps with `"pinned": true` and an empty `unmet`. The header is
-omitted entirely when nothing needs explaining.
+reports its gaps with `"pinned": true` and an empty `unmet`. When a capable
+model needs your yes first, the request keeps its model and the header names
+the other one in `suggested`, with `ask_reason` saying why; with
+`route_without_asking` that model answers and the header carries
+`"accepted": true` with the same `ask_reason`. The header is omitted entirely
+when nothing needs explaining.
 
 A request that resolves to a model with an accepted peer route (see
 [Using a model another instance has loaded](#using-a-model-another-instance-has-loaded))
@@ -550,7 +571,8 @@ log and transcript as the session mode says, and chat plugins' `stream` and
 `top_k`, `repeat_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy` and
 `grammar_triggers`) and `cache_prompt`; `tools`, `response_format`,
 `chat_template_kwargs` and the routing fields are chat-only and are ignored
-here. Its usage block is narrower than chat's - see the table above.
+here. A reply generated without its grammar carries `localm_grammar: "dropped"`
+as on chat. Its usage block is narrower than chat's - see the table above.
 `prompt` is one string, or a list holding exactly one string. `echo: true`
 starts the reply text with the prompt, once. `presence_penalty`, `frequency_penalty`,
 `min_p` and `stream_options` work as on chat. `logprobs` (0 to 20) returns the
@@ -633,7 +655,7 @@ tool calling, structured output and the response headers work the same way.
 | `include` | `reasoning.encrypted_content` and the built-in tool entries (`file_search_call.results`, `web_search_call.results`, `web_search_call.action.sources`, `message.input_image.image_url`, `computer_call_output.output.image_url`, `code_interpreter_call.outputs`) are accepted with no effect; a reasoning item carries no encrypted content. `message.output_text.logprobs` returns the log probabilities of the reply's text (see `top_logprobs` below). Any other value is a 400. |
 | `truncation` | `auto` or `disabled`; either way an over-long conversation is compacted as on chat. |
 | `metadata`, `user`, `prompt_cache_key`, `safety_identifier`, `service_tier`, `max_tool_calls` | Accepted; `metadata` is echoed, the rest have no effect. |
-| localm chat fields | `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`. Other unknown fields have no effect and are named in the debug log. |
+| localm chat fields | `top_k`, `min_p`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `seed`, `stop`, `grammar` (with `grammar_lazy`, `grammar_triggers`), `required_capabilities`, `pin_model`, `min_context`, `chat_template_kwargs` and `cache_prompt` (for example through an SDK's `extra_body`) are applied as on `/v1/chat/completions`; a reply generated without its grammar carries `localm_grammar: "dropped"` on the Response object (streamed, on the one in `response.completed` or `response.incomplete`). Other unknown fields have no effect and are named in the debug log. |
 | `top_logprobs` | 0 to 20, anything else is a 400. With `include: ["message.output_text.logprobs"]`, each token of the reply's text comes with that many of the most likely alternatives in the `output_text` part's `logprobs` (and, streamed, in each `response.output_text.delta` event, holding the entries the chat stream sent with that piece of text, so a token split across two deltas comes with the first, and in the `response.output_text.done` event, which carries all of them), in the shape of [Log probabilities](#log-probabilities): `token`, `logprob`, `bytes`, `top_logprobs`. Without the `include` it has no effect and `logprobs` stays `[]`. The rules and limits are the chat route's: a GGUF model reports them, and a model that cannot (or a streamed request while a plugin rewrites the stream) is a 400 naming the model; a reply a chat plugin rewrote comes back with `logprobs: []`. |
 | `background`, `conversation`, `prompt`, `text.verbosity` other than `medium` | A 400 naming the field. |
 
@@ -1010,7 +1032,7 @@ Read and update `<data dir>/config.json`. PATCH accepts only known keys and
 persists immediately; engine values (context sizes, GPU layers) apply on the
 next model load. These settings widen a trust boundary and are hidden from, and refused for, a
 non-owner `config:write` key - only an `admin`-scoped key or the open-mode
-owner may read or change them: `allow_network_drives`, `allowed_hosts`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
+owner may read or change them: `allow_network_drives`, `allowed_hosts`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `credential_redirects`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
 
 Two further keys, `plugins` and `plugins_enabled`, are plugin STATE rather than
 settings: this endpoint cannot validate what is inside them, and their own write
@@ -1030,8 +1052,12 @@ or the server's `LOCALM_NET_MODE` when set), `net_mode_from_env` (true when
 `LOCALM_NET_MODE` sets it), `effective_ctx_max`, `effective_ctx_model`,
 `effective_ctx_model_key`, `instance_id`, `instance_port`, `tool_format` (the
 tool-call format the loaded model's chat template teaches: `qwen3_coder_xml`
-for templates with `<tool_call>`, `<function=` and `<parameter=` calls, else
-`json`; `null` when no model is loaded) and `chat_template_reasoning` (whether
+for templates with `<tool_call>`, `<function=` and `<parameter=` calls,
+`harmony` for templates that address a call to its recipient on the commentary
+channel (gpt-oss), `llama3_json` for templates that write a call as the whole
+assistant message, a JSON object with `"parameters"`, and a tool result under
+the `ipython` role (Llama 3.1, 3.2, 3.3), `kimi_k2` for templates that write
+the calls of a message in a tool-call section (Kimi K2, Kimi-Linear), else `json`; `null` when no model is loaded) and `chat_template_reasoning` (whether
 that template has a reasoning block; `null` when it cannot tell).
 PATCH ignores those twelve (and `warnings`), so a client can send back what it read, and returns
 the full merged config; a non-owner caller gets neither the owner-only keys nor
@@ -1208,6 +1234,16 @@ Takes `{"kind": "feedback" | "suggestion", "text": ...}`. It saves the text with
 the localm version, and nothing else, as `<kind>-<stamp>.md` and never files it
 anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
 scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
+
+With `"edited": true`, `text` is the whole text edited on review, saved as it is
+with its closing note, and the response adds `text_changed`, true when a secret
+or a path was removed from it (review it again before sending). An edited text
+may name the draft it replaces, `"replaces": {"filename": ..., "sha256": ...}`
+(a saved file of the same kind and the `report_sha256` it was shown with): once
+the edit is saved that draft is deleted, so text edited out of it does not stay
+on disk. The response then carries `replaced`, and `replace_error` with the
+reason when the draft was left in place (another kind, a changed text, or a
+file that could not be deleted). A `replaces` that is not an object is a `400`.
 
 ### `POST /api/bug-report/send`
 
@@ -1511,6 +1547,30 @@ from `GET`, and 404 from the other two.
 | `GET /api/coder/hooks?cwd=<folder>` | The hooks and MCP servers of the project config nearest `cwd`. Returns `{"configured": false, "cwd", "warnings"}` when there are none, otherwise `{"configured": true, "cwd", "config_path", "trusted", "digest", "warnings", "hooks": [{"event", "index", "label", "matcher", "command", "timeout", "error"}], "mcp_servers": [{"name", "argv", "env", "trusted_calls", "line"}]}`. 422 when the project config cannot be read. |
 | `POST /api/coder/hooks/trust` | Trust and remember them. Body `{"cwd", "digest"}`, where `digest` is the one `GET` returned. 409 when they changed since they were shown, 404 when none are configured. Returns `{"trusted": true, "digest"}`. |
 | `POST /api/coder/hooks/forget` | Withdraw the remembered trust. Body `{"cwd"}`. Returns `{"forgotten": ...}`; 404 when no project config is found. |
+
+### `/api/coder/jobs` (coder plugin)
+
+The background shell jobs the coder started in this server. Every route needs
+the owner key or a key with `coder:full`; a non-owner key sees and acts on only
+the jobs it started and the jobs of its own sessions (404 for any other). A job
+belongs to a run (`owner`); when the run ends its jobs stop unless the user
+chose to keep one, and a kept job still stops when the server stops. A job
+record is `{"id", "kind", "label", "state", "pid", "owner", "run_label", "cwd",
+"disposition", "ports": [{"port", "host", "url", "proven"}], "started_at",
+"finished_at", "elapsed", "result", "error", "warnings"}`. `proven` is false
+for a port read from the job's output and answered on loopback, which another
+program may hold.
+
+| Route | Purpose |
+|---|---|
+| `POST /api/coder/jobs` | Start a job. Body `{"argv", "cwd", "env", "owner", "run_label", "label", "disposition"}`: `argv` is an argument list or a Windows shell command line, `cwd` an absolute folder, `env` the job's environment (never logged), `label` the command as written, `disposition` `"with_run"` (default) or `"keep"`. When the run already runs the same command in the same folder, that job is returned with `"duplicate": true` and nothing starts; a new copy of a command the run had kept is kept too (`"inherited_keep": true`). 409 at the per-run or per-server job limit (the `coder_background_jobs_per_run` and `coder_background_jobs_per_server` settings), naming the running jobs; 400 when it cannot start. |
+| `GET /api/coder/jobs` | The jobs, oldest first. `?owner=` narrows to one run. A job whose record cannot be read is listed with `"state": "unreadable"`; the cause goes to the server's log. |
+| `DELETE /api/coder/jobs` | Take the jobs that have ended out of the list (a non-owner key: its own). Running jobs stay. Returns `{"cleared": [ids]}`. |
+| `GET /api/coder/jobs/lease?owner=<run>` | An event stream that holds the run open, with a keepalive comment every 15 s. When the last stream of a run closes and none opens within 10 s, the run's jobs that are not kept stop. |
+| `POST /api/coder/jobs/release` | The run ended. Body `{"owner"}`. Stops its jobs that are not kept and returns `{"stopped": [{"id", "outcome"}]}`. |
+| `GET /api/coder/jobs/{id}` | One job, its ports sampled now (for at most 5 s; past that the last sample's ports, with `"ports_stale": true`). `?output_chars=N` adds the last N characters of `stdout` and `stderr`. |
+| `POST /api/coder/jobs/{id}/disposition` | Body `{"disposition": "keep"}` keeps the job until the server stops; `"with_run"` lets it stop with its run. An optional `"scope"` (`"job"`, the default; `"session"`, for the later jobs of the coder session that holds the job; `"project"`, for every later job in the job's folder, stored in `coder-job-choices.json`) says how far the answer reaches. The answer carries `answer: {scope, remembered, note}`; `note` says why a session or project answer was not remembered, and the job itself is answered either way. |
+| `POST /api/coder/jobs/{id}/stop` | Stop the job and its process tree. Returns the record plus `outcome` and `answer`. An optional body `{"scope": "session" or "project"}` remembers the stop for the later jobs of the session or project, as on the disposition route. |
 
 ## Client example
 

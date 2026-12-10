@@ -115,7 +115,8 @@ def tool_search_tools(cwd: Path, query: str | None = None, _session=None,
     if callable(activate):
         activate(names)
 
-    blocks = [tool_doc_block(n, cands[n]) for n in names]
+    fmt = getattr(_session, "tool_format", None)
+    blocks = [tool_doc_block(n, cands[n], fmt) for n in names]
     out = (f"Full usage of {len(names)} tool(s); call them like any other tool:\n\n"
            + "\n\n".join(blocks))
     if missing:

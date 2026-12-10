@@ -31,6 +31,10 @@ from localm.native_stdio import CapturedNativeStdio as _CapturedStdio  # noqa: F
 from localm.native_stdio import capture_native_stdio as _capture_stdio  # noqa: F401
 from localm.inference import pretokenizer_guard
 from localm.inference.backends.base import PerThread
+# Stop strings supplement llama_vocab_is_eog(); one definition for every backend.
+from localm.inference.backends.base import STOP_STRINGS as _STOP_STRINGS
+from localm.inference.backends.base import filtered_stream as _filtered_stream
+from localm.inference.backends.base import model_stop_strings, split_stop_strings
 from localm.kv_cache import (
     apply_kv_cache_type, context_refused_note, ggml_type_id, kv_bytes_for_type,
     refusal_status,
@@ -516,62 +520,6 @@ class _Tokenizer:
         return api.llama_vocab_is_eog(self._vocab, token)
 
 
-# Stop strings supplement llama_vocab_is_eog(): some models don't register their
-# end-of-turn token in the vocab EOG list, so we also check each token's text.
-_STOP_STRINGS: frozenset = frozenset({
-    "<|im_end|>",       # ChatML  (Mistral, Qwen, etc.)
-    "<end_of_turn>",    # Gemma 1-3
-    "<turn|>",          # Gemma 4
-    "<|eot_id|>",       # Llama 3
-    "</s>",             # LLaMA 1/2
-    "<|endoftext|>",    # GPT-2 / StarCoder
-    "[/INST]",          # Mistral v1 instruct
-    "<|end|>",          # Phi
-    "<|role_end|>",     # Ling / LLaDA-MoE
-})
-
-# A harmony (gpt-oss) vocabulary ends a reply with these end-of-generation
-# tokens; "<|end|>" there ends one message of a reply, not the reply.
-_HARMONY_EOG_TEXTS = ("<|return|>", "<|call|>")
-
-
-def model_stop_strings(tokenizer) -> frozenset:
-    """The stop strings for the model behind *tokenizer*: ``_STOP_STRINGS``
-    without "<|end|>" when every ``_HARMONY_EOG_TEXTS`` entry tokenizes to a
-    single end-of-generation token. Never raises; a tokenizer error keeps
-    ``_STOP_STRINGS``."""
-    try:
-        for text in _HARMONY_EOG_TEXTS:
-            ids = tokenizer.encode(text, add_bos=False)
-            if len(ids) != 1 or not tokenizer.is_eog(ids[0]):
-                return _STOP_STRINGS
-    except Exception:
-        return _STOP_STRINGS
-    return _STOP_STRINGS - {"<|end|>"}
-
-
-def split_stop_strings(tokenizer, stops: frozenset,
-                       template: Optional[str]) -> tuple[frozenset, frozenset]:
-    """``(stop_token_ids, text_stops)`` for a model: each entry of *stops*
-    that tokenises (control tokens parsed) to exactly one token is matched as
-    that token id; one that does not stays a text stop only when *template*
-    (the model's chat template) contains it, or when *template* is None.
-    Never raises; a tokenizer error keeps every entry of *stops* as text.
-    See test_a_marker_written_as_prose_does_not_end_the_reply."""
-    ids: set = set()
-    text: set = set()
-    try:
-        for s in stops:
-            enc = tokenizer.encode(s, add_bos=False)
-            if len(enc) == 1:
-                ids.add(enc[0])
-            elif template is None or s in template:
-                text.add(s)
-    except Exception:
-        return frozenset(), frozenset(stops)
-    return frozenset(ids), frozenset(text)
-
-
 def _until_stop_token(tokens: Iterator[int], stop_ids: frozenset) -> Iterator[int]:
     """*tokens* up to, not including, the first id in *stop_ids*."""
     for t in tokens:
@@ -850,52 +798,6 @@ def _utf8_pieces(token_bytes: Iterator[bytes]) -> Iterator[str]:
         yield tail
 
 
-# Streaming stop-string filter: an end-of-turn marker like <|im_end|> is often
-# spread across multiple tokens ('<','|','im','_','end','|>'), so a per-token
-# check can never catch it; we filter the accumulated text stream instead.
-
-_MAX_STOP_LEN: int = max(len(s) for s in _STOP_STRINGS)
-
-
-def _filtered_stream(pieces: Iterator[str],
-                     stops: frozenset = _STOP_STRINGS) -> Iterator[str]:
-    """
-    Pass text pieces through, halting the stream the moment any entry of
-    *stops* (default ``_STOP_STRINGS``) appears in the accumulated output.
-
-    We buffer the last ``_MAX_STOP_LEN - 1`` characters because a stop string
-    may straddle two consecutive pieces.  The safe prefix is yielded immediately;
-    the buffer is held back and only flushed if no stop string materialises.
-    """
-    buf = ""
-    hold = _MAX_STOP_LEN - 1   # max chars that could be a partial stop prefix
-
-    for piece in pieces:
-        buf += piece
-
-        # Check for any complete stop string in the buffer
-        stop_idx = -1
-        for stop in stops:
-            idx = buf.find(stop)
-            if idx != -1 and (stop_idx == -1 or idx < stop_idx):
-                stop_idx = idx
-
-        if stop_idx != -1:
-            if stop_idx > 0:
-                yield buf[:stop_idx]
-            return  # discard the stop string and everything after
-
-        # Yield the part of the buffer that can't be a stop-string prefix
-        safe = max(0, len(buf) - hold)
-        if safe > 0:
-            yield buf[:safe]
-            buf = buf[safe:]
-
-    # Stream ended without a stop string - flush remaining buffer
-    if buf:
-        yield buf
-
-
 # Internal-marker scrubbing: some finetunes emit training-format control markers
 # as plain text - harmony channel tags (<|channel|>analysis ... <|message|>), the
 # Gemma 4 turn/tool dialect (<|turn>model ... <turn|>, <|tool_call> ... <tool_call|>,
@@ -1147,13 +1049,17 @@ def _build_sampler(
     grammar_triggers: Optional[list[str]] = None,
     penalty_freq: float = 0.0,
     penalty_present: float = 0.0,
-) -> ctypes.c_void_p:
+) -> Any:
     """
     Construct a sampler chain:
-        [grammar] → [penalties] → top_k → top_p → min_p → temperature → dist
+        [penalties] → top_k → top_p → min_p → temperature → dist
 
-    The optional grammar sampler sits first so it masks invalid tokens before
-    any scoring or sampling stage sees them.  The penalties stage is added when
+    With *grammar* the result is a :class:`_GrammarSampler` holding that chain
+    and the grammar sampler beside it; without one it is the bare chain. Sample
+    either with :func:`_sample_token` and free it with :func:`_free_sampler`.
+    On a runtime without :func:`_api.has_rejection_sampling` the grammar sampler
+    is the chain's first stage instead and the bare chain is returned.
+    The penalties stage is added when
     ``repeat_penalty != 1.0`` or *penalty_freq* / *penalty_present* is non-zero
     and the DLL exports it - without it models prone to looping repeat the same
     marker lines until max_tokens. All three penalties look at the last 64
@@ -1210,7 +1116,6 @@ def _build_sampler(
             if gsampler is None:
                 api.llama_sampler_free(chain)
                 raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
-            api.llama_sampler_chain_add(chain, gsampler)
         else:
             # REFUSE, do not drop. Dropping the grammar here would answer the
             # request with a normal 200 of unconstrained text that the caller had
@@ -1247,7 +1152,21 @@ def _build_sampler(
         if gsampler is None:
             api.llama_sampler_free(chain)
             raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
+    else:
+        gsampler = None
+    beside = gsampler is not None and api.has_rejection_sampling()
+    if gsampler is not None and not beside:
+        from localm.debuglog import logger
+        logger.info("sampler: this llama build lacks %s; the grammar masks every "
+                    "candidate token at each step",
+                    ", ".join(api._REJECTION_SAMPLING_SYMBOLS))
         api.llama_sampler_chain_add(chain, gsampler)
+
+    def _refuse(exc: Exception) -> Exception:
+        api.llama_sampler_free(chain)
+        if beside and gsampler is not None:
+            api.llama_sampler_free(gsampler)
+        return exc
 
     # Repetition penalty applies to greedy and stochastic sampling alike.
     # Newer builds take the vocabulary size as a leading argument; _api dispatches
@@ -1257,14 +1176,12 @@ def _build_sampler(
     openai_active = penalty_freq != 0.0 or penalty_present != 0.0
     if (repeat_active or openai_active) and not api.has_penalties_sampler():
         if openai_active:
-            api.llama_sampler_free(chain)
-            raise UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG)
+            raise _refuse(UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG))
     elif repeat_active or openai_active:
         n_vocab = api.llama_vocab_n_tokens(vocab) if vocab else 0
         if not n_vocab and api.penalties_needs_n_vocab():
             if openai_active:
-                api.llama_sampler_free(chain)
-                raise UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG)
+                raise _refuse(UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG))
             from localm.debuglog import logger
             logger.warning(
                 "skipping the repetition-penalty sampler: this llama build "
@@ -1286,7 +1203,100 @@ def _build_sampler(
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_temp(temperature))
         api.llama_sampler_chain_add(chain, api.llama_sampler_init_dist(seed))
 
+    if beside:
+        return _GrammarSampler(chain, gsampler)
     return chain
+
+
+class _GrammarSampler:
+    """A sampler chain with a grammar sampler kept beside it, sampled the way
+    llama.cpp's own server samples a grammar request: the chain picks a token
+    from the unmasked logits, the grammar checks that one token, and only a
+    token the grammar refuses makes the grammar mask the whole vocabulary
+    before the chain picks again from the same logits row.
+
+    A lazy grammar that has not triggered accepts every token, as it does as a
+    chain stage. Every returned token was accepted once by the chain and once
+    by the grammar; a refused token reaches neither (the chain resumes from a
+    clone taken before the pick). Owns both native samplers; free with
+    :meth:`free`. Not thread-safe."""
+
+    __slots__ = ("chain", "grammar", "_one", "_arr")
+
+    def __init__(self, chain: Any, grammar: Any) -> None:
+        from ._structs import LlamaTokenData, LlamaTokenDataArray
+        self.chain = chain
+        self.grammar = grammar
+        self._one = LlamaTokenData()
+        self._arr = LlamaTokenDataArray()
+
+    def allows(self, token: int) -> bool:
+        """Whether the grammar, in its current state, admits *token* next."""
+        one, arr = self._one, self._arr
+        one.id, one.logit, one.p = token, 1.0, 0.0
+        arr.data = ctypes.pointer(one)
+        arr.size, arr.selected, arr.sorted = 1, -1, False
+        api.llama_sampler_apply(self.grammar, ctypes.byref(arr))
+        return one.logit != float("-inf")
+
+    def sample(self, ctx: Any, idx: int) -> int:
+        """Sample and accept the next token from logits row *idx* of *ctx*.
+        Raises what the native calls raise (OSError for a native fault)."""
+        before = api.llama_sampler_clone(self.chain)
+        try:
+            token = api.llama_sampler_sample(self.chain, ctx, idx)
+            if self.allows(token):
+                api.llama_sampler_accept(self.grammar, token)
+                return token
+            params = api.llama_sampler_chain_default_params()
+            params.no_perf = True
+            masked = api.llama_sampler_chain_init(params)
+            try:
+                api.llama_sampler_chain_add(masked, self.grammar)
+                api.llama_sampler_chain_add(masked, before)
+                token = api.llama_sampler_sample(masked, ctx, idx)
+            finally:
+                # Detach both before the free; an index the chain does not hold returns NULL.
+                api.llama_sampler_chain_remove(masked, 1)
+                api.llama_sampler_chain_remove(masked, 0)
+                api.llama_sampler_free(masked)
+            self.chain, before = before, self.chain
+            return token
+        finally:
+            api.llama_sampler_free(before)
+
+    def free(self) -> None:
+        try:
+            api.llama_sampler_free(self.chain)
+        finally:
+            api.llama_sampler_free(self.grammar)
+
+
+def _shared_gpu_bytes() -> Optional[int]:
+    """This process's shared GPU memory in bytes
+    (``gpu_usage.process_gpu_memory``), or None on platforms other than
+    Windows and when it cannot be read."""
+    import sys
+    if sys.platform != "win32":
+        return None
+    from localm.gpu_usage import process_gpu_memory
+    reading = process_gpu_memory()
+    return reading[1] if reading else None
+
+
+def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
+    """Sample and accept the next token with a :func:`_build_sampler` result."""
+    if isinstance(sampler, _GrammarSampler):
+        return sampler.sample(ctx, idx)
+    return api.llama_sampler_sample(sampler, ctx, idx)
+
+
+def _free_sampler(sampler: Any) -> None:
+    """Free a :func:`_build_sampler` result."""
+    if isinstance(sampler, _GrammarSampler):
+        sampler.free()
+    else:
+        api.llama_sampler_free(sampler)
 
 
 # The exact, user-facing text for each way _apply_cpu_moe can decline to
@@ -1378,6 +1388,11 @@ def _apply_cpu_moe(mp, n_layers: int, model_path: str):
     _dbg.info("n_cpu_moe=%d: expert weights of layers 0-%d pinned to system RAM",
               n_layers, n_layers - 1)
     return (array, patterns), None
+
+
+class PrefillStopped(Exception):
+    """A prompt decode stopped because the stop check of
+    :meth:`LlamaCpp.stopping_decodes` asked it to."""
 
 
 class LlamaCpp:
@@ -1478,7 +1493,6 @@ class LlamaCpp:
         mmproj_path: Optional[str] = None,
         cancel_event: Optional[threading.Event] = None,
         vram_check: Optional[Callable[[int, int], Optional[bool]]] = None,
-        budget_check: Optional[Callable[[int, int], Optional[bool]]] = None,
         gpu_split_ratios: Optional[list] = None,
         n_cpu_moe: int = 0,
         mtp_enabled: bool = False,
@@ -1527,12 +1541,6 @@ class LlamaCpp:
         # abort), or None when VRAM is unmeasurable (keep the default). None (the
         # attribute) = no check (only a NULL-pointer check on the result after).
         self._vram_check  = vram_check
-        # Optional check consulted by _step_reserve, called with
-        # (target_n_ctx, current_ctx_capacity): True when a context of that size
-        # with the KV cache in VRAM stays within the video memory the OS lets
-        # this process keep resident, False when the OS would page part of it
-        # out, None when unknown.
-        self._budget_check = budget_check
         # Dynamic context window: starts at n_ctx, grows in n_ctx_grow steps
         # up to n_ctx_max when a conversation outgrows it. None/0 = unlimited
         # (the pre-dynamic behaviour: grow exactly as far as needed).
@@ -1581,6 +1589,13 @@ class LlamaCpp:
         # correctly (full target vs net delta) - otherwise a RAM-resident KV would be
         # under-charged and wrongly flipped back to VRAM, overflowing and aborting.
         self._offload_kqv   = True
+        # Cells of a context created with the KV cache in system RAM after the
+        # previous one held it in VRAM, until take_kv_ram_notice() reads it.
+        self._kv_ram_notice: Optional[int] = None
+        self.memory_pushed_out = 0
+        self.pushed_out_reading: Optional[tuple[int, int]] = None
+        self.pushed_out_events = 0
+        self.pushed_out_last = 0
         self._kv_supported: Optional[bool] = None   # lazy llama_memory_* probe
         self._checkpoints_wanted = None
         self._checkpoints = []
@@ -2398,7 +2413,7 @@ class LlamaCpp:
                 self._tokenizer._vocab, grammar.encode(), b"root")
         if sampler is None:
             raise InvalidGrammarError(_INVALID_GRAMMAR_MSG)
-        api.llama_sampler_free(sampler)
+        _free_sampler(sampler)
 
     def _create_batch(self, tokens: list[int], start_pos: int, logits_at_last_only: bool = True) -> LlamaBatch:
         n = len(tokens)
@@ -2515,6 +2530,8 @@ class LlamaCpp:
             # detail never lands here - see _DECODE_PROGRESS_INTERVAL.
             from localm.debuglog import logger
             logger.info("gguf generate: prefill starting, %d prompt token(s)", n_prompt)
+            from localm.inference.backends.base import published_stream_stop_check
+            prefill_stop = published_stream_stop_check()
             _t0 = time.monotonic()
             tokens_generated = 0
             in_decode = False
@@ -2550,7 +2567,7 @@ class LlamaCpp:
                         needed = self._step_reserve(
                             full_needed, n_prompt + self.RESERVE_STEP + self.RESERVE_PAD)
                     reuse = self._can_reuse_kv(needed)
-                    with _ctx():
+                    with _ctx(), self.stopping_decodes(prefill_stop):
                         if reuse and self._rightsize_context(prompt_tokens, needed,
                                                              keep_prefix=cache_prompt):
                             reuse = False
@@ -2615,6 +2632,7 @@ class LlamaCpp:
                 self.last_finish_reason = "stop"
                 in_decode = True
                 logger.info("gguf generate: entering decode loop")
+                self._say_kv_ram(on_status)
                 if on_status:
                     on_status("Generating response...")
                 _decode_t0 = time.monotonic()
@@ -2655,7 +2673,7 @@ class LlamaCpp:
                                 token, pending_token = pending_token, None
                                 emit, pending_emit = pending_emit, None
                             else:
-                                token = api.llama_sampler_sample(sampler, self._ctx_ptr, -1)
+                                token = _sample_token(sampler, self._ctx_ptr, -1)
                                 emit = None
                             eog = self._tokenizer.is_eog(token)
                             if emit is None:
@@ -2773,7 +2791,7 @@ class LlamaCpp:
                                         replacement = None
                                         verify_s = 0.0
                                         for i, draft in enumerate(drafts):
-                                            verified = api.llama_sampler_sample(sampler, self._ctx_ptr, i)
+                                            verified = _sample_token(sampler, self._ctx_ptr, i)
                                             if i == 0:
                                                 verify_s = clock() - verify_t0
                                             emits.append(
@@ -2879,6 +2897,7 @@ class LlamaCpp:
                                             self._prefill_fresh_context(
                                                 prompt_and_gen, current_needed,
                                                 ram_fallback=stepped)
+                                            self._say_kv_ram(on_status)
                                             # Retry decode on the newly grown context.
                                             batch = self._create_batch([token], pos, logits_at_last_only=True)
                                             ret = api.llama_decode(self._ctx_ptr, batch)
@@ -2922,6 +2941,11 @@ class LlamaCpp:
                     "gguf generate: aborted (cancelled) during %s, %d token(s) generated",
                     "decode" if in_decode else "prefill", tokens_generated)
                 raise
+            except PrefillStopped as e:
+                logger.info("gguf generate: stopped by the caller during prefill after "
+                            "%.2fs (%s)", time.monotonic() - _t0, e)
+                self.last_finish_reason = "stop"
+                return
             except Exception:
                 failed = True
                 logger.info(
@@ -2936,7 +2960,7 @@ class LlamaCpp:
                             self._note_decode_rate(rate_steps, rate_s,
                                                    rate_depth / rate_steps)
                 if sampler is not None:
-                    api.llama_sampler_free(sampler)
+                    _free_sampler(sampler)
                 if scorer is not None:
                     scorer.close()
                 if source is not None:
@@ -3110,6 +3134,7 @@ class LlamaCpp:
                 )
                 scorer = self._logprob_scorer(logprobs)
                 in_decode = True
+                self._say_kv_ram(on_status)
                 if on_status:
                     on_status("Generating response...")
                 _decode_t0 = time.monotonic()
@@ -3135,7 +3160,7 @@ class LlamaCpp:
                                 self.last_finish_reason = "error"
                                 break
                             pos += 1
-                            token = api.llama_sampler_sample(sampler, self._ctx_ptr, -1)
+                            token = _sample_token(sampler, self._ctx_ptr, -1)
                             eog = tokenizer.is_eog(token)
                             emit = (token if scorer is None or eog
                                     else scorer.score(self._ctx_ptr, -1, token))
@@ -3166,7 +3191,7 @@ class LlamaCpp:
                 raise
             finally:
                 if sampler is not None:
-                    api.llama_sampler_free(sampler)
+                    _free_sampler(sampler)
                 if scorer is not None:
                     scorer.close()
 
@@ -3528,6 +3553,7 @@ class LlamaCpp:
                     "%d image(s), %d audio clip(s), %d media chunk(s) encoded, "
                     "%d of %d position(s) reused", time.monotonic() - _t0,
                     len(images) - n_audio, n_audio, encoded, reused, pos)
+                self._say_kv_ram(on_status)
                 if on_status:
                     on_status("Generating response...")
 
@@ -3559,7 +3585,7 @@ class LlamaCpp:
                             break
                         # No explicit accept: llama_sampler_sample() accepts
                         # internally (see the note in _generate).
-                        token = api.llama_sampler_sample(sampler, self._ctx_ptr, -1)
+                        token = _sample_token(sampler, self._ctx_ptr, -1)
                         eog = self._tokenizer.is_eog(token)
                         emit = (token if scorer is None or eog
                                 else scorer.score(self._ctx_ptr, -1, token))
@@ -3609,7 +3635,7 @@ class LlamaCpp:
                 raise
             finally:
                 if sampler is not None:
-                    api.llama_sampler_free(sampler)
+                    _free_sampler(sampler)
                 if scorer is not None:
                     scorer.close()
 
@@ -3819,7 +3845,10 @@ class LlamaCpp:
         holding at least ``_RESIDENCY_SHARED_MIN`` bytes and
         ``_RESIDENCY_SHARED_RATIO`` of its dedicated VRAM in shared system
         memory, once per spell: the next line follows only after a reading
-        under that threshold, which is logged at INFO too.
+        under that threshold, which is logged at INFO too. The line names this
+        process's own video memory budget (``gpu_usage.process_vram_budget``) as
+        the cause when its dedicated plus shared GPU memory is over that budget,
+        else other programs' VRAM use.
 
         Reads at most once per ``_RESIDENCY_RECHECK_S`` seconds, and at the
         first call after a load or a context recreate. Does nothing on other
@@ -3850,10 +3879,16 @@ class LlamaCpp:
                 and shared >= self._RESIDENCY_SHARED_RATIO * dedicated)
         if over and not self._residency_reported:
             self._residency_reported = True
+            budget = gpu_usage.process_vram_budget()
+            if budget is not None and dedicated + shared > budget[0]:
+                cause = (". This model needs more than the %.2f GB of VRAM Windows lets "
+                         "this process keep resident; a shorter conversation or a lower "
+                         "n_ctx_max keeps it in VRAM" % (budget[0] / 1024 ** 3))
+            else:
+                cause = " until other programs release VRAM and Windows moves it back"
             logger.info("gguf model: Windows holds %.2f GB of this model's GPU memory in "
-                        "shared system memory (%.2f GB in VRAM), so replies run slower "
-                        "until other programs release VRAM and Windows moves it back",
-                        shared / 1024 ** 3, dedicated / 1024 ** 3)
+                        "shared system memory (%.2f GB in VRAM), so replies run slower%s",
+                        shared / 1024 ** 3, dedicated / 1024 ** 3, cause)
         elif not over and self._residency_reported:
             self._residency_reported = False
             logger.info("gguf model: Windows moved this model's GPU memory back to VRAM "
@@ -3976,18 +4011,16 @@ class LlamaCpp:
     def _step_reserve(self, needed: int, step: int, others: int = 0) -> int:
         """The cells to reserve now for a reply that needs at most *needed*:
         *step* when a context sized for *needed* would keep its KV cache in
-        system RAM, or would not fit the OS video memory budget
-        (``_budget_check`` answers False), while one sized for *step* keeps it in
-        VRAM within that budget; else *needed*.
+        system RAM (``_vram_check`` answers False, which includes a growth past
+        the OS video memory budget) while one sized for *step* keeps it in VRAM;
+        else *needed*.
 
         When the live context holds *needed*, *others* counts the cells other
         sequences' caches hold (as in ``_rightsize_plan``), the answer is
         *needed* without asking ``_vram_check`` while its KV cache is in VRAM
         or while the promotion check is held off (``_kv_promote_after``).
-        Asks ``_vram_check`` with ``hint=False``, at most twice, *step* first;
-        when it keeps both sizes in VRAM, asks ``_budget_check`` (when set) for
-        *needed*, then for *step*. Never asks when the two sizes round to the
-        same context. Never
+        Asks ``_vram_check`` with ``hint=False``, at most twice, *step* first.
+        Never asks when the two sizes round to the same context. Never
         raises: a raising check answers *needed*, logged at INFO. Caller holds
         ``_gen_lock``."""
         check = getattr(self, "_vram_check", None)
@@ -4004,15 +4037,11 @@ class LlamaCpp:
         full = self._target_ctx(needed + extra)
         if small >= full:
             return needed
-        budget = getattr(self, "_budget_check", None)
         try:
             if check(small, capacity, hint=False) is not True:
                 return needed
             if check(full, capacity, hint=False) is not False:
-                if budget is None or budget(full, capacity) is not False:
-                    return needed
-                if budget(small, capacity) is False:
-                    return needed
+                return needed
         except Exception as exc:
             from localm.debuglog import logger
             logger.info("gguf context: reserving the whole reply, the VRAM check raised %s",
@@ -4108,15 +4137,52 @@ class LlamaCpp:
             cp.n_seq_max = self.n_parallel
             cp.kv_unified = True
 
+    # Growth of this process's shared GPU memory over a context rebuild past
+    # which the new context counts as having pushed memory out of VRAM.
+    _KV_SPILL_BYTES = 512 * 1024 ** 2
+
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
         scheduler. Caller holds ``_gen_lock``. Raises RuntimeError when the new
         context cannot be created; the model then has no context until the next
-        recreate."""
+        recreate.
+
+        With *offload_kqv* on Windows, a new context after which this
+        process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
+        ``_KV_SPILL_BYTES`` above its reading before the old context was freed
+        is logged at WARNING: Windows moved part of the model's memory to
+        system RAM, and replies run slower. The bytes moved are kept as
+        ``memory_pushed_out`` and the video memory budget and usage read
+        right after (``gpu_usage.process_vram_budget``, None when unreadable)
+        as ``pushed_out_reading``, until the model is reloaded; each such
+        creation adds one to ``pushed_out_events`` and keeps its bytes as
+        ``pushed_out_last``."""
         model = self._model_ptr
         if not model:
             raise RuntimeError("Model not loaded")
         self._consume_decode_refresh()
+        before = _shared_gpu_bytes() if offload_kqv else None
+        self._new_slots_context(model, target, offload_kqv)
+        after = _shared_gpu_bytes() if before is not None else None
+        moved = after - before if after is not None and before is not None else 0
+        if moved > self._KV_SPILL_BYTES:
+            from localm.gpu_usage import process_vram_budget
+            self.memory_pushed_out = max(self.memory_pushed_out, moved)
+            self.pushed_out_reading = process_vram_budget()
+            self.pushed_out_events += 1
+            self.pushed_out_last = moved
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("gguf slots: creating the %d-token context moved %d MiB of this "
+                         "process's GPU memory to system RAM (shared GPU memory); replies "
+                         "run slower until the model is reloaded", target,
+                         moved // 1024 ** 2)
+        self._ctx_capacity = target
+        self._place_kv(target, offload_kqv)
+
+    def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
+        """Free the live context and create an empty one of *target* cells for
+        the slot scheduler. Raises RuntimeError when it cannot be created; the
+        model then has no context."""
         if self._ctx_ptr:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
@@ -4149,8 +4215,32 @@ class LlamaCpp:
                 f"Not enough memory to create a {target:,}-token context, {where}. "
                 f"Start a new chat, lower n_ctx_max, or free some memory."
                 + context_refused_note(self._kv_cache_type))
-        self._ctx_capacity = target
+
+    def _place_kv(self, n_ctx: int, offload_kqv: bool) -> None:
+        """Record the KV placement of a new context of *n_ctx* cells. A
+        context with the KV cache in system RAM whose predecessor held it in
+        VRAM leaves *n_ctx* for :meth:`take_kv_ram_notice`; one in VRAM clears
+        it."""
+        if not offload_kqv and self._offload_kqv is not False:
+            self._kv_ram_notice = n_ctx
+        elif offload_kqv:
+            self._kv_ram_notice = None
         self._offload_kqv = offload_kqv
+
+    def take_kv_ram_notice(self) -> Optional[int]:
+        """The cells of the context that last moved the KV cache from VRAM to
+        system RAM, once: None after it was read, or when no such move
+        happened since."""
+        notice, self._kv_ram_notice = self._kv_ram_notice, None
+        return notice
+
+    def _say_kv_ram(self, on_status: Optional[Callable[[Any], None]]) -> None:
+        """Send *on_status* ``protocol.kv_in_ram_status`` when
+        :meth:`take_kv_ram_notice` has a move to report."""
+        notice = self.take_kv_ram_notice()
+        if notice is not None and on_status is not None:
+            from localm.inference import protocol
+            on_status(protocol.kv_in_ram_status(notice))
 
     def _generate_slots(
         self,
@@ -4197,7 +4287,7 @@ class LlamaCpp:
         try:
             scorer = self._logprob_scorer(logprobs)
         except BaseException:
-            api.llama_sampler_free(sampler)
+            _free_sampler(sampler)
             raise
         from localm.debuglog import logger
         from localm.inference.backends.base import stream_stop_requested
@@ -4209,7 +4299,7 @@ class LlamaCpp:
                                         scorer=scorer,
                                         timed=grammar is None and logprobs is None)
         except BaseException:
-            api.llama_sampler_free(sampler)
+            _free_sampler(sampler)
             if scorer is not None:
                 scorer.close()
             raise
@@ -5169,6 +5259,74 @@ class LlamaCpp:
 
         self._cached_tokens = list(prompt_tokens)
 
+    def _prefill_stopped(self, done: int, total: int):
+        """Drop the prompt cache and raise :class:`PrefillStopped` for a
+        prompt decode stopped after *done* of *total* tokens."""
+        self._cached_tokens = []
+        self._checkpoints = []
+        raise PrefillStopped(f"prompt decode stopped at token {done} of {total}")
+
+    # The stop check of the prompt decodes running under stopping_decodes.
+    _decode_stop: Optional[Callable[[], bool]] = None
+    _abort_fn = None
+    _abort_check_failed = False
+
+    @contextlib.contextmanager
+    def stopping_decodes(self, check: Optional[Callable[[], bool]]):
+        """Within the block, a prompt decode on this model stops once *check*
+        returns True (see :meth:`_decode_prompt` and :meth:`abortable_decode`).
+        *check* None changes nothing. Caller holds ``_gen_lock``."""
+        if check is None:
+            yield
+            return
+        previous = self._decode_stop
+        self._decode_stop = check
+        try:
+            yield
+        finally:
+            self._decode_stop = previous
+
+    @contextlib.contextmanager
+    def abortable_decode(self):
+        """Within the block, a ``llama_decode`` on the live context stops early
+        (returns 2) once the check of :meth:`stopping_decodes` returns True:
+        llama.cpp's abort callback is installed on the context for the block
+        and removed after it. On the CPU backend it is asked between graph
+        nodes; a GPU backend finishes the batch it is computing. Nothing is
+        installed when no check is set or the runtime lacks the callback.
+        Caller holds ``_gen_lock``."""
+        ctx = self._ctx_ptr
+        if self._decode_stop is None or not ctx:
+            yield
+            return
+        if self._abort_fn is None:
+            self._abort_fn = api.LLAMA_ABORT_CALLBACK(self._abort_requested)
+        installed = api.llama_set_abort_callback(ctx, self._abort_fn)
+        try:
+            yield
+        finally:
+            if installed:
+                api.llama_set_abort_callback(ctx, None)
+
+    def _abort_requested(self, _data) -> bool:
+        """The native abort callback: the check of :meth:`stopping_decodes`.
+        Never raises."""
+        check = self._decode_stop
+        return check is not None and self._stop_check_says_stop(check)
+
+    def _stop_check_says_stop(self, check: Callable[[], bool]) -> bool:
+        """*check*(), read as False when it raises (logged at WARNING once per
+        model). Never raises."""
+        try:
+            return bool(check())
+        except Exception:
+            if not self._abort_check_failed:
+                self._abort_check_failed = True
+                from localm.debuglog import logger
+                logger.warning("gguf: a decode stop check raised; it is read as "
+                               "not stopping", exc_info=True)
+            return False
+
     CHECKPOINT_TAIL = CHECKPOINT_TAIL
     # Called with (tokens done, prompt tokens) after each prompt batch
     # _decode_prompt finishes, while _prefill_progress_to is active.
@@ -5229,11 +5387,15 @@ class LlamaCpp:
         boundary is placed ``CHECKPOINT_TAIL`` tokens before the end and a
         checkpoint is taken there. Returns 0, or the first failing
         ``llama_decode`` code (the KV cache then holds a partial prompt).
-        Raises RuntimeError when the model is unloaded partway."""
+        Raises RuntimeError when the model is unloaded partway, and
+        :class:`PrefillStopped` once the stop check of
+        :meth:`stopping_decodes` returns True, before a chunk or during one;
+        the prompt cache is then dropped."""
         n = len(prompt_tokens)
         cut = n - self.CHECKPOINT_TAIL
         if not (start < cut and self._state_checkpoints_wanted()):
             cut = -1
+        check = self._decode_stop
         i = start
         while i < n:
             if self._ctx_ptr is None:
@@ -5241,14 +5403,21 @@ class LlamaCpp:
                 raise RuntimeError(
                     "Model was unloaded during prefill - request aborted."
                 )
+            if check is not None and self._stop_check_says_stop(check):
+                self._prefill_stopped(i, n)
             end = min(i + step, n)
             if i < cut < end:
                 end = cut
             chunk = prompt_tokens[i:end]
             batch = self._create_batch(chunk, i, logits_at_last_only=True)
-            ret = api.llama_decode(self._ctx_ptr, batch)
-            api.llama_batch_free(batch)
+            try:
+                with self.abortable_decode():
+                    ret = api.llama_decode(self._ctx_ptr, batch)
+            finally:
+                api.llama_batch_free(batch)
             if ret != 0:
+                if check is not None and self._stop_check_says_stop(check):
+                    self._prefill_stopped(i, n)
                 return ret
             self._after_prefill_chunk(chunk, i)
             if end == cut:
@@ -5481,7 +5650,7 @@ class LlamaCpp:
                 + context_refused_note(self._kv_cache_type)
             )
         self._ctx_capacity = cp.n_ctx
-        self._offload_kqv = offload_kqv   # record the new context's KV placement
+        self._place_kv(cp.n_ctx, offload_kqv)
         # Update the tokenizer's ctx reference
         self._tokenizer._ctx = self._ctx_ptr
         if had_draft_context and self._mtp_usable:

@@ -377,6 +377,8 @@ _vram_claims = 0                           # probes started so far; never reset
 _vram_probe_claim = 0                      # the claim number of the probe now in flight
 _vram_last_claim = 0                       # the claim number of the probe behind _vram_last
 _vram_inflight = False
+_vram_probe_threads: set = set()    # probe threads started and not yet seen finished;
+                                    # only :func:`_reset_vram_probe_cache` reads it.
 _vram_last: dict | None = None      # last COMPLETED reading. May be {} (looked,
                                     # found nothing); None means no attempt has
                                     # landed yet. A FAILED attempt never writes here.
@@ -402,6 +404,25 @@ _full_status = threading.local()    # .value: probe status of the calling thread
                                     # last _compute_vram() reading.
 
 
+_VRAM_PROBE_JOIN_S = 30.0   # list_gpus() bounds a probe at 15 s (_GPU_PROBE_DEADLINE)
+
+
+def _join_vram_probes() -> None:
+    """Wait for the probe threads :func:`_vram` started (test hook only)."""
+    with _vram_lock:
+        threads = list(_vram_probe_threads)
+    deadline = time.monotonic() + _VRAM_PROBE_JOIN_S
+    for t in threads:
+        t.join(max(0.0, deadline - time.monotonic()))
+    with _vram_lock:
+        _vram_probe_threads.difference_update(t for t in threads if not t.is_alive())
+        alive = [t for t in threads if t.is_alive()]
+    if alive:
+        raise RuntimeError(
+            f"the VRAM probe thread {alive[0].name!r} is still running "
+            f"{_VRAM_PROBE_JOIN_S:.0f} s after its test ended")
+
+
 def _reset_vram_probe_cache() -> None:
     """Test hook: drop the cached VRAM reading and in-flight flag, and retire
     any probe still in flight so a late write cannot land in a later test.
@@ -410,10 +431,17 @@ def _reset_vram_probe_cache() -> None:
     hazard one layer up: :func:`_vram_probe` runs on an abandoned-not-cancelled
     background thread, so clearing the globals alone does not stop a slow
     unmocked probe from writing its reading afterwards. Bumping the epoch makes
-    that write a no-op - see :func:`_vram_probe`."""
+    that write a no-op - see :func:`_vram_probe`.
+
+    Also waits for every probe thread started so far to end (at most
+    :data:`_VRAM_PROBE_JOIN_S`), so a test that started one cannot leave it
+    running: a probe reads the config and so creates the data folder from the
+    module-level paths, in whichever later test has patched them. Raises
+    ``RuntimeError`` naming the thread when one is still running after that."""
     global _vram_last, _vram_last_at, _vram_inflight, _vram_probe_epoch
     global _vram_ready, _vram_last_is_seed, _vram_full_at, _vram_devices_shown
     global _vram_probe_claim, _vram_last_claim, _vram_force_full
+    _join_vram_probes()
     with _vram_lock:
         _vram_force_full = False
         _vram_probe_claim = 0
@@ -754,8 +782,18 @@ def _vram(wait_first: bool = False) -> dict:
         last = _vram_last
     if start_probe:
         try:
-            threading.Thread(target=_vram_probe, args=(my_epoch,),
-                             name="localm-vram-probe", daemon=True).start()
+            probe = threading.Thread(target=_vram_probe, args=(my_epoch,),
+                                     name="localm-vram-probe", daemon=True)
+            with _vram_lock:
+                _vram_probe_threads.difference_update(
+                    [t for t in _vram_probe_threads if not t.is_alive()])
+                _vram_probe_threads.add(probe)
+            try:
+                probe.start()
+            except BaseException:
+                with _vram_lock:
+                    _vram_probe_threads.discard(probe)
+                raise
             probe_running = True
         except Exception as e:
             # Could not spawn the probe thread: clear the in-flight guard so a

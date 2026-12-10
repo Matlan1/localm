@@ -7,6 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js";
+import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { t, tn } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
@@ -473,6 +474,7 @@ export function showCoderUI(hasSession) {
     renderSessionSelect();
     refreshResumable();   // reveal "Continue last session" if the cwd has one (CODER-2)
     refreshDormant();     // and list past sessions across every remembered project
+    refreshLanguages();   // and what the folder's language and toolchain are
   }
   $("setup-cancel").style.display =
     !hasSession && coder.sessions.size > 0 ? "" : "none";
@@ -703,7 +705,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /\[(?:max_turns=\d+ reached|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
+  /\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -766,6 +768,13 @@ export function flushAssistantBlock(s) {
     if (row) row.remove();
   }
   if (s.liveText && s.liveText.trim()) s.lastAssistantText = s.liveText;
+  // A turn that reasoned and then went straight to a tool call or another event
+  // never got answer text, so its reasoning block was never closed and would
+  // read "Thinking..." for good. Closing it here is what a finished turn is.
+  if (s.liveBody && s.liveReasoning && !s.liveText) {
+    renderMarkdown(s.liveBody, liveThinkText(s.liveReasoning, s.liveText, true),
+                   { imageScope: "coder:" + s.info.id });
+  }
   s.liveBody = null;
   s.liveText = "";
   s.liveReasoning = "";
@@ -849,13 +858,23 @@ export function buildToolCard(ev) {
 /** Mark a confirm card as resolved. Idempotent - fed both by the local
  *  button click and by the confirm_resolved event from the server (which is
  *  also what replay sends for already-answered confirmations). */
-export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict) {
+export function resolveConfirmCard(s, confirmId, approved, timedOut, verdict, extendBy) {
   const entry = s.confirmCards.get(confirmId);
   if (!entry || entry.card.classList.contains("answered")) return;
   entry.card.classList.add("answered");
   tickCoderBusyIndicator();
   entry.title.replaceChildren();
   entry.title.appendChild(iconEl(!timedOut && approved ? "check" : "close", "btn-ic"));
+  if (entry.turnLimit) {
+    let text = t("coder.turnLimit.stopped");
+    if (timedOut) text = t("coder.turnLimit.timedOut");
+    else if (approved) {
+      text = extendBy === 0 ? t("coder.turnLimit.unlimited")
+        : t("coder.turnLimit.extended", { turns: extendBy });
+    }
+    entry.title.appendChild(document.createTextNode(text));
+    return;
+  }
   if (entry.plan) {
     let key = "coder.plan.revised";
     if (timedOut) key = "coder.plan.timedOut";
@@ -910,7 +929,7 @@ export function buildPlanCard(s, ev) {
   const approve = el("button", "btn-primary", t("coder.plan.approveBtn"));
   const autorun = el("button", "btn-secondary", t("coder.plan.autorunBtn"));
   autorun.title = t("coder.plan.autorunTitle");
-  const revise = el("button", "btn-danger", t("coder.plan.reviseBtn"));
+  const revise = el("button", "btn-secondary", t("coder.plan.reviseBtn"));
   const answer = async (approved, verdict) => {
     for (const b of [approve, autorun, revise]) b.disabled = true;
     const ok = await postConfirmAnswer(s, ev.confirm_id, {
@@ -933,8 +952,62 @@ export function buildPlanCard(s, ev) {
   return card;
 }
 
+/** The card for a task at its turn limit: give it more turns (a number, 0
+ *  for no limit) or stop it. Answers through the same /confirm route as every
+ *  other card: approved with extend_by, or rejected to stop. */
+export function buildTurnLimitCard(s, ev) {
+  const args = ev.args || {};
+  const card = el("div", "confirm-card turn-limit-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title", t("coder.turnLimit.cardTitle"));
+  inner.appendChild(title);
+  inner.appendChild(el("div", "turn-limit-body",
+    t("coder.turnLimit.body", { turns: args.turns, max_turns: args.max_turns })));
+  const buttons = el("div", "buttons turn-limit-actions");
+  const label = el("label", "turn-limit-label", t("coder.turnLimit.moreLabel"));
+  const input = document.createElement("input");
+  input.type = "number";
+  input.min = "0";
+  input.max = "100000";
+  input.step = "1";
+  input.className = "turn-limit-input";
+  input.value = String(Number.isInteger(args.extend_by) ? args.extend_by : 40);
+  label.appendChild(input);
+  const extend = el("button", "btn-primary", t("coder.turnLimit.extendBtn"));
+  const unlimited = el("button", "btn-secondary", t("coder.turnLimit.unlimitedBtn"));
+  const stop = el("button", "btn-secondary", t("coder.turnLimit.stopBtn"));
+  const all = [extend, unlimited, stop, input];
+  const answer = async (approved, extendBy) => {
+    for (const b of all) b.disabled = true;
+    const payload = approved ? { approved, extend_by: extendBy } : { approved };
+    const ok = await postConfirmAnswer(s, ev.confirm_id, payload);
+    if (ok) resolveConfirmCard(s, ev.confirm_id, approved, false, null, extendBy);
+    else for (const b of all) b.disabled = false;
+  };
+  extend.onclick = () => {
+    const raw = String(input.value).trim();
+    const n = Number(raw);
+    if (raw === "" || !Number.isInteger(n) || n < 0 || n > 100000) {
+      toast(t("coder.turnLimit.badNumber"), true);
+      return;
+    }
+    answer(true, n);
+  };
+  unlimited.onclick = () => answer(true, 0);
+  stop.onclick = () => answer(false);
+  buttons.appendChild(label);
+  buttons.appendChild(extend);
+  buttons.appendChild(unlimited);
+  buttons.appendChild(stop);
+  inner.appendChild(buttons);
+  card.appendChild(inner);
+  s.confirmCards.set(ev.confirm_id, { card, title, tool: ev.tool, turnLimit: true, at: Date.now() });
+  return card;
+}
+
 export function buildConfirmCard(s, ev) {
   if (ev.tool === "exit_plan_mode") return buildPlanCard(s, ev);
+  if (ev.tool === "turn_limit") return buildTurnLimitCard(s, ev);
   const card = el("div", "confirm-card");
   const inner = el("div", "inner");
   const title = el("div", "title");
@@ -952,6 +1025,12 @@ export function buildConfirmCard(s, ev) {
     who.appendChild(document.createTextNode(t("coder.confirm.askerSuffix")));
     inner.appendChild(who);
   }
+  // What an exact approval does (stopping a kept background job, for one).
+  if (ev.exact && ev.exact_reason) {
+    const banner = el("div", "modal-warn exact-banner", ev.exact_reason);
+    banner.appendChild(el("div", "sub", t("coder.confirm.exactBanner")));
+    inner.appendChild(banner);
+  }
   if (ev.diff) {
     inner.appendChild(renderDiff(ev.diff));
   } else {
@@ -959,7 +1038,7 @@ export function buildConfirmCard(s, ev) {
   }
   const buttons = el("div", "buttons");
   const yes = el("button", "btn-primary", t("coder.confirm.approveBtn"));
-  const no = el("button", "btn-danger", t("coder.confirm.rejectBtn"));
+  const no = el("button", "btn-secondary", t("coder.confirm.rejectBtn"));
   // "always allow" lives inside .buttons so the answered-state CSS hides it
   const allowCb = document.createElement("input");
   allowCb.type = "checkbox";
@@ -989,7 +1068,7 @@ export function buildConfirmCard(s, ev) {
 
 export function handleCoderEvent(s, ev) {
   const now = Date.now();
-  const phaseKey = ev.type === "status" ? (ev.code || ev.text || "") : "";
+  const phaseKey = ev.type === "status" ? (ev.phase || ev.code || ev.text || "") : "";
   if (!s.busy || phaseKey !== (s.phaseKey || "")) s.phaseStartedAt = now;
   s.phaseKey = phaseKey;
   s.lastEventAt = now;
@@ -1116,7 +1195,18 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "confirm_resolved": {
-      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict);
+      resolveConfirmCard(s, ev.confirm_id, ev.approved, ev.timed_out, ev.verdict, ev.extend_by);
+      break;
+    }
+    case "job_port": {
+      // A background job of this session opened a port: a card that does not
+      // block the run, to keep it running or stop it.
+      if (!ev.open || !ev.job_id) break;
+      s.jobPortCards = s.jobPortCards || new Set();
+      if (s.jobPortCards.has(ev.job_id)) break;
+      s.jobPortCards.add(ev.job_id);
+      flushAssistantBlock(s);
+      feedAppend(s, buildJobPortCard(s, ev));
       break;
     }
     case "plan_mode": {
@@ -1193,6 +1283,9 @@ export function handleCoderEvent(s, ev) {
         tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens });
       if (ev.changed_files?.length) {
         finalLine += tn("coder.final.filesChanged", ev.changed_files.length);
+      }
+      if (ev.untested?.length) {
+        finalLine += t("coder.final.notTested", { files: ev.untested.join(", ") });
       }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
@@ -1566,6 +1659,7 @@ export async function startCoderSession(opts = {}) {
       // for the plain "continue last session" button, which still means "the
       // most recent here".
       resume_checkpoint_id: opts.checkpointId || null,
+      ...languageRequestFields(),
     };
     // Blank = the server's own default (sessions.py), matching temperature two
     // lines below - a hardcoded "|| 40" here duplicated that default instead
@@ -1715,11 +1809,15 @@ export async function refreshResumable() {
   } catch { btn.style.display = "none"; }
 }
 
-export async function reattachSessions() {
+/** Register the coder sessions /api/coder/sessions lists and open the newest
+ *  when none is active. *isCurrent* is checked after each read; once it returns
+ *  false nothing is registered. */
+export async function reattachSessions(isCurrent = () => true) {
   try {
     const r = await fetch("/api/coder/sessions", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     _deferRebalance = true;
     try {
       for (const info of data.sessions) {
@@ -1923,7 +2021,6 @@ $("session-select").onchange = () => activateSession($("session-select").value);
 $("session-new").onclick = () => {
   populateSetupModels();
   showCoderUI(false);
-  $("coder-bar").classList.add("open");   // keep the bar so sessions stay reachable
 };
 // R17: the open-sessions rail's "+" mirrors the bar's "+ new".
 if ($("coder-new-session")) $("coder-new-session").onclick = () => $("session-new").click();
@@ -2002,8 +2099,11 @@ $("setup-start").onclick = () => startCoderSession();
 export let _resumeProbeTimer = null;
 $("setup-cwd").addEventListener("input", () => {
   clearTimeout(_resumeProbeTimer);
-  _resumeProbeTimer = setTimeout(() => { refreshResumable(); refreshDormant(); }, 350);
+  _resumeProbeTimer = setTimeout(() => {
+    refreshResumable(); refreshDormant(); refreshLanguages();
+  }, 350);
 });
+initCoderLanguages();
 $("setup-cancel").onclick = () => {
   // Return to the session we left (or any remaining one) without starting
   const id = coder.sessions.has(coder.lastActiveId)
@@ -2026,6 +2126,7 @@ $("setup-browse").onclick = async () => {
     lsSetScoped("localm.coderCwd", dir);
     refreshResumable();   // setting .value does not fire 'input' (CODER-2)
     refreshDormant();
+    refreshLanguages();
   }
 };
 $("coder-send").onclick = sendCoderTask;
@@ -3147,6 +3248,227 @@ export async function openCoderMemoryModal(s = activeSession()) {
   });
 }
 
+/* ---- Coder background shell jobs: keep, let go, stop (/api/coder/jobs) ---- */
+
+/** POST one action on the background shell job `id`: "stop", "keep" (until
+ *  localm stops) or "unkeep" (stop with its run). `scope` is how far the answer
+ *  reaches: "job" (default), "session" (its later jobs) or "project" (always in
+ *  this project). Resolves to the route's answer; throws an Error carrying the
+ *  route's detail and `status`. */
+export async function coderJobAction(id, action, scope = "job") {
+  const base = `/api/coder/jobs/${encodeURIComponent(id)}`;
+  const opts = { method: "POST", headers: authHeaders({ "Content-Type": "application/json" }) };
+  const reach = scope === "session" || scope === "project" ? { scope } : {};
+  let url = `${base}/stop`;
+  if (action !== "stop") {
+    url = `${base}/disposition`;
+    opts.body = JSON.stringify({ disposition: action === "keep" ? "keep" : "with_run", ...reach });
+  } else if (reach.scope) {
+    opts.body = JSON.stringify(reach);
+  }
+  const r = await fetch(url, opts);
+  let data = {};
+  try { data = await r.json(); } catch { /* the status says enough */ }
+  if (!r.ok) {
+    const err = new Error((data && data.detail) || r.statusText || String(r.status));
+    err.status = r.status;
+    throw err;
+  }
+  return data;
+}
+
+/** The addresses a job listens on, as links. Only http(s) URLs are linked. */
+function jobAddresses(job) {
+  const box = el("span", "job-addresses");
+  for (const p of job.ports || []) {
+    const url = p && typeof p.url === "string" ? p.url : "";
+    if (!url) continue;
+    if (box.childNodes.length) box.appendChild(document.createTextNode(", "));
+    if (/^https?:\/\//i.test(url)) {
+      const a = el("a", "", url);
+      a.href = url;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      box.appendChild(a);
+    } else {
+      box.appendChild(document.createTextNode(url));
+    }
+  }
+  return box;
+}
+
+/** One running shell job's row: command, id, state pill, addresses, and the
+ *  Stop / Keep running / Let it stop with its run buttons. `onDone` runs after
+ *  an action took effect. `getScope`, when given, answers the scope ("job",
+ *  "session" or "project") the next action applies to. */
+export function buildCoderJobRow(job, onDone, getScope) {
+  const card = el("div", "card coder-job");
+  card.dataset.jobId = job.id;
+  card.appendChild(el("div", "row", job.label || job.id));
+  const line = el("div", "sub");
+  line.appendChild(document.createTextNode(job.id + " "));
+  const kept = job.state === "running" && job.disposition === "keep";
+  const pill = el("span", "job-state " + (job.state === "running" ? "st-running" : "st-done"),
+                  job.state !== "running" ? job.state
+                    : kept ? t("coder.jobs.kept") : t("coder.jobs.running"));
+  line.appendChild(pill);
+  const addresses = jobAddresses(job);
+  if (addresses.childNodes.length) {
+    line.appendChild(document.createTextNode(" "));
+    line.appendChild(addresses);
+  }
+  card.appendChild(line);
+  card.appendChild(el("div", "sub", kept ? t("coder.jobs.keptNote") : t("coder.jobs.withRunNote")));
+  if (job.state !== "running") return card;
+  const buttons = el("div", "actions");
+  const act = async (action, btn) => {
+    for (const b of buttons.querySelectorAll("button")) b.disabled = true;
+    try {
+      const res = await coderJobAction(job.id, action, getScope ? getScope() : "job");
+      const outcome = res && typeof res.outcome === "string" ? res.outcome : "";
+      if (action === "stop" && /^(kill FAILED|killed; )/.test(outcome)) {
+        toast(t("coder.jobs.stopFailed", { id: job.id, outcome }), true);
+      } else if (action === "stop") {
+        toast(t("coder.jobs.stopped", { id: job.id }));
+      }
+      if (onDone) onDone(action, res);
+    } catch (e) {
+      toast(t("coder.jobs.actionFailed", { id: job.id }) + e.message, true);
+      for (const b of buttons.querySelectorAll("button")) b.disabled = false;
+    }
+    return btn;
+  };
+  const stop = el("button", "btn-secondary btn-danger", t("coder.jobs.stopBtn"));
+  stop.dataset.action = "stop";
+  stop.onclick = () => act("stop", stop);
+  const toggle = kept
+    ? el("button", "btn-secondary", t("coder.jobs.unkeepBtn"))
+    : el("button", "btn-primary", t("coder.jobs.keepBtn"));
+  toggle.dataset.action = kept ? "unkeep" : "keep";
+  toggle.onclick = () => act(toggle.dataset.action, toggle);
+  buttons.appendChild(toggle);
+  buttons.appendChild(stop);
+  card.appendChild(buttons);
+  return card;
+}
+
+/** The kept jobs on this server that are not in `exclude` (ids), rendered into
+ *  `box`: one row each, a note when none runs, the banner when this key may not
+ *  use background jobs. `onDone` runs after an action. */
+export async function renderKeptJobs(box, exclude, onDone) {
+  box.textContent = "";
+  let data;
+  try {
+    const r = await fetch("/api/coder/jobs", { headers: authHeaders() });
+    data = await r.json().catch(() => ({}));
+    if (r.status === 403) {
+      box.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
+      return;
+    }
+    if (!r.ok) throw new Error((data && data.detail) || r.statusText);
+  } catch (e) {
+    box.appendChild(el("div", "modal-warn", t("coder.jobs.readFailed") + e.message));
+    return;
+  }
+  const kept = (data.jobs || []).filter(
+    (j) => j && j.state === "running" && j.disposition === "keep" && !exclude.has(j.id));
+  if (!kept.length) {
+    box.appendChild(el("div", "sub", t("coder.jobs.noneKept")));
+  }
+  for (const j of kept) box.appendChild(buildCoderJobRow(j, onDone));
+  box.appendChild(el("div", "sub", t("coder.jobs.cliHint")));
+}
+
+/** The card shown when a background job of this session opened a port: what
+ *  listens where, and Keep running / Stop now, for this job, for this session's
+ *  later jobs or always in this project. It never blocks the run, but the
+ *  server keeps the session open while it waits; unanswered, the job stops when
+ *  the session ends. A job already decided by the session's or the project's
+ *  remembered choice says so and offers no scope. */
+export function buildJobPortCard(s, ev) {
+  const card = el("div", "confirm-card job-port-card");
+  const inner = el("div", "inner");
+  const title = el("div", "title");
+  title.appendChild(el("span", "name", ev.job_id));
+  title.appendChild(document.createTextNode(" " + t("coder.jobs.listening")));
+  inner.appendChild(title);
+  const job = { id: ev.job_id, label: "", state: "running", disposition: "with_run",
+                ports: ev.url ? [{ url: ev.url }] : [] };
+  const body = el("div", "job-port-body");
+  let scopeBox = null;
+  let scopeSelect = null;
+  const getScope = () => (scopeSelect ? scopeSelect.value : "job");
+  const dropScope = () => { if (scopeBox) scopeBox.remove(); scopeBox = null; scopeSelect = null; };
+  const done = (action, res) => {
+    card.classList.add("answered");
+    dropScope();
+    body.textContent = "";
+    body.appendChild(el("div", "sub", action === "keep" ? t("coder.jobs.keptNote")
+      : action === "stop" ? t("coder.jobs.stopped", { id: ev.job_id })
+      : t("coder.jobs.withRunNote")));
+    const ans = res && res.answer;
+    if (ans && ans.remembered) {
+      body.appendChild(el("div", "sub job-remembered", t(ans.scope === "project"
+        ? "coder.jobs.rememberedProject" : "coder.jobs.rememberedSession")));
+    } else if (ans && ans.note) {
+      toast(t("coder.jobs.notRemembered", { note: ans.note }), true);
+    }
+  };
+  body.appendChild(buildCoderJobRow(job, done, getScope));
+  inner.appendChild(body);
+  if (ev.decided === "keep" || ev.decided === "stop") {
+    const level = t("coder.jobs.level." + (ev.level === "session" || ev.level === "project"
+      ? ev.level : "settings"));
+    inner.appendChild(el("div", "sub job-decided", t(ev.decided === "keep"
+      ? "coder.jobs.decidedKeep" : "coder.jobs.decidedStop", { level })));
+  } else {
+    scopeBox = el("div", "job-scope");
+    const id = `job-scope-${ev.job_id}`;
+    const label = el("label", "", t("coder.jobs.scopeLabel") + " ");
+    label.htmlFor = id;
+    scopeSelect = el("select", "job-scope-select");
+    scopeSelect.id = id;
+    for (const [value, key] of [["job", "coder.jobs.scopeJob"],
+                                ["session", "coder.jobs.scopeSession"],
+                                ["project", "coder.jobs.scopeProject"]]) {
+      const o = el("option", "", t(key));
+      o.value = value;
+      scopeSelect.appendChild(o);
+    }
+    scopeBox.appendChild(label);
+    scopeBox.appendChild(scopeSelect);
+    inner.appendChild(scopeBox);
+  }
+  card.appendChild(inner);
+  // The job's own record, when it can be read, replaces the event's view: it
+  // may be kept already (the session's or project's choice) or have ended. A
+  // key that may not use background jobs gets the banner and no buttons.
+  (async () => {
+    try {
+      const r = await fetch(`/api/coder/jobs/${encodeURIComponent(ev.job_id)}`,
+                            { headers: authHeaders() });
+      if (!r.ok) {
+        if (r.status === 404) {
+          card.classList.add("answered");
+          dropScope();
+          body.textContent = "";
+          body.appendChild(el("div", "sub", t("coder.jobs.gone", { id: ev.job_id })));
+        } else if (r.status === 403) {
+          dropScope();
+          body.textContent = "";
+          body.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
+        }
+        return;
+      }
+      const rec = await r.json();
+      if (s.closed || !rec || rec.id !== ev.job_id) return;
+      body.textContent = "";
+      body.appendChild(buildCoderJobRow(rec, done, getScope));
+    } catch { /* the event's view stays; its buttons still work */ }
+  })();
+  return card;
+}
+
 /** Background work THIS session started (the REPL's /bg). An owner session can
  *  start background shell jobs and sub-agents and, until now, could enumerate
  *  them nowhere. */
@@ -3175,10 +3497,17 @@ export async function openBackgroundModal(s = activeSession()) {
         : emptyState("clock", t("coder.bg.unsupportedTitle"), t("coder.bg.unsupportedHint")));
     }
 
+    const reopen = () => { if (!s.closed) openBackgroundModal(s); };
     const section = (title, rows, cls) => {
       if (!rows.length) return;
       body.appendChild(el("h4", "media-sub-head", title));
       for (const j of rows) {
+        // A running shell job: its addresses, whether it is kept, and the
+        // keep / let go / stop buttons.
+        if (j.kind === "shell" && j.state === "running") {
+          body.appendChild(buildCoderJobRow(j, reopen));
+          continue;
+        }
         const card = el("div", "card");
         card.appendChild(el("div", "row", `${j.kind}  ${j.label}`));
         const bits = [j.id, `${Math.round(j.elapsed)}s`];
@@ -3198,6 +3527,17 @@ export async function openBackgroundModal(s = activeSession()) {
     };
     section(t("coder.bg.runningHeading"), running, "sub");
     section(t("coder.bg.finishedHeading"), done, "sub");
+
+    // Kept jobs of every session and terminal run on this server, which run
+    // until localm stops. A session whose key runs no commands gets the banner.
+    body.appendChild(el("h4", "media-sub-head", t("coder.jobs.heading")));
+    const keptBox = el("div", "coder-kept-jobs");
+    body.appendChild(keptBox);
+    if (data.supported) {
+      renderKeptJobs(keptBox, new Set(jobs.map((j) => j.id)), reopen);
+    } else {
+      keptBox.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
+    }
 
     // What the bounded table discarded: lost sub-agent results as a warning,
     // aged-out finished jobs (no longer checkable by id) as a note.

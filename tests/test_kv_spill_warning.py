@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""A slots context with its KV cache meant for VRAM, after whose creation this
+process's shared GPU memory grew by more than _KV_SPILL_BYTES, is logged at
+WARNING once and kept. A context with its KV cache in system RAM by choice, or
+a platform without the reading, is not checked."""
+
+import logging
+from unittest.mock import patch
+
+import pytest
+
+from localm.inference.backends.llamacpp import llama as llama_mod
+from tests._bare_llama import make_bare_llama
+from tests.test_kv_cache_type_setting import API, _recording_api
+
+MIB = 1024 ** 2
+
+
+def _rebuild(readings, offload_kqv=True):
+    llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
+    api, seen = _recording_api()
+    shared = iter(readings)
+    with patch(API, api), \
+            patch.object(llama_mod, "_shared_gpu_bytes", side_effect=lambda: next(shared)):
+        llm._recreate_slots_context(24576, offload_kqv)
+    return llm, len(seen)
+
+
+def test_memory_pushed_to_system_ram_is_warned_once_and_the_context_kept(caplog):
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        llm, created = _rebuild([300 * MIB, 300 * MIB + 1600 * MIB])
+    assert created == 1
+    warned = [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()]
+    assert len(warned) == 1
+    assert llm._ctx_capacity == 24576 and llm._offload_kqv is True
+
+
+def test_a_context_within_vram_is_not_warned(caplog):
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        _llm, created = _rebuild([300 * MIB, 300 * MIB + 220 * MIB])
+    assert created == 1
+    assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
+
+
+@pytest.mark.parametrize("offload_kqv,readings", [(False, []), (True, [None])])
+def test_no_reading_or_a_kv_cache_in_ram_by_choice_is_not_checked(offload_kqv, readings):
+    _llm, created = _rebuild(readings, offload_kqv)
+    assert created == 1
+
+
+def test_the_threshold_sits_between_a_compute_buffer_step_and_a_spill():
+    assert 220 * MIB < llama_mod.LlamaCpp._KV_SPILL_BYTES < 1500 * MIB

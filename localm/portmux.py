@@ -295,8 +295,9 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
     without reaching ``disarm_crash_guard``. Never raises: a watchdog that
     fails to spawn must not block or fail server startup. Set
     ``LOCALM_CRASH_WATCHDOG=off`` to disable it."""
-    if not instance_id or _crash_watchdog_disabled():
+    if not instance_id:
         return
+    in_container = False
     try:
         import json
         import os
@@ -304,14 +305,23 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
 
         from localm import bugreport, debuglog, procs
         from localm.bindhost import self_connect_host
-        from localm.updater import repo_root
+        from localm.updater import in_container_image, repo_root
 
+        in_container = in_container_image()
+        if _crash_watchdog_disabled():
+            _log.info("the crash watchdog is turned off (LOCALM_CRASH_WATCHDOG), so "
+                      "a crash of this server leaves the coder's background jobs "
+                      "running")
+            return
         script = repo_root() / "scripts" / "crash_recovery_watchdog.py"
         if not script.is_file():
+            _no_coder_job_teardown("this install has no crash watchdog "
+                                   "(scripts/crash_recovery_watchdog.py)",
+                                   in_container=in_container)
             return
         crash_dir = bugreport._crash_dir(home=None)
-        relaunch_argv = [sys.executable, "-m", "localm",
-                         *argv_with_port(sys.argv[1:], port)]
+        from localm import selfcmd
+        relaunch_argv = selfcmd.argv(*argv_with_port(sys.argv[1:], port))
         argv = [sys.executable, str(script),
                "--pid", str(os.getpid()),
                "--host", self_connect_host(host),
@@ -328,6 +338,16 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
         restart_history = os.environ.get("LOCALM_CRASH_WATCHDOG_HISTORY", "")
         if restart_history:
             argv += ["--restart-history", restart_history]
+        me = procs.current()
+        here = _procs_here()
+        if me is not None and here:
+            argv += ["--procs-dir", os.path.join(procs.root(), procs.FOLDER),
+                     "--procs-here", here, "--server-start", me.start]
+        else:
+            missing = (f"this localm keeps no process record ({procs.problem()})"
+                       if me is None else
+                       "this server's own file in the process record was not found")
+            _no_coder_job_teardown(missing, in_container=in_container)
         if debuglog.debug_enabled() and bugreport._diagnostics_allowed():
             argv += ["--log-file", str(debuglog.logs_dir() / "crash-watchdog.log")]
         kwargs = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -342,8 +362,98 @@ def _spawn_crash_recovery_watchdog(*, host: str, port: int, tls: bool,
     except Exception as e:
         try:
             _log.warning("could not spawn the crash-recovery watchdog: %s", e)
+            _no_coder_job_teardown(f"the crash watchdog could not start ({e})",
+                                   in_container=in_container)
         except Exception:
             pass
+
+
+def _no_coder_job_teardown(why: str, *, in_container: bool) -> None:
+    """Say at server start that a crash of this server does not stop the
+    coder's background jobs, and *why*. In the container image
+    (*in_container*) the server is the container's main process, so a crash
+    ends the container and every job in it: that is logged, not shown."""
+    if in_container:
+        _log.info("%s; in this container a crash of the server ends the container "
+                  "and the coder's background jobs with it", why)
+        return
+    msg = (f"If this server crashes, the background jobs the coder started keep "
+           f"running, because {why}. A normal stop (localm stop, Ctrl+C) stops "
+           "them.")
+    _safe_notice(msg)
+    try:
+        _log.warning("%s", msg)
+    except Exception:
+        pass
+
+
+def _procs_here() -> Optional[str]:
+    """The machine and folder id that names the files of localm's process
+    record, read off this process's own file (``<id>-<pid>-<start>.proc``), or
+    None when it has none."""
+    try:
+        import os
+
+        from localm import procs
+        me = procs.current()
+        if me is None:
+            return None
+        tail = f"-{me.pid}-{me.start}.proc"
+        for name in os.listdir(os.path.join(procs.root(), procs.FOLDER)):
+            if name.endswith(tail) and len(name) > len(tail):
+                return name[:-len(tail)]
+    except Exception:
+        return None
+    return None
+
+
+def _own_procs_start() -> Optional[str]:
+    """This process's start as localm's process record names it, or None."""
+    try:
+        from localm import procs
+        me = procs.current()
+        return me.start if me is not None else None
+    except Exception:
+        return None
+
+
+def _stop_leftover_coder_jobs(crash_dir) -> int:
+    """Stop the coder background jobs that an earlier server of this home left
+    running when it died without a clean stop (its crash marker or stopping
+    record is still in *crash_dir*), through ``stop_leftovers`` of
+    ``scripts/crash_recovery_watchdog.py``: matched by pid and recorded start,
+    never by name or port. Returns how many it stopped. Never raises."""
+    try:
+        import importlib.util
+        import os
+        from pathlib import Path
+
+        from localm import procs
+
+        if procs.current() is None:
+            return 0
+        script = Path(procs.root()) / "scripts" / "crash_recovery_watchdog.py"
+        if not script.is_file():
+            _log.warning("%s is missing: coder jobs left by an earlier server "
+                         "that crashed cannot be stopped", script.name)
+            return 0
+        spec = importlib.util.spec_from_file_location("_localm_crash_watchdog", script)
+        if spec is None or spec.loader is None:
+            raise ImportError(str(script))
+        watchdog = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(watchdog)
+        stopped = watchdog.stop_leftovers(
+            Path(crash_dir), Path(os.path.join(procs.root(), procs.FOLDER)),
+            here=_procs_here())
+        if stopped:
+            _log.warning("stopped %d coder background job(s) left running by an "
+                         "earlier localm server of this home that did not stop "
+                         "cleanly", stopped)
+        return stopped
+    except Exception as e:
+        _log.warning("could not stop the coder jobs left by an earlier server "
+                     "that crashed: %s: %s", type(e).__name__, e)
+        return 0
 
 
 def run_server(
@@ -389,9 +499,11 @@ def run_server(
     _active_runs += 1
     try:
         with route_stop_signals():
+            _stop_leftover_coder_jobs(bugreport._crash_dir(home=None))
             bugreport.check_and_report_prior_crash()
             bugreport.arm_crash_guard(context={"host": host, "port": port,
-                                                "tls": bool(ssl_certfile)},
+                                                "tls": bool(ssl_certfile),
+                                                "procs_start": _own_procs_start()},
                                       instance_id=instance_id)
             _spawn_crash_recovery_watchdog(host=host, port=port,
                                            tls=bool(ssl_certfile),

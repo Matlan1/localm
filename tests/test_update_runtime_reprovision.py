@@ -24,6 +24,7 @@ from localm.bugreport import LocalmError
 from tests._old_client_update import old_client_update
 from tests._net_config import set_config
 from tests._update_signing import envelope, keyset
+from localm.setup_llama import card_family
 
 _PRIV = Ed25519PrivateKey.generate()
 _RECOVERY = [Ed25519PrivateKey.generate() for _ in range(3)]
@@ -529,6 +530,12 @@ def _start(install, monkeypatch, command="gui", rc=0, calls=None, build="b1355-c
     monkeypatch.setattr(subprocess, "run",
                         lambda cmd, **kw: subprocess.CompletedProcess(cmd, fake(cmd)))
     _core._finish_pending_runtime_update(command)
+
+
+@pytest.fixture(autouse=True)
+def _card_unread(monkeypatch):
+    """The card in the machine is not read: a started process would show in the calls these tests assert."""
+    monkeypatch.setattr(card_family, "current_family", lambda backend: "")
 
 
 @pytest.fixture

@@ -37,7 +37,9 @@ from localm.inference.backends.base import (
     TriggerValidatorUnavailableError, messages_contain_audio, messages_contain_image,
 )
 from localm.inference.chat_pipeline import ChatHookContext
+from localm.inference.code_sampling import coding_default_source, request_repeat_penalty
 from localm.inference.load_lease import LoadBusyError
+from localm.inference.compact import reply_reserve
 from localm.inference.gbnf import check_grammar_structure, validate_trigger_patterns
 from localm.inference.inference_gate import InferenceGate, exclusively
 from localm.inference.openai_compat import (
@@ -56,7 +58,7 @@ from localm.inference.tool_calling import (
 from localm.inference.protocol import (
     CHECKING_GRAMMAR_STATUS, LOADING_MODEL_STATUS, PROCESSING_PROMPT_STATUS,
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
-    RerankRequest, make_chunk_id,
+    RerankRequest, grammar_field, make_chunk_id,
 )
 from localm.streaming_response import StreamingResponse
 
@@ -69,6 +71,41 @@ def _entry_path_is_folder(entry: dict) -> bool:
     from localm.model_manager.registry import _entry_path
     raw = _entry_path(entry)
     return bool(raw) and Path(raw).is_dir()
+
+
+INPUT_REFUSED = "input"
+INPUT_REFUSED_LATEST = "input-latest"
+
+
+def _trailing_user_messages(messages: list) -> list:
+    """The user messages at the end of *messages* (the newest turn, with the
+    attachments sent as their own user messages), oldest first."""
+    out = []
+    for m in reversed(messages):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            break
+        out.append(m)
+    return out[::-1]
+
+
+async def _input_refusal_headers(engine, client_messages: list) -> dict:
+    """The ``X-Localm-Refusal`` header for a pre-tokenizer refusal of a chat
+    request: ``input-latest`` when the request's newest user turn
+    (:func:`_trailing_user_messages` of *client_messages*, the messages as the
+    client sent them) is refused on its own, else ``input`` (the refused text
+    is earlier in the conversation, or was added to it on the server). A
+    failure of the check itself is logged and answers ``input``."""
+    latest = _trailing_user_messages(client_messages)
+    if latest:
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, engine.count_messages_tokens, latest)
+        except PretokenizerUnsafeInputError:
+            return {_hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED_LATEST}
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("could not tell which message the pre-tokenizer refused: %s", e)
+    return {_hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED}
 
 
 def register(app: FastAPI, ctx) -> None:
@@ -164,6 +201,7 @@ def register(app: FastAPI, ctx) -> None:
         *choice* are the request's validated tools and tool_choice, *fmt* the
         grammar its response_format compiles to."""
         choice = choice or ToolChoice("none")
+        client_messages = messages
         say(LOADING_MODEL_STATUS)
         engine = None
         if route.routed:
@@ -182,10 +220,16 @@ def register(app: FastAPI, ctx) -> None:
                     # request resolves to. skip_if_latched: a load that failed
                     # while this request waited for the model is not repeated.
                     # routed: only models routing loaded may be unloaded for
-                    # it, and a load that would need the user's yes is refused.
+                    # it, and a load that would need the user's yes is refused;
+                    # a route the request accepted in advance loads like a
+                    # model the user picked, under the unload_for_room setting.
+                    loaded_before = _hs._is_reusable(_hs._engines.get(_cand))
                     engine = await _hs.get_engine(_cand, activate=False,
-                                                  skip_if_latched=True, routed=True,
+                                                  skip_if_latched=True,
+                                                  routed=not route.accepted,
                                                   on_status=_say_routed)
+                    if route.accepted and not loaded_before:
+                        _hs.mark_routing_loaded(_cand)
                 except _hs.LoadSkipped as e:
                     skipped_now.append(e.skipped)
                     continue
@@ -336,6 +380,7 @@ def register(app: FastAPI, ctx) -> None:
 
             grammar, grammar_lazy, grammar_triggers = (
                 req.grammar, req.grammar_lazy, req.grammar_triggers)
+            grammar_dropped = False
             from_tools = bool(tools) and choice.kind != "none"
             tool_names = None
             if from_tools:
@@ -358,12 +403,16 @@ def register(app: FastAPI, ctx) -> None:
                 elif thinking:
                     format_text = after_think(format_text)
                 grammar = format_text
+            repeat_penalty = request_repeat_penalty(
+                req.repeat_penalty, engine, tools=from_tools)
+            repeat_penalty_source = coding_default_source(req.repeat_penalty, repeat_penalty)
             gen_kwargs: dict[str, Any] = dict(
                 max_tokens=max_tokens_of(req),
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,
-                repeat_penalty=req.repeat_penalty,
+                repeat_penalty=repeat_penalty,
+                repeat_penalty_source=repeat_penalty_source,
                 grammar=grammar,
                 seed=req.seed,
                 stop=req.stop,
@@ -438,6 +487,7 @@ def register(app: FastAPI, ctx) -> None:
                     if from_tools and choice.kind == "auto":
                         for key in ("grammar", "grammar_lazy", "grammar_triggers"):
                             gen_kwargs.pop(key, None)
+                        grammar_dropped = True
                         from localm.debuglog import logger as _dbg
                         _dbg.info("tools: %s cannot apply a grammar; tool calls are "
                                   "read from the reply without one", engine.display_name)
@@ -472,7 +522,8 @@ def register(app: FastAPI, ctx) -> None:
                 # Counting tokenizes, so this is where the refusal surfaces on an
                 # ordinary chat: before the generation call whose own handler
                 # would otherwise be the one to report it.
-                raise HTTPException(400, str(e)) from e
+                raise HTTPException(400, str(e), headers=await _input_refusal_headers(
+                    engine, client_messages)) from e
 
             from localm.inference.compact import compactable
             capacity = engine.context_capacity()
@@ -486,6 +537,10 @@ def register(app: FastAPI, ctx) -> None:
                 wanted = None
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted, on_status=say)
+                capacity = engine.context_capacity()
+            if isinstance(prompt_tokens, int):
+                engine = await _hs.move_experts_for_context(
+                    engine, prompt_tokens + reply_reserve(capacity), on_status=say)
                 capacity = engine.context_capacity()
             compacted_here = False
             compact_in_stream = False
@@ -514,10 +569,16 @@ def register(app: FastAPI, ctx) -> None:
                             # The compaction SUMMARY is model-generated text, so
                             # it can carry a run of its own. This count gates the
                             # generation, so it refuses rather than estimating.
-                            raise HTTPException(400, str(e)) from e
+                            raise HTTPException(400, str(e), headers={
+                                _hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED}) from e
                         wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
                         if wanted is not None:
                             engine = await _hs.grow_context_window(engine, wanted, on_status=say)
+                            capacity = engine.context_capacity()
+                        if isinstance(prompt_tokens, int):
+                            engine = await _hs.move_experts_for_context(
+                                engine, prompt_tokens + reply_reserve(capacity),
+                                on_status=say)
                             capacity = engine.context_capacity()
 
             if (not compact_in_stream and isinstance(capacity, int) and capacity > 0
@@ -539,7 +600,7 @@ def register(app: FastAPI, ctx) -> None:
             engine=engine, messages=messages, reported_model=reported_model,
             sem=sem, pipeline=pipeline, ctx=ctx, gen_kwargs=gen_kwargs,
             prompt_tokens=prompt_tokens, compact_in_stream=compact_in_stream,
-            compacted_here=compacted_here, route=route,
+            compacted_here=compacted_here, route=route, grammar_dropped=grammar_dropped,
             routed_placement=routed_placement, include_usage=include_usage(req),
             recorder=_caller_recorder(request), show_path=_hs.path_formatter(request))
 
@@ -568,7 +629,7 @@ def register(app: FastAPI, ctx) -> None:
             compact=prepared.compact_in_stream,
             chunk_id=chunk_id, role_sent=chunk_id is not None,
             include_usage=prepared.include_usage, show_path=prepared.show_path,
-            **prepared.gen_kwargs))
+            grammar_dropped=prepared.grammar_dropped, **prepared.gen_kwargs))
 
     async def _respond_complete(prepared, request: Request):
         """The non-streaming reply for *prepared*. Does not release its pin."""
@@ -585,7 +646,8 @@ def register(app: FastAPI, ctx) -> None:
         resp = await _complete(engine, messages, reported_model, sem,
                                audit=prepared.recorder, transcript=None,
                                pipeline=pipeline, ctx=ctx,
-                               request=request, prompt_tokens=prompt_tokens, **gen_kwargs)
+                               request=request, prompt_tokens=prompt_tokens,
+                               grammar_dropped=prepared.grammar_dropped, **gen_kwargs)
         for _hk, _hv in _memory_used_header(ctx).items():
             resp.headers[_hk] = _hv          # same surface, non-streaming
         for _hk, _hv in _capability_route_header(route, prepared.routed_placement).items():
@@ -620,6 +682,8 @@ def register(app: FastAPI, ctx) -> None:
                 _hs.plan_capability_route, req.model, messages,
                 req.required_capabilities, pin_model=req.pin_model,
                 min_context=req.min_context, autoswitch=req.model_autoswitch))
+        if req.route_without_asking:
+            route = route.accept_suggestion()
 
         # An empty model means "no preference" and resolves the same way the None
         # default does. Still a 400 when there is nothing to resolve to.
@@ -813,10 +877,11 @@ def register(app: FastAPI, ctx) -> None:
                     {"object": "embedding", "index": i, "embedding": _enc_emb(vec)}
                     for i, vec in enumerate(vecs_emb)
                 ],
-                # resolved_model is truthy here: both branches leading into this
-                # block require an explicit match against it. req.model is None on
-                # the omitted-model-resolved-to-the-configured-embedder path.
-                "model": resolved_model,
+                # The configured embedder's vectors name the embedding_model it was
+                # loaded for (EmbeddedVectors.model). Otherwise resolved_model, which
+                # is truthy here: both branches leading into this block require an
+                # explicit match against it.
+                "model": getattr(vecs_emb, "model", None) or resolved_model,
                 "usage": {"prompt_tokens": _est_tokens, "total_tokens": _est_tokens},
             }
 
@@ -997,12 +1062,15 @@ def register(app: FastAPI, ctx) -> None:
 
             sem = _hs._inference_sems.setdefault(engine.display_name, InferenceGate())
 
+            repeat_penalty = request_repeat_penalty(req.repeat_penalty, engine, tools=False)
             gen_kwargs = dict(
                 max_tokens=req.max_tokens,
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,
-                repeat_penalty=req.repeat_penalty,
+                repeat_penalty=repeat_penalty,
+                repeat_penalty_source=coding_default_source(
+                    req.repeat_penalty, repeat_penalty),
                 grammar=req.grammar,
                 seed=req.seed,
                 stop=req.stop,
@@ -1073,6 +1141,10 @@ def register(app: FastAPI, ctx) -> None:
             wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted)
+                capacity = engine.context_capacity()
+            if isinstance(prompt_tokens, int):
+                engine = await _hs.move_experts_for_context(
+                    engine, prompt_tokens + reply_reserve(capacity))
                 capacity = engine.context_capacity()
             if (isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
@@ -1176,6 +1248,8 @@ def register(app: FastAPI, ctx) -> None:
                     "completion_tokens": completion_tokens,
                     "total_tokens": prompt_tokens + completion_tokens,
                 },
+                **grammar_field(gen_error is None and bool(
+                    timing.get("outcome", {}).get("grammar_dropped"))),
             }
         finally:
             if not streaming_handoff:

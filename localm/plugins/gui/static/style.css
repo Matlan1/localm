@@ -1205,6 +1205,13 @@ pre:hover .canvas-btn { opacity: 1; }
   margin: -4px 0 8px;
 }
 .confirm-card .asker .name { font-family: var(--mono); color: var(--text); }
+.confirm-card .exact-banner { margin: 0 0 8px; }
+.coder-job .actions { margin-top: 8px; }
+.coder-job .job-addresses { font-family: var(--mono); }
+.coder-job .job-addresses a { color: var(--accent); }
+.coder-job .job-addresses a:hover { text-decoration: underline; }
+.job-port-card .job-scope, .job-port-card .job-decided { margin-top: 8px; }
+.job-port-card .job-scope select { margin-left: 4px; }
 .confirm-card pre.diff {
   background: var(--code-bg);
   border: 1px solid var(--border);
@@ -1240,6 +1247,13 @@ pre:hover .canvas-btn { opacity: 1; }
   background: var(--bg); color: var(--text);
 }
 .confirm-card.answered .inner { border-color: var(--border); opacity: 0.65; }
+.confirm-card .turn-limit-body { margin-top: 6px; }
+.confirm-card .turn-limit-actions { flex-wrap: wrap; align-items: center; }
+.confirm-card .turn-limit-label { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.confirm-card .turn-limit-input {
+  width: 7em; font: inherit; padding: 4px 6px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--bg); color: var(--text);
+}
 .confirm-card .always-allow {
   display: flex; align-items: center; gap: 6px;
   font-size: 12.5px; color: var(--text-dim); cursor: pointer;
@@ -3341,3 +3355,9 @@ div:has(> .data-table) { overflow-x: auto; }
 @media (max-width: 640px) {
   .native-models { grid-template-columns: 1fr; }
 }
+
+/* Coder setup: language and toolchain notes. */
+.setup-lang-note.warn { color: var(--warn, #f59e0b); }
+#setup-install-python { margin-top: 6px; }
+.setup-lang-part { margin-top: 6px; }
+.setup-lang-part input { width: 100%; }

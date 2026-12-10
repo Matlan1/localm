@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "localm"
-version = "0.3.4"
+version = "0.3.5"
 dynamic = ["scripts"]
 description = "Local AI platform - offline LLM inference, model management, and extensible agent plugins"
 readme = "docs/pypi-readme.md"
@@ -112,6 +112,22 @@ dependencies = [
     "pillow>=12.3.0",
     # PDF text extraction for chat/coder attachments and Knowledge. Pure Python.
     "pypdf>=7.1.1",
+    # The coder's syntax check for languages without a parse-only toolchain on
+    # the machine (Java, C, C++, C#, TypeScript, JavaScript, Go, Rust, and
+    # Python when no interpreter of the project's version is installed).
+    # Grammar wheels bundle their parser; nothing is downloaded at run time.
+    # See localm/plugins/coder/syntaxcheck.py.
+    # Patch releases of the locked version; the installers take the exact versions from uv.lock.
+    "tree-sitter~=0.27.0",
+    "tree-sitter-c~=0.24.2",
+    "tree-sitter-c-sharp~=0.24.0",
+    "tree-sitter-cpp~=0.23.4",
+    "tree-sitter-go~=0.25.0",
+    "tree-sitter-java~=0.23.5",
+    "tree-sitter-javascript~=0.25.0",
+    "tree-sitter-python~=0.25.0",
+    "tree-sitter-rust~=0.24.2",
+    "tree-sitter-typescript~=0.23.2",
 ]
 
 [project.optional-dependencies]
@@ -207,7 +223,7 @@ gpu = [
     "addict>=2.4.0",
     "easydict>=1.13",
     "matplotlib>=3.11.2",
-    "open_clip_torch>=3.3.0; sys_platform == 'win32'",
+    "open_clip_torch>=3.3.0; sys_platform == 'win32' and platform_machine != 'ARM64'",
     "scipy>=1.18.1",
     "decord>=0.6.0; (sys_platform == 'linux' and platform_machine == 'x86_64') or (sys_platform == 'win32' and platform_machine == 'AMD64')",
     "datasets>=5.1.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
@@ -429,10 +445,10 @@ torchaudio = [
   { url = "https://repo.amd.com/rocm/whl/gfx103X-all/torchaudio-2.11.0%2Brocm7.13.0-cp312-cp312-win_amd64.whl", marker = "sys_platform == 'win32' and python_version == '3.12'" },
 ]
 rocm = [
-  { index = "rocm-gfx1030", marker = "sys_platform == 'win32'" },
+  { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm-7.13.0.tar.gz", marker = "sys_platform == 'win32'" },
 ]
 rocm-sdk-core = [
-  { index = "rocm-gfx1030", marker = "sys_platform == 'win32'" },
+  { url = "https://repo.amd.com/rocm/whl/gfx103X-all/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl", marker = "sys_platform == 'win32'" },
 ]
 rocm-sdk-libraries-gfx103x-all = [
   { index = "rocm-gfx1030", marker = "sys_platform == 'win32'" },

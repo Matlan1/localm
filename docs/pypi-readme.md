@@ -17,7 +17,7 @@ localm setup-llama
 ```
 
 `setup-llama` detects your GPU and provisions the matching llama.cpp runtime:
-NVIDIA gets a self-contained CUDA build (no CUDA Toolkit needed), AMD RX 6000
+NVIDIA gets a self-contained CUDA build (no CUDA Toolkit needed), AMD RX 6000, 7000 and 9000
 on Windows a bundled ROCm build, other AMD GPUs the ROCm/HIP build when a
 system ROCm/HIP toolkit is installed (Vulkan otherwise), Intel on Windows a
 self-contained SYCL build, Intel on Linux a Vulkan build, Apple Silicon Metal

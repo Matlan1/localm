@@ -24,7 +24,11 @@ NO_CUDA_MESSAGE = (
 
 def _stop_token_ids(model_path: str, tokenizer) -> list[int]:
     """End-of-sequence ids: the tokenizer's, plus every ``eos_token_id`` in
-    ``config.json`` and ``generation_config.json`` (an int or a list)."""
+    ``config.json`` and ``generation_config.json`` (an int or a list), plus
+    the stop strings every backend uses that are one token of this
+    vocabulary (a role header or a turn marker, split by the Hugging Face
+    backend's own rule). A stop string that is several tokens is not applied
+    here, and that is logged."""
     ids: set[int] = set()
     eos = getattr(tokenizer, "eos_token_id", None)
     if isinstance(eos, int):
@@ -41,7 +45,11 @@ def _stop_token_ids(model_path: str, tokenizer) -> list[int]:
             for item in (value if isinstance(value, list) else [value]):
                 if isinstance(item, int) and not isinstance(item, bool):
                     ids.add(item)
-    return sorted(ids)
+    from localm.inference.backends._hf_worker import _reply_stops
+    stop_ids, text_stops = _reply_stops(tokenizer, None, set(ids))
+    if text_stops:
+        logger.debug("exllama worker: text stops %s are not applied", sorted(text_stops))
+    return sorted(ids | stop_ids)
 
 
 def _template_messages(messages: list[dict]) -> list[dict]:

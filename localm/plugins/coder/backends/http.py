@@ -152,11 +152,12 @@ def _retry_delay(response, attempt: int) -> float:
 def _raise_on_redirect(resp: requests.Response, url: str) -> None:
     """Refuse a 3xx response outright: this backend never follows a redirect."""
     if 300 <= resp.status_code < 400:
+        from localm.credential_redirects import never_follows_message
         loc = resp.headers.get("Location", "?")
         resp.close()
         raise CoderServerError(
-            f"HTTP {resp.status_code} redirect from {url} (to {loc!r}) "
-            "refused: the coder backend does not follow redirects")
+            f"HTTP {resp.status_code} redirect from {url} refused: "
+            + never_follows_message(loc))
 
 
 _LOST_SERVER_ERRORS = (requests.exceptions.ChunkedEncodingError,
@@ -271,10 +272,144 @@ def _lost_server_error(exc: BaseException, url: str, *,
         "to continue this session.")
 
 
+# Seconds between two checks for Ctrl+C while the main thread waits on the
+# network (see _interruptible_call).
+_INTERRUPT_SLICE_S = 0.5
+
+
+_recording = threading.local()
+_recorder_lock = threading.Lock()
+_recorder_installed = False
+
+
+def _install_socket_recorder() -> None:
+    """Wrap urllib3's ``HTTPConnection._new_conn`` (HTTPS connections use it
+    too) so a socket opened on a thread whose ``_recording.sockets`` is a list
+    is appended to it. No effect on a thread without that list. Idempotent."""
+    global _recorder_installed
+    with _recorder_lock:
+        if _recorder_installed:
+            return
+        from urllib3.connection import HTTPConnection
+        original = HTTPConnection._new_conn
+
+        def _new_conn(self):
+            sock = original(self)
+            sockets = getattr(_recording, "sockets", None)
+            if sockets is not None:
+                sockets.append(sock)
+            return sock
+
+        HTTPConnection._new_conn = _new_conn  # type: ignore[method-assign]
+        _recorder_installed = True
+
+
+def _cut(sockets: list) -> None:
+    """Shut down every socket in *sockets*: the worker's read ends and the
+    server sees the client leave."""
+    import socket
+    for sock in sockets:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.debug("coder: shutting down a left call's socket failed: %r", e)
+
+
+def _interruptible_call(fn: Callable[[], Any]) -> Any:
+    """``fn()``. On the main thread it runs on a worker thread while the main
+    thread waits in ``_INTERRUPT_SLICE_S`` slices, so Ctrl+C (which Windows
+    delivers only between such waits, never inside a blocking socket read)
+    raises KeyboardInterrupt at once. When the wait is left that way, the
+    sockets the call opened are shut down, so the server stops the reply,
+    and a response that still arrives is closed.
+    Returns what *fn* returns, or raises what it raises."""
+    if threading.current_thread() is not threading.main_thread():
+        return fn()
+    _install_socket_recorder()
+    box: dict = {}
+    sockets: list = []
+    done = threading.Event()
+    lock = threading.Lock()
+
+    def run() -> None:
+        _recording.sockets = sockets
+        try:
+            value = fn()
+            with lock:
+                box["value"] = value
+                left = box.get("left", False)
+            if left and hasattr(value, "close"):
+                value.close()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            _recording.sockets = None
+            done.set()
+
+    threading.Thread(target=run, name="coder-http-call", daemon=True).start()
+    try:
+        while not done.wait(_INTERRUPT_SLICE_S):
+            pass
+    except BaseException:
+        with lock:
+            box["left"] = True
+            value = box.get("value")
+        if value is not None and hasattr(value, "close"):
+            value.close()
+        _cut(sockets)
+        raise
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _interruptible_lines(resp, lines: Iterator) -> Iterator:
+    """*lines* (read from *resp*), read on a worker thread and handed over
+    through a queue that the main thread waits on in ``_INTERRUPT_SLICE_S``
+    slices, so Ctrl+C ends the wait at once. An exception the reader raises is
+    raised here. When the consumer stops early (Ctrl+C, close), *resp* is
+    closed, which ends the reader and tells the server the reply is no longer
+    read."""
+    import queue
+
+    items: queue.SimpleQueue = queue.SimpleQueue()
+
+    def pump() -> None:
+        try:
+            for line in lines:
+                items.put(("line", line))
+            items.put(("end", None))
+        except BaseException as exc:  # noqa: BLE001
+            items.put(("error", exc))
+
+    threading.Thread(target=pump, name="coder-http-lines", daemon=True).start()
+    finished = False
+    try:
+        while True:
+            try:
+                kind, value = items.get(timeout=_INTERRUPT_SLICE_S)
+            except queue.Empty:
+                continue
+            if kind == "end":
+                finished = True
+                return
+            if kind == "error":
+                finished = True
+                raise value
+            yield value
+    finally:
+        if not finished:
+            resp.close()
+
+
 def _guarded_lines(resp, url: str) -> Iterator:
     """``resp.iter_lines()`` where a connection that breaks mid-reply raises
-    the CoderServerError of :func:`_lost_server_error`."""
+    the CoderServerError of :func:`_lost_server_error`. On the main thread the
+    lines are read through :func:`_interruptible_lines`."""
     lines = iter(resp.iter_lines())
+    if threading.current_thread() is threading.main_thread():
+        lines = _interruptible_lines(resp, lines)
     while True:
         try:
             line = next(lines)
@@ -289,7 +424,8 @@ def _guarded_lines(resp, url: str) -> Iterator:
 
 
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
-                     timeout: int, stream: bool = False,
+                     timeout: float | tuple[float, Optional[float]],
+                     stream: bool = False,
                      verify=True, retry_503: bool = True,
                      pinned: bool = False) -> requests.Response:
     """POST with retry on 429/5xx. Returns the first non-retryable response.
@@ -309,14 +445,14 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
         try:
             if pinned:
                 from localm import netpolicy
-                resp = netpolicy.pinned_request(
+                resp = _interruptible_call(lambda: netpolicy.pinned_request(
                     "POST", url, headers=headers, json=json_body,
                     timeout=timeout, stream=stream, verify=verify,
-                    allow_redirects=False)
+                    allow_redirects=False))
             else:
-                resp = requests.post(url, headers=headers, json=json_body,
-                                     timeout=timeout, stream=stream,
-                                     verify=verify, allow_redirects=False)
+                resp = _interruptible_call(lambda: requests.post(
+                    url, headers=headers, json=json_body, timeout=timeout,
+                    stream=stream, verify=verify, allow_redirects=False))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:
@@ -332,6 +468,29 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
         last = resp
         time.sleep(delay)
     return last  # unreachable, keeps type checkers happy
+
+
+def _anthropic_finish(stop_reason: Any) -> str:
+    """An Anthropic ``stop_reason`` as an OpenAI ``finish_reason``: "length"
+    for ``max_tokens``, the reason as it is otherwise, "" for none."""
+    if not isinstance(stop_reason, str):
+        return ""
+    return "length" if stop_reason == "max_tokens" else stop_reason
+
+
+def _markers_of(value: Any) -> tuple:
+    """``(openers, closers)`` from a ``tool_call_markers`` value of
+    ``/v1/config``; ``((), ())`` for anything but that shape."""
+    if not isinstance(value, dict):
+        return (), ()
+
+    def texts(key: str) -> tuple:
+        got = value.get(key)
+        if not isinstance(got, list):
+            return ()
+        return tuple(t for t in got if isinstance(t, str) and t)
+
+    return texts("openers"), texts("closers")
 
 
 class _PerThread:
@@ -444,6 +603,11 @@ class HTTPBackend(BaseLLMBackend):
                 self.identify()
 
     _identify_armed = False
+    # (model, tool_format_signals answer) the server gave for that model.
+    _tool_format_kept: Optional[tuple] = None
+    # (model, (openers, closers)) the server or the local registry gave for
+    # that model, beside the tool format.
+    _call_markers_kept: Optional[tuple] = None
 
     @property
     def _is_local_server(self) -> bool:
@@ -462,6 +626,19 @@ class HTTPBackend(BaseLLMBackend):
     def _is_local_server(self, value: bool) -> None:
         self._local_server = bool(value)
         self._identify_armed = False
+
+    def _call_timeout(self):
+        """The ``requests`` timeout of a model call (a chat, a stream, a model
+        load): ``(connect, None)`` for a server on this machine (a loopback
+        address), which is waited on however long its model takes to answer,
+        and the constructor's ``timeout`` seconds (connect, and each read) for
+        a server elsewhere."""
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if is_loopback_host(urlsplit(self._base_url).hostname or ""):
+            return (self._timeout, None)
+        return self._timeout
 
     @property
     def supports_model_override(self) -> bool:
@@ -504,10 +681,14 @@ class HTTPBackend(BaseLLMBackend):
         _last_usage: dict
         last_reply_compacted: bool
         _last_reasoning: str
+        last_finish_reason: str
+        last_grammar_dropped: bool
     else:
         _last_usage = _PerThread({})
         last_reply_compacted = _PerThread(False)
         _last_reasoning = _PerThread("")
+        last_finish_reason = _PerThread("")
+        last_grammar_dropped = _PerThread(False)
 
     def __init__(
         self,
@@ -779,6 +960,88 @@ class HTTPBackend(BaseLLMBackend):
         self._ctx_capacity_cached = latch
         return self._ctx_capacity
 
+    def tool_format_signals(self) -> tuple:
+        """``(tool format, template reasoning, model name)`` of this backend's
+        model, for the coder's tool-call format.
+
+        From a localm server's ``/v1/config`` (``tool_format``,
+        ``chat_template_reasoning``) when the model it reports
+        (``effective_ctx_model``) is this backend's; that answer is kept until
+        the model changes (``set_model``). A backend that names no model of its
+        own ("" or the "localm" placeholder) runs whatever model the server has
+        loaded, which can change on the server, so its answer is read each time
+        and never kept. While the server has not loaded the model yet, a server
+        on this machine's loopback answers from the model's own file in the
+        local registry (``capabilities.model_tool_format``), not kept.
+        ``(None, None, model)`` for any other server or a failed read."""
+        if not self._is_local_server:
+            return None, None, self._model
+        placeholder = self._model in ("", "localm")
+        kept = self._tool_format_kept
+        if kept is not None and kept[0] == self._model and not placeholder:
+            return kept[1]
+        self._call_markers_kept = None
+        try:
+            resp = self._get(f"{self._base_url}/config")
+            body = resp.json() if resp.ok else {}
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: GET /v1/config failed (%s: %s)",
+                         type(e).__name__, e)
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        reported = body.get("effective_ctx_model")
+        key = body.get("effective_ctx_model_key")
+        fmt = body.get("tool_format")
+        mine = isinstance(reported, str) and (
+            reported == self._model or key == self._model or placeholder)
+        if mine and isinstance(fmt, str):
+            self._call_markers_kept = (self._model, _markers_of(body.get("tool_call_markers")))
+            reasoning = body.get("chat_template_reasoning")
+            answer = (fmt, reasoning if isinstance(reasoning, bool) else None,
+                      reported or self._model)
+            if not placeholder:
+                self._tool_format_kept = (self._model, answer)
+            return answer
+        return self._local_registry_format()
+
+    def tool_call_markers(self) -> tuple:
+        """``(openers, closers)``: the model's own tool-call openings and
+        closings (``capabilities.path_call_markers``), read with the tool
+        format (:meth:`tool_format_signals`): from a localm server's
+        ``/v1/config`` (``tool_call_markers``), else from this machine's
+        registry entry of the model while the server on the loopback has not
+        loaded it. ``((), ())`` for any other server or a failed read."""
+        self.tool_format_signals()
+        kept = self._call_markers_kept
+        if kept is not None and kept[0] == self._model:
+            return kept[1]
+        return (), ()
+
+    def _local_registry_format(self) -> tuple:
+        """``(tool format, template reasoning, model)`` read from this machine's
+        registry entry of this backend's model, when the server is on the
+        loopback; ``(None, None, model)`` otherwise."""
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if (not is_loopback_host(urlsplit(self._base_url).hostname or "")
+                or self._model in ("", "localm")):
+            return None, None, self._model
+        try:
+            from localm.model_manager.capabilities import (
+                model_call_markers, model_reasoning_capability, model_tool_format)
+            answer = (model_tool_format(self._model),
+                      model_reasoning_capability(self._model), self._model)
+            self._call_markers_kept = (self._model, model_call_markers(self._model))
+            return answer
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the local registry could not be read "
+                         "for %r (%s: %s)", self._model, type(e).__name__, e)
+            return None, None, self._model
+
     def _get(self, url: str, *, credentials: bool = True, timeout: float = 15,
              stream: bool = False):
         """One GET of *url* with this backend's headers (none when *credentials*
@@ -871,16 +1134,16 @@ class HTTPBackend(BaseLLMBackend):
         url = f"{self._base_url}/models/load?{urlencode({'model': model})}"
         _note_server_entry(url)
         try:
+            headers, timeout = self._headers(), self._call_timeout()
             if self._pinned:
                 from localm import netpolicy
-                resp = netpolicy.pinned_request(
-                    "POST", url, headers=self._headers(),
-                    timeout=self._timeout, verify=self._verify,
-                    allow_redirects=False)
+                resp = _interruptible_call(lambda: netpolicy.pinned_request(
+                    "POST", url, headers=headers, timeout=timeout,
+                    verify=self._verify, allow_redirects=False))
             else:
-                resp = requests.post(url, headers=self._headers(),
-                                     timeout=self._timeout, verify=self._verify,
-                                     allow_redirects=False)
+                resp = _interruptible_call(lambda: requests.post(
+                    url, headers=headers, timeout=timeout, verify=self._verify,
+                    allow_redirects=False))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:
@@ -1046,8 +1309,11 @@ class HTTPBackend(BaseLLMBackend):
 
     @staticmethod
     def _tool_calls_to_xml(tool_calls: list) -> str:
-        """Convert an OpenAI tool_calls list to our internal XML format."""
+        """Convert an OpenAI tool_calls list to our internal json call format
+        (``tool_formats.JSON.render_call``)."""
         import json as _json
+
+        from localm.inference.tool_formats import JSON
         parts = []
         for tc in tool_calls:
             fn   = tc.get("function", {})
@@ -1056,9 +1322,7 @@ class HTTPBackend(BaseLLMBackend):
                 args = _json.loads(fn.get("arguments", "{}") or "{}")
             except Exception:
                 args = {}
-            parts.append(
-                f'<tool_call>\n{_json.dumps({"name": name, "args": args})}\n</tool_call>'
-            )
+            parts.append(JSON.render_call(name, args))
         return "\n".join(parts)
 
     # ------------------------------------------------------------------ #
@@ -1198,6 +1462,7 @@ class HTTPBackend(BaseLLMBackend):
 
     def _parse_anthropic_response(self, data: dict) -> str:
         """Extract assistant text (and any tool_use blocks) from a Messages response."""
+        self.last_finish_reason = _anthropic_finish(data.get("stop_reason"))
         usage = data.get("usage") or {}
         if usage:
             in_tok  = usage.get("input_tokens", 0)
@@ -1232,12 +1497,14 @@ class HTTPBackend(BaseLLMBackend):
     def chat(self, messages: list[dict], **kwargs) -> str:
         self._last_usage = {}
         self._last_reasoning = ""
+        self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         self.last_reply_compacted = False
         resp = _post_with_retry(
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=False, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             verify=self._verify,
             retry_503=not self._is_local_server,
             pinned=self._pinned,
@@ -1246,6 +1513,7 @@ class HTTPBackend(BaseLLMBackend):
         self._note_routing(getattr(resp, "headers", None))
         self.last_reply_compacted = (
             _header(getattr(resp, "headers", None), "X-Localm-Context-Compacted") == "1")
+        from localm.inference.protocol import grammar_dropped_in
         from localm.jsonreply import response_json
         data = response_json(resp)
         if self.anthropic:
@@ -1253,6 +1521,9 @@ class HTTPBackend(BaseLLMBackend):
         if data.get("usage"):
             self._last_usage = data["usage"]
         self._note_answer(data.get("model"), data.get("usage"))
+        finish = data["choices"][0].get("finish_reason")
+        self.last_finish_reason = finish if isinstance(finish, str) else ""
+        self.last_grammar_dropped = grammar_dropped_in(data)
         message = data["choices"][0]["message"]
         text    = message.get("content") or ""
         # The server splits a thinking model's reasoning into its own
@@ -1283,8 +1554,12 @@ class HTTPBackend(BaseLLMBackend):
             yield from self._anthropic_stream(messages, **kwargs)
             return
         import json as _json
+
+        from localm.inference.protocol import grammar_dropped_in
         self._last_usage = {}
         self._last_reasoning = ""
+        self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         self.last_reply_compacted = False
         _reasoning_parts: list[str] = []
         _last_piece = ""
@@ -1295,7 +1570,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=True, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             stream=True,
             verify=self._verify,
             retry_503=not self._is_local_server,
@@ -1328,14 +1603,21 @@ class HTTPBackend(BaseLLMBackend):
                 if isinstance(meta, dict):
                     self._note_routing(meta)
                     routing_noted = True
+                    if _header(meta, "X-Localm-Context-Compacted") == "1":
+                        self.last_reply_compacted = True
                 refusal = chunk.get("localm_error")
                 if isinstance(refusal, dict):
                     raise CoderServerError(
                         f"HTTP {refusal.get('status')} error from {self._chat_url()}: "
                         f"{refusal.get('detail') or 'request refused'}")
-                if (chunk.get("choices") or [{}])[0].get("finish_reason") == "error":
+                finish = (chunk.get("choices") or [{}])[0].get("finish_reason")
+                if finish == "error":
                     raise CoderServerError(
                         f"server error: {_last_piece.strip() or 'generation failed'}")
+                if isinstance(finish, str) and finish:
+                    self.last_finish_reason = finish
+                if grammar_dropped_in(chunk):
+                    self.last_grammar_dropped = True
                 delta = chunk.get("choices", [{}])[0].get("delta", {})
                 status = delta.get("status")
                 if delta.get("status_code") == "compacting":
@@ -1397,6 +1679,8 @@ class HTTPBackend(BaseLLMBackend):
         """
         import json as _json
         self._last_usage = {}
+        self.last_finish_reason = ""
+        self.last_grammar_dropped = False
         in_tok = 0
         # index -> {"name": str, "arguments": str}
         _tc_buf: dict[int, dict] = {}
@@ -1405,7 +1689,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=True, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             stream=True,
             verify=self._verify,
             retry_503=not self._is_local_server,
@@ -1446,6 +1730,9 @@ class HTTPBackend(BaseLLMBackend):
                         _tc_buf.setdefault(idx, {"name": "", "arguments": ""})
                         _tc_buf[idx]["arguments"] += delta.get("partial_json", "")
                 elif etype == "message_delta":
+                    stop = (evt.get("delta") or {}).get("stop_reason")
+                    if stop:
+                        self.last_finish_reason = _anthropic_finish(stop)
                     usage = evt.get("usage") or {}
                     out_tok = usage.get("output_tokens", 0)
                     self._last_usage = {

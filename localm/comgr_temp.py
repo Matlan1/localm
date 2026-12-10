@@ -26,6 +26,7 @@ import os
 import secrets
 import stat
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -52,15 +53,119 @@ _lock = threading.Lock()
 _watcher: Optional[threading.Thread] = None
 _registered_pid: Optional[int] = None
 _exit_hooked = False
+_fallback_note: Optional[str] = None
+_fallback_folder: Optional[str] = None
+_note_logged = False
+_pending_notes: list = []
 
 
 _home: Optional[Callable[[], Path]] = None
 
 
 def set_home(home: Callable[[], Path]) -> None:
-    """Set by ``localm.config``: the callable that gives the data folder."""
+    """Set by ``localm.config``: the callable that gives the data folder. Then
+    makes sure the temp folder native code will be given can be written to."""
     global _home
     _home = home
+    ensure_usable_temp_folder()
+
+
+_PROBE_FLAGS = (os.O_CREAT | os.O_WRONLY | getattr(os, "O_TEMPORARY", 0)
+                | getattr(os, "O_BINARY", 0))
+
+
+def _unwritable_reason(folder: str) -> Optional[str]:
+    """None when a file can be created in *folder*, else why not. One create of a
+    random name, retried only on a name clash: ``tempfile.mkstemp`` retries a
+    refused create thousands of times on Windows when the folder denies writing
+    to its owner, which would stall every start-up. On Windows the file is opened
+    delete-on-close, so it goes even when the process ends first; elsewhere it is
+    unlinked at once. A file that is still there afterwards is reported."""
+    for _ in range(3):
+        name = os.path.join(folder, f".localm-probe-{secrets.token_hex(6)}")
+        if os.path.lexists(name):
+            continue
+        try:
+            fd = os.open(name, _PROBE_FLAGS)
+        except OSError as e:
+            return str(e)
+        try:
+            if not hasattr(os, "O_TEMPORARY"):
+                os.unlink(name)
+        except OSError as e:
+            _report(f"[localm] WARNING: the probe file {name!r} could not be removed ({e}).")
+        finally:
+            os.close(fd)
+        if os.path.lexists(name):
+            _report(f"[localm] WARNING: the probe file {name!r} is still there after it "
+                    "was closed; remove it by hand.")
+        return None
+    return "no unused file name"
+
+
+def _report(note: str) -> None:
+    """Say *note* on stderr now and in the log at the next :func:`register` or
+    :func:`watch`, when logging is set up."""
+    print(note, file=sys.stderr)
+    _pending_notes.append(note)
+
+
+def ensure_usable_temp_folder() -> Optional[str]:
+    """The native runtimes localm loads (the HIP compiler above all) crash the
+    process that loads a model when the temp folder they are given does not exist
+    or cannot be written to. When this process's temp folder is such a folder,
+    point TMP, TEMP, TMPDIR and ``tempfile`` of this process, and so of every
+    process it starts, at ``<data dir>/tmp``, and say so on stderr; the same
+    message is logged by :func:`watch` and :func:`register`. Returns that message,
+    or None when nothing had to change. Never raises: when the data folder's
+    ``tmp`` cannot be used either, says so on stderr and changes nothing."""
+    global _fallback_note, _fallback_folder
+    folder = why = ""
+    try:
+        folder = _temp_folder()
+        why = _unwritable_reason(folder)
+        if why is None:
+            return None
+        if _home is None:
+            return None
+        fallback = os.path.abspath(str(_home() / "tmp"))
+        os.makedirs(fallback, exist_ok=True)
+        fb_why = _unwritable_reason(fallback)
+        if fb_why is not None:
+            raise OSError(fb_why)
+    except Exception as e:   # noqa: BLE001 - never blocks an import
+        note = (f"[localm] WARNING: the temp folder {folder!r} cannot be written to ({why}) "
+                f"and the fallback under the data folder cannot be used either ({e}); "
+                "loading a model on a GPU runtime may crash.")
+        print(note, file=sys.stderr)
+        _fallback_note = note
+        return None
+    for var in ("TMP", "TEMP", "TMPDIR"):
+        os.environ[var] = fallback
+    tempfile.tempdir = fallback
+    _fallback_folder = fallback
+    _fallback_note = (f"[localm] WARNING: the temp folder {folder!r} cannot be written to "
+                      f"({why}); temporary files of localm and the processes it starts go "
+                      f"to {fallback!r} instead.")
+    print(_fallback_note, file=sys.stderr)
+    return _fallback_note
+
+
+def fallback_in_use() -> Optional[tuple]:
+    """``(folder, message)`` when :func:`ensure_usable_temp_folder` replaced an
+    unusable temp folder in this process, else None."""
+    if _fallback_folder is None or _fallback_note is None:
+        return None
+    return _fallback_folder, _fallback_note
+
+
+def _log_fallback_note() -> None:
+    global _note_logged
+    if _fallback_note and not _note_logged:
+        _note_logged = True
+        _pending_notes.insert(0, _fallback_note)
+    while _pending_notes:
+        logger.warning("%s", _pending_notes.pop(0))
 
 
 def records_dir() -> Path:
@@ -90,6 +195,7 @@ def register() -> None:
     """Record this process as one that loads a HIP runtime, once. Never raises: a
     record that cannot be written leaves its empty folders behind."""
     global _registered_pid
+    _log_fallback_note()
     if _registered_pid == os.getpid():
         return
     _registered_pid = os.getpid()
@@ -231,6 +337,7 @@ def watch() -> None:
     this process ends normally, unless it is itself a worker, whose parent does.
     Never raises."""
     global _watcher
+    _log_fallback_note()
     with _lock:
         os.environ[_STARTER_VAR] = str(os.getpid())
         _hook_exit()

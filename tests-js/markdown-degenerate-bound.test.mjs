@@ -63,22 +63,35 @@ for (const [name, text] of Object.entries(CASES)) {
   });
 }
 
+// The best of three timings of escapeDelimiterRuns on *text*, in ms, and its output.
+function timeEscape(win, text) {
+  let best = Infinity, out = "";
+  for (let i = 0; i < 3; i++) {
+    const t0 = performance.now();
+    out = win.escapeDelimiterRuns(text);
+    best = Math.min(best, performance.now() - t0);
+  }
+  return { ms: best, out };
+}
+
 test("a 1 MB line of mixed marks is escaped in linear time", () => {
   const { window: win } = loadApp();
   const inputs = {
-    mixed: "*_".repeat(500000),
-    "short runs": "*_*_*_* ".repeat(130000),
-    backslashes: "\\".repeat(1000000) + "*",
-    "unmatched openers": "a *b ".repeat(200000),
-    "spaced lines": ("\n" + " ".repeat(1000)).repeat(1000) + "*",
+    mixed: (n) => "*_".repeat(n / 2),
+    "short runs": (n) => "*_*_*_* ".repeat(n / 8),
+    backslashes: (n) => "\\".repeat(n) + "*",
+    "unmatched openers": (n) => "a *b ".repeat(n / 5),
+    "spaced lines": (n) => ("\n" + " ".repeat(1000)).repeat(n / 1000) + "*",
   };
-  for (const [name, text] of Object.entries(inputs)) {
-    const t0 = performance.now();
-    const out = win.escapeDelimiterRuns(text);
-    const ms = performance.now() - t0;
-    assert.ok(ms < 1000, `${name}: ${ms.toFixed(0)} ms`);
-    const strip = (s) => s.replace(/\\(?=[*_])/g, "");
-    assert.equal(strip(out), strip(text), `${name}: only escapes were added`);
+  const strip = (s) => s.replace(/\\(?=[*_])/g, "");
+  for (const [name, make] of Object.entries(inputs)) {
+    const full = make(1000000);
+    const quarter = timeEscape(win, make(250000));
+    const whole = timeEscape(win, full);
+    const ratio = whole.ms / Math.max(quarter.ms, 1);
+    assert.ok(ratio < 10, `${name}: 4x the input took ${ratio.toFixed(1)}x the time `
+      + `(${quarter.ms.toFixed(0)} ms, then ${whole.ms.toFixed(0)} ms)`);
+    assert.equal(strip(whole.out), strip(full), `${name}: only escapes were added`);
   }
 });
 

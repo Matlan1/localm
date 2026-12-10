@@ -23,6 +23,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env, bash_has, find_bash
+
 _REPO = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location(
     "report_issue_blank_url_under_test", _REPO / "scripts" / "report_issue.py")
@@ -186,9 +188,9 @@ def test_powershell_reporter_without_the_key_still_sends_to_the_shipped_url(
 # ------------------------------- the curl fallback ------------------------- #
 
 def _sh(tmp_path: Path, shipped: str, config) -> tuple:
-    bash = shutil.which("bash")
-    if not bash or "system32" in bash.lower() or not shutil.which("perl"):
-        pytest.skip("no bash with perl on PATH")
+    bash = find_bash()
+    if not bash or not bash_has("perl"):
+        pytest.skip("needs bash with perl (on Windows, Git for Windows' bash)")
     text = (_REPO / "report-issue.sh").read_text(encoding="utf-8")
     fallback = text[text.index("# --- No Python at all"):]
     assert fallback.count("if [ ! -t 0 ]; then") == 1
@@ -211,7 +213,7 @@ def _sh(tmp_path: Path, shipped: str, config) -> tuple:
          'export LOCALM_HOME="$(cygpath -u "$3" 2>/dev/null || printf %s "$3")"; '
          'PATH="$p:$PATH"; w="$2"; cd "$w" && bash fallback.sh',
          "_", fake.as_posix(), work.as_posix(), data.as_posix()],
-        input="x\n\n", capture_output=True, text=True, timeout=120, env=_env(data))
+        input="x\n\n", capture_output=True, text=True, timeout=120, env=bash_env(_env(data)))
     return proc.returncode, " ".join((proc.stdout + proc.stderr).split()), sink.exists()
 
 

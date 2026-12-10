@@ -1373,6 +1373,34 @@ def gpu_devices_isolated() -> Optional[list]:
     return _probe_roundtrip("devices\n", _parse)
 
 
+def runtime_identity() -> str:
+    """The runtime resolved now, by library file and modification time. The probe
+    daemon reports the identity it loaded, so an answer is only used for the
+    runtime it describes."""
+    try:
+        binary_dir = runtime_binary_dir()
+        if binary_dir is None:
+            return "none"
+        lib = Path(binary_dir) / lib_filename()
+        return f"{lib}|{lib.stat().st_mtime_ns}"
+    except (OSError, RuntimeError):
+        return "unknown"
+
+
+def grammar_opaque_tokens_isolated() -> Optional[tuple]:
+    """``(opaque, identity)``: whether the runtime keeps a token named in a
+    grammar's token rule out of every character rule, and the
+    :func:`runtime_identity` the probe daemon loaded when it answered (the
+    "opaque" request; see ``_vram_probe._opaque_tokens``). ``None`` when it
+    cannot be read this call: the daemon did not start, did not answer, or the
+    check could not tell. Never raises."""
+    def _parse(line: str):
+        verdict, _, identity = line.partition(" ")
+        return {"0": False, "1": True}[verdict], identity
+    answer = _probe_roundtrip("opaque\n", _parse)
+    return answer if isinstance(answer, tuple) else None
+
+
 def _probe_roundtrip(request: str, parse) -> Optional[object]:
     """One request/reply round-trip against the long-lived probe daemon
     (spawning or respawning it as needed), entirely under ``_PROBE_LOCK`` so

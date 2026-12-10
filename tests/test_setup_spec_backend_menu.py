@@ -55,4 +55,5 @@ def test_a_platform_with_no_build_has_a_placeholder_hint():
 def test_the_cli_prints_tab_separated_rows(capsys):
     assert setup_spec.main(["backend-menu", "vulkan"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert [ln.split("\t") for ln in lines] == [list(r) for r in setup_spec.backend_menu("vulkan")]
+    assert [ln.split("\t") for ln in lines] == [list(r) for r in setup_spec.backend_menu(
+        "vulkan", family=setup_spec.detected_amd_family())]

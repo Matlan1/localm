@@ -18,6 +18,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env, find_bash
+
 # Load the standalone script by path (scripts/ is not an importable package).
 _MOD_PATH = Path(__file__).resolve().parents[1] / "scripts" / "report_issue.py"
 _spec = importlib.util.spec_from_file_location("report_issue_standalone", _MOD_PATH)
@@ -672,8 +674,8 @@ def test_curl_reporter_writes_the_shape_the_proxy_tests_use():
     assert body == _fixture("standalone_curl_report.md").strip()
 
 
-@pytest.mark.skipif(not shutil.which("bash") or "system32" in (shutil.which("bash") or "").lower(),
-                    reason="needs a POSIX bash, not the WSL launcher")
+@pytest.mark.skipif(find_bash() is None,
+                    reason="needs bash (on Windows, Git for Windows' bash)")
 @pytest.mark.parametrize("answer, expected", [
     ("", "localm would not start"),
     ("    ", "localm would not start"),
@@ -686,15 +688,15 @@ def test_curl_reporter_treats_a_blank_answer_as_no_answer(answer, expected):
     line = re.search(r'^\[ -n .*\|\| summary="localm would not start"$', text, re.M)
     assert line, "the summary default moved"
     proc = subprocess.run(
-        [shutil.which("bash"), "-c", line.group(0) + '\nprintf %s "$summary"'],
-        capture_output=True, text=True, timeout=60, env={**os.environ, "summary": answer},
+        [find_bash(), "-c", line.group(0) + '\nprintf %s "$summary"'],
+        capture_output=True, text=True, timeout=60, env=bash_env({**os.environ, "summary": answer}),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == expected
 
 
-@pytest.mark.skipif(not shutil.which("bash") or "system32" in (shutil.which("bash") or "").lower(),
-                    reason="needs a POSIX bash, not the WSL launcher")
+@pytest.mark.skipif(find_bash() is None,
+                    reason="needs bash (on Windows, Git for Windows' bash)")
 @pytest.mark.parametrize("answer, expected", [
     ("a\tb", "a b"),
     ("a\x01b", "a b"),
@@ -708,8 +710,8 @@ def test_curl_reporter_payload_is_valid_json_for_any_answer(tmp_path, answer, ex
     script = tmp_path / "payload.sh"
     script.write_bytes((clean.group(0) + "\n" + esc.group(0)
                         + '\nprintf \'{"title":"%s"}\' "$(esc "$summary")"\n').encode("utf-8"))
-    proc = subprocess.run([shutil.which("bash"), str(script)], capture_output=True, timeout=60,
-                          env={**os.environ, "summary": answer},
+    proc = subprocess.run([find_bash(), str(script)], capture_output=True, timeout=60,
+                          env=bash_env({**os.environ, "summary": answer}),
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout.decode("utf-8"))["title"] == expected

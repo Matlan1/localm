@@ -34,24 +34,31 @@ from .agent.persistence import drop_created_and_deleted
 from .parser import strip_tool_calls
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
-# How long a confirmation may sit unanswered before it is auto-rejected.
-# Overridable via the "coder_confirm_timeout" config key (seconds).
-_CONFIRM_TIMEOUT_S = 600
-
-
 def _confirm_timeout() -> Optional[float]:
-    """Seconds to wait for a confirmation before auto-rejecting it, or None to
-    block forever. A configured 0 means "wait forever" and MUST map to None:
-    `threading.Event.wait(timeout=0)` is a non-blocking poll, not a block."""
+    """Seconds an approval card waits for an answer before it is rejected, or
+    None to wait until it is answered or the session is stopped or closed.
+    Reads the "coder_confirm_timeout" config key; 0 (the default) means wait.
+    It MUST map to None: `threading.Event.wait(timeout=0)` is a non-blocking
+    poll, not a block."""
     try:
         from localm.config import load_config
         val = load_config().get("coder_confirm_timeout")
-        if val is None:
-            return float(_CONFIRM_TIMEOUT_S)
-        val = float(val)
-        return None if val == 0 else val
     except Exception:
-        return float(_CONFIRM_TIMEOUT_S)
+        from localm.debuglog import logger
+        logger.warning("coder: the config could not be read for "
+                       "coder_confirm_timeout; approval cards wait for an answer",
+                       exc_info=True)
+        return None
+    if val is None:
+        return None
+    try:
+        val = float(val)
+    except (TypeError, ValueError):
+        from localm.debuglog import logger
+        logger.warning("coder: coder_confirm_timeout=%r is not a number; approval "
+                       "cards wait for an answer", val)
+        return None
+    return None if val <= 0 else val
 
 # Queue size: generous, but bounded so a disconnected client can't grow memory
 # without limit. When full, oldest events are dropped (tokens are recoverable -
@@ -79,12 +86,33 @@ def _put_dropping_oldest(q: queue.Queue, event: dict) -> None:
 # timeout: any event resets the clock.
 _IDLE_REAP_SECONDS = 24 * 3600
 
+# How long an unanswered "keep this server running?" card holds its session
+# open, in seconds; None holds it until the card is answered, the job ends or
+# the session is closed. None is the CLI question's own default (it waits for
+# the answer however long it takes).
+_JOB_CARD_HOLD_S: Optional[float] = None
+
+
+def job_card_hold_s() -> Optional[float]:
+    """Seconds an unanswered job card holds its session (see _JOB_CARD_HOLD_S)."""
+    return _JOB_CARD_HOLD_S
+
 # Seconds between two checks that the keystore key behind each key-created
 # session is still live.
 _KEY_WATCH_SECONDS = 5.0
 
 # The longest close_all_for_exit() waits for live sessions to close.
 _EXIT_CLOSE_BUDGET_S = 5.0
+
+# The longest close_all_for_exit() then waits for the lessons the closed sessions
+# are distilling. The stop's reply adds it to the time `localm stop` waits
+# (exit_extra_wait_s).
+_EXIT_LESSON_BUDGET_S = 3.0
+
+# The longest a session's close waits for its stopped run to end before it
+# closes the audit file (below _EXIT_CLOSE_BUDGET_S so one slow run does not
+# use up the whole exit budget).
+_RUN_END_WAIT_S = 3.0
 
 # Every SessionManager created in this process, for close_all_for_exit() and
 # stop_all_live_sessions().
@@ -120,6 +148,8 @@ class _PendingConfirm:
     approved: bool = False
     verdict: Optional[str] = None
     feedback: str = ""
+    # A turn-limit question only: the turns the user gave the task (0: no limit).
+    extend_by: Optional[int] = None
 
 
 def format_saved_time(stamp) -> str:
@@ -171,8 +201,9 @@ def _tool_only_recap(calls: list, malformed: int) -> str:
     return f"({', '.join(parts)}, no other output)" if parts else ""
 
 
-def recap_rows(messages: list, tool_names: set) -> list:
-    """Readable feed rows summarising a saved conversation.
+def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) -> list:
+    """Readable feed rows summarising a saved conversation; *schemas* types the
+    values of a native call as the agent read them.
 
     One row per user/assistant message with surviving prose, tool-call markup
     removed. Tool-result envelopes and steering notes are dropped. A turn whose
@@ -192,7 +223,8 @@ def recap_rows(messages: list, tool_names: set) -> list:
         # wrapper, so a persisted ```json-fenced or bare-JSON call is removed
         # here too rather than surviving into the recap as fence markers or a
         # raw JSON blob.
-        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names)
+        calls, text, malformed = strip_tool_calls(content, tool_names=tool_names,
+                                                  schemas=schemas)
         text = text.strip()
         if text.startswith("<tool_result") or "[user steering note" in text:
             continue
@@ -233,6 +265,9 @@ class CoderSession:
         # backend object at the reporting site. None keeps the pre-selection
         # shape for the CLI, which builds its own backend from its own flags.
         backend_info: Optional[dict] = None,
+        # The session's toolchains.LanguageContext (toolchains.session_context);
+        # None resolves it from the project on first use.
+        language_context=None,
         **gen_kwargs,
     ) -> None:
         from localm.plugins.coder.agent import Agent
@@ -302,6 +337,8 @@ class CoderSession:
         self.history: list = []
         self.busy = False
         self.closed = False
+        self._close_claim_lock = threading.Lock()
+        self._close_claimed = False
         # Tools the user marked "always allow" on an approval card - those
         # skip the confirmation flow for the rest of this session.
         self.allowed_tools: set[str] = set()
@@ -311,6 +348,11 @@ class CoderSession:
         # flight. A single slot would let the second call's _confirm() clobber
         # the first's and orphan it until timeout.
         self._pending: dict[str, _PendingConfirm] = {}
+        # Jobs of this session whose "keep it running?" card waits for an
+        # answer, each with the time the hold ends (None: no end). While one
+        # does, the idle reaper leaves the session open.
+        self._job_cards: dict[str, Optional[float]] = {}
+        self._job_cards_lock = threading.Lock()
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
 
@@ -322,13 +364,13 @@ class CoderSession:
         verify_cmd = None
         if not restricted:
             verify_cmd = verify or (
-                self._detect_verify(cwd) if auto_verify else None)
+                self._detect_verify(cwd, language_context) if auto_verify else None)
         self.verify_cmd = verify_cmd
         self.verify_off = (not restricted and verify_cmd is None
                            and not verify and not auto_verify)
         self.verify_reason = (None if restricted or verify_cmd is not None
                               or self.verify_off
-                              else self._no_check_reason(cwd))
+                              else self._no_check_reason(cwd, language_context))
 
         # Every tool that runs project code keeps its confirmation even under
         # auto_approve. A RESTRICTED session never has those tools, so the set
@@ -362,6 +404,7 @@ class CoderSession:
             disabled_tools=frozenset(disabled_tools or ()) | {"ask_user"},
             restricted=restricted,
             browser_enabled=browser_enabled,
+            language_context=language_context,
             # None -> Agent reads .localcoder/system.md; a GUI-supplied string
             # (setup form) overrides it, mirroring the CLI --system flag.
             custom_instructions=custom_instructions,
@@ -381,15 +424,16 @@ class CoderSession:
             verify_max_retries=verify_max_retries,
             **gen_kwargs,
         )
+        self.agent.turn_limit_asker = self._ask_turn_limit
 
     @staticmethod
-    def _no_check_reason(cwd: Path):
-        """Why the project's check cannot run (see verify.no_check_reason), or
-        None. Best-effort like detection: a failure here is logged and leaves the
+    def _no_check_reason(cwd: Path, ctx=None):
+        """Why the project's check cannot run (see verify.no_check_reason, with
+        the session's language context *ctx*), or None. Best-effort like detection: a failure here is logged and leaves the
         session without a reason, never fails it."""
         try:
             from .verify import no_check_reason
-            return no_check_reason(cwd)
+            return no_check_reason(cwd, ctx)
         except Exception:                                      # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning(
@@ -398,13 +442,14 @@ class CoderSession:
             return None
 
     @staticmethod
-    def _detect_verify(cwd: Path):
-        """The project's obvious check, or None. Best-effort: a detection
+    def _detect_verify(cwd: Path, ctx=None):
+        """The project's obvious check (with the session's language context
+        *ctx*), or None. Best-effort: a detection
         failure means no oracle for this session, never a failed session, and is
         logged as a warning rather than swallowed."""
         try:
             from .verify import detect_verify_command
-            return detect_verify_command(cwd)
+            return detect_verify_command(cwd, ctx)
         except Exception:                                      # noqa: BLE001
             import logging
             logging.getLogger(__name__).warning(
@@ -467,6 +512,29 @@ class CoderSession:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
+    def _register_pending(self, pending: _PendingConfirm) -> None:
+        """Put *pending* where answer_confirm and stop() find it."""
+        with self._lock:
+            self._pending[pending.id] = pending
+
+    def _await_answer(self, pending: _PendingConfirm, *, own: bool) -> bool:
+        """Block until *pending* is answered, the session is stopped or closed,
+        or the configured coder_confirm_timeout (none by default) runs out.
+        Returns False only when that timeout ran out; a stop or a close answers
+        the card as rejected. A stop that came before the card was registered
+        is seen through ``closed`` or through the asking agent's pending stop:
+        the agent :func:`confirm.current_asker` names, else this session's own
+        agent when *own* (it asked)."""
+        from .confirm import current_asker
+        asker = current_asker() or (self.agent if own else None)
+        if self.closed or bool(getattr(asker, "stop_pending", False)):
+            pending.approved = False
+            pending.answered.set()
+        answered = pending.answered.wait(timeout=_confirm_timeout())
+        with self._lock:
+            self._pending.pop(pending.id, None)
+        return answered
+
     def _confirm(self, call, agent: Optional[str] = None) -> bool:
         """
         Block the agent thread until the browser approves or rejects this
@@ -477,10 +545,11 @@ class CoderSession:
         agent is. It is the optional attribution keyword of the confirm-handler
         protocol (coder/confirm.py) and reaches the browser on the event.
         Concurrent sub-agents share this one channel, and a child's own
-        tool_call events are NOT forwarded here (children do not inherit
-        on_event), so the card is the only place that attribution appears.
+        tool_call events are NOT forwarded here (a session's agent does not
+        share its children's events), so the card is the only place that
+        attribution appears.
         """
-        from .display import exact_approval_required
+        from .display import exact_approval_reason, exact_approval_required
         exact = exact_approval_required()
         # Tools granted "always allow" earlier in the session skip the flow,
         # except for a call that needs an approval of its own.
@@ -497,8 +566,7 @@ class CoderSession:
             diff=self._diff_preview(call),
             exact=exact,
         )
-        with self._lock:
-            self._pending[pending.id] = pending
+        self._register_pending(pending)
         self._push({
             "type": "confirm_request",
             "confirm_id": pending.id,
@@ -509,10 +577,10 @@ class CoderSession:
             "agent": agent,
             # True when the approval covers this call only ("always allow" is ignored).
             "exact": exact,
+            # What this exact call does, for the card's banner; None for most.
+            "exact_reason": exact_approval_reason() if exact else None,
         })
-        answered = pending.answered.wait(timeout=_confirm_timeout())
-        with self._lock:
-            self._pending.pop(pending.id, None)
+        answered = self._await_answer(pending, own=agent is None)
         # Always record the outcome in the event stream, so a reloaded page
         # does not replay the confirm_request with live approve/reject buttons
         # for a confirmation that was already answered, timed out, or was
@@ -533,6 +601,47 @@ class CoderSession:
             from .confirm import mark_plan_verdict
             mark_plan_verdict(pending.verdict, pending.feedback)
         return pending.approved
+
+    def _ask_turn_limit(self, used: int, limit: int, default: int):
+        """Ask the browser whether to give the task more turns at its turn
+        limit (the asker protocol of turn_limit.py): sends a confirm_request
+        for the ``turn_limit`` question and blocks the agent thread until it is
+        answered. Returns the turns to add (0: no limit), ``turn_limit.STOP``
+        when the user stopped the task (also by stopping or closing the session,
+        also before the question was asked), or None when a configured
+        coder_confirm_timeout ran out first."""
+        from .turn_limit import STOP
+        pending = _PendingConfirm(
+            id=uuid.uuid4().hex[:8], tool="turn_limit",
+            args={"turns": used, "max_turns": limit, "extend_by": default},
+            diff=None)
+        self._register_pending(pending)
+        self._push({
+            "type": "confirm_request",
+            "confirm_id": pending.id,
+            "tool": pending.tool,
+            "args": pending.args,
+            "diff": None,
+            "agent": None,
+            "exact": False,
+            "exact_reason": None,
+        })
+        answered = self._await_answer(pending, own=True)
+        approved = answered and pending.approved
+        extend_by = (pending.extend_by if pending.extend_by is not None
+                     else default) if approved else None
+        self._push({
+            "type": "confirm_resolved",
+            "confirm_id": pending.id,
+            "tool": pending.tool,
+            "approved": approved,
+            "timed_out": not answered,
+            "verdict": None,
+            "extend_by": extend_by,
+        })
+        if not answered:
+            return None
+        return extend_by if approved else STOP
 
     def _diff_preview(self, call) -> Optional[str]:
         """Unified diff of what a write/edit/patch call would change, or None."""
@@ -607,6 +716,7 @@ class CoderSession:
                     # The files this task wrote, not every file of the session.
                     "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
                                       if f["writes"] != before.get(f["path"])],
+                    "untested": self.agent.untested_files(),
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
                 # a client woken by the event cannot race ahead of the record it
@@ -768,7 +878,7 @@ class CoderSession:
                 "A restricted session runs no commands, so it has no "
                 "verification check to set.")
         if detect:
-            new = self._detect_verify(self.cwd)
+            new = self._detect_verify(self.cwd, getattr(self.agent, "language_context", None))
         elif command is None:
             new = None
         else:
@@ -777,7 +887,8 @@ class CoderSession:
         self.verify_cmd = new
         self.verify_off = new is None and not detect
         self.agent.verify_off = self.verify_off
-        self.verify_reason = (self._no_check_reason(self.cwd)
+        self.verify_reason = (self._no_check_reason(self.cwd,
+                                                    getattr(self.agent, "language_context", None))
                               if new is None and detect else None)
         return new
 
@@ -1033,7 +1144,7 @@ class CoderSession:
         # agent package lazily, at the point of use.
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
-        for row in recap_rows(self.agent._messages, tool_names):
+        for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
             self._push({"type": "history", "role": row["role"], "text": row["text"]})
         return True
 
@@ -1122,7 +1233,8 @@ class CoderSession:
     def answer_confirm(self, confirm_id: str, approved: bool,
                        always_allow: bool = False,
                        verdict: Optional[str] = None,
-                       feedback: str = "") -> bool:
+                       feedback: str = "",
+                       extend_by: Optional[int] = None) -> bool:
         """Resolve a pending confirmation. False if id doesn't match.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
@@ -1133,18 +1245,25 @@ class CoderSession:
         ``verdict`` ("approve", "autorun" or "revise") and ``feedback`` apply
         to a plan approval (``exit_plan_mode``) only: "autorun" approves it and
         switches on auto-run for the task, "revise" rejects it with the user's
-        note. A verdict that contradicts ``approved`` is ignored."""
+        note. A verdict that contradicts ``approved`` is ignored.
+
+        ``extend_by`` applies to a turn-limit question (``turn_limit``) only:
+        the turns an approval gives the task, 0 for no limit; None gives the
+        number the question offered. A rejection stops the task."""
         with self._lock:
             pending = self._pending.get(confirm_id)
         if pending is None:
             return False
-        # A plan approval (exit_plan_mode) is never made automatic.
+        # A plan approval and a turn-limit question are never made automatic.
         if (approved and always_allow and not pending.exact
-                and pending.tool != "exit_plan_mode"):
+                and pending.tool not in ("exit_plan_mode", "turn_limit")):
             self.allowed_tools.add(pending.tool)
         pending.approved = approved
         pending.verdict = None
         pending.feedback = ""
+        pending.extend_by = None
+        if pending.tool == "turn_limit" and approved and extend_by is not None:
+            pending.extend_by = int(extend_by)
         if pending.tool == "exit_plan_mode":
             if approved and verdict == "autorun":
                 pending.verdict = "autorun"
@@ -1163,18 +1282,118 @@ class CoderSession:
             pending.approved = False
             pending.answered.set()
 
+    def hold_for_job_card(self, job_id: str) -> None:
+        """Keep this session open for the card that asks what to do with the
+        running job *job_id*, until it is answered (:meth:`job_card_answered`),
+        the job ends or is kept, the hold runs out, or the session is closed."""
+        hold = job_card_hold_s()
+        with self._job_cards_lock:
+            self._job_cards.setdefault(
+                job_id, None if hold is None else time.monotonic() + hold)
+
+    def job_card_answered(self, job_id: str) -> None:
+        with self._job_cards_lock:
+            self._job_cards.pop(job_id, None)
+
+    def holds_job_card(self) -> bool:
+        """Whether a job card of this session still waits for an answer. A card
+        whose job ended, was kept (here or from the CLI) or is no longer known,
+        or whose hold ran out, no longer counts."""
+        from .jobctl import get as _get_job
+        now = time.monotonic()
+        with self._job_cards_lock:
+            ids = list(self._job_cards.items())
+        live = False
+        for job_id, deadline in ids:
+            gone = deadline is not None and now >= deadline
+            if not gone:
+                try:
+                    job = _get_job(job_id)
+                    gone = (job is None or getattr(job, "state", "") != "running"
+                            or getattr(job, "disposition", "") == "keep")
+                except Exception:               # noqa: BLE001
+                    from localm.debuglog import logger
+                    logger.warning("coder: the job behind card %s could not be "
+                                   "read; its session stays open", job_id, exc_info=True)
+                    gone = False
+            if gone:
+                self.job_card_answered(job_id)
+            else:
+                live = True
+        return live
+
+    def _release_jobs(self) -> None:
+        """Stop this session's background jobs that the user did not keep
+        (``jobctl.release``). Never raises; each job stopped is logged at INFO,
+        a job that could not be stopped or a release that failed at WARNING."""
+        try:
+            from .jobctl import log_stopped, release
+            owner = getattr(self.agent, "job_owner", None)
+            if owner:
+                log_stopped(release(owner), f"closed session {self.id}")
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("coder: stopping the jobs of closed session %s failed",
+                           self.id, exc_info=True)
+
+    def _wait_for_run_end(self) -> None:
+        """Wait up to ``_RUN_END_WAIT_S`` for this session's task thread to
+        end after ``stop()``, so every audit record the run still writes lands
+        before the audit file closes. A run still going after that is logged at
+        WARNING: its later records are lost. Never waits on the calling
+        thread itself."""
+        deadline = time.monotonic() + _RUN_END_WAIT_S
+        seen: Optional[threading.Thread] = None
+        # A run that ends can have started a follow-up run (its queued
+        # message) just before ``closed`` was set; that one is waited on too.
+        while True:
+            thread = self._thread
+            if thread is None or thread is threading.current_thread() or thread is seen:
+                return
+            thread.join(max(0.0, deadline - time.monotonic()))
+            if thread.is_alive():
+                from localm.debuglog import logger
+                logger.warning("coder: the run of session %s was still going %.1fs "
+                               "after its stop; the audit records it writes from "
+                               "now on are lost", self.id, _RUN_END_WAIT_S)
+                return
+            seen = thread
+
     def close(self) -> None:
-        """Terminate the session: stop the agent and poison the event queue."""
+        """Terminate the session: stop the agent and poison the event queue,
+        and stop its background jobs that the user did not keep. Runs once: a
+        session closed directly and swept again by a stop is not closed twice."""
+        with self._close_claim_lock:
+            if self._close_claimed:
+                return
+            self._close_claimed = True
         # Save the conversation first so "Continue last session" works after a
         # graceful close or a server shutdown. Best-effort.
-        self.persist_checkpoint()
-        self.closed = True
-        self.stop()
-        self._push({"type": "closed"})
         try:
-            self.agent.close()
-        except Exception:
-            pass
+            self.persist_checkpoint()
+            self.closed = True
+            with self._job_cards_lock:
+                self._job_cards.clear()
+            self.stop()
+            self._push({"type": "closed"})
+            # The task thread writes audit records until it sees the stop;
+            # the agent's audit file closes only after it has ended.
+            self._wait_for_run_end()
+            try:
+                self.agent.close()
+            except Exception:
+                pass
+        except BaseException:
+            # A step before the agent's close raised: the audit file is still
+            # open, so a later close (the stop's sweep) must still run.
+            with self._close_claim_lock:
+                self._close_claimed = False
+            raise
+        finally:
+            # The session's run ends here, also when a step above raised: its
+            # background jobs that the user did not keep stop now; kept ones
+            # run until the server stops.
+            self._release_jobs()
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.
@@ -1225,8 +1444,20 @@ class SessionManager:
                    if s.key_hash and (key_hash is None or s.key_hash == key_hash)]
         ended = []
         for session_id in ids:
-            if self.remove(session_id) is not None:
+            session = self.remove(session_id)
+            if session is not None:
                 ended.append(session_id)
+                # Kept jobs of a session whose key is gone stop too.
+                owner = getattr(getattr(session, "agent", None), "job_owner", None)
+                if owner:
+                    try:
+                        from .jobctl import log_stopped, release
+                        log_stopped(release(owner, include_kept=True),
+                                    f"session {session_id}, whose key was revoked or expired")
+                    except Exception:
+                        from localm.debuglog import logger
+                        logger.warning("coder: stopping the kept jobs of session %s "
+                                       "failed", session_id, exc_info=True)
         if ended:
             from localm.debuglog import logger
             logger.info("coder: ended %d session(s) whose key was revoked or "
@@ -1356,7 +1587,8 @@ class SessionManager:
         now = time.time() if now is None else now
         with self._lock:
             return [s.id for s in self._sessions.values()
-                    if not s.busy and (now - s.last_activity_at) > max_idle_s]
+                    if not s.busy and (now - s.last_activity_at) > max_idle_s
+                    and not s.holds_job_card()]
 
     def reap_idle(self, *, max_idle_s: float = _IDLE_REAP_SECONDS,
                  now: Optional[float] = None) -> list[str]:
@@ -1380,7 +1612,8 @@ class SessionManager:
             with self._lock:
                 session = self._sessions.get(session_id)
                 if (session is None or session.busy
-                        or (now - session.last_activity_at) <= max_idle_s):
+                        or (now - session.last_activity_at) <= max_idle_s
+                        or session.holds_job_card()):
                     continue
                 del self._sessions[session_id]
             session.close()
@@ -1489,20 +1722,53 @@ def stop_all_live_sessions() -> int:
     return len(sessions)
 
 
-def close_all_for_exit(timeout_s: Optional[float] = None) -> int:
+def exit_extra_wait_s() -> float:
+    """The seconds a stop needs beyond ``instances.STOP_TIMEOUT_S`` while coder
+    sessions are live: their lessons are distilled before the model unloads.
+    0.0 with no live session."""
+    with _live_managers_lock:
+        managers = list(_live_managers)
+    if not any(m.snapshot() for m in managers):
+        return 0.0
+    return _EXIT_LESSON_BUDGET_S
+
+
+from localm import instances as _instances  # noqa: E402
+
+_instances.register_extra_wait("close_all_for_exit", exit_extra_wait_s)
+
+
+def close_all_for_exit(timeout_s: Optional[float] = None,
+                       lesson_timeout_s: Optional[float] = None) -> int:
     """Close the sessions of every SessionManager in this process, from the
     server's ``os._exit``/``os.execv`` exit paths.
 
     The closes run on a daemon thread; this waits at most *timeout_s* seconds
     (default ``_EXIT_CLOSE_BUDGET_S``) for them, and for any closes
     ``stop_all_live_sessions`` still has in flight, and logs at WARNING when
-    they have not finished by then. Returns how many sessions had closed when
-    it returned. Never raises."""
+    they have not finished by then. It then waits at most *lesson_timeout_s*
+    (default ``_EXIT_LESSON_BUDGET_S``) for the lessons the closes started to
+    distil; a lesson still unfinished is skipped and named at INFO, before the
+    caller unloads the model. Returns how many sessions had closed when it
+    returned. Never raises."""
     budget = _EXIT_CLOSE_BUDGET_S if timeout_s is None else timeout_s
+    lesson_budget = (_EXIT_LESSON_BUDGET_S if lesson_timeout_s is None
+                     else lesson_timeout_s)
     closed = [0]
     try:
         with _live_managers_lock:
             managers = list(_live_managers)
+
+        # Every session is told to stop before the first one is waited on, so
+        # the runs wind down together inside the budget, not one after another.
+        for manager in managers:
+            for s in manager.snapshot():
+                try:
+                    s.stop()
+                except Exception:
+                    from localm.debuglog import logger
+                    logger.warning("coder: stopping session %s at exit failed",
+                                   getattr(s, "id", "?"), exc_info=True)
 
         def _close_managers() -> None:
             for manager in managers:
@@ -1526,6 +1792,8 @@ def close_all_for_exit(timeout_s: Optional[float] = None) -> int:
             from localm.debuglog import logger
             logger.warning("coder: live sessions were still closing after %.1fs "
                            "at exit; the exit goes ahead without them", budget)
+        from .agent.session import finish_lessons_for_exit
+        finish_lessons_for_exit(lesson_budget)
     except Exception:
         from localm.debuglog import logger
         logger.warning("coder: closing sessions at exit failed", exc_info=True)

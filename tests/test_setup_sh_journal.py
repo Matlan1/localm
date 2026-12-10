@@ -18,12 +18,17 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env, find_bash
+
 from localm import install_manifest as im
 
 ROOT = Path(__file__).resolve().parents[1]
 SETUP_SH = ROOT / "setup.sh"
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+_BASH = find_bash()
+
+pytestmark = pytest.mark.skipif(_BASH is None,
+                                reason="needs bash (on Windows, Git for Windows' bash)")
 
 
 @pytest.fixture
@@ -40,8 +45,8 @@ def _setup(folder, *, abort_after="portable-choice", extra_env=None):
     if abort_after:
         env["LOCALM_SETUP_ABORT_AFTER"] = abort_after
     env.update(extra_env or {})
-    r = subprocess.run([shutil.which("bash"), "setup.sh", "--yes"], cwd=str(folder),
-                       env=env, capture_output=True, text=True, timeout=120)
+    r = subprocess.run([_BASH, "setup.sh", "--yes"], cwd=str(folder),
+                       env=bash_env(env), capture_output=True, text=True, timeout=120)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -157,8 +162,8 @@ class TestSeveralOpenSteps:
         probe = ("say() { :; }\ncd \"$1\"\n" + script[start:end]
                  + '\nstep_was_open native-runtime && echo FORCE\n'
                    'step_was_open venv && echo VENV\nprintf "%s|%s\\n" "$OPEN_STEP" "$OPEN_STEPS"\n')
-        r = subprocess.run([shutil.which("bash"), "-c", probe, "x", str(folder)],
-                           capture_output=True, text=True, timeout=60)
+        r = subprocess.run([_BASH, "-c", probe, "x", str(folder)],
+                           capture_output=True, text=True, timeout=60, env=bash_env())
         assert r.returncode == 0, r.stderr
         assert "FORCE" in r.stdout and "VENV" not in r.stdout
         assert "portable-choice|native-runtime portable-choice" in r.stdout \
@@ -233,7 +238,7 @@ class TestACutShortVenv:
         log.write_text("", encoding="utf-8")
         env = dict(os.environ, STUB_LOG=str(log))
         env.pop("LOCALM_SETUP_ABORT_AFTER", None)
-        proc = subprocess.Popen([shutil.which("bash"), "setup.sh"], cwd=str(folder), env=env,
+        proc = subprocess.Popen([_BASH, "setup.sh"], cwd=str(folder), env=bash_env(env),
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT)
         seen = bytearray()

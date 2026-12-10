@@ -5,7 +5,6 @@ and explain a call whose arguments still do not fit the tool."""
 from __future__ import annotations
 
 import inspect
-import json
 from typing import Optional
 
 # Canonical parameter name -> names other coding harnesses use for it.
@@ -15,6 +14,10 @@ _ALIASES: dict[str, tuple[str, ...]] = {
     "new": ("new_str", "new_string", "new_text", "new_code", "replace", "replacement"),
     "content": ("contents", "file_content", "file_contents", "text", "code"),
 }
+
+
+# The keys a call object holds its arguments under.
+_ENVELOPES = ("args", "arguments", "parameters")
 
 
 def _params(tool_def) -> dict:
@@ -31,9 +34,23 @@ def normalize_args(tool_def, args: dict,
     declare the alias itself, and the call does not already carry the canonical
     name. *beside* holds keys the call object carried next to its args; each one
     the tool declares (directly or through an alias) and the args lack is added,
-    and the rest are dropped. Neither input is modified."""
+    and the rest are dropped. Neither input is modified.
+
+    An ``args``, ``arguments`` or ``parameters`` object the tool does not
+    declare, written among the arguments instead of around them (a call
+    object nested one level too deep), gives its keys to the arguments, when
+    none of them is also written beside it: no key is lost or overwritten. A
+    key written in both stays as sent, so the call is reported as not fitting
+    rather than run with one of the two values."""
     params = _params(tool_def)
     out = dict(args)
+    for envelope in _ENVELOPES:
+        inner = out.get(envelope)
+        if (envelope in params or not isinstance(inner, dict)
+                or any(k in out for k in inner)):
+            continue
+        del out[envelope]
+        out.update(inner)
     for key, value in (beside or {}).items():
         canonical = key if key in params else next(
             (c for c, aliases in _ALIASES.items()
@@ -52,10 +69,12 @@ def normalize_args(tool_def, args: dict,
     return out, renamed
 
 
-def bad_args_message(name: str, tool_def, args: dict) -> Optional[str]:
+def bad_args_message(name: str, tool_def, args: dict,
+                     tool_format=None) -> Optional[str]:
     """The error for a call whose *args* cannot be bound to the tool's function,
     naming what was sent, what is missing and what is unknown, with an example
-    call; ``None`` when the arguments bind.
+    call in *tool_format* (a ``tool_formats.ToolFormat``; json when None);
+    ``None`` when the arguments bind.
 
     Only the model-visible parameters count: a parameter whose name starts with
     an underscore is injected by the agent, never sent by the model."""
@@ -101,10 +120,10 @@ def bad_args_message(name: str, tool_def, args: dict) -> Optional[str]:
     if len(missing) == 1 and len(unknown) == 1:
         lines.append(f"You sent `{unknown[0]}`; the tool wants `{missing[0]}`. "
                      "Send it under that name.")
+    from localm.inference.tool_formats import JSON
     from .prompts import _example_args
-    example = json.dumps({"name": name, "args": _example_args(name, tool_def)},
-                         ensure_ascii=False)
-    lines.append("Every argument goes inside \"args\", and text written outside the "
+    fmt = tool_format or JSON
+    lines.append(f"Every argument goes {fmt.args_place()}, and text written outside the "
                  "call is not passed to the tool. For example:\n"
-                 f"<tool_call>\n{example}\n</tool_call>")
+                 + fmt.example(name, _example_args(name, tool_def)))
     return "\n".join(lines)

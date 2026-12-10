@@ -976,6 +976,11 @@ def _extract_json(raw: str) -> dict:
     return {}
 
 
+class ReflectionAbandoned(Exception):
+    """Raised by a ``complete`` callable to end ``reflect_and_store`` without a
+    stored lesson: the server is stopping and the model goes before the reply."""
+
+
 def reflect_and_store(
     store: EpisodeStore,
     *,
@@ -1004,6 +1009,8 @@ def reflect_and_store(
                                    errors, max_error_chars)
     try:
         raw = complete(prompt) or ""
+    except ReflectionAbandoned:
+        raise
     except Exception:
         raw = ""
     # Strip the reasoning channel before parsing. Idempotent when the caller

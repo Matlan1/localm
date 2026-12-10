@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ssl
 import sys
-from types import SimpleNamespace
 
 import pytest
 
@@ -42,13 +41,13 @@ def test_recommended_install_backend_policy(monkeypatch):
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
         return hwdetect.recommended_install_backend(
             hwdetect.Detection(vendors=vendors, gpu_names=names))
-    # AMD on Windows: only RX 6000 (gfx103X) gets the self-contained ROCm build...
+    # AMD on Windows: every family with a self-contained ROCm build gets it...
     assert rec(["amd"], "amd radeon rx 6900 xt") == "amd-rocm"
     assert rec(["amd"], "amd radeon graphics") == "vulkan"
-    # ...but a CLEARLY non-gfx103X AMD with no ROCm/HIP toolkit detected
+    assert rec(["amd"], "amd radeon rx 7800 xt") == "amd-rocm"
+    assert rec(["amd"], "amd radeon rx 9070") == "amd-rocm"
+    # ...but an AMD card of no such family with no ROCm/HIP toolkit detected
     # downgrades to the universal Vulkan build.
-    assert rec(["amd"], "amd radeon rx 7800 xt") == "vulkan"
-    assert rec(["amd"], "amd radeon rx 9070") == "vulkan"
     assert rec(["amd"], "amd radeon rx 5700") == "vulkan"
     # AMD on Linux with no toolkit detected is vulkan too: no self-contained
     # bundle exists there and hip needs the toolkit this asserts is absent.
@@ -460,17 +459,13 @@ def test_every_pinned_asset_belongs_to_a_pinned_tag():
 
 
 def _fake_amd_detection(monkeypatch, fam):
-    """Patch BOTH hwdetect entry points the ROCm resolver calls.
-
-    ``_resolve_backend_asset`` evaluates
-    ``hwdetect.amd_gfx_family(hwdetect.detect().gpu_names)``. Under the faked
+    """Patch BOTH hwdetect entry points the ROCm resolver calls:
+    ``hwdetect.amd_family(hwdetect.detect())``. Under the faked
     ``sys.platform == "win32"`` these tests need, ``detect()`` enumerates Windows
-    video controllers and raises on any other OS, so patching ``amd_gfx_family``
-    alone leaves the resolver on its gfx103X fallback and the detected family
-    never reaches the assertion. ``gpu_names`` is the only attribute read."""
+    video controllers and raises on any other OS."""
     monkeypatch.setattr(hwdetect, "detect",
-                        lambda: SimpleNamespace(gpu_names=["AMD Radeon Graphics"]))
-    monkeypatch.setattr(hwdetect, "amd_gfx_family", lambda names: fam)
+                        lambda: hwdetect.Detection(vendors=["amd"], gpu_names="amd radeon graphics"))
+    monkeypatch.setattr(hwdetect, "amd_family", lambda det=None: fam)
 
 
 def test_resolve_amd_rocm_asset_warns_when_release_lookup_fails(monkeypatch, capsys):

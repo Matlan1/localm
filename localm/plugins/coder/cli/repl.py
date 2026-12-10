@@ -337,9 +337,10 @@ def _repl(agent: Agent) -> None:
                 else:
                     agent.chat(user_input)
         except KeyboardInterrupt:
-            # _loop has already dealt with the checkpoint; swallow the
-            # interrupt here.
-            pass
+            # _loop has already dealt with the checkpoint. The run's background
+            # jobs that the user did not keep stop; kept ones run on.
+            from .job_prompt import stop_on_interrupt
+            stop_on_interrupt(agent)
         except CoderAuthError:
             # Must raise here to bypass generic Exception block and bubble up to main
             raise
@@ -352,6 +353,11 @@ def _repl(agent: Agent) -> None:
         if getattr(agent, "quit_requested", False) is True:
             console.print("[dim]Bye.[/dim]")
             break
+
+        # A background job that opened a port during that turn is asked about
+        # now, while the user is at the prompt.
+        from .job_prompt import ask_pending
+        ask_pending(agent)
 
 
 def _project_path(agent: Agent, arg: str) -> Path:
@@ -578,9 +584,36 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         # SCHEDULED recurring jobs (localm job ..., the GUI Jobs tab,
         # /api/jobs), which are a disjoint list from this session's background
         # work.
+        if arg:
+            from .job_prompt import bg_action
+            verb, _, job_id = arg.partition(" ")
+            bg_action(agent, verb.lower(), job_id.strip())
+            return False
         from ..background import get_registry
+        from ..jobs_run import lifetime_text, run_jobs
         registry = get_registry()
         rows = registry.list_status()
+        host = getattr(agent, "job_host", None)
+        if host is not None and getattr(host, "remote", False) \
+                and host.holds(agent.job_owner):
+            served, problem = run_jobs(agent)
+            served = [r for r in served if r["_host"] is host]
+            if problem:
+                print_warning(f"The jobs on the localm server could not be read: "
+                              f"{problem}")
+            if served:
+                console.print(f"[bold]On {safe_markup(host.where)}[/bold]")
+            for r in served:
+                urls = ", ".join(str(p.get("url")) for p in r.get("ports") or [])
+                state = (lifetime_text(r, agent) if r.get("state") == "running"
+                         else str(r.get("state")))
+                console.print(
+                    f"  [cyan]{safe_markup(str(r.get('id')))}[/cyan]  shell  "
+                    f"{safe_markup(str(r.get('label') or ''))}"
+                    f"{'  ' + safe_markup(urls) if urls else ''}  "
+                    f"[dim]{safe_markup(state)}[/dim]")
+            if served and not rows:
+                return False
         if not rows:
             print_info("No background work this session. Start some with "
                        "run_shell_background or spawn_agent_background.")
@@ -591,10 +624,11 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 console.print("[bold]Running[/bold]")
                 for r in running:
                     age = time.time() - r["started_at"]
+                    kept = "  [green]kept[/green]" if r.get("disposition") == "keep" else ""
                     console.print(
                         f"  [cyan]{safe_markup(r['id'])}[/cyan]  "
                         f"{safe_markup(r['kind']):<6} "
-                        f"{safe_markup(r['label'])}  [dim]{age:.0f}s[/dim]")
+                        f"{safe_markup(r['label'])}  [dim]{age:.0f}s[/dim]{kept}")
             if done:
                 console.print("[bold]Finished[/bold]")
                 for r in done:
@@ -750,6 +784,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             agent.cwd, agent.backend, verify_cmd=agent.verify_cmd,
             verify_off=agent.verify_off and agent.verify_cmd is None,
             project_map=agent._project_map,
+            language_context=getattr(agent, "language_context", None),
             trusted_mcp_servers=(hooks.mcp_servers
                                  if hooks is not None and hooks.trusted else None))
         console.print(Text(format_text(checks)), soft_wrap=True)
@@ -770,10 +805,10 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             print_info("Verification off - turns finish without an exit-code "
                        "check. The model's own 'done' is the only gate again.")
         elif arg == "auto":
-            detected = detect_verify_command(agent.cwd)
+            detected = detect_verify_command(agent.cwd, agent.language_context)
             agent.verify_cmd = detected
             agent.verify_off = False
-            reason = None if detected else no_check_reason(agent.cwd)
+            reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
                               "can run. " + reason)
@@ -809,9 +844,9 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             print_info("Goal mode off - plain-text messages get a single "
                        "chat turn again.")
         elif arg == "auto":
-            detected = detect_verify_command(agent.cwd)
+            detected = detect_verify_command(agent.cwd, agent.language_context)
             agent.goal_cmd = detected
-            reason = None if detected else no_check_reason(agent.cwd)
+            reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
                               "can run. " + reason)

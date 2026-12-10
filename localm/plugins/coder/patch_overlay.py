@@ -10,13 +10,12 @@ the content on disk to the final overlaid content.
 
 from __future__ import annotations
 
-import difflib
 import re
 import threading
 from pathlib import Path
 from typing import Optional
 
-from .diffutil import read_old_content
+from .diffutil import read_old_content, unified_diff_lines
 
 
 class PatchOverlay:
@@ -82,13 +81,9 @@ class PatchOverlay:
                      for k, o in self._original.items()]
         chunks = []
         for label, original, current, existed in items:
-            for line in difflib.unified_diff(
-                    original.splitlines(keepends=True),
-                    current.splitlines(keepends=True),
-                    fromfile=f"a/{label}" if existed else "/dev/null",
-                    tofile=f"b/{label}"):
-                chunks.append(line if line.endswith("\n")
-                              else line + "\n\\ No newline at end of file\n")
+            chunks.extend(unified_diff_lines(
+                original, current,
+                f"a/{label}" if existed else "/dev/null", f"b/{label}"))
         return "".join(chunks)
 
     def has_changes(self) -> bool:

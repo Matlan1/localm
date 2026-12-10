@@ -283,6 +283,9 @@ def _runner_entry(req_q, resp_q, ctrl_q, crash_trace_path=None,
     parent's crash detection covers that, plus the faulthandler trace
     :func:`_arm_native_crash_trace` leaves behind."""
     _arm_native_crash_trace(crash_trace_path)
+    if crash_trace_path is not None:
+        from localm.debuglog import set_native_fault_sink
+        set_native_fault_sink(f"{crash_trace_path}.gpu-faults")
     if coder_privacy is not None:
         from localm.audit import adopt_shared_coder_privacy
         adopt_shared_coder_privacy(coder_privacy)
@@ -311,13 +314,16 @@ def _forward_native_console_pause(kwargs: dict) -> dict:
 
 
 def _serve_stream(worker, payload: dict, emit: Callable, cancel_event) -> None:
-    """Child side of one stream: :func:`_serve_stream_body` with the native
-    console paused when *payload* carries the pause the caller forwarded with
+    """Child side of one stream: :func:`_serve_stream_body` with *cancel_event*
+    published as the thread's stream stop check, and the native console paused
+    when *payload* carries the pause the caller forwarded with
     :func:`_forward_native_console_pause`. That key is not passed to *worker*."""
     from localm.debuglog import native_console_paused
+    from localm.inference.backends.base import stream_stop_check
     payload = dict(payload)
     paused = payload.pop(_NATIVE_CONSOLE_PAUSED_KEY, False)
-    with native_console_paused() if paused else contextlib.nullcontext():
+    with native_console_paused() if paused else contextlib.nullcontext(), \
+            stream_stop_check(cancel_event.is_set):
         _serve_stream_body(worker, payload, emit, cancel_event)
 
 
@@ -831,6 +837,24 @@ def _load_crash_advice(phase: Optional[str]) -> str:
     return " Retry the load, or repair the runtime with 'localm setup-llama'."
 
 
+def _stream_death(crash_phase: Optional[str], awaiting_first: bool,
+                  chunks_received: int) -> tuple[str, str]:
+    """``(phase, clause)`` for a worker that died while a reply was streaming:
+    *phase* names where it died for the log line, *clause* is added to the
+    error message ("" when the phase adds nothing). *crash_phase* is
+    :func:`crash_phase_from_trace` of the captured fault trace; ``"context"``
+    there means the worker died inside ``llama_init_from_model``, creating a new
+    context for the request (a growth or resize of the live one)."""
+    if crash_phase == "context":
+        return ("context creation (a new context was being created for this request)",
+                " It crashed inside the GPU runtime while creating a new context for "
+                "this request, which happens when a conversation outgrows the live "
+                "context and the context is recreated at a larger size.")
+    if awaiting_first:
+        return "prefill/dispatch (no response received yet)", ""
+    return f"decode ({chunks_received} token(s) already streamed)", ""
+
+
 class ModelRunner:
     """Parent-side handle to one isolated GGUF worker process. One instance
     per loaded ``GgufBackend`` - never a module-level singleton."""
@@ -867,6 +891,7 @@ class ModelRunner:
         # The load phase read from the last consumed fault trace (see
         # crash_phase_from_trace); None when none was captured.
         self._last_crash_phase = None
+        self._last_fault_text = ""
         # The death report of the child it was read for, as (proc, report),
         # read once under _death_lock however many streams see the death.
         self._death_cache = None
@@ -941,16 +966,30 @@ class ModelRunner:
             self._discard_native_crash_trace()
         return text
 
+    def _native_fault_lines(self) -> str:
+        """The native lines naming a GPU memory or device fault this child
+        wrote beside its crash trace (``debuglog.set_native_fault_sink``),
+        or "" when there are none. Never raises."""
+        path = self._crash_trace_path
+        if path is None:
+            return ""
+        try:
+            return path.with_name(path.name + ".gpu-faults").read_text(
+                encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+
     def _discard_native_crash_trace(self) -> None:
         """Remove this child's trace file. Best-effort: a leftover costs one
         small file in the logs dir, never correctness."""
         path = self._crash_trace_path
         if path is None:
             return
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for p in (path, path.with_name(path.name + ".gpu-faults")):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _death_report(self):
         """``(native_evidenced, detail)`` for a dead worker.
@@ -975,7 +1014,9 @@ class ModelRunner:
         cached = self._death_cache
         if cached is not None and proc is not None and cached[0] is proc:
             return cached[1]
+        faults = self._native_fault_lines()
         trace = self._native_crash_trace()
+        self._last_fault_text = trace + ("\n" + faults if faults else "")
         self._last_crash_phase = crash_phase_from_trace(trace)
         native = self._exit_was_native_fault(trace_captured=bool(trace))
         if not trace:
@@ -1191,6 +1232,7 @@ class ModelRunner:
         raise RuntimeError(f"Unexpected response from the model-loading process: {result!r}")
 
     def chat_stream(self, *, first_chunk_timeout: Optional[float] = None,
+                    chunk_timeout: Optional[float] = None,
                     on_status: Optional[Callable[[str], None]] = None,
                     stop_on_request: bool = False,
                     on_logprobs: Optional[Callable[[list], None]] = None, **kwargs):
@@ -1206,12 +1248,13 @@ class ModelRunner:
         ``_STREAM_CHUNK_TIMEOUT`` of genuine native decode time per token
         before treating it as stalled.
 
-        With *stop_on_request* (a child that stops between the steps of a long
-        call, a diffusion model), the stop check the caller published with
+        The stop check the caller published with
         :func:`~localm.inference.backends.base.stream_stop_check` is polled on
         every envelope and every poll interval; once it asks to stop, the
-        generation in the child is cancelled, its confirmation awaited for up to
-        ``_STREAM_CHUNK_TIMEOUT``, and this stream ends without yielding more.
+        generation in the child is cancelled (a prompt decode included), its
+        confirmation awaited for up to ``_STREAM_CHUNK_TIMEOUT``, and this
+        stream ends without yielding more. *stop_on_request* marks a child that
+        stops between the steps of a long call (a diffusion model).
         A ``KeyboardInterrupt`` raised while this waits cancels and drains the
         child the same way (``_STREAM_CHUNK_TIMEOUT`` with *stop_on_request*,
         else ``_CANCEL_DRAIN_TIMEOUT``) before propagating, so the next request
@@ -1219,7 +1262,10 @@ class ModelRunner:
 
         The FIRST envelope gets its own, much larger budget
         (*first_chunk_timeout*, default ``FIRST_TOKEN_TIMEOUT_DEFAULT``): it
-        waits for the whole prompt prefill, not for one token's decode. Keyword-
+        waits for the whole prompt prefill, not for one token's decode. Every
+        later envelope gets *chunk_timeout* (None: ``_STREAM_CHUNK_TIMEOUT``).
+        ``math.inf`` for either means no limit: only the child's exit ends the
+        wait. Keyword-
         only and popped here, so it is never mistaken for a generation
         parameter forwarded to the child in *kwargs*.
 
@@ -1248,11 +1294,14 @@ class ModelRunner:
         runs through :meth:`_chat_stream_mux` instead, beside other streams."""
         if self._mux:
             yield from self._chat_stream_mux(
-                first_chunk_timeout=first_chunk_timeout, on_status=on_status,
+                first_chunk_timeout=first_chunk_timeout, chunk_timeout=chunk_timeout,
+                on_status=on_status,
                 stop_on_request=stop_on_request, on_logprobs=on_logprobs, **kwargs)
             return
         from localm.debuglog import logger
         first_budget = first_chunk_timeout or FIRST_TOKEN_TIMEOUT_DEFAULT
+        if chunk_timeout is None:
+            chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
         _stream_t0 = time.monotonic()
@@ -1261,10 +1310,10 @@ class ModelRunner:
             try:
                 while True:
                     deadline = time.monotonic() + (
-                        first_budget if awaiting_first else _STREAM_CHUNK_TIMEOUT)
+                        first_budget if awaiting_first else chunk_timeout)
                     result = None
                     while result is None:
-                        if stop_on_request and stream_stop_requested():
+                        if stream_stop_requested():
                             logger.info("gguf worker: generation stopped by caller "
                                         "after %d token(s)", chunks_received)
                             self._cancel_stream_and_drain(_STREAM_CHUNK_TIMEOUT)
@@ -1297,22 +1346,20 @@ class ModelRunner:
                                     "Native inference fault"
                                     if native else
                                     "The model process exited unexpectedly")
-                                # Which phase the worker died in: still
-                                # prefilling/dispatching (no envelope ever
-                                # arrived) or generating (N tokens already
-                                # streamed back).
-                                phase = (
-                                    "prefill/dispatch (no response received yet)"
-                                    if awaiting_first else
-                                    f"decode ({chunks_received} token(s) "
-                                    "already streamed)")
+                                phase, clause = _stream_death(
+                                    self._last_crash_phase, awaiting_first,
+                                    chunks_received)
                                 logger.error(
                                     "gguf worker: died mid-stream during %s", phase)
                                 raise WorkerDiedError(
                                     f"{opening} (worker exit "
-                                    f"{self._exit_reason()}). The model has been "
-                                    "unloaded and will reload on the next "
-                                    "request." + detail
+                                    f"{self._exit_reason()}).{clause} The model has "
+                                    "been unloaded and will reload on the next "
+                                    "request." + detail,
+                                    before_reply=(awaiting_first
+                                                  or self._last_crash_phase == "context"),
+                                    exit_reason=self._exit_reason(),
+                                    fault_text=getattr(self, "_last_fault_text", ""),
                                 ) from e
                             if time.monotonic() > deadline:
                                 self.shutdown(grace=0)
@@ -1494,6 +1541,7 @@ class ModelRunner:
             "will reload on the next request.")
 
     def _chat_stream_mux(self, *, first_chunk_timeout: Optional[float] = None,
+                         chunk_timeout: Optional[float] = None,
                          on_status: Optional[Callable[[str], None]] = None,
                          stop_on_request: bool = False,
                          on_logprobs: Optional[Callable[[list], None]] = None, **kwargs):
@@ -1506,6 +1554,8 @@ class ModelRunner:
         in the child and ends this generator once the child confirms."""
         from localm.debuglog import logger
         first_budget = first_chunk_timeout or FIRST_TOKEN_TIMEOUT_DEFAULT
+        if chunk_timeout is None:
+            chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
         last_status = None
@@ -1523,7 +1573,7 @@ class ModelRunner:
                 "sid": sid, "kwargs": _forward_native_console_pause(kwargs)}))
             while True:
                 deadline = time.monotonic() + (
-                    first_budget if awaiting_first else _STREAM_CHUNK_TIMEOUT)
+                    first_budget if awaiting_first else chunk_timeout)
                 result = None
                 while result is None:
                     if stream_stop_requested():
@@ -1542,14 +1592,17 @@ class ModelRunner:
                             native, detail = self._death_report()
                             opening = ("Native inference fault" if native
                                        else "The model process exited unexpectedly")
-                            phase = ("prefill/dispatch (no response received yet)"
-                                     if awaiting_first else
-                                     f"decode ({chunks_received} token(s) already streamed)")
+                            phase, clause = _stream_death(
+                                self._last_crash_phase, awaiting_first, chunks_received)
                             logger.error("gguf worker: died mid-stream during %s", phase)
                             raise WorkerDiedError(
-                                f"{opening} (worker exit {self._exit_reason()}). The "
-                                "model has been unloaded and will reload on the next "
-                                "request." + detail) from e
+                                f"{opening} (worker exit {self._exit_reason()}).{clause} "
+                                "The model has been unloaded and will reload on the next "
+                                "request." + detail,
+                                before_reply=(awaiting_first
+                                              or self._last_crash_phase == "context"),
+                                exit_reason=self._exit_reason(),
+                                fault_text=getattr(self, "_last_fault_text", "")) from e
                         if time.monotonic() > deadline:
                             self.shutdown(grace=0)
                             if awaiting_first:
@@ -1712,10 +1765,14 @@ class ModelRunner:
                         if self._proc is None:
                             raise RuntimeError(
                                 f"The model was unloaded while handling '{name}'.") from e
+                        detail = self._crash_detail()
+                        clause = (" It crashed inside the GPU runtime while creating a "
+                                  "new context."
+                                  if self._last_crash_phase == "context" else "")
                         raise RuntimeError(
                             f"The model process crashed (exit code "
                             f"{self._exit_reason()}) while handling '{name}'."
-                            + self._crash_detail()) from e
+                            + clause + detail) from e
                     if time.monotonic() > deadline:
                         self.shutdown(grace=0)
                         raise RuntimeError(f"'{name}' timed out waiting for the model process.") from e

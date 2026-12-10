@@ -105,6 +105,50 @@ class SharedEngineBackend(BaseLLMBackend):
         self._cancel_reason: Optional[str] = None
         self.supports_grammar = bool(getattr(engine, "supports_grammar", False))
 
+    def grammar_marker_tokens(self) -> bool:
+        from localm.inference.backends.gguf import GgufBackend
+        if not isinstance(getattr(self._engine, "_backend", None), GgufBackend):
+            return False
+        from localm.inference import grammar_route
+        return grammar_route.opaque_marker_tokens()
+
+    def tool_format_signals(self) -> tuple:
+        """``(tool format, template reasoning, model id)`` read from the chat
+        template of the engine's model file (``capabilities.path_template_signals``);
+        ``(None, None, model id)`` when it cannot be read."""
+        from pathlib import Path
+
+        from localm.model_manager.capabilities import path_template_signals
+        path = getattr(self._engine, "model_path", None)
+        if not isinstance(path, str) or not path:
+            return None, None, self._model_id
+        try:
+            _tool_use, reasoning, fmt = path_template_signals(Path(path))
+        except (OSError, ValueError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the template of %s could not be read "
+                         "(%s: %s)", path, type(e).__name__, e)
+            return None, None, self._model_id
+        return fmt, reasoning, self._model_id
+
+    def tool_call_markers(self) -> tuple:
+        """``(openers, closers)``: the engine's model's own tool-call openings
+        and closings (``capabilities.path_call_markers``); ``((), ())`` when
+        they cannot be read."""
+        from pathlib import Path
+
+        from localm.model_manager.capabilities import path_call_markers
+        path = getattr(self._engine, "model_path", None)
+        if not isinstance(path, str) or not path:
+            return (), ()
+        try:
+            return path_call_markers(Path(path))
+        except (OSError, ValueError) as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the call markers of %s could not be read "
+                         "(%s: %s)", path, type(e).__name__, e)
+            return (), ()
+
     @property
     def engine(self):
         return self._engine
@@ -124,6 +168,26 @@ class SharedEngineBackend(BaseLLMBackend):
         """The reasoning text of this thread's most recent call, with the
         think tags removed; empty when the model produced none."""
         return getattr(self._local, "reasoning", "")
+
+    @property
+    def last_finish_reason(self) -> str:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """Why this thread's most recent generation ran to its end: the engine's
+        ``last_finish_reason`` ("length" for the token limit), "" when it does
+        not say or the generation was cut short by a cancel."""
+        return getattr(self._local, "finish", "")
+
+    @property
+    def last_grammar_dropped(self) -> bool:  # pyright: ignore[reportIncompatibleVariableOverride]
+        """True when this thread's most recent generation ran to its end without
+        the grammar it was given (the engine's ``last_grammar_dropped``); False
+        otherwise, and for a generation cut short by a cancel."""
+        return getattr(self._local, "grammar_dropped", False)
+
+    def _record_finish(self) -> None:
+        reason = getattr(self._engine, "last_finish_reason", "")
+        self._local.finish = reason if isinstance(reason, str) else ""
+        self._local.grammar_dropped = getattr(
+            self._engine, "last_grammar_dropped", False) is True
 
     @property
     def cancelled(self) -> bool:
@@ -161,6 +225,29 @@ class SharedEngineBackend(BaseLLMBackend):
             raise CoderServerError(f"Invalid grammar: {e}") from e
         return gen
 
+    def _engine_pieces(self, messages: list[dict], gen: dict) -> Iterator[str]:
+        """The engine's ``chat_stream`` pieces, each read with this backend's
+        cancel published as the stream stop check
+        (:func:`~localm.inference.backends.base.stream_stop_check`), so a cancel
+        stops the generation in flight, a prompt decode included, and with no
+        stall limit (:func:`~localm.inference.backends.base.no_stall_limits`):
+        a slow model never ends the reply."""
+        from localm.inference.backends.base import no_stall_limits, stream_stop_check
+        pieces = iter(self._engine.chat_stream(messages, **gen))
+        stopped = lambda: self._cancel_reason is not None  # noqa: E731
+        try:
+            while True:
+                with stream_stop_check(stopped), no_stall_limits():
+                    try:
+                        piece = next(pieces)
+                    except StopIteration:
+                        return
+                yield piece
+        finally:
+            close = getattr(pieces, "close", None)
+            if close is not None:
+                close()
+
     def _check_cancelled(self) -> None:
         if self._cancel_reason is not None:
             raise CoderServerError(
@@ -190,6 +277,8 @@ class SharedEngineBackend(BaseLLMBackend):
     def chat(self, messages: list[dict], **kwargs) -> str:
         self._local.usage = {}
         self._local.reasoning = ""
+        self._local.finish = ""
+        self._local.grammar_dropped = False
         self._check_cancelled()
         gen = self._gen(kwargs)
         parts: list[str] = []
@@ -197,10 +286,13 @@ class SharedEngineBackend(BaseLLMBackend):
             self._check_cancelled()
             self._claim()
             try:
-                for piece in self._engine.chat_stream(messages, **gen):
+                for piece in self._engine_pieces(messages, gen):
                     parts.append(piece)
                     if self._cancel_reason is not None:
                         break
+                else:
+                    if self._cancel_reason is None:
+                        self._record_finish()
             finally:
                 try:
                     self._record_usage(messages, "".join(parts))
@@ -216,6 +308,8 @@ class SharedEngineBackend(BaseLLMBackend):
                     **kwargs) -> Iterator[str]:
         self._local.usage = {}
         self._local.reasoning = ""
+        self._local.finish = ""
+        self._local.grammar_dropped = False
         self._check_cancelled()
         gen = self._gen(kwargs)
         if on_status is not None:
@@ -236,13 +330,16 @@ class SharedEngineBackend(BaseLLMBackend):
             self._check_cancelled()
             self._claim()
             try:
-                for piece in self._engine.chat_stream(messages, **gen):
+                for piece in self._engine_pieces(messages, gen):
                     parts.append(piece)
                     content = _split(piece)
                     if content:
                         yield content
                     if self._cancel_reason is not None:
                         break
+                else:
+                    if self._cancel_reason is None:
+                        self._record_finish()
                 content, reasoning = splitter.flush()
                 if reasoning:
                     reasoning_parts.append(reasoning)

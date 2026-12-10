@@ -83,6 +83,30 @@ class TestReport:
         assert ("Windows holds 3.30 GB of this model's GPU memory in shared system memory "
                 "(9.64 GB in VRAM)") in lines[0].getMessage()
 
+    def test_a_process_over_its_own_budget_is_named_as_the_cause(self, caplog):
+        llm = _llm()
+        api, _cp = _api()
+        budget = (int(12.5 * GB), int(9.64 * GB))
+        with patch("localm.gpu_usage.process_vram_budget", return_value=budget), \
+             caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, DEMOTED)
+        text = _lines(caplog, SAID)[0].getMessage()
+        assert "needs more than the 12.50 GB of VRAM Windows lets this process keep" in text
+        assert "other programs" not in text
+
+    @pytest.mark.parametrize("budget", [(int(14 * GB), int(9.64 * GB)), None],
+                             ids=["within-budget", "no-budget-reading"])
+    def test_other_programs_are_named_when_this_process_fits_its_budget(self, caplog,
+                                                                         budget):
+        llm = _llm()
+        api, _cp = _api()
+        with patch("localm.gpu_usage.process_vram_budget", return_value=budget), \
+             caplog.at_level(logging.INFO, logger="localm"):
+            _generate(llm, api, DEMOTED)
+        text = _lines(caplog, SAID)[0].getMessage()
+        assert "until other programs release VRAM and Windows moves it back" in text
+        assert "needs more than" not in text
+
     def test_the_context_is_never_recreated_for_it(self):
         llm = _llm()
         api, _cp = _api()

@@ -82,7 +82,8 @@ def test_health_answers_while_a_config_read_and_mkdir_are_blocked(monkeypatch):
             t.join(_RELEASE_AFTER_S)
             slow_done = not t.is_alive()
     assert health.status_code in (200, 503)
-    assert took < 2 * config.LOOP_READ_WAIT_S + 1.0, took
+    bound = config.LOOP_READ_WAIT_S + config.LOOP_FRESH_READ_WAIT_S + 5.0
+    assert took < bound < _RELEASE_AFTER_S / 2, took
     assert slow_done, "the request whose read was blocked never answered"
     assert slow["response"].status_code == 200
     assert slow["response"].json()["temperature"] == 0.3

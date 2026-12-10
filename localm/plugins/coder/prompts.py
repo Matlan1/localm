@@ -24,7 +24,6 @@ Per-model-family tuning is applied by ``build_system_prompt`` based on the
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -140,12 +139,19 @@ def _catalogue_entry(tool, text: str):
     return text
 
 
-def tool_doc_block(name: str, tool) -> str:
+def _fmt(tool_format=None):
+    """*tool_format*, or the json format when None."""
+    if tool_format is None:
+        from localm.inference.tool_formats import JSON
+        return JSON
+    return tool_format
+
+
+def tool_doc_block(name: str, tool, tool_format=None) -> str:
     """The full catalogue block of one tool: ``## name - description``, a
-    concrete example call, and the optional params. Plain text; the caller
-    decides whether it is an untrusted range."""
-    example = json.dumps({"name": name, "args": _example_args(name, tool)},
-                         ensure_ascii=False)
+    concrete example call in *tool_format* (json when None), and the optional
+    params. Plain text; the caller decides whether it is an untrusted range."""
+    example = _fmt(tool_format).catalogue_example(name, _example_args(name, tool))
     lines = [f"## {name} - {tool.description}", example]
     optional = [f"{n} ({s.get('type', 'string')})"
                 for n, s in tool_params(tool).items() if not s.get("required")]
@@ -178,9 +184,10 @@ def deferred_tool_names(disabled: frozenset = frozenset(),
 
 
 def _full_tool_docs(disabled: frozenset = frozenset(),
-                    deferred: frozenset = frozenset()) -> GuardedText:
+                    deferred: frozenset = frozenset(), tool_format=None) -> GuardedText:
     """One block per registered tool: description (the 'when to use this'
-    signal), a concrete example call, and the optional params. Tools in
+    signal), a concrete example call in *tool_format* (json when None), and the
+    optional params. Tools in
     *disabled* (e.g. run_shell for a restricted, shareable key) and in
     *deferred* are omitted.
 
@@ -198,7 +205,7 @@ def _full_tool_docs(disabled: frozenset = frozenset(),
     for name, tool in TOOL_REGISTRY.items():
         if name in disabled or name in deferred:
             continue
-        blocks.append(_catalogue_entry(tool, tool_doc_block(name, tool)))
+        blocks.append(_catalogue_entry(tool, tool_doc_block(name, tool, tool_format)))
     return compose_join("\n\n", blocks)
 
 
@@ -246,52 +253,10 @@ def _deferred_tool_index(deferred: frozenset) -> str:
 #  Per-family sections
 # ---------------------------------------------------------------------------
 
-def _tool_call_block(family: str) -> str:
-    """Return the TOOL USE / format instruction block for the given family."""
-    if family == "gemma":
-        return """\
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-TOOL USE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Call a tool by writing EXACTLY one of these formats - nothing else:
-
-Preferred (XML):
-<tool_call>
-{"name": "TOOL_NAME", "args": {...}}
-</tool_call>
-
-Also accepted (native Gemma format):
-<|tool_call>call:TOOL_NAME{"key": "value"}<tool_call|>
-
-You will receive the result in a <tool_result> block, then continue.
-You may call multiple tools in sequence across turns."""
-
-    if family == "small":
-        return """\
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-TOOL USE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Call a tool using this EXACT format:
-
-<tool_call>
-{"name": "TOOL_NAME", "args": {...}}
-</tool_call>
-
-Result arrives in <tool_result>, then continue."""
-
-    # default + thinking - identical call format
-    return """\
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-TOOL USE
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-Call a tool by writing EXACTLY this format - nothing else:
-
-<tool_call>
-{"name": "TOOL_NAME", "args": {...}}
-</tool_call>
-
-You will receive the result in a <tool_result> block, then continue.
-You may call multiple tools in sequence across turns."""
+def _tool_call_block(family: str, tool_format=None) -> str:
+    """Return the TOOL USE / format instruction block for the given family, in
+    *tool_format* (a ``tool_formats.ToolFormat``; the json format when None)."""
+    return _fmt(tool_format).prompt_block(family)
 
 
 def _thinking_hint(family: str) -> str:
@@ -470,6 +435,8 @@ def build_system_prompt(
     custom_instructions: str = "",
     role_brief: str = "",
     native_tools: bool = False,
+    tool_format=None,
+    language_line: str = "",
 ) -> GuardedText:
     """
     Build the system prompt for the main agent.
@@ -511,6 +478,13 @@ def build_system_prompt(
         (native tool calling). The tool list is then one line per tool instead
         of full blocks with example calls. Ignored for the small family, whose
         list is one line per tool already.
+    tool_format:
+        The ``tool_formats.ToolFormat`` the session's calls are written in: the
+        TOOL USE block and every example call come from it. The json format
+        when None.
+    language_line:
+        The project's language and version (``LanguageContext.context_line``),
+        shown on the line after the working directory; omitted when empty.
 
     While ``search_tools`` is enabled (and the family is not small), deferred
     tools (``deferred_tool_names``) get no full block: built-in ones are listed
@@ -544,11 +518,11 @@ def build_system_prompt(
     else:
         deferred = deferred_tool_names(disabled_tools)
         tool_docs = (_brief_tool_docs(disabled_tools, deferred) if native_tools
-                     else _full_tool_docs(disabled_tools, deferred))
+                     else _full_tool_docs(disabled_tools, deferred, tool_format))
         deferred_index = _deferred_tool_index(deferred)
         if deferred_index:
             deferred_index = "\n" + deferred_index
-    tool_block = _tool_call_block(family)
+    tool_block = _tool_call_block(family, tool_format)
     think_hint = _thinking_hint(family)
     rules      = _rules_section(family, disabled_tools)
     untrusted  = _untrusted_content_section(family) if untrusted_provenance else ""
@@ -584,6 +558,8 @@ def build_system_prompt(
             f"Working directory: {shown_cwd}{cwd_note}"
         )
 
+    if language_line:
+        identity += "\n" + language_line
     extra_section = (compose("\n", extra_tool_docs, "\n")
                      if extra_tool_docs else "")
 

@@ -50,14 +50,15 @@ _EFFECTIVE_CHAIN = (
     ("CORSMiddleware", None),
 )
 _INNERMOST = (("CredentialRecheckMiddleware", None), ("ClientLeftMiddleware", None),
-              ("RequestPrivacyMiddleware", None))
+              ("RequestPrivacyMiddleware", None), ("CoderRequestMiddleware", None))
 
 
 def _effective_chain(app) -> tuple:
     """The built ASGI stack from ServerErrorMiddleware down to
     ExceptionMiddleware, both excluded, as ``(class name, dispatch name)``.
-    FastAPI's own ExceptionTelemetryMiddleware (FastAPI 0.142 and later),
-    which sits right inside ServerErrorMiddleware, is excluded as well.
+    FastAPI's own defaults, each right inside the one before, are excluded as
+    well: ExceptionTelemetryMiddleware (FastAPI 0.142 and later) and
+    AppBodyLimitMiddleware (FastAPI 0.165 and later, no limit set).
     Follows each layer's inner app (``app``, or ``_app`` for
     _BodyStreamCapMiddleware)."""
     node = app.build_middleware_stack()
@@ -72,8 +73,9 @@ def _effective_chain(app) -> tuple:
     assert names[0] == ("ServerErrorMiddleware", None), names
     assert names[-1] == ("ExceptionMiddleware", None), names
     inner_names = names[1:-1]
-    if inner_names[:1] == [("ExceptionTelemetryMiddleware", None)]:
-        inner_names = inner_names[1:]
+    for default in (("ExceptionTelemetryMiddleware", None), ("AppBodyLimitMiddleware", None)):
+        if inner_names[:1] == [default]:
+            inner_names = inner_names[1:]
     return tuple(inner_names)
 
 

@@ -20,6 +20,103 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+from localm.textnorm import HARMONY_RESERVED_MARKERS, KIMI_RESERVED_MARKERS
+
+#  JSON strings that refuse a marker's text
+
+_STRING_CLASS_EXCLUDED = r'"\\\x7F\x00-\x1F'
+_STRING_ESCAPE = r'"\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F])'
+
+
+def _class_char(ch: str) -> str:
+    return "\\" + ch if ch in "\\]^-" else ch
+
+
+def _quoted_char(ch: str) -> str:
+    return '"\\""' if ch == '"' else '"\\\\"' if ch == "\\" else f'"{ch}"'
+
+
+def marker_string_rules(markers, *, name: str = "string", prefix: str = "sx") -> str:
+    """The rules of a JSON string (entry rule *name*, quotes included) whose
+    text never contains one of *markers*, each a special-token text starting
+    ``<|``: a grammar that accepts any character accepts the text of a control
+    token too, so the model could end a call from inside a string. A ``<`` or
+    ``<|`` that does not begin a marker, and one that ends the string, stay
+    allowed. One rule per prefix of a marker, named ``<prefix>-N`` (a prefix
+    is a state of the match); ``<prefix>-0`` is the state after any character
+    and ``<prefix>-lt`` the state after ``<``."""
+    texts = sorted({m for m in markers if isinstance(m, str)})
+    for text in texts:
+        if not text.startswith("<|") or len(text) < 3:
+            raise ValueError(f"a marker must start with '<|': {text!r}")
+    prefixes: dict[str, int] = {}
+    for text in texts:
+        for n in range(2, len(text)):
+            prefixes.setdefault(text[:n], len(prefixes) + 1)
+    esc, zero, lt = f"{prefix}-esc", f"{prefix}-0", f"{prefix}-lt"
+    tail = f'"\\"" | {esc} {zero}'
+    base = _STRING_CLASS_EXCLUDED + "<"
+    lt_alts = [tail, f'"<" {lt}']
+    if "<|" in prefixes:
+        lt_alts.append(f'"|" {prefix}-{prefixes["<|"]}')
+    lt_alts.append(f"[^{base}|] {zero}")
+    lines = [f'{name} ::= "\\"" {zero}',
+             f"{esc} ::= {_STRING_ESCAPE}",
+             f'{zero} ::= {tail} | "<" {lt} | [^{base}] {zero}',
+             f"{lt} ::= " + " | ".join(lt_alts)]
+    for pre, index in prefixes.items():
+        children = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) > len(pre) + 1})
+        ending = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) == len(pre) + 1})
+        alts = [tail, f'"<" {lt}']
+        alts += [f"{_quoted_char(ch)} {prefix}-{prefixes[pre + ch]}" for ch in children]
+        skip = "".join(_class_char(c) for c in sorted({*children, *ending}))
+        alts.append(f"[^{base}{skip}] {zero}")
+        lines.append(f"{prefix}-{index} ::= " + " | ".join(alts))
+    return "\n".join(lines) + "\n"
+
+def marker_unit_rules(markers, *, prefix: str = "h-u", steps: int = 1900, depth: int = 3) -> str:
+    """The rules of a run of at most *steps* units of free text (entry rule
+    ``<prefix>-body``) that never holds the text of one of *markers*, each a
+    special-token text starting ``<|``. A unit is one character, or a ``<``
+    with what follows it up to the first character that leaves every marker
+    prefix, so the count of units is the count of characters except around a
+    ``<``. A ``<`` or ``<|`` that does not begin a marker stays allowed, and so
+    does a partial marker at the end of the run. A run of ``<`` takes at most 16,
+    and a partial marker that restarts on a ``<`` takes *depth* restarts in a
+    row."""
+    texts = sorted({m for m in markers if isinstance(m, str)})
+    prefixes: dict[str, int] = {}
+    for text in texts:
+        if not text.startswith("<|") or len(text) < 3:
+            raise ValueError(f"a marker must start with '<|': {text!r}")
+        for n in range(2, len(text)):
+            prefixes.setdefault(text[:n], len(prefixes) + 1)
+
+    def split(pre: str) -> tuple[list[str], list[str]]:
+        children = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) > len(pre) + 1})
+        ending = sorted({t[len(pre)] for t in texts if t.startswith(pre) and len(t) == len(pre) + 1})
+        return children, ending
+
+    lines = [f"{prefix}-body ::= {prefix}-unit{{0,{steps}}} {prefix}-tail",
+             f'{prefix}-unit ::= [^<] | "<" {prefix}0-lt']
+    for level in range(depth):
+        lines.append(f'{prefix}{level}-lt ::= "<"{{0,15}} ([^<|] | "|" {prefix}{level}-{prefixes["<|"]})')
+        for pre, index in prefixes.items():
+            children, ending = split(pre)
+            alts = [f"{_quoted_char(ch)} {prefix}{level}-{prefixes[pre + ch]}" for ch in children]
+            if level + 1 < depth:
+                alts.append(f'"<" {prefix}{level + 1}-lt')
+            skip = "".join(_class_char(c) for c in sorted({*children, *ending}))
+            alts.append(f"[^<{skip}]")
+            lines.append(f"{prefix}{level}-{index} ::= " + " | ".join(alts))
+    lines.append(f'{prefix}-tail ::= "<"{{0,16}} ("|" {prefix}t-{prefixes["<|"]})?')
+    for pre, index in prefixes.items():
+        children, _ = split(pre)
+        alts = [f"{_quoted_char(ch)} {prefix}t-{prefixes[pre + ch]}" for ch in children]
+        lines.append(f"{prefix}t-{index} ::= " + (f"({' | '.join(alts)})?" if alts else '""'))
+    return "\n".join(lines) + "\n"
+
+
 #  JSON grammars
 
 # Any valid JSON value at the root. Nothing follows the root value in these three.
@@ -66,11 +163,15 @@ ws     ::= ([ \t\n\r])*
 # <think> flow unconstrained until the model starts a <tool_call>, from where
 # the call must be valid JSON. A <tool_call> started inside <think> also ends
 # the reasoning, since the grammar then allows nothing else, </think> included
-# (see think_exit_marker).
+# (see think_exit_marker). The last block may end the reply right after its JSON
+# object, without its closing tag; a block followed by another must be closed.
+# The call object names its arguments "args" or "arguments".
 TOOL_CALLS_ONLY = r"""
-root       ::= opt-ws tool-block+ opt-ws
+root       ::= opt-ws tool-block* last-block
 tool-block ::= "<tool_call>" opt-ws json-obj opt-ws "</tool_call>" opt-ws
-json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws "\"args\"" ws ":" ws object ws "}"
+last-block ::= "<tool_call>" opt-ws json-obj opt-ws ("</tool_call>" opt-ws)?
+json-obj   ::= "{" ws "\"name\"" ws ":" ws string ws "," ws args-key ws ":" ws object ws "}"
+args-key   ::= "\"args\"" | "\"arguments\""
 object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
 member     ::= string ws ":" ws value
 value      ::= object | array | string | number | "true" | "false" | "null"
@@ -136,22 +237,136 @@ TOOL_CALL_TRIGGER = r"(<tool_call>[\s\S]*)"
 
 #  Tool-call grammars (Qwen3-Coder XML format)
 
-# A parameter value is any text: raw-value matches every character. The value
-# ends at "\n</parameter>\n" only where the next text continues the call (a
-# further <parameter= or the </function> close); llama.cpp keeps every live
-# parse, so a value that contains the closing sequence keeps both readings and
-# is never forced to end there. The root also takes a call written without its
-# <tool_call> wrapper, for the opener trigger of native_opener_trigger.
+def _class_text(chars) -> str:
+    return "".join({"\n": "\\n", "\t": "\\t", "\r": "\\r"}.get(c, _class_char(c)) for c in chars)
+
+
+def avoiding_rules(patterns, *, prefix: str) -> str:
+    """The rules of a run of free text (entry rule ``<prefix>-0``) that never
+    holds a match of one of *patterns*. A pattern is a sequence of
+    ``(chars, negated, quantifier)`` atoms: one character of *chars* (any other
+    character when *negated*), taken once (``"1"``), at most once (``"?"``) or
+    any number of times (``"*"``). The run may end anywhere, and its start
+    counts as following a newline. One rule per state of the search for a
+    match."""
+    patterns = [tuple(p) for p in patterns]
+    explicit = sorted({c for p in patterns for chars, _neg, _q in p for c in chars})
+    classes: list[Optional[str]] = [*explicit, None]
+
+    def has(atom, cls) -> bool:
+        chars, negated, _q = atom
+        return (cls is not None and cls in chars) != negated
+
+    def closure(states) -> frozenset:
+        out = set(states)
+        stack = list(states)
+        while stack:
+            p, i = stack.pop()
+            if i < len(patterns[p]) and patterns[p][i][2] in "?*" and (p, i + 1) not in out:
+                out.add((p, i + 1))
+                stack.append((p, i + 1))
+        return frozenset(out)
+
+    starts = closure((p, 0) for p in range(len(patterns)))
+
+    def step(state, cls) -> frozenset:
+        moved = set(starts)
+        for p, i in state:
+            if i < len(patterns[p]) and has(patterns[p][i], cls):
+                moved.add((p, i) if patterns[p][i][2] == "*" else (p, i + 1))
+        return closure(moved)
+
+    def matched(state) -> bool:
+        return any(i == len(patterns[p]) for p, i in state)
+
+    first = step(starts, "\n" if "\n" in explicit else None)
+    index = {first: 0}
+    order = [first]
+    lines = []
+    for k, state in enumerate(order):
+        targets: dict[int, list[Optional[str]]] = {}
+        for cls in classes:
+            nxt = step(state, cls)
+            if matched(nxt):
+                continue
+            if nxt not in index:
+                index[nxt] = len(order)
+                order.append(nxt)
+            targets.setdefault(index[nxt], []).append(cls)
+        alts = []
+        for target, group in sorted(targets.items()):
+            if None in group:
+                left = [c for c in explicit if c not in group]
+                cls_text = f"[^{_class_text(left)}]" if left else "."
+            else:
+                cls_text = f"[{_class_text(group)}]"
+            alts.append(f"{cls_text} {prefix}-{target}")
+        lines.append(f"{prefix}-{k} ::= ({' | '.join(alts)})?")
+    return "\n".join(lines) + "\n"
+
+
+def literal_free_string_rules(text: str, *, name: str = "string", prefix: str = "QJ") -> str:
+    """The rules of a JSON string (entry rule *name*, quotes included) whose
+    characters never spell *text*, which starts with ``<`` and holds no other
+    ``<``. An escape (``\\u003c`` included) counts as another character, so
+    the same text stays writable escaped. One rule per prefix of *text*."""
+    if not text.startswith("<") or "<" in text[1:] or len(text) < 2:
+        raise ValueError(f"the text must start with its only '<': {text!r}")
+    base = _STRING_CLASS_EXCLUDED + "<"
+    esc = f"{prefix}-esc"
+    lines = [f'{name} ::= "\\"" {prefix}-0', f"{esc} ::= {_STRING_ESCAPE}"]
+    for i in range(len(text)):
+        nxt = text[i]
+        alts = ['"\\""', f"{esc} {prefix}-0", f'"<" {prefix}-1']
+        if i > 0 and i + 1 < len(text):
+            alts.append(f"{_quoted_char(nxt)} {prefix}-{i + 1}")
+        skip = "" if i == 0 else _class_char(nxt)
+        alts.append(f"[^{base}{skip}] {prefix}-0")
+        lines.append(f"{prefix}-{i} ::= " + " | ".join(alts))
+    return "\n".join(lines) + "\n"
+
+
+def _literal_atoms(text: str) -> list[tuple[str, bool, str]]:
+    return [(c, False, "1") for c in text]
+
+
+# The value ends a qwen3_coder_xml value never holds: a "</parameter>" that the
+# rest of a call follows past white space (a further <parameter= or the
+# </function> close), unless it is spelt as the template writes it: a newline
+# before it, and after it one newline and then only spaces or tabs. That
+# spelling may stand in a value; llama.cpp keeps both readings of it.
+_WS_ANY = (" \t\r\n", False, "*")
+_WS_LINE = (" \t\r", False, "*")
+QWEN_LOOSE_VALUE_ENDS = tuple(
+    head + _literal_atoms("</parameter>") + tail + _literal_atoms(nxt)
+    for head, tail in (
+        ([("\n", True, "1")], [_WS_ANY]),
+        ([], [_WS_LINE]),
+        ([], [(" \t\r", False, "1"), _WS_LINE, ("\n", False, "1"), _WS_ANY]),
+        ([], [("\n", False, "1"), (" \t", False, "*"), ("\r\n", False, "1"), _WS_ANY]))
+    for nxt in ("<parameter=", "</function>"))
+
+# The rules of a parameter value (entry rule QV-0) and of its end (QV-END), with
+# upper-case names; the rules a schema compiles to have lower-case names.
+QWEN_VALUE_RULES = (avoiding_rules(QWEN_LOOSE_VALUE_ENDS, prefix="QV")
+                    + 'QV-END ::= "\\n"? "</parameter>" [ \\t\\r\\n]*\n')
+
+# A parameter value is any text without a loose value end (see
+# QWEN_LOOSE_VALUE_ENDS). The value ends at "</parameter>" only where the next
+# text continues the call (a further <parameter= or the </function> close). The
+# root also takes a call written without its <tool_call> wrapper, for the opener
+# trigger of native_opener_trigger, and the </tool_call> a model can write after
+# such a call.
 TOOL_CALLS_QWEN_XML = r"""
 root       ::= opt-ws (tool-block+ | bare-call+) opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
-bare-call  ::= fn-call opt-ws
-fn-call    ::= "<function=" ident ">\n" param* "</function>"
-param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
-raw-value  ::= .*
+bare-call  ::= fn-call ("\n</tool_call>")? opt-ws
+fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
+param      ::= item-ws "<parameter=" ident ">\n" QV-0 QV-END
+item-ws    ::= [ \t]{0,8}
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
-""".strip()
+""".strip() + "\n" + QWEN_VALUE_RULES.rstrip("\n")
 
 # An optional reasoning block, bounded as in TOOL_CALLS_AFTER_THINK.
 OPT_THINK_RULES = r"""opt-think ::= ("<think>" think-body "</think>")?
@@ -165,12 +380,12 @@ think-char ::= [^<] | "<" [^/] | "</" [^t]
 TOOL_CALLS_QWEN_XML_AFTER_THINK = (r"""
 root       ::= opt-think opt-ws tool-block+ opt-ws
 tool-block ::= "<tool_call>\n" fn-call "\n</tool_call>" opt-ws
-fn-call    ::= "<function=" ident ">\n" param* "</function>"
-param      ::= "<parameter=" ident ">\n" raw-value "\n</parameter>\n"
-raw-value  ::= .*
+fn-call    ::= "<function=" ident ">\n" param* item-ws "</function>"
+param      ::= item-ws "<parameter=" ident ">\n" QV-0 QV-END
+item-ws    ::= [ \t]{0,8}
 ident      ::= [A-Za-z0-9_.-]{1,64}
 opt-ws     ::= [ \t\n\r]? [ \t\n\r]? [ \t\n\r]?
-""".strip() + "\n" + OPT_THINK_RULES)
+""".strip() + "\n" + QWEN_VALUE_RULES + OPT_THINK_RULES)
 
 # The opening of a native call written without its <tool_call> wrapper.
 NATIVE_OPENER = "<function="
@@ -194,11 +409,277 @@ def native_opener_trigger(tool_names) -> Optional[str]:
     return pattern
 
 
-def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
+#  Tool-call grammars (harmony, gpt-oss)
+
+# A harmony call is its own message: <|channel|>commentary to=functions.NAME
+# <|constrain|>json<|message|>ARGS, or with the recipient in the role section,
+# <|start|>assistant to=functions.NAME<|channel|>commentary json<|message|>ARGS.
+# A message addressed to a recipient on the analysis channel is held the same
+# way, so it names one of the session's functions. The triggers fire only where
+# a message starts: at the start of the reply, or after the <|end|> of the
+# message before it. A header written inside a message (in prose, a code block
+# or reasoning) fires none. The grammar starts at the channel or role marker
+# (capture group 1); the arguments are one JSON object, after which only the end
+# of generation (<|call|>) is allowed.
+# The start of the reply is a pattern anchored at both ends, which llama.cpp
+# matches against the whole text so far: an unanchored "^" also matches after a
+# line break in the Windows runtime's regex, where a header quoted in a code
+# block stands.
+_HARMONY_HEAD_C_RE = r"(<\|channel\|>(?:commentary|analysis)[ \t]{0,4}to=[\s\S]*)"
+_HARMONY_HEAD_R_RE = r"(<\|start\|>assistant[ \t]{0,4}to=[\s\S]*)"
+HARMONY_CALL_TRIGGERS = (
+    r"^[ \t\r\n]*" + _HARMONY_HEAD_C_RE + "$",
+    r"^[ \t\r\n]*" + _HARMONY_HEAD_R_RE + "$",
+    r"<\|end\|>[ \t\r\n]*<\|start\|>assistant" + _HARMONY_HEAD_C_RE,
+    r"<\|end\|>[ \t\r\n]*" + _HARMONY_HEAD_R_RE,
+)
+
+# The header of a harmony call in its two forms, for one tool: HARMONY_HEAD_C or
+# HARMONY_HEAD_R, then the tool's name, then HARMONY_TAIL_C or HARMONY_TAIL_R.
+HARMONY_HEAD_C = r'"<|channel|>" ("commentary" | "analysis") h-sp "to=functions."'
+HARMONY_HEAD_R = r'"<|start|>assistant" h-sp "to=functions."'
+HARMONY_TAIL_C = r'h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
+HARMONY_TAIL_R = r'"<|channel|>commentary" h-sp ("<|constrain|>" h-sp)? "json" h-sp "<|message|>"'
+HARMONY_RULES = (
+    'h-sp ::= [ \\t]{0,4}\n'
+    'h-analysis ::= "<|channel|>analysis<|message|>" h-u-body "<|end|><|start|>assistant"\n'
+    + marker_unit_rules(HARMONY_RESERVED_MARKERS))
+
+# The lazy harmony grammar when the tools' schemas give no usable grammar: a
+# call of any name whose arguments are any JSON object.
+_HARMONY_ANY_CALL = r"""
+h-call-c   ::= """ + HARMONY_HEAD_C + r""" ident """ + HARMONY_TAIL_C + r""" object
+h-call-r   ::= """ + HARMONY_HEAD_R + r""" ident """ + HARMONY_TAIL_R + r""" object
+ident      ::= [A-Za-z0-9_.-]{1,64}
+object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member     ::= string ws ":" ws value
+value      ::= object | array | string | number | "true" | "false" | "null"
+array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws         ::= ([ \t\n\r])*
+""".strip() + "\n" + HARMONY_RULES + marker_string_rules(HARMONY_RESERVED_MARKERS)
+
+TOOL_CALLS_HARMONY = "root ::= h-call-c | h-call-r\n" + _HARMONY_ANY_CALL
+
+# TOOL_CALLS_HARMONY used alone (no trigger): an optional analysis message, then
+# one call on the commentary channel. The fallback of a forced harmony call.
+TOOL_CALLS_HARMONY_AFTER_ANALYSIS = "root ::= h-analysis? h-call-c\n" + _HARMONY_ANY_CALL
+
+# The same grammars on a runtime that keeps the tokens named in a token rule out
+# of every character rule (see ``localm.inference.grammar_route``): the five
+# harmony markers a message holds are written as token rules, so no string and no
+# reasoning text can hold one, and the reasoning text is plain characters. The
+# first marker a trigger can fire on also takes its spelled-out text, because a
+# trigger fires on text and the runtime then replays the pieces it matched.
+HARMONY_TOKEN_HEAD_C = r'(<|channel|> | "<|channel|>") ("commentary" | "analysis") h-sp "to=functions."'
+HARMONY_TOKEN_HEAD_R = r'(<|start|> | "<|start|>") "assistant" h-sp "to=functions."'
+HARMONY_TOKEN_TAIL_C = r'h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
+HARMONY_TOKEN_TAIL_R = r'<|channel|> "commentary" h-sp (<|constrain|> h-sp)? "json" h-sp <|message|>'
+HARMONY_TOKEN_RULES = r"""h-sp ::= [ \t]{0,4}
+h-analysis ::= <|channel|> "analysis" <|message|> h-body <|end|> <|start|> "assistant"
+h-body ::= h-char{0,1900}
+h-char ::= .
+"""
+HARMONY_TOKEN_FINAL = r'<|channel|> "final" <|message|>'
+
+_PLAIN_JSON_STRING = (r'string ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] '
+                      r'[0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""')
+
+_HARMONY_TOKEN_ANY_CALL = r"""
+h-call-c   ::= """ + HARMONY_TOKEN_HEAD_C + r""" ident """ + HARMONY_TOKEN_TAIL_C + r""" object
+h-call-r   ::= """ + HARMONY_TOKEN_HEAD_R + r""" ident """ + HARMONY_TOKEN_TAIL_R + r""" object
+ident      ::= [A-Za-z0-9_.-]{1,64}
+object     ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member     ::= string ws ":" ws value
+value      ::= object | array | string | number | "true" | "false" | "null"
+array      ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number     ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws         ::= ([ \t\n\r])*
+""".strip() + "\n" + _PLAIN_JSON_STRING + "\n" + HARMONY_TOKEN_RULES
+
+TOOL_CALLS_HARMONY_TOKENS = "root ::= h-call-c | h-call-r\n" + _HARMONY_TOKEN_ANY_CALL
+TOOL_CALLS_HARMONY_AFTER_ANALYSIS_TOKENS = "root ::= h-analysis? h-call-c\n" + _HARMONY_TOKEN_ANY_CALL
+
+
+#  Tool-call grammars (Llama 3.1, 3.2, 3.3)
+
+# A Llama 3 call is the whole assistant message: one JSON object
+# {"name": NAME, "parameters": {...}}, optionally after the <|python_tag|>
+# token, and then the end of the turn. The triggers fire only where the message
+# starts: on <|python_tag|> or on an object that opens with "name" and a tool
+# name, at the start of the reply or after a reasoning block that starts it
+# (every pattern is anchored at both ends, which llama.cpp matches against the
+# whole text so far). An object written after prose or in a code block fires
+# none. The grammar starts at the tag or the brace (capture group 1); after the
+# object only white space and the end of generation are allowed. The white
+# space inside the object's head is the grammar's own (ws), so the text a
+# trigger hands the grammar is text the grammar takes.
+LLAMA3_HEAD_WS_RE = r"(?: |\n[ \t]{0,20})?"
+_LLAMA3_HEAD_RE = r'\{' + LLAMA3_HEAD_WS_RE + r'"name"'
+_LLAMA3_START_RE = r"^[ \t\r\n]*"
+_LLAMA3_AFTER_THINK_RE = r"^[ \t\r\n]*<think>[\s\S]*?</think>[ \t\r\n]*"
+_LLAMA3_TAG_TRIGGERS = (_LLAMA3_START_RE + r"(<\|python_tag\|>[\s\S]*)$",
+                        _LLAMA3_AFTER_THINK_RE + r"(<\|python_tag\|>[\s\S]*)$")
+
+
+def _llama3_object_triggers(head: str) -> tuple[str, str]:
+    obj = "(" + head + r"[\s\S]*)$"
+    return (_LLAMA3_START_RE + obj, _LLAMA3_AFTER_THINK_RE + obj)
+
+
+# Any name: the triggers of a session with no tool, whose grammar takes any name.
+LLAMA3_CALL_TRIGGERS = _LLAMA3_TAG_TRIGGERS + _llama3_object_triggers(_LLAMA3_HEAD_RE)
+
+
+def llama3_call_triggers(tool_names) -> tuple[str, ...]:
+    """The Llama 3 triggers for a session whose lazy grammar names exactly
+    *tool_names*: an object fires only once it names one of them, so a JSON
+    answer whose first key is "name" stays free text. The names are split over
+    as many patterns as MAX_TRIGGER_PATTERN_BYTES needs. LLAMA3_CALL_TRIGGERS
+    when no name is usable (each must match ``[A-Za-z0-9_.-]{1,64}``); only the
+    ``<|python_tag|>`` triggers when the names need more patterns than
+    MAX_TRIGGER_PATTERNS allows, so no object is forced into a call it does
+    not name."""
+    names = sorted({n for n in tool_names if isinstance(n, str) and _TOOL_NAME_RE.match(n)})
+    if not names:
+        return LLAMA3_CALL_TRIGGERS
+    head = (_LLAMA3_HEAD_RE + LLAMA3_HEAD_WS_RE + ":" + LLAMA3_HEAD_WS_RE + '"(?:')
+    fixed = len(_llama3_object_triggers(head + ')"')[1])
+    out: list[str] = list(_LLAMA3_TAG_TRIGGERS)
+    chunk: list[str] = []
+    for name in names + [""]:
+        piece = name.replace(".", r"\.")
+        if name and fixed + len("|".join(chunk + [piece])) <= MAX_TRIGGER_PATTERN_BYTES:
+            chunk.append(piece)
+            continue
+        if chunk:
+            out.extend(_llama3_object_triggers(head + "|".join(chunk) + ')"'))
+        chunk = [piece]
+    if len(out) > MAX_TRIGGER_PATTERNS:
+        return _LLAMA3_TAG_TRIGGERS
+    return tuple(out)
+
+
+# The parts of a Llama 3 call around one tool's name and arguments.
+LLAMA3_RULES = r"""l3-tag ::= "<|python_tag|>" l3-ws
+l3-ws ::= [ \t\r\n]{0,3}
+"""
+LLAMA3_HEAD = r'"{" ws "\"name\"" ws ":" ws'
+LLAMA3_ARGS = r'ws "," ws "\"parameters\"" ws ":" ws'
+LLAMA3_TAIL = r'ws "}" l3-ws'
+
+_LLAMA3_ANY_CALL = r"""
+l3-call ::= """ + LLAMA3_HEAD + r""" string """ + LLAMA3_ARGS + r""" object """ + LLAMA3_TAIL + "\n" + r"""object  ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member  ::= string ws ":" ws value
+value   ::= object | array | string | number | "true" | "false" | "null"
+array   ::= "[" ws (value ws ("," ws value ws)*)? "]"
+string  ::= "\"" ([^\"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\""
+number  ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws      ::= | " " | "\n" [ \t]{0,20}
+""".strip() + "\n" + LLAMA3_RULES
+
+# The lazy Llama 3 grammar when the tools' schemas give no usable grammar: a
+# call of any name whose parameters are any JSON object.
+TOOL_CALLS_LLAMA3 = "root ::= l3-tag? l3-call\n" + _LLAMA3_ANY_CALL
+
+# TOOL_CALLS_LLAMA3 used alone (no trigger): an optional reasoning block, then
+# one call. The fallback of a forced Llama 3 call.
+TOOL_CALLS_LLAMA3_AFTER_THINK = ("root ::= opt-think l3-ws l3-tag? l3-call\n"
+                                 + _LLAMA3_ANY_CALL + OPT_THINK_RULES)
+
+
+#  Tool-call grammars (Kimi K2, Kimi-Linear)
+
+# Kimi calls stand in a tool-call section that ends the assistant message:
+# <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
+# <|tool_call_argument_begin|>{...}<|tool_call_end|>...<|tool_calls_section_end|>.
+# The template writes the message's text before the section, so the section
+# trigger fires wherever the section begins; the call trigger takes a call
+# written without its section. From the trigger on (capture group 1), every
+# call names a tool and holds its arguments to that tool's schema, and after
+# the section only the end of generation is allowed.
+KIMI_CALL_TRIGGERS = (r"(<\|tool_calls_section_begin\|>[\s\S]*)",
+                      r"(<\|tool_call_begin\|>[\s\S]*)")
+
+# The parts of a Kimi call around one tool's name and arguments.
+KIMI_HEAD = r'"<|tool_call_begin|>functions."'
+KIMI_ARGS = r'":" k-idx "<|tool_call_argument_begin|>"'
+KIMI_TAIL = r'"<|tool_call_end|>"'
+KIMI_RULES = r"""k-section ::= "<|tool_calls_section_begin|>" k-ws k-call (k-ws k-call)* k-ws "<|tool_calls_section_end|>" k-ws
+k-bare ::= k-call (k-ws k-call)* k-ws ("<|tool_calls_section_end|>" k-ws)?
+k-idx ::= [0-9]{1,4}
+k-ws ::= [ \t\r\n]{0,3}
+"""
+
+_KIMI_ANY_CALL = r"""
+k-call ::= """ + KIMI_HEAD + r""" ident """ + KIMI_ARGS + r""" object """ + KIMI_TAIL + "\n" + r"""ident  ::= [A-Za-z0-9_.-]{1,64}
+object ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member ::= string ws ":" ws value
+value  ::= object | array | string | number | "true" | "false" | "null"
+array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws     ::= ([ \t\n\r])*
+""".strip() + "\n" + KIMI_RULES + marker_string_rules(KIMI_RESERVED_MARKERS)
+
+# The Kimi grammars on a runtime that keeps the tokens named in a token rule out
+# of every character rule: the call markers are token rules, and the role markers
+# are named in a rule nothing reaches, so no string can hold the text of one.
+KIMI_TOKEN_HEAD = r'(<|tool_call_begin|> | "<|tool_call_begin|>") "functions."'
+KIMI_TOKEN_ARGS = r'":" k-idx <|tool_call_argument_begin|>'
+KIMI_TOKEN_TAIL = r'<|tool_call_end|>'
+KIMI_TOKEN_RULES = r"""k-section ::= (<|tool_calls_section_begin|> | "<|tool_calls_section_begin|>") k-ws k-call (k-ws k-call)* k-ws <|tool_calls_section_end|> k-ws
+k-bare ::= k-call (k-ws k-call)* k-ws (<|tool_calls_section_end|> k-ws)?
+k-idx ::= [0-9]{1,4}
+k-ws ::= [ \t\r\n]{0,3}
+k-reserved ::= <|im_user|> | <|im_assistant|> | <|im_system|> | <|im_middle|>
+"""
+
+_KIMI_TOKEN_ANY_CALL = r"""
+k-call ::= """ + KIMI_TOKEN_HEAD + r""" ident """ + KIMI_TOKEN_ARGS + r""" object """ + KIMI_TOKEN_TAIL + "\n" + r"""ident  ::= [A-Za-z0-9_.-]{1,64}
+object ::= "{" ws (member ws ("," ws member ws)*)? "}"
+member ::= string ws ":" ws value
+value  ::= object | array | string | number | "true" | "false" | "null"
+array  ::= "[" ws (value ws ("," ws value ws)*)? "]"
+number ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws     ::= ([ \t\n\r])*
+""".strip() + "\n" + _PLAIN_JSON_STRING + "\n" + KIMI_TOKEN_RULES
+
+# The lazy Kimi grammar when the tools' schemas give no usable grammar: calls
+# of any name whose arguments are any JSON object.
+TOOL_CALLS_KIMI = "root ::= k-section | k-bare\n" + _KIMI_ANY_CALL
+
+# TOOL_CALLS_KIMI used alone (no trigger): an optional reasoning block, then
+# one section. The fallback of a forced Kimi call.
+TOOL_CALLS_KIMI_AFTER_THINK = ("root ::= opt-think k-ws k-section\n"
+                               + _KIMI_ANY_CALL + OPT_THINK_RULES)
+
+TOOL_CALLS_KIMI_TOKENS = "root ::= k-section | k-bare\n" + _KIMI_TOKEN_ANY_CALL
+TOOL_CALLS_KIMI_AFTER_THINK_TOKENS = ("root ::= opt-think k-ws k-section\n"
+                                      + _KIMI_TOKEN_ANY_CALL + OPT_THINK_RULES)
+
+
+_TRIGGER_TAIL = r"[\s\S]*)"
+
+
+def _literal_trigger(trigger: str) -> Optional[str]:
+    """The text a trigger ``(LITERAL[\\s\\S]*)`` starts with, LITERAL written
+    with ``re.escape``; None for any other pattern."""
+    if not (trigger.startswith("(") and trigger.endswith(_TRIGGER_TAIL)):
+        return None
+    body = trigger[1:-len(_TRIGGER_TAIL)]
+    literal = re.sub(r"\\(.)", r"\1", body, flags=re.DOTALL)
+    return literal if literal and re.escape(literal) == body else None
+
+
+def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str | tuple[str, ...]]:
     """The ``exit_marker`` for textnorm's think splitting of a request whose lazy
     grammar has *grammar_triggers*: ``"<tool_call>"`` when TOOL_CALL_TRIGGER is
     among them, else ``"<function="`` when a native_opener_trigger pattern is,
-    else None. None also when the grammar is not lazy.
+    else None. Beside TOOL_CALL_TRIGGER, a trigger that starts at a literal
+    text (a model's own call opening the json format holds,
+    ``tool_formats.JsonFormat.holding``) adds that text: several markers come
+    as a tuple, the first one found ends the reasoning. None also when the
+    grammar is not lazy.
 
     llama.cpp matches the trigger anywhere in the generated text, a <think>
     block included, and from the trigger on the grammar allows only tool calls
@@ -207,13 +688,19 @@ def think_exit_marker(grammar_lazy, grammar_triggers) -> Optional[str]:
     whole call is split off as reasoning instead of reaching the content."""
     if not grammar_lazy:
         return None
-    triggers = tuple(grammar_triggers or ())
+    triggers = tuple(t for t in (grammar_triggers or ()) if isinstance(t, str))
+    markers: list[str] = []
     if TOOL_CALL_TRIGGER in triggers:
-        return "<tool_call>"
-    if any(isinstance(t, str) and t.startswith(_NATIVE_OPENER_TRIGGER_HEAD)
-           for t in triggers):
-        return NATIVE_OPENER
-    return None
+        markers.append("<tool_call>")
+    elif any(t.startswith(_NATIVE_OPENER_TRIGGER_HEAD) for t in triggers):
+        markers.append(NATIVE_OPENER)
+    for t in triggers if TOOL_CALL_TRIGGER in triggers else ():
+        literal = None if t == TOOL_CALL_TRIGGER else _literal_trigger(t)
+        if literal is not None and literal not in markers:
+            markers.append(literal)
+    if not markers:
+        return None
+    return markers[0] if len(markers) == 1 else tuple(markers)
 
 
 #  Structural pre-validation

@@ -263,11 +263,12 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "you then want to talk to, a long build, or a watcher; poll it with "
             "check_shell_job and stop it with kill_shell_job. Use run_shell "
             "instead when you just need the command's result. A background job "
-            "never outlives localm: it is stopped when localm exits, and a "
-            "one-shot run exits right after your final answer. So never tell "
-            "the user a job is still running or will stay running after you "
-            "finish; say it stops with the run, and give them the command to "
-            "start it themselves."
+            "stops when this run ends unless the user chooses to keep it. If "
+            "it opens a port, localm asks the user or follows their setting, "
+            "and tells you the address and the answer. Kept jobs still stop "
+            "when the localm server stops. Never say a job keeps running "
+            "unless a tool result says the user kept it. Starting the same "
+            "command in the same folder again returns the running job."
         ),
         params={
             "command": {"type": "string", "description": "Shell command", "required": True},
@@ -280,8 +281,9 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         fn=tool_check_shell_job,
         description=(
             "Check a background job started by run_shell_background: whether it "
-            "is still running, its exit code once finished, and the output "
-            "captured so far."
+            "is still running, the addresses it listens on, whether the user "
+            "kept it, its exit code once finished, and the output captured so "
+            "far."
         ),
         params={
             "job_id": {"type": "string", "description": "Job id from run_shell_background", "required": True},
@@ -658,11 +660,12 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="run_tests",
         fn=tool_run_tests,
         description=(
-            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, or npm/yarn test "
-            "from project files. Returns pass/fail counts and failure output."
+            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, npm/yarn test, "
+            "Maven, Gradle, dotnet test, CMake/ctest, meson or make test from project files. "
+            "Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, maven, gradle, dotnet, ctest, meson, make", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
         },
@@ -837,7 +840,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         params={
             "tasks":     {"type": "array",  "description": "1 or 2 sub-tasks: strings, or objects with task/name/model", "required": True},
             "max_turns": {"type": "int",    "description": "Per-child iteration cap (default 10)", "required": False},
-            "timeout_s": {"type": "int",    "description": "Wall-clock budget in seconds for the whole batch, shared by every child (default 600)", "required": False},
+            "timeout_s": {"type": "int",    "description": "Wall-clock budget in seconds for the whole batch, shared by every child; a child still running then is abandoned. Default: no limit (each child ends at max_turns)", "required": False},
         },
         # Destructive so _execute_tools runs it ALONE: the tool manages its own
         # internal 2-way concurrency, and the batch executor running it alongside

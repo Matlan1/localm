@@ -20,9 +20,10 @@ binary this machine can run), before falling back to vulkan:
     present (``_rocm_toolkit_present`` - the same ``rocminfo``/``rocm-smi``/
     ``/opt/rocm`` signal ``detect()`` probes for vendor identification), else
     ``vulkan``. ``hip`` is a real downloadable prebuilt binary on both platforms
-    (``setup_llama._BACKEND_ASSETS``). gfx103X on Windows keeps the
-    self-contained ``amd-rocm`` bundle regardless, since it needs no system
-    toolkit at all and so beats ``hip`` even when both are viable.
+    (``setup_llama._BACKEND_ASSETS``). On Windows a card of a family in
+    ``AMD_ROCM_FAMILIES`` (read from the chip, ``amd_family``) takes the self-contained
+    ``amd-rocm`` bundle regardless, since it needs no system toolkit at all and
+    so beats ``hip`` even when both are viable.
   * Intel, Windows -> ``sycl``: the Windows SYCL build is self-contained
     (bundles the whole oneAPI/Level-Zero runtime, only the GPU driver is
     needed). Intel, Linux -> ``vulkan``: the Linux SYCL build needs a separate
@@ -40,6 +41,7 @@ Detection is conservative: a missing tool or an unparseable name means
 
 from __future__ import annotations
 
+import logging
 import platform
 import shutil
 import subprocess
@@ -47,8 +49,11 @@ import sys
 import sysconfig
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple, Optional
 
 from localm import sysprog
+
+_log = logging.getLogger(__name__)
 
 VENDORS = ("nvidia", "amd", "intel")
 
@@ -137,6 +142,7 @@ class Detection:
     recommended: str = "cpu"
     source: str = ""                               # how we decided (for messaging)
     gpu_names: str = ""                            # raw adapter name(s), lowercased
+    gpu_archs: list = field(default_factory=list)  # AMD chip names (amd_gpu_archs), default device first
 
     # Whether the adapter enumeration ran. False means the question was never
     # answered, which is not the same as "it answered and found no GPU".
@@ -287,6 +293,7 @@ def detect() -> Detection:
     # resolves the two into an answer.
     return Detection(vendors=ordered, recommended=recommended, source=src,
                      gpu_names=names, probe_ok=probe_ok,
+                     gpu_archs=amd_gpu_archs() if "amd" in ordered else [],
                      probe_error=("" if probe_ok
                                   else "the display-adapter enumeration did not run"))
 
@@ -310,23 +317,184 @@ def _rocm_toolkit_present() -> bool:
     return False
 
 
-def amd_gfx_family(names: str) -> str:
-    """Best-effort AMD GPU family from the adapter name, used to pick a Windows
-    PyTorch ROCm wheel source. Coarse and conservative - an unrecognised AMD card
-    returns "". Families (checked most-recent first so "rx 9"/"rx 7" win):
-      * "gfx120x" - RDNA4 / RX 9000 (Navi 4x)
-      * "gfx110x" - RDNA3 / RX 7000 (Navi 3x)
-      * "gfx103x" - RDNA2 / RX 6000 (Navi 2x) -> localm's bundled self-contained build
-    RDNA1 (RX 5000) and older return "" - no current prebuilt Windows ROCm wheel.
-    """
-    n = names or ""
-    if "rx 9" in n:
-        return "gfx120x"
-    if "rx 7" in n:
-        return "gfx110x"
-    if "rx 6" in n:
-        return "gfx103x"
+class AmdFamily(NamedTuple):
+    """One AMD GPU family localm provisions per family: lowercased adapter-name
+    markers of its discrete cards that identify it when no chip name can be
+    read, the product line shown in menus, the lemonade-sdk ``amd-rocm`` asset
+    tag, the chip names it covers (as the HIP runtime and the Linux kernel
+    report them), the folder of AMD's PyTorch wheel index for it on Windows and
+    on Linux (None where AMD publishes no PyTorch for it), and the adapter-name
+    markers of its integrated GPUs."""
+    markers: tuple
+    series: str
+    tag: str
+    archs: tuple
+    win_torch: Optional[str]
+    linux_torch: Optional[str]
+    igpu_markers: tuple = ()
+
+
+#: The AMD GPU families localm provisions per family, most recent first. The one
+#: table the install recommendation, the ``amd-rocm`` asset
+#: (``setup_llama.pins._AMD_ROCM_ASSET_TAG``) and menu label, the PyTorch wheels
+#: (``torch_pip_args``) and the managed ComfyUI's PyTorch read.
+#: See test_every_amd_family_is_served_by_every_feature.
+AMD_ROCM_FAMILIES: dict[str, AmdFamily] = {
+    "gfx120x": AmdFamily(("rx 9", "ai pro r9"), "RX 9000", "gfx120X",
+                         ("gfx1200", "gfx1201"), "gfx120X-all", "gfx120X-all"),
+    "gfx1151": AmdFamily((), "Radeon 8060S", "gfx1151", ("gfx1151",), "gfx1151", "gfx1151",
+                         ("8060s", "8050s", "8040s")),
+    "gfx1150": AmdFamily((), "Radeon 890M", "gfx1150", ("gfx1150",), "gfx1150", "gfx1150",
+                         ("890m", "880m")),
+    "gfx1152": AmdFamily((), "Radeon 860M", "gfx1152", ("gfx1152",), "gfx1152", "gfx1152",
+                         ("860m", "840m")),
+    "gfx1153": AmdFamily((), "gfx1153", "gfx1153", ("gfx1153",), None, None),
+    "gfx110x": AmdFamily(("rx 7", "radeon pro w7"), "RX 7000", "gfx110X",
+                         ("gfx1100", "gfx1101", "gfx1102", "gfx1103"), "gfx110X-all",
+                         "gfx110X-all", ("780m", "760m", "740m")),
+    "gfx103x": AmdFamily(("rx 6", "radeon pro w6"), "RX 6000", "gfx103X",
+                         ("gfx1030", "gfx1031", "gfx1032", "gfx1033", "gfx1034", "gfx1035",
+                          "gfx1036"), "gfx103X-all", "gfx103X-all", ("680m", "660m", "610m")),
+    "gfx90a": AmdFamily((), "Instinct MI200", "gfx90a", ("gfx90a",), None, "gfx90a"),
+    "gfx908": AmdFamily((), "Instinct MI100", "gfx908", ("gfx908",), None, "gfx908"),
+}
+
+#: The AMD chips that are integrated GPUs: a discrete GPU beside one is preferred.
+AMD_INTEGRATED_ARCHS = ("gfx1035", "gfx1036", "gfx1103", "gfx1150", "gfx1151", "gfx1152", "gfx1153")
+
+_KFD_NODES = "/sys/class/kfd/kfd/topology/nodes"  # hygiene-ok: the Linux kernel's GPU topology
+_HIP_PROBE = Path(__file__).resolve().parent / "setup_llama" / "_hip_probe.py"
+_HIP_PROBE_LIMIT_S = 30
+
+
+def _arch_from_kfd_version(value: int) -> str:
+    """The chip name of a Linux ``gfx_target_version`` (120001 -> "gfx1201",
+    90010 -> "gfx90a"), or "" for 0, which a CPU node reports."""
+    if value <= 0:
+        return ""
+    major, minor, step = value // 10000, (value // 100) % 100, value % 100
+    return f"gfx{major}{minor:x}{step:x}"
+
+
+def _node_number(p: Path) -> int:
+    return int(p.name) if p.name.isdigit() else -1
+
+
+def _linux_amd_archs(nodes: str = _KFD_NODES) -> list:
+    """The chip name of every AMD GPU the Linux kernel driver reports, in node
+    order, from the KFD topology. [] when it cannot be read."""
+    out: list = []
+    try:
+        for node in sorted(Path(nodes).iterdir(), key=_node_number):
+            text = (node / "properties").read_text(encoding="ascii", errors="replace")
+            for line in text.splitlines():
+                key, _, val = line.partition(" ")
+                if key == "gfx_target_version" and val.strip().isdigit():
+                    arch = _arch_from_kfd_version(int(val))
+                    if arch and arch not in out:
+                        out.append(arch)
+    except OSError:
+        return []
+    return out
+
+
+def _windows_amd_archs() -> list:
+    """The chip name of every AMD GPU the display driver's own HIP runtime
+    reports, device 0 first, read in a child interpreter. [] when the driver
+    ships no HIP runtime or it does not answer, with the reason logged."""
+    try:
+        r = subprocess.run([sys.executable, "-I", str(_HIP_PROBE), "--driver"],
+                           capture_output=True, text=True, timeout=_HIP_PROBE_LIMIT_S,
+                           stdin=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as e:
+        _log.info("AMD chip probe did not run: %s", e)
+        return []
+    if r.returncode != 0:
+        _log.info("AMD chip probe: %s", (r.stderr or "").strip()[-300:])
+        return []
+    out: list = []
+    for line in r.stdout.splitlines():
+        fields = line.split()
+        if fields and fields[0] not in out:
+            out.append(fields[0])
+    return out
+
+
+_ARCHS_CACHE: dict = {}
+_WARNED: set = set()
+
+
+def amd_gpu_archs() -> list:
+    """The chip names (``gfx1201``) of this machine's AMD GPUs, the default
+    device first: from the display driver's HIP runtime on Windows, from the
+    kernel driver's topology on Linux. [] when they cannot be read. Asked once
+    per process."""
+    if "archs" not in _ARCHS_CACHE:
+        if sys.platform == "win32":
+            _ARCHS_CACHE["archs"] = _windows_amd_archs()
+        elif sys.platform.startswith("linux"):
+            _ARCHS_CACHE["archs"] = _linux_amd_archs()
+        else:
+            _ARCHS_CACHE["archs"] = []
+    return list(_ARCHS_CACHE["archs"])
+
+
+def family_of_arch(arch: str) -> str:
+    """The ``AMD_ROCM_FAMILIES`` key covering chip *arch* (``gfx1201`` ->
+    ``gfx120x``), or ""."""
+    a = (arch or "").strip().lower()
+    for family, fam in AMD_ROCM_FAMILIES.items():
+        if a in fam.archs:
+            return family
     return ""
+
+
+def amd_gfx_family(names: str) -> str:
+    """The AMD GPU family adapter name(s) *names* show: the first
+    ``AMD_ROCM_FAMILIES`` entry (most recent first) one of whose discrete-card
+    markers occurs in them, else the first one of whose integrated-GPU markers
+    does, or "" when none does (RX 5000 and older, a name without a model, a
+    family recognised only by its chip name)."""
+    n = (names or "").lower()
+    for kind in ("markers", "igpu_markers"):
+        for family, fam in AMD_ROCM_FAMILIES.items():
+            if any(marker in n for marker in getattr(fam, kind)):
+                return family
+    return ""
+
+
+def amd_family(det: Detection | None = None) -> str:
+    """The AMD GPU family of this machine: the family of the first AMD chip the
+    drivers report (``amd_gpu_archs``) that ``AMD_ROCM_FAMILIES`` covers, else
+    the family the adapter names show (``amd_gfx_family``), else "". A chip
+    the table does not cover is logged with the name-based answer."""
+    d = det or detect()
+    if "amd" not in d.vendors:
+        return ""
+    archs = list(d.gpu_archs)
+    ordered = ([a for a in archs if a not in AMD_INTEGRATED_ARCHS]
+               + [a for a in archs if a in AMD_INTEGRATED_ARCHS])
+    for arch in ordered:
+        family = family_of_arch(arch)
+        if family:
+            return family
+    by_name = amd_gfx_family(d.gpu_names)
+    if archs and tuple(archs) not in _WARNED:
+        _WARNED.add(tuple(archs))
+        _log.warning("AMD GPU %s is not in a family localm provisions per family; "
+                     "by its name: %s", ", ".join(archs), by_name or "none")
+    return by_name
+
+
+def amd_rocm_label(family: str = "") -> str:
+    """The menu label of the ``amd-rocm`` backend for *family*, or for every
+    family in ``AMD_ROCM_FAMILIES`` when *family* is not one of them."""
+    fam = AMD_ROCM_FAMILIES.get(family)
+    if fam is not None:
+        return f"AMD {fam.series} ({fam.tag}), self-contained"
+    tags = "/".join(f.tag for f in AMD_ROCM_FAMILIES.values())
+    return f"AMD Radeon ({tags}), self-contained"
 
 
 def recommended_install_backend(det: Detection | None = None) -> str:
@@ -339,14 +507,15 @@ def recommended_install_backend(det: Detection | None = None) -> str:
         out-of-the-box with no CUDA Toolkit on either, and setup-llama's driver
         preflight + load-test fall back to vulkan if the driver is too old or the
         build fails to load)
-      * AMD, Windows, RX 6000 / unknown       -> amd-rocm  (self-contained gfx103X
-        build; needs no system toolkit at all, so it wins even when a system ROCm
-        install is ALSO present)
+      * AMD, Windows, a family in AMD_ROCM_FAMILIES (``amd_family``)
+                                              -> amd-rocm  (self-contained build of
+        that family; needs no system toolkit at all, so it wins even when a system
+        ROCm install is ALSO present)
       * AMD, any OS, elsewhere, WITH a working system ROCm/HIP toolkit detected
         (see ``_rocm_toolkit_present``)       -> hip       (a real downloadable
         prebuilt binary on both platforms - see ``setup_llama._BACKEND_ASSETS`` -
-        that needs this toolkit to load; covers Linux AMD and Windows
-        gfx110X/gfx120X, where no SELF-CONTAINED build exists)
+        that needs this toolkit to load on Linux; covers Linux AMD and a Windows
+        AMD card of a family outside AMD_ROCM_FAMILIES)
       * AMD, any OS, elsewhere, WITHOUT a detected toolkit -> vulkan (the vendor
         path cannot run here)
       * Intel, Windows                        -> sycl      (self-contained -
@@ -355,8 +524,8 @@ def recommended_install_backend(det: Detection | None = None) -> str:
       * Intel, Linux                          -> vulkan    (the Linux sycl
         build needs a separate system oneAPI install, so it stays an explicit
         opt-in menu pick)
-    The self-contained ROCm bundle is gfx103X + Windows only; self-contained CUDA
-    is both-OS, so only the AMD gfx103X case is narrowed to Windows.
+    The self-contained ROCm bundle is Windows only; self-contained CUDA is
+    both-OS, so only the AMD case is narrowed to Windows.
 
     A pick with no prebuilt build for this machine's CPU architecture (see
     ``has_prebuilt``) becomes vulkan when that has one, else cpu: an Intel Mac
@@ -382,7 +551,7 @@ def _hardware_install_backend(d: Detection) -> str:
     if "nvidia" in d.vendors:
         return "cuda"
     if d.vendors == ["amd"]:
-        if sys.platform == "win32" and amd_gfx_family(d.gpu_names) == "gfx103x":
+        if sys.platform == "win32" and amd_family(d) in AMD_ROCM_FAMILIES:
             return "amd-rocm"
         if _rocm_toolkit_present():
             return "hip"
@@ -391,10 +560,16 @@ def _hardware_install_backend(d: Detection) -> str:
     return "vulkan"
 
 
+def on_apple_silicon() -> bool:
+    """Whether this interpreter runs natively on an Apple Silicon Mac, the one
+    macOS PyPI publishes current PyTorch builds for."""
+    return sys.platform == "darwin" and machine_arch() == "arm64"
+
+
 def recommended_torch_variant(backend: str, det: Detection | None = None) -> str:
     """The PyTorch variant the INSTALLER should provision for the HuggingFace /
     transformers backend, given the user's chosen llama.cpp *backend* and the
-    detected hardware. Returns "cuda" | "rocm" | "xpu" | "none". Both setup.bat and
+    detected hardware. Returns "cuda" | "rocm" | "xpu" | "mps" | "none". Both setup.bat and
     setup.sh call this (via ``python -m localm.hwdetect torch <backend>``) AFTER the
     backend pick, so the GGUF runtime choice and the HF torch choice stay coherent.
 
@@ -405,12 +580,17 @@ def recommended_torch_variant(backend: str, det: Detection | None = None) -> str
       * ``cuda`` backend           -> cuda   (the user asked for the NVIDIA path)
       * ``amd-rocm`` / ``hip``     -> rocm   (the user asked for the AMD path)
       * ``sycl`` backend           -> xpu    (explicit Intel GGUF pick -> Intel HF torch)
+      * ``metal`` backend          -> mps    on Apple Silicon (an arm64 interpreter on
+                                             macOS), the PyPI build that runs on the Apple GPU
       * ``cpu`` backend            -> none   (no GPU; HF torch is opt-in, see installer)
       * ``vulkan`` / ``own`` / other -> cuda when an NVIDIA GPU is present, xpu when an
                                        Intel GPU is present (both clean pip wheels that
                                        self-provision their runtime; the xpu wheels carry
-                                       the oneAPI runtime), else none. NEVER rocm on a
-                                       vendor-neutral pick.
+                                       the oneAPI runtime), mps on Apple Silicon, else
+                                       none. NEVER rocm on a vendor-neutral pick.
+
+    An Intel Mac gets none: the newest macOS x86_64 PyTorch on PyPI is 2.2.2, and
+    the transformers the ``hf`` extra installs needs 2.6 or newer.
 
     "none" means the installer SKIPS the heavy torch stack and tells the user how to add
     CPU / CUDA / ROCm / Intel-XPU torch themselves."""
@@ -423,13 +603,17 @@ def recommended_torch_variant(backend: str, det: Detection | None = None) -> str
         return "xpu"          # explicit Intel GGUF pick -> Intel HF torch (xpu)
     if b == "cpu":
         return "none"
+    if b == "metal" and on_apple_silicon():
+        return "mps"
     # Vendor-neutral runtime choice: route the HF torch by the detected GPU.
-    # NVIDIA -> cuda, Intel -> xpu, never rocm. No GPU signal -> none.
+    # NVIDIA -> cuda, Intel -> xpu, Apple Silicon -> mps, never rocm. No GPU signal -> none.
     d = det or detect()
     if "nvidia" in d.vendors:
         return "cuda"
     if "intel" in d.vendors:
         return "xpu"
+    if "apple" in d.vendors and on_apple_silicon():
+        return "mps"
     return "none"
 
 
@@ -442,7 +626,7 @@ _TORCH_INDEX = {
     "cuda": "https://download.pytorch.org/whl/cu126",
     "cuda-blackwell": "https://download.pytorch.org/whl/cu130",
     "xpu": "https://download.pytorch.org/whl/xpu",
-    "rocm-linux": "https://download.pytorch.org/whl/rocm6.2",
+    "rocm-linux": "https://download.pytorch.org/whl/rocm7.2",
     "cpu": "https://download.pytorch.org/whl/cpu",
 }
 
@@ -453,7 +637,7 @@ _TORCH_BACKEND = {
     "cuda": "cu126",
     "cuda-blackwell": "cu130",
     "xpu": "xpu",
-    "rocm-linux": "rocm6.2",
+    "rocm-linux": "rocm7.2",
     "cpu": "cpu",
 }
 
@@ -463,9 +647,9 @@ _TORCH_BACKEND = {
 # in pyproject.toml pins the same three versions for gfx103X;
 # scripts/bump_amd_wheels_pin.py moves both. See
 # test_every_amd_windows_torch_pin_matches_hwdetect.
-_AMD_ROCM_WIN_INDEX = {"gfx103x": "https://repo.amd.com/rocm/whl/gfx103X-all/",
-                       "gfx110x": "https://repo.amd.com/rocm/whl/gfx110X-all/",
-                       "gfx120x": "https://repo.amd.com/rocm/whl/gfx120X-all/"}
+_AMD_WHEELS = "https://repo.amd.com/rocm/whl/"
+_AMD_ROCM_WIN_INDEX = {family: f"{_AMD_WHEELS}{fam.win_torch}/"
+                       for family, fam in AMD_ROCM_FAMILIES.items() if fam.win_torch}
 _AMD_ROCM_WIN_TORCH = "torch==2.11.0+rocm7.13.0"
 _AMD_ROCM_WIN_TORCHVISION = "torchvision==0.26.0+rocm7.13.0"
 _AMD_ROCM_WIN_TORCHAUDIO = "torchaudio==2.11.0+rocm7.13.0"
@@ -535,19 +719,55 @@ def amd_rocm_win_torch_packages() -> tuple[str, str, str]:
 
 
 def amd_rocm_win_index(family: str) -> str:
-    """The PEP 503 index URL of AMD's Windows ROCm wheels for *family*
-    (``"gfx103x"``, ``"gfx110x"`` or ``"gfx120x"``, as amd_gfx_family() names it).
-    Raises KeyError for any other family."""
+    """The PEP 503 index URL of AMD's Windows ROCm wheels for *family* (an
+    ``AMD_ROCM_FAMILIES`` key). Raises KeyError for a family AMD publishes no
+    Windows PyTorch for."""
     return _AMD_ROCM_WIN_INDEX[family]
 
 
+def amd_rocm_index(family: str, plat: str | None = None) -> str:
+    """The PEP 503 index URL of AMD's ROCm wheels for *family* on *plat*
+    (``sys.platform`` by default; Windows and Linux), or "" when AMD publishes
+    no PyTorch for that family there."""
+    fam = AMD_ROCM_FAMILIES.get(family)
+    p = plat or sys.platform
+    folder = None if fam is None else (fam.win_torch if p == "win32"
+                                       else fam.linux_torch if p.startswith("linux") else None)
+    return f"{_AMD_WHEELS}{folder}/" if folder else ""
+
+
 def amd_rocm_win_sdk_packages(family: str) -> tuple[str, str, str]:
-    """(rocm, rocm-sdk-core, rocm-sdk-libraries-<family>-all) pinned at the
+    """(rocm, rocm-sdk-core, rocm-sdk-libraries-<family>) pinned at the
     rocm-sdk release the gfx103X lock records. Raises KeyError for a family
-    amd_rocm_win_index() does not name."""
-    amd_rocm_win_index(family)
+    AMD publishes no PyTorch for on either platform."""
+    fam = AMD_ROCM_FAMILIES[family]
+    folder = fam.win_torch or fam.linux_torch
+    if not folder:
+        raise KeyError(family)
     return (f"rocm=={_AMD_ROCM_WIN_SDK}", f"rocm-sdk-core=={_AMD_ROCM_WIN_SDK}",
-            f"rocm-sdk-libraries-{family}-all=={_AMD_ROCM_WIN_SDK}")
+            f"rocm-sdk-libraries-{folder.lower()}=={_AMD_ROCM_WIN_SDK}")
+
+
+#: The installed packages whose build differs between AMD's family indexes
+#: under one version: an install for another family replaces them.
+AMD_FAMILY_BUILT = ("torch", "torchvision", "rocm", "rocm-sdk-core")
+
+
+def amd_rocm_torch_args(family: str, plat: str | None = None) -> str:
+    """The ``uv pip install`` arguments of AMD's PyTorch for *family* on *plat*
+    from that family's index alone, or "" when AMD publishes none there.
+    ``--reinstall-package`` replaces a build of another family installed under
+    the same version."""
+    index = amd_rocm_index(family, plat)
+    if not index:
+        return ""
+    torch, torchvision, _ = amd_rocm_win_torch_packages()
+    sdk = " ".join(amd_rocm_win_sdk_packages(family))
+    again = " ".join(f"--reinstall-package={p}" for p in AMD_FAMILY_BUILT)
+    # uv reads no project configuration here: the project's setuptools
+    # override cannot be met from AMD's index. See
+    # test_the_amd_torch_args_resolve_without_the_project_configuration.
+    return f"{torch} {torchvision} {sdk} --index-url {index} --no-config {again}"
 
 
 def torch_pip_args(backend: str, det: Detection | None = None) -> str:
@@ -564,14 +784,16 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
                            kernels of linear-attention models; the Linux CUDA wheels
                            bring Triton
       * xpu             -> Intel wheels (self-provision the oneAPI runtime)
-      * rocm, Linux     -> upstream ROCm wheels (broad gfx support)
       * rocm, Windows, gfx103X (RX 6000 / RDNA2) -> localm's bundled self-contained
-                           build, the ``[gpu]`` extra (no upstream Windows wheel for it)
-      * rocm, Windows, gfx110X / gfx120X (RX 7000 / 9000) -> AMD's Windows ROCm
-                           wheels and their dependencies from that family's index
-                           alone (amd_rocm_win_index), never PyPI
-      * rocm, Windows, other / unknown AMD       -> "" (no verified prebuilt; the
-                           installer skips and prints how to add torch by hand)
+                           build, the ``[gpu]`` extra
+      * rocm, a family of ``AMD_ROCM_FAMILIES`` AMD publishes PyTorch for on this
+                           platform -> AMD's wheels and their dependencies from that
+                           family's index alone (amd_rocm_torch_args), never PyPI
+      * rocm, Linux, any other AMD -> upstream ROCm wheels
+      * rocm, Windows, any other AMD -> "" (no prebuilt; the installer skips and
+                           prints how to add torch by hand)
+      * mps             -> PyPI's torch, whose macOS arm64 build runs on the Apple
+                           GPU (MPS)
       * none            -> ""
     """
     variant = recommended_torch_variant(backend, det)
@@ -582,20 +804,16 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
     if variant == "xpu":
         return f"torch torchvision --torch-backend={_TORCH_BACKEND['xpu']}"
     if variant == "rocm":
+        fam = amd_family(det)
+        if sys.platform == "win32" and fam == "gfx103x":
+            return "-e .[gpu]"
+        if amd_rocm_index(fam):
+            return amd_rocm_torch_args(fam)
         if sys.platform != "win32":
             return f"torch torchvision --torch-backend={_TORCH_BACKEND['rocm-linux']}"
-        fam = amd_gfx_family((det or detect()).gpu_names)
-        if fam == "gfx103x":
-            return "-e .[gpu]"          # bundled gfx1030 self-contained build
-        if fam in ("gfx110x", "gfx120x"):
-            torch, torchvision, _ = amd_rocm_win_torch_packages()
-            sdk = " ".join(amd_rocm_win_sdk_packages(fam))
-            # uv reads no project configuration here: the project's setuptools
-            # override cannot be met from AMD's index. See
-            # test_the_amd_torch_args_resolve_without_the_project_configuration.
-            return (f"{torch} {torchvision} {sdk} --index-url {amd_rocm_win_index(fam)} "
-                    "--no-config")
-        return ""                        # unknown AMD on Windows: no verified prebuilt
+        return ""
+    if variant == "mps":
+        return "torch torchvision"
     return ""
 
 
@@ -604,6 +822,17 @@ def torch_pip_args(backend: str, det: Detection | None = None) -> str:
 # updater write their installed versions to before that step.
 TORCH_PIN_PACKAGES = ("torch", "torchvision", "torchaudio")
 TORCH_PINS_FILE = ".venv/localm-torch-pins.txt"
+
+# The packages whose binary parts must match the installed torch, installed after any
+# PyTorch install (every setup variant and the updater) held to TORCH_PINS_FILE, so
+# they never replace the torch build. The one list of them; the [gpu] extra's
+# timm and open_clip_torch entries carry the same names and floors.
+# The requirements are pip requirement lines: markers are evaluated by uv.
+TORCH_COUPLED_REQUIREMENTS = (
+    "timm>=1.0.30",
+    "open_clip_torch>=3.3.0; sys_platform != 'win32' or platform_machine != 'ARM64'",
+)
+TORCH_COUPLED_FILE = ".venv/localm-torch-coupled.txt"
 
 
 def torch_pins(installed: dict | None = None) -> list:
@@ -629,7 +858,7 @@ def main(argv=None) -> int:
     on one line, for the shell installers (setup.bat / setup.sh).
 
     ``python -m localm.hwdetect torch <backend>`` -> prints the HF torch variant
-    ("cuda" | "rocm" | "xpu" | "none") for that backend on this machine.
+    ("cuda" | "rocm" | "xpu" | "mps" | "none") for that backend on this machine.
 
     ``python -m localm.hwdetect torch-args <backend>`` -> prints the exact
     ``uv pip install`` arguments for the torch wheel SOURCE on this machine
@@ -643,8 +872,26 @@ def main(argv=None) -> int:
     for this interpreter, one per line (nothing when none is installed): the
     constraints of the install step after the PyTorch install. With ``--out``
     they are written to FILE (empty when none) instead of printed; exit 1 with
-    the reason on stderr when FILE cannot be written."""
+    the reason on stderr when FILE cannot be written.
+
+    ``python -m localm.hwdetect torch-coupled [--out FILE]`` -> the same for
+    :data:`TORCH_COUPLED_REQUIREMENTS`, as a requirements file."""
     args = [] if argv is None else list(argv)
+    if args and args[0] == "torch-coupled":
+        text = "".join(f"{line}\n" for line in TORCH_COUPLED_REQUIREMENTS)
+        if "--out" not in args[1:]:
+            sys.stdout.write(text)
+            return 0
+        i = args.index("--out", 1)
+        if i + 1 >= len(args):
+            print("torch-coupled: --out needs a file", file=sys.stderr)
+            return 2
+        try:
+            Path(args[i + 1]).write_text(text, encoding="utf-8")
+        except OSError as e:
+            print(f"torch-coupled: could not write {args[i + 1]}: {e}", file=sys.stderr)
+            return 1
+        return 0
     if args and args[0] == "torch-pins":
         text = "".join(f"{line}\n" for line in torch_pins())
         if "--out" not in args[1:]:

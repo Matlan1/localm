@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._setup_bat import ask_routine
+
 ROOT = Path(__file__).resolve().parents[1]
 BAT = (ROOT / "setup.bat").read_text(encoding="utf-8").replace("\r\n", "\n")
 
@@ -65,6 +67,7 @@ def _run(tmp_path: Path, *, backend: str, answers: str, rc: int = 1):
         + _done_lines()
         + "\nexit /b 0\n"
         ":flush\nexit /b 0\n"
+        + ask_routine(BAT) + "\n"
         ":offer_report\necho REPORT [%~1] [%~2]\nexit /b 0\n"
         + _subroutine()
         + "\n"

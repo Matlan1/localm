@@ -23,6 +23,14 @@ class BaseLLMBackend(ABC):
     # Subclasses pointing at a local GBNF-capable server set this to True
     supports_grammar: bool = False
 
+    def grammar_marker_tokens(self) -> bool:
+        """True when this backend runs on the llama.cpp runtime of this machine
+        and that runtime keeps tokens named in a grammar's token rule out of every
+        character rule, so the Kimi and harmony call grammars can name their
+        marker tokens (``localm.inference.grammar_route``). False for a backend
+        whose runtime is not known from here."""
+        return False
+
     # Whether this backend sends the OpenAI-compatible ``tools`` / ``tool_choice``
     # request fields to its server. Defaults to True: the only consumer is the
     # warning that fires when a caller ASKED for native tools and will not get
@@ -31,6 +39,17 @@ class BaseLLMBackend(ABC):
     # see ``HTTPBackend.supports_native_tools``, which does that for localm's own
     # server.
     supports_native_tools: bool = True
+
+    # Why the most recent reply ended, as the server or engine said it: "length"
+    # when the token limit cut it, "stop" when the model ended it, "" when the
+    # backend was not told.
+    last_finish_reason: str = ""
+
+    # True when the most recent reply was generated without the grammar it was
+    # sent with (the server's ``localm_grammar: "dropped"``, or the engine's
+    # ``last_grammar_dropped``); False when it was applied or the backend was
+    # not told.
+    last_grammar_dropped: bool = False
 
     @abstractmethod
     def chat(self, messages: list[dict], **kwargs) -> str:

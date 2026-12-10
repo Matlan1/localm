@@ -257,9 +257,11 @@ def test_lazy_grammar_activates_at_trigger_on_real_model():
                 assert api.llama_decode(llm._ctx_ptr,
                                         api.llama_batch_get_one(one, 1)) == 0
                 out.append(llm._tokenizer.token_to_piece(t))
+            ended = False
             for _ in range(100):
                 tok = api.llama_sampler_sample(chain, llm._ctx_ptr, -1)
                 if llm._tokenizer.is_eog(tok):
+                    ended = True
                     break
                 out.append(llm._tokenizer.token_to_piece(tok))
                 one = (llama_token * 1)(tok)
@@ -271,7 +273,7 @@ def test_lazy_grammar_activates_at_trigger_on_real_model():
             api.llama_sampler_free(chain)
 
         from localm.plugins.coder.parser import parse_tool_calls
-        calls = parse_tool_calls(text)
+        calls = parse_tool_calls(text, grammar_closed=ended)
         assert calls, f"the post-trigger continuation must be a valid tool call: {text!r}"
         assert calls[0].name, "the forced-valid call carries a name"
     finally:

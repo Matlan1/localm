@@ -420,10 +420,16 @@ CORE_FIELDS: list = [
     # first token can take minutes.
     SettingField("gguf_first_token_timeout_s", Widget.NUMBER,
                  "GGUF first-token timeout (s)",
-                 "How long a reply may go without progress, before its first token, "
-                 "until the model is treated as hung. Reading each part of a long "
-                 "prompt counts as progress.",
-                 group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
+                 "How long a reply may go without progress before its first token "
+                 "until the model counts as hung. Reading a long prompt counts as "
+                 "progress. 0 means no limit. Coder tasks have none.",
+                 group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
+    SettingField("gguf_token_timeout_s", Widget.NUMBER,
+                 "GGUF between-token timeout (s)",
+                 "How long a reply may go without a new token, once its first came, "
+                 "until the model counts as hung. 0 means no limit. Coder tasks have "
+                 "none.",
+                 group="Timeouts", min=0, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("hf_load_timeout_s", Widget.NUMBER,
                  "HuggingFace load timeout (s)",
                  "How long a HuggingFace-format model load may run in its isolated "
@@ -433,9 +439,10 @@ CORE_FIELDS: list = [
     SettingField("hf_first_token_timeout_s", Widget.NUMBER,
                  "HuggingFace first-token timeout (s)",
                  "How long a HuggingFace-format model's reply may go without "
-                 "progress, before its first token, until it is treated as hung. "
-                 "Each model layer the prompt passes counts as progress.",
-                 group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
+                 "progress before its first token until it counts as hung. Each "
+                 "layer the prompt passes counts. 0 means no limit. Coder tasks "
+                 "have none.",
+                 group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("hf_embed_timeout_s", Widget.NUMBER,
                  "HuggingFace embed timeout (s)",
                  "How long a HuggingFace-format model's embedding or rerank call may run "
@@ -483,7 +490,13 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("repeat_penalty", Widget.NUMBER, "Repeat penalty",
                  "How strongly to discourage reusing tokens. 1.0 is no penalty; "
-                 "higher reduces loops.",
+                 "higher reduces loops. Coding requests use Coding repeat penalty "
+                 "instead.",
+                 group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
+    SettingField("coding_repeat_penalty", Widget.NUMBER, "Coding repeat penalty",
+                 "Repeat penalty for the coder and for API requests with callable "
+                 "tools (any client) or to a code model, unless they send their own. "
+                 "1.0 is none; higher can drop the dot in self.name.",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
                  "Upper limit on tokens per reply, a runaway guard not a target. "
@@ -651,6 +664,12 @@ CORE_FIELDS: list = [
                  "folder. Off refuses them, for keeping localm confined to "
                  "local disks.",
                  group="Security", tier=Tier.OWNER),
+    SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
+                 "Key or password on a redirect from a server you named (--url, LOCALM_URL, "
+                 "music): same_origin = same scheme, host, port; same_host = also http to "
+                 "https; any = always. Not updates, bug reports.",
+                 group="Security", tier=Tier.OWNER,
+                 options=["same_origin", "same_host", "any"]),
     # ---- Interface ----
     # HIDDEN: chosen with the logo picker in the GUI (Settings > System > Logo
     # style), not a form control. Accepted by PATCH /v1/config so the launcher
@@ -958,8 +977,9 @@ CORE_FIELDS: list = [
     # ---- Coder (plugin) ----
     SettingField("coder_confirm_timeout", Widget.NUMBER,
                  "Coder approval timeout (s)",
-                 "Seconds a coder approval card waits for an answer before it is "
-                 "auto-rejected and the agent moves on (0 = wait forever).",
+                 "How long a coder approval card waits for an answer. 0 (the "
+                 "default) waits until you answer or stop the session. A number of "
+                 "seconds rejects the card after that long and the agent moves on.",
                  group="Coder", owner="coder", min=0, step=10, tier=Tier.CONFIG_WRITE),
     SettingField("coder_index_timeout", Widget.NUMBER,
                  "Coder project-scan timeout (s)",
@@ -993,9 +1013,8 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_format", Widget.SELECT,
                  "Coder tool-call format",
-                 "auto: write tool calls in the format the model's chat template "
-                 "teaches where localm supports it (Qwen3-Coder XML, no escaping), "
-                 "else JSON. json: always JSON.",
+                 "auto: write tool calls in the model's own format whenever localm "
+                 "supports it, else JSON. json: always JSON.",
                  group="Coder", owner="coder", options=["auto", "json"],
                  tier=Tier.CONFIG_WRITE),
     # Recall is free; the write half is skipped in privacy mode and for shared
@@ -1025,6 +1044,26 @@ CORE_FIELDS: list = [
                  "git_push tools without asking? Off still refuses them.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
+    # Owner-only: these decide which of the coder's processes keep running on
+    # the machine, and how many.
+    SettingField("coder_background_servers", Widget.SELECT,
+                 "Coder background servers",
+                 "What happens to a coder background job (dev server, "
+                 "watcher) when its run ends: ask (a job with a port is "
+                 "asked about, others stop), keep until localm stops, or "
+                 "stop. A project's own answer wins.",
+                 group="Coder", owner="coder", options=["ask", "keep", "stop"],
+                 tier=Tier.OWNER),
+    SettingField("coder_background_jobs_per_run", Widget.NUMBER,
+                 "Coder background jobs per run",
+                 "How many background jobs one coder run or session may have "
+                 "running at once.",
+                 group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
+    SettingField("coder_background_jobs_per_server", Widget.NUMBER,
+                 "Coder background jobs per server",
+                 "How many coder background jobs the localm server may have "
+                 "running at once, over every run and session.",
+                 group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
     SettingField("coder_review", Widget.TOGGLE,
                  "Review changes before finishing",
                  "Before the coder declares a task done, a reviewer model reads the "

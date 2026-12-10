@@ -12,7 +12,9 @@ binding, and made to generate tokens on the GPU and on the CPU.
 
 STAGES, each a separate child process running localm's own code:
 
-  hw       hardware detection; the box must carry an AMD RX 6000 (gfx103X) GPU.
+  hw       hardware detection; the box must carry an AMD GPU of a family localm
+           provisions an amd-rocm build for (hwdetect.AMD_ROCM_FAMILIES). That
+           family's Windows asset is the one installed and measured.
   install  the pins for the candidate are applied exactly as scripts/bump_rocm_pin.py
            would write them, the installer's resolved URL and sha256 are compared
            with the GitHub release listing, then ``setup-llama --backend amd-rocm``
@@ -87,13 +89,12 @@ PROMPT = "In one short sentence, what color is a clear daytime sky?"
 MIN_FREE_BYTES = 3 * 1024 ** 3
 STAGE_TIMEOUTS = {"hw": 300, "model": 300, "install": 1800, "probe": 900, "probe-cpu": 900}
 INSTALL_ATTEMPTS = 3
-GPU_FAMILY = "gfx103x"
 GPU_DEVICE_NAME_RE = re.compile(r"^(ROCm|HIP)", re.I)
 MIN_VRAM_DELTA_FRACTION = 0.5
 CPU_RUN_MAX_GPU_BYTES = 64 * 2 ** 20
 
 NOT_COVERED = [
-    "GPU families other than gfx103X (their assets are pinned by digest only)",
+    "GPU families other than the one measured (their assets are pinned by digest only)",
     "the Linux ubuntu assets",
     "models other than one small dense causal LM (no MoE offload, no vision, no audio)",
     "more than one GPU",
@@ -195,10 +196,17 @@ def evaluate_hardware(report: dict) -> tuple[str, str]:
     if "amd" not in (report.get("vendors") or []):
         return SKIP, f"no AMD GPU detected (vendors: {report.get('vendors')}, adapters: {report.get('gpu_names')!r})"
     family = report.get("amd_gfx_family") or ""
-    if family != GPU_FAMILY:
+    asset_tag = report.get("amd_rocm_asset_tag") or ""
+    if not asset_tag:
         return SKIP, (f"the AMD GPU ({report.get('gpu_names')!r}) is family {family or 'unknown'}, "
-                      f"not {GPU_FAMILY}; the pinned gfx103X asset cannot be measured here")
-    return PASS, f"AMD {family}: {report.get('gpu_names')!r}"
+                      "which has no amd-rocm build; nothing can be measured here")
+    return PASS, f"AMD {family} ({asset_tag} asset): {report.get('gpu_names')!r}"
+
+
+def family_asset(cand: bump.Candidate, asset_tag: str) -> str:
+    """The candidate's Windows asset for the amd-rocm family *asset_tag*
+    (``gfx120X`` -> ``llama-<tag>-windows-rocm-gfx120X-x64.zip``)."""
+    return f"llama-{cand.tag}-windows-rocm-{asset_tag}-x64.zip"
 
 
 def classify_install_failure(log: str) -> str:
@@ -206,18 +214,23 @@ def classify_install_failure(log: str) -> str:
     return "network" if _NET_ERROR_RE.search(log or "") else "build"
 
 
-def evaluate_resolve(resolved: dict, listing_ok: bool, cand: bump.Candidate) -> tuple[str, str]:
-    """(status, detail) for what the installer would download versus the release listing."""
-    want_url = (f"https://github.com/{bump.LEMONADE_REPO}/releases/download/"
-                f"{cand.tag}/{cand.gfx103x_asset}")
+def evaluate_resolve(resolved: dict, listing_ok: bool, cand: bump.Candidate,
+                     asset_tag: str) -> tuple[str, str]:
+    """(status, detail) for what the installer would download for the family
+    *asset_tag* versus the release listing."""
+    asset = family_asset(cand, asset_tag)
+    want_sha = cand.rocm_assets.get(asset)
+    if not want_sha:
+        return FAIL, f"the {cand.tag} release has no {asset} asset for this machine's GPU"
+    want_url = f"https://github.com/{bump.LEMONADE_REPO}/releases/download/{cand.tag}/{asset}"
     if resolved.get("url") != want_url:
         return FAIL, f"the installer would download {resolved.get('url')!r}, expected {want_url!r}"
-    if resolved.get("sha256") != cand.gfx103x_sha256:
+    if resolved.get("sha256") != want_sha:
         return FAIL, (f"the installer would verify against sha256 {resolved.get('sha256')!r}, "
-                      f"the release publishes {cand.gfx103x_sha256}")
+                      f"the release publishes {want_sha}")
     source = ("the release listing" if listing_ok else
               "the pinned fallback (the installer's release listing request returned nothing)")
-    return PASS, f"{cand.gfx103x_asset} sha256 {cand.gfx103x_sha256[:16]}... from {source} matches the release"
+    return PASS, f"{asset} sha256 {want_sha[:16]}... from {source} matches the release"
 
 
 def evaluate_install(out: dict, cand: bump.Candidate) -> tuple[str, str]:
@@ -546,8 +559,10 @@ def _stage_hw(payload: dict) -> dict:
     from localm import config, hwdetect
     from localm import setup_llama as sl
     det = hwdetect.detect()
+    family = hwdetect.amd_family(det)
+    fam = hwdetect.AMD_ROCM_FAMILIES.get(family)
     return {"vendors": list(det.vendors), "gpu_names": det.gpu_names.strip(),
-            "amd_gfx_family": hwdetect.amd_gfx_family(det.gpu_names),
+            "amd_gfx_family": family, "amd_rocm_asset_tag": fam.tag if fam else "",
             "probe_ok": det.probe_ok, "probe_error": det.probe_error,
             "localm_file": localm.__file__, "home_dir": str(config.home_dir()),
             "runtime_lib": str(sl._repo_runtime_lib()), "tmp_dir": _tempfile.gettempdir(),
@@ -861,7 +876,7 @@ def run(args: argparse.Namespace, receipt: dict, *, fetch: Optional[bump.Fetcher
     status, detail = evaluate_hardware(hw)
     set_check(receipt, "hardware", status, detail)
     if status != PASS:
-        return _skip_rest(receipt, "no measurable AMD gfx103X GPU", CHECK_NAMES)
+        return _skip_rest(receipt, "no AMD GPU of a family with an amd-rocm build", CHECK_NAMES)
 
     try:
         cand = bump.fetch_candidate(tag, fetch)
@@ -915,7 +930,8 @@ def run(args: argparse.Namespace, receipt: dict, *, fetch: Optional[bump.Fetcher
         failed = out.get("exception") or out.get("exit_code") not in (None, 0)
         if not failed or classify_install_failure(res.log_tail + str(out.get("exception"))) != "network":
             break
-    status, detail = evaluate_resolve(out.get("resolved") or {}, bool(out.get("listing_ok")), cand)
+    status, detail = evaluate_resolve(out.get("resolved") or {}, bool(out.get("listing_ok")), cand,
+                                      hw["amd_rocm_asset_tag"])
     set_check(receipt, "resolve", status, detail)
     status, detail = evaluate_install(out, cand)
     set_check(receipt, "install", status, detail)

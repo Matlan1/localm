@@ -208,7 +208,17 @@ class ModelRefusedError(RuntimeError):
 class WorkerDiedError(RuntimeError):
     """The model worker process exited during a reply. The runner has already
     logged the phase it died in, so callers that drop the model instance do not
-    log the same failure again at error level."""
+    log the same failure again at error level. ``before_reply`` is True when it
+    died before the reply's first token: creating a new context for the
+    request, or in its prefill. ``exit_reason`` is the decoded exit code and
+    ``fault_text`` the captured native fault trace ("" when none)."""
+
+    def __init__(self, message: str, before_reply: bool = False, exit_reason: str = "",
+                 fault_text: str = "") -> None:
+        super().__init__(message)
+        self.before_reply = before_reply
+        self.exit_reason = exit_reason
+        self.fault_text = fault_text
 
 
 class ModelFileDamagedError(ModelRefusedError):
@@ -240,6 +250,65 @@ class PretokenizerUnusableModelError(ModelRefusedError):
 
 _STREAM_STOP: contextvars.ContextVar[Optional[Callable[[], bool]]] = (
     contextvars.ContextVar("localm_stream_stop", default=None))
+
+_STALL_LIMITS: contextvars.ContextVar[bool] = (
+    contextvars.ContextVar("localm_stall_limits", default=True))
+
+
+@contextlib.contextmanager
+def no_stall_limits():
+    """Within the block, a stream this thread or task reads is never ended for
+    being slow: a backend's first-token and between-token limits do not apply
+    to it. A worker process that exits still ends it."""
+    token = _STALL_LIMITS.set(False)
+    try:
+        yield
+    finally:
+        _STALL_LIMITS.reset(token)
+
+
+def stall_limits_apply() -> bool:
+    """False inside a :func:`no_stall_limits` block, and in work started
+    through :func:`carry_stall_limits` from one."""
+    return _STALL_LIMITS.get()
+
+
+def stall_limit_seconds(key: str, default: float) -> float:
+    """The stall limit config *key* sets, in seconds: *default* when unset,
+    ``math.inf`` (no limit) for 0 or inside a :func:`no_stall_limits` block. A
+    value that is not a number, or is negative, is logged as a warning and
+    *default* is used."""
+    import math
+
+    if not stall_limits_apply():
+        return math.inf
+    from localm.config import load_config
+    raw = load_config().get(key)
+    if raw is None:
+        return default
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = -1.0
+    if isinstance(raw, bool) or value < 0 or math.isnan(value):
+        from localm.debuglog import logger
+        logger.warning("%s is set but not a valid number of seconds (%r); using the "
+                       "default %.0fs", key, raw, default)
+        return default
+    return math.inf if value == 0 else value
+
+
+def carry_stall_limits(fn):
+    """*fn* for another thread: called from inside a :func:`no_stall_limits`
+    block, the returned callable runs *fn* inside a block of its own. Outside
+    one it is *fn* itself."""
+    if stall_limits_apply():
+        return fn
+
+    def run(*args, **kwargs):
+        with no_stall_limits():
+            return fn(*args, **kwargs)
+    return run
 
 
 class PerThread:
@@ -300,6 +369,11 @@ def stream_stop_check(check: Callable[[], bool]):
         _STREAM_STOP.reset(token)
 
 
+def published_stream_stop_check() -> Optional[Callable[[], bool]]:
+    """The check :func:`stream_stop_check` published on this thread, or None."""
+    return _STREAM_STOP.get()
+
+
 def stream_stop_requested() -> bool:
     """True when the check published by :func:`stream_stop_check` asks the
     current stream to stop. False when none is published; a check that raises
@@ -313,6 +387,115 @@ def stream_stop_requested() -> bool:
         from localm.debuglog import logger
         logger.debug("stream stop check raised (read as not stopping)", exc_info=True)
         return False
+
+
+# Text that ends a reply on every backend, beside the model's own
+# end-of-generation tokens: some models do not register their end-of-turn token
+# as one. A role header or a turn marker inside a reply starts another message,
+# so the reply ends there. Each backend splits them per model with
+# split_stop_strings.
+STOP_STRINGS: frozenset = frozenset({
+    "<|im_end|>",       # ChatML  (Mistral, Qwen, etc.)
+    "<end_of_turn>",    # Gemma 1-3
+    "<turn|>",          # Gemma 4
+    "<|eot_id|>",       # Llama 3
+    "<|eom_id|>",
+    "<|start_header_id|>",
+    "<|end_header_id|>",
+    "</s>",             # LLaMA 1/2
+    "<|endoftext|>",    # GPT-2 / StarCoder
+    "[/INST]",          # Mistral v1 instruct
+    "<|end|>",          # Phi
+    "<|role_end|>",     # Ling / LLaDA-MoE
+    "<|im_user|>",      # Kimi: a role marker in a reply starts another message
+    "<|im_assistant|>",
+    "<|im_system|>",
+})
+
+# A harmony (gpt-oss) vocabulary ends a reply with these end-of-generation
+# tokens; "<|end|>" there ends one message of a reply, not the reply.
+HARMONY_EOG_TEXTS = ("<|return|>", "<|call|>")
+
+MAX_STOP_LEN: int = max(len(s) for s in STOP_STRINGS)
+
+
+def model_stop_strings(tokenizer) -> frozenset:
+    """The stop strings for the model behind *tokenizer* (``encode(text,
+    add_bos=False)`` and ``is_eog(token)``): ``STOP_STRINGS`` without "<|end|>"
+    when every ``HARMONY_EOG_TEXTS`` entry tokenizes to a single
+    end-of-generation token. Never raises; a tokenizer error keeps
+    ``STOP_STRINGS`` and is logged."""
+    try:
+        for text in HARMONY_EOG_TEXTS:
+            ids = tokenizer.encode(text, add_bos=False)
+            if len(ids) != 1 or not tokenizer.is_eog(ids[0]):
+                return STOP_STRINGS
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.warning("stop strings: the tokenizer could not encode the harmony "
+                       "end markers (%s: %s); keeping every stop string",
+                       type(exc).__name__, exc)
+        return STOP_STRINGS
+    return STOP_STRINGS - {"<|end|>"}
+
+
+def split_stop_strings(tokenizer, stops: frozenset,
+                       template: Optional[str]) -> tuple[frozenset, frozenset]:
+    """``(stop_token_ids, text_stops)`` for a model: each entry of *stops*
+    that tokenises (control tokens parsed) to exactly one token is matched as
+    that token id; one that does not stays a text stop only when *template*
+    (the model's chat template) contains it, or when *template* is None.
+    Never raises; a tokenizer error keeps every entry of *stops* as text and is
+    logged.
+    See test_a_marker_written_as_prose_does_not_end_the_reply."""
+    ids: set = set()
+    text: set = set()
+    try:
+        for s in stops:
+            enc = tokenizer.encode(s, add_bos=False)
+            if len(enc) == 1:
+                ids.add(enc[0])
+            elif template is None or s in template:
+                text.add(s)
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.warning("stop strings: the tokenizer could not encode them (%s: %s); "
+                       "every stop string is matched as text", type(exc).__name__, exc)
+        return frozenset(), frozenset(stops)
+    return frozenset(ids), frozenset(text)
+
+
+def filtered_stream(pieces: Iterator[str], stops: frozenset = STOP_STRINGS,
+                    on_stop: Optional[Callable[[], None]] = None) -> Iterator[str]:
+    """*pieces* passed through up to the first entry of *stops* in the
+    accumulated text; that entry and everything after it are dropped, and
+    *on_stop* (when given) is called.
+
+    The last ``MAX_STOP_LEN - 1`` characters are held back, because a stop
+    string may straddle two pieces (an end-of-turn marker like <|im_end|> is
+    often several tokens); they are released once no stop string can start in
+    them, or at the end of the stream."""
+    buf = ""
+    hold = MAX_STOP_LEN - 1
+    for piece in pieces:
+        buf += piece
+        stop_idx = -1
+        for stop in stops:
+            idx = buf.find(stop)
+            if idx != -1 and (stop_idx == -1 or idx < stop_idx):
+                stop_idx = idx
+        if stop_idx != -1:
+            if stop_idx > 0:
+                yield buf[:stop_idx]
+            if on_stop is not None:
+                on_stop()
+            return
+        safe = max(0, len(buf) - hold)
+        if safe > 0:
+            yield buf[:safe]
+            buf = buf[safe:]
+    if buf:
+        yield buf
 
 
 class RerankInputError(ValueError):

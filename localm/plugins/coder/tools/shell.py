@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import re
 import sys
+from dataclasses import replace
 from pathlib import Path
+from typing import Any, Optional, Union
 
 from ..pyenv import find_any_python, find_project_python
 from .base import (
@@ -145,6 +147,16 @@ def _batch_command_line(program: str, args: list[str]) -> str:
             arg = '"' + arg + '"'
         parts.append(arg)
     return " ".join(parts)
+
+
+def _launch_form(cmd: list[str]) -> Union[list, str]:
+    """*cmd* as ``run_subprocess`` launches it: on Windows a ``.cmd``/``.bat``
+    program becomes its cmd.exe line (:func:`_batch_command_line`), so cmd.exe
+    reads every argument literally; any other *cmd* is returned unchanged.
+    Raises :class:`CommandNotRunnable` as that function does."""
+    if sys.platform == "win32" and cmd and cmd[0].lower().endswith((".cmd", ".bat")):
+        return platform_shell(_batch_command_line(cmd[0], cmd[1:]))
+    return cmd
 
 
 def executed_forms(command: str) -> list[str]:
@@ -476,12 +488,58 @@ def tool_run_shell(
 #  security decision as the blocking one; the job bookkeeping lives in the
 #  kind-agnostic registry in ../background.py.
 
-def _job_not_found(registry, job_id: str) -> ToolResult:
-    """Error naming the ids that DO exist, so a wrong id is self-correcting."""
-    known = registry.ids()
+def _job_not_found(registry, job_id: str, owner=None, host=None) -> ToolResult:
+    """Error naming the ids that DO exist for this run (*owner*; every id when
+    None), so a wrong id is self-correcting. *registry* None is this process's."""
+    if registry is None:
+        from ..background import get_registry
+        registry = get_registry()
+    known = [i for i in registry.ids()
+             if owner is None or getattr(registry.get(i), "owner", None) == owner]
+    if host is not None and getattr(host, "remote", False):
+        try:
+            known += [i for i in host.ids(owner) if i not in known]
+        except Exception as e:                              # noqa: BLE001
+            from localm.debuglog import logger
+            logger.debug("job ids of %s not listed: %r", host.where, e)   # The message then names the ids of this process only.
     listing = ", ".join(known) if known else "none"
     return ToolResult.error(
         f"No background job with id '{job_id}'. Known job ids: {listing}.")
+
+
+def _find_job(job_id: str, owner, host, *,
+              sample_ports: bool = False) -> tuple[Any, ToolResult | None]:
+    """``(job, error)``: the job *job_id* of this run (*owner*; any job when
+    None), or a kept job of another run that a start of the same command
+    returned to this run (:func:`..jobctl.shared_with`), from this process's
+    registry or, for a run whose jobs the localm server holds, from the
+    server. *error* is the ToolResult to return when
+    there is no such job or the server does not answer."""
+    from ..background import get_registry
+    from ..jobctl import local_jobs
+    registry = get_registry()
+
+    from ..jobctl import shared_with
+
+    def _mine(job) -> bool:
+        return job is not None and (owner is None or getattr(job, "owner", None) == owner
+                                    or shared_with(owner, job_id))
+
+    job = local_jobs.get(job_id, sample_ports=sample_ports)
+    if _mine(job):
+        return job, None
+    if host is not None and getattr(host, "remote", False):
+        from ..jobs_remote import JobsUnavailable
+        try:
+            job = host.get(job_id, sample_ports=sample_ports)
+        except JobsUnavailable as e:
+            return None, ToolResult.error(
+                f"Could not reach background job '{job_id}': {e.reason}. If the "
+                "localm server stopped, its jobs stopped with it. Go on without "
+                "the job, or start it again.")
+        if _mine(job):
+            return job, None
+    return None, _job_not_found(registry, job_id, owner, host)
 
 
 def _render_job(job) -> tuple[str, str, bool, dict]:
@@ -520,6 +578,7 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
             "(oldest output was discarded to bound memory)")
     for warning in st["warnings"]:
         lines.append(f"<warning>{warning}</warning>")
+    lines.extend(_job_lifetime_lines(st))
     lines.append(f"<output>\n{body}\n</output>")
 
     if st["state"] == "running":
@@ -533,10 +592,44 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
 
 
 BACKGROUND_LIFETIME_NOTE = (
-    "This job is stopped when localm exits, and a one-shot run exits right "
-    "after your final answer, so do not tell the user it keeps running; say "
-    "it stops with this run and give them the command to start it themselves."
+    "A background job stops when this run ends unless the user chooses to keep "
+    "it. If it opens a port, localm asks the user or follows their setting. "
+    "Kept jobs still stop when the localm server stops. Never say a job keeps "
+    "running unless a tool result says the user kept it."
 )
+
+# How the user stops a kept job; named in the record and in the model's notes.
+KEPT_STOP_HINT = ("it runs until the localm server stops; stop it sooner with: "
+                  "localm coder jobs stop {job_id}")
+
+
+def kept_stop_hint(job_id) -> str:
+    """:data:`KEPT_STOP_HINT` for the job *job_id*."""
+    return KEPT_STOP_HINT.format(job_id=job_id)
+
+
+def _port_text(port: dict) -> str:
+    proof = ("" if port.get("proven")
+             else " (printed by the job and answering; not proven to be this job's)")
+    return f"{port.get('url')}{proof}"
+
+
+def _job_lifetime_lines(st: dict) -> list[str]:
+    """The ``<ports>`` and ``<lifetime>`` lines of a shell job's status."""
+    if st.get("kind", "shell") != "shell":
+        return []
+    lines = []
+    ports = [p for p in st.get("ports") or [] if isinstance(p, dict)]
+    if ports:
+        lines.append("<ports>" + ", ".join(_port_text(p) for p in ports) + "</ports>")
+    if st.get("state") == "running":
+        if st.get("disposition") == "keep":
+            lines.append("<lifetime>kept: the user chose to keep it running until "
+                         "the localm server stops</lifetime>")
+        else:
+            lines.append("<lifetime>stops when this run ends, unless the user "
+                         "chooses to keep it</lifetime>")
+    return lines
 
 
 def tool_run_shell_background(
@@ -544,6 +637,8 @@ def tool_run_shell_background(
     command: str,
     _privacy: bool = False,
     _owner: str | None = None,
+    _jobs=None,
+    _job_choice: str | None = None,
 ) -> ToolResult:
     """
     Start a shell command in the background and return a job id immediately.
@@ -554,21 +649,62 @@ def tool_run_shell_background(
     just need the result of, use ``run_shell`` instead.
 
     Argument-list vs shell routing and privacy-mode env handling are identical
-    to :func:`tool_run_shell`; only the waiting differs.
+    to :func:`tool_run_shell`; only the waiting differs. *_jobs* is the run's
+    job host (:func:`..jobctl.host_of`; this process when None) and
+    *_job_choice* the run's own answer for its jobs (:mod:`..job_choices`): a
+    job starts kept when the choice for this folder is ``keep``.
     """
-    from ..background import JobCapacityError, ShellJob, get_registry
+    import os
+
+    from ..background import JobCapacityError
+    from ..job_choices import choice_for
+    from ..jobctl import local_jobs
 
     try:
         argv = _shell_argv(command)
     except CommandNotRunnable as e:
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
-    registry = get_registry()
+    host: Any = _jobs if _jobs is not None else local_jobs
+    choice, level = choice_for(cwd, _job_choice)
+    wanted = "keep" if choice == "keep" else "with_run"
+    notes: list[str] = []
+    run_bound = ("so this job runs in this coder process and stops when this "
+                 "run ends; it cannot be kept")
 
+    def _start(on, disposition):
+        forwarded = env
+        if getattr(on, "remote", False) and forwarded is None:
+            forwarded = dict(os.environ)
+        return on.start(argv, cwd, label=command, env=forwarded, owner=_owner,
+                        disposition=disposition)
+
+    if not getattr(host, "keeps", True):
+        wanted = "with_run"
+        if not host.noted:
+            host.noted = True
+            notes.append(f"{host.why or 'No localm server holds the jobs of this run'}"
+                         ", so this job stops when this run ends; it cannot be kept.")
     try:
-        job = registry.submit(
-            lambda: ShellJob(argv, cwd, label=command, env=env, owner=_owner),
-            kind="shell")
+        if getattr(host, "remote", False) and host.unusable is None:
+            from ..jobs_remote import JobsUnavailable
+            try:
+                job, how = _start(host, wanted)
+            except JobsUnavailable as e:
+                if e.uncertain:
+                    return ToolResult.error(
+                        f"Could not tell whether '{command}' started: {e.reason}. "
+                        "Do not start it again now; if the server started it, it "
+                        "stops when this run ends.")
+                if e.route_missing or e.refused:
+                    host.unusable = e.reason
+                job, how = _start(local_jobs, "with_run")
+                notes.append(f"{e.reason}, {run_bound}.")
+        elif getattr(host, "remote", False):
+            job, how = _start(local_jobs, "with_run")
+            notes.append(f"{host.unusable}, {run_bound}.")
+        else:
+            job, how = _start(host, wanted)
     except JobCapacityError as e:
         return ToolResult.error(str(e))
     except FileNotFoundError as e:
@@ -577,32 +713,52 @@ def tool_run_shell_background(
     except OSError as e:
         return ToolResult.error(f"Could not start '{command}': {e}")
 
+    if notes:
+        from localm.debuglog import logger
+        logger.warning("coder: background job %s: %s", job.id, notes[0])
+    if how.get("duplicate"):
+        kept = ""
+        if job.disposition == "keep":
+            from ..jobctl import share
+            share(_owner, job.id)
+            kept = f" The user kept it running: {kept_stop_hint(job.id)}."
+        notes.insert(0, f"This command already runs in this folder as {job.id}; "
+                        f"nothing new was started. Do not start a second copy.{kept}")
+    elif how.get("inherited_keep"):
+        notes.insert(0, "The user kept an earlier copy of this command, so this "
+                        f"one is kept too: {kept_stop_hint(job.id)}.")
+    elif job.disposition == "keep":
+        where = {"session": "for this session", "project": "for this project",
+                 "setting": "in their settings"}[level]
+        notes.insert(0, f"The user chose {where} to keep background jobs, so this "
+                        f"one is kept: {kept_stop_hint(job.id)}.")
+    extra = "".join(f"\n<note>{n}</note>" for n in notes)
     return ToolResult(
         ok=True,
         output=(
             f"<job>{job.id}</job>\n"
-            f"<state>running</state>\n"
+            f"<state>{job.state}</state>\n"
             f"<pid>{job.pid}</pid>\n"
             f"<note>Started in the background. Poll it with "
             f"check_shell_job(job_id=\"{job.id}\") and stop it with "
             f"kill_shell_job(job_id=\"{job.id}\"). {BACKGROUND_LIFETIME_NOTE}</note>"
+            f"{extra}"
         ),
         summary=f"{job.id} started $ {command[:50]}",
     )
 
 
-def tool_check_shell_job(cwd: Path, job_id: str) -> ToolResult:
+def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
+                         _jobs=None) -> ToolResult:
     """
-    Check a background job: its state, exit code once finished, and the output
-    buffered so far. Safe to call repeatedly; output accumulates until the job
-    is pruned.
+    Check a background job: its state, the ports it listens on, whether the
+    user kept it, its exit code once finished, and the output buffered so far.
+    Safe to call repeatedly; output accumulates until the job is pruned. Only
+    the jobs of this run (*_owner*) are found.
     """
-    from ..background import get_registry
-
-    registry = get_registry()
-    job = registry.get(job_id)
+    job, error = _find_job(job_id, _owner, _jobs, sample_ports=True)
     if job is None:
-        return _job_not_found(registry, job_id)
+        return error or _job_not_found(None, job_id, _owner, _jobs)
 
     # The SAME snapshot the body was rendered from: re-reading here would let a
     # job that finished in between be described as running while ok said it
@@ -616,19 +772,31 @@ def tool_check_shell_job(cwd: Path, job_id: str) -> ToolResult:
     return ToolResult(ok=ok, output=output, summary=summary, truncated=trunc)
 
 
-def tool_kill_shell_job(cwd: Path, job_id: str) -> ToolResult:
+def tool_kill_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
+                        _jobs=None) -> ToolResult:
     """
     Stop a background job and its whole process tree, then report the final
-    state and buffered output.
+    state and buffered output. Only the jobs of this run (*_owner*) are found.
     """
-    from ..background import get_registry
-
-    registry = get_registry()
-    job = registry.get(job_id)
+    job, error = _find_job(job_id, _owner, _jobs)
     if job is None:
-        return _job_not_found(registry, job_id)
+        return error or _job_not_found(None, job_id, _owner, _jobs)
 
-    outcome = job.kill()
+    remote_host = getattr(job, "_host", None)
+    if remote_host is not None:
+        from ..jobs_remote import JobsUnavailable
+        try:
+            outcome = job.kill()
+            fresh = remote_host.get(job_id)
+        except JobsUnavailable as e:
+            return ToolResult.error(
+                f"Could not stop background job '{job_id}': {e.reason}. If the "
+                "localm server stopped, its jobs stopped with it.")
+        if fresh is not None:
+            job = fresh
+    else:
+        from .. import jobctl
+        outcome = jobctl.stop(job)
     if getattr(job, "kind", "") == "agent":
         # A background sub-agent has no process output; its status is the
         # check_agent_job text.
@@ -665,6 +833,30 @@ def resolve_runner(name: str) -> str | None:
     return os.path.abspath(found) if found else None
 
 
+def _runner_path(name: str, cwd: Path) -> str:
+    """The full path of the test runner *name* (:func:`resolve_tool`).
+    Raises ``testrunners.NotRunnable`` naming it when it is not on PATH
+    outside the project *cwd* and the current folder; a bare name is never
+    returned."""
+    found = resolve_tool(name, cwd)
+    if found is None:
+        from ..testrunners import NotRunnable
+        raise NotRunnable(
+            f"{name} is not installed: it is not on PATH outside the project folder, so "
+            f"the tests were not run. A {name} inside the project folder is never run; "
+            f"install {name} or put its folder on PATH.")
+    return found
+
+
+def resolve_tool(name: str, project: Optional[Path] = None) -> Optional[str]:
+    """The full path of the build tool *name* from the absolute folders on PATH
+    (never the current folder, which Windows ``shutil.which`` searches first),
+    or None; None too when it lies in the current folder or inside *project*
+    (``toolchains.find_tool``)."""
+    from ..toolchains import find_tool
+    return find_tool(name, project)
+
+
 # Test runners that actually HAVE a --passWithNoTests flag. An allowlist:
 # sending the flag to a runner that does not know it is at best inert and at
 # worst fatal (`node --test --passWithNoTests` exits 9 with "bad option"), so an
@@ -695,7 +887,7 @@ def _runner_basename(token: str) -> str:
     lowercased.
 
     So a package script's ``node_modules/.bin/jest.cmd`` reads as ``jest``, and
-    the absolute ``...\\nodejs\\npm.CMD`` that :func:`resolve_runner` hands back
+    the absolute ``...\\nodejs\\npm.CMD`` that :func:`resolve_tool` hands back
     reads as ``npm``.
     """
     name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -748,8 +940,11 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
 
     The flag goes only to a runner that HAS it (see
     :data:`_NO_TESTS_OK_RUNNERS`); anything else gets a plain ``<pm> test``.
+
+    Raises ``testrunners.NotRunnable`` when the package manager is not on PATH
+    outside the project (:func:`_runner_path`).
     """
-    cmd = [resolve_runner(package_manager) or package_manager, "test"]
+    cmd = [_runner_path(package_manager, cwd), "test"]
     if _script_runner_takes_no_tests_flag(cwd):
         # npm forwards nothing flag-shaped without the separator; yarn forwards
         # it fine and warns that a future version will pass an explicit `--`
@@ -792,28 +987,197 @@ def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
     return cmd + args
 
 
-def _detect_test_runner(cwd: Path) -> list[str]:
-    """Return the command list for the most appropriate test runner in *cwd*.
+_PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
+                         "pytest.ini", "conftest.py", "Pipfile")
+_PY_SCAN_SKIP = {"node_modules", "venv", "env", "build", "dist", "target", "__pycache__"}
 
-    Always returns a command (pytest is the fallback), so callers that want
-    positive evidence of a runnable check must gate separately - the verify
-    oracle does exactly that in ``verify._has_project_check``. When a runner is
-    not on PATH the bare name is kept, so the caller's "runner not found"
-    message names something the user recognises."""
-    if (cwd / "Cargo.toml").exists():
-        return [resolve_runner("cargo") or "cargo", "test", "--color=never"]
-    if (cwd / "go.mod").exists():
-        return [resolve_runner("go") or "go", "test", "./..."]
-    if (cwd / "package.json").exists():
-        lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _js_test_command(cwd, lock)
-    kind = _python_runner_kind(cwd)
+
+def _has_py_file(folder: Path, depth: int) -> bool:
+    """True when *folder* or a folder up to *depth* levels below it holds a
+    ``.py`` file, skipping hidden folders, virtual environments and build
+    output."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return False
+    if any(e.suffix == ".py" and e.is_file() for e in entries):
+        return True
+    if depth <= 0:
+        return False
+    return any(_has_py_file(e, depth - 1) for e in entries
+               if e.is_dir() and not e.name.startswith(".") and e.name not in _PY_SCAN_SKIP)
+
+
+def _has_py_test(folder: Path, depth: int) -> bool:
+    """True when *folder* or a folder up to *depth* levels below it holds a
+    ``test_*.py`` or ``*_test.py`` file."""
+    try:
+        entries = list(folder.iterdir())
+    except OSError:
+        return False
+    if any(e.suffix == ".py" and (e.name.startswith("test_") or e.stem.endswith("_test"))
+           and e.is_file() for e in entries):
+        return True
+    return depth > 0 and any(_has_py_test(e, depth - 1) for e in entries
+                             if e.is_dir() and not e.name.startswith("."))
+
+
+def _python_evidence(cwd: Path) -> str:
+    """How sure *cwd* is a Python project: ``strong`` (a Python packaging or
+    test configuration file, or pytest-style test files in a ``tests`` or
+    ``test`` folder), ``weak`` (a ``requirements.txt`` or a ``.py`` file up to three
+    folders down) or ``none``."""
+    if any((cwd / name).is_file() for name in _PYTHON_PROJECT_FILES):
+        return "strong"
+    if any((cwd / sub).is_dir() and _has_py_test(cwd / sub, 2) for sub in ("tests", "test")):
+        return "strong"
+    if (cwd / "requirements.txt").is_file() or _has_py_file(cwd, 3):
+        return "weak"
+    return "none"
+
+
+def _is_python_project(cwd: Path) -> bool:
+    """True when *cwd* shows any sign of a Python project (see
+    :func:`_python_evidence`)."""
+    return _python_evidence(cwd) != "none"
+
+
+def _has_js_test_script(cwd: Path) -> bool:
+    """True when *cwd*'s ``package.json`` declares a ``test`` script other than
+    the stub ``npm init`` writes (``echo "Error: no test specified" && exit 1``)."""
+    import json
+    try:
+        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    return isinstance(script, str) and bool(script.strip()) and \
+        "no test specified" not in script
+
+
+def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:
+    """``(part folder, path relative to it)`` when *path* lies in a part of
+    the project below *cwd* with a build file of its own, else None."""
+    if not path or path in (".", "./"):
+        return None
+    from ..langdetect import manifest_root
+    base = cwd.resolve()
+    target = (base / path).resolve()
+    try:
+        target.relative_to(base)
+    except ValueError:
+        return None
+    folder = target if target.is_dir() else target.parent
+    root = manifest_root(folder, base)
+    if root is None or root == base:
+        return None
+    rel = target.relative_to(root).as_posix()
+    return root, ("." if rel in ("", ".") else rel)
+
+
+def _no_runner_message(cwd: Path) -> str:
+    from ..langdetect import find_subprojects
+    parts = find_subprojects(cwd)
+    if parts:
+        return ("No test runner was recognised in the project folder itself. Its parts "
+                "with their own build files: " + ", ".join(f"{p}/" for p in parts[:12])
+                + ". Run one part's tests with run_tests path=<part>.")
+    return ("No test runner was recognised for this project (looked for Cargo.toml, "
+            "go.mod, package.json, pom.xml, build.gradle, a .NET project, "
+            "CMakeLists.txt, meson.build, a Makefile test or check target, and "
+            "Python files). Run the project's own test command with run_shell, or "
+            "set `verify` in .localcoder/config.toml.")
+
+
+def _detect_test(cwd: Path) -> tuple[str, Any]:
+    """The project's test run as ``(kind, value)``.
+
+    *kind* is ``cargo``, ``go``, ``js`` or ``python`` with an argv list,
+    ``plan`` with a ``testrunners.TestPlan``, ``blocked`` with a message (a
+    build tool is recognised but its tests cannot run as the project is, and
+    no other runner fits), or ``none`` with a message (nothing recognised).
+
+    Kinds are tried in ``testrunners.preferred_order``: the user's language
+    choice first, then cargo, go, js, maven, gradle, dotnet, python, cmake,
+    meson, make. A kind that cannot run falls through to the next. A
+    ``package.json`` without a ``test`` script and Python seen only weakly
+    (see :func:`_python_evidence`) are used only when nothing else fits; a
+    Python language choice counts any Python evidence as strong."""
+    from ..testrunners import (NotRunnable, build_plan, chosen_kinds, preferred_order,
+                               present_kinds)
+    build = present_kinds(cwd)
+    python = _python_evidence(cwd)
+    if python == "weak" and "python" in chosen_kinds(cwd):
+        python = "strong"
+    blocked: Optional[str] = None
+    late: list[str] = []
+    for kind in preferred_order(cwd):
+        try:
+            if kind == "cargo" and (cwd / "Cargo.toml").exists():
+                return kind, [_runner_path("cargo", cwd), "test", "--color=never"]
+            if kind == "go" and (cwd / "go.mod").exists():
+                return kind, [_runner_path("go", cwd), "test", "./..."]
+            if kind == "js" and (cwd / "package.json").exists():
+                if _has_js_test_script(cwd):
+                    return kind, _js_test_command(cwd, _package_manager(cwd))
+                late.append(kind)
+        except NotRunnable as e:
+            blocked = blocked or str(e)
+            continue
+        if kind in build:
+            try:
+                return "plan", build_plan(kind, cwd)
+            except NotRunnable as e:
+                blocked = blocked or str(e)
+        if kind == "python":
+            if python == "strong":
+                return kind, _python_test_command(cwd)
+            if python == "weak":
+                late.append(kind)
+    if blocked is not None:
+        return "blocked", blocked
+    for kind in late:
+        if kind == "js":
+            try:
+                return kind, _js_test_command(cwd, _package_manager(cwd))
+            except NotRunnable as e:
+                return "blocked", str(e)
+        return kind, _python_test_command(cwd)
+    return "none", _no_runner_message(cwd)
+
+
+def _package_manager(cwd: Path) -> str:
+    return "yarn" if (cwd / "yarn.lock").exists() else "npm"
+
+
+def _python_test_command(cwd: Path) -> list[str]:
+    runner = _python_runner_kind(cwd)
     pytest_python = find_project_python(cwd).python
-    if kind == "unittest" or (kind == "either" and pytest_python is None):
+    if runner == "unittest" or (runner == "either" and pytest_python is None):
         unittest_python = find_any_python(cwd).python
         if unittest_python is not None:
             return _unittest_command(unittest_python)
     return _pytest_command(pytest_python or sys.executable)
+
+
+def _detect_test_runner(cwd: Path):
+    """The command for the most appropriate test runner in *cwd*: an argv list,
+    a command string for the platform shell (a build-tool plan of several steps,
+    joined with ``&&``), or None when no runner is recognised or the
+    recognised one cannot run (see :func:`_detect_test`).
+
+    Callers that want positive evidence of a runnable check gate separately -
+    the verify oracle does exactly that in ``verify._has_project_check``. A
+    cargo, go, npm or yarn that is not on PATH outside the project gives None
+    (``blocked`` in :func:`_detect_test`)."""
+    kind, value = _detect_test(cwd)
+    if kind == "plan":
+        from ..testrunners import plan_as_command
+        return plan_as_command(value)
+    if kind in ("none", "blocked"):
+        return None
+    return value
 
 
 def _pytest_command(python: str) -> list[str]:
@@ -961,6 +1325,83 @@ def _runner_label(cmd: list[str]) -> str:
     return name
 
 
+_BUILD_RUNNERS = {"maven": "maven", "gradle": "gradle", "dotnet": "dotnet",
+                  "ctest": "cmake", "cmake": "cmake", "meson": "meson", "make": "make"}
+
+
+def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult:
+    """Run a build-tool ``TestPlan``: its steps in order, stopping at the first
+    that fails; *extra_args* go to the last (test) step. A *path* other than
+    the whole project is refused with the runner's own way to pick tests."""
+    from ..testrunners import FILTER_HINTS, run_env
+    if path and path not in (".", "./"):
+        return ToolResult.error(
+            f"{plan.runner} does not take a path. To run part of the tests, use "
+            f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
+    env = run_env(plan)
+    outputs: list[str] = []
+    status = "passed"
+    ok = True
+    last = len(plan.steps) - 1
+    for index, (label, argv) in enumerate(plan.steps):
+        cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
+        try:
+            launch = _launch_form(cmd)
+        except CommandNotRunnable as e:
+            return ToolResult.error(str(e))
+        result = run_subprocess(launch, cwd, timeout=plan.timeout, env=env, cancel=cancel)
+        if result.not_found:
+            return ToolResult.error(f"{label} step: {cmd[0]} was not found. Make sure "
+                                    "it is installed and on PATH.")
+        if result.cancelled:
+            return ToolResult.error(f"Test run killed during the {label} step: the run "
+                                    f"was stopped or cancelled{_partial_on_timeout(result)}")
+        if result.timed_out:
+            return ToolResult.error(
+                f"The {label} step timed out after {plan.timeout:g}s"
+                f"{_partial_on_timeout(result)}. Run the command with run_shell and a "
+                "longer timeout if it needs more time.")
+        if result.error is not None:
+            return ToolResult.error(result.error)
+        text = "\n".join(str(s) for s in (result.stdout, result.stderr) if s).strip()
+        outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
+        if result.returncode != 0:
+            ok = False
+            status = (f"{label} failed (exit {result.returncode})" if index != last
+                      else f"failed (exit {result.returncode})")
+            break
+        if index == last and plan.runner == "ctest" and "No tests were found" in text:
+            status = "no tests found"
+    output, trunc = _truncate("\n\n".join(outputs))
+    note = f"\n<note>{plan.note}</note>" if plan.note else ""
+    return ToolResult(
+        ok=ok,
+        output=f"<runner>{plan.runner}</runner>\n<status>{status}</status>{note}\n"
+               f"<output>\n{output}\n</output>",
+        summary=f"tests {status}",
+        truncated=trunc,
+        tests_ran=status == "passed",
+    )
+
+
+def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
+               plan=None) -> ToolResult:
+    """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
+    A *path* inside a module folder of the build (``testrunners.module_of``)
+    runs only that module's tests from the root build."""
+    from ..testrunners import NotRunnable, build_plan, module_of
+    sub = module_of(cwd, kind, path)
+    try:
+        if sub:
+            plan = build_plan(kind, cwd, subdir=sub)
+            path = "."
+        elif plan is None:
+            plan = build_plan(kind, cwd)
+    except NotRunnable as e:
+        return ToolResult.error(str(e))
+    return _run_plan(cwd, plan, path, extra_args, cancel)
+
+
 def tool_run_tests(
     cwd: Path,
     runner: str = "auto",
@@ -974,16 +1415,39 @@ def tool_run_tests(
     Parameters
     ----------
     runner:
-        ``auto`` (default) detects from project files; or specify
-        ``pytest``, ``unittest``, ``cargo``, ``go``, ``npm``, ``yarn`` explicitly.
+        ``auto`` (default) detects from project files, the user's language
+        choice first; or specify ``pytest``, ``unittest``, ``cargo``, ``go``,
+        ``npm``, ``yarn``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
+        ``meson`` or ``make`` explicitly.
     path:
         Subdirectory or file to limit the test run (default: whole project).
     extra_args:
         Additional arguments appended verbatim to the test command (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
+
+    A *path* inside a part of the project with its own build file
+    (``frontend/``) runs that part's runner in that folder. A *path* inside a
+    module of a Maven, Gradle or CMake build (a folder with its own pom.xml,
+    build.gradle or CMakeLists.txt under the root's) runs that module's tests
+    from the root build.
     """
+    part = _part_of(cwd, path)
+    if part is not None:
+        root, rel = part
+        inner = tool_run_tests(root, runner=runner, path=rel, extra_args=extra_args,
+                               _cancel=_cancel)
+        folder = root.relative_to(cwd.resolve()).as_posix()
+        return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
+    if runner in _BUILD_RUNNERS:
+        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel)
     if runner == "auto":
-        cmd = _detect_test_runner(cwd)
+        kind, value = _detect_test(cwd)
+        if kind in ("none", "blocked"):
+            return ToolResult.error(str(value))
+        if kind == "plan":
+            return _run_build(cwd, _BUILD_RUNNERS[value.runner], path, extra_args,
+                              _cancel, plan=value)
+        cmd = value
         if _is_python_pytest(cmd):
             python = find_project_python(cwd)
             if python.python is None:
@@ -998,19 +1462,21 @@ def tool_run_tests(
         if python.python is None:
             return ToolResult.error(python.reason)
         cmd = _pytest_command(python.python)
-    elif runner == "cargo":
-        cmd = [resolve_runner("cargo") or "cargo", "test", "--color=never"]
-    elif runner == "go":
-        cmd = [resolve_runner("go") or "go", "test", "./..."]
-    elif runner in ("npm", "yarn"):
-        # Same builder as the auto branch, so an explicitly requested `npm`
-        # gets the same resolved path (a bare name is not launchable as argv[0]
-        # on Windows) and the same --passWithNoTests handling.
-        cmd = _js_test_command(cwd, runner)
+    elif runner in ("cargo", "go", "npm", "yarn"):
+        from ..testrunners import NotRunnable
+        try:
+            if runner == "cargo":
+                cmd = [_runner_path("cargo", cwd), "test", "--color=never"]
+            elif runner == "go":
+                cmd = [_runner_path("go", cwd), "test", "./..."]
+            else:
+                cmd = _js_test_command(cwd, runner)
+        except NotRunnable as e:
+            return ToolResult.error(str(e))
     else:
         return ToolResult.error(
-            f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, yarn"
-        )
+            f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
+            "yarn, maven, gradle, dotnet, ctest, meson, make")
 
     caller_args: list[str] = []
     if _is_python_unittest(cmd):
@@ -1026,7 +1492,11 @@ def tool_run_tests(
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)
 
-    result = run_subprocess(cmd, cwd, timeout=120, cancel=_cancel)
+    try:
+        launch = _launch_form(cmd)
+    except CommandNotRunnable as e:
+        return ToolResult.error(str(e))
+    result = run_subprocess(launch, cwd, timeout=120, cancel=_cancel)
 
     if result.not_found:
         return ToolResult.error(
@@ -1061,6 +1531,10 @@ def tool_run_tests(
         status = "no tests found"
         if files:
             note = _nothing_collected_note(cwd, cmd, files, combined)
+        else:
+            note = ("\n<note>This project has no tests, so this run checked nothing "
+                    "and the code is not verified. Check it another way: run the "
+                    "program, or a short check of it, with run_shell.</note>")
     elif ok:
         status = "passed"
     else:
@@ -1072,4 +1546,5 @@ def tool_run_tests(
                f"<output>\n{output}\n</output>",
         summary=f"tests {status}",
         truncated=trunc,
+        tests_ran=status == "passed",
     )

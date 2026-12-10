@@ -18,7 +18,11 @@ nothing is touched), all in localm/setup_llama/pins.py:
   _PINNED_FALLBACK_SHA256           the ROCm asset block (every asset of the
                                     target release) and the CPU archive entry,
                                     with the sha256 digests the GitHub API
-                                    publishes for those exact assets
+                                    publishes for those exact assets; when
+                                    _ROCM_CPU_TAG is _PINNED_TAG, the CPU
+                                    archive entry alone holds that archive and
+                                    the upstream block leaves it out (and gets
+                                    it back when the two tags part again)
 
 HOW THE CPU TAG IS FOUND: the lemonade release body names the llama.cpp commit
 (``Llama.cpp Commit Hash``, an abbreviated hash). The upstream release whose
@@ -326,6 +330,11 @@ _CPU_BLOCK_RE = re.compile(
     r'(?P<comment>(?:[ \t]+#[^\n]*\n)*)'
     r'(?P<entries>[ \t]+"llama-b\d+-bin-win-cpu-x64\.zip": "[0-9a-f]{64}",\n)')
 _ENTRY_RE = re.compile(r'"([^"\n]+)": "([0-9a-f]{64})"')
+_PINNED_TAG_RE = re.compile(r'^_PINNED_TAG\s*=\s*"([^"]+)"', re.M)
+_UPSTREAM_BLOCK_RE = re.compile(
+    r'(?P<head>(?P<indent>[ \t]+)# tag b\d+ upstream assets \(_PINNED_TAG\)\.[^\n]*\n'
+    r'(?:[ \t]+#[^\n]*\n)*)'
+    r'(?P<entries>(?:[ \t]+"[^"\n]+": "[0-9a-f]{64}",\n)+)')
 
 
 @dataclass(frozen=True)
@@ -406,8 +415,32 @@ def _rocm_order(name: str) -> tuple:
     return (0 if "-windows-" in name else 1, name)
 
 
+def _share_cpu_archive(text: str, old: PinsView, cand: Candidate) -> str:
+    """*text* with the CPU archive held once in _PINNED_FALLBACK_SHA256 when
+    _ROCM_CPU_TAG is _PINNED_TAG: the CPU archive entry keeps it and the
+    upstream block leaves it out. When the old CPU tag was _PINNED_TAG and the
+    new one is not, the archive goes back into the upstream block."""
+    pinned = _only(_PINNED_TAG_RE, text, "_PINNED_TAG").group(1)
+    if pinned not in (old.cpu_tag, cand.cpu_tag):
+        return text
+    m = _only(_UPSTREAM_BLOCK_RE, text, "upstream block of _PINNED_FALLBACK_SHA256")
+    entries = dict(_ENTRY_RE.findall(m.group("entries")))
+    if old.cpu_tag == pinned and cand.cpu_tag != pinned:
+        entries.update(old.cpu_table)
+    if cand.cpu_tag == pinned:
+        held = entries.pop(cand.cpu_asset, None)
+        if held is not None and held != cand.cpu_sha256:
+            raise Refused(f"{cand.cpu_asset} is pinned at {held} as a _PINNED_TAG asset but the "
+                          f"release publishes {cand.cpu_sha256}")
+    indent = m.group("indent")
+    body = "".join(f'{indent}"{n}": "{entries[n]}",\n' for n in sorted(entries))
+    return text[:m.start()] + m.group("head") + body + text[m.end():]
+
+
 def rewrite_pins(text: str, cand: Candidate) -> str:
     """*text* (LF newlines) with every ROCm pin region moved to *cand*."""
+    old = read_pins(text)
+
     def swap(pattern, what, fn):
         nonlocal text
         m = _only(pattern, text, what)
@@ -434,6 +467,7 @@ def rewrite_pins(text: str, cand: Candidate) -> str:
 
     swap(_ROCM_BLOCK_RE, "ROCm asset block of _PINNED_FALLBACK_SHA256", rocm_block)
     swap(_CPU_BLOCK_RE, "CPU archive entry of _PINNED_FALLBACK_SHA256", cpu_block)
+    text = _share_cpu_archive(text, old, cand)
     leftovers = pins_problems(read_pins(text), cand)
     if leftovers:
         raise Refused("the rewritten pins do not match the release: " + "; ".join(leftovers))

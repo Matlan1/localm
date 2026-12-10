@@ -24,7 +24,8 @@ from ._core import (
 @click.option("--no-model", is_flag=True,
               help="Start with no model loaded (load one later over the API).")
 @click.option("--mmproj",            default=None)
-@click.option("--device",            default=None)
+@click.option("--device",            default=None,
+              help="Device for every model this server loads, models loaded later over the API included: auto, cpu, cuda, cuda:N, xpu or mps (HF models). On a GGUF, cpu means no GPU offload.")
 @click.option("--no-tls", is_flag=True,
               help="Serve plain HTTP even on a network bind. Built-in TLS is on "
                    "by default past loopback; this disables it (the API key then "
@@ -47,7 +48,7 @@ from ._core import (
                    "project (by default 'serve' reports the running one).")
 @click.option("--isolated", is_flag=True,
               help="Start a private server invisible to discovery (test safety). "
-                   "Implies --new.")
+                   "Implies --new. Prints its id; 'localm stop <id>' stops it.")
 @click.option("--debug", is_flag=True,
               help="Write a debug log (<data dir>/logs/), capture native llama.cpp "
                    "stderr, and log requests.")

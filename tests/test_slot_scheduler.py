@@ -94,10 +94,14 @@ class _SimContext:
         self.recreate_fail = []
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
+        self.stops = []           # the stop check of each decode that had one
+        self.during_decode = None  # entries -> None, called inside each decode
         self.step_delay = 0.0
         self.now = 0.0            # the scheduler's timer
         self.step_cost = 0.0      # timer seconds one decode takes
         self.notes = []
+        self.kv_offload = True
+        self.kv_ram_notice = None
 
     # SlotScheduler's ops seam
     def lock(self):
@@ -134,7 +138,14 @@ class _SimContext:
         self.rightsize_calls.append((need, others))
         return self.rightsize_plan
 
+    def take_kv_ram_notice(self):
+        notice, self.kv_ram_notice = self.kv_ram_notice, None
+        return notice
+
     def recreate(self, target, offload_kqv):
+        if not offload_kqv and self.kv_offload is not False:
+            self.kv_ram_notice = target
+        self.kv_offload = offload_kqv
         self.recreated.append((target, offload_kqv))
         if (target, offload_kqv) in self.recreate_fail:
             self.cap = 0
@@ -146,8 +157,14 @@ class _SimContext:
     def n_batch(self):
         return min(self.cap, 2048)
 
-    def decode(self, entries):
+    def decode(self, entries, stop=None):
         self.calls.append(list(entries))
+        if stop is not None:
+            self.stops.append(stop)
+        if self.during_decode is not None:
+            self.during_decode(entries)
+        if stop is not None and stop():
+            return 2
         self.now += self.step_cost
         if self.step_delay:
             time.sleep(self.step_delay)
@@ -1129,11 +1146,11 @@ class _SlowPromptContext(_SimContext):
         self.threshold = threshold
         self.slow_started = threading.Event()
 
-    def decode(self, entries):
+    def decode(self, entries, stop=None):
         if len(entries) > self.threshold:
             self.slow_started.set()
             time.sleep(self.slow)
-        return super().decode(entries)
+        return super().decode(entries, stop)
 
 
 def test_a_long_prompt_step_keeps_the_running_reply_hearing_progress(made, monkeypatch):
@@ -1791,3 +1808,20 @@ def test_a_privacy_reply_joining_a_running_reply_keeps_its_text_out_of_the_debug
     assert data.count(b"Grammar still awaiting trigger after token ") == (
         full_sampler.writes + private_sampler.writes), data
     assert b"ZQX" not in data, data
+
+
+def test_a_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
+    assert [r for r in ctx.recreated if r[1] is False]
+
+
+def test_a_promised_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
+    assert (1280, False) in ctx.recreated

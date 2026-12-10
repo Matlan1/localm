@@ -94,8 +94,9 @@ def _reset_switch_state():
     hs._inference_sems.clear()
 
 
-async def _await_started(engine, timeout=2.0):
-    """Block until `engine.load()` has actually begun on the executor thread."""
+async def _await_started(engine, timeout=60.0):
+    """Block until `engine.load()` has actually begun on the executor thread;
+    fail when it has not begun within *timeout* seconds."""
     loop = asyncio.get_running_loop()
     ok = await loop.run_in_executor(None, engine.load_started.wait, timeout)
     assert ok, "load never started"

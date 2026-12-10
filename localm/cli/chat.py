@@ -431,7 +431,7 @@ def _load_options_given() -> list:
               help="Path to a multimodal projector (mmproj) GGUF, enabling vision "
                    "on a vision-capable GGUF model. Pair with --image to attach "
                    "pictures.")
-@click.option("--device",             default=None,  help="HF device override (cuda / cpu).")
+@click.option("--device",             default=None,  help="Device override (auto, cuda, cuda:N, xpu, mps or cpu). On a GGUF, cpu means no GPU offload.")
 @click.option("--image", "images",   multiple=True, type=click.Path(exists=True),
               help="Local image file to include (repeat for multiple). Use with -p.")
 @click.option("--audio", "audios",   multiple=True, type=click.Path(exists=True),
@@ -576,7 +576,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
         import subprocess
         import time
         
-        cmd = [sys.executable, "-m", "localm", "gui", "--no-browser", "--api-mode"]
+        from localm import selfcmd
+        cmd = selfcmd.argv("gui", "--no-browser", "--api-mode")
         # Use no_model if no model was provided, else pass it
         if not model:
             cmd.append("--no-model")

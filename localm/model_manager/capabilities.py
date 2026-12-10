@@ -86,13 +86,35 @@ TOOL_FORMAT = "tool_format"
 TOOL_FORMAT_JSON = "json"
 # Calls as <tool_call>\n<function=NAME>\n<parameter=KEY>\nraw value\n</parameter>\n...
 TOOL_FORMAT_QWEN3_CODER_XML = "qwen3_coder_xml"
-TOOL_FORMATS = (TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML)
+# Calls as harmony messages (gpt-oss): <|start|>assistant<|channel|>commentary
+# to=functions.NAME <|constrain|>json<|message|>{...}<|call|>.
+TOOL_FORMAT_HARMONY = "harmony"
+# Calls as the whole assistant message, one JSON object (Llama 3.1, 3.2, 3.3):
+# {"name": NAME, "parameters": {...}}<|eot_id|>.
+TOOL_FORMAT_LLAMA3_JSON = "llama3_json"
+# Calls in a tool-call section (Kimi K2, Kimi-Linear):
+# <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
+# <|tool_call_argument_begin|>{...}<|tool_call_end|>...<|tool_calls_section_end|>.
+TOOL_FORMAT_KIMI_K2 = "kimi_k2"
+TOOL_FORMATS = (TOOL_FORMAT_JSON, TOOL_FORMAT_QWEN3_CODER_XML, TOOL_FORMAT_HARMONY,
+                TOOL_FORMAT_LLAMA3_JSON, TOOL_FORMAT_KIMI_K2)
 
 # A template carrying all three teaches the Qwen3-Coder XML calls, unless it also
 # carries the no-newline spelling below. The same rule as llama.cpp's chat
 # template detection, compared case-sensitively as llama.cpp does.
 _QWEN3_CODER_XML_MARKERS = ("<tool_call>", "<function=", "<parameter=")
 _QWEN3_CODER_XML_NO_NEWLINE = "'<tool_call><function=' ~ tool_call.name ~ '>'"
+# A template carrying both renders a tool call as a harmony message addressed to
+# its recipient on the commentary channel.
+_HARMONY_MARKERS = ("<|start|>assistant to=", "<|channel|>commentary")
+# A template carrying both renders a tool call as a JSON object with
+# "parameters" for the whole assistant message, and a tool result under the
+# ipython role (the Llama 3.1, 3.2 and 3.3 templates).
+_LLAMA3_JSON_MARKERS = ("<|start_header_id|>ipython<|end_header_id|>", '"parameters": ')
+# A template carrying all three renders the calls of a message in a Kimi
+# tool-call section.
+_KIMI_K2_MARKERS = ("<|tool_calls_section_begin|>", "<|tool_call_begin|>",
+                    "<|tool_call_argument_begin|>")
 
 # Registry-entry keys holding a capability read once at registration.
 _ENTRY_TOOL_USE_KEY = TOOL_USE
@@ -273,15 +295,30 @@ def chat_template_tool_format(template: Optional[str]) -> Optional[str]:
     ``TOOL_FORMAT_QWEN3_CODER_XML``  the template carries ``<tool_call>``,
               ``<function=`` and ``<parameter=``, and not the no-newline spelling
               ``'<tool_call><function=' ~ tool_call.name ~ '>'``.
+    ``TOOL_FORMAT_HARMONY``  the template renders a call as a harmony message
+              (``<|start|>assistant to=`` and ``<|channel|>commentary``).
+    ``TOOL_FORMAT_LLAMA3_JSON``  the template renders structured tool calls, a
+              tool result under the ipython role
+              (``<|start_header_id|>ipython<|end_header_id|>``) and a call with
+              ``"parameters": `` (Llama 3.1, 3.2, 3.3).
+    ``TOOL_FORMAT_KIMI_K2``  the template renders a call in a Kimi tool-call
+              section (``<|tool_calls_section_begin|>``,
+              ``<|tool_call_begin|>`` and ``<|tool_call_argument_begin|>``).
     ``TOOL_FORMAT_JSON``  any other template that renders structured tool calls
               (``chat_template_tool_signal`` is True).
     ``None``  no template was read, or the template renders no tool calls."""
     if template is None:
         return None
+    if all(m in template for m in _HARMONY_MARKERS):
+        return TOOL_FORMAT_HARMONY
     if (all(m in template for m in _QWEN3_CODER_XML_MARKERS)
             and _QWEN3_CODER_XML_NO_NEWLINE not in template):
         return TOOL_FORMAT_QWEN3_CODER_XML
+    if all(m in template for m in _KIMI_K2_MARKERS):
+        return TOOL_FORMAT_KIMI_K2
     if chat_template_tool_signal(template):
+        if all(m in template for m in _LLAMA3_JSON_MARKERS):
+            return TOOL_FORMAT_LLAMA3_JSON
         return TOOL_FORMAT_JSON
     return None
 
@@ -336,6 +373,124 @@ def path_template_signals(path: Path) -> _Signals:
     return _NO_SIGNALS
 
 
+# The opening of a call in localm's own json format, which its grammar already
+# takes; never reported as a model's own opener.
+_JSON_CALL_OPENER = "<tool_call>"
+# Words in a special token's text that make it the end, the result or a part
+# of a call rather than its opening.
+_NOT_AN_OPENER = ("/", "end", "response", "result", "argument", "sep", "output")
+
+
+def _marker_words(text: str) -> str:
+    return text.lower().replace("▁", "_")
+
+
+def _is_call_opener(token: str) -> bool:
+    """Whether the special token *token* reads as the opening of a tool call:
+    it names a tool call and is not a closing, result or argument marker. A
+    token spelled ``<X|>`` closes what ``<|X>`` opens."""
+    words = _marker_words(token)
+    if "tool_call" not in words or any(w in words for w in _NOT_AN_OPENER):
+        return False
+    if token.startswith("<") and not token.startswith("<|") and token.endswith("|>"):
+        return False
+    return token != _JSON_CALL_OPENER
+
+
+def _closers_of(opener: str) -> tuple[str, ...]:
+    """The spellings that close what *opener* opens, by the conventions special
+    tokens follow: ``<|X>`` and ``<X|>``, ``[X]`` and ``[/X]``, ``<X>`` and
+    ``</X>``, a ``begin`` and an ``end``."""
+    out = []
+    if opener.startswith("<|") and opener.endswith(">") and not opener.endswith("|>"):
+        out.append("<" + opener[2:-1] + "|>")
+    if opener.startswith("[") and opener.endswith("]"):
+        out.append("[/" + opener[1:])
+    if opener.startswith("<") and not opener.startswith("<|") and opener.endswith(">"):
+        out.append("</" + opener[1:])
+    if "begin" in opener:
+        out.append(opener.replace("begin", "end"))
+    return tuple(out)
+
+
+def chat_template_call_markers(template: Optional[str],
+                               special_tokens) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(openers, closers)``: the model's own tool-call openings and their
+    closings, each a special token of *special_tokens* (the texts of the
+    model's special tokens) that its chat *template* writes. An opening names a
+    tool call (``tool_call`` in its text, a ``▁`` read as ``_``) and is no
+    closing, result or argument marker; localm's own ``<tool_call>`` is left
+    out. A closing is the special token that mirrors an opening (``<|X>`` and
+    ``<X|>``, ``[X]`` and ``[/X]``, ``<X>`` and ``</X>``, ``begin`` and
+    ``end``). ``((), ())`` when either input is missing. Sorted, so one model
+    answers the same way every time."""
+    if not template or not special_tokens:
+        return (), ()
+    written = [t for t in special_tokens if isinstance(t, str) and t and t in template]
+    openers = sorted(t for t in written if _is_call_opener(t))
+    closers = sorted({c for o in openers for c in _closers_of(o) if c in written})
+    return tuple(openers), tuple(closers)
+
+
+def _names_a_tool_call(text: str) -> bool:
+    return "tool_call" in _marker_words(text)
+
+
+def _hf_dir_special_tokens(model_dir: Path) -> Optional[frozenset]:
+    """The texts of the special tokens a HuggingFace model directory's
+    ``tokenizer_config.json`` declares (``added_tokens_decoder`` entries marked
+    special), or None when there is none to read."""
+    path = model_dir / "tokenizer_config.json"
+    try:
+        if not path.is_file():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError, RecursionError) as e:
+        logger.debug("special tokens read failed for %s (%s): %s",
+                     path, type(e).__name__, e)
+        return None
+    added = data.get("added_tokens_decoder") if isinstance(data, dict) else None
+    if not isinstance(added, dict):
+        return None
+    return frozenset(v["content"] for v in added.values()
+                     if isinstance(v, dict) and v.get("special") is True
+                     and isinstance(v.get("content"), str))
+
+
+_call_markers: dict[tuple[str, int, int], tuple[tuple[str, ...], tuple[str, ...]]] = {}
+
+
+def path_call_markers(path: Path) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(openers, closers)`` of the model at *path*
+    (:func:`chat_template_call_markers`): a GGUF file's template and the
+    special tokens of its vocabulary, or a HuggingFace directory's template and
+    the special tokens its ``tokenizer_config.json`` declares. ``((), ())``
+    when either cannot be read. Kept per GGUF file, size and modification time.
+
+    Does disk I/O (a bounded header read), so a caller on an event loop runs it
+    in an executor. Raises OSError or ValueError from the filesystem checks of
+    *path*."""
+    if path.is_dir():
+        return chat_template_call_markers(_hf_dir_chat_template(path),
+                                          _hf_dir_special_tokens(path))
+    if not (path.suffix.lower() == ".gguf" and path.is_file()):
+        return (), ()
+    st = path.stat()
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    kept = _call_markers.get(key)
+    if kept is not None:
+        return kept
+    from .gguf import gguf_special_tokens
+    meta = _gguf_capability_probe(path)
+    specials = gguf_special_tokens(path, _names_a_tool_call)
+    markers = chat_template_call_markers(meta.get("chat_template"), specials)
+    if meta.get("complete") and specials is not None:
+        if len(_call_markers) > 512:
+            _call_markers.clear()
+        _call_markers[key] = markers
+    return markers
+
+
 def _template_signals(name: str, reg: Optional[dict], what: str) -> _Signals:
     """``(tool_use, reasoning, tool_format)`` read from the chat template in the
     model's own file or HuggingFace directory; ``(None, None, None)`` when there
@@ -377,6 +532,22 @@ def model_tool_format(name: str, *, reg: Optional[dict] = None) -> Optional[str]
     renders no tool calls (see ``chat_template_tool_format``). Read from the same
     template as ``model_reasoning_capability``, never from the model's name."""
     return _template_signals(name, reg, TOOL_FORMAT)[2]
+
+
+def model_call_markers(name: str, *, reg: Optional[dict] = None
+                       ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(openers, closers)`` of ONE registered model (:func:`path_call_markers`),
+    ``((), ())`` when its file cannot be read."""
+    entry = _entry_for(name, reg)
+    epath = None if entry is None else _registry._entry_path(entry)
+    if epath is None:
+        return (), ()
+    try:
+        return path_call_markers(Path(epath))
+    except (OSError, ValueError) as e:
+        logger.debug("call markers probe failed for %r (%s): %s",
+                     name, type(e).__name__, e)
+    return (), ()
 
 
 def model_capability(name: str, capability: str, *, reg: Optional[dict] = None,

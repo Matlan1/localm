@@ -103,7 +103,7 @@ _AMD_DEVICE_PACKAGE_RE = re.compile(
     re.IGNORECASE)
 # A freeze from one of AMD's per-family Windows ROCm indexes names that family's
 # libraries package (rocm-sdk-libraries-gfx110x-all==...).
-_AMD_FAMILY_LIBRARIES_RE = re.compile(r"^rocm-sdk-libraries-(gfx[0-9a-z]+)-all==",
+_AMD_FAMILY_LIBRARIES_RE = re.compile(r"^rocm-sdk-libraries-(gfx[0-9a-z]+(?:-[a-z]+)?)==",
                                       re.IGNORECASE)
 # AMD's own package names: rocm, rocm-*, amd-*-device-*.
 _AMD_NAME_RE = re.compile(
@@ -393,7 +393,7 @@ def torch_index_url_from_freeze(freeze_lines) -> Optional[str]:
     (``amd-torch-device-gfx1030==...``, ``rocm-sdk-device-gfx1030==...``), AMD's
     Windows ROCm index of a GPU family when it holds that family's libraries
     package (``rocm-sdk-libraries-gfx110x-all==...``,
-    ``hwdetect.amd_rocm_win_index``), else
+    ``hwdetect.amd_rocm_index``), else
     the one implied by a torch pin's local version label
     (``torch==<version>+rocm6.2`` -> ``https://download.pytorch.org/whl/rocm6.2``), or
     None when torch is a plain PyPI build (no ``+label``) or absent. pip does not
@@ -406,10 +406,14 @@ def torch_index_url_from_freeze(freeze_lines) -> Optional[str]:
     for line in lines:
         m = _AMD_FAMILY_LIBRARIES_RE.match(line)
         if m:
-            try:
-                return hwdetect.amd_rocm_win_index(m.group(1).lower())
-            except KeyError:
-                break
+            folder = m.group(1).lower()
+            index = next((hwdetect.amd_rocm_index(family) for family, fam
+                          in hwdetect.AMD_ROCM_FAMILIES.items()
+                          if folder in ((fam.win_torch or "").lower(),
+                                        (fam.linux_torch or "").lower())), "")
+            if index:
+                return index
+            break
     for line in lines:
         m = _TORCH_LABEL_RE.match(line.strip())
         if m:

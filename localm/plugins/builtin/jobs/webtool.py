@@ -441,9 +441,12 @@ def _final_answer(reply: str) -> str:
     """The visible answer of *reply* for storage as a job result. Thinking
     models prepend a reasoning channel, which is stripped here via the shared
     textnorm strip (it handles UNCLOSED think blocks, unlike _THINK_RE above,
-    which stays closed-tag-only for in-loop tool-call parsing)."""
+    which stays closed-tag-only for in-loop tool-call parsing). A provenance
+    fence tag the model copied from a result into its answer is dropped
+    (``textguard.strip_provenance_tags``)."""
+    from localm.textguard import strip_provenance_tags
     from localm.textnorm import strip_think
-    text = strip_think(reply).strip()
+    text = strip_provenance_tags(strip_think(reply)).strip()
     if reply.strip() and not text:
         # All reasoning, no answer (usually truncation). Say so instead of
         # storing an empty result that reads as success.

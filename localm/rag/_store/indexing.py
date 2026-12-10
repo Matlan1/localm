@@ -9,7 +9,7 @@ import os
 import stat as _stat
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from localm.debuglog import logger as _log
 from localm.pathsafe import resolve_keeping_mapped_drive
@@ -17,8 +17,8 @@ from localm.rag import store as _st
 
 from ..chunk import chunk_text
 from ..extract import (BLACKLISTED_SUFFIXES, UNINDEXABLE_SUFFIXES,
-                       ExtractError, classify_format, extract_text,
-                       is_secret_index_name)
+                       ExtractError, NoTextToIndex, binary_skip_reason,
+                       classify_format, extract_text, is_secret_index_name)
 from .confine import is_credential_path
 from .types import (ClassifyFn, DescribeImageFn, EmbedFn, EmbeddingLossRefused,
                     EmbedTextRefused, ProgressFn, count_noun)
@@ -31,8 +31,50 @@ _SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__",
               ".vscode"}
 
 
+# Folder names a walk never enters because they hold program runtimes:
+# localm's llama.cpp runtime package and a Python environment's installed packages.
+_RUNTIME_DIRS = {"localm_llama_runtime", "site-packages"}
+
+# The sub-folders that mark a "runtimes" folder as a localm home's runtime store.
+_HOME_RUNTIMES = ("sdcpp", "koboldcpp")
+
+
+def _is_runtime_dir(path: str, name: str) -> bool:
+    """True for a folder of program runtimes a folder walk does not enter: a name
+    in ``_RUNTIME_DIRS``, or a ``runtimes`` folder holding a localm runtime
+    (``_HOME_RUNTIMES``)."""
+    if name in _RUNTIME_DIRS:
+        return True
+    if name != "runtimes":
+        return False
+    for r in _HOME_RUNTIMES:
+        sub = os.path.join(path, r)
+        try:
+            if _stat.S_ISDIR(os.stat(sub).st_mode):
+                return True
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            _log.debug("rag: could not check %s for a localm runtime: %s", sub, exc)
+    return False
+
+
+def runtime_dir_reason(path) -> str:
+    """The ``not_indexed`` reason for a runtime folder a walk did not enter."""
+    return f"runtime folder not searched: {path}"
+
+
+def skip_dir_reason(name: str) -> str:
+    """The ``not_indexed`` reason for a ``_SKIP_DIRS`` folder a walk did not enter."""
+    return f"{name} folder (not searched)"
+
+
 # Cap the folder-walk recursion depth, bounding a pathological directory cycle.
 _MAX_WALK_DEPTH = 50
+
+# Least seconds between two done/total reports of one add_paths run; the last
+# file is always reported.
+_PROGRESS_EVERY_S = 0.25
 
 
 def _is_file_or_dir(p) -> bool:
@@ -43,13 +85,17 @@ def _is_file_or_dir(p) -> bool:
         return False
 
 
-def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH):
+def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH,
+                on_pruned_dir: Optional[Callable[[Path, str], None]] = None):
     """Yield files under *root* without following linked DIRECTORIES, bounded by
     depth and a visited-realpath set.
 
     Never descends into a linked directory (junction OR bind-mount OR symlink)
     and refuses to revisit a resolved directory, so no directory cycle can hang
-    indexing. ``_SKIP_DIRS`` are pruned during descent.
+    indexing. ``_SKIP_DIRS`` and runtime folders (``_is_runtime_dir``) below
+    *root* are pruned during descent; *root* itself and its parents are never
+    matched against them. *on_pruned_dir*, when given, is called with each
+    pruned folder and its ``not_indexed`` reason.
 
     A linked FILE **is** yielded. Confinement (a link escaping an allowed root)
     is enforced by ``_expand``'s confine loop, not here."""
@@ -94,7 +140,13 @@ def _walk_files(root: Path, *, max_depth: int = _MAX_WALK_DEPTH):
                     continue
                 if e.is_dir(follow_symlinks=False):
                     if e.name in _SKIP_DIRS:
-                        continue                   # prune .git/node_modules/etc.
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), skip_dir_reason(e.name))
+                        continue
+                    if _is_runtime_dir(e.path, e.name):
+                        if on_pruned_dir is not None:
+                            on_pruned_dir(Path(e.path), runtime_dir_reason(e.path))
+                        continue
                     stack.append((Path(e.path), depth + 1))
                 elif e.is_file(follow_symlinks=False):
                     yield Path(e.path)
@@ -111,14 +163,20 @@ class _CollectionIndexing:
 
     @staticmethod
     def _expand(paths: list,
-                policy: Optional[dict] = None) -> list[Path]:
+                policy: Optional[dict] = None,
+                not_indexed: Optional[list] = None) -> list[Path]:
         """Resolve files + recursive folder contents to indexable files.
 
         When *policy* is given, files that fail confinement (system paths,
         credential dirs, denied roots, symlinks escaping an allowed folder, or a
         model-weight / binary / credential FILE) are dropped by the confine loop
         below. With no policy (the CLI) only files under a credential folder
-        are dropped; other explicit picks are unfiltered."""
+        are dropped; other explicit picks are unfiltered.
+
+        A file a folder walk leaves out for its binary, media or model-weight
+        extension, and a skipped or runtime folder it does not enter, is appended to
+        *not_indexed*, when given, as ``{"path", "reason"}``. A secret file is
+        left out without a record."""
         out: list[Path] = []
         for p in paths:
             p = Path(p).expanduser()
@@ -128,11 +186,21 @@ class _CollectionIndexing:
                 # _walk_files (NOT rglob): it bounds directory-link loops, branches
                 # on the resolved type of a link, and prunes _SKIP_DIRS during
                 # descent.
-                for f in sorted(_walk_files(p)):
+                pruned: list[tuple[Path, str]] = []
+                for f in sorted(_walk_files(
+                        p, on_pruned_dir=lambda d, why, _p=pruned: _p.append((d, why)))):
                     if (f.suffix.lower() not in BLACKLISTED_SUFFIXES
-                            and not is_secret_index_name(f.name)
-                            and not any(part in _SKIP_DIRS for part in f.parts)):
+                            and not is_secret_index_name(f.name)):
                         out.append(resolve_keeping_mapped_drive(f))
+                    elif (not_indexed is not None
+                            and f.suffix.lower() in UNINDEXABLE_SUFFIXES
+                            and not is_secret_index_name(f.name)):
+                        not_indexed.append({
+                            "path": str(f),
+                            "reason": binary_skip_reason(f.suffix.lower())})
+                if not_indexed is not None:
+                    for d, why in sorted(pruned):
+                        not_indexed.append({"path": str(d), "reason": why})
         # de-dup, keep order
         seen: set = set()
         deduped = [p for p in out if not (p in seen or seen.add(p))]
@@ -204,34 +272,51 @@ class _CollectionIndexing:
         # the folder.
         roots_changed = self._record_roots(paths)
         not_found = [str(p) for p in paths if not _is_file_or_dir(p)]
-        files = self._expand(paths, policy)
+        not_indexed: list = []
+        files = self._expand(paths, policy, not_indexed)
         if not files:
             if roots_changed:
                 self._save_meta()   # metadata only: this add indexed nothing
             return {"added": 0, "updated": 0, "skipped": 0, "failed": [],
+                    "not_indexed": not_indexed,
                     "not_found": not_found, "chunks": len(self._chunks)}
 
         added = updated = skipped = 0
         meta_dirty = False
         failed: list = []
         embed_broken = embed_fn is None
+        n_total = len(files)
+        last_report = [float("-inf")]
+
+        def _finished(n: int, text: str = "") -> None:
+            """Report file *n* of *n_total* done, whatever its outcome, with
+            *text* as its line: with done/total when ``_PROGRESS_EVERY_S`` has
+            passed since the last such report or *n* is the last file, else the
+            line alone (nothing for an empty *text*)."""
+            if on_progress is None:
+                return
+            now = time.monotonic()
+            if n == n_total or now - last_report[0] >= _PROGRESS_EVERY_S:
+                last_report[0] = now
+                on_progress(text, phase="indexing", done=n, total=n_total,
+                            unit="files")
+            elif text:
+                on_progress(text)
 
         for index, f in enumerate(files, 1):
             key = str(f)
-            # An EXPLICITLY-NAMED non-secret binary; a folder walk already filters
-            # these out in _expand, so only a direct pick reaches here. Reported as
-            # an ordinary per-file failure, the same shape an ExtractError below
-            # produces, and BEFORE stat/read_bytes.
+            # An EXPLICITLY-NAMED non-secret binary (a folder walk records these
+            # in _expand), skipped before stat/read_bytes.
             if f.suffix.lower() in UNINDEXABLE_SUFFIXES:
-                msg = (f"{f.name}: no extractable text (binary, media, or model "
-                       f"weights)")
-                failed.append({"path": key, "error": msg})
-                say(f"skip {msg}")
+                reason = binary_skip_reason(f.suffix.lower())
+                not_indexed.append({"path": key, "reason": reason})
+                _finished(index, f"skip {f.name}: {reason}")
                 continue
             try:
                 stat = f.stat()
             except OSError as e:
                 failed.append({"path": key, "error": str(e)})
+                _finished(index, f"failed {f.name}: {e}")
                 continue
             known = self._meta["docs"].get(key)
             # Size and content hash decide, not mtime: a same-size edit with an
@@ -242,6 +327,7 @@ class _CollectionIndexing:
                 digest = hashlib.sha256(f.read_bytes()).hexdigest()
             except OSError as e:
                 failed.append({"path": key, "error": str(e)})
+                _finished(index, f"failed {f.name}: {e}")
                 continue
             if not force and known \
                     and known.get("size") == stat.st_size \
@@ -250,13 +336,18 @@ class _CollectionIndexing:
                     known.pop("missing_since", None)
                     meta_dirty = True
                 skipped += 1
+                _finished(index)
                 continue
             say(f"[{index}/{len(files)}] reading {f.name}...")
             try:
                 text = extract_text(f, describe_image_fn=describe_image_fn)
+            except NoTextToIndex as e:
+                not_indexed.append({"path": key, "reason": e.reason})
+                _finished(index, f"skip {f.name}: {e.reason}")
+                continue
             except ExtractError as e:
                 failed.append({"path": key, "error": str(e)})
-                say(f"skip {f.name}: {e}")
+                _finished(index, f"failed {f.name}: {e}")
                 continue
             new_chunks = chunk_text(text)
             # Heuristic-first format label; the LLM tie-break is consulted only
@@ -283,7 +374,7 @@ class _CollectionIndexing:
                 "hash": digest,
                 "chunks": len(new_chunks),
             }
-            say(f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
+            _finished(index, f"indexed {f.name} ({count_noun(len(new_chunks), 'chunk')})")
 
         if added or updated:
             self._save(on_progress)
@@ -296,8 +387,8 @@ class _CollectionIndexing:
             # return above.
             self._save_meta()
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "not_found": not_found,
-                "chunks": len(self._chunks)}
+                "failed": failed, "not_indexed": not_indexed,
+                "not_found": not_found, "chunks": len(self._chunks)}
 
     def _add_uploads_locked(self, uploads: list, *,
                             embed_fn: Optional[EmbedFn] = None,
@@ -317,6 +408,7 @@ class _CollectionIndexing:
         say = on_progress or (lambda _t, **_: None)
         added = updated = skipped = 0
         failed: list = []
+        not_indexed: list = []
         embed_broken = embed_fn is None
         n_total = len(uploads)
         guarded = (self._sources_with_vectors()
@@ -345,9 +437,13 @@ class _CollectionIndexing:
             say(f"[{n_done}/{n_total}] reading {filename}...")
             try:
                 text = _st.extract_bytes(data, filename, describe_image_fn=describe_image_fn)
+            except NoTextToIndex as e:
+                not_indexed.append({"path": key, "reason": e.reason})
+                _finished(n_done, f"skip {filename}: {e.reason}")
+                continue
             except ExtractError as e:
                 failed.append({"path": key, "error": str(e)})
-                _finished(n_done, f"skip {filename}: {e}")
+                _finished(n_done, f"failed {filename}: {e}")
                 continue
             new_chunks = chunk_text(text)
             # Same heuristic-first labeling as add_paths (see there).
@@ -375,7 +471,8 @@ class _CollectionIndexing:
 
         self._save(on_progress)
         return {"added": added, "updated": updated, "skipped": skipped,
-                "failed": failed, "chunks": len(self._chunks)}
+                "failed": failed, "not_indexed": not_indexed,
+                "chunks": len(self._chunks)}
 
     def _embed_doc(self, new_chunks: list, position: str, label: str, *,
                    embed_fn: Optional[EmbedFn], embed_broken: bool,
@@ -394,7 +491,10 @@ class _CollectionIndexing:
         *keep_vectors* is set for a forced re-index of a document that has
         vectors: when they cannot be recomputed, ``EmbeddingLossRefused`` is
         raised instead of indexing it lexical-only, and the caller saves
-        nothing."""
+        nothing.
+
+        The vectors are labelled with the model *embed_fn*'s result names
+        (``EmbeddedVectors.model``), else with *model_name*."""
         vectors: list = [None] * len(new_chunks)
         if keep_vectors and new_chunks and (embed_fn is None or embed_broken):
             raise self._loss_refusal(label, "no embedding model was available")
@@ -446,6 +546,7 @@ class _CollectionIndexing:
                             self._save()
                             raise ValueError(self._dim_mismatch_message(new_dim))
                         vectors = vecs
+                        model_name = getattr(vecs, "model", None) or model_name
                         if self._vec_dim is None and new_dim is not None:
                             self._vec_dim = new_dim
                             # Record which model built this index, the same

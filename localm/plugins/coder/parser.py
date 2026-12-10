@@ -43,10 +43,11 @@ can reconstruct the text with results inserted in-place.
 
 from __future__ import annotations
 
+import bisect
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
 
 @dataclass
@@ -71,6 +72,17 @@ class ToolCall:
     beside: dict = field(default_factory=dict)
     # True when the call stands inside the reply's reasoning text.
     in_reasoning: bool = False
+    # The native reading (tool_formats.NativeCall) of a call written in the
+    # model's own <function=NAME> format, else None. Its ``alternative`` and
+    # ``unchecked`` say whether the call can be read another way.
+    native: Optional[Any] = None
+    # True when the model is asked about this lenient call every time, never
+    # answered for by an earlier [run]: a native call written without its
+    # wrapper, or a call after a native call that is broken off.
+    always_ask: bool = False
+    # True for the call that starts the reply and names a tool that does not
+    # exist (invented_opening): read as a call so it is answered as one.
+    invented: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -133,6 +145,32 @@ _RE_NAME_KEY = re.compile(r"""["']name["']\s*:""")
 _RE_ARGS_KEY = re.compile(r"""["'](?:args|arguments|parameters)["']\s*:""")
 
 
+_RE_HEAD_FRAGMENT = re.compile(
+    r'\{\s*"(?:n(?:a(?:m(?:e(?:"\s*(?::\s*(?:"[A-Za-z0-9_.-]{0,64})?)?)?)?)?)?)?\Z'
+    r"|<function=[A-Za-z0-9_.-]{0,64}\Z"
+    r"|(?:(?<=\n)|^)functions\.[A-Za-z0-9_.-]{0,64}(?::\d{0,4})?\Z")
+
+
+def call_head_fragment_start(text: str) -> int:
+    """Where *text* ends in the first part of a tool call's head that has not
+    reached the tool's name (``{"nam``, ``{"name": "wri``, ``<function=wr``, or
+    a reply that is only ``{``), else -1. Outside code, so a call shown in an
+    answer is not one."""
+    stripped = (text or "").rstrip()
+    if stripped.lstrip() == "{":
+        return stripped.index("{")
+    m = _RE_HEAD_FRAGMENT.search(stripped)
+    if m is None or _in_spans(_code_spans(stripped), m.start()):
+        return -1
+    return m.start()
+
+
+def call_head_fragment(text: str) -> bool:
+    """Whether *text* ends in a call head that has not reached the tool's name
+    (:func:`call_head_fragment_start`)."""
+    return call_head_fragment_start(text) >= 0
+
+
 def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool:
     """True when *text* looks like a botched tool call - a tool-call marker or
     fence, or a JSON object carrying both a name and an args field - even
@@ -142,25 +180,114 @@ def looks_like_tool_attempt(text: str, tool_names: Optional[set] = None) -> bool
     When *tool_names* is supplied, ALSO recognises an XML-ish open tag naming
     one of those tools - ``<read_file``, ``<edit_file ...>`` - even with none
     of the markers above, which is the shape some finetunes emit instead of
-    this project's ``<tool_call>{"name": ...}`` wrapper. A false hit costs one
-    repair re-prompt, which tells the model to give its plain-text final answer
-    if it did not mean to call a tool."""
+    this project's ``<tool_call>`` wrapper, and a tool written as a function
+    called with an object (``read_file({...})``). Like a native
+    ``<function=NAME>`` call (``tool_formats.native_attempt``) written without
+    its wrapper, neither of these is an attempt inside a code block or inline
+    code (:func:`_code_spans`): there it is a call shown, as an answer that
+    tells the user how to use a tool does. A false hit costs one repair
+    re-prompt, which tells the model to give its plain-text final answer if it
+    did not mean to call a tool."""
     if (_RE_TOOL_MARKER.search(text) or _RE_TOOL_FENCE.search(text)
             or _RE_MISTRAL_ATTEMPT.search(text)):
         return True
+    from localm.inference.tool_formats import native_attempt
+    if "<function=" in text and native_attempt(text, tool_names, _code_spans(text)):
+        return True
     if _RE_NAME_KEY.search(text) and _RE_ARGS_KEY.search(text):
+        return True
+    if call_head_fragment(text):
         return True
     if tool_names:
         names = "|".join(re.escape(n) for n in tool_names)
-        if re.search(r"<\s*(?:" + names + r")\b", text, re.IGNORECASE):
-            return True
-        if re.search(r"\b(?:" + names + r")\s*\(\s*[{\[]", text):
-            return True
+        code: Optional[list[tuple[int, int]]] = None
+        for pattern, flags in ((r"<\s*(?:" + names + r")\b", re.IGNORECASE),
+                               (r"\b(?:" + names + r")\s*\(\s*[{\[]", 0)):
+            for m in re.finditer(pattern, text, flags):
+                if code is None:
+                    code = _code_spans(text)
+                if not _in_spans(code, m.start()):
+                    return True
     return False
+
+
+_THINK_OPEN = "<think>"
+_THINK_CLOSE = "</think>"
+# The longest name a call of a tool that does not exist is read with.
+_MAX_INVENTED_NAME = 128
+
+
+def _reply_start(text: str) -> int:
+    """Where a call may open in the reply *text*: past white space and a
+    complete leading ``<think>`` block; -1 when that block is still open."""
+    i = len(text) - len(text.lstrip())
+    if text.startswith(_THINK_OPEN, i):
+        close = text.find(_THINK_CLOSE, i)
+        if close < 0:
+            return -1
+        rest = text[close + len(_THINK_CLOSE):]
+        i = len(text) - len(rest.lstrip())
+    return i
+
+
+def invented_opening(text: str, tool_names: Optional[set]) -> Optional[ToolCall]:
+    """The call that opens the reply *text* when it names a tool that is none of
+    *tool_names*, as a ToolCall with ``invented`` set; else None.
+
+    The opening stands where a call starts in every format (:func:`_reply_start`)
+    and is written as a format writes a call: an exact call object
+    (:func:`_exact_call_object`, read by ``tool_formats.read_llama3_call``, with
+    or without ``<|python_tag|>`` before it and text after it), or a native
+    ``<function=NAME>`` call without its wrapper. Neither form is read with a
+    name that is not a tool otherwise (the name gate keeps a JSON example in
+    prose from being a call), so such a reply would pass as answer text. Read as
+    a call, not lenient, it gets the answer every call of an unknown tool gets,
+    as a call in a marked form (a ``<tool_call>`` wrapper, a tool fence) already
+    does. An object with other keys (a JSON answer such as a package.json) and
+    an opening after any text are not read. None without *tool_names*."""
+    if not tool_names:
+        return None
+    start = _reply_start(text)
+    if start < 0 or start >= len(text):
+        return None
+    from localm.inference.gbnf import NATIVE_OPENER
+    if text.startswith(NATIVE_OPENER, start):
+        from localm.inference.tool_formats import parse_native_calls
+        found = parse_native_calls(text, None, bare_skip=_code_spans(text))
+        nc = found.calls[0] if found.calls else None
+        if (nc is None or nc.start != start or nc.tagged or nc.name in tool_names
+                or not 0 < len(nc.name) <= _MAX_INVENTED_NAME):
+            return None
+        return ToolCall(name=nc.name, args=dict(nc.args), raw=nc.raw, start=nc.start,
+                        end=nc.end, invented=True)
+    from localm.inference.tool_formats import read_llama3_call
+    reading = read_llama3_call(text)
+    if reading.start != start or reading.end < 0 or reading.broken:
+        return None
+    exact = _exact_call_object(text[reading.body:reading.end])
+    if exact is None or exact[0] in tool_names:
+        return None
+    name, args = exact
+    if not 0 < len(name.strip()) <= _MAX_INVENTED_NAME:
+        return None
+    return ToolCall(name=name, args=args, raw=text[reading.start:reading.end],
+                    start=reading.start, end=reading.end, invented=True)
+
+
+def _in_spans(spans: list[tuple[int, int]], i: int) -> bool:
+    """Whether *i* stands in one of the sorted, non-overlapping *spans*."""
+    k = bisect.bisect_right(spans, (i, float("inf"))) - 1
+    return k >= 0 and spans[k][0] <= i < spans[k][1]
 
 
 # A reply that ends right after the line that opens a JSON or tool-call block.
 _RE_DANGLING_FENCE = re.compile(r"```[ \t]*(?:json|tool_call|tool_code)[ \t]*\s*\Z")
+
+
+def ends_in_call_opener(text: str) -> bool:
+    """True when *text* ends right after the line that opens a JSON or
+    tool-call block: what it was about to write is not there to show."""
+    return _RE_DANGLING_FENCE.search(text) is not None
 
 
 def names_a_tool_as_command(text: str, tool_names: set) -> bool:
@@ -171,7 +298,7 @@ def names_a_tool_as_command(text: str, tool_names: set) -> bool:
     Comment lines at the start of a block are skipped. Only names with an
     underscore count: ``grep`` and ``tree`` are commands of their own. Weaker
     than :func:`looks_like_tool_attempt`: such a block can be part of an answer."""
-    if _RE_DANGLING_FENCE.search(text):
+    if ends_in_call_opener(text):
         return True
     names = "|".join(re.escape(n) for n in sorted(tool_names) if "_" in n)
     if not names:
@@ -194,6 +321,51 @@ def strip_orphan_closers(text: str) -> str:
     of a response whose calls were consumed can hold such a tag; it is not an
     attempt at a call. A closing tag that ends other text on its line stays."""
     return _RE_CLOSER_LINE.sub("", text)
+
+
+# The closing tags a call's remnant may hold (see ``call_remnant_end``).
+_REMNANT_CLOSERS = ("</tool_call>", "<|/tool_call>", "</tool_call|>",
+                    "<|/tool_call|>", "<tool_call|>", "[/tool_call]")
+# The end of a call object written into the text right after its closing tag:
+# an escaped or plain quote and closing braces, as in ``...main()\\"}}</tool_call>"}``.
+_RE_REMNANT_JSON = re.compile(r"[\\\"']*[}\]][\\\"'}\],]*")
+
+
+def call_remnant_end(text: str, pos: int = 0, *, final: bool = True) -> tuple[int, bool]:
+    """``(end, more)``: where the remnant of a tool call that ended at *pos* in
+    *text* ends. The remnant is what a model writes after a call's last
+    character and is still part of the call and not of the answer: further
+    closing tags (``<tool_call|></tool_call>``), one on a line of its own
+    included, and the closing quote and braces of the call object glued to a
+    closing tag (``</tool_call>"}``). A quote with no brace, or any other text,
+    is prose and ends it. *end* is *pos* when there is none.
+
+    With ``final=False`` (a stream that has not ended) *more* says the text
+    ends in something that may still grow into a remnant, so the caller waits
+    for the next piece; the one shared rule of the live feed
+    (``_stream_hiding_tool_calls``), :func:`split_response` and
+    :func:`strip_xml_tool_calls`."""
+    i, n = pos, len(text)
+    while True:
+        j = i
+        while j < n and text[j] in " \t\r\n":
+            j += 1
+        m = _RE_CLOSER.match(text, j)
+        if m:
+            i = m.end()
+            continue
+        if j == i:
+            m = _RE_REMNANT_JSON.match(text, i)
+            if m:
+                i = m.end()
+                if i == n and not final:
+                    return i, True
+                continue
+        tail = text[j:]
+        if not final and (j == n or any(c.startswith(tail) for c in _REMNANT_CLOSERS)
+                          or (j == i and set(tail) <= set("\\\"'"))):
+            return i, True
+        return i, False
 
 
 def _detriple_quoted(s: str) -> str:
@@ -386,7 +558,69 @@ def _iter_xml_tool_calls(text: str):
                text[opener.end():closer.start()])
 
 
-def strip_xml_tool_calls(text: str) -> tuple[list[tuple[Optional[str], str]], str]:
+_TC_OPEN = "<tool_call>"
+_TC_CLOSE = "</tool_call>"
+# The white space the JSON call grammar's opt-ws allows around a block's object.
+_GRAMMAR_OPT_WS = 3
+
+
+def _reject_constant(name: str):
+    raise ValueError(name)
+
+
+_GRAMMAR_DECODER = json.JSONDecoder(parse_constant=_reject_constant)
+
+
+def _skip_opt_ws(text: str, i: int) -> int:
+    """*i* past at most ``_GRAMMAR_OPT_WS`` characters of white space."""
+    end = min(len(text), i + _GRAMMAR_OPT_WS)
+    while i < end and text[i] in " \t\n\r":
+        i += 1
+    return i
+
+
+def _grammar_ended_block(text: str):
+    """``(start, end, name, args, body)`` of the last ``<tool_call>`` block of
+    *text* when the text from its first ``<tool_call>`` on is a sequence of
+    blocks exactly as the JSON call grammar (``gbnf.TOOL_CALLS_ONLY``) writes
+    them, and that last block ends the text without its closing tag; else None.
+
+    Each block is ``<tool_call>``, an object of a string ``"name"`` and then an
+    object ``"args"`` or ``"arguments"``, and ``</tool_call>``, with at most three
+    characters of white space around the object and after the tag; only the last
+    block may end after its object. A text any other way is not one the grammar
+    wrote, so its unclosed block keeps the reading of loose text."""
+    i = text.find(_TC_OPEN)
+    if i < 0:
+        return None
+    n = len(text)
+    while True:
+        j = _skip_opt_ws(text, i + len(_TC_OPEN))
+        if j >= n or text[j] != "{":
+            return None
+        try:
+            obj, obj_end = _GRAMMAR_DECODER.raw_decode(text, j)
+        except (ValueError, RecursionError):
+            return None
+        keys = list(obj) if isinstance(obj, dict) else []
+        if keys not in (["name", "args"], ["name", "arguments"]):
+            return None
+        name, args = obj["name"], obj[keys[1]]
+        if not isinstance(name, str) or not isinstance(args, dict):
+            return None
+        k = _skip_opt_ws(text, obj_end)
+        if k == n:
+            return i, n, name, args, text[j:obj_end]
+        if not text.startswith(_TC_CLOSE, k):
+            return None
+        k = _skip_opt_ws(text, k + len(_TC_CLOSE))
+        if not text.startswith(_TC_OPEN, k):
+            return None
+        i = k
+
+
+def strip_xml_tool_calls(text: str, remnants: bool = False
+                         ) -> tuple[list[tuple[Optional[str], str]], str]:
     """Split *text* into its ``<tool_call>`` calls and the text around them.
 
     Returns ``([(name_attr, body), ...], text_without_the_blocks)``. The coder's
@@ -405,7 +639,7 @@ def strip_xml_tool_calls(text: str) -> tuple[list[tuple[Optional[str], str]], st
         calls.append((opener.group("name_attr"),
                       text[opener.end():closer.start()].strip()))
         kept.append(text[pos:opener.start()])
-        pos = closer.end()
+        pos = call_remnant_end(text, closer.end())[0] if remnants else closer.end()
     kept.append(text[pos:])
     return calls, "".join(kept)
 
@@ -634,8 +868,128 @@ def _iter_mistral_calls(text: str):
         pos = max(end, opener.end())
 
 
-def parse_tool_calls(text: str, tool_names: Optional[set] = None) -> list[ToolCall]:
+_RE_INLINE_CODE = re.compile(r"`[^`\n]+`")
+
+
+def _code_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` of every fenced code block of *text* and every inline
+    code span outside them: where a quoted call stands."""
+    fences = [(s, e) for s, e, _lang, _body in _iter_fenced_blocks(text)]
+    spans = list(fences)
+    for m in _RE_INLINE_CODE.finditer(text):
+        if not any(s <= m.start() < e for s, e in fences):
+            spans.append((m.start(), m.end()))
+    return sorted(spans)
+
+
+def _blank_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """*text* with each of the sorted, non-overlapping *spans* replaced by as
+    many spaces. Offsets are unchanged."""
+    parts: list[str] = []
+    pos = 0
+    for start, end in spans:
+        parts.append(text[pos:start])
+        parts.append(" " * (end - start))
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def _native_pass(text: str, tool_names: Optional[set], schemas: Optional[dict],
+                 strict: bool, bare_trigger: bool, cut: bool, outer: list[ToolCall]):
+    """``(native parse, text the other passes read)`` for *text*, which holds a
+    native call opening.
+
+    *outer* is what the other passes read in *text* as it is. A call of those
+    owns its span: a native opening strictly inside it is text of that call.
+    The native calls found are blanked in the text returned, so no other pass
+    sees inside them; so is everything from the opening of a native call that
+    is unfinished or has no valid reading on, but the spans of *outer* there.
+    Offsets are unchanged. Returns ``(native parse, text, broken)``: the text is
+    None when there is nothing to blank (*outer* is then the answer), and
+    *broken* is that opening, else -1."""
+    from localm.inference.tool_formats import parse_native_calls
+    owned = sorted((c.start, c.end) for c in outer if c.end > c.start)
+    found = parse_native_calls(text, tool_names, schemas, strict=strict,
+                               bare_trigger=bare_trigger, cut=cut, skip=owned,
+                               bare_skip=_code_spans(text))
+    broken = found.unfinished_at if found.unfinished_at >= 0 else (
+        found.malformed[0] if found.malformed else -1)
+    if not found.calls and broken < 0:
+        return found, None, -1
+    spans = [(nc.start, nc.end) for nc in found.calls]
+    if broken < (spans[-1][1] if spans else 0):
+        broken = -1
+    if broken >= 0:
+        start = broken
+        for s, e in owned:
+            if s < broken:
+                continue
+            if s > start:
+                spans.append((start, s))
+            start = max(start, e)
+        if start < len(text):
+            spans.append((start, len(text)))
+    return found, _blank_spans(text, spans), broken
+
+
+def parse_tool_calls(text: str, tool_names: Optional[set] = None, *,
+                     schemas: Optional[dict] = None, strict: bool = False,
+                     bare_trigger: bool = False, cut: bool = False,
+                     grammar_closed: bool = False, llama3: bool = False,
+                     kimi: bool = False) -> list[ToolCall]:
     """Extract all tool calls from a model response string.
+
+    With *kimi* (the session writes calls in a Kimi tool-call section, which
+    the engine writes into the reply text as ``<tool_call>`` blocks,
+    ``textnorm``), the calls are read as without it, and then only the
+    ``<tool_call>`` blocks that end the reply, with nothing but white space
+    after and between them, run as they are: that is where the template
+    writes its section. Every other call is lenient and ``always_ask``: one
+    with text after it, one written without its section (a bare call object),
+    one in a fence (also one left open) or another wrapper.
+
+    With *llama3* (the session writes calls in the Llama 3 format), the call
+    that starts the reply as that template writes one
+    (``tool_formats.read_llama3_call``) is read first and owns its text, and
+    every other call is lenient and ``always_ask``, whatever wrapper or fence it
+    stands in: in that format a call is the whole message written as the
+    template writes it, so a call anywhere else, or written another way, is
+    what quoting one looks like. A call object that starts the reply but is
+    not the template's call (other keys, text after it, a name that is not one
+    of *tool_names*), or that the reply's token limit cut right after, owns its
+    text too, and is read as such a call. A
+    call opening at the start of the reply that is unfinished or broken (a
+    special token cut into it, or an object that does not decode) runs
+    nothing: from that opening on, no pass reads a call.
+
+    With *grammar_closed* (the reply was written under the JSON call grammar,
+    ``gbnf.TOOL_CALLS_ONLY``, and was not cut), a last ``<tool_call>`` block
+    that ends the reply without its closing tag, as that grammar allows, is a
+    call like a closed one, when the text from the first ``<tool_call>`` on is
+    exactly what the grammar writes (:func:`_grammar_ended_block`).
+
+    Calls in the model's own native format (``<tool_call>\\n<function=NAME>\\n
+    <parameter=KEY>\\nvalue\\n</parameter>...``, and a bare ``<function=NAME>``
+    block when NAME is one of *tool_names*) are read in every session, by
+    ``tool_formats.parse_native_calls`` with *schemas*, *strict*,
+    *bare_trigger* and *cut* (see there). The call whose opening comes first
+    owns the text inside it: a native opening inside a call the passes below
+    read in the text as it is (such as a JSON string value) is not a call, and
+    the passes below never read inside a native call. From the opening of a
+    native call that is unfinished or has no valid reading on (see
+    :func:`unfinished_call` and :func:`looks_like_tool_attempt`), they read
+    only the calls they read in the text as it is, and each of those is
+    ``lenient``: it may stand inside that call's value, so the model is asked
+    before it runs. A text with no native call is read exactly as by the passes
+    below. A native call carries its native reading in ``ToolCall.native``. A
+    native call written without its ``<tool_call>`` wrapper is ``lenient``
+    and ``always_ask``, as a bare JSON call object is lenient, unless *strict*
+    (the native grammar wrote it) and no code fence or backtick left open
+    before it: such a call is also what quoting one in prose or a string looks
+    like, so the model is asked before it runs. Outside *strict*, one in a
+    code block or inline code is no call at all. The calls read after a broken
+    native call are lenient and ``always_ask`` too.
 
     Recognised unconditionally (the wrapper itself signals intent):
       - ``<tool_call>...</tool_call>`` (with or without a ``name=`` attribute)
@@ -648,6 +1002,10 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None) -> list[ToolCa
       - ```` ```json ```` (or a bare ```` ``` ````) fenced blocks
       - a bare top-level JSON object: ``{"name": "...", "args": {...}}``
 
+    One exception to that name gate, in every session: a call of a tool that
+    does not exist that opens the reply (:func:`invented_opening`) is a call,
+    not lenient, with ``ToolCall.invented`` set.
+
     Passing *tool_names* is how the agent opts into the name-gated formats;
     callers that omit it get only the explicit wrappers. A call recovered via
     one of those two name-gated formats has ``ToolCall.lenient`` set True,
@@ -658,8 +1016,152 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None) -> list[ToolCa
     Prose, a heading, a wrapper tag or a thinking block anywhere in the
     response keeps every name-gated call lenient.
     """
-    calls: list[ToolCall] = []
-    seen_spans: list[tuple[int, int]] = []
+    if llama3:
+        return _with_llama3_call(text, tool_names, schemas=schemas, strict=strict,
+                                 bare_trigger=bare_trigger, cut=cut,
+                                 grammar_closed=grammar_closed)
+    if kimi:
+        calls = parse_tool_calls(text, tool_names, schemas=schemas, strict=strict,
+                                 bare_trigger=bare_trigger, cut=cut,
+                                 grammar_closed=grammar_closed)
+        calls = sorted(calls + _kimi_text_calls(text, tool_names, calls),
+                       key=lambda c: c.start)
+        return _kimi_section_calls(text, calls)
+    from localm.inference.gbnf import NATIVE_OPENER
+    invented = invented_opening(text, tool_names)
+    pre = [invented] if invented is not None else []
+    outer = _parse_passes(text, tool_names, pre, grammar_closed=grammar_closed)
+    if NATIVE_OPENER not in text:
+        return outer
+    native, rest, broken = _native_pass(text, tool_names, schemas, strict, bare_trigger,
+                                        cut, outer)
+    if rest is None:
+        return outer
+    natives = list(pre)
+    for nc in native.calls:
+        ask = not nc.tagged and (not strict or _in_open_code(text, nc.start))
+        natives.append(ToolCall(name=nc.name, args=nc.args, raw=nc.raw, start=nc.start,
+                                end=nc.end, native=nc, lenient=ask, always_ask=ask))
+    calls = _parse_passes(rest, tool_names, natives, grammar_closed=grammar_closed)
+    if broken >= 0:
+        for c in calls:
+            if c.start >= broken:
+                c.lenient = c.always_ask = True
+    return calls
+
+
+_RE_WRAPPED_CALL = re.compile(r"<tool_call>\s*\{")
+# A Kimi call written as plain text, the way the tool catalogue names it:
+# functions.NAME:INDEX and its arguments' object (a leading "<" taken along).
+_RE_KIMI_TEXT_CALL = re.compile(
+    r"(?<![\w.])<?functions\.([A-Za-z0-9_.-]{1,64}):\d{1,8}[ \t]{0,4}(?=\{)")
+_MAX_KIMI_TEXT_CALLS = 8
+
+
+def _kimi_text_calls(text: str, tool_names: Optional[set],
+                     calls: list[ToolCall]) -> list[ToolCall]:
+    """The Kimi calls *text* writes as plain text (``_RE_KIMI_TEXT_CALL``),
+    outside code, reasoning and every one of *calls*, that name one of
+    *tool_names* and carry a JSON object: each lenient and ``always_ask``,
+    as a call written without its section."""
+    if tool_names is None or "functions." not in text:
+        return []
+    owned = [(c.start, c.end) for c in calls]
+    taken = owned + _code_spans(text) + reasoning_spans(text, owned)
+    found: list[ToolCall] = []
+    decoder = json.JSONDecoder()
+    tries = 0
+    for m in _RE_KIMI_TEXT_CALL.finditer(text):
+        if m.group(1) not in tool_names or any(s <= m.start() < e for s, e in taken):
+            continue
+        tries += 1
+        if tries > _MAX_KIMI_TEXT_CALLS:
+            break
+        try:
+            args, end = decoder.raw_decode(text, m.end())
+        except (ValueError, RecursionError):
+            continue
+        if text.startswith(">", end):
+            end += 1
+        found.append(ToolCall(name=m.group(1), args=args, raw=text[m.start():end],
+                              start=m.start(), end=end, lenient=True, always_ask=True))
+        taken.append((m.start(), end))
+    return found
+
+
+def _kimi_section_calls(text: str, calls: list[ToolCall]) -> list[ToolCall]:
+    """*calls*, read in *text*, with every call that is not one of the
+    ``<tool_call>`` blocks ending *text* lenient and ``always_ask``
+    (:func:`parse_tool_calls` with *kimi*)."""
+    section: set[int] = set()
+    tail = len(text)
+    prose = _blank_spans(text, sorted((c.start, c.end) for c in calls if c.end > c.start))
+    for c in sorted(calls, key=lambda c: c.start, reverse=True):
+        if (c.lenient or c.native is not None or c.end > tail or text[c.end:tail].strip()
+                or _RE_WRAPPED_CALL.match(text, c.start) is None
+                or _in_open_code(prose, c.start)):
+            break
+        section.add(id(c))
+        tail = c.start
+    for c in calls:
+        if id(c) not in section and not c.invented:
+            c.lenient = c.always_ask = True
+    return calls
+
+
+def _with_llama3_call(text: str, tool_names: Optional[set], **options) -> list[ToolCall]:
+    """:func:`parse_tool_calls` with *llama3* (see there)."""
+    from localm.inference.tool_formats import read_llama3_call
+    reading = read_llama3_call(text)
+    found: list[ToolCall] = []
+    rest = text
+    if reading.call and (tool_names is None or reading.name in tool_names):
+        cut = bool(options.get("cut"))
+        found.append(ToolCall(name=reading.name, args=dict(reading.args or {}),
+                              raw=text[reading.start:reading.end],
+                              start=reading.start, end=reading.end,
+                              lenient=cut, always_ask=cut))
+        rest = _blank_spans(text, [(reading.start, reading.end)])
+    elif reading.call or reading.other:
+        body = text[reading.body:reading.end]
+        parsed = _try_parse_body(body, None)
+        invented = invented_opening(text, tool_names)
+        if invented is not None:
+            found.append(invented)
+        elif parsed is not None and (tool_names is None or parsed[0] in tool_names):
+            found.append(ToolCall(name=parsed[0], args=parsed[1], raw=body, start=reading.body,
+                                  end=reading.end, lenient=True, always_ask=True,
+                                  beside=_beside_args(body)))
+        rest = _blank_spans(text, [(reading.start, reading.end)])
+    elif reading.start >= 0:
+        rest = _blank_spans(text, [(reading.start, len(text))])
+    calls = parse_tool_calls(rest, tool_names, **options) if rest.strip() else []
+    for c in calls:
+        if not c.invented:
+            c.lenient = c.always_ask = True
+    if reading.other and found:
+        spans = [(c.start, c.end) for c in found + calls]
+        found[0].in_reasoning = any(s <= reading.body < e
+                                    for s, e in reasoning_spans(text, spans))
+    return sorted(found + calls, key=lambda c: c.start)
+
+
+def _in_open_code(text: str, i: int) -> bool:
+    """Whether *i* stands after an opening code fence that no fence closes
+    before it, or after an unmatched backtick on its own line."""
+    if text.count("```", 0, i) % 2:
+        return True
+    line = text.rfind("\n", 0, i) + 1
+    return text.count("`", line, i) % 2 == 1
+
+
+def _parse_passes(text: str, tool_names: Optional[set],
+                  natives: list[ToolCall], *, grammar_closed: bool = False) -> list[ToolCall]:
+    """The calls of *text* read by every pass but the native one, with the
+    already read *natives* holding their spans (see :func:`parse_tool_calls`,
+    also for *grammar_closed*)."""
+    calls: list[ToolCall] = list(natives)
+    seen_spans: list[tuple[int, int]] = [(c.start, c.end) for c in natives]
 
     def _overlaps(start: int, end: int) -> bool:
         return any(s < end and e > start for s, e in seen_spans)
@@ -678,6 +1180,10 @@ def parse_tool_calls(text: str, tool_names: Optional[set] = None) -> list[ToolCa
         parsed = _try_parse_body(body, name_attr)
         if parsed is not None:
             _accept(parsed[0], parsed[1], text[start:end], start, end, body=body)
+    ended = _grammar_ended_block(text) if grammar_closed else None
+    if ended is not None and not _overlaps(ended[0], ended[1]):
+        start, end, name, args, body = ended
+        _accept(name, args, text[start:end], start, end, body=body)
 
     # Name-gated calls (a ```json / bare ``` fence, or a bare object) with
     # whether each body is an exact call object; resolved after pass 4.
@@ -809,9 +1315,15 @@ _MAX_STANDING_SCAN = 1_000_000
 
 
 def _readings_of(text: str) -> list[str]:
-    """*text* as it is and as it reads without line prefixes, string escapes and
-    HTML escapes."""
+    """*text* as it is and as it reads without line prefixes, string escapes,
+    HTML escapes and a model's own call markers (Kimi and harmony call
+    headers written as call objects, ``textnorm.call_headers_as_objects``)."""
     readings = [text]
+    if "<|" in text:
+        from localm.textnorm import call_headers_as_objects
+        objects = call_headers_as_objects(text)
+        if objects != text:
+            readings.append(objects)
     plain = _RE_LINE_PREFIX.sub("", text)
     if plain != text:
         readings.append(plain)
@@ -848,12 +1360,14 @@ def _standing_call(body: str) -> Optional[tuple[str, dict]]:
     return obj["name"], {**beside, **args}
 
 
-def calls_standing_in(text: str, tool_names: set) -> tuple[list[ToolCall], set]:
+def calls_standing_in(text: str, tool_names: set,
+                      schemas: Optional[dict] = None) -> tuple[list[ToolCall], set]:
     """``(calls, unread)``: every call of one of *tool_names* that stands in
     *text*, however it is written there: in every notation
-    :func:`parse_tool_calls` reads, and nested in other JSON, numbered line by
-    line or escaped. *unread* holds the tools named in a part of *text* that was
-    not read to its end: more calls, markers or braces than are looked at."""
+    :func:`parse_tool_calls` reads (with the tools' *schemas*), and nested in
+    other JSON, numbered line by line or escaped. *unread* holds the tools named
+    in a part of *text* that was not read to its end: more calls, markers or
+    braces than are looked at."""
     found: list[ToolCall] = []
     unread: set = set()
     if not isinstance(text, str) or not text or not tool_names:
@@ -869,7 +1383,7 @@ def calls_standing_in(text: str, tool_names: set) -> tuple[list[ToolCall], set]:
             plain = _unescaped(reading)
             unread |= {name for name in tool_names if name in plain}
             continue
-        found += [c for c in parse_tool_calls(reading, tool_names=tool_names)
+        found += [c for c in parse_tool_calls(reading, tool_names=tool_names, schemas=schemas)
                   if c.name in tool_names]
         last_close = reading.rfind("}")
         for m, name in names:
@@ -906,34 +1420,48 @@ def split_response(text: str, calls: list[ToolCall]) -> list[str | ToolCall]:
     """
     parts: list[str | ToolCall] = []
     pos = 0
-    for call in calls:
+    for k, call in enumerate(calls):
         if call.start > pos:
             parts.append(text[pos:call.start])
         parts.append(call)
         pos = call.end
+        # What the model wrote after the call and is still the call's (a second
+        # closing tag, the closing quote and braces of its object) is not text.
+        limit = calls[k + 1].start if k + 1 < len(calls) else len(text)
+        pos = max(pos, min(call_remnant_end(text, pos)[0], limit))
     if pos < len(text):
         parts.append(text[pos:])
     return parts
 
 
-_RE_INVENTED_RESULT = re.compile(r"^[ \t]*<tool_result\b", re.MULTILINE)
+_RE_INVENTED_RESULT = re.compile(r"^[ \t]*<tool_res(?:ult|ponse)\b", re.MULTILINE)
 
 
-def invented_result_at(text: str, tool_names: Optional[set] = None) -> int:
+def invented_result_at(text: str, tool_names: Optional[set] = None, *,
+                       strict: bool = False, bare_trigger: bool = False,
+                       llama3: bool = False, schemas: Optional[dict] = None) -> int:
     """Where *text*, a model's reply, starts to invent the result of a call it
-    makes: the first ``<tool_result`` at the start of a line after at least one
-    recognised call and outside every call; -1 when there is none. Only the
-    harness writes results, so nothing after that point rests on one."""
+    makes: the first ``<tool_result`` (or the Qwen template's
+    ``<tool_response``) at the start of a line after at least one recognised
+    call and outside every call; -1 when there is none. Only the harness writes
+    results, so nothing after that point rests on one. *strict* and
+    *bare_trigger* read native calls as :func:`parse_tool_calls` does: a reply
+    made under the native grammar has nothing outside its calls. *llama3* reads
+    the reply as a Llama 3 session does: a call object that starts the reply
+    owns its text. *schemas* reads typed native values by their JSON, as
+    :func:`parse_tool_calls` does."""
     first = _RE_INVENTED_RESULT.search(text)
     if first is None:
         return -1
-    calls = parse_tool_calls(text, tool_names=tool_names)
+    calls = parse_tool_calls(text, tool_names=tool_names, strict=strict,
+                             bare_trigger=bare_trigger, llama3=llama3, schemas=schemas)
     for m in _RE_INVENTED_RESULT.finditer(text):
         at = m.start()
         if any(c.start <= at < c.end for c in calls):
             continue
         before = [c for c in calls if c.end <= at]
-        if before and not unfinished_call(text[:at], tool_names):
+        if before and not unfinished_call(text[:at], tool_names, llama3=llama3,
+                                          schemas=schemas):
             return at
         if not before:
             continue
@@ -966,15 +1494,71 @@ _RE_CALL_NAME_HEAD = re.compile(r"""(?:(?:#|//)[^\n]*\n\s*)*\{\s*["']name["']\s*
 _MAX_UNFINISHED_SCANS = 32
 
 
-def unfinished_call(text: str, tool_names: Optional[set] = None) -> str:
+def _unfinished_native(text: str, tool_names: Optional[set], cut: bool,
+                       schemas: Optional[dict] = None) -> str:
+    """The name of the native call *text* ends inside of, or "" (see
+    :func:`unfinished_call`)."""
+    from localm.inference.gbnf import NATIVE_OPENER
+    from localm.inference.tool_formats import NativeParse, parse_native_calls
+    if NATIVE_OPENER not in text:
+        return ""
+    ended = text.rstrip().endswith(("</tool_call>", "</function>"))
+    code = _code_spans(text)
+
+    def _name(found: NativeParse) -> str:
+        if found.unfinished:
+            return found.unfinished
+        if found.malformed and not ended:
+            m = _RE_NATIVE_HEAD.match(text, found.malformed[0])
+            return m.group(1) if m else ""
+        return ""
+
+    if not _name(parse_native_calls(text, tool_names, schemas, cut=cut, bare_skip=code)):
+        return ""
+    owned = [(c.start, c.end) for c in _parse_passes(text, tool_names, []) if c.end > c.start]
+    return _name(parse_native_calls(text, tool_names, schemas, cut=cut, skip=owned,
+                                    bare_skip=code))
+
+
+_RE_NATIVE_HEAD = re.compile(r"(?:<tool_call>\s*)?<function=([A-Za-z0-9_.-]{1,64})>")
+
+
+def unfinished_call(text: str, tool_names: Optional[set] = None, *,
+                    cut: bool = False, llama3: bool = False,
+                    schemas: Optional[dict] = None) -> str:
     """The name of the tool whose call *text* ends in the middle of, or "".
 
     That is a call opener (a ``<tool_call>`` tag or a code fence) followed by the start of one JSON object that names a tool
     (one of *tool_names* when given) and whose braces or last string are still
     open at the end of the text. A complete object is not unfinished, whatever
-    follows it, and neither is a body that some closing tag follows."""
+    follows it, and neither is a body that some closing tag follows.
+
+    A native call (``<tool_call>\\n<function=NAME>`` or a bare
+    ``<function=NAME>`` with NAME one of *tool_names*) is unfinished when the
+    text ends inside it: ``tool_formats.parse_native_calls`` reports it
+    ``unfinished``, or reports it ``malformed`` while the text does not end with
+    a closing tag (a ``</tool_call>`` inside the value being written does not
+    make the call complete). With *cut* (the reply was stopped by the token
+    limit), a last native call that text follows is unfinished too
+    (``parse_native_calls`` with ``cut``). A native opening inside a call that
+    :func:`parse_tool_calls` reads in another format, such as a JSON string
+    value, is text of that call, not a call.
+
+    With *llama3*, a Llama 3 call object that starts the reply
+    (``tool_formats.read_llama3_call``) and is still open where the text ends
+    is unfinished too. *schemas* reads typed native values by their JSON, as
+    :func:`parse_tool_calls` does."""
     scans = 0
     text = text or ""
+    if llama3:
+        from localm.inference.tool_formats import read_llama3_call
+        reading = read_llama3_call(text)
+        if reading.unfinished and reading.name and (
+                tool_names is None or reading.name in tool_names):
+            return reading.name
+    native = _unfinished_native(text, tool_names, cut, schemas)
+    if native and (tool_names is None or native in tool_names):
+        return native
     for m in _RE_ANY_OPENER.finditer(text):
         start = m.end()
         while start < len(text) and text[start].isspace():
@@ -1019,13 +1603,15 @@ def _open_at_end(text: str, start: int) -> bool:
     return True
 
 
-def strip_tool_calls(text: str, tool_names: Optional[set] = None) -> tuple[list[ToolCall], str, int]:
+def strip_tool_calls(text: str, tool_names: Optional[set] = None,
+                     schemas: Optional[dict] = None) -> tuple[list[ToolCall], str, int]:
     """Split *text* into every tool call parse_tool_calls recognises (all 5
     shapes) and the prose around them, plus a count of malformed leftovers.
 
     Returns ``(calls, clean_text, malformed_count)``. ``calls`` is exactly what
     :func:`parse_tool_calls` returns, so passing *tool_names* opts into the same
-    name-gated fenced/bare-JSON forms it does; ``clean_text`` is *text* with every
+    name-gated fenced/bare-JSON forms it does, and *schemas* types the values of
+    a native call as it does there; ``clean_text`` is *text* with every
     one of those spans removed via :func:`split_response`.
 
     ``malformed_count`` counts ``<tool_call>...</tool_call>`` blocks whose JSON
@@ -1039,7 +1625,7 @@ def strip_tool_calls(text: str, tool_names: Optional[set] = None) -> tuple[list[
     (``<|tool_call>...``) or a malformed explicit fence is NOT cleaned up here and
     still surfaces raw.
     """
-    calls = parse_tool_calls(text, tool_names=tool_names)
+    calls = parse_tool_calls(text, tool_names=tool_names, schemas=schemas)
     clean = "".join(s for s in split_response(text, calls) if isinstance(s, str))
-    leftover, clean = strip_xml_tool_calls(clean)
+    leftover, clean = strip_xml_tool_calls(clean, remnants=True)
     return calls, clean, len(leftover)

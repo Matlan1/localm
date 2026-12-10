@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import os
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -199,12 +200,29 @@ def install_args(extras_csv: str, root=".") -> list | None:
     return sync_args(e.strip() for e in extras_csv.split(",") if e.strip())
 
 
-# Backend menu order, with each label; a dict maps a platform to its own label.
-BACKENDS: tuple = (
+def detected_amd_family() -> str:
+    """The AMD family of this machine's GPU (a key of
+    ``hwdetect.AMD_ROCM_FAMILIES``), or "" when none is recognised. Runs a
+    hardware detection on every call: an entry point calls it once and passes
+    the result to ``backend_menu`` / ``backend_label``, which never detect."""
+    hw = _hw()
+    return hw.amd_family(hw.detect())
+
+
+def _amd_rocm_label(family: str) -> str:
+    """The amd-rocm label for *family*, or naming every family in
+    ``hwdetect.AMD_ROCM_FAMILIES`` when *family* is not one of them."""
+    return _hw().amd_rocm_label(family)
+
+
+# Backend menu order, with each label; a dict maps a platform to its own label
+# and a function of the AMD family ("" when unknown) computes it.
+BACKENDS: tuple[tuple[str, str | dict[str, str] | Callable[[str], str]], ...] = (
     ("vulkan", "any GPU (AMD/NVIDIA/Intel), no vendor toolkit"),
     ("cuda", "NVIDIA, peak performance (fetches the CUDA runtime for you)"),
-    ("hip", "AMD ROCm/HIP, peak performance (needs the ROCm runtime)"),
-    ("amd-rocm", "AMD RX 6000 (gfx103X), self-contained"),
+    ("hip", {"win32": "AMD ROCm/HIP, peak performance (fetches the ROCm libraries for you)",
+             "": "AMD ROCm/HIP, peak performance (needs the ROCm runtime)"}),
+    ("amd-rocm", _amd_rocm_label),
     ("sycl", {"win32": "Intel GPU (incl. integrated), often faster than Vulkan, self-contained",
               "": "Intel GPU (incl. integrated), often faster than Vulkan "
                   "(needs a system oneAPI install)"}),
@@ -222,12 +240,15 @@ def _hw():
     return hwdetect
 
 
-def backend_label(key: str, plat: str | None = None) -> str:
-    """The menu label of backend *key* on *plat* (default: this machine).
-    Raises KeyError for an unknown key."""
+def backend_label(key: str, plat: str | None = None, family: str = "") -> str:
+    """The menu label of backend *key* on *plat* (default: this machine);
+    *family* is the detected AMD family for the amd-rocm label. Never detects
+    hardware. Raises KeyError for an unknown key."""
     if key == OWN:
         return OWN_LABEL
     label = dict(BACKENDS)[key]
+    if callable(label):
+        return label(family)
     if isinstance(label, dict):
         plat = plat if plat is not None else _hw().platform_key()
         return label.get(plat, label[""])
@@ -242,16 +263,16 @@ def offered_backends(plat: str | None = None, arch: str | None = None) -> list:
 
 
 def backend_menu(recommended: str, plat: str | None = None,
-                 arch: str | None = None) -> list:
+                 arch: str | None = None, family: str = "") -> list:
     """The backend menu as ``(number, key, label)`` rows: 1 is *recommended*,
     then every offered backend in BACKENDS order (the twin of 1 marked), then
     ``own``. Numbers are consecutive strings starting at ``"1"``."""
-    rec_label = (backend_label(recommended, plat)
+    rec_label = (backend_label(recommended, plat, family)
                  if recommended in dict(BACKENDS) else recommended)
     rows = [("1", recommended, f"{recommended} - {rec_label}   {RECOMMENDED_SUFFIX}")]
     for key in offered_backends(plat, arch):
         same = f"   {SAME_SUFFIX}" if key == recommended else ""
-        rows.append((str(len(rows) + 1), key, f"{key} - {backend_label(key, plat)}{same}"))
+        rows.append((str(len(rows) + 1), key, f"{key} - {backend_label(key, plat, family)}{same}"))
     rows.append((str(len(rows) + 1), OWN, OWN_LABEL))
     return rows
 
@@ -356,7 +377,7 @@ def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     cmd = args[0] if args else ""
     if cmd == "backend-menu" and len(args) == 2:
-        for row in backend_menu(args[1]):
+        for row in backend_menu(args[1], family=detected_amd_family()):
             print("\t".join(row))
         return 0
     if cmd == "backend-hint" and len(args) == 1:

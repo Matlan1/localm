@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._setup_bat import ask_routine
+
 ROOT = Path(__file__).resolve().parents[1]
 BAT = (ROOT / "setup.bat").read_text(encoding="utf-8")
 
@@ -94,6 +96,7 @@ def _run(tmp_path: Path, body: str, stdin: str = "\n", env: dict[str, str] | Non
         + body
         + "\nexit /b 0\n"
         ":flush\nexit /b 0\n"
+        + ask_routine(BAT.replace("\r\n", "\n")) + "\n"
         + _between(":check_pick\n", ":uv_portable_missing")
     )
     (tmp_path / "stmp").mkdir(exist_ok=True)
@@ -185,7 +188,7 @@ def test_the_real_spec_menu_parses(tmp_path):
     from localm import setup_spec
 
     _venv_python(tmp_path)
-    rows = setup_spec.backend_menu("vulkan")
+    rows = setup_spec.backend_menu("vulkan", family=setup_spec.detected_amd_family())
     last = rows[-1]
     body = 'set "REC=vulkan"\n' + _between(MENU_START, MENU_END) + "\necho BACKEND=!BACKEND!\n"
     out = _run(tmp_path, body, stdin=last[0] + "\n", env={"PYTHONPATH": str(ROOT)})

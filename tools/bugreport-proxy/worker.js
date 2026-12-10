@@ -388,10 +388,10 @@ function nextUpdateNote(tag) {
 // (trimmed), or null when there is none or it cannot be read.
 async function releaseMeta(env, rel, sigPatterns) {
   const assets = (rel.assets || []).map((a) => ({ id: a.id, name: a.name, size: a.size }));
-  // Prefer a .zip asset (the build); else the first asset; else none.
-  const asset = assets.find((a) => /\.zip$/i.test(a.name)) || assets[0] || null;
+  // The build (buildAsset); else the first asset; else none.
+  const asset = buildAsset(assets, rel.tag_name) || assets[0] || null;
   let signature = null;
-  const sigAsset = signatureAsset(assets, sigPatterns);
+  const sigAsset = signatureAsset(assets, sigPatterns, asset);
   if (sigAsset) {
     const txt = await fetchAssetText(env, sigAsset.id);
     if (txt != null) signature = txt.trim();
@@ -403,8 +403,23 @@ async function releaseMeta(env, rel, sigPatterns) {
   };
 }
 
-function signatureAsset(assets, sigPatterns) {
+// The build of a release among its *assets*: localm-<version>.zip for the tag, else
+// any localm-*.zip, else the first .zip; null when there is no .zip. Other zips a
+// release carries (a fix for an older version) are never taken for the build.
+function buildAsset(assets, tag) {
+  const zips = assets.filter((a) => /\.zip$/i.test(a.name));
+  const version = String(tag || "").replace(/^v/i, "");
+  return zips.find((a) => a.name.toLowerCase() === `localm-${version}.zip`.toLowerCase())
+    || zips.find((a) => /^localm-[^/]*\.zip$/i.test(a.name)) || zips[0] || null;
+}
+
+// The signature asset for *build*: for each of *sigPatterns* in order, an asset
+// named after the build (<build name> + suffix) first, else any asset the pattern
+// matches; null when none matches.
+function signatureAsset(assets, sigPatterns, build = null) {
   for (const re of sigPatterns) {
+    const own = build && assets.find((a) => re.test(a.name) && a.name.startsWith(build.name));
+    if (own) return own;
     const hit = assets.find((a) => re.test(a.name));
     if (hit) return hit;
   }
@@ -429,12 +444,12 @@ async function listAppReleases(request, env, url) {
   if (all === undefined) return json({ error: "release lookup failed", status: 502 }, 502);
   const releases = all.map((rel) => {
     const assets = (rel.assets || []).map((a) => ({ id: a.id, name: a.name, size: a.size }));
-    const asset = assets.find((a) => /\.zip$/i.test(a.name)) || null;
+    const asset = buildAsset(assets, rel.tag_name);
     return {
       version: rel.tag_name, name: rel.name, published_at: rel.published_at,
       prerelease: rel.prerelease === true,
       notes: String(rel.body || "").slice(0, 500),
-      asset, signed: signatureAsset(assets, SELECT_SIG_PATTERNS) !== null,
+      asset, signed: signatureAsset(assets, SELECT_SIG_PATTERNS, asset) !== null,
     };
   });
   return json({ ok: true, releases });

@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Callable, Optional, TypeGuard
 
 from localm.bugreport.logs import _recent_hang_traces, _recent_log_tail_result
-from localm.bugreport.assembly import FEEDBACK_KINDS, build_feedback, build_report, report_title
+from localm.bugreport.assembly import (
+    FEEDBACK_KINDS, build_feedback, build_feedback_edit, build_report, report_title,
+)
 import localm.bugreport as _br
 
 
@@ -88,6 +90,16 @@ def read_saved_report(filename: object) -> str:
     writes it. Raises ValueError for anything else (a non-string, a path, a
     separator, a different extension) and OSError when the file cannot be read or is not
     valid UTF-8."""
+    path = _saved_report_path(filename)
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise OSError(f"{filename} is not valid UTF-8") from e
+
+
+def _saved_report_path(filename: object) -> Path:
+    """The path of the saved report *filename* in ``<data dir>/bug-reports``.
+    Raises ValueError for anything but a bare ``<kind>-<stamp>.md`` name."""
     if not _is_saved_report_name(filename):
         raise ValueError("not a saved bug-report file name")
     from localm.config import home_dir
@@ -95,10 +107,37 @@ def read_saved_report(filename: object) -> str:
     path = (base / filename).resolve()
     if path.parent != base:
         raise ValueError("not a saved bug-report file name")
+    return path
+
+
+def remove_feedback_draft(filename: object, sha256: object, kind: str) -> Optional[str]:
+    """Delete the saved feedback or suggestion draft *filename* of *kind* whose text
+    has the digest *sha256*, the draft an edited text replaces. Returns None when
+    the file is gone, else the reason it was left in place: not a draft of *kind*,
+    its text is not the one with that digest, or it could not be read or deleted."""
+    if kind not in FEEDBACK_KINDS or not isinstance(sha256, str):
+        return "it is not a feedback draft"
     try:
-        return path.read_text(encoding="utf-8")
-    except UnicodeDecodeError as e:
-        raise OSError(f"{filename} is not valid UTF-8") from e
+        path = _saved_report_path(filename)
+    except ValueError:
+        return "it is not a feedback draft"
+    if saved_report_kind(filename) != kind:
+        return f"it is not a {kind} draft"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as e:
+        return f"it could not be read: {e}"
+    if report_digest(text) != sha256.strip().lower():
+        return "it changed after it was shown"
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        return f"it could not be deleted: {e}"
+    return None
 
 
 def report_digest(text: str) -> str:
@@ -224,17 +263,20 @@ def saved_report_kind(filename: object) -> str:
 
 
 def save_feedback(text: str, kind: str, *,
-                  scrub: Optional[Callable[[str], str]] = None) -> Optional[Path]:
+                  scrub: Optional[Callable[[str], str]] = None,
+                  edited: bool = False) -> Optional[Path]:
     """Save feedback or a suggestion (*kind*, one of ``FEEDBACK_KINDS``) as
     ``<kind>-<stamp>.md`` beside the bug reports and return its path (None on a
-    write failure). *scrub*, when given, is applied to the text before the report
-    is built and to the whole report before it is saved. Raises ValueError for any
-    other *kind*."""
+    write failure). *text* is the person's own text, rendered by
+    ``build_feedback``; with *edited*, it is the whole text they edited on
+    review, rendered by ``build_feedback_edit``. *scrub*, when given, is applied
+    to the text before the report is built and to the whole report before it is
+    saved. Raises ValueError for any other *kind*."""
     if kind not in FEEDBACK_KINDS:
         raise ValueError(f"not a feedback kind: {kind!r}")
     if scrub is not None:
         text = scrub(text or "")
-    report = build_feedback(text)
+    report = build_feedback_edit(text) if edited else build_feedback(text)
     if scrub is not None:
         report = scrub(report)
     return _br.save_report(report, kind=kind)
