@@ -217,6 +217,8 @@ def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch
     anything is copied, and the downgrade is refused with the reason."""
     from localm import storekit
     home, _inst = env
+    if sys.platform == "win32":
+        _icacls(home / "config.json", "/grant", "*S-1-1-0:R")
     (home / "auth.json").write_text("[]", encoding="utf-8")
     assert storekit.restrict_file_perms(home / "auth.json") is True
     seen = []
