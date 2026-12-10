@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Pending lessons: the input of a coder lesson still being distilled, kept on disk
+until the lesson is stored.
+
+A background reflection writes its input here when a session closes and deletes it
+once the lesson is stored. A process that ends first (a client that kills the MCP
+server, a crash, a stop that skips the lesson) leaves the file, and the next coder
+agent of any later process distils it (:func:`start_recovery`), once each, at most
+:data:`MAX_ATTEMPTS` times. Files live under ``<home>/coder/pending_lessons``, like
+the episodes they become."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+from pathlib import Path
+from typing import Callable, Optional
+
+from localm.storekit import atomic_write
+
+from .episodes import (EpisodeStore, ReflectionAbandoned, _store_lock,
+                       reflect_and_store)
+
+#: Times a pending lesson is handed to the model before it is set aside.
+MAX_ATTEMPTS = 3
+
+#: Longest stored task, diff and error text: the caps the reflection prompt applies.
+_MAX_TASK = 1000
+_MAX_DIFF = 6000
+_MAX_ERRORS = 2000
+
+_SUFFIX = ".json"
+_BAD_SUFFIX = ".bad"
+_CLAIM_SUFFIX = ".claim"
+_VERSION = 1
+_REQUIRED = {"task": str, "diff": str, "outcome": str, "files": list,
+             "turns": int, "errors": str, "cwd": str, "ts": (int, float),
+             "attempts": int}
+
+
+def pending_root() -> Path:
+    """The pending-lessons data dir, resolved at call time."""
+    from localm.config import home_dir
+    return (home_dir() / "coder" / "pending_lessons").resolve()
+
+
+def write(*, cwd: Path, task: str, diff: str, outcome: str, files: list,
+          turns: int, errors: str, ts: float,
+          root: Optional[Path] = None) -> Optional[Path]:
+    """Write one pending lesson atomically, under the store lock of its project's
+    episode log, and return its path; None (logged at WARNING) when it cannot be
+    written. The text is cut to the lengths the reflection prompt uses."""
+    base = Path(root) if root is not None else pending_root()
+    record = {"version": _VERSION, "task": (task or "")[:_MAX_TASK],
+              "diff": (diff or "")[:_MAX_DIFF], "outcome": outcome,
+              "files": [str(f) for f in (files or [])], "turns": int(turns or 0),
+              "errors": (errors or "")[:_MAX_ERRORS], "cwd": str(cwd),
+              "ts": float(ts), "attempts": 0}
+    path = base / f"{int(ts * 1000):013d}-{uuid.uuid4().hex[:12]}{_SUFFIX}"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        with _store_lock(EpisodeStore(Path(cwd), root=base).path):
+            atomic_write(path, json.dumps(record))
+    except OSError as e:
+        from localm.debuglog import logger
+        logger.warning("episodic memory: the input of a lesson could not be kept "
+                       "for a later start (%s); the lesson is lost if this process "
+                       "ends before it is written", e)
+        return None
+    return path
+
+
+def discard(path: Optional[Path]) -> None:
+    """Delete the pending lesson at *path* (None and a missing file are fine)."""
+    if path is None:
+        return
+    try:
+        Path(path).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        from localm.debuglog import logger
+        logger.warning("episodic memory: the stored lesson's pending file %s could "
+                       "not be deleted (%s); it is distilled again at the next "
+                       "start", Path(path).name, e)
+
+
+def _read(path: Path) -> dict:
+    """The record in *path*. Raises ValueError when it is unreadable or not a
+    pending lesson."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(f"cannot be read ({type(e).__name__})") from e
+    if not isinstance(data, dict):
+        raise ValueError("is not a JSON object")
+    for key, kind in _REQUIRED.items():
+        if key not in data or isinstance(data[key], bool) or not isinstance(
+                data[key], kind):
+            raise ValueError(f"has no valid {key!r}")
+    return data
+
+
+def _set_aside(path: Path, reason: str) -> None:
+    from localm.debuglog import logger
+    target = path.with_name(path.name + _BAD_SUFFIX)
+    try:
+        os.replace(path, target)
+        logger.warning("episodic memory: the pending lesson %s %s; it is set "
+                       "aside as %s and no lesson is written from it", path.name,
+                       reason, target.name)
+    except OSError as e:
+        logger.warning("episodic memory: the pending lesson %s %s and could not be "
+                       "set aside (%s); it is skipped", path.name, reason, e)
+
+
+def _claim(path: Path) -> Optional[Path]:
+    """Take the claim on *path* for this process: a ``.claim`` file holding this
+    pid, created exclusively. A claim of a process that is gone is taken over.
+    None when a live process holds it."""
+    from localm.procid import pid_alive
+    claim = path.with_name(path.name + _CLAIM_SUFFIX)
+    for _ in range(2):
+        try:
+            fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                holder = int(claim.read_text(encoding="utf-8").strip() or 0)
+            except (OSError, ValueError):
+                holder = 0
+            if holder and pid_alive(holder):
+                return None
+            try:
+                claim.unlink()
+            except OSError:
+                return None
+            continue
+        except OSError:
+            return None
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+        return claim
+    return None
+
+
+def recover(complete: Callable[[str], str], *, root: Optional[Path] = None,
+            store_root: Optional[Path] = None,
+            abandoned: Optional[threading.Event] = None) -> int:
+    """Distil every pending lesson found, oldest first, with *complete* (the
+    model call of ``episodes.reflect_and_store``), and delete each one whose
+    lesson is settled. Returns how many were settled.
+
+    Each file is handled once per call. A file that is unreadable or not a
+    pending lesson, or that has already been handed to the model
+    :data:`MAX_ATTEMPTS` times, is renamed with a ``.bad`` suffix and logged at
+    WARNING. A file whose model call failed stays for the next start, its attempt
+    counted. A file a live process is distilling is left alone. Stops at the first
+    sign that *abandoned* is set. Never raises."""
+    from localm.debuglog import logger
+    base = Path(root) if root is not None else pending_root()
+    settled = 0
+    try:
+        files = sorted(p for p in base.glob(f"*{_SUFFIX}") if p.is_file())
+    except OSError as e:
+        logger.warning("episodic memory: the pending lessons could not be listed "
+                       "(%s)", e)
+        return 0
+    for path in files:
+        if abandoned is not None and abandoned.is_set():
+            break
+        try:
+            claim = _claim(path)
+            if claim is None:
+                continue
+            try:
+                settled += _recover_one(path, complete, store_root, abandoned)
+            finally:
+                try:
+                    claim.unlink()
+                except OSError:
+                    pass
+        except Exception as e:
+            logger.warning("episodic memory: the pending lesson %s could not be "
+                           "distilled (%s); it stays for the next start", path.name, e)
+    return settled
+
+
+def _recover_one(path: Path, complete: Callable[[str], str],
+                 store_root: Optional[Path],
+                 abandoned: Optional[threading.Event]) -> int:
+    """Distil the pending lesson at *path*, whose claim this process holds.
+    Returns 1 when it is settled, else 0."""
+    from localm.debuglog import logger
+    if not path.exists():
+        return 0
+    try:
+        data = _read(path)
+    except ValueError as e:
+        _set_aside(path, f"is unusable: it {e}")
+        return 0
+    if data["attempts"] >= MAX_ATTEMPTS:
+        _set_aside(path, f"was handed to the model {data['attempts']} times without "
+                         "a stored lesson")
+        return 0
+    data["attempts"] += 1
+    atomic_write(path, json.dumps(data))
+    store = EpisodeStore(Path(data["cwd"]), root=store_root)
+    failed: list = []
+
+    def _watched(prompt: str) -> str:
+        try:
+            return complete(prompt)
+        except ReflectionAbandoned:
+            raise
+        except Exception as e:
+            failed.append(e)
+            raise
+
+    try:
+        reflect_and_store(store, task=data["task"], diff=data["diff"],
+                          outcome=data["outcome"], files=data["files"],
+                          turns=data["turns"], errors=data["errors"],
+                          complete=_watched, ts=data["ts"])
+    except ReflectionAbandoned:
+        logger.info("episodic memory: the pending lesson %s was not finished; the "
+                    "process is stopping, so it stays for the next start", path.name)
+        return 0
+    if failed:
+        logger.info("episodic memory: the model call for the pending lesson %s "
+                    "failed (%s); it stays for the next start", path.name, failed[0])
+        return 0
+    discard(path)
+    return 1
+
+
+_recovery_lock = threading.Lock()
+_recovery_started = False
+
+
+def start_recovery(complete: Callable[[str], str],
+                   abandoned: threading.Event) -> Optional[threading.Thread]:
+    """Distil the pending lessons on a daemon thread, the first time this is
+    called in the process; None on every later call or when none is pending.
+    *complete* is the model call, *abandoned* ends the work when the process
+    stops. The caller registers the thread so a stop can wait for it."""
+    global _recovery_started
+    with _recovery_lock:
+        if _recovery_started:
+            return None
+        _recovery_started = True
+    try:
+        if not any(pending_root().glob(f"*{_SUFFIX}")):
+            return None
+    except OSError:
+        return None
+    thread = threading.Thread(
+        target=lambda: recover(complete, abandoned=abandoned),
+        name="coder-pending-lessons", daemon=True)
+    return thread
