@@ -29,7 +29,7 @@ def _s(text: str) -> bytes:
     return struct.pack("<Q", len(raw)) + raw
 
 
-def _build(path, tensors, align=32, extra_alignment_key=False, data_tail=b""):
+def _build(path, tensors, align=32, extra_alignment_key=False, pad_last=True):
     """Write a GGUF v3 file; *tensors* is a list of (name, type, nbytes). Returns
     {name: data bytes}."""
     kvs = _s("general.architecture") + struct.pack("<I", 8) + _s("llama")
@@ -44,12 +44,13 @@ def _build(path, tensors, align=32, extra_alignment_key=False, data_tail=b""):
         infos += (_s(name) + struct.pack("<I", 1) + struct.pack("<Q", nbytes)
                   + struct.pack("<I", ttype) + struct.pack("<Q", off))
         padded = _pad(nbytes, align)
-        data += blob + b"\x00" * (padded - nbytes)
+        last = i == len(tensors) - 1
+        data += blob + (b"" if last and not pad_last else b"\x00" * (padded - nbytes))
         off += padded
     head = (b"GGUF" + struct.pack("<I", 3) + struct.pack("<QQ", len(tensors), count)
             + kvs + infos)
     head += b"\x00" * (-len(head) % align)
-    path.write_bytes(head + data + data_tail)
+    path.write_bytes(head + data)
     return blobs
 
 
@@ -95,10 +96,13 @@ def test_only_weights_that_need_a_scale_and_lack_one_are_listed(tmp_path):
     assert repair.weights_missing_scale(src) == ["blk.0.ffn_down.weight", "blk.1.attn_q.weight"]
 
 
-@pytest.mark.parametrize("align,declared", [(32, False), (64, True), (4096, True)])
-def test_the_repaired_copy_keeps_every_tensor_and_adds_unit_scales(tmp_path, align, declared):
+@pytest.mark.parametrize("align,declared,pad_last", [
+    (32, False, True), (64, True, True), (4096, True, True), (64, True, False)])
+def test_the_repaired_copy_keeps_every_tensor_and_adds_unit_scales(
+        tmp_path, align, declared, pad_last):
     src = tmp_path / "m.gguf"
-    blobs = _build(src, _TENSORS, align=align, extra_alignment_key=declared)
+    blobs = _build(src, _TENSORS, align=align, extra_alignment_key=declared,
+                   pad_last=pad_last)
     dst = tmp_path / "fixed.gguf"
     before = _sha(src)
 
