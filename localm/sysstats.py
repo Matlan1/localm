@@ -243,7 +243,10 @@ def commit_charge() -> tuple[int | None, int | None]:
 def _windows_page_file_bytes() -> int | None:
     """The summed current size in bytes of every page file Windows has
     configured (``NtQuerySystemInformation`` with ``SystemPageFileInformation``;
-    0 with none), or None when the query fails (logged at debug)."""
+    0 with none), or None off Windows or when the query fails (logged at
+    debug)."""
+    if sys.platform != "win32":
+        return None
     import ctypes
     from ctypes import wintypes
 
@@ -263,6 +266,9 @@ def _windows_page_file_bytes() -> int | None:
     ntdll.NtQuerySystemInformation.argtypes = [ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
                                                ctypes.POINTER(wintypes.ULONG)]
     size = 4096
+    buf = ctypes.create_string_buffer(size)
+    returned = wintypes.ULONG(0)
+    status = status_info_length_mismatch
     for _ in range(8):
         buf = ctypes.create_string_buffer(size)
         returned = wintypes.ULONG(0)
@@ -287,7 +293,9 @@ def _windows_page_file_bytes() -> int | None:
 
 
 def _windows_page_size() -> int:
-    """The system page size in bytes (``GetSystemInfo``)."""
+    """The system page size in bytes (``GetSystemInfo``); 4096 off Windows."""
+    if sys.platform != "win32":
+        return 4096
     import ctypes
     from ctypes import wintypes
 

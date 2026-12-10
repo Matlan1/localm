@@ -632,7 +632,8 @@ def _last_error() -> int:
     """``ctypes.get_last_error()``, 0 when it cannot be read."""
     try:
         import ctypes
-        return int(ctypes.get_last_error())
+        get_last_error = getattr(ctypes, "get_last_error", None)
+        return int(get_last_error()) if get_last_error else 0
     except Exception:
         return 0
 

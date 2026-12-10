@@ -1097,7 +1097,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if gpu_layers != 0 and cfg.get("gguf_unpin_host_weights") is True:
             params["no_host"] = True
         elif gpu_layers != 0 and mmap_decision.use_mmap is False:
-            pin_plan = self._pin_plan(mmap_decision.host_bytes, params["n_cpu_moe"] or 0)
+            pin_plan = self._pin_plan(mmap_decision.host_bytes, self._load_n_cpu_moe())
             if pin_plan is not None:
                 from localm.debuglog import logger as _dbg
                 from .llamacpp._sizing import describe_pin_plan
