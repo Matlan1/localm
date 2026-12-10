@@ -30,6 +30,10 @@ class _CollectionResync:
             """Provided by ``_CollectionFiles`` (files.py)."""
             ...
 
+        def roots(self) -> list:
+            """Provided by ``_CollectionIntrospection`` (introspect.py)."""
+            ...
+
         def _prepare_model_reads(self, paths: list, *, describe_image_fn=None,
                                  transcribe_audio_fn=None,
                                  on_progress: Optional[ProgressFn] = None,
