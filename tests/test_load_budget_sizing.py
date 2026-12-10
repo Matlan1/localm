@@ -508,6 +508,18 @@ def test_no_gpu_name_keeps_nothing(tmp_path, monkeypatch):
     assert not path.exists()
 
 
+def test_the_unnamed_gpu_latch_is_set_by_a_say_1():
+    from localm.inference.backends import gguf
+    assert gguf._no_adapter_said is False
+    gguf._say_no_adapter_name(None)
+    assert gguf._no_adapter_said is True
+
+
+def test_the_unnamed_gpu_latch_starts_unsaid_in_the_next_test_2():
+    from localm.inference.backends import gguf
+    assert gguf._no_adapter_said is False
+
+
 def test_an_unnamed_gpu_is_said_once_at_info(tmp_path, monkeypatch, caplog):
     from localm.inference.backends import gguf
     _gpu(monkeypatch, tmp_path, name=None)

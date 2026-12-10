@@ -903,10 +903,16 @@ def _no_adapter_vram_budget(monkeypatch):
     """Load sizing lowers free VRAM to the adapter's Windows video memory
     budget (``gpu_usage.adapter_vram_budget``) and keeps learned margins per
     adapter name (``gpu_usage.adapter_name``); tests see neither unless they
-    set them, whatever GPU the machine running them has."""
+    set them, whatever GPU the machine running them has. The once-per-process
+    "GPU could not be named" line (``gguf._no_adapter_said``) starts unsaid in
+    every test, so it never depends on which test ran first."""
+    import sys
     from localm import gpu_usage
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: None)
     monkeypatch.setattr(gpu_usage, "adapter_name", lambda total=None: None)
+    gguf = sys.modules.get("localm.inference.backends.gguf")
+    if gguf is not None:
+        monkeypatch.setattr(gguf, "_no_adapter_said", False)
 
 
 @pytest.fixture(autouse=True)
