@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm.storekit import atomic_write
+from localm.storekit import atomic_write, lock_create_refusal_is_transient
 
 from .episodes import (EpisodeStore, ReflectionAbandoned, _store_lock,
                        reflect_and_store)
@@ -92,7 +92,7 @@ def _read(path: Path) -> dict:
     pending lesson."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         raise ValueError(f"cannot be read ({type(e).__name__})") from e
     if not isinstance(data, dict):
         raise ValueError("is not a JSON object")
@@ -116,6 +116,14 @@ def _set_aside(path: Path, reason: str) -> None:
                        "set aside (%s); it is skipped", path.name, reason, e)
 
 
+def _claim_refused(claim: Path, error: OSError) -> None:
+    """Log that the claim file *claim* could not be created; the lesson is left
+    for the next start."""
+    from localm.debuglog import logger
+    logger.warning("episodic memory: the claim %s could not be created (%s); that "
+                   "pending lesson is left for the next start", claim.name, error)
+
+
 def _claim(path: Path) -> Optional[Path]:
     """Take the claim on *path* for this process: a ``.claim`` file holding this
     pid, created exclusively. A claim of a process that is gone is taken over.
@@ -137,7 +145,12 @@ def _claim(path: Path) -> Optional[Path]:
             except OSError:
                 return None
             continue
-        except OSError:
+        except PermissionError as e:
+            if not lock_create_refusal_is_transient(e):
+                _claim_refused(claim, e)
+            return None
+        except OSError as e:
+            _claim_refused(claim, e)
             return None
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(str(os.getpid()))
