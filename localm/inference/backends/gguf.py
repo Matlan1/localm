@@ -1946,12 +1946,17 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             # one line; the traceback goes to the debug log only.
             summary = (str(failure).splitlines() or [""])[0]
             stalled = summary.startswith("Generation stalled")
+            from localm.vram import PROCESS_ENDING
+            from .llamacpp._slots import UNLOADED_MESSAGE
             if isinstance(failure, WorkerDiedError):
                 _dbg.debug("worker failure during generation - dropping model "
                            "instance: %s", summary)
             elif stalled:
                 _dbg.warning("reply stopped by the stall limit - dropping model "
                              "instance: %s", summary)
+            elif summary == UNLOADED_MESSAGE and PROCESS_ENDING.is_set():
+                _dbg.info("generation ended by the shutdown unloading the model: "
+                          "%s", summary)
             else:
                 _dbg.error("worker failure during generation - dropping model "
                            "instance: %s", summary)

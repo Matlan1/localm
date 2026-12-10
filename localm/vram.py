@@ -1043,8 +1043,10 @@ _handover_jobs = 0
 #: Set while this process stops or restarts (``localm.media.held.end_private_runs``).
 MEDIA_CLOSING = threading.Event()
 
-#: Set by ``http_server._do_shutdown`` before its teardown and never cleared
-#: while the process lives: the process is ending, so no model load may start.
+#: Set by ``http_server._do_shutdown`` and by the MCP stdio server's shutdown
+#: before they unload the models, and never cleared while the process lives: the
+#: process is ending, so no model load may start and a generation cut by the
+#: unload is the stop, not a worker failure.
 PROCESS_ENDING = threading.Event()
 _handover_reloading = False
 _handover_deferred: Optional[tuple] = None

@@ -805,6 +805,9 @@ class Agent(
             except Exception:
                 self._episode_store = None
                 self._episodic = False
+        if (self._episodic and self._episode_store is not None
+                and self.mode != SessionMode.PRIVACY):
+            self._start_pending_lessons()
 
     def _init_provenance(self) -> None:
         # Provenance tagging: re-frame results from untrusted (network / MCP)
