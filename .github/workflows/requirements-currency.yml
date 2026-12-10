@@ -2,15 +2,18 @@ name: requirements currency
 
 # WHAT THIS FILE DOES
 #
-#   committed-sets   runs scripts/check_ci_requirements.py: regenerates
-#                    .github/requirements/torch-cpu.txt and mutmut.txt with the
+#   committed-sets   runs scripts/check_ci_requirements.py: regenerates the four
+#                    sets in .github/requirements/ with the
 #                    commands in .github/requirements/README.md and FAILS when a
 #                    regenerated file differs from the committed one, or when the
 #                    OSV database (which includes the GitHub advisory database)
 #                    lists an advisory against any pinned version.
 #
 # Runs on pushes to master that touch the sets, their inputs or this check, on a
-# weekly cron, and on workflow_dispatch. Never on pull_request. Reads only: no
+# weekly cron, and on workflow_dispatch. On a pull_request that changes a set, the
+# check or this workflow it runs the drift comparison only (no advisory lookup, so
+# an advisory published against an unrelated pin cannot turn an unrelated PR red):
+# a PR that edits a set must leave it equal to a fresh regeneration. Reads only: no
 # write permission, nothing opened or merged. A red run reaches the merge actor
 # through the workflow-failure notification and the commit's red status.
 #
@@ -18,6 +21,11 @@ name: requirements currency
 # warning annotation and a green step, never a pass claim and never a red.
 
 on:
+  pull_request:
+    paths:
+      - ".github/requirements/**"
+      - "scripts/check_ci_requirements.py"
+      - ".github/workflows/requirements-currency.yml"
   push:
     branches: [master]
     paths:
@@ -55,9 +63,15 @@ jobs:
 
       - name: Compare the committed sets with a fresh regeneration and the advisory database
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          only=()
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            only=(--only drift)
+          fi
           set +e
-          python scripts/check_ci_requirements.py
+          python scripts/check_ci_requirements.py "${only[@]}"
           rc=$?
           set -e
           if [ "$rc" = "2" ]; then

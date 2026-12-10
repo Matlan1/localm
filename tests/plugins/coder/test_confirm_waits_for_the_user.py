@@ -176,3 +176,58 @@ def test_a_sub_agent_card_asked_after_its_run_was_stopped_does_not_wait(
         t.join(5.0)
         assert not t.is_alive(), "a sub-agent card asked after the stop waits for an answer"
         assert box["approved"] is False
+
+
+def test_a_turn_limit_card_asked_after_a_stop_does_not_wait(
+        tmp_path, monkeypatch, default_config):
+    from localm.plugins.coder.turn_limit import STOP
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+        s.stop()
+        t, box = _ask_turns_in_thread(s)
+        t.join(5.0)
+        assert not t.is_alive(), "a turn-limit card asked after the stop waits"
+        assert box["answer"] == STOP
+
+
+def _stop_just_before_the_card_is_registered(s, monkeypatch):
+    """Stop the session at the exact point the asking thread has decided to ask
+    and has not yet put its card where stop() finds it."""
+    register = s._register_pending
+    fired: list = []
+
+    def late(pending):
+        fired.append(pending.id)
+        s.stop()
+        register(pending)
+
+    monkeypatch.setattr(s, "_register_pending", late)
+    return fired
+
+
+def test_a_stop_just_before_the_confirmation_card_is_registered_ends_the_wait(
+        tmp_path, monkeypatch, default_config):
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+        fired = _stop_just_before_the_card_is_registered(s, monkeypatch)
+        t, box = _ask_in_thread(s)
+        t.join(5.0)
+        assert fired, "the stop was not injected"
+        assert not t.is_alive(), "the card registered after the stop waits for an answer"
+        assert box["approved"] is False
+
+
+def test_a_stop_just_before_the_turn_limit_card_is_registered_ends_the_wait(
+        tmp_path, monkeypatch, default_config):
+    from localm.plugins.coder.turn_limit import STOP
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        s = _session(app, client, owner, proj)
+        fired = _stop_just_before_the_card_is_registered(s, monkeypatch)
+        t, box = _ask_turns_in_thread(s)
+        t.join(5.0)
+        assert fired, "the stop was not injected"
+        assert not t.is_alive(), "the turn-limit card registered after the stop waits"
+        assert box["answer"] == STOP

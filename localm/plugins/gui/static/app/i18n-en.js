@@ -2130,6 +2130,8 @@ export const I18N_EN = {
   "settings.field.kvCacheType.help": "f16 is the default. q8_0 stores the KV cache in about half the memory, so about 1.9x the context fits in VRAM, with slightly slower decoding. q8_0 needs flash attention.",
   "settings.field.nGpuLayersAuto.label": "Auto-size GPU layers from VRAM",
   "settings.field.nGpuLayersAuto.help": "When GPU layers is left at 99 (all), fit as many as free VRAM allows at load: an oversized model runs some layers on CPU and still loads instead of being refused. An explicit value is kept.",
+  "settings.field.ggufUnpinHostWeights.label": "Keep host weights unpinned",
+  "settings.field.ggufUnpinHostWeights.help": "Stops the GPU driver pinning host-held weights. Turn on if loading a large model freezes the desktop. Costs several times slower prompt processing, not generation speed (see the GPU setup guide).",
   "settings.field.mtpEnabled.label": "Multi-Token Prediction (MTP)",
   "settings.field.mtpEnabled.help": "Speculative drafting on MTP/next-n-head models. Applies only while Speculative drafting is Inherit. Off by default: speeds some models up, slows others. Run `localm bench-mtp <model>` to check yours.",
   "settings.field.mtpDraftTokens.label": "MTP draft tokens",

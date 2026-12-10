@@ -297,6 +297,34 @@ class TestToolCalls:
         resp = _req(server, "tools/call", {"name": "nope", "arguments": {}})
         assert resp["error"]["code"] == -32602
 
+    @pytest.mark.parametrize("name", [["chat"], {"chat": 1}, None, 7, 1.5, True, ""],
+                             ids=["list", "dict", "none", "int", "float", "bool", "empty"])
+    def test_a_tool_name_that_is_not_a_known_string_is_invalid_params(self, name):
+        server, _ = _server()
+        resp = _req(server, "tools/call", {"name": name, "arguments": {}})
+        assert resp["error"]["code"] == -32602
+        assert resp["id"] == 1
+
+    def test_a_missing_tool_name_is_invalid_params(self):
+        server, _ = _server()
+        resp = _req(server, "tools/call", {"arguments": {}})
+        assert resp["error"]["code"] == -32602
+
+    @pytest.mark.parametrize("params", [[1], "chat", 5, True])
+    def test_params_that_are_not_an_object_are_invalid_params(self, params):
+        server, _ = _server()
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": params})
+        assert resp["error"]["code"] == -32602
+
+    @pytest.mark.parametrize("meta", [["x"], {"progressToken": ["x"]}, {"progressToken": {}},
+                                      "tok", 3])
+    def test_a_malformed_meta_does_not_fail_the_call(self, meta):
+        server, _ = _server()
+        resp = _req(server, "tools/call",
+                    {"name": "chat", "arguments": {"prompt": "hi"}, "_meta": meta})
+        assert resp["result"]["isError"] is False
+
     def test_handler_crash_becomes_tool_error_not_protocol_error(self):
         server, engines = _server()
         server.tools["chat"]["handler"] = MagicMock(side_effect=RuntimeError("boom"))
@@ -958,6 +986,33 @@ class TestStdioLoop:
         assert responses[1]["id"] is None and responses[1]["error"]["code"] == -32700
         assert responses[2]["id"] == 2
         assert responses[2]["result"]["content"][0]["text"] == "reply-from-stub-model"
+
+    @pytest.mark.parametrize("name", [["run_coder_task"], {"run_coder_task": 1}, None, 7,
+                                      1.5, True],
+                             ids=["list", "dict", "none", "int", "float", "bool"])
+    def test_a_tool_name_that_is_not_a_string_is_answered_and_the_loop_keeps_serving(self, name):
+        server, _ = _server()
+        lines = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": name, "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        ]
+        stdout = io.StringIO()
+        server.run_stdio(stdin=io.StringIO("\n".join(lines) + "\n"), stdout=stdout)
+        responses = [json.loads(l) for l in stdout.getvalue().splitlines()]
+        assert [r["id"] for r in responses] == [1, 2]
+        assert responses[0]["error"]["code"] == -32602
+        assert responses[1]["result"] == {}
+
+    def test_a_batch_with_a_non_string_tool_name_is_answered_per_member(self):
+        server, _ = _server()
+        batch = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": ["x"]}},
+                 {"jsonrpc": "2.0", "id": 2, "method": "ping"}]
+        stdout = io.StringIO()
+        server.run_stdio(stdin=io.StringIO(json.dumps(batch) + "\n"), stdout=stdout)
+        replies = [json.loads(l) for l in stdout.getvalue().splitlines()]
+        assert replies[0]["error"]["code"] == -32602 and replies[1]["result"] == {}
 
     def test_stdout_is_pure_jsonrpc(self):
         """Every stdout line must parse as JSON - no log contamination."""
