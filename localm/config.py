@@ -693,6 +693,10 @@ DEFAULT_CONFIG: dict = {
     # available RAM can run from disk-backed memory, first tokens slower) or
     # "off" (the whole model is read into memory first).
     "use_mmap": "auto",
+    # True keeps a GPU model's weights that sit in system RAM out of the GPU
+    # backend's pinned host memory. Off = pinned, the llama.cpp default.
+    # Applies at the next model load.
+    "gguf_unpin_host_weights": False,
     # Element type of the KV cache: "f16" (llama.cpp's default) or "q8_0"
     # (1.0625 bytes per element instead of 2, so about 1.88x the context fits
     # in the same VRAM; needs flash attention). Applies at the next model load.
