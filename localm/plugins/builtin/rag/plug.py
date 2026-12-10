@@ -409,11 +409,11 @@ def _make_self_transcribe_audio(self_url: str):
             on_wait, _AUDIO_WAIT)
         if r.ok:
             return str(response_json(r).get("text") or "")
-        detail = ""
         try:
-            detail = str(r.json().get("detail") or "")
-        except ValueError:
-            detail = r.text[:500]
+            body = r.json()
+        except (ValueError, RecursionError):
+            body = None
+        detail = str(body.get("detail") or "") if isinstance(body, dict) else r.text[:500]
         if r.status_code == 501:
             raise NoTextToIndex(f"{filename} was not transcribed: {detail}",
                                 AUDIO_NO_SPEECH_MODEL_REASON)

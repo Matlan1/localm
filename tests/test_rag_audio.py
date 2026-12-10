@@ -150,6 +150,26 @@ class TestSelfTranscriber:
         with pytest.raises(RuntimeError, match="could not be decoded"):
             transcribe(b"abc", "memo.opus")
 
+    @pytest.mark.parametrize("parsed", [RecursionError("nested"), ["not", "an", "object"]],
+                             ids=["deeply-nested", "not-an-object"])
+    def test_an_error_body_that_is_not_a_json_object_is_raised_as_its_text(self, sent, parsed):
+        from localm.plugins.builtin.rag import plug as ragplug
+
+        class _Odd(_Response):
+            def json(self):
+                if isinstance(parsed, BaseException):
+                    raise parsed
+                return parsed
+
+        reply = _Odd(500)
+        reply.text = "gateway exploded"
+        sent.replies.append(reply)
+        transcribe = ragplug._make_self_transcribe_audio("http://127.0.0.1:9/v1")
+        with pytest.raises(RuntimeError) as exc:
+            transcribe(b"abc", "memo.opus")
+        assert type(exc.value) is RuntimeError
+        assert "gateway exploded" in str(exc.value)
+
     def test_it_waits_while_a_model_is_in_use_and_says_so(self, sent, monkeypatch):
         from localm.plugins.builtin.rag import plug as ragplug
         monkeypatch.setattr(ragplug, "_wait_retry_after",
