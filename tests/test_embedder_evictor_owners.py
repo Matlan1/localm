@@ -276,7 +276,7 @@ def _drive_get_embedder(monkeypatch, tmp_path, evictor):
     p = _gguf(tmp_path)
     _cfg(monkeypatch, embedding_model=str(p), n_gpu_layers=99)
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None, on_progress=None: str(p))
+                        lambda *, allow_download=None, on_progress=None, spec=None: str(p))
     monkeypatch.setattr(vram, "decide_embedder_swap", lambda *a, **k: True)
     monkeypatch.setattr(emb, "_choose_embedder_gpu_layers",
                         lambda path, cfg, **k: (99, None))

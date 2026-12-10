@@ -72,6 +72,41 @@ def _entry_path_is_folder(entry: dict) -> bool:
     return bool(raw) and Path(raw).is_dir()
 
 
+INPUT_REFUSED = "input"
+INPUT_REFUSED_LATEST = "input-latest"
+
+
+def _trailing_user_messages(messages: list) -> list:
+    """The user messages at the end of *messages* (the newest turn, with the
+    attachments sent as their own user messages), oldest first."""
+    out = []
+    for m in reversed(messages):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            break
+        out.append(m)
+    return out[::-1]
+
+
+async def _input_refusal_headers(engine, client_messages: list) -> dict:
+    """The ``X-Localm-Refusal`` header for a pre-tokenizer refusal of a chat
+    request: ``input-latest`` when the request's newest user turn
+    (:func:`_trailing_user_messages` of *client_messages*, the messages as the
+    client sent them) is refused on its own, else ``input`` (the refused text
+    is earlier in the conversation, or was added to it on the server). A
+    failure of the check itself is logged and answers ``input``."""
+    latest = _trailing_user_messages(client_messages)
+    if latest:
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                None, engine.count_messages_tokens, latest)
+        except PretokenizerUnsafeInputError:
+            return {_hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED_LATEST}
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("could not tell which message the pre-tokenizer refused: %s", e)
+    return {_hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED}
+
+
 def register(app: FastAPI, ctx) -> None:
     # Session-scoped objects, unpacked before the handler bodies (each of which
     # rebinds a local ``ctx`` for its own chat-pipeline turn).
@@ -165,6 +200,7 @@ def register(app: FastAPI, ctx) -> None:
         *choice* are the request's validated tools and tool_choice, *fmt* the
         grammar its response_format compiles to."""
         choice = choice or ToolChoice("none")
+        client_messages = messages
         say(LOADING_MODEL_STATUS)
         engine = None
         if route.routed:
@@ -485,7 +521,8 @@ def register(app: FastAPI, ctx) -> None:
                 # Counting tokenizes, so this is where the refusal surfaces on an
                 # ordinary chat: before the generation call whose own handler
                 # would otherwise be the one to report it.
-                raise HTTPException(400, str(e)) from e
+                raise HTTPException(400, str(e), headers=await _input_refusal_headers(
+                    engine, client_messages)) from e
 
             from localm.inference.compact import compactable
             capacity = engine.context_capacity()
@@ -527,7 +564,8 @@ def register(app: FastAPI, ctx) -> None:
                             # The compaction SUMMARY is model-generated text, so
                             # it can carry a run of its own. This count gates the
                             # generation, so it refuses rather than estimating.
-                            raise HTTPException(400, str(e)) from e
+                            raise HTTPException(400, str(e), headers={
+                                _hs.MEDIA_REFUSAL_HEADER: INPUT_REFUSED}) from e
                         wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
                         if wanted is not None:
                             engine = await _hs.grow_context_window(engine, wanted, on_status=say)
@@ -829,10 +867,11 @@ def register(app: FastAPI, ctx) -> None:
                     {"object": "embedding", "index": i, "embedding": _enc_emb(vec)}
                     for i, vec in enumerate(vecs_emb)
                 ],
-                # resolved_model is truthy here: both branches leading into this
-                # block require an explicit match against it. req.model is None on
-                # the omitted-model-resolved-to-the-configured-embedder path.
-                "model": resolved_model,
+                # The configured embedder's vectors name the embedding_model it was
+                # loaded for (EmbeddedVectors.model). Otherwise resolved_model, which
+                # is truthy here: both branches leading into this block require an
+                # explicit match against it.
+                "model": getattr(vecs_emb, "model", None) or resolved_model,
                 "usage": {"prompt_tokens": _est_tokens, "total_tokens": _est_tokens},
             }
 

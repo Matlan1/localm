@@ -491,7 +491,10 @@ class _CollectionIndexing:
         *keep_vectors* is set for a forced re-index of a document that has
         vectors: when they cannot be recomputed, ``EmbeddingLossRefused`` is
         raised instead of indexing it lexical-only, and the caller saves
-        nothing."""
+        nothing.
+
+        The vectors are labelled with the model *embed_fn*'s result names
+        (``EmbeddedVectors.model``), else with *model_name*."""
         vectors: list = [None] * len(new_chunks)
         if keep_vectors and new_chunks and (embed_fn is None or embed_broken):
             raise self._loss_refusal(label, "no embedding model was available")
@@ -543,6 +546,7 @@ class _CollectionIndexing:
                             self._save()
                             raise ValueError(self._dim_mismatch_message(new_dim))
                         vectors = vecs
+                        model_name = getattr(vecs, "model", None) or model_name
                         if self._vec_dim is None and new_dim is not None:
                             self._vec_dim = new_dim
                             # Record which model built this index, the same
