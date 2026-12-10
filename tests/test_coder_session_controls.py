@@ -1441,7 +1441,7 @@ def test_session_info_says_why_no_check_runs_and_whether_it_was_turned_off(
         tmp_path, monkeypatch):
     app, proj, owner = _owner(tmp_path, monkeypatch)
     monkeypatch.setattr("localm.plugins.coder.verify.no_check_reason",
-                        lambda cwd: "no project python found")
+                        lambda cwd, ctx=None: "no project python found")
     with TestClient(app) as client:
         sid = _start(client, owner, proj, verify="pytest -q")
         r = client.post(f"/api/coder/sessions/{sid}/settings", headers=owner,

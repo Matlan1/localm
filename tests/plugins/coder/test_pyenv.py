@@ -117,6 +117,7 @@ def test_run_tests_without_a_project_python_says_so_and_runs_nothing(
     called = []
     monkeypatch.setattr("localm.plugins.coder.tools.shell.run_subprocess",
                         lambda *a, **k: called.append(a))
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n')
     for runner in ("auto", "pytest"):
         r = tool_run_tests(tmp_path, runner=runner)
         assert not r.ok
