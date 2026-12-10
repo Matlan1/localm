@@ -19,6 +19,7 @@ from tests.test_context_capacity_guard import _SKIP_ROLE_NUDGE_SYSTEM, _EngineWi
 from tests.test_context_window_growth import _GrowableBackend
 
 MIB = 1024 ** 2
+LEARNED = 256 * MIB
 PER_TOKEN = 98304
 LAYER = 474 * MIB
 LAYERS = 48
@@ -41,6 +42,7 @@ class _MoeBackend(_GrowableBackend):
         self.budget = budget
         self.base = base
         self.evicted = 0
+        self.vram_margin_reported = LEARNED
         self.compute_live = 0
         self.compute_by_window = {}
         self.compute_asked = []
@@ -80,7 +82,7 @@ class _MoeBackend(_GrowableBackend):
                  + self.live_n_ctx * PER_TOKEN)
         return {"n_ctx": self.live_n_ctx, "kv_in_vram": True, "kv_per_token": PER_TOKEN,
                 "vram_free": self.budget - usage, "compute_live": self.compute_live,
-                "evicted": self.evicted}
+                "evicted": self.evicted, "vram_margin": self.vram_margin_reported}
 
 
 @pytest.fixture(autouse=True)

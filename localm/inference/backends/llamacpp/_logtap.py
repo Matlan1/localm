@@ -23,7 +23,7 @@ _COMPUTE_RE = re.compile(r"([A-Za-z0-9_]+) compute buffer size\s*=\s*([\d.]+)\s*
 _LOG_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
 
 _lock = threading.Lock()
-_installed = False
+_installed_lib: object = None
 _callback = None
 _events: list[tuple[str, int]] = []
 _EVENTS_KEPT = 64
@@ -71,13 +71,18 @@ def _on_log(level: int, text: Optional[bytes], user_data) -> None:
 
 def install() -> bool:
     """Route the loaded runtime's log through the tap; True when installed (or
-    already). False when the runtime does not export ``llama_log_set``."""
-    global _installed, _callback
+    already for that library). False when the runtime cannot be loaded (the
+    load that follows raises the loader's own error) or does not export
+    ``llama_log_set``."""
+    global _installed_lib, _callback
     from . import _api as api
     with _lock:
-        if _installed:
+        try:
+            lib = api.load_lib()
+        except (RuntimeError, OSError):
+            return False
+        if _installed_lib is not None and _installed_lib is lib:
             return True
-        lib = api.load_lib()
         fn = getattr(lib, "llama_log_set", None)
         if fn is None:
             return False
@@ -85,7 +90,7 @@ def install() -> bool:
         fn.argtypes = [_LOG_CALLBACK, ctypes.c_void_p]
         _callback = _LOG_CALLBACK(_on_log)
         fn(_callback, None)
-        _installed = True
+        _installed_lib = lib
         return True
 
 

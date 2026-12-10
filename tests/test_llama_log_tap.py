@@ -17,6 +17,17 @@ DESTRUCTOR_LINE = (b"~llama_context:      ROCm0 compute buffer size is 1395.0234
                    b"matches expectation of 1395.0234 MiB\n")
 
 
+class TestInstallWithoutARuntime:
+    def test_a_runtime_that_cannot_be_loaded_is_not_installed(self, monkeypatch):
+        from localm.inference.backends.llamacpp import _api
+
+        def refuse():
+            raise RuntimeError("Cannot find libllama.so")
+
+        monkeypatch.setattr(_api, "load_lib", refuse)
+        assert _logtap.install() is False
+
+
 class TestParse:
     def test_a_device_line_gives_its_bytes(self):
         assert _logtap.parse_compute_line(DEVICE_LINE.decode()) == [
