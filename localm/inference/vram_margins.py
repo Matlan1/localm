@@ -10,8 +10,9 @@ next load of each model. A file that cannot be parsed is kept aside as
 ``vram_margins.json.corrupt-<time>`` (logged at WARNING) and not overwritten.
 
 The file holds one entry per model file and GPU: the GPU's name, the model
-file's name and size, the margin in bytes and when it was learned. It holds no
-conversation data.
+file's name and size, the margin in bytes, when it was learned, and what it
+was learned from (:data:`PUSH_OUT`, :data:`DEATH_AFTER_GROW`,
+:data:`DEATH_GPU_FAULT`). It holds no conversation data.
 """
 from __future__ import annotations
 
@@ -76,10 +77,16 @@ def _read(path: Path) -> Optional[dict]:
     return {}
 
 
-def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
-    """The margin in bytes learned for *model_path* on the GPU named *gpu*, or
-    None when none was learned, *gpu* is None, or the file cannot be read.
-    Never raises."""
+PUSH_OUT = "push-out"
+DEATH_AFTER_GROW = "worker death after a grow that did not fit"
+DEATH_GPU_FAULT = "worker death with a GPU memory or device fault"
+
+
+def recall_entry(model_path: str, gpu: Optional[str]) -> Optional[tuple[int, str]]:
+    """``(margin, source)``: the margin in bytes learned for *model_path* on
+    the GPU named *gpu* and what it was learned from (:data:`PUSH_OUT` for an
+    entry that names none), or None when none was learned, *gpu* is None, or
+    the file cannot be read. Never raises."""
     if not gpu:
         return None
     key = margin_key(model_path, gpu)
@@ -91,12 +98,20 @@ def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
     margin = entry.get("margin") if isinstance(entry, dict) else None
     if isinstance(margin, bool) or not isinstance(margin, int) or margin <= 0:
         return None
-    return margin
+    source = entry.get("source") if isinstance(entry, dict) else None
+    return margin, source if isinstance(source, str) and source else PUSH_OUT
 
 
-def remember(model_path: str, gpu: Optional[str], margin: int) -> bool:
-    """Keep *margin* bytes for *model_path* on the GPU named *gpu* when it is
-    larger than the one kept. True when it was written; False when it was not
+def recall(model_path: str, gpu: Optional[str]) -> Optional[int]:
+    """The margin of :func:`recall_entry`, or None. Never raises."""
+    found = recall_entry(model_path, gpu)
+    return found[0] if found is not None else None
+
+
+def remember(model_path: str, gpu: Optional[str], margin: int,
+             source: str = PUSH_OUT) -> bool:
+    """Keep *margin* bytes for *model_path* on the GPU named *gpu*, learned
+    from *source*, when it is larger than the one kept. True when it was written; False when it was not
     larger, *gpu* is None, or the file could not be read or written (logged
     at WARNING). Logs a write at INFO. Never raises."""
     from localm.debuglog import logger
@@ -113,7 +128,8 @@ def remember(model_path: str, gpu: Optional[str], margin: int) -> bool:
         old = data.get(key)
         if isinstance(old, dict) and isinstance(old.get("margin"), int) and old["margin"] >= margin:
             return False
-        data[key] = {"margin": int(margin), "learned": time.strftime("%Y-%m-%d %H:%M:%S")}
+        data[key] = {"margin": int(margin), "learned": time.strftime("%Y-%m-%d %H:%M:%S"),
+                     "source": source}
         try:
             from localm.storekit import atomic_write
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +140,7 @@ def remember(model_path: str, gpu: Optional[str], margin: int) -> bool:
                            os.path.basename(model_path), path, exc)
             return False
     logger.info("vram margins: keeping %.2f GB free below the Windows video memory budget "
-                "for %s on %s from now on, also after a restart (delete %s to reset; that "
-                "applies from the next load)", margin / 1024 ** 3,
-                os.path.basename(model_path), gpu, path)
+                "for %s on %s from now on, learned from a %s, also after a restart (delete %s "
+                "to reset; that applies from the next load)", margin / 1024 ** 3,
+                os.path.basename(model_path), gpu, source, path)
     return True

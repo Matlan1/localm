@@ -210,11 +210,15 @@ class WorkerDiedError(RuntimeError):
     logged the phase it died in, so callers that drop the model instance do not
     log the same failure again at error level. ``before_reply`` is True when it
     died before the reply's first token: creating a new context for the
-    request, or in its prefill."""
+    request, or in its prefill. ``exit_reason`` is the decoded exit code and
+    ``fault_text`` the captured native fault trace ("" when none)."""
 
-    def __init__(self, message: str, before_reply: bool = False) -> None:
+    def __init__(self, message: str, before_reply: bool = False, exit_reason: str = "",
+                 fault_text: str = "") -> None:
         super().__init__(message)
         self.before_reply = before_reply
+        self.exit_reason = exit_reason
+        self.fault_text = fault_text
 
 
 class ModelFileDamagedError(ModelRefusedError):

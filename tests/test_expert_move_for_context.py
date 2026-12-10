@@ -294,9 +294,14 @@ class TestTheMove:
             backend.evicted = 1600 * MIB
             _move(engine, 16000, [])
         assert hs._eviction_reloads_left(engine) is False
+        backend.evicted = 1600 * MIB
+        _move(engine, 16000, [])
+        assert engine.eviction_reload_failed is True
+        backend.evicted = 0
         backend.replies_done += 1
         _move(engine, 16000, [])
         assert hs._eviction_reloads_left(engine) is True
+        assert engine.eviction_reload_failed is False
         backend.evicted = 1600 * MIB
         loads = backend.loads
         _move(engine, 16000, [])
@@ -330,6 +335,34 @@ class TestTheMove:
         _move(engine, 16000, [])
         assert engine.eviction_reload_failed is True
         assert hs._eviction_reload_due(engine) is False
+
+    def test_after_failed_push_out_reloads_a_clean_reply_brings_recovery_back(self):
+        backend = _MoeBackend(budget=20000 * MIB)
+        backend.replies_done = 0
+        original = _MoeBackend.load
+        fails = []
+
+        def _load_failing(self=backend):
+            if fails:
+                fails.pop()
+                raise RuntimeError("load failed")
+            original(self)
+        backend.load = _load_failing
+        engine = _engine(backend, busy=1)
+        for _ in range(3):
+            fails.append(1)
+            backend.evicted = 1600 * MIB
+            _move(engine, 16000, [])
+            assert not fails and engine.eviction_reload_failed is True
+            assert hs._eviction_reload_due(engine) is False
+            backend.replies_done += 1
+            _move(engine, 16000, [])
+            assert engine.eviction_reload_failed is False
+        backend.evicted = 1600 * MIB
+        loads = backend.loads
+        _move(engine, 16000, [])
+        assert backend.loads == loads + 1, "recovery works again after the clean reply"
+        assert backend.evicted == 0
 
     def test_a_request_needing_half_the_moved_for_window_sets_the_floor_back(self, caplog):
         import logging

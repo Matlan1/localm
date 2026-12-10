@@ -57,6 +57,7 @@ from localm.inference.backends.base import (
 )
 from localm.inference import load_lease, residency, switch_admission
 from localm.inference.load_lease import LoadBusyError
+from localm.working_set import LoadOutOfRamError
 from localm.inference.compact import CompactionCache
 from localm.inference.engine import Engine
 from localm.inference.inference_gate import InferenceGate, exclusively, set_capacity
@@ -86,6 +87,19 @@ class RouteRefused(HTTPException):
         self.fit = fit
         self.reason = fit.ask_reason()
         super().__init__(503, f"'{name}' was not loaded: {self.reason}")
+
+
+class LoadOutOfRam(HTTPException):
+    """503 raised instead of a load the engine stopped because available
+    system RAM fell under ``working_set.LOW_RAM_CANCEL_BYTES`` while it ran
+    (``working_set.LoadOutOfRamError``, whose message is the detail).
+    ``available`` is that reading in bytes."""
+
+    def __init__(self, name: str, available: int) -> None:
+        from localm.working_set import LoadOutOfRamError
+        self.model = name
+        self.available = available
+        super().__init__(503, str(LoadOutOfRamError(name, available)))
 
 
 class LoadSkipped(HTTPException):
@@ -2699,6 +2713,10 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
     explicit switch (*preempt*) publishes it as ``_switch_cancel`` for the
     duration of the load, so only a newer explicit switch can abort it.
 
+    A load the engine stopped because available system RAM ran low
+    (``working_set.LoadOutOfRamError``) raises :class:`LoadOutOfRam` (logged at
+    WARNING) and is not recorded in ``_routing_latch``.
+
     A load that raises is recorded in ``_routing_latch`` (a cancelled or
     superseded one is not) and a load that succeeds clears the model's record.
     The load fingerprint the record is made under is computed off the event
@@ -2719,6 +2737,8 @@ async def _switch_load(loop, name: str, engine, *, preempt: bool,
             None, _routing_latch.fingerprint, name)
         await loop.run_in_executor(None, carry_request_privacy(
             functools.partial(_load_for_switch, engine, reading)))
+    except LoadOutOfRamError as e:
+        raise LoadOutOfRam(name, e.available) from e
     except ModelLoadCancelled as e:
         if preempt and _switch_desired != name:
             return {"status": "superseded", "model": name, "by": _switch_desired}
@@ -3109,6 +3129,22 @@ def _announce_window_short(name: str, have, wanted, on_status) -> None:
         on_status(window_short_status(int(have), int(wanted)))
     except Exception as exc:
         _dbg.debug("context: the window_short status for '%s' was not sent "
+                   "(%s: %s)", name, type(exc).__name__, exc)
+
+
+def _announce_window_short_memory(name: str, have, wanted, on_status) -> None:
+    """Tell the waiting caller, through *on_status*, that the context window
+    of *name* holds *have* tokens although *wanted* are needed because memory
+    ran out, as a ``window_short_memory`` status. A failure building or
+    sending it is logged at debug and never fails the request."""
+    if on_status is None:
+        return
+    from localm.debuglog import logger as _dbg
+    try:
+        from localm.inference.protocol import window_short_memory_status
+        on_status(window_short_memory_status(int(have), int(wanted)))
+    except Exception as exc:
+        _dbg.debug("context: the window_short_memory status for '%s' was not sent "
                    "(%s: %s)", name, type(exc).__name__, exc)
 
 
@@ -9038,6 +9074,8 @@ async def grow_context_window(engine, tokens: int, *,
     registered again and loaded with its earlier window, and returned, the
     active model again when it was before the reload and no other model became
     active meanwhile; the error is raised only when that fails too. A reload
+    stopped because available RAM ran low (:class:`LoadOutOfRam`) is logged at
+    WARNING naming RAM and announced as ``window_short_memory``. A reload
     refused with ``LoadBusyError`` (another load holds the GPU) does not set
     ``context_grow_failed``; it is raised while *engine* is still loaded with
     its earlier window, else *engine* is loaded again as above. Nothing is
@@ -9070,6 +9108,7 @@ async def grow_context_window(engine, tokens: int, *,
               "reloading it with a %s-token window", name, capacity, tokens, target)
     previous = getattr(engine, "ctx_reserve", 0)
     was_active = _active_model_name == name
+    out_of_ram = False
     try:
         await switch_engine(name, None, preempt=False, activate=False,
                             reserve_ctx=target, on_status=on_status, own_pins=1)
@@ -9086,9 +9125,16 @@ async def grow_context_window(engine, tokens: int, *,
                             activate=was_active and _active_model_name in (None, name),
                             on_status=on_status)
     except Exception as exc:
-        _dbg.warning("context: reloading '%s' with a %s-token window failed (%s: %s); "
-                     "loading it again with its earlier window", name, target,
-                     type(exc).__name__, getattr(exc, "detail", exc))
+        if isinstance(exc, LoadOutOfRam):
+            out_of_ram = True
+            _dbg.warning("context: reloading '%s' with a %s-token window stopped: available "
+                         "system RAM fell to %.2f GB while it loaded; loading it again with "
+                         "its %s-token window, which stays at that size", name, target,
+                         exc.available / 1024 ** 3, capacity)
+        else:
+            _dbg.warning("context: reloading '%s' with a %s-token window failed (%s: %s); "
+                         "loading it again with its earlier window", name, target,
+                         type(exc).__name__, getattr(exc, "detail", exc))
         reserve = getattr(engine, "reserve_context", None)
         if callable(reserve):
             reserve(previous)
@@ -9111,8 +9157,11 @@ async def grow_context_window(engine, tokens: int, *,
         answering.context_grow_failed = target
         _dbg.info("context: reloading '%s' did not grow its %s-token window; not "
                   "reloading it again for a window of %s or more", name, capacity, target)
-        _announce_window_short(name, new_capacity if isinstance(new_capacity, int)
-                               else capacity, target, on_status)
+        have = new_capacity if isinstance(new_capacity, int) else capacity
+        if out_of_ram:
+            _announce_window_short_memory(name, have, target, on_status)
+        else:
+            _announce_window_short(name, have, target, on_status)
     return answering
 
 
@@ -9155,11 +9204,22 @@ def _count_eviction_reload(engine) -> None:
             _eviction_reloads[key] = _eviction_reloads.get(key, 0) + 1
 
 
+def _eviction_reload_refused(engine) -> None:
+    """Set *engine*'s ``eviction_reload_failed``, and keep its backend's
+    ``replies_done`` as ``eviction_reload_replies`` when none is kept, so a
+    clean reply after it clears both (:func:`_clear_eviction_reloads`)."""
+    engine.eviction_reload_failed = True
+    if getattr(engine, "eviction_reload_replies", None) is None:
+        done = getattr(getattr(engine, "_backend", None), "replies_done", None)
+        engine.eviction_reload_replies = done if isinstance(done, int) else 0
+
+
 def _clear_eviction_reloads(engine) -> None:
-    """Forget the eviction reloads of *engine*'s model file once a reply
-    after the last one finished with nothing pushed out of VRAM: its backend
-    finished more replies (``replies_done``) than when that reload ended
-    (``eviction_reload_replies``), and ``live_context`` ``evicted`` is 0."""
+    """Forget the eviction reloads of *engine*'s model file, and clear its
+    ``eviction_reload_failed``, once a reply after the last reload or refusal
+    finished with nothing pushed out of VRAM: its backend finished more
+    replies (``replies_done``) than then (``eviction_reload_replies``), and
+    ``live_context`` ``evicted`` is 0."""
     mark = getattr(engine, "eviction_reload_replies", None)
     backend = getattr(engine, "_backend", None)
     done = getattr(backend, "replies_done", None)
@@ -9168,6 +9228,7 @@ def _clear_eviction_reloads(engine) -> None:
             and isinstance(live, dict) and live.get("evicted") == 0):
         return
     engine.eviction_reload_replies = None
+    engine.eviction_reload_failed = False
     key = getattr(backend, "model_path", None)
     if isinstance(key, str):
         with _eviction_reloads_lock:
@@ -9460,7 +9521,8 @@ async def reload_after_eviction(engine, *,
     Returns the engine that answers now, holding the request's pin. Nothing
     is reloaded when another request holds *engine*, nor when the weights the
     load holds in system RAM would not fit the RAM a reload has
-    (:func:`_experts_fit_ram`, which then sets ``eviction_reload_failed``):
+    (:func:`_experts_fit_ram`; ``eviction_reload_failed`` is then set by
+    :func:`_eviction_reload_refused`):
     such a reload would memory-map the model file, nor once its model file
     was reloaded for an eviction ``_EVICTION_RELOADS_MAX`` times without a
     clean reply since (:func:`_eviction_reloads_left`, logged at WARNING);
@@ -9471,7 +9533,8 @@ async def reload_after_eviction(engine, *,
     ``protocol.evicted_reload_status``, with the time the model's last load
     took, before the reload, and not the reload's ``GROWING_CONTEXT_STATUS``.
     A reload that raises sets ``eviction_reload_failed`` on *engine* (it is
-    not reloaded for an eviction again) and loads it again as before. Logs at
+    not reloaded for an eviction again until a clean reply,
+    :func:`_clear_eviction_reloads`) and loads it again as before. Logs at
     INFO."""
     if not _eviction_reload_due(engine) or getattr(engine, "active_requests", 0) > 1:
         return engine
@@ -9482,13 +9545,13 @@ async def reload_after_eviction(engine, *,
     loaded = int(getattr(backend, "effective_n_cpu_moe", 0) or 0)
     loop = asyncio.get_running_loop()
     if not await loop.run_in_executor(None, _experts_fit_ram, backend, loaded, loaded):
-        engine.eviction_reload_failed = True
+        _eviction_reload_refused(engine)
         return engine
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol
     evicted = engine.live_context["evicted"]
     if not _eviction_reloads_left(engine):
-        engine.eviction_reload_failed = True
+        _eviction_reload_refused(engine)
         _dbg.warning("context: a context creation pushed %d MiB of '%s' out of VRAM, and it "
                      "was reloaded for that %d times already; not reloading it again, so "
                      "replies run slower until it is loaded again", evicted // 1024 ** 2,
@@ -9514,7 +9577,7 @@ async def reload_after_eviction(engine, *,
         _dbg.warning("context: reloading '%s' after memory was pushed out of VRAM failed "
                      "(%s: %s); loading it again as before", name, type(exc).__name__,
                      getattr(exc, "detail", exc))
-        engine.eviction_reload_failed = True
+        _eviction_reload_refused(engine)
         if _engines.get(name) is None:
             engine.unloading = False
             _engines[name] = engine

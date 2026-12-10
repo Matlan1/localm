@@ -1450,27 +1450,29 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self._vram_margin_cap = vram_margin_cap(total)
         if self._vram_gpu_name is None:
             return
-        kept = vram_margins.recall(self.model_path, self._vram_gpu_name)
-        if not isinstance(kept, int):
+        found = vram_margins.recall_entry(self.model_path, self._vram_gpu_name)
+        if found is None:
             if not self._vram_margin_carried:
                 self.vram_margin = None
             return
+        kept, source = found
         kept, capped = capped_vram_margin(kept, self._vram_margin_cap)
         if capped:
             _dbg.warning("gguf: the margin learned for this model on %s is capped at %.2f GB, "
                          "a quarter of its video memory", self._vram_gpu_name,
                          kept / 1024 ** 3)
         _dbg.info("gguf: keeping %.2f GB free below the Windows video memory budget for "
-                  "this model on %s, learned when a context pushed it out of VRAM; kept in %s "
-                  "(delete that file to reset; it applies from the next load)",
-                  kept / 1024 ** 3, self._vram_gpu_name, vram_margins.margins_path())
+                  "this model on %s, learned from a %s; kept in %s (delete that file to "
+                  "reset; it applies from the next load)", kept / 1024 ** 3,
+                  self._vram_gpu_name, source, vram_margins.margins_path())
         self.vram_margin = max(kept, self.vram_margin or 0)
 
-    def _raise_vram_margin(self, margin: int) -> bool:
+    def _raise_vram_margin(self, margin: int, source: Optional[str] = None) -> bool:
         """Set ``vram_margin`` to *margin*, at most ``_vram_margin_cap`` (a
         cap that applies is logged at WARNING), when that is larger than the
         current one, and keep it for later runs (``vram_margins.remember``,
-        for the GPU ``_recall_vram_margin`` named); ``_vram_margin_saved`` says
+        for the GPU ``_recall_vram_margin`` named, learned from *source*,
+        ``vram_margins.PUSH_OUT`` when None); ``_vram_margin_saved`` says
         whether the file holds it. Returns whether the margin was raised."""
         from localm.inference.backends.llamacpp._sizing import capped_vram_margin
         margin, capped = capped_vram_margin(margin, getattr(self, "_vram_margin_cap", None))
@@ -1484,7 +1486,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.vram_margin = margin
         from localm.inference import vram_margins
         gpu = getattr(self, "_vram_gpu_name", None)
-        self._vram_margin_saved = (vram_margins.remember(self.model_path, gpu, margin)
+        self._vram_margin_saved = (vram_margins.remember(self.model_path, gpu, margin,
+                                                         source or vram_margins.PUSH_OUT)
                                    or (vram_margins.recall(self.model_path, gpu) or 0) >= margin)
         return True
 
@@ -1498,37 +1501,54 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     def _learn_from_crash(self, failure: BaseException) -> None:
         """After the worker died before a reply's first token
         (``WorkerDiedError.before_reply``: creating a new context or in its
-        prefill) while its last ``live_context`` had the KV cache in VRAM and a
-        window below the load's ceiling (``effective_ctx_max``, when known), so
-        the reply could have grown it, raise the margin
-        (:meth:`_raise_vram_margin`) to the gap between that report's budget and
-        its usage plus one grow step of KV cache (``ctx_grow`` tokens at
-        ``kv_per_token``), at least 0, plus ``VRAM_MARGIN_STEP_BYTES``. Nothing
-        when the report lacks those figures. Logs a raise at WARNING."""
+        prefill), raise the margin (:meth:`_raise_vram_margin`) when the death is
+        a video memory fault: its exit reason or fault trace names a GPU memory
+        or device fault (``debuglog.GPU_FAULT_RE``, learned as
+        ``vram_margins.DEATH_GPU_FAULT``), or the last ``live_context`` had the
+        KV cache in VRAM, a window below the load's ceiling
+        (``effective_ctx_max``, when known) and less room below its Windows
+        video memory budget (``vram_budget`` less ``vram_usage``) than one grow
+        step of KV cache (``ctx_grow`` tokens at ``kv_per_token``), learned as
+        ``vram_margins.DEATH_AFTER_GROW``. The margin is that room, at least 0,
+        plus ``VRAM_MARGIN_STEP_BYTES``. A raise is logged at WARNING; any other
+        death before the first token learns nothing and is logged at INFO with
+        its exit reason."""
         if not getattr(failure, "before_reply", False):
             return
+        from localm.debuglog import logger as _dbg
+        from localm.inference import vram_margins
+        exit_reason = str(getattr(failure, "exit_reason", "") or "")
         live = self.live_context if isinstance(self.live_context, dict) else {}
-        ceiling = getattr(self, "effective_ctx_max", None)
-        n_ctx = live.get("n_ctx")
-        if live.get("kv_in_vram") is not True or not isinstance(n_ctx, int) or (
-                isinstance(ceiling, int) and ceiling > 0 and n_ctx >= ceiling):
-            return
         budget, usage = live.get("vram_budget"), live.get("vram_usage")
         per, step = live.get("kv_per_token"), live.get("ctx_grow")
-        if not (isinstance(budget, int) and isinstance(usage, int)
-                and isinstance(per, int) and isinstance(step, int)):
+        source = None
+        from localm.debuglog import GPU_FAULT_RE
+        if GPU_FAULT_RE.search(exit_reason + "\n" + str(getattr(failure, "fault_text", "") or "")):
+            source = vram_margins.DEATH_GPU_FAULT
+        elif (isinstance(budget, int) and isinstance(usage, int)
+              and isinstance(per, int) and isinstance(step, int)):
+            ceiling = getattr(self, "effective_ctx_max", None)
+            n_ctx = live.get("n_ctx")
+            could_grow = (live.get("kv_in_vram") is True and isinstance(n_ctx, int) and not (
+                isinstance(ceiling, int) and ceiling > 0 and n_ctx >= ceiling))
+            if could_grow and budget - usage < step * per:
+                source = vram_margins.DEATH_AFTER_GROW
+        if source is None or not (isinstance(budget, int) and isinstance(usage, int)
+                                  and isinstance(per, int) and isinstance(step, int)):
+            _dbg.info("gguf: the model process died before a reply (exit %s) with no sign of a "
+                      "video memory fault; no margin is learned from it", exit_reason or "unknown")
             return
         from localm.inference.backends.llamacpp._sizing import (
             VRAM_MARGIN_BYTES, VRAM_MARGIN_STEP_BYTES)
         old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
         if not self._raise_vram_margin(max(0, budget - usage - step * per)
-                                       + VRAM_MARGIN_STEP_BYTES):
+                                       + VRAM_MARGIN_STEP_BYTES, source):
             return
-        from localm.debuglog import logger as _dbg
-        _dbg.warning("gguf: the model process died before a reply at %.2f GB used of its "
-                     "%.2f GB Windows video memory budget; keeping %.2f GB free below the "
-                     "budget from now on (was %.2f GB)", usage / 1024 ** 3, budget / 1024 ** 3,
-                     (self.vram_margin or 0) / 1024 ** 3, old / 1024 ** 3)
+        _dbg.warning("gguf: the model process died before a reply (exit %s, a %s) at %.2f GB used "
+                     "of its %.2f GB Windows video memory budget; keeping %.2f GB free below the "
+                     "budget from now on (was %.2f GB)", exit_reason or "unknown", source,
+                     usage / 1024 ** 3, budget / 1024 ** 3, (self.vram_margin or 0) / 1024 ** 3,
+                     old / 1024 ** 3)
 
     def unload(self) -> None:
         # Ask the isolated worker to close cleanly, killing it if it does not exit

@@ -214,7 +214,7 @@ def test_a_recall_is_logged_at_info_with_the_file_and_how_to_reset(tmp_path, mon
     with caplog.at_level(logging.INFO, logger="localm"):
         _backend(tmp_path)._recall_vram_margin()
     lines = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO
-             and "learned when a context pushed it out of VRAM" in r.getMessage()]
+             and "learned from a push-out" in r.getMessage()]
     assert lines and str(tmp_path / "vram_margins.json") in lines[0]
     assert "delete that file to reset" in lines[0]
 
@@ -301,20 +301,28 @@ def test_the_worker_caps_what_it_learns(caplog):
             and "capped at 4.00 GB" in r.getMessage()]
 
 
-def _died(tmp_path, monkeypatch, before_reply, **live):
+GROW = 4096 * 64 * 1024
+NO_ROOM = 14 * GIB - GROW // 2
+
+
+def _died(tmp_path, monkeypatch, before_reply, fault_text="", **live):
+    """A backend whose worker died with *fault_text* in its trace after a
+    report whose budget room (vram_usage NO_ROOM by default) is half a grow
+    step."""
     _gpu(monkeypatch, tmp_path)
     b = _backend(tmp_path)
     b._recall_vram_margin()
     b.effective_ctx_max = 32768
     b.live_context = {"n_ctx": 8192, "kv_in_vram": True, "vram_budget": 14 * GIB,
-                      "vram_usage": 13 * GIB, "kv_per_token": 64 * 1024, "ctx_grow": 4096,
+                      "vram_usage": NO_ROOM, "kv_per_token": 64 * 1024, "ctx_grow": 4096,
                       **live}
 
     class _Runner:
         last_done = None
 
         def chat_stream(self, **kw):
-            raise WorkerDiedError("Native inference fault", before_reply=before_reply)
+            raise WorkerDiedError("Native inference fault", before_reply=before_reply,
+                                  exit_reason="3221225477 (0xC0000005)", fault_text=fault_text)
             yield ""
 
         def shutdown(self, grace=0):
@@ -326,19 +334,43 @@ def _died(tmp_path, monkeypatch, before_reply, **live):
     return b
 
 
-def test_a_worker_that_dies_before_a_reply_raises_and_keeps_the_margin(tmp_path,
-                                                                        monkeypatch):
+def test_a_death_after_a_grow_that_did_not_fit_learns_and_keeps_the_margin(tmp_path,
+                                                                            monkeypatch,
+                                                                            caplog):
     b = _died(tmp_path, monkeypatch, before_reply=True)
-    grow = 4096 * 64 * 1024
-    expected = sizing.learned_vram_margin(0, 14 * GIB, 13 * GIB + grow)
-    assert expected > 0
+    expected = sizing.VRAM_MARGIN_STEP_BYTES
     assert b.vram_margin == expected
-    assert vram_margins.recall(b.model_path, "Card A") == expected
+    assert vram_margins.recall_entry(b.model_path, "Card A") == (
+        expected, vram_margins.DEATH_AFTER_GROW)
     restarted = _backend(tmp_path)
-    restarted._recall_vram_margin()
+    with caplog.at_level(logging.INFO, logger="localm"):
+        restarted._recall_vram_margin()
+    assert [r for r in caplog.records if r.levelno == logging.INFO
+            and "learned from a worker death after a grow that did not fit" in r.getMessage()]
     monkeypatch.setattr(gpu_usage, "adapter_vram_budget", lambda total=None: 14 * GIB)
     assert restarted._free_within_budget(16 * GIB) == 14 * GIB - expected
     assert _backend(tmp_path)._free_within_budget(16 * GIB) == 16 * GIB
+
+
+def test_a_death_with_a_gpu_memory_fault_learns_with_room_left(tmp_path, monkeypatch):
+    b = _died(tmp_path, monkeypatch, True, fault_text="ggml: hipErrorOutOfMemory: out of memory",
+              vram_usage=13 * GIB)
+    expected = 14 * GIB - 13 * GIB - GROW + sizing.VRAM_MARGIN_STEP_BYTES
+    assert b.vram_margin == expected
+    assert vram_margins.recall_entry(b.model_path, "Card A") == (
+        expected, vram_margins.DEATH_GPU_FAULT)
+
+
+def test_a_death_unrelated_to_video_memory_learns_nothing_and_says_so(tmp_path, monkeypatch,
+                                                                      caplog):
+    with caplog.at_level(logging.INFO, logger="localm"):
+        b = _died(tmp_path, monkeypatch, True, fault_text="Fatal Python error: Aborted",
+                  vram_usage=13 * GIB)
+    assert b.vram_margin is None
+    assert vram_margins.recall(b.model_path, "Card A") is None
+    assert [r for r in caplog.records if r.levelno == logging.INFO
+            and "no sign of a video memory fault" in r.getMessage()
+            and "0xC0000005" in r.getMessage()]
 
 
 @pytest.mark.parametrize("before_reply,live", [
@@ -384,7 +416,8 @@ def test_a_kept_margin_is_not_carried_so_deleting_the_file_resets_it(tmp_path, m
 
 def test_a_crash_log_names_the_capped_margin(tmp_path, monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger="localm"):
-        b = _died(tmp_path, monkeypatch, True, vram_usage=4 * GIB)
+        b = _died(tmp_path, monkeypatch, True, fault_text="DXGI_ERROR_DEVICE_REMOVED",
+                  vram_usage=4 * GIB)
     assert b.vram_margin == 4 * GIB
     assert [r for r in caplog.records if r.levelno == logging.WARNING
             and "keeping 4.00 GB free below the budget" in r.getMessage()]

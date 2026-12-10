@@ -1771,7 +1771,9 @@ class LlamaCpp:
         # (_CapturedStderr.mapped); None when not reported or not captured.
         self.mmap_mapped: Optional[bool] = None
         _load_failure_detail = ""
-        with _mirror_ctx(), _load_ctx() as captured:
+        from localm.working_set import LowRamTrimmer
+        _trim_ctx = LowRamTrimmer if use_mmap is not False else contextlib.nullcontext
+        with _mirror_ctx(), _load_ctx() as captured, _trim_ctx() as trimmer:
             api.llama_backend_init()
             if n_cpu_moe > 0:
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
@@ -1785,6 +1787,7 @@ class LlamaCpp:
                     _load_failure_detail = captured.tail()
         if self._model_ptr:
             self.moe_cache_bytes = self._resolve_moe_cache(moe_cache_size, n_cpu_moe)
+            self._trim_mapped_load(trimmer)
         if not self._model_ptr:
             # A NULL return when we asked to cancel is an ABORT, not a failure:
             # the load was superseded by a newer model selection. Report it as
@@ -5292,6 +5295,28 @@ class LlamaCpp:
     # _decode_prompt finishes, while _prefill_progress_to is active.
     _prefill_progress: Optional[Callable[[int, int], None]] = None
     CHECKPOINTS_MAX = CHECKPOINTS_MAX
+
+    def _trim_mapped_load(self, trimmer) -> None:
+        """After a load that memory-mapped the weights (``mmap_mapped`` True)
+        on Windows, trim this process's working set once
+        (``working_set.trim_own_working_set``), so the file pages of tensors
+        copied to VRAM count as available RAM again. Logs the bytes freed, with
+        those *trimmer* (a ``LowRamTrimmer``, or None) freed during the load,
+        at INFO."""
+        import sys
+        if self.mmap_mapped is not True or sys.platform != "win32":
+            return
+        from localm.debuglog import logger
+        from localm.working_set import trim_own_working_set
+        freed = trim_own_working_set()
+        if freed is None:
+            return
+        during = getattr(trimmer, "freed", 0) or 0
+        logger.info("gguf load: the model file is memory-mapped; trimmed %.2f GB of its pages "
+                    "from this process's working set after the load%s, so they count as "
+                    "available RAM again", freed / 1024 ** 3,
+                    f" and {during / 1024 ** 3:.2f} GB during it"
+                    f" ({getattr(trimmer, 'trims', 0)} trims)" if during else "")
 
     def _resolve_moe_cache(self, requested: int, n_cpu_moe: int) -> int:
         """The bytes of MoE expert cache this model's contexts get: *requested*

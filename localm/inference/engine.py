@@ -643,12 +643,43 @@ class Engine:
             raise RuntimeError(
                 f"{self.display_name} was not loaded: plugin {plugin!r}, whose "
                 f"backend runs it, is disabled")
-        self._backend.load()
+        self._load_watching_ram()
         if plugin is not None and not _plugin_backend_registered(plugin):
             self._backend.unload()
             raise RuntimeError(
                 f"{self.display_name} was not kept loaded: plugin {plugin!r}, "
                 f"whose backend runs it, was disabled while it loaded")
+
+    def _load_watching_ram(self) -> None:
+        """``self._backend.load()`` inside a ``working_set.RamWatch`` on the
+        load's cancel event (``_load_cancel``, or a new one installed on the
+        backend for this load when it has ``set_load_cancel``). Raises
+        ``working_set.LoadOutOfRamError``, logged at WARNING, when the watch
+        stopped the load because available system RAM ran low."""
+        import threading
+
+        from localm.working_set import LoadOutOfRamError, RamWatch
+        setter = getattr(self._backend, "set_load_cancel", None)
+        cancel = getattr(self, "_load_cancel", None)
+        own = cancel is None and callable(setter)
+        if cancel is None:
+            cancel = threading.Event()
+        if own and callable(setter):
+            setter(cancel)
+        watch = RamWatch(cancel)
+        try:
+            with watch:
+                self._backend.load()
+        except Exception as exc:
+            if watch.low is None:
+                raise
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("engine: stopped loading '%s': available system RAM fell to %.2f GB "
+                         "while it loaded", self.display_name, watch.low / 1024 ** 3)
+            raise LoadOutOfRamError(self.display_name, watch.low) from exc
+        finally:
+            if own and callable(setter):
+                setter(None)
 
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:
         """The bound *method* of the backend the next load runs, or None when
