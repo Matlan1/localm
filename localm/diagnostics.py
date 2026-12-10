@@ -284,8 +284,11 @@ _KERNELS_LABEL = "GPU kernels"
 def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[CheckResult]:
     """Does the ROCm/HIP runtime localm loads carry GPU kernels for every card
     the HIP runtime reports in this machine that llama.cpp loads models on
-    (``_gpu_targets.used_cards``: an integrated GPU only when there is no other).
-    An unused integrated GPU without kernels is a hint line under OK. None when
+    (``_gpu_targets.used_cards``: an integrated GPU only when there is no
+    discrete one). An unused integrated GPU without kernels is a hint line under
+    OK. When the HIP runtime did not say whether a card is integrated, its
+    architecture name decides (``hwdetect.AMD_INTEGRATED_ARCHS``) and a hint line
+    says so. None when
     that runtime has no ggml-hip library (another backend, or nothing
     provisioned) or the HIP runtime reports no card.
 
@@ -307,6 +310,7 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
         return None
     from localm.inference.backends.llamacpp._gpu_targets import (SETUP_COMMAND,
                                                                  cards_and_kernels,
+                                                                 is_integrated,
                                                                  used_cards)
     from localm.setup_llama import HipLibrariesError
     try:
@@ -323,16 +327,25 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
     cards, have = found
     used = used_cards(cards)
     missing = [a for a in used if a not in have]
-    unused = [a for a in cards if a not in used and a not in have]
+    unused = list(dict.fromkeys(c.arch for c in cards
+                                if c.arch not in used and c.arch not in have))
+    guessed = list(dict.fromkeys(
+        f"{c.arch} ({'integrated' if is_integrated(c) else 'discrete'})"
+        for c in cards if c.integrated is None))
+    hints = [f"{a}: no kernels in this runtime; an integrated GPU, not used for models "
+             f"while a discrete GPU is present" for a in unused]
+    if guessed:
+        hints.append("the HIP runtime did not report which GPUs are integrated; taken from "
+                     f"the architecture name: {', '.join(guessed)}")
     if not missing:
         return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
             OK, f"the ROCm runtime has kernels for your GPU ({', '.join(used)})",
-            hints=tuple(f"{a}: no kernels in this runtime; an integrated GPU, not used "
-                        f"for models while a discrete GPU is present" for a in unused))])
+            hints=tuple(hints))])
     return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
         FAIL, f"the ROCm runtime has no GPU kernels for your GPU ({', '.join(missing)}); "
               f"it was built for {', '.join(sorted(have))}, so a model load on this GPU "
-              f"aborts. Install the runtime for your card with: {SETUP_COMMAND}")])
+              f"aborts. Install the runtime for your card with: {SETUP_COMMAND}",
+        hints=tuple(hints[len(unused):]))])
 
 
 def check_llama_lib(find_binary_dir: Optional[Callable] = None) -> CheckResult:

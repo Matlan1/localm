@@ -29,38 +29,48 @@ SETUP_COMMAND = (
     "localm setup-llama --backend amd-rocm --force" if sys.platform == "win32"
     else "localm setup-llama --backend hip --force")
 
-def _card_archs(binary_dir: Path) -> list[str]:
-    """The architecture names of the GPUs the runtime's HIP library reports;
-    empty when there is no HIP runtime library to ask (none beside the ggml-hip
-    library or in its HIP libraries folder). Raises
+def _cards(binary_dir: Path) -> list:
+    """The GPUs (:class:`localm.setup_llama.Card`) the runtime's HIP library
+    reports; empty when there is no HIP runtime library to ask (none beside the
+    ggml-hip library or in its HIP libraries folder). Raises
     :class:`localm.setup_llama.HipLibrariesError` when it could not be asked."""
     from localm.inference.backends.llamacpp._loader import hip_library_dirs
-    from localm.setup_llama import hip_gpu_archs
+    from localm.setup_llama import hip_gpus
     from localm.setup_llama._hip_probe import runtime_in
     for folder in [Path(binary_dir), *hip_library_dirs(binary_dir)]:
         if runtime_in(folder) is not None:
-            return hip_gpu_archs(folder)
+            return hip_gpus(folder)
     return []
 
 
-def used_cards(cards: list[str]) -> list[str]:
-    """The cards of *cards* (architecture names) llama.cpp loads models on:
-    every card that is not an integrated GPU (``hwdetect.AMD_INTEGRATED_ARCHS``),
-    or every card when all are integrated."""
+def is_integrated(card) -> bool:
+    """Whether *card* is an integrated GPU: the HIP runtime's own answer, or,
+    when it gave none, whether its architecture is in
+    ``hwdetect.AMD_INTEGRATED_ARCHS``."""
+    if card.integrated is not None:
+        return card.integrated
     from localm.hwdetect import AMD_INTEGRATED_ARCHS
-    return [a for a in cards if a not in AMD_INTEGRATED_ARCHS] or list(cards)
+    return card.arch in AMD_INTEGRATED_ARCHS
 
 
-def cards_and_kernels(binary_dir: Path) -> Optional[tuple[list[str], set[str]]]:
-    """``(cards, targets)``: the architecture names of this machine's GPUs as the
-    runtime's HIP library reports them (empty when there is none to ask), and the
-    targets the ggml-hip library in *binary_dir* has kernels for. None when
-    *binary_dir* holds no readable ggml-hip library. Raises
+def used_cards(cards: list) -> list[str]:
+    """The architecture names of the cards of *cards* llama.cpp loads models on,
+    each once: every discrete GPU, or every GPU when all are integrated
+    (:func:`is_integrated`)."""
+    discrete = [c.arch for c in cards if not is_integrated(c)]
+    return list(dict.fromkeys(discrete or [c.arch for c in cards]))
+
+
+def cards_and_kernels(binary_dir: Path) -> Optional[tuple[list, set[str]]]:
+    """``(cards, targets)``: this machine's GPUs (:class:`localm.setup_llama.Card`)
+    as the runtime's HIP library reports them (empty when there is none to ask),
+    and the targets the ggml-hip library in *binary_dir* has kernels for. None
+    when *binary_dir* holds no readable ggml-hip library. Raises
     :class:`localm.setup_llama.HipLibrariesError` when the GPUs could not be read."""
     have = runtime_kernel_targets(binary_dir)
     if not have:
         return None
-    return _card_archs(binary_dir), have
+    return _cards(binary_dir), have
 
 
 def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
