@@ -1652,6 +1652,18 @@ class _CancelCriteria:
 
 # Shown when audio is attached to a model whose processor has no audio
 # capability.
+def _prompt_length(input_ids) -> int:
+    """The token count of the last row of *input_ids* (a tensor, or nested
+    lists of token ids); 0 when it is None or has no rows."""
+    if input_ids is None:
+        return 0
+    shape = getattr(input_ids, "shape", None)
+    if shape is not None:
+        return int(shape[-1])
+    row = input_ids[-1] if len(input_ids) else []
+    return len(row) if isinstance(row, (list, tuple)) else len(input_ids)
+
+
 class _TextStopCriteria:
     """Duck-typed transformers StoppingCriteria (see :class:`_CancelCriteria`)
     that ends generation at the token that completes one of *text_stops* in
@@ -2976,10 +2988,8 @@ class HFWorker:
         # Set when a text stop ends the reply; generate() stops at the token that completes it.
         text_stopped = threading.Event()
         if text_stops:
-            prompt_ids = inputs.get("input_ids")
             criteria.append(_TextStopCriteria(
-                tokenizer, text_stops,
-                int(prompt_ids.shape[-1]) if prompt_ids is not None else 0, text_stopped))
+                tokenizer, text_stops, _prompt_length(inputs.get("input_ids")), text_stopped))
 
         gen_kwargs: dict = {
             **inputs,
