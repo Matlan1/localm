@@ -788,23 +788,29 @@ class GgufBackend(VramSizingMixin, BaseBackend):
 
     def _load_native_repairing_scales(self) -> None:
         """Run ``_load_native``, loading the scale-repaired copy of the file
-        (``gguf_scale_repair``) when one exists, and writing one and loading it
-        when llama.cpp refuses the file for a weight scale tensor it lacks.
+        (``gguf_scale_repair``) when one exists, and repairing the file and
+        loading it when llama.cpp refuses it for a weight scale tensor it lacks:
+        a file in localm's model store is rewritten in place, any other file is
+        left alone and loaded from a repaired copy in the cache folder (its size
+        is printed on every load).
 
         Sets ``_scale_repair_note`` to why no repair helped when the refusal
-        stands: the repair could not be written, or the repaired copy is refused
+        stands: the repair could not be written, or the repaired file is refused
         too. Raises what ``_load_native`` raises, and ModelLoadCancelled when
-        the cancel event ends the copy."""
+        the cancel event ends the repair."""
         from localm.model_manager.gguf_scale_repair import (
-            ScaleRepairCancelled, ScaleRepairImpossible, ensure_repaired_copy,
-            existing_repaired_copy)
+            ScaleRepairCancelled, ScaleRepairImpossible, existing_repaired_copy,
+            repair_model_file)
 
         original = Path(self.model_path)
         self._load_path = self.model_path
         self._scale_repair_note = None
+        repaired = False
         known = existing_repaired_copy(original)
         if known is not None:
             self._load_path = str(known.path)
+            repaired = True
+            self._say_repaired_copy_in_use(known)
         try:
             self._load_native()
             return
@@ -812,30 +818,40 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             refusal = weight_scale_refusal(str(exc))
             if refusal is None:
                 raise
-            if self._load_path != self.model_path:
+            if repaired:
                 self._scale_repair_note = _REPAIRED_COPY_REFUSED
                 raise
             if not refusal.missing:
                 raise
             first_error = exc
         try:
-            copy = ensure_repaired_copy(
+            copy = repair_model_file(
                 original, cancel=self._load_cancel,
                 announce=lambda line: console.print(f"[dim]  {line}[/dim]"))
         except ScaleRepairCancelled:
             raise ModelLoadCancelled(
-                f"loading {original.name} was superseded while its repaired copy was "
-                f"being written") from first_error
+                f"loading {original.name} was superseded while it was being repaired"
+            ) from first_error
         except (ScaleRepairImpossible, OSError) as repair_exc:
             self._scale_repair_note = f"localm tried to repair it, but {repair_exc}"
             raise first_error
         self._load_path = str(copy.path)
+        if not copy.in_place:
+            self._say_repaired_copy_in_use(copy)
         try:
             self._load_native()
         except Exception as exc:
             if weight_scale_refusal(str(exc)) is not None:
                 self._scale_repair_note = _REPAIRED_COPY_REFUSED
             raise
+
+    @staticmethod
+    def _say_repaired_copy_in_use(copy) -> None:
+        """Print which repaired copy is loaded in place of the user's file and
+        how much disk it uses."""
+        console.print(
+            f"[dim]  loading the repaired copy of this file ({copy.path.stat().st_size / 1024**3:.1f} GB "
+            f"on disk in {copy.path.parent}); your file is unchanged[/dim]")
 
     def _load_failure_vram_hint(self) -> str:
         """The sentence a failed load adds about VRAM, or "".

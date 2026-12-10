@@ -2310,6 +2310,18 @@ def find_aliases_by_path(path: Path, reg: Optional[dict] = None) -> list[str]:
     return sorted(out)
 
 
+def forget_stored_digest(path: Path) -> None:
+    """Drop the stored sha256 of every registered entry whose file is *path*,
+    after the file's bytes changed. An entry without a digest is hashed when a
+    duplicate check needs one."""
+    def _drop(reg):
+        for name in find_aliases_by_path(path, reg):
+            entry = reg.get(name)
+            if isinstance(entry, dict):
+                entry.pop("sha256", None)
+    _mm.update_registry(_drop)
+
+
 def _reaches(path: Path, target: Path) -> bool:
     """True when *path* resolves to *target* (already resolved), or both are the
     same name in the same folder."""

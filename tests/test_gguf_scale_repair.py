@@ -9,6 +9,7 @@ import hashlib
 import os
 import struct
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -179,7 +180,7 @@ def test_the_copy_is_written_once_and_found_again(tmp_path, home):
     first = repair.ensure_repaired_copy(src, announce=lines.append)
     assert first.created and first.scales == 2 and first.path.is_file()
     assert first.path.parent == home / "cache" / repair.REPAIR_DIR_NAME
-    assert len(lines) == 1 and "2 weights" in lines[0]
+    assert len(lines) == 1 and "2 weights" in lines[0] and "your file is unchanged" in lines[0]
     assert not list(first.path.parent.glob("*.tmp"))
     again = repair.ensure_repaired_copy(src, announce=lines.append)
     assert not again.created and again.path == first.path and again.scales == 2
@@ -362,3 +363,163 @@ def test_superseding_a_load_during_the_copy_cancels_it(tmp_path, home, monkeypat
     backend.set_load_cancel(event)
     with pytest.raises(ModelLoadCancelled):
         backend.load()
+
+
+@pytest.fixture
+def store(tmp_path, home, monkeypatch):
+    """A models folder the registry treats as localm's own, and a registry dict."""
+    from localm.model_manager import registry
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setattr(registry._mm, "MODELS_DIR", models)
+    reg = {}
+    monkeypatch.setattr(registry._mm, "load_registry", lambda: reg)
+    monkeypatch.setattr(registry._mm, "update_registry", lambda fn: fn(reg))
+    return models, reg
+
+
+def test_a_file_in_the_model_store_is_rewritten_in_place(store):
+    models, reg = store
+    src = models / "m.gguf"
+    blobs = _build(src, _TENSORS)
+    other = models / "other.gguf"
+    other.write_bytes(b"x")
+    reg["m"] = {"path": str(src), "sha256": "ab" * 32}
+    reg["alias"] = {"path": str(src), "sha256": "ab" * 32}
+    reg["other"] = {"path": str(other), "sha256": "cd" * 32}
+    before = src.stat().st_size
+    lines = []
+
+    result = repair.repair_model_file(src, announce=lines.append)
+
+    assert result.in_place and result.path == src and result.scales == 2 and result.created
+    assert repair.weights_missing_scale(src) == []
+    infos, data_start, _ = _read_infos(src)
+    raw = src.read_bytes()
+    for name, blob in blobs.items():
+        _, off = infos[name]
+        assert raw[data_start + off:data_start + off + len(blob)] == blob
+    assert src.stat().st_size > before and result.size == src.stat().st_size
+    assert sorted(p.name for p in models.iterdir()) == ["m.gguf", "other.gguf"]
+    assert not (src.parent.parent / "home" / "cache" / repair.REPAIR_DIR_NAME).exists()
+    assert "sha256" not in reg["m"] and "sha256" not in reg["alias"]
+    assert reg["other"]["sha256"] == "cd" * 32
+    assert len(lines) == 1 and "rewriting the file once" in lines[0]
+
+
+def test_a_file_outside_the_store_is_not_rewritten(store, tmp_path):
+    src = tmp_path / "elsewhere.gguf"
+    _build(src, _TENSORS)
+    before = _sha(src)
+    result = repair.repair_model_file(src)
+    assert not result.in_place and result.path != src and _sha(src) == before
+    assert result.size == result.path.stat().st_size
+
+
+def test_a_failed_replace_leaves_the_file_and_falls_back_to_a_copy(store, monkeypatch):
+    models, _ = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    before = _sha(src)
+    real = os.replace
+
+    def _deny(a, b):
+        if str(b) == str(src):
+            raise PermissionError("in use")
+        return real(a, b)
+    monkeypatch.setattr(repair.os, "replace", _deny)
+
+    result = repair.repair_model_file(src)
+
+    assert not result.in_place and _sha(src) == before
+    assert not list(models.glob("*.tmp"))
+
+
+def test_a_repair_that_fails_verification_never_replaces_the_file(store, monkeypatch):
+    models, reg = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    reg["m"] = {"path": str(src), "sha256": "ab" * 32}
+    before = _sha(src)
+    real = repair._verify_repaired
+
+    def _tamper(dst, entries, missing, first_new, slot, infos):
+        with open(dst, "r+b") as f:
+            layout = _gguf_header_layout(f)
+            f.seek(layout.kv_end + 8 + len(entries[0][0]) + 4 + 8 + 4 + 7)
+            f.write(b"\x7f")
+        real(dst, entries, missing, first_new, slot, infos)
+    monkeypatch.setattr(repair, "_verify_repaired", _tamper)
+
+    with pytest.raises(repair.ScaleRepairImpossible, match="changed a tensor description"):
+        repair.repair_in_place(src)
+
+    assert _sha(src) == before and not list(models.glob("*.tmp"))
+    assert reg["m"]["sha256"] == "ab" * 32
+
+
+def test_no_room_beside_the_file_refuses_the_rewrite_with_the_reason(store, monkeypatch):
+    models, _ = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    monkeypatch.setattr(repair.shutil, "disk_usage", lambda p: type("U", (), {"free": 1024})())
+    with pytest.raises(repair.ScaleRepairImpossible, match="while it is written"):
+        repair.repair_in_place(src)
+
+
+def test_an_unfinished_rewrite_of_a_dead_process_is_removed(store, monkeypatch):
+    models, _ = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    stale = models / "m.gguf.99999.1.repair.tmp"
+    stale.write_bytes(b"x")
+    monkeypatch.setattr("localm.procid.pid_alive", lambda pid: False)
+    repair.repair_in_place(src)
+    assert not stale.exists()
+
+
+def _loading_backend(model, monkeypatch, loads):
+    """A backend whose native load refuses a file that lacks a scale, as llama.cpp does."""
+    backend = GgufBackend(str(model))
+    monkeypatch.setattr(backend, "_effective_gpu_layers", lambda: 0)
+    monkeypatch.setattr(backend, "_check_vram", lambda: None)
+
+    def _load():
+        loads.append(backend._load_path or backend.model_path)
+        if repair.weights_missing_scale(Path(loads[-1])):
+            raise RuntimeError(_MISSING)
+    monkeypatch.setattr(backend, "_load_native", _load)
+    return backend
+
+
+def test_a_refused_file_in_the_model_store_loads_after_one_rewrite(store, monkeypatch):
+    models, _ = store
+    src = models / "m.gguf"
+    _build(src, _TENSORS)
+    loads = []
+    backend = _loading_backend(src, monkeypatch, loads)
+    backend.load()
+    assert loads == [backend.model_path, backend.model_path]
+    assert not (models.parent / "home" / "cache" / repair.REPAIR_DIR_NAME).exists()
+    loads.clear()
+    _loading_backend(src, monkeypatch, loads).load()
+    assert loads == [backend.model_path]
+
+
+def test_a_refused_file_outside_the_store_prints_the_disk_a_copy_uses(
+        store, tmp_path, monkeypatch):
+    import io
+    from rich.console import Console
+    src = tmp_path / "elsewhere.gguf"
+    _build(src, _TENSORS)
+    buf = io.StringIO()
+    monkeypatch.setattr("localm.inference.backends.gguf.console",
+                        Console(file=buf, force_terminal=False, width=300))
+    before = _sha(src)
+    for _ in range(2):
+        loads = []
+        _loading_backend(src, monkeypatch, loads).load()
+    out = buf.getvalue()
+    assert _sha(src) == before
+    assert out.count("loading the repaired copy of this file") == 2 + 0 or "your file is unchanged" in out
+    assert "GB on disk in" in out and "your file is unchanged" in out

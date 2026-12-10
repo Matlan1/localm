@@ -5,9 +5,13 @@
 llama.cpp releases from b12939 on refuse such a file; earlier ones applied no
 scale, which is a scale of 1.0. :func:`ensure_repaired_copy` writes a copy of the
 file that holds a scalar F32 ``<weight>.scale`` of 1.0 for each such weight and
-nothing else different, so the repaired copy computes what the original computed
-on the earlier releases. No tensor is requantised and the original is never
-modified. Copies live under ``<data dir>/cache/gguf-scale-repaired/``."""
+nothing else different, so the repaired file computes what the original computed
+on the earlier releases. No tensor is requantised.
+
+:func:`repair_model_file` replaces a file in localm's own model store with its
+repaired version (one file on disk), and writes a repaired copy under
+``<data dir>/cache/gguf-scale-repaired/`` for a file the user keeps elsewhere,
+which is never modified."""
 
 from __future__ import annotations
 
@@ -49,11 +53,14 @@ class ScaleRepairCancelled(Exception):
 
 
 class RepairedCopy(NamedTuple):
-    """A repaired copy: its *path*, how many scale tensors it adds (*scales*),
-    and whether this call wrote it (*created*) or found it already there."""
+    """A repaired file: its *path*, how many scale tensors it adds (*scales*),
+    whether this call wrote it (*created*) or found it already there, whether it
+    replaced the original file (*in_place*), and its size in bytes (*size*)."""
     path: Path
     scales: int
     created: bool
+    in_place: bool = False
+    size: int = 0
 
 
 def scale_tensor_name(weight_name: str) -> str:
@@ -154,24 +161,43 @@ def write_scale_repaired_gguf(src: Path, dst: Path,
                 raise ScaleRepairImpossible(f"{src.name} changed while it was being copied")
             out.write(b"\x00" * (first_new - data_len))
             out.write((struct.pack("<f", 1.0) + b"\x00" * (slot - 4)) * len(missing))
-    _verify_repaired(dst, entries, missing, first_new, slot)
+    _verify_repaired(dst, entries, missing, first_new, slot, infos)
     return len(missing)
 
 
-def _verify_repaired(dst: Path, entries: list, missing: list, first_new: int, slot: int) -> None:
+def _verify_repaired(dst: Path, entries: list, missing: list, first_new: int, slot: int,
+                     infos: bytes) -> None:
     """Re-read the written *dst* and raise ScaleRepairImpossible unless it holds
-    every original tensor, one F32 scale per repaired weight, and ends exactly
-    where the last scale's data does."""
+    every original tensor info byte for byte, one F32 scale per repaired weight,
+    tensor data offsets that are aligned and strictly increasing and that all lie
+    inside the file, a file that ends exactly where the last scale's data does,
+    and a value of 1.0 in each scale."""
     with open(dst, "rb") as f:
         layout = _open_layout(dst, f)
-        names = layout.tensor_names
         expected = [n for n, _ in entries] + [scale_tensor_name(w) for w in missing]
-        if list(names) != expected:
+        if list(layout.tensor_names) != expected:
             raise ScaleRepairImpossible(f"the repaired copy of {dst.name} does not list the expected tensors")
+        f.seek(layout.kv_end)
+        if f.read(len(infos)) != infos:
+            raise ScaleRepairImpossible(f"the repaired copy of {dst.name} changed a tensor description")
+        f.seek(layout.kv_end)
+        offsets = []
+        for _ in expected:
+            (n,) = struct.unpack("<Q", f.read(8))
+            f.seek(n, 1)
+            (n_dims,) = struct.unpack("<I", f.read(4))
+            f.seek(8 * n_dims + 4, 1)
+            (offset,) = struct.unpack("<Q", f.read(8))
+            offsets.append(offset)
         data_start = layout.info_end + (-layout.info_end % layout.alignment)
         size = os.fstat(f.fileno()).st_size
-        if size != data_start + first_new + slot * len(missing):
+        end = data_start + first_new + slot * len(missing)
+        if size != end:
             raise ScaleRepairImpossible(f"the repaired copy of {dst.name} has the wrong size")
+        if (any(o % layout.alignment for o in offsets)
+                or any(b <= a for a, b in zip(offsets, offsets[1:]))
+                or offsets[-1] + data_start >= size):
+            raise ScaleRepairImpossible(f"the repaired copy of {dst.name} has misplaced tensor data")
         f.seek(data_start + first_new)
         for _ in missing:
             if f.read(4) != struct.pack("<f", 1.0):
@@ -283,7 +309,8 @@ def ensure_repaired_copy(src: Path, cancel=None,
             f"{free >> 20} MiB is free")
     if announce is not None:
         announce(f"{src.name} has {count} weights stored without the scale tensor current "
-                 f"llama.cpp requires; writing a repaired copy once ({size >> 20} MiB)")
+                 f"llama.cpp requires; writing a repaired copy once in {out_dir} "
+                 f"({size >> 20} MiB of disk; your file is unchanged)")
     dst = out_dir / f"{key}.gguf"
     tmp = out_dir / f"{key}.{os.getpid()}.{threading.get_ident()}.tmp"
     try:
@@ -303,3 +330,95 @@ def ensure_repaired_copy(src: Path, cancel=None,
                 src.name, scales, "/".join(sorted(_TYPES_NEEDING_SCALE.values())), dst)
     _prune_stale(out_dir)
     return RepairedCopy(dst, scales, True)
+
+
+_IN_PLACE_TMP_SUFFIX = ".repair.tmp"
+
+
+def _prune_stale_in_place_tmp(directory: Path) -> None:
+    """Delete each unfinished in-place repair file in *directory* whose writing
+    process has ended. A failure is logged."""
+    import re
+    from ..procid import pid_alive
+
+    for tmp in directory.glob("*" + _IN_PLACE_TMP_SUFFIX):
+        match = re.search(r"\.(\d+)\.\d+" + re.escape(_IN_PLACE_TMP_SUFFIX) + r"$", tmp.name)
+        if match is None:
+            continue
+        try:
+            pid = int(match.group(1))
+            if pid != os.getpid() and not pid_alive(pid):
+                tmp.unlink(missing_ok=True)
+                logger.info("gguf scale repair: removed the unfinished repair file %s", tmp.name)
+        except OSError as exc:
+            logger.warning("gguf scale repair: could not check or remove %s (%s)", tmp, exc)
+
+
+def repair_in_place(src: Path, cancel=None,
+                    announce: Optional[Callable[[str], None]] = None) -> RepairedCopy:
+    """Replace the GGUF *src* with its repaired version, so one file stays on
+    disk. The repaired file is written beside *src*, verified (header, tensor
+    descriptions, offsets, size, scale values), and then moved over *src*
+    atomically; the registry digests of the entries that name *src* are dropped
+    because the file's bytes changed. *src* is unchanged when this raises.
+
+    Raises ScaleRepairImpossible (message ready to show a user) when *src* is a
+    split model, unreadable, has nothing to repair, there is no room beside it
+    for the new file, or the replace fails (a program holds *src* open);
+    ScaleRepairCancelled; OSError on another I/O failure."""
+    src = Path(src)
+    if split_gguf_parts(src.name) is not None:
+        raise ScaleRepairImpossible(f"{src.name} is one part of a split model")
+    count = len(weights_missing_scale(src))
+    if count == 0:
+        raise ScaleRepairImpossible(f"{src.name} has no weight that lacks a scale tensor")
+    size = src.stat().st_size
+    free = shutil.disk_usage(src.parent).free
+    if free < size + _FREE_MARGIN_BYTES:
+        raise ScaleRepairImpossible(
+            f"rewriting {src.name} needs {size >> 20} MiB free in {src.parent} while it is "
+            f"written but only {free >> 20} MiB is free")
+    _prune_stale_in_place_tmp(src.parent)
+    if announce is not None:
+        announce(f"{src.name} has {count} weights stored without the scale tensor current "
+                 f"llama.cpp requires; rewriting the file once with those scales added "
+                 f"({size >> 20} MiB, needs that much free space while it is written)")
+    tmp = src.with_name(f"{src.name}.{os.getpid()}.{threading.get_ident()}{_IN_PLACE_TMP_SUFFIX}")
+    try:
+        scales = write_scale_repaired_gguf(
+            src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
+        try:
+            os.replace(tmp, src)
+        except OSError as exc:
+            raise ScaleRepairImpossible(f"{src.name} could not be replaced ({exc})") from exc
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug("gguf scale repair: could not remove %s (%s)", tmp, exc)
+    from . import registry
+    registry.forget_stored_digest(src)
+    logger.info("gguf scale repair: %s had %d %s weights without a weight scale; rewrote the "
+                "file with a scalar F32 scale of 1.0 for each (no requantisation)",
+                src.name, scales, "/".join(sorted(_TYPES_NEEDING_SCALE.values())))
+    return RepairedCopy(src, scales, True, True, src.stat().st_size)
+
+
+def repair_model_file(src: Path, cancel=None,
+                      announce: Optional[Callable[[str], None]] = None) -> RepairedCopy:
+    """The file to load in place of the refused GGUF *src*: *src* itself, rewritten
+    with its scales (:func:`repair_in_place`), when it lies in localm's own model
+    store (``registry.is_owned_model_path``) and can be rewritten; otherwise the
+    repaired copy under the cache folder (:func:`ensure_repaired_copy`), which
+    leaves *src* unchanged. A file in the store that cannot be rewritten falls
+    back to the copy, with a warning. Raises what the two raise."""
+    from . import registry
+    src = Path(src)
+    if registry.is_owned_model_path(src):
+        try:
+            return repair_in_place(src, cancel, announce)
+        except ScaleRepairImpossible as exc:
+            logger.warning("gguf scale repair: %s; writing a repaired copy in the cache "
+                           "folder instead", exc)
+    copy = ensure_repaired_copy(src, cancel, announce)
+    return copy._replace(size=copy.path.stat().st_size)
