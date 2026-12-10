@@ -206,3 +206,21 @@ def test_a_coder_cancel_reaches_the_engine_stream_while_it_waits():
         reader.join(5)
     assert not reader.is_alive()
     assert stopped.is_set() and got == []
+
+
+def test_the_abort_callback_is_installed_and_removed_through_ctypes(monkeypatch):
+    import ctypes
+    from types import SimpleNamespace
+
+    from localm.inference.backends.llamacpp import _api
+
+    seen: list = []
+    proto = ctypes.CFUNCTYPE(None, ctypes.c_void_p, _api.LLAMA_ABORT_CALLBACK,
+                             ctypes.c_void_p)
+    native = proto(lambda ctx, callback, data: seen.append(bool(callback)))
+    monkeypatch.setattr(_api, "load_lib",
+                        lambda: SimpleNamespace(llama_set_abort_callback=native))
+    callback = _api.LLAMA_ABORT_CALLBACK(lambda data: False)
+    assert _api.llama_set_abort_callback(ctypes.c_void_p(1), callback) is True
+    assert _api.llama_set_abort_callback(ctypes.c_void_p(1), None) is True
+    assert seen == [True, False]

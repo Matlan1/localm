@@ -894,6 +894,8 @@ def llama_set_abort_callback(ctx: ctypes.c_void_p, callback) -> bool:
     False when the runtime does not export ``llama_set_abort_callback``."""
     if not hasattr(load_lib(), "llama_set_abort_callback"):
         return False
+    if callback is None:
+        callback = LLAMA_ABORT_CALLBACK()
     _bind("llama_set_abort_callback", None, LlamaContext, LLAMA_ABORT_CALLBACK,
           ctypes.c_void_p)(ctx, callback, None)
     return True
