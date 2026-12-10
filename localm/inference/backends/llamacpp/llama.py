@@ -1272,21 +1272,22 @@ class _GrammarSampler:
             api.llama_sampler_free(self.grammar)
 
 
-def _paged_gpu_bytes() -> Optional[int]:
-    """Bytes of this process's video memory in shared system memory
-    (``gpu_usage.process_paged_vram``, without pinned host memory), else its
-    WDDM shared GPU memory (``gpu_usage.process_gpu_memory``, with it) when
-    no DXGI reading exists; None on platforms other than Windows and when
-    neither can be read."""
+def _paged_gpu_bytes() -> Optional[tuple[int, str]]:
+    """``(bytes, source)``: this process's video memory in shared system
+    memory (``gpu_usage.process_paged_vram``, without pinned host memory,
+    source ``"dxgi"``), else its WDDM shared GPU memory
+    (``gpu_usage.process_gpu_memory``, with it, source ``"shared"``) when no
+    DXGI reading exists; None on platforms other than Windows and when
+    neither can be read. Two readings compare only when their sources match."""
     import sys
     if sys.platform != "win32":
         return None
     from localm.gpu_usage import process_gpu_memory, process_paged_vram
     paged = process_paged_vram()
     if paged is not None:
-        return paged
+        return paged, "dxgi"
     reading = process_gpu_memory()
-    return reading[1] if reading else None
+    return (reading[1], "shared") if reading else None
 
 
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
@@ -4147,8 +4148,9 @@ class LlamaCpp:
             cp.n_seq_max = self.n_parallel
             cp.kv_unified = True
 
-    # Growth of this process's shared GPU memory over a context rebuild past
-    # which the new context counts as having pushed memory out of VRAM.
+    # Growth of this process's video memory in shared system memory
+    # (_paged_gpu_bytes) over a context rebuild past which the new context
+    # counts as having pushed memory out of VRAM.
     _KV_SPILL_BYTES = 512 * 1024 ** 2
 
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
@@ -4160,7 +4162,7 @@ class LlamaCpp:
         With *offload_kqv* on Windows, a new context after which this
         process's video memory in shared system memory
         (:func:`_paged_gpu_bytes`) is more than ``_KV_SPILL_BYTES`` above its
-        reading before the old context was freed
+        reading from the same source before the old context was freed
         is logged at WARNING: Windows moved part of the model's memory to
         system RAM, and replies run slower. The bytes moved are kept as
         ``memory_pushed_out`` and the video memory budget and usage read
@@ -4175,7 +4177,8 @@ class LlamaCpp:
         before = _paged_gpu_bytes() if offload_kqv else None
         self._new_slots_context(model, target, offload_kqv)
         after = _paged_gpu_bytes() if before is not None else None
-        moved = after - before if after is not None and before is not None else 0
+        moved = (after[0] - before[0] if after is not None and before is not None
+                 and after[1] == before[1] else 0)
         if moved > self._KV_SPILL_BYTES:
             from localm.gpu_usage import process_vram_budget
             self.memory_pushed_out = max(self.memory_pushed_out, moved)

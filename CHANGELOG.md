@@ -68,6 +68,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Describing images while indexing no longer takes the chat model away from you: when loading the vision model would unload a chat model that is answering or was used in the last two minutes, the job waits until it is idle and says so in its log, and a vision model that would read its weights from disk is not used.
 - A scanned PDF (pages that are only images) is now read through a vision model when one is installed. Without one, it is listed as "scanned PDF, no text layer" instead of being lumped in with empty files, and a PDF with some text names the scanned pages it could not read. The job log shows each page as it is described and cancelling stops between pages. A page whose text does not fit one answer of the vision model is continued; one still cut short is marked in the index and listed in the job's summary. Images, PDFs and audio are read before the collection is locked, so a long read does not hold up other changes to it.
 - `localm rag add` with a file named on the command line that is not added (an audio file, an empty file) now prints "not added" with the reason and exits 1.
+- On Windows, the video memory localm counts as pushed out of VRAM no longer includes the pinned host memory the GPU runtime keeps for transfers. That memory sits in system RAM by design, so it could make a growing context look pushed out, and the log could say a model ran slower from shared memory when it did not.
 
 ### Security
 

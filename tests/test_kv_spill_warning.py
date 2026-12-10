@@ -19,7 +19,7 @@ MIB = 1024 ** 2
 def _rebuild(readings, offload_kqv=True):
     llm = make_bare_llama(_model_ptr=111, _ctx_ptr=None, n_parallel=2)
     api, seen = _recording_api()
-    shared = iter(readings)
+    shared = iter(r if r is None or isinstance(r, tuple) else (r, "dxgi") for r in readings)
     with patch(API, api), \
             patch.object(llama_mod, "_paged_gpu_bytes", side_effect=lambda: next(shared)):
         llm._recreate_slots_context(24576, offload_kqv)
@@ -53,8 +53,8 @@ def test_the_threshold_sits_between_a_compute_buffer_step_and_a_spill():
 
 
 @pytest.mark.parametrize("paged, reading, platform, want", [
-    (900 * MIB, (9000 * MIB, 1300 * MIB), "win32", 900 * MIB),
-    (None, (9000 * MIB, 1300 * MIB), "win32", 1300 * MIB),
+    (900 * MIB, (9000 * MIB, 1300 * MIB), "win32", (900 * MIB, "dxgi")),
+    (None, (9000 * MIB, 1300 * MIB), "win32", (1300 * MIB, "shared")),
     (None, None, "win32", None),
     (900 * MIB, (9000 * MIB, 1300 * MIB), "linux", None),
 ], ids=["dxgi-paged", "no-dxgi-shared-counter", "no-reading", "not-windows"])
@@ -65,3 +65,22 @@ def test_the_reading_leaves_pinned_host_memory_out_when_dxgi_answers(paged, read
             patch("localm.gpu_usage.process_gpu_memory", return_value=reading), \
             patch.object(sys, "platform", platform):
         assert llama_mod._paged_gpu_bytes() == want
+
+
+@pytest.mark.parametrize("readings", [
+    [(0, "dxgi"), (1600 * MIB, "shared")],
+    [(1600 * MIB, "shared"), (0, "dxgi")],
+], ids=["dxgi-then-shared", "shared-then-dxgi"])
+def test_readings_from_two_sources_are_not_compared(caplog, readings):
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        llm, created = _rebuild(readings)
+    assert created == 1
+    assert not [r for r in caplog.records if "system RAM" in r.getMessage()]
+    assert llm.memory_pushed_out == 0 and llm.pushed_out_events == 0
+
+
+def test_two_shared_counter_readings_still_compare(caplog):
+    with caplog.at_level(logging.WARNING, logger="localm"):
+        llm, _created = _rebuild([(300 * MIB, "shared"), (1900 * MIB, "shared")])
+    assert [r for r in caplog.records if "moved 1600 MiB" in r.getMessage()]
+    assert llm.pushed_out_events == 1
