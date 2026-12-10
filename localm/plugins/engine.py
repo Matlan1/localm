@@ -1153,6 +1153,7 @@ class PluginManager:
         self._store_errors: dict[str, str] = {}      # unparsable bundled manifests
         self._unload_errors: dict[str, str] = {}     # unregister() failures; cleared by a later load
         self._install_notes: dict[str, str] = {}     # on_install's note, until pop_install_note
+        self._install_unfinished: set[str] = set()   # on_install raised or could not run
         self.last_refresh_failures: dict[str, str] = {}
         self._dep_tasks: dict = {}                   # name -> DepInstallTask (GUI installs)
         self._dep_tasks_lock = threading.Lock()
@@ -1903,27 +1904,55 @@ class PluginManager:
         ``run_lifecycle`` (the HTTP install routes), and inline on the calling
         thread otherwise (the CLI, setup, the MCP tool). A non-empty str the
         hook returns is kept for ``pop_install_note``. Never raises: an import
-        or hook error is logged at WARNING and the install stands."""
-        self._install_notes.pop(name, None)
+        or hook error is logged at WARNING, kept as the note, and marks the
+        install step unfinished (``install_unfinished``); the install stands."""
+        self._forget_install_note(name)
         if name in self._loaded:
-            note = self._invoke_hook(name, "on_install")
-        else:
-            spec = self._specs.get(name)
-            if (spec is None or spec.tools_only
-                    or not _entry_may_define(spec, "on_install")):
-                return
-            try:
-                module, _attr, uniq = _import_module(spec)
-            except Exception as e:
-                _log.warning("plugin %s: could not import it to run its on_install "
-                             "hook: %s", name, e)
-                return
-            try:
-                note = self._call_hook(name, module, "on_install")
-            finally:
-                _drop_plugin_modules(uniq)
+            self._call_install_hook(name, self._loaded[name][1])
+            return
+        spec = self._specs.get(name)
+        if (spec is None or spec.tools_only
+                or not _entry_may_define(spec, "on_install")):
+            return
+        try:
+            module, _attr, uniq = _import_module(spec)
+        except Exception as e:
+            _log.warning("plugin %s: could not import it to run its on_install "
+                         "hook: %s", name, e)
+            self._install_unfinished.add(name)
+            self._install_notes[name] = f"Its install step could not run: {e}"
+            return
+        try:
+            self._call_install_hook(name, module)
+        finally:
+            _drop_plugin_modules(uniq)
+
+    def _call_install_hook(self, name: str, module) -> None:
+        """Run *module*'s ``on_install`` for *name* through ``_on_loop`` and keep
+        its note; a raise is logged, kept as the note and marks it unfinished."""
+        hook = getattr(module, "on_install", None)
+        if not callable(hook):
+            return
+        try:
+            note = self._on_loop(hook)
+        except Exception as e:
+            _log.warning("plugin %s: on_install hook failed: %s", name, e)
+            self._install_unfinished.add(name)
+            self._install_notes[name] = f"Its install step did not finish: {e}"
+            return
         if isinstance(note, str) and note.strip():
             self._install_notes[name] = note.strip()
+
+    def _forget_install_note(self, name: str) -> None:
+        """Drop what an earlier install of *name* left: a note is this install's only."""
+        self._install_notes.pop(name, None)
+        self._install_unfinished.discard(name)
+
+    def install_unfinished(self, name: str) -> bool:
+        """True when the ``on_install`` hook of *name*'s last install raised or
+        could not run, so the install stands but its install step did not finish
+        (its note says why)."""
+        return name in self._install_unfinished
 
     def pop_install_note(self, name: str) -> Optional[str]:
         """The note *name*'s ``on_install`` hook returned at its last install
@@ -2347,7 +2376,7 @@ class PluginManager:
         saved. A plugin whose required plugins are not installed is installed
         but neither loaded nor enabled. Returns whether it was enabled. KeyError
         if no such plugin exists."""
-        self._install_notes.pop(name, None)          # a note is this install's only
+        self._forget_install_note(name)
         copied = self._provision_from_store(name)    # may raise KeyError
         # Roll back only the copy this call created; see _provision_from_store.
         self._provision_and_verify(name, rollback_on_fail=copied)
@@ -2401,7 +2430,7 @@ class PluginManager:
         Returns the parsed PluginSpec."""
         spec0, dest = self._copy_third_party_source(source, force=force)
         name = spec0.name
-        self._install_notes.pop(name, None)          # a note is this install's only
+        self._forget_install_note(name)
         self._provision_and_verify(name, fail_verb="is not loadable")
         if self._left_disabled_for_requires(name):
             self._record_event("plugin_installed", name)
@@ -2430,7 +2459,7 @@ class PluginManager:
         Returns the parsed PluginSpec."""
         spec0, dest = self._copy_third_party_source(source, force=force)
         name = spec0.name
-        self._install_notes.pop(name, None)          # a note is this install's only
+        self._forget_install_note(name)
         self._provision_and_verify(name)
         self._record_event("plugin_installed", name)
         self._enable_and_run_install_hook(name, enable)
@@ -2441,12 +2470,24 @@ class PluginManager:
         False or a plugin it requires is not installed, then run its
         ``on_install`` hook, which (as on a live install) is skipped while a
         required plugin is missing."""
-        self._install_notes.pop(name, None)          # a note is this install's only
+        self._forget_install_note(name)
         if enable:
             if self._left_disabled_for_requires(name):
                 return
             self._set_enabled(name, True)
         elif self._requires_problem(name) is not None:
+            return
+        self._run_install_hook(name)
+
+    def run_install_step(self, name: str) -> None:
+        """Run the ``on_install`` hook of the installed plugin *name* again, as
+        ``localm plugin setup`` does for a chosen plugin that is already
+        installed; its note and ``install_unfinished`` follow as after an
+        install. Skipped while a plugin it requires is not installed. Never
+        raises (``_run_install_hook``)."""
+        self._forget_install_note(name)
+        self.discover()
+        if name not in self._specs or self._requires_problem(name) is not None:
             return
         self._run_install_hook(name)
 

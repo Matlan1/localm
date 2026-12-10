@@ -84,10 +84,12 @@ test("a capabilities read that gets no answer runs every plugin read instead of 
   runScript(window, "PLUGIN_REFRESH_RETRY_MS.length = 0; PLUGIN_REFRESH_RETRY_MS.push(5, 5, 5);");
   await tick();
   assert.ok(urls.filter((x) => x === "/api/capabilities").length >= 4, "the capabilities read is retried");
+  const firstCaps = urls.indexOf("/api/capabilities");
   const lastCaps = urls.lastIndexOf("/api/capabilities");
   for (const u of PLUGIN_URLS) {
     assert.equal(urls.filter((x) => x === u).length, 1, `${u} read once`);
-    assert.ok(urls.indexOf(u) > lastCaps, `${u} is read only after the last capabilities retry`);
+    assert.ok(urls.indexOf(u) > firstCaps, `${u} is read after a capabilities read failed`);
+    assert.ok(urls.indexOf(u) < lastCaps, `${u} does not wait for the capabilities retries`);
   }
   const mic = window.document.getElementById("chat-mic");
   assert.ok(!mic.classList.contains("unavailable"), "the mic is not greyed as not installed");
@@ -396,4 +398,59 @@ test("a blank key in Settings signs out on the server and says when the server k
   const msg = window.document.getElementById("toast").textContent;
   assert.match(msg, /could not end the session on its side: session store not written/);
   assert.doesNotMatch(msg, /Signed out/);
+});
+
+test("a plugin read of an earlier round that finishes later writes nothing", async () => {
+  let capsCalls = 0;
+  let voiceCalls = 0;
+  let releaseStale = null;
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u === "/api/capabilities") {
+      capsCalls++;
+      if (capsCalls <= 2) return json({ detail: "boom" }, 503);
+      return json({ plugins: [{ name: "voice", active: true }], core: {} });
+    }
+    if (u === "/api/voice/status") {
+      voiceCalls++;
+      if (voiceCalls === 1) {
+        return new Promise((resolve) => {
+          releaseStale = () => resolve(json({ available: false, reason: "stale answer" }));
+        });
+      }
+      return json({ available: true });
+    }
+    if (u.startsWith("/api/models")) return json({ models: [], active: "" });
+    return json({});
+  };
+  const { window } = loadApp({ fetchImpl });
+  window.console.warn = () => {};
+  window.console.error = () => {};
+  runScript(window, "PLUGIN_REFRESH_RETRY_MS.length = 0; PLUGIN_REFRESH_RETRY_MS.push(5, 5, 5);");
+  await tick();
+  assert.equal(voiceCalls, 2, "the guess round and the answered round both read the voice status");
+  assert.ok(releaseStale, "the first round's read is still pending");
+  releaseStale();
+  await tick();
+  const mic = window.document.getElementById("chat-mic");
+  assert.ok(!mic.classList.contains("unavailable"), "the newer round's answer stands");
+  assert.notEqual(mic.title, "stale answer");
+});
+
+test("the page-load reads fill the persona and collection lists", async () => {
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u === "/api/capabilities") {
+      return json({ plugins: [{ name: "chat", active: true }, { name: "rag", active: true }], core: {} });
+    }
+    if (u === "/api/prompts") return json({ prompts: [{ name: "pirate", system: "arr" }] });
+    if (u === "/api/rag/collections") return json({ collections: [{ name: "kb1", n_docs: 1, n_chunks: 2 }] });
+    if (u.startsWith("/api/models")) return json({ models: [], active: "" });
+    return json({});
+  };
+  const { window } = loadApp({ fetchImpl });
+  await tick();
+  const values = (id) => [...window.document.getElementById(id).options].map((o) => o.value);
+  assert.ok(values("p-persona").includes("pirate"), "the persona list is filled");
+  assert.ok(values("p-kb").includes("kb1"), "the collection list is filled");
 });

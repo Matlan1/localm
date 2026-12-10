@@ -24,7 +24,7 @@ import sys
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from rich.markup import escape
 
@@ -114,10 +114,20 @@ def rocm_release(target: Path) -> Optional[tuple[str, tuple]]:
     return f"{version[0]}.{version[1]}", version
 
 
-def hip_gpu_archs(target: Path) -> list[str]:
-    """The architecture names (``gfx1030``) of the GPUs the HIP runtime in
-    *target* reports, read in a child interpreter (``_hip_probe.py``). Raises
-    :class:`HipLibrariesError` when the runtime could not be asked."""
+class Card(NamedTuple):
+    """One GPU as the HIP runtime reports it: its architecture name (``gfx1201``)
+    and whether it is an integrated GPU (None when the runtime did not say)."""
+    arch: str
+    integrated: Optional[bool]
+
+
+_FLAGS = {"1": True, "0": False}
+
+
+def hip_gpus(target: Path) -> list[Card]:
+    """Every GPU the HIP runtime in *target* reports, in device order, read in a
+    child interpreter (``_hip_probe.py``). Raises :class:`HipLibrariesError`
+    when the runtime could not be asked."""
     try:
         r = subprocess.run([sys.executable, "-I", str(_PROBE), str(target)],
                            capture_output=True, text=True, timeout=_PROBE_LIMIT_S,
@@ -129,11 +139,22 @@ def hip_gpu_archs(target: Path) -> list[str]:
     if r.returncode != 0:
         raise HipLibrariesError(r.stderr.strip() or f"the GPU check ended with exit code "
                                 f"{r.returncode}")
-    archs: list[str] = []
+    cards: list[Card] = []
     for line in r.stdout.splitlines():
-        arch = line.strip()
-        if arch and arch not in archs:
-            archs.append(arch)
+        fields = line.split()
+        if fields:
+            cards.append(Card(fields[0], _FLAGS.get(fields[1]) if len(fields) > 1 else None))
+    return cards
+
+
+def hip_gpu_archs(target: Path) -> list[str]:
+    """The architecture names (``gfx1030``) of the GPUs the HIP runtime in
+    *target* reports (:func:`hip_gpus`), each once. Raises
+    :class:`HipLibrariesError` when the runtime could not be asked."""
+    archs: list[str] = []
+    for card in hip_gpus(target):
+        if card.arch not in archs:
+            archs.append(card.arch)
     return archs
 
 

@@ -93,17 +93,17 @@ class TestEditFile:
     def test_indentation_error(self, tmp_path):
         out = _edit_file(tmp_path, INDENT_NEW)
         _only_indentation(out)
-        assert "The edited region would have read:" in out
+        assert "The edited region would have read as below; this text is NOT in the file:" in out
 
     def test_unclosed_bracket(self, tmp_path):
         out = _edit_file(tmp_path, CLOSING_NEW)
         _only_closing(out)
-        assert "The edited region would have read:" in out
+        assert "The edited region would have read as below; this text is NOT in the file:" in out
 
     def test_other_error_the_gemma_line(self, tmp_path):
         out = _edit_file(tmp_path, GEMMA, old="def greet(name):")
         _only_the_error(out)
-        assert "The edited region would have read:" in out
+        assert "The edited region would have read as below; this text is NOT in the file:" in out
         assert "spans several lines" not in out
 
 

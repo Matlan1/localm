@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Prints the architecture name (``gfx1030``) of every GPU the HIP runtime in a
-folder reports, one per line. Run in a child interpreter by
-:func:`localm.setup_llama.hip_libraries.gpu_archs`:
+folder reports and whether it is an integrated GPU, one GPU per line:
+``gfx1201 0``, ``gfx1036 1``, or ``gfx1036 ?`` when the runtime does not answer
+the integrated question. Run in a child interpreter by
+:func:`localm.setup_llama.hip_libraries.hip_gpus`:
 
     python -I _hip_probe.py <folder holding amdhip64_*.dll or libamdhip64.so*>
     python -I _hip_probe.py --driver      (the display driver's runtime, Windows)
@@ -31,6 +33,9 @@ _ARCH_RE = re.compile(rb"(gfx[0-9a-f]+)(?=[:\x00])")
 # hipErrorNoDevice: the runtime loaded and found no GPU.
 _HIP_ERROR_NO_DEVICE = 100
 
+# hipDeviceAttributeIntegrated in hipDeviceAttribute_t (hip_runtime_api.h).
+_ATTR_INTEGRATED = 16
+
 
 def arch_from_properties(props: bytes) -> Optional[str]:
     """The architecture name in the hipDeviceProp_t bytes *props*: the first
@@ -38,6 +43,21 @@ def arch_from_properties(props: bytes) -> Optional[str]:
     there is none."""
     m = _ARCH_RE.search(props, _NAME_BYTES)
     return m.group(1).decode("ascii") if m else None
+
+
+def integrated_flag(hip, device: int) -> str:
+    """"1" when the HIP runtime *hip* reports GPU *device* as integrated, "0"
+    when it reports it as discrete, "?" when the runtime has no
+    ``hipDeviceGetAttribute`` or it returns an error or a value other than 0
+    or 1."""
+    get = getattr(hip, "hipDeviceGetAttribute", None)
+    if get is None:
+        return "?"
+    value = ctypes.c_int(-1)
+    rc = get(ctypes.byref(value), ctypes.c_int(_ATTR_INTEGRATED), ctypes.c_int(device))
+    if rc != 0 or value.value not in (0, 1):
+        return "?"
+    return str(value.value)
 
 
 def runtime_in(folder: Path) -> Optional[Path]:
@@ -100,7 +120,7 @@ def main(argv: list) -> int:
         if arch is None:
             sys.stderr.write(f"device {i}: no architecture name (error {rc})\n")
             continue
-        sys.stdout.write(arch + "\n")
+        sys.stdout.write(f"{arch} {integrated_flag(hip, i)}\n")
     return 0
 
 
