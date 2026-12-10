@@ -2179,7 +2179,7 @@ export const I18N_EN = {
   "settings.field.confirmRemove.label": "Confirm before deleting models",
   "settings.field.confirmRemove.help": "Ask for confirmation before `localm rm` deletes a model's files on disk. The Remove button on the Models page always asks.",
   "settings.field.modelsShowScanMarks.label": "Show model scan marks",
-  "settings.field.modelsShowScanMarks.help": "Show small dim scan icons on models in the Models list (not scanned, partly checked, kept as is, clean). Off hides them; unsafe file, check file and incomplete scan always show.",
+  "settings.field.modelsShowScanMarks.help": "Show small scan icons on models in the Models list (not scanned, partly checked, incomplete, kept as is, clean). Off hides them; unsafe file and check file always show.",
   "settings.field.autopruneMissingModels.label": "Auto-remove entries for missing files",
   "settings.field.autopruneMissingModels.help": "When a model file in the models folder has gone, delete its registry entry automatically instead of flagging it as missing. Models added from other folders are only flagged.",
   "settings.field.hfToken.label": "Hugging Face API token",

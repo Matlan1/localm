@@ -1079,18 +1079,17 @@ const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
 // Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
 // models_show_scan_marks, sent with every /api/models answer). It hides ONLY the
-// small dim icons; a finding ("unsafe file", "check file") and an incomplete
-// scan always show.
+// small icons; a finding ("unsafe file", "check file") always shows.
 let _showScanMarks = true;
 
-// The small dim icon for a scan state that is not a finding: the state's label
+// The small icon for a scan state that is not a finding: the state's label
 // and hint are its tooltip and its accessible name, so it is noticeable only
-// when looked for and never absent from the page. Null while the marks are
-// switched off.
-function integrityMark(state, labelKey, lines, hintKey, vars) {
+// when looked for and never absent from the page. *warn* tints it amber (a scan
+// that could not vouch for the model). Null while the marks are switched off.
+function integrityMark(state, labelKey, lines, hintKey, vars, warn) {
   if (!_showScanMarks) return null;
   const label = t(labelKey);
-  const mark = iconEl("shield", "scan-mark");
+  const mark = iconEl("shield", warn ? "scan-mark scan-mark-warn" : "scan-mark");
   mark.dataset.scanState = state;
   mark.setAttribute("role", "img");
   mark.setAttribute("aria-label", label);
@@ -1109,11 +1108,12 @@ function integrityPill(cls, labelKey, lines, hintKey, vars) {
 // The integrity-scan state of a model row (row.integrity, present for every
 // model the scan covers). A finding stays loud: a red "unsafe file" button for
 // a high-severity one and an amber "check file" button for a medium one (a click
-// offers Keep anyway), and an amber "scan incomplete" pill for a scan that could
-// not check everything. Every other state is a small dim icon (integrityMark)
-// with the text in its tooltip: not scanned (never scanned, or changed since),
-// scan not finished, scan record unreadable, partly checked (part of the data
-// only sampled), kept as is, and fully checked with nothing found.
+// offers Keep anyway). Every other state is a small icon (integrityMark) with
+// the text in its tooltip: dim for not scanned (never scanned, or changed
+// since), scan not finished, scan record unreadable, partly checked (part of
+// the data only sampled), kept as is, and fully checked with nothing found; amber
+// for scan incomplete (the scan could not check everything, which says nothing
+// about the model being unsafe, and never reads as clean).
 function integrityBadgeFor(m) {
   const res = m.integrity;
   if (!res) return null;
@@ -1123,7 +1123,7 @@ function integrityBadgeFor(m) {
   if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
   if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
   if (res.verdict === "sampled") return integrityMark("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
-  if (res.verdict === "incomplete") return integrityPill("st-warn", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars);
+  if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars, true);
   if (res.verdict !== "findings") return integrityMark("clean", "models.integrity.clean", [], "models.integrity.cleanHint", vars);
   const lines = res.findings || [];
   if (res.acknowledged) return integrityMark("kept", "models.integrity.kept", lines, "models.integrity.keptHint", vars);

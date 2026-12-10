@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // integrityBadgeFor(m) in pages/models.js: the integrity-scan mark of a model
-// row. A finding is loud (red "unsafe file", amber "check file"), and so is a
-// scan that could not check everything (amber pill). Every other state (not
-// scanned, changed since, not finished, unreadable record, partly checked, kept
-// as is, checked with nothing found) is a small dim icon whose tooltip carries
-// the text. The "Show model scan marks" setting hides ONLY those icons.
+// row. A finding is loud (red "unsafe file", amber "check file"). Every other
+// state is a small icon whose tooltip carries the text: dim for not scanned,
+// changed since, not finished, unreadable record, partly checked, kept as is and
+// checked with nothing found; amber for an incomplete scan (unknown, never
+// clean). The "Show model scan marks" setting hides ONLY those icons.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -34,11 +34,13 @@ const SUBTLE = {
   sampled: fresh({ verdict: "sampled", sampled: ["32 MiB read"] }),
   kept: fresh({ verdict: "findings", severity: "high", findings: ["x"], acknowledged: "2026-12-10T00:00:00Z" }),
   clean: fresh(),
+  incomplete: fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }),
 };
 
 const TEXT = {
   missing: /not scanned/i, stale: /not scanned/i, pending: /not finished/i,
   unreadable: /unreadable/i, sampled: /partly checked/i, kept: /kept/i, clean: /nothing found/i,
+  incomplete: /scan incomplete/i,
 };
 
 test("integrityBadgeFor: an uncovered model has no mark", () => {
@@ -76,15 +78,19 @@ test("integrityBadgeFor: red only for a high-severity finding, amber for a mediu
   assert.match(medium.title, /y/);
 });
 
-test("integrityBadgeFor: an incomplete scan stays an amber pill", () => {
+test("integrityBadgeFor: an incomplete scan is an amber icon that names the problem and never reads as clean", () => {
   const w = load();
-  const b = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "incomplete", incomplete: ["tensor type 142"] }) });
-  assert.ok(classes(b).includes("job-state") && classes(b).includes("st-warn"));
-  assert.match(b.textContent, /scan incomplete/i);
-  assert.ok(!isMark(b));
+  const b = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.incomplete });
+  assert.ok(isMark(b));
+  assert.ok(classes(b).includes("scan-mark-warn"), "tinted amber");
+  assert.match(b.title, /scan incomplete/i);
+  assert.match(b.title, /tensor type 142/);
+  assert.doesNotMatch(b.title, /nothing found/i);
+  const clean = w.integrityBadgeFor({ name: "m", integrity: SUBTLE.clean });
+  assert.ok(!classes(clean).includes("scan-mark-warn"));
 });
 
-test("Show model scan marks off: only the small icons go, findings and an incomplete scan stay", () => {
+test("Show model scan marks off: only the small icons go, findings stay", () => {
   const w = load();
   w.setShowScanMarks(false);
   for (const [name, integrity] of Object.entries(SUBTLE)) {
@@ -96,8 +102,6 @@ test("Show model scan marks off: only the small icons go, findings and an incomp
   assert.ok(high && /unsafe file/i.test(high.textContent));
   const medium = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "findings", severity: "medium", findings: ["y"] }) });
   assert.ok(medium && /check file/i.test(medium.textContent));
-  const incomplete = w.integrityBadgeFor({ name: "m", integrity: fresh({ verdict: "incomplete", incomplete: ["z"] }) });
-  assert.ok(incomplete && /scan incomplete/i.test(incomplete.textContent));
   w.setShowScanMarks(true);
   assert.ok(w.integrityBadgeFor({ name: "m", integrity: SUBTLE.clean }));
 });

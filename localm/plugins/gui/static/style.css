@@ -1926,6 +1926,7 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   color: var(--text-dim); opacity: 0.45; cursor: help; }
 .scan-mark svg { width: 13px; height: 13px; }
 .scan-mark:hover { opacity: 0.9; }
+.scan-mark.scan-mark-warn { color: var(--yellow); opacity: 0.8; }
 .job-state.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 /* Run-status pills (a job's last_status, or a result row's status). Backgrounds are
    color-mixed from the theme tokens so both themes follow the palette (no raw hex). */
