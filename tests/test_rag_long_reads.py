@@ -76,6 +76,7 @@ def test_a_big_audio_file_is_transcribed_in_pieces_without_being_read_whole(
                 yield block, float(n * seconds), 3.0 * seconds
 
     monkeypatch.setattr(audio_split, "can_split", lambda: True)
+    monkeypatch.setattr(audio_split, "decoder_error", lambda: None)
     monkeypatch.setattr(audio_split, "wav_pieces", pieces)
     heard, lines = [], []
 

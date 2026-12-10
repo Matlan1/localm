@@ -39,6 +39,7 @@ from localm.inference.backends.base import (
 from localm.inference.chat_pipeline import ChatHookContext
 from localm.inference.code_sampling import coding_default_source, request_repeat_penalty
 from localm.inference.load_lease import LoadBusyError
+from localm.inference.compact import reply_reserve
 from localm.inference.gbnf import check_grammar_structure, validate_trigger_patterns
 from localm.inference.inference_gate import InferenceGate, exclusively
 from localm.inference.openai_compat import (
@@ -539,6 +540,10 @@ def register(app: FastAPI, ctx) -> None:
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted, on_status=say)
                 capacity = engine.context_capacity()
+            if isinstance(prompt_tokens, int):
+                engine = await _hs.move_experts_for_context(
+                    engine, prompt_tokens + reply_reserve(capacity), on_status=say)
+                capacity = engine.context_capacity()
             compacted_here = False
             compact_in_stream = False
             if (_hs._needs_compaction(capacity, prompt_tokens, messages,
@@ -571,6 +576,11 @@ def register(app: FastAPI, ctx) -> None:
                         wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
                         if wanted is not None:
                             engine = await _hs.grow_context_window(engine, wanted, on_status=say)
+                            capacity = engine.context_capacity()
+                        if isinstance(prompt_tokens, int):
+                            engine = await _hs.move_experts_for_context(
+                                engine, prompt_tokens + reply_reserve(capacity),
+                                on_status=say)
                             capacity = engine.context_capacity()
 
             if (not compact_in_stream and isinstance(capacity, int) and capacity > 0
@@ -1138,6 +1148,10 @@ def register(app: FastAPI, ctx) -> None:
             wanted = _hs.context_window_wanted(engine, prompt_tokens, None, capacity)
             if wanted is not None:
                 engine = await _hs.grow_context_window(engine, wanted)
+                capacity = engine.context_capacity()
+            if isinstance(prompt_tokens, int):
+                engine = await _hs.move_experts_for_context(
+                    engine, prompt_tokens + reply_reserve(capacity))
                 capacity = engine.context_capacity()
             if (isinstance(capacity, int) and capacity > 0
                     and isinstance(prompt_tokens, int) and prompt_tokens > capacity):
