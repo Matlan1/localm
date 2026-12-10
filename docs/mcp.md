@@ -45,6 +45,15 @@ always present; several are conditional (marked below).
 | `memory_recall` | Read the owner's durable chat memory (only when the memory plugin is active and not `--no-memory`) | read-only |
 | `memory_append` | Offer one fact for that memory (memory plugin active, and only with `--memory-write`) | |
 
+### Argument types
+
+A tool's boolean arguments (`yes` on `run_coder_task`, `delete_data` on
+`uninstall_plugin`, `with_deps` on `install_plugin`, `load` on `pull_model`) take
+only a JSON `true` or `false`. Any other value, such as the string `"false"`, a
+number or `null`, is an error that names the argument and its type, and the tool
+does not run. A call's `arguments` must be a JSON object; leaving it out, or
+sending `null`, means no arguments.
+
 ### Tool annotations
 
 Each tool carries MCP annotations: read-only tools are marked `readOnlyHint`, and

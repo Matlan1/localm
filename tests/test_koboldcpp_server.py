@@ -362,6 +362,97 @@ def test_a_port_answered_by_another_program_is_refused(fake_kcpp, tmp_path, monk
         squatter.shutdown()
 
 
+def _redirect_to_target(code, target_status):
+    """A loopback server answering every POST with *code* to a second loopback
+    server on another port, which records each request's headers and answers
+    *target_status*. Returns (redirector port, target url, seen, stop)."""
+    seen = []
+
+    class _Target(BaseHTTPRequestHandler):
+        def _answer(self):
+            seen.append(dict(self.headers))
+            self.send_response(target_status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    target = ThreadingHTTPServer(("127.0.0.1", 0), _Target)
+    target_url = f"http://127.0.0.1:{target.server_address[1]}/stolen"
+
+    class _Redirector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(code)
+            self.send_header("Location", target_url)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirector = ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    for s in (target, redirector):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+
+    def stop():
+        target.shutdown()
+        redirector.shutdown()
+
+    return redirector.server_address[1], target_url, seen, stop
+
+
+def _server_on(port, tmp_path):
+    srv = server._Server(None, tmp_path)
+    srv.port = port
+    srv.password = "kcpp-secret"
+    return srv
+
+
+@pytest.mark.parametrize("code", [301, 302, 303])
+def test_a_redirect_to_another_port_does_not_carry_the_password(tmp_path, monkeypatch, code):
+    monkeypatch.setattr("localm.config.load_config", lambda: {})
+    port, _target_url, seen, stop = _redirect_to_target(code, 200)
+    try:
+        ctype, _data = _server_on(port, tmp_path).request(
+            "/api/extra/generate", {"x": 1}, timeout=10, cancel_check=lambda: False)
+    finally:
+        stop()
+    assert len(seen) == 1
+    assert not any(k.lower() == "authorization" for k in seen[0])
+    assert ctype == "application/json"
+
+
+def test_a_redirect_carries_the_password_under_any(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.config.load_config",
+                        lambda: {"credential_redirects": "any"})
+    port, _target_url, seen, stop = _redirect_to_target(302, 200)
+    try:
+        _server_on(port, tmp_path).request(
+            "/api/extra/generate", {"x": 1}, timeout=10, cancel_check=lambda: False)
+    finally:
+        stop()
+    assert seen[0].get("Authorization") == "Bearer kcpp-secret"
+
+
+def test_a_401_after_the_dropped_password_names_target_and_setting(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.config.load_config", lambda: {})
+    port, target_url, _seen, stop = _redirect_to_target(302, 401)
+    try:
+        with pytest.raises(server.ServerError) as caught:
+            _server_on(port, tmp_path).request(
+                "/api/extra/generate", {"x": 1}, timeout=10, cancel_check=lambda: False)
+    finally:
+        stop()
+    assert target_url in str(caught.value)
+    assert "credential_redirects is same_host" in str(caught.value)
+
+
 def test_the_server_dying_mid_request_is_reported_reaped_and_forgotten(
         fake_kcpp, tmp_path, monkeypatch, started):
     monkeypatch.setenv("FAKE_MODE", "dieongen")

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from localm.pathsafe import is_unc_or_device_path
 
-from ..server import EngineCache, _quiet_stdout, _text_result
+from ..server import EngineCache, _quiet_stdout, _text_result, bool_arg
 
 
 # HuggingFace repos pull_model's MCP-client-supplied `repo` may target
@@ -94,6 +94,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
     def pull_model(args: dict) -> dict:
         repo = args.get("repo", "")
         name = args.get("name", "")
+        load = bool_arg(args, "load", True)
         if not repo:
             return _text_result("'repo' is required", is_error=True)
         if not name:
@@ -161,7 +162,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result(f"pull failed for {spec!r} - see server stderr for detail",
                                  is_error=True)
 
-        if not args.get("load", True):
+        if not load:
             return _text_result(f"pulled and registered as {name!r} (not loaded)")
 
         try:

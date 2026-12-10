@@ -152,11 +152,12 @@ def _retry_delay(response, attempt: int) -> float:
 def _raise_on_redirect(resp: requests.Response, url: str) -> None:
     """Refuse a 3xx response outright: this backend never follows a redirect."""
     if 300 <= resp.status_code < 400:
+        from localm.credential_redirects import never_follows_message
         loc = resp.headers.get("Location", "?")
         resp.close()
         raise CoderServerError(
-            f"HTTP {resp.status_code} redirect from {url} (to {loc!r}) "
-            "refused: the coder backend does not follow redirects")
+            f"HTTP {resp.status_code} redirect from {url} refused: "
+            + never_follows_message(loc))
 
 
 _LOST_SERVER_ERRORS = (requests.exceptions.ChunkedEncodingError,

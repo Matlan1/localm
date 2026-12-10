@@ -1213,6 +1213,7 @@ DEFAULT_CONFIG: dict = {
     #           model-initiated request (default)
     #   allow = no confirmation
     "net_mode": "ask",
+    "credential_redirects": "same_host",
     "net_allow": [],            # domains; empty = any. "x.com" covers *.x.com
     "net_deny": [],             # domains always refused (wins over allow)
     "net_allow_private": False, # True = permit loopback/private targets (SSRF guard off)

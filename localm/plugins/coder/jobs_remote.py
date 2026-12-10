@@ -212,6 +212,12 @@ class RemoteJobs:
         except requests.RequestException as e:
             raise JobsUnavailable(
                 f"{self.where} is not answering ({type(e).__name__})") from e
+        if 300 <= resp.status_code < 400:
+            from localm.credential_redirects import never_follows_message
+            loc = resp.headers.get("Location", "?")
+            resp.close()
+            raise JobsUnavailable(f"{self.where} answered HTTP {resp.status_code}: "
+                                  + never_follows_message(loc))
         return resp
 
     def _json(self, resp) -> dict:

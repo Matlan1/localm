@@ -60,6 +60,11 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Ctrl+C in `localm coder` on Windows breaks a wait for a `dispatch_parallel` sub-agent or for a model server on this machine at once: the server stops the reply it was generating for that call, and a sub-agent still running is told to stop and keeps its worktree; with no time limit on those waits it could not be stopped.
 - The MCP server no longer writes a stray line on its protocol stream while it shuts down: a warning printed while a cancelled coder task wound down could reach the client as text that is not JSON.
 
+### Security
+
+- **New setting: Credentials on redirects** (`credential_redirects`, Settings > Security). It decides whether your key or a password goes along when localm follows a redirect from a server you named: the key sent with `--url` or `LOCALM_URL` (also `localm rag --url`) and the music runtime's password. `same_origin` sends it only to the same scheme, host and port; `same_host`, the default, also on an `http` to `https` upgrade on the same host; `any` sends it everywhere and logs each send to another address. A redirect it does not go along on is still followed without it, and a 401 or 403 there names the redirect target and the setting. The coder's `--url` backend, remote coder jobs and peer routing never follow redirects; their error now names the target, so you can put the final address in. Updates and bug reports are not affected.
+- **The MCP server reads `false` as false.** `localm mcp` read a boolean argument sent as a string, such as `"yes": "false"` on `run_coder_task`, as true, so under `--coder-shell` the coder ran shell commands the caller had declined; `"delete_data": "false"` on `uninstall_plugin` deleted the plugin's data, `"with_deps": "false"` installed dependencies and `"load": "false"` loaded the model. Every boolean argument must now be a JSON `true` or `false`: anything else (a string, a number, null) is an error naming the argument and its type, and nothing runs. A call whose `arguments` is not a JSON object (or left out) is refused the same way.
+
 ## [0.3.5] - 2026-12-03
 
 ### Added
