@@ -290,16 +290,10 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
                  "Keep host weights unpinned",
-                 "Off by default. When a GPU model has weights held in system RAM, "
-                 "the GPU driver pins them (locks them in RAM). A large amount of "
-                 "pinned memory can make Windows page other programs out, which can "
-                 "freeze the desktop for seconds while a large model loads. Turn "
-                 "this on if that happens: it avoids the pinning, but it does not "
-                 "cure a freeze with another cause. "
-                 "The cost: prompt processing of such a model is several times "
-                 "slower (measured on one 16 GB card: 2 to 3 times for a 30B "
-                 "Mixture-of-Experts model, about 20 times for a dense 14B model "
-                 "with half its layers on the CPU). Generating tokens is not slower.",
+                 "Stops the GPU driver pinning host-held weights. Turn on if "
+                 "loading a large model freezes the desktop. Costs several "
+                 "times slower prompt processing, not generation speed (see "
+                 "the GPU setup guide).",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
                  "Speculative drafting on MTP/next-n-head models. Applies only "
