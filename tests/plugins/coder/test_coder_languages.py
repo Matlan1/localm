@@ -630,7 +630,7 @@ def test_run_tests_in_a_part_runs_that_parts_runner_there(tmp_path, monkeypatch)
 
     monkeypatch.setattr(shell, "run_subprocess",
                         lambda cmd, cwd, **k: seen.append((cmd, cwd)) or Done())
-    monkeypatch.setattr(shell, "resolve_runner", lambda name: f"/bin/{name}")
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     result = shell.tool_run_tests(tmp_path, path="frontend/src")
     assert result.ok, result.output
     assert result.output.startswith("<folder>frontend/</folder>")
@@ -1111,7 +1111,6 @@ def test_extra_args_reach_a_batch_runner_literally(tmp_path, monkeypatch, runner
     script = tools / f"{name}.cmd"
     script.write_text("@echo ARGS %*\r\n")
     monkeypatch.setattr(shell, "resolve_tool", lambda n, project=None: str(script))
-    monkeypatch.setattr(shell, "resolve_runner", lambda n: str(script))
     if runner == "maven":
         (project / "pom.xml").write_text("<project/>")
     else:
@@ -1405,3 +1404,202 @@ def test_the_parts_walk_counts_each_subfolder_it_reads(tmp_path, monkeypatch):
     monkeypatch.setattr(langdetect, "_signature", lambda root: reads.append(root) or real(root))
     assert langdetect.find_subprojects(tmp_path) == []
     assert len(reads) <= 10
+
+
+
+# --------------------------------------------------------------------------- #
+#  Follow-ups                                                                   #
+# --------------------------------------------------------------------------- #
+
+def _programs(folder, *names):
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        exe = folder / (name + (".cmd" if sys.platform == "win32" and name in ("npm", "yarn")
+                                else ".exe" if sys.platform == "win32" else ""))
+        exe.write_text("")
+        exe.chmod(0o755)
+
+
+def test_cargo_go_npm_and_yarn_are_never_taken_from_the_project(tmp_path, monkeypatch):
+    from localm.plugins.coder import verify
+    from localm.plugins.coder.tools import shell
+    project, tools = tmp_path / "p", tmp_path / "tools"
+    _programs(project, "cargo", "go", "npm", "yarn")
+    _programs(tools, "cargo", "go", "npm", "yarn")
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(project), str(tools)]))
+    (project / "Cargo.toml").write_text('[package]\nname = "p"\n')
+    assert Path(shell._detect_test(project)[1][0]).parent == tools
+    (project / "Cargo.toml").unlink()
+    (project / "go.mod").write_text("module p\n")
+    assert Path(shell._detect_test(project)[1][0]).parent == tools
+    for manager in ("npm", "yarn"):
+        assert Path(shell._js_test_command(project, manager)[0]).parent == tools
+    monkeypatch.setenv("PATH", str(project))
+    assert not any(verify._runner_available(n, project) for n in ("cargo", "go", "npm", "yarn"))
+
+
+def test_a_path_entry_that_links_into_the_project_is_skipped(tmp_path, monkeypatch):
+    project = tmp_path / "proj"
+    _programs(project / "bin", "cmake")
+    _programs(tmp_path / "tools", "cmake")
+    link = tmp_path / "linked-bin"
+    if not _link_to(project / "bin", link):
+        pytest.skip("this system does not allow a folder link")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(link), str(tmp_path / "tools")]))
+    found = toolchains.find_tool("cmake", project)
+    assert found is not None and Path(found).parent == tmp_path / "tools"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the system folder is a Windows notion")
+def test_a_program_in_the_system_folder_is_never_resolved(tmp_path, monkeypatch):
+    system = tmp_path / "Windows"
+    _programs(system, "cmake")
+    monkeypatch.setenv("SystemRoot", str(system))
+    monkeypatch.setenv("PATH", str(system))
+    monkeypatch.chdir(tmp_path)
+    resolved = []
+    real = os.path.realpath
+    monkeypatch.setattr(os.path, "realpath", lambda p, *a, **k: resolved.append(p) or real(p, *a, **k))
+    assert toolchains.find_tool("cmake", tmp_path / "p") is not None
+    assert not [p for p in resolved if str(system).lower() in str(p).lower()]
+
+
+def test_gradle_modules_come_from_the_settings_includes(tmp_path, monkeypatch):
+    from localm.plugins.coder.testrunners import NotRunnable, build_plan
+    (tmp_path / "settings.gradle").write_text(
+        "rootProject.name = 'demo'\n// include 'stray'\ninclude 'app'\ninclude(':ext')\n"
+        "project(':ext').projectDir = file('modules/x')\n")
+    for name in ("app", "stray", "modules/x"):
+        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "build.gradle").write_text("")
+    _fake_tools(monkeypatch, "gradle")
+    plan = build_plan("gradle", tmp_path, subdir="modules/x")
+    assert plan.steps[0][1][1] == ":ext:test"
+    assert build_plan("gradle", tmp_path, subdir="app").steps[0][1][1] == ":app:test"
+    with pytest.raises(NotRunnable, match="stray/build.gradle is not included"):
+        build_plan("gradle", tmp_path, subdir="stray")
+
+
+def test_cmake_modules_come_from_the_expanded_add_subdirectory(tmp_path, monkeypatch):
+    from localm.plugins.coder.testrunners import NotRunnable, build_plan
+    (tmp_path / "CMakeLists.txt").write_text(
+        "project(p CXX)\nenable_testing()\nset(LIBDIR src/lib)\n"
+        "add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/${LIBDIR})\n")
+    for name in ("src/lib", "other"):
+        (tmp_path / name).mkdir(parents=True)
+        (tmp_path / name / "CMakeLists.txt").write_text("")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={tmp_path}\n")
+    _fake_tools(monkeypatch, "cmake", "ctest")
+    assert build_plan("cmake", tmp_path, subdir="src/lib").steps
+    with pytest.raises(NotRunnable, match="other/CMakeLists.txt is not a module"):
+        build_plan("cmake", tmp_path, subdir="other")
+
+
+def test_the_tree_sitter_requirements_take_patch_releases_of_the_locked_version():
+    import tomllib
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+    root = Path(__file__).resolve().parents[3]
+    deps = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    lock = {p["name"]: p["version"] for p in
+            tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]}
+    reqs = [Requirement(d) for d in deps["project"]["dependencies"]
+            if d.startswith("tree-sitter")]
+    assert len(reqs) == 10
+    for req in reqs:
+        locked = Version(lock[req.name])
+        patch = f"{locked.major}.{locked.minor}.{locked.micro + 1}"
+        minor = f"{locked.major}.{locked.minor + 1}.0"
+        assert req.specifier.contains(str(locked)), req
+        assert req.specifier.contains(patch), req
+        assert not req.specifier.contains(minor), req
+
+
+
+@pytest.mark.parametrize("runner,marker", [
+    ("auto", ("Cargo.toml", '[package]\nname = "p"\n')),
+    ("auto", ("go.mod", "module p\n")),
+    ("auto", ("package.json", '{"scripts": {"test": "jest"}}')),
+    ("cargo", None), ("go", None), ("npm", None), ("yarn", None),
+])
+def test_a_runner_only_in_the_project_is_never_run(tmp_path, monkeypatch, runner, marker):
+    from localm.plugins.coder.tools import shell
+    project = tmp_path / "p"
+    _programs(project, "cargo", "go", "npm", "yarn")
+    if marker:
+        (project / marker[0]).write_text(marker[1])
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", str(project))
+    seen = _record_runs(monkeypatch)
+    result = shell.tool_run_tests(project, runner=runner)
+    assert not result.ok and seen == []
+    assert "is not installed: it is not on PATH outside the project folder" in result.output
+
+
+@pytest.mark.parametrize("name,text", [
+    ("settings.gradle.kts", 'include(\n    ":app",\n    ":lib",\n)\n'),
+    ("settings.gradle", "include 'app',\n        'lib'\n"),
+])
+def test_a_gradle_include_over_several_lines_lists_every_module(tmp_path, monkeypatch,
+                                                                 name, text):
+    from localm.plugins.coder.testrunners import NotRunnable, build_plan
+    (tmp_path / name).write_text(text)
+    for folder in ("app", "lib", "stray"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "build.gradle").write_text("")
+    _fake_tools(monkeypatch, "gradle")
+    assert build_plan("gradle", tmp_path, subdir="lib").steps[0][1][1] == ":lib:test"
+    with pytest.raises(NotRunnable, match="stray/build.gradle is not included"):
+        build_plan("gradle", tmp_path, subdir="stray")
+
+
+@pytest.mark.parametrize("text", [
+    'def p = "demo"\ninclude "${p}-app"\n',
+    "include ':e'\nproject(':e').projectDir = file('/opt/elsewhere')\n",
+    "['demo-app'].each { include it }\n",
+])
+def test_a_gradle_settings_file_it_cannot_read_accepts_the_module(tmp_path, monkeypatch, text):
+    from localm.plugins.coder.testrunners import build_plan
+    (tmp_path / "settings.gradle").write_text(text)
+    (tmp_path / "demo-app").mkdir()
+    (tmp_path / "demo-app" / "build.gradle").write_text("")
+    _fake_tools(monkeypatch, "gradle")
+    assert build_plan("gradle", tmp_path, subdir="demo-app").steps[0][1][1] == ":demo-app:test"
+
+
+def test_cmake_follows_each_branch_and_skips_bracket_comments(tmp_path, monkeypatch):
+    from localm.plugins.coder.testrunners import NotRunnable, build_plan
+    (tmp_path / "CMakeLists.txt").write_text(
+        "project(p CXX)\nenable_testing()\nif(WIN32)\n  set(D win)\nelse()\n  set(D posix)\n"
+        "endif()\nadd_subdirectory(${D})\n#[[\nadd_subdirectory(hidden)\n]]\n")
+    for name in ("win", "posix", "hidden"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "CMakeLists.txt").write_text("")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={tmp_path}\n")
+    _fake_tools(monkeypatch, "cmake", "ctest")
+    assert build_plan("cmake", tmp_path, subdir="win").steps
+    assert build_plan("cmake", tmp_path, subdir="posix").steps
+    with pytest.raises(NotRunnable, match="hidden/CMakeLists.txt is not a module"):
+        build_plan("cmake", tmp_path, subdir="hidden")
+
+
+def test_a_program_whose_folder_cannot_be_resolved_counts_as_inside(tmp_path, monkeypatch,
+                                                                   caplog):
+    import logging
+    _programs(tmp_path / "tools", "cmake")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "tools"))
+
+    def refuse(path, *a, **k):
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(os.path, "realpath", refuse)
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        assert toolchains.find_tool("cmake", tmp_path / "p") is None
+    assert "could not be resolved" in caplog.text

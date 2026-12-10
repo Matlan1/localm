@@ -245,10 +245,10 @@ def _has_project_check(cwd: Path) -> bool:
     kind, value = _detect_test(cwd)
     if kind in ("cargo", "go"):
         # `cargo test` and `go test ./...` also compile, so they are never vacuous.
-        return _runner_available(kind)
+        return _runner_available(kind, cwd)
     if kind == "js":
         lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _npm_has_test_script(cwd) and _runner_available(lock)
+        return _npm_has_test_script(cwd) and _runner_available(lock, cwd)
     if kind == "python":
         return _has_python_tests(cwd) and _project_pytest_available(cwd)
     if kind == "plan":
@@ -260,12 +260,13 @@ def _has_project_check(cwd: Path) -> bool:
     return False
 
 
-def _runner_available(name: str) -> bool:
-    """True when *name* resolves to something argv-list execution can launch."""
-    from .tools.shell import resolve_runner
-    if resolve_runner(name) is not None:
+def _runner_available(name: str, cwd: Path) -> bool:
+    """True when *name* resolves to something argv-list execution can launch
+    outside the project *cwd* and the current folder (``shell.resolve_tool``)."""
+    from .tools.shell import resolve_tool
+    if resolve_tool(name, cwd) is not None:
         return True
-    _log_no_oracle("%s is not on PATH" % name)
+    _log_no_oracle("%s is not on PATH outside the project" % name)
     return False
 
 
