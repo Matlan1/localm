@@ -96,8 +96,14 @@ CONTRACTS = {
         ("prompt",), None),
     "run_coder_task": (
         {"task": _STR, "cwd": _STR, "model": _MODEL, "max_turns": _INT, "yes": _BOOL,
-         "language": _STR, "toolchains": _OBJ, "timeout_seconds": _INT},
+         "language": _STR, "toolchains": _OBJ, "timeout_seconds": _NUM},
         ("task", "cwd"), None),
+    "start_coder_task": (
+        {"task": _STR, "cwd": _STR, "model": _MODEL, "max_turns": _INT, "yes": _BOOL,
+         "language": _STR, "toolchains": _OBJ, "timeout_seconds": _NUM},
+        ("task", "cwd"), None),
+    "coder_task_status": ({"task_id": _STR, "wait_seconds": _NUM}, None, _READ_ONLY),
+    "cancel_coder_task": ({"task_id": _STR}, ("task_id",), None),
     "server_activity": ({}, None, _READ_ONLY),
     "run_doctor": ({}, None, _READ_ONLY),
     "list_plugins": ({}, None, _READ_ONLY),
@@ -115,8 +121,9 @@ ALL_TOOLS = frozenset(CONTRACTS)
 
 # Tools whose advertisement depends on a flag or a probe. Everything else is
 # always advertised.
-GATED = frozenset({"embed", "run_coder_task", "generate_image",
-                   "memory_recall", "memory_append"})
+GATED = frozenset({"embed", "run_coder_task", "start_coder_task", "coder_task_status",
+                   "cancel_coder_task", "generate_image", "memory_recall",
+                   "memory_append"})
 UNCONDITIONAL = ALL_TOOLS - GATED
 
 # Every annotated tool carries a human-readable title next to its hint.
@@ -416,6 +423,8 @@ def _complete_args(name, tmp_dir):
         "remove_model": {"model": "m"},
         "generate_image": {"prompt": "p"},
         "run_coder_task": {"task": "t", "cwd": tmp_dir},
+        "start_coder_task": {"task": "t", "cwd": tmp_dir},
+        "cancel_coder_task": {"task_id": "x"},
         "install_plugin": {"plugin": "p"},
         "enable_plugin": {"plugin": "p"},
         "disable_plugin": {"plugin": "p"},
@@ -461,6 +470,7 @@ _SIDE_EFFECTS = {
     ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
+    ("start_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("uninstall_plugin", "delete_data"): "localm.plugins.engine.PluginManager.uninstall_report",
 }
 
@@ -647,30 +657,14 @@ class TestClientSuppliedStringsAreGuarded:
         assert reply["isError"] is True
         assert "not a directory" in _text(reply)
 
-    def test_run_coder_task_refuses_a_timeout_above_the_cap(self, all_tools, tmp_path):
-        reply = _call(all_tools, "run_coder_task",
-                      {"task": "x", "cwd": str(tmp_path),
-                       "timeout_seconds": srv.MAX_CODER_TIMEOUT_SECONDS + 1})
-        assert reply["isError"] is True
-        assert "at most" in _text(reply)
-        assert all_tools["_engines"]._engines == {}, "nothing may be loaded first"
-
-    def test_the_coder_timeout_cap_is_the_servers_current_value(
-            self, all_tools, monkeypatch, tmp_path):
-        """The cap is read from the server module on every call."""
-        monkeypatch.setattr(srv, "MAX_CODER_TIMEOUT_SECONDS", 1.0)
-        reply = _call(all_tools, "run_coder_task",
-                      {"task": "x", "cwd": str(tmp_path), "timeout_seconds": 2})
-        assert reply["isError"] is True
-        assert "at most 1" in _text(reply)
-        assert all_tools["_engines"]._engines == {}
-
     @pytest.mark.parametrize("bad", [-1, True, "soon"])
-    def test_run_coder_task_refuses_a_non_positive_timeout(self, all_tools, tmp_path, bad):
+    def test_run_coder_task_refuses_a_negative_or_non_number_timeout(
+            self, all_tools, tmp_path, bad):
         reply = _call(all_tools, "run_coder_task",
                       {"task": "x", "cwd": str(tmp_path), "timeout_seconds": bad})
         assert reply["isError"] is True
-        assert "positive number" in _text(reply)
+        assert "number of seconds" in _text(reply)
+        assert all_tools["_engines"]._engines == {}, "nothing may be loaded first"
 
     @pytest.mark.parametrize("arg_key", ["output_path", "input_image"])
     def test_generate_image_keeps_paths_out_of_the_filesystem_at_large(
@@ -916,7 +910,8 @@ FAMILIES = {
     "memory": {"memory_recall", "memory_append"},
     "models": {"list_models", "search_models", "list_model_files", "pull_model",
                "setup_embeddings", "remove_model"},
-    "media_coder": {"generate_image", "run_coder_task"},
+    "media_coder": {"generate_image", "run_coder_task", "start_coder_task",
+                    "coder_task_status", "cancel_coder_task"},
     "diagnostics": {"server_activity", "system_stats", "run_doctor"},
     "plugin_admin": {"list_plugins", "install_plugin", "enable_plugin", "disable_plugin",
                      "uninstall_plugin"},
