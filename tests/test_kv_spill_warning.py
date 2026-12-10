@@ -93,3 +93,14 @@ def test_a_switch_between_measured_and_unmeasured_is_said_and_not_compared(caplo
     said = [r for r in caplog.records if "24576-token context is not checked" in r.getMessage()]
     assert len(said) == 1 and says in said[0].getMessage()
     assert llm.memory_pushed_out == 0 and llm.pushed_out_events == 0
+
+
+def test_an_unmeasurable_reading_never_falls_back_to_the_shared_counter():
+    import sys
+    unmeasured = PagedVram(None, 0, 0, 0, "the DXGI video memory query failed (OSError)")
+    with patch("localm.gpu_usage.process_paged_vram", return_value=unmeasured), \
+            patch("localm.gpu_usage.process_gpu_memory",
+                  return_value=(9000 * MIB, 1600 * MIB)) as shared, \
+            patch.object(sys, "platform", "win32"):
+        assert llama_mod._paged_gpu_bytes() == unmeasured
+    shared.assert_not_called()
