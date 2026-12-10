@@ -5,6 +5,7 @@
   "activity.nothingRunning": "Rien en cours.",
   "activity.stall.gil": "Le serveur a été bloqué pendant {seconds} s : Python était occupé dans {where}",
   "activity.stall.loop": "Le serveur a été bloqué pendant {seconds} s : sa boucle d'événements était occupée dans {where}",
+  "activity.stall.system": "Le serveur a été bloqué pendant {seconds} s : rien ne s'exécutait dans Python, donc tout le processus ou le PC était à l'arrêt ({where})",
   "activity.stallPill": "Serveur bloqué",
   "activity.stallsHead": "Blocages récents du serveur",
   "appearance.language": "Langue de l'interface",

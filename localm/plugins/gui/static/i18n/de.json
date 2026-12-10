@@ -1458,6 +1458,7 @@
   "activity.stallsHead": "Letzte Server-Blockaden",
   "activity.stall.gil": "Der Server war {seconds} s blockiert: Python war beschäftigt in {where}",
   "activity.stall.loop": "Der Server war {seconds} s blockiert: seine Ereignisschleife war beschäftigt in {where}",
+  "activity.stall.system": "Der Server war {seconds} s blockiert: In Python lief nichts, der ganze Prozess oder der PC stand still ({where})",
   "models.pull.disconnectedStatus": "Verbindung verloren - läuft möglicherweise noch",
   "models.pull.disconnectedToast": "Verbindung zum Download verloren - er läuft möglicherweise weiterhin im Hintergrund. Prüfen Sie die Modellliste in einem Moment.",
   "models.pull.done": "fertig",

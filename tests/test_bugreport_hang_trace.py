@@ -62,7 +62,7 @@ def test_recent_hang_traces_empty_when_no_freeze(tmp_path, monkeypatch):
 def test_build_report_renders_hang_section():
     text = bugreport.build_report(
         "x", context={"hang_traces": "MARKER-Z event loop stalled 40s\n frame"})
-    assert "Server hang trace" in text
+    assert "Server stall" in text
     assert "MARKER-Z" in text
 
 
@@ -73,7 +73,7 @@ def test_save_user_report_attaches_hang_trace_without_include_log(tmp_path, monk
     path = bugreport.save_user_report("the app froze", include_log=False)
     assert path is not None
     text = path.read_text(encoding="utf-8")
-    assert "Server hang trace" in text     # attached even with include_log=False
+    assert "Server stall" in text     # attached even with include_log=False
     assert "HANG-MARKER" in text
 
 
@@ -146,7 +146,7 @@ def test_bug_report_cli_bundles_live_server_hang_trace(cli_runner):
     reports = sorted((home / "bug-reports").glob("bug-*.md"))
     assert reports, f"no report file written; CLI output:\n{result.output}"
     text = reports[-1].read_text(encoding="utf-8")
-    assert "Server hang trace" in text
+    assert "Server stall" in text
     assert "CLI-E2E-MARKER" in text
 
 
@@ -190,7 +190,7 @@ def test_saved_report_carries_the_loop_thread_first_and_every_thread(tmp_path, m
         other.join(5)
     assert path is not None
     text = path.read_text(encoding="utf-8")
-    section = text.split("## Server hang trace", 1)[1].split("\n## ", 1)[0]
+    section = text.split("## Server stall", 1)[1].split("\n## ", 1)[0]
     assert "event loop thread is listed first" in section
     headers = [ln for ln in section.splitlines() if ln.startswith("Thread 0x")]
     assert headers[0].startswith(f"Thread 0x{loop.ident:08x} "), headers[:2]
@@ -216,11 +216,51 @@ def test_saved_report_attaches_the_stall_watch_stacks_without_a_trace_file(
               "STALL-STACKS-MARKER\n")
     path = bugreport.save_user_report("froze", include_log=False, stall_stacks=stacks)
     text = path.read_text(encoding="utf-8")
-    assert "Server hang trace" in text and "STALL-STACKS-MARKER" in text
+    assert "Server stall" in text and "STALL-STACKS-MARKER" in text
     _seed_hang(home, body="FILE-TRACE-MARKER\n")
     text = bugreport.save_user_report("froze", include_log=False,
                                       stall_stacks=stacks).read_text(encoding="utf-8")
-    assert "FILE-TRACE-MARKER" in text and "STALL-STACKS-MARKER" not in text
+    assert "STALL-STACKS-MARKER" in text and "FILE-TRACE-MARKER" not in text
+
+
+def test_a_long_trace_keeps_its_head_and_its_evidence_tail(tmp_path, monkeypatch):
+    home = tmp_path / ".localm"
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    body = "HEAD-MARK\n" + "frame\n" * 5000 + "TAIL-EVIDENCE-MARK\n"
+    _seed_hang(home, body=body)
+    ht = bugreport._recent_hang_traces(pid=os.getpid(), max_chars=3000)
+    assert "HEAD-MARK" in ht and "TAIL-EVIDENCE-MARK" in ht
+    assert "trace truncated" in ht and len(ht) < 3300
+
+
+def test_an_unscrubbable_trace_is_reported_as_not_collected(tmp_path, monkeypatch):
+    home = tmp_path / ".localm"
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    _seed_hang(home, body="SECRET-TRACE-TEXT event loop stalled\n")
+
+    def _boom(text):
+        raise RuntimeError("scrub failed")
+
+    monkeypatch.setattr(bugreport, "_scrub_secrets", _boom)
+    trace, why = bugreport._recent_hang_traces_result(pid=os.getpid())
+    assert trace == "" and "RuntimeError" in why and "SECRET-TRACE-TEXT" not in why
+    monkeypatch.undo()
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    text = bugreport.build_report("x", context={"hang_unavailable": why})
+    assert "## Server stall" in text and "(not collected:" in text
+
+
+def test_report_sources_render_scrubbed_and_a_failed_source_says_so(monkeypatch):
+    from localm.bugreport import diagnostics
+    monkeypatch.setattr(bugreport, "_diagnostic_sources", {})
+    diagnostics.add_source("system_state", lambda: {"error": "OSError"})
+    diagnostics.add_source("server_activity", lambda: [
+        "Requests in flight: 1", "  GET /api/token=abcdef123456789012345678 for 1.0 s"])
+    text = bugreport.build_report("x")
+    assert "## System state (when this report was made)" in text
+    assert "(not collected: OSError)" in text
+    assert "## What the server was doing (when this report was made)" in text
+    assert "abcdef123456789012345678" not in text
 
 
 def test_bug_report_route_passes_the_stall_watch_stacks(monkeypatch):

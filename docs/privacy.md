@@ -355,6 +355,19 @@ stack to `<home>/logs/hang_*.log` (created only when a real stall happens). Thre
 stacks are code locations, not variable values - they never contain your prompts
 or replies.
 
+When the server stalls for several seconds, the stall watch also keeps what it
+needs to tell why: the stacks of all Python threads, whether this process was
+being scheduled, free memory, commit charge and paging file use of the PC, the
+GPU memory in use, whether the desktop's own windows answered, what the server
+was doing (the model being loaded and its last status line, the kind and phase of
+running jobs, and `METHOD /path` with the age of each request in flight - never a
+query string, request body or chat text), and the log lines around the stall.
+These are numbers, code locations and names of models and routes; the report passes
+all of it through the redaction below, and when the stall text cannot be
+read or redacted the report says "not collected" and the reason instead of
+including it. The report also carries the PC's memory and GPU memory and what the
+server is doing at the moment it is made.
+
 | `LOCALM_HANG_WATCHDOG` | Behaviour |
 | --- | --- |
 | unset (default) | On in `log`/`full` mode, and in `privacy` mode only when "Keep diagnostics" is on. Off in privacy mode otherwise (no automatic trace). |

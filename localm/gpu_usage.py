@@ -53,6 +53,7 @@ _adl_state: Optional[dict] = None      # None = not tried yet; {} = tried and un
 _pdh_state: Optional[dict] = None
 _pdh_util_state: Optional[dict] = None
 _pdh_proc_state: Optional[dict] = None
+_pdh_mem_state: Optional[dict] = None
 
 # Source-selection notices already written this process, as {site: {key, ...}}.
 #
@@ -509,6 +510,52 @@ def _pdh_adapter_used() -> list:
         # ImportError above sets the sticky {}.
         logger.debug("gpu_usage: PDH query failed (will retry next call): %s", e)
         return []
+
+
+def adapter_memory_usage() -> Optional[list]:
+    """``[{"dedicated": bytes, "shared": bytes}, ...]``, one entry per WDDM
+    adapter, from the ``GPU Adapter Memory`` counters ``Dedicated Usage`` (VRAM
+    in use across every process) and ``Shared Usage`` (system memory the
+    adapter's allocations use). None when the counters or ``win32pdh`` are
+    unavailable. The query is opened once and kept open. Never raises."""
+    global _pdh_mem_state
+    if sys.platform != "win32":
+        return None
+    with _lock:
+        if _pdh_mem_state is not None and not _pdh_mem_state:
+            return None
+        try:
+            win32pdh = _import_win32pdh()
+        except Exception as e:
+            logger.debug("gpu_usage: win32pdh unavailable for adapter memory: %s", e)
+            _pdh_mem_state = {}
+            return None
+        try:
+            if _pdh_mem_state is None:
+                _pdh_mem_state = {"query": win32pdh.OpenQuery(), "counters": {}}
+            query, counters = _pdh_mem_state["query"], _pdh_mem_state["counters"]
+            _objs, instances = win32pdh.EnumObjectItems(
+                None, None, "GPU Adapter Memory", win32pdh.PERF_DETAIL_WIZARD)
+            for inst in set(instances):
+                for name in ("Dedicated Usage", "Shared Usage"):
+                    if (inst, name) not in counters:
+                        path = win32pdh.MakeCounterPath(
+                            (None, "GPU Adapter Memory", inst, None, -1, name))
+                        counters[(inst, name)] = win32pdh.AddEnglishCounter(query, path)
+            win32pdh.CollectQueryData(query)
+            by_inst: dict = {}
+            for (inst, name), handle in list(counters.items()):
+                try:
+                    _typ, val = win32pdh.GetFormattedCounterValue(
+                        handle, win32pdh.PDH_FMT_LARGE)
+                except Exception:
+                    continue   # a vanished instance never hides the rest
+                by_inst.setdefault(inst, {})[name] = int(val)
+            return [{"dedicated": v.get("Dedicated Usage", 0),
+                     "shared": v.get("Shared Usage", 0)} for v in by_inst.values()]
+        except Exception as e:
+            logger.debug("gpu_usage: adapter memory query failed (will retry next call): %s", e)
+            return None
 
 
 def adapter_utilisation() -> dict[str, float]:

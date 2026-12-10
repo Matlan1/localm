@@ -356,8 +356,9 @@ function _unseenStall() {
 }
 
 function _stallText(s) {
-  return t(s.kind === "loop" ? "activity.stall.loop" : "activity.stall.gil",
-    { seconds: Math.round(s.seconds), where: s.where });
+  const key = s.kind === "loop" ? "activity.stall.loop"
+    : s.kind === "system" ? "activity.stall.system" : "activity.stall.gil";
+  return t(key, { seconds: Math.round(s.seconds), where: s.where });
 }
 
 // Toast each stall that has ended and was not toasted before.
