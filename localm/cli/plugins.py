@@ -300,6 +300,7 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     or the auto_install_plugin_deps setting decide non-interactively). Exits
     with status 1 when the dependencies of a chosen plugin do not install, or
     its install step (for voice, the Whisper model download) does not finish.
+    A chosen plugin that is already installed has its install step run again.
     """
     from rich.markup import escape
 
@@ -377,6 +378,10 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     for name in chosen:
         if name in installed:
             console.print(f"[dim]{escape(name)} already installed[/dim]")
+            mgr.run_install_step(name)
+            if mgr.install_unfinished(name):
+                unfinished.append(name)
+            _print_install_note(mgr, name)
             continue
         try:
             mgr.set_installed_state(name, True)
@@ -421,7 +426,8 @@ def plugin_setup(plugins_csv, install_all, install_defaults, with_deps=None,
     for name in unfinished:
         console.print(
             f"\n[red]Not finished:[/red] the install step of {escape(name)} did not finish "
-            f"(see its note above). Try again with:  localm plugin install {escape(name)}")
+            f"(see its note above). Try again with:  localm plugin install {escape(name)}  "
+            "(or run this setup again and choose it)")
     if failed or unfinished:
         sys.exit(1)
 

@@ -350,6 +350,22 @@ def test_plugin_install_exits_1_when_the_whisper_download_fails_and_a_retry_clea
     assert "Downloaded the Whisper 'base' speech model" in r.output
 
 
+def test_plugin_setup_runs_the_install_step_again_for_an_installed_plugin(env, prefetch):
+    from localm.cli import main
+    calls, state = prefetch
+    state["result"] = (False, "Whisper model 'base' download failed (boom)")
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    assert r.exit_code == 1, r.output
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    assert r.exit_code == 1, r.output
+    assert "already installed" in r.output and "Not finished" in r.output
+    state["result"] = (True, "")
+    r = CliRunner().invoke(main, ["plugin", "setup", "--no-deps", "--plugins", "voice"])
+    assert r.exit_code == 0, r.output
+    assert "Downloaded the Whisper 'base' speech model" in r.output
+    assert len(calls) == 3
+
+
 def test_plugin_setup_runs_the_voice_hook(env, prefetch):
     from localm.cli import main
     calls, _ = prefetch

@@ -2479,6 +2479,18 @@ class PluginManager:
             return
         self._run_install_hook(name)
 
+    def run_install_step(self, name: str) -> None:
+        """Run the ``on_install`` hook of the installed plugin *name* again, as
+        ``localm plugin setup`` does for a chosen plugin that is already
+        installed; its note and ``install_unfinished`` follow as after an
+        install. Skipped while a plugin it requires is not installed. Never
+        raises (``_run_install_hook``)."""
+        self._forget_install_note(name)
+        self.discover()
+        if name not in self._specs or self._requires_problem(name) is not None:
+            return
+        self._run_install_hook(name)
+
     def enable(self, name: str) -> None:
         """Load *name* on the live app and set its enabled flag. Raises
         PluginNotInstalled for a known plugin that is not installed, KeyError

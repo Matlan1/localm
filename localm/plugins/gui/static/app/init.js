@@ -598,16 +598,23 @@ export function pluginActive(name) {
   return pluginState.some((p) => p && p.name === name && p.active === true);
 }
 
+// The number of the newest runPluginProbes round.
+let _probeRound = 0;
+
 /** Wait for the first /api/capabilities load, then run each probe's *run* for
  *  an active plugin and its *absent* for any other. When that load got no
- *  answer, every probe's *run* runs. Resolves when every started read has
- *  settled; never rejects. */
+ *  answer, every probe's *run* runs. Each *run* gets a function that is true
+ *  while its round is the newest, so a read of an earlier round that finishes
+ *  later writes nothing. Resolves when every started read has settled; never
+ *  rejects. */
 export async function runPluginProbes(probes = PLUGIN_BOOT_PROBES) {
   await capsReady;
+  const round = ++_probeRound;
+  const isCurrent = () => round === _probeRound;
   const answered = pluginState !== _pluginStateUnanswered;
   const started = [];
   for (const probe of probes) {
-    if (!answered || pluginActive(probe.plugin)) started.push(probe.run());
+    if (!answered || pluginActive(probe.plugin)) started.push(probe.run(isCurrent));
     else if (probe.absent) probe.absent();
   }
   await Promise.allSettled(started);

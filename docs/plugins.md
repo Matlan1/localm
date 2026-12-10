@@ -155,7 +155,8 @@ not just a debug file). An `on_install` that raises, or a plugin whose module
 cannot be imported to run it, leaves the plugin installed with an unfinished
 install step: the error is shown as the note, `localm plugin install` and
 `localm plugin setup` exit with status 1, and the MCP `install_plugin` reply is an
-error. Installing the plugin again runs the hook again. An `on_uninstall` failure is logged at WARNING too and
+error. Installing the plugin again, or choosing it again in `localm plugin setup`, runs
+the hook again. An `on_uninstall` failure is logged at WARNING too and
 uninstall proceeds; when the user asked for the plugin's data to be deleted, the
 uninstall then reports that the data may not be fully gone.
 

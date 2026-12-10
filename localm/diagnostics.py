@@ -283,9 +283,11 @@ _KERNELS_LABEL = "GPU kernels"
 
 def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[CheckResult]:
     """Does the ROCm/HIP runtime localm loads carry GPU kernels for every card
-    the HIP runtime reports in this machine. None when that runtime has no
-    ggml-hip library (another backend, or nothing provisioned) or the HIP runtime
-    reports no card.
+    the HIP runtime reports in this machine that llama.cpp loads models on
+    (``_gpu_targets.used_cards``: an integrated GPU only when there is no other).
+    An unused integrated GPU without kernels is a hint line under OK. None when
+    that runtime has no ggml-hip library (another backend, or nothing
+    provisioned) or the HIP runtime reports no card.
 
     A runtime built for another card family (after a GPU swap) loads, lists the
     card as a device, and aborts the process at the first kernel launch ("device
@@ -304,7 +306,8 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
     if not binary_dir:
         return None
     from localm.inference.backends.llamacpp._gpu_targets import (SETUP_COMMAND,
-                                                                 cards_and_kernels)
+                                                                 cards_and_kernels,
+                                                                 used_cards)
     from localm.setup_llama import HipLibrariesError
     try:
         found = cards_and_kernels(Path(binary_dir))
@@ -318,10 +321,14 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
     if found is None or not found[0]:
         return None
     cards, have = found
-    missing = [a for a in cards if a not in have]
+    used = used_cards(cards)
+    missing = [a for a in used if a not in have]
+    unused = [a for a in cards if a not in used and a not in have]
     if not missing:
         return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
-            OK, f"the ROCm runtime has kernels for your GPU ({', '.join(cards)})")])
+            OK, f"the ROCm runtime has kernels for your GPU ({', '.join(used)})",
+            hints=tuple(f"{a}: no kernels in this runtime; an integrated GPU, not used "
+                        f"for models while a discrete GPU is present" for a in unused))])
     return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
         FAIL, f"the ROCm runtime has no GPU kernels for your GPU ({', '.join(missing)}); "
               f"it was built for {', '.join(sorted(have))}, so a model load on this GPU "

@@ -209,11 +209,28 @@ export function settingsDirty() {
 }
 window.settingsDirty = settingsDirty;
 
+// True when a first plugin-list answer arrived while the open Settings page held
+// unsaved edits: the page renders again once it is clean (saved or discarded).
+let _renderWhenClean = false;
+
+/** Render the open Settings page again when a first plugin-list answer is
+ *  waiting for it and no unsaved edit is left. */
+function renderIfWaitingAndClean() {
+  if (_renderWhenClean && window.isSettingsView && window.isSettingsView()
+      && !settingsDirty()) {
+    _renderWhenClean = false;
+    refreshSettingsPage();
+  }
+}
+
 // A first plugin-list answer that arrives after a failed first read renders the
-// open Settings page again, unless it holds unsaved edits.
+// open Settings page again, at once or when its unsaved edits are saved or
+// discarded.
 window.addEventListener("localm:plugins-changed", (e) => {
   if (!(e.detail && e.detail.firstAnswer) || window.__localmLocked !== false) return;
-  if (window.isSettingsView && window.isSettingsView() && !settingsDirty()) refreshSettingsPage();
+  if (!(window.isSettingsView && window.isSettingsView())) return;
+  _renderWhenClean = true;
+  renderIfWaitingAndClean();
 });
 
 /** Run a Save click handler with the button showing a disabled "Saving..." state
@@ -2040,6 +2057,7 @@ export function discardSettingsEdits() {
   _dirtySettings.clear();
   _draftRestored = 0;
   try { sessionStorage.removeItem(SETTINGS_DRAFT_KEY); } catch { /* storage blocked: nothing kept */ }
+  renderIfWaitingAndClean();
 }
 window.discardSettingsEdits = discardSettingsEdits;
 
@@ -2129,6 +2147,7 @@ export async function refreshSettingsPage() {
   collectPendingEdits();
   _draftRestored += readSettingsDraft();
   _dirtySettings.clear();   // R10: a fresh render is a clean baseline
+  _renderWhenClean = false;
   $("gui-api-key").value = "";   // HttpOnly key is unreadable; field is for entry only
   const form = $("config-form");
   let fields;
@@ -4017,6 +4036,7 @@ export async function saveMediaPlugin(name) {
     if (data && Array.isArray(data.fields) && _mediaSubs[name]) {
       _mediaSubs[name].fields = data.fields;
       renderMediaSubsection(name);
+      renderIfWaitingAndClean();
     } else {
       refreshSettingsPage();   // fallback if the response shape is unexpected
     }

@@ -1549,9 +1549,12 @@ export const voice = { rec: null, chunks: [], available: true, reason: "",
 
 /** Grey out the mic up front when the server lacks the [voice] extra,
  *  instead of letting the user record and only then failing. */
-export async function refreshVoiceStatus() {
+/** Read /api/voice/status into ``voice`` and the mic button. *isCurrent* is
+ *  checked after each read; once it returns false nothing is written. */
+export async function refreshVoiceStatus(isCurrent = () => true) {
   try {
     const r = await fetch("/api/voice/status", { headers: authHeaders() });
+    if (!isCurrent()) return;
     if (!r.ok) {
       // 404 = the voice plugin is not installed/active (its routes are
       // unmounted). Grey the mic with an actionable hint instead of leaving it
@@ -1565,6 +1568,7 @@ export async function refreshVoiceStatus() {
       return;
     }
     const data = await r.json();
+    if (!isCurrent()) return;
     voice.available = data.available;
     voice.reason = data.reason || "";
     voice.modelCached = data.model_cached !== false;
@@ -2323,11 +2327,14 @@ export const memory = { text: "", writable: false, corrections: [],
                          canDownloadEmbedder: false, embedderModel: null,
                          embedderMissing: null };
 
-export async function refreshMemory() {
+/** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
+ *  once it returns false nothing is written. */
+export async function refreshMemory(isCurrent = () => true) {
   try {
     const r = await fetch("/api/memory", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     memory.text = data.text || "";
     memory.writable = !!data.writable;
     // Pending supersede proposals: the system spotted a later statement that
@@ -2607,9 +2614,12 @@ export const PERSONA_PARAM_IDS = {
 
 export let personaCache = [];
 
-export async function refreshPersonas() {
+/** Read /api/prompts into the persona list. *isCurrent* is checked after each
+ *  read; once it returns false nothing is written or shown. */
+export async function refreshPersonas(isCurrent = () => true) {
   try {
     const r = await fetch("/api/prompts", { headers: authHeaders() });
+    if (!isCurrent()) return;
     if (!r.ok) {
       // A failed LIST must not fall through to an empty dropdown: "(none)"
       // renders a library we could not READ identically to one the user
@@ -2617,10 +2627,13 @@ export async function refreshPersonas() {
       // now refuses (a 500 rather than {"prompts": []}). Say so, or the user
       // concludes their personas are gone and rebuilds them from scratch.
       const detail = await r.json().then((d) => d.detail).catch(() => null);
+      if (!isCurrent()) return;
       toast(t("persona.loadFailed", { message: detail || r.statusText }), true);
       return;
     }
-    personaCache = (await r.json()).prompts;
+    const prompts = (await r.json()).prompts;
+    if (!isCurrent()) return;
+    personaCache = prompts;
     const sel = $("p-persona");
     const current = sel.value;
     sel.replaceChildren();
@@ -3756,10 +3769,13 @@ export function clearKbSelect() {
   sel.replaceChildren(none);
 }
 
-export async function refreshKbSelect() {
+/** Read /api/rag/collections into the chat drawer's collection list. *isCurrent*
+ *  is checked after the read; once it returns false nothing is written. */
+export async function refreshKbSelect(isCurrent = () => true) {
   try {
     const r = await fetch("/api/rag/collections", { headers: authHeaders() });
     const data = r.ok ? await r.json() : { collections: [] };
+    if (!isCurrent()) return;
     const sel = $("p-kb");
     const current = sel.value;
     sel.replaceChildren();

@@ -129,3 +129,27 @@ test("Browse during the retries waits for the answer instead of refusing", async
   assert.equal(win.__picked, 1, "the folder picker opens once the answer grants host access");
   assert.doesNotMatch(["toast", "toast-errors"].map((id) => win.document.getElementById(id)?.textContent || "").join(" "), /this sign-in cannot read/);
 });
+
+test("a late first answer renders a dirty Settings page once its edits are discarded", async () => {
+  const { window: win } = loadAppWithPages({ fetchImpl: async () => ok([]) });
+  quiet(win);
+  await tick(100);
+  runScript(win, `window.__renders = 0; window.__dirty = true;
+                  refreshSettingsPage = async () => { window.__renders++; };
+                  settingsDirty = () => window.__dirty;
+                  window.isSettingsView = () => true;
+                  window.__localmLocked = false;`);
+  const first = () => win.dispatchEvent(new win.CustomEvent("localm:plugins-changed",
+    { detail: { firstAnswer: true } }));
+  first();
+  assert.equal(win.__renders, 0, "unsaved edits are not redrawn under the cursor");
+  win.__dirty = false;
+  win.discardSettingsEdits();
+  assert.equal(win.__renders, 1, "the page is drawn from the answer once the edits are gone");
+  win.discardSettingsEdits();
+  assert.equal(win.__renders, 1, "only once");
+  win.dispatchEvent(new win.CustomEvent("localm:plugins-changed", { detail: {} }));
+  assert.equal(win.__renders, 1, "a later plugin change does not redraw the page");
+  first();
+  assert.equal(win.__renders, 2, "a clean page is drawn at once");
+});

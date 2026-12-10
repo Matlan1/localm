@@ -50,6 +50,37 @@ def test_a_covered_card_passes_and_is_named(tmp_path, monkeypatch):
     assert "gfx1201" in result.findings[0].text
 
 
+def test_an_unused_integrated_gpu_without_kernels_is_a_hint_not_a_failure(tmp_path, monkeypatch):
+    d = _runtime_dir(tmp_path, ["gfx1200", "gfx1201"])
+    monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1036", "gfx1201"])
+    result = _check(d)
+    assert result.status == diagnostics.OK
+    assert "(gfx1201)" in result.findings[0].text
+    assert "gfx1036" not in result.findings[0].text
+    assert any(h.startswith("gfx1036: no kernels") for h in result.findings[0].hints)
+
+
+def test_a_second_discrete_card_without_kernels_is_a_failure(tmp_path, monkeypatch):
+    d = _runtime_dir(tmp_path, ["gfx1200", "gfx1201"])
+    monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1201", "gfx1030"])
+    result = _check(d)
+    assert result.status == diagnostics.FAIL
+    assert "(gfx1030)" in result.findings[0].text
+
+
+def test_an_integrated_gpu_alone_is_the_one_used(tmp_path, monkeypatch):
+    d = _runtime_dir(tmp_path, ["gfx1030"])
+    monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1036"])
+    assert _check(d).status == diagnostics.FAIL
+
+
+def test_the_crash_sentence_names_only_a_card_in_use(tmp_path, monkeypatch):
+    d = _runtime_dir(tmp_path, ["gfx1030"])
+    monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1036", "gfx1201"])
+    text = gt.unsupported_gpu_detail(d)
+    assert "gfx1201" in text and "gfx1036" not in text
+
+
 def test_cards_that_cannot_be_read_are_a_warning(tmp_path, monkeypatch):
     d = _runtime_dir(tmp_path, ["gfx1030"])
 

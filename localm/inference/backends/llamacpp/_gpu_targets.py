@@ -43,6 +43,14 @@ def _card_archs(binary_dir: Path) -> list[str]:
     return []
 
 
+def used_cards(cards: list[str]) -> list[str]:
+    """The cards of *cards* (architecture names) llama.cpp loads models on:
+    every card that is not an integrated GPU (``hwdetect.AMD_INTEGRATED_ARCHS``),
+    or every card when all are integrated."""
+    from localm.hwdetect import AMD_INTEGRATED_ARCHS
+    return [a for a in cards if a not in AMD_INTEGRATED_ARCHS] or list(cards)
+
+
 def cards_and_kernels(binary_dir: Path) -> Optional[tuple[list[str], set[str]]]:
     """``(cards, targets)``: the architecture names of this machine's GPUs as the
     runtime's HIP library reports them (empty when there is none to ask), and the
@@ -70,7 +78,7 @@ def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
         if found is None:
             return ""
         cards, have = found
-        missing = [a for a in cards if a not in have]
+        missing = [a for a in used_cards(cards) if a not in have]
     except Exception as e:  # noqa: BLE001 - a diagnostic must never replace the crash report
         logger.warning("gpu targets: the runtime check failed (%s: %s)",
                        type(e).__name__, e)
