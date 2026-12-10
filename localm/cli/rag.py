@@ -268,21 +268,12 @@ def rag_add(collection, paths, force, embed, url, yes):
             console, coll, collection, embed=embed, yes=yes,
             doing="Re-indexing with --force", doing_short="Re-indexing")
     embed_fn = _cli_rag_embed_fn(url) if embed else None
-    # The configured embedding model's name, so a fresh collection ends up with
-    # embedding_model() on record. None (never embedded) is fine: the store only
-    # records the name the first time embedding actually succeeds.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     created_here = not coll.exists()
     with _refuse_if_locked(console), _refuse_bad_path(console):
         coll.create()             # a write too: takes the same lock
         try:
             result = coll.add_paths(
-                list(paths), force=force, embed_fn=embed_fn, model_name=model_name,
+                list(paths), force=force, embed_fn=embed_fn,
                 allow_vector_loss=allow_loss,
                 on_progress=_progress_printer(console))
         except ValueError:
@@ -393,16 +384,9 @@ def rag_repair(collection, embed, url, yes):
         console, coll, collection, embed=embed, yes=yes,
         doing="Repairing", doing_short="Repairing")
     embed_fn = _cli_rag_embed_fn(url) if embed else None
-    # See `rag add`: record the model this repair actually re-embeds with.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.add_paths(
-            paths, force=True, embed_fn=embed_fn, model_name=model_name,
+            paths, force=True, embed_fn=embed_fn,
             allow_vector_loss=allow_loss,
             on_progress=_progress_printer(console))
     console.print(f"[green]repaired: {result['updated']} re-indexed, "
@@ -466,13 +450,6 @@ def rag_resync(collection, embed, url, prune_missing):
             f"Index a folder (localm rag add {escape(collection)} <folder>) to have new "
             f"files in it picked up.[/yellow]")
     embed_fn = _cli_rag_embed_fn(url) if embed else None
-    # See `rag add`: record the model any newly-embedded document used.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     # policy=None, like `rag add` from the CLI: a local operator stays
     # unconfined (the credential-dir hard floor still applies inside
     # confine_index_path). The SCHEDULED job path passes indexing_policy()
@@ -480,7 +457,6 @@ def rag_resync(collection, embed, url, prune_missing):
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.resync(
             embed_fn=embed_fn, policy=None, prune_missing=prune_missing,
-            model_name=model_name,
             on_progress=_progress_printer(console))
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "
@@ -566,7 +542,7 @@ def rag_reembed(collection, url, yes):
 
     with _refuse_if_locked(console):
         try:
-            res = coll.reembed(embed_fn=_cli_rag_embed_fn(url), model_name=model,
+            res = coll.reembed(embed_fn=_cli_rag_embed_fn(url),
                                on_progress=lambda m, **_: console.print(f"[dim]{escape(m)}[/dim]"))
         except Exception as e:
             # reembed only swaps the new index in after the whole set is
@@ -576,7 +552,7 @@ def rag_reembed(collection, url, yes):
             raise SystemExit(1) from e
     console.print(
         f"[green]Done.[/green] {count_noun(res['chunks'], 'chunk')} re-embedded at "
-        f"{res['dim']} dimensions with {escape(model)}.")
+        f"{res['dim']} dimensions with {escape(str(res['model']))}.")
 
 
 def _cli_rag_embed_fn(url):
@@ -628,7 +604,10 @@ def _cli_rag_embed_fn(url):
                  verify=_tls.requests_verify(embeddings_url))
         r.raise_for_status()
         from localm.jsonreply import response_json
-        return [d["embedding"] for d in response_json(r)["data"]]
+        from localm.inference.embedder import EmbeddedVectors
+        body = response_json(r)
+        return EmbeddedVectors([d["embedding"] for d in body["data"]],
+                               model=body.get("model") or None)
     return _embed
 
 

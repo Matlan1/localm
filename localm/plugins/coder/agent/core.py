@@ -175,6 +175,7 @@ class Agent(
         max_tokens_explicit: Optional[bool] = None,
         interactive_tools: bool = False,
         server_side: bool = False,
+        language_context=None,
         **gen_kwargs,
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
@@ -248,6 +249,9 @@ class Agent(
         # network, env, or sub-agents) and given no external (MCP/plugin/skill)
         # tools. The effective disabled set is finalised after tool registration.
         self.restricted = restricted
+        # The project's languages and toolchains (toolchains.LanguageContext);
+        # resolved on first use when the caller passed none.
+        self._language_context = language_context
         # Browser automation is OFF unless the caller both holds the 'browser'
         # capability and has the setting switched on. tools/browser.py re-reads
         # this per call; _apply_browser_toolset removes the tools from the
@@ -699,6 +703,42 @@ class Agent(
     @auto_approve.setter
     def auto_approve(self, value: bool) -> None:
         self._auto_approve = bool(value)
+
+    @property
+    def language_context(self):
+        """The session's ``toolchains.LanguageContext``.
+
+        When none was passed in, it is resolved on first use from the project's
+        ``.localcoder/config.toml`` (``language`` and a trusted
+        ``[toolchains]``). A config toolchain that cannot be used is then left
+        out and logged at WARNING; a caller that must refuse to start on it
+        resolves the context itself first (``toolchains.resolve_context``)."""
+        ctx = self.__dict__.get("_language_context")
+        if ctx is not None:
+            if Path(ctx.cwd) != Path(self.cwd):
+                from ..toolchains import for_child
+                ctx = for_child(ctx, Path(self.cwd), self.restricted)
+                self.__dict__["_language_context"] = ctx
+            return ctx
+        from ..toolchains import (LanguageSettings, ToolchainError, resolve_context,
+                                  settings_from_config)
+        from ..project_config import ProjectConfigUnreadable, load_project_config
+        from localm.debuglog import logger
+        try:
+            langs, chains = settings_from_config(load_project_config(self.cwd))
+        except (ProjectConfigUnreadable, ValueError) as e:
+            logger.warning("coder languages: project config not used: %s", e)
+            langs, chains = (), ()
+        settings = LanguageSettings(config_languages=langs, config_toolchains=chains)
+        try:
+            ctx = resolve_context(self.cwd, settings, restricted=self.restricted)
+        except ToolchainError as e:
+            logger.warning("coder languages: %s; the project's [toolchains] entry is "
+                           "not used", e)
+            ctx = resolve_context(self.cwd, LanguageSettings(config_languages=langs),
+                                  restricted=self.restricted)
+        self.__dict__["_language_context"] = ctx
+        return ctx
 
     @property
     def scope(self):

@@ -1573,7 +1573,7 @@ class TestEveryCountingCallIsClassified:
       correct for every shape but that one.
     """
 
-    EXPECTED_CALLS = 15
+    EXPECTED_CALLS = 16
 
     @staticmethod
     def _server_files():

@@ -831,7 +831,7 @@ def test_rag_embedding_status_endpoint(monkeypatch):
     monkeypatch.setattr("localm.config.load_config",
                         lambda: {"embedding_model": "bge-small-en-v1.5"})
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None: None)
+                        lambda *, allow_download=None, spec=None: None)
     monkeypatch.setattr(emb, "loaded_dim", lambda: None)
     monkeypatch.setattr(emb, "last_error", lambda: None)
 
@@ -850,7 +850,7 @@ def test_rag_embedding_status_endpoint(monkeypatch):
 
     # Once a model resolves on disk (and one is loaded) -> ready, with its dim.
     monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                        lambda *, allow_download=None: "/models/embeddings/bge.gguf")
+                        lambda *, allow_download=None, spec=None: "/models/embeddings/bge.gguf")
     monkeypatch.setattr(emb, "loaded_dim", lambda: 384)
     out2 = asyncio.run(plug.rag_embedding_status(req))
     assert out2["status"] == "ready" and out2["installed"] is True and out2["dim"] == 384

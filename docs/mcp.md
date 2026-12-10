@@ -86,6 +86,8 @@ localm mcp --coder-root DIR  # only let run_coder_task work in DIR or below
 localm mcp --share-loaded-models  # use a model another localm instance already has loaded
 ```
 
+`run_coder_task` also takes `language` (`"python@3.13"`, several comma separated; default: detected from the project) and `toolchains` (`{"python": "/usr/bin/python3.13"}`, the interpreter or compiler per language, whose version is read from the program; it needs `--coder-shell`). See [cli.md](cli.md#project-language-and-version).
+
 `run_coder_task` writes files in the folder it is given, but its shell calls are denied unless you start the server with `--coder-shell`; the client's `yes` argument and a project's `auto_approve` only take effect with that flag. `--coder-root` limits which folders a client can name.
 
 The model loads on the first tool call, so client startup stays instant. All logging goes to stderr; stdout carries only protocol frames.

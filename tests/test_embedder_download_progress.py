@@ -219,7 +219,7 @@ class TestGetEmbedderForwardsProgress:
         set_config(monkeypatch, lambda: {"embedding_model": "bge-small-en-v1.5",
                                      "net_mode": "allow"})
 
-        def _resolve(*, allow_download=None, on_progress=None):
+        def _resolve(*, allow_download=None, on_progress=None, spec=None):
             if allow_download is False:
                 return None
             on_progress("Downloading the embedding model bge: 1 of 24 MB (4%)...")
