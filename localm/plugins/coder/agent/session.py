@@ -460,8 +460,9 @@ class _SessionMixin:
         if in_background is None:
             in_background = self.on_event is not None
         if in_background:
-            from localm.vram import MEDIA_CLOSING
-            if _abandoning.is_set() and MEDIA_CLOSING.is_set():
+            from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
+            if _abandoning.is_set() and (MEDIA_CLOSING.is_set()
+                                         or PROCESS_ENDING.is_set()):
                 from localm.debuglog import logger
                 logger.info("episodic memory: the lesson of session %s was not "
                             "written; the server is stopping", self._checkpoint_id)
