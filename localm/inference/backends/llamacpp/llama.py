@@ -1823,7 +1823,9 @@ class LlamaCpp:
             self._probe_params = _probe_model_params(mp)
             self._probe_path = model_path
             self._probe_keepalive = _tensor_split_keepalive
-            self._model_ptr = api.llama_model_load_from_file(model_path, mp)
+            from ._weight_pieces import weight_pieces
+            with weight_pieces():
+                self._model_ptr = api.llama_model_load_from_file(model_path, mp)
             if captured is not None:
                 if self._model_ptr:
                     self.weight_placement = captured.model_buffers()
@@ -4990,7 +4992,8 @@ class LlamaCpp:
             mp.progress_callback = ctypes.cast(self._load_progress_cb, ctypes.c_void_p)
         _load_ctx = _capture_stderr if not verbose else contextlib.nullcontext
         detail = ""
-        with _load_ctx() as captured:
+        from ._weight_pieces import weight_pieces
+        with _load_ctx() as captured, weight_pieces():
             model = api.llama_model_load_from_file(path, mp)
             if captured is not None and not model:
                 detail = captured.tail()

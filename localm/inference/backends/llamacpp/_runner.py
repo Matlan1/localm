@@ -43,6 +43,7 @@ tagged-envelope style of ``voice.py`` rather than shipping exception objects):
     ("count_tokens", text)
     ("count_messages_tokens", messages)
     ("check_grammar", grammar)
+    ("live_context", None)
     ("shutdown", None)
 
 ``resp_q`` (child -> parent):
@@ -625,6 +626,13 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
                 if worker is None:
                     raise RuntimeError("no model is loaded")
                 resp_q.put(("ok", worker.compute_buffers(payload)))
+            except Exception as e:
+                resp_q.put(("error", str(e)))
+            continue
+
+        if name == "live_context":
+            try:
+                resp_q.put(("ok", getattr(worker, "live_context", None)))
             except Exception as e:
                 resp_q.put(("error", str(e)))
             continue
@@ -1828,6 +1836,11 @@ class ModelRunner:
     def compute_buffers(self, windows: list) -> dict:
         # try_lock: the plan that asks never queues behind a live generation.
         return self._simple_request("compute_buffers", windows, try_lock=True)
+
+    def live_context(self) -> Optional[dict]:
+        """The worker's ``live_context`` now (``GgufWorker.live_context``).
+        Raises RunnerBusy instead of waiting behind a live generation."""
+        return self._simple_request("live_context", None, try_lock=True)
 
     def check_grammar(self, grammar: str) -> None:
         # try_lock: validate_grammar (the only caller) runs SYNCHRONOUSLY on the
