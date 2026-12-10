@@ -350,6 +350,25 @@ class TestTheSingleReplyPath:
         assert len(out) == 4096
         assert created and all(offload is False for _n, offload in created), created
 
+    def test_a_compute_buffer_that_tips_the_charge_over_still_reaches_the_full_window(
+            self, tmp_path, monkeypatch):
+        llm = self._llm(tmp_path, 8202, monkeypatch)
+        llm.measure_compute_buffer = lambda n: 50_000_000
+        api, _cp, created = _capacity_api(llm)
+        out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=4096)
+        assert len(out) == 4096
+        assert created == [(8192, False)]
+        assert llm._ctx_capacity == 8192 and llm._offload_kqv is False
+
+    def test_no_free_vram_at_all_still_reaches_the_full_window_in_system_ram(
+            self, tmp_path, monkeypatch):
+        llm = self._llm(tmp_path, 0, monkeypatch)
+        api, _cp, created = _capacity_api(llm)
+        out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=8000)
+        assert len(out) == 8000
+        assert llm._ctx_capacity >= 8300 and llm._offload_kqv is False
+        assert created and all(offload is False for _n, offload in created)
+
     def test_a_reply_within_the_free_vram_grows_in_vram(self, tmp_path, monkeypatch):
         llm = self._llm(tmp_path, 8192, monkeypatch)
         api, _cp, created = _capacity_api(llm)
