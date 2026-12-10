@@ -1509,8 +1509,12 @@
               silently break an install: loading the runtime, spawning the worker process
               every model load needs, and creating a nested venv. Nothing is installed or
               changed, and a run takes about half a minute.</div>
+              <div class="sub" data-i18n-rich="settings.diagnostics.scanHelp">Run with model scan also checks every registered
+              model for hidden data and a suspicious chat template, the same scan as
+              <code>localm doctor --scan-models</code>. It takes longer with many models.</div>
               <div class="actions">
                 <button class="btn-secondary" id="doctor-run" data-i18n="settings.diagnostics.runButton">Run diagnostics</button>
+                <button class="btn-secondary" id="doctor-run-scan" data-i18n="settings.diagnostics.runScanButton">Run with model scan</button>
               </div>
               <div id="doctor-status" class="sub" role="status" aria-live="polite" hidden></div>
               <div id="doctor-checks" class="doctor-checks"></div>

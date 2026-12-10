@@ -464,6 +464,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
+    _showScanMarks = data.show_scan_marks !== false;
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
     box.replaceChildren(el("div", "sub", t("models.loadException", { message: e.message })));
@@ -1076,7 +1077,27 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
-// A labelled integrity badge: a span with class *cls*, text *labelKey* and a
+// Whether the quiet scan marks are drawn (the "Show model scan marks" setting,
+// models_show_scan_marks, sent with every /api/models answer). It hides ONLY the
+// small icons; a finding ("unsafe file", "check file") always shows.
+let _showScanMarks = true;
+
+// The small icon for a scan state that is not a finding: the state's label
+// and hint are its tooltip and its accessible name, so it is noticeable only
+// when looked for and never absent from the page. *warn* tints it amber (a scan
+// that could not vouch for the model). Null while the marks are switched off.
+function integrityMark(state, labelKey, lines, hintKey, vars, warn) {
+  if (!_showScanMarks) return null;
+  const label = t(labelKey);
+  const mark = iconEl("shield", warn ? "scan-mark scan-mark-warn" : "scan-mark");
+  mark.dataset.scanState = state;
+  mark.setAttribute("role", "img");
+  mark.setAttribute("aria-label", label);
+  mark.title = label + "\n" + (lines.length ? lines.join("\n") + "\n" : "") + "\n" + t(hintKey, vars);
+  return mark;
+}
+
+// A labelled integrity pill: a span with class *cls*, text *labelKey* and a
 // title of *lines* followed by the *hintKey* text.
 function integrityPill(cls, labelKey, lines, hintKey, vars) {
   const pill = el("span", "job-state " + cls, t(labelKey));
@@ -1085,25 +1106,27 @@ function integrityPill(cls, labelKey, lines, hintKey, vars) {
 }
 
 // The integrity-scan state of a model row (row.integrity, present for every
-// model the scan covers): a red "unsafe file" button for a high-severity
-// finding and an amber "check file" button for medium ones (a click offers
-// Keep anyway), amber "kept as is" once the user kept it, amber "scan
-// incomplete", "scan not finished" and "scan record unreadable", neutral "not
-// scanned" (never scanned, or changed since) and "partly checked" (part of the
-// data only sampled). A fully checked model with nothing found has no badge.
+// model the scan covers). A finding stays loud: a red "unsafe file" button for
+// a high-severity one and an amber "check file" button for a medium one (a click
+// offers Keep anyway). Every other state is a small icon (integrityMark) with
+// the text in its tooltip: dim for not scanned (never scanned, or changed
+// since), scan not finished, scan record unreadable, partly checked (part of
+// the data only sampled), kept as is, and fully checked with nothing found; amber
+// for scan incomplete (the scan could not check everything, which says nothing
+// about the model being unsafe, and never reads as clean).
 function integrityBadgeFor(m) {
   const res = m.integrity;
   if (!res) return null;
   const vars = { name: m.name, when: res.acknowledged };
-  if (res.state === "missing") return integrityPill("st-unknown", "models.integrity.notScanned", [], "models.integrity.notScannedHint", vars);
-  if (res.state === "stale") return integrityPill("st-unknown", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
-  if (res.state === "pending") return integrityPill("st-warn", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
-  if (res.state !== "fresh") return integrityPill("st-warn", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
-  if (res.verdict === "sampled") return integrityPill("st-unknown", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
-  if (res.verdict === "incomplete") return integrityPill("st-warn", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars);
-  if (res.verdict !== "findings") return null;
+  if (res.state === "missing") return integrityMark("missing", "models.integrity.notScanned", [], "models.integrity.notScannedHint", vars);
+  if (res.state === "stale") return integrityMark("stale", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
+  if (res.state === "pending") return integrityMark("pending", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
+  if (res.state !== "fresh") return integrityMark("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
+  if (res.verdict === "sampled") return integrityMark("sampled", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
+  if (res.verdict === "incomplete") return integrityMark("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars, true);
+  if (res.verdict !== "findings") return integrityMark("clean", "models.integrity.clean", [], "models.integrity.cleanHint", vars);
   const lines = res.findings || [];
-  if (res.acknowledged) return integrityPill("st-warn", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
+  if (res.acknowledged) return integrityMark("kept", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
   const high = res.severity !== "medium";
   const badge = el("button", "job-state " + (high ? "st-error" : "st-warn"),
     t(high ? "models.integrity.findings" : "models.integrity.check"));
@@ -2008,6 +2031,7 @@ export async function refreshInstancesCard() {
   box.replaceChildren(table);
 }
 window.refreshInstancesCard = refreshInstancesCard;
+window.setShowScanMarks = (on) => { _showScanMarks = on !== false; };
 
 // File a bug report from Settings. "Save report" writes an editable markdown
 // report to the data folder (safe snapshot, optional log tail - never secrets or

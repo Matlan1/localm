@@ -11,6 +11,11 @@ the ComfyUI hint, the Python version, package versions - has its own GUI form
 (``/api/stats``, ``/api/gpus``, ``/api/backend``, the Plugins page,
 ``/api/comfy/managed-status``, ``POST /api/bug-report``).
 
+The model integrity scan is a sixth check that runs only when the POST body
+says ``{"scan_models": true}`` (the GUI's "Run with model scan" button, the
+counterpart of ``localm doctor --scan-models``); every other run leaves the
+models unscanned.
+
 The aggregate verdict is therefore worded as a statement about THESE CHECKS,
 never about the machine.
 
@@ -31,6 +36,7 @@ scope other privileged non-config actions use (``/api/logs/export``,
 
 from __future__ import annotations
 
+import json
 import time
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -52,7 +58,7 @@ def _blank_state() -> dict:
     NOT persisted across a restart: a diagnostic is a statement about this
     machine at the moment it ran."""
     return {"job_id": None, "started_at": None, "finished_at": None,
-            "progress": None, "report": None}
+            "progress": None, "report": None, "scan_models": False}
 
 
 def _snapshot(app: FastAPI, jobs) -> dict:
@@ -79,8 +85,12 @@ def _snapshot(app: FastAPI, jobs) -> dict:
         "report": st["report"],
         # What this endpoint checks, so a client can name the five before the
         # first run.
+        "scan_models": bool(st.get("scan_models")),
         "covers": [{"key": k, "label": diagnostics.CHECK_LABELS[k]}
-                   for k in diagnostics.CHECK_KEYS],
+                   for k in diagnostics.CHECK_KEYS]
+                  + ([{"key": diagnostics.MODEL_SCAN_KEY,
+                       "label": diagnostics.MODEL_SCAN_LABEL}]
+                     if st.get("scan_models") else []),
     }
 
 
@@ -107,9 +117,25 @@ def register(app: FastAPI, ctx) -> None:
     async def doctor_run_ep(request: Request):
         """Run the five active self-checks in a child interpreter, as a job.
 
+        The optional JSON body ``{"scan_models": true}`` adds the model
+        integrity scan; without it the models are not scanned. Any other value
+        of ``scan_models`` is a 400.
+
         Refuses (409) while one is already running. Returns the job id so a
         client can stream it; the structured result is read back from
         ``GET /api/doctor``, never parsed out of the job log."""
+        raw = await request.body()
+        scan_models = False
+        if raw.strip():
+            try:
+                body = json.loads(raw)
+            except (ValueError, RecursionError):
+                raise HTTPException(400, "The request body must be JSON.") from None
+            if not isinstance(body, dict):
+                raise HTTPException(400, "The request body must be a JSON object.")
+            scan_models = body.get("scan_models", False)
+            if not isinstance(scan_models, bool):
+                raise HTTPException(400, "scan_models must be true or false.")
         if jobs.has_running(_KIND):
             raise HTTPException(409, "A diagnostics run is already in progress.")
 
@@ -119,6 +145,7 @@ def register(app: FastAPI, ctx) -> None:
         # in; the one late write is job_id, which nothing depends on.
         state = _blank_state()
         state["started_at"] = time.time()
+        state["scan_models"] = scan_models
         request.app.state.diagnostics_run = state
 
         def _work(job) -> bool:
@@ -130,7 +157,8 @@ def register(app: FastAPI, ctx) -> None:
                 job.progress(phase=label, done=done, total=total, unit="checks")
                 state["progress"] = {"phase": label, "done": done, "total": total}
 
-            report = diagnostics.run_report_isolated(on_progress=_progress)
+            report = diagnostics.run_report_isolated(on_progress=_progress,
+                                                     scan_models=scan_models)
             # finished_at BEFORE report, so a reader that can see the report can
             # always see when it landed. The reverse order leaves a window where
             # a finished report looks like it never finished.

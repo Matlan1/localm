@@ -9,7 +9,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from ..server import _text_result
+from ..server import _text_result, bool_arg
 
 
 def _child_identity_env() -> dict:
@@ -132,12 +132,16 @@ def build() -> dict[str, dict]:
 
     def run_doctor(args: dict) -> dict:
         from localm import selfcmd
+        scan_models = bool_arg(args, "scan_models", False)
         cmd = selfcmd.argv("doctor")
+        if scan_models:
+            cmd = [*cmd, "--scan-models"]
         try:
             # env=_child_identity_env(): a doctor that re-resolves home/code
             # from ambient state reports on the WRONG install whenever this
             # server's home came from its own location (source-checkout setup).
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60,
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  timeout=300 if scan_models else 60,
                                   env=_child_identity_env(),
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             output = proc.stdout
@@ -145,7 +149,8 @@ def build() -> dict[str, dict]:
                 output += "\n\nStderr:\n" + proc.stderr
             return _text_result(output)
         except subprocess.TimeoutExpired:
-            return _text_result("Doctor task timed out after 60s", is_error=True)
+            return _text_result(
+                f"Doctor task timed out after {300 if scan_models else 60}s", is_error=True)
         except Exception as e:
             return _text_result(f"Failed to run doctor: {e}", is_error=True)
 
@@ -178,8 +183,17 @@ def build() -> dict[str, dict]:
             "handler": system_stats,
         },
         "run_doctor": {
-            "description": "Check system requirements and report any issues (runs localm doctor).",
-            "inputSchema": {"type": "object", "properties": {}},
+            "description": (
+                "Check system requirements and report any issues (runs localm "
+                "doctor). By default the registered models are not scanned; "
+                "scan_models: true adds the integrity scan of every registered "
+                "model for hidden data and a suspicious chat template (the "
+                "same as localm doctor --scan-models; it stores each model's "
+                "scan result and can take minutes)."),
+            "inputSchema": {"type": "object", "properties": {
+                "scan_models": {"type": "boolean", "default": False,
+                                "description": "Also scan every registered model. "
+                                               "Default false."}}},
             "annotations": {"readOnlyHint": True, "title": "Run doctor"},
             "handler": run_doctor,
         },

@@ -85,7 +85,7 @@ VISIBLE_FIELD_GROUP = {
     "hf_embed_timeout_s": "Timeouts", "hf_embed_max_texts": "Timeouts",
     "hf_embed_max_chars": "Timeouts",
     "model_autoswitch": "Models", "import_max_depth": "Models",
-    "confirm_remove": "Models", "autoprune_missing_models": "Models",
+    "confirm_remove": "Models", "models_show_scan_marks": "Models", "autoprune_missing_models": "Models",
     "hf_token": "Models", "civitai_api_key": "Models",
     "chat_system_prompt": "Chat", "temperature": "Chat", "top_p": "Chat",
     "top_k": "Chat", "repeat_penalty": "Chat", "coding_repeat_penalty": "Chat",
