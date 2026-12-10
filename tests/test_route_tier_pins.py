@@ -93,6 +93,7 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/models/scan'): ('scope:models:write',),
     ('api', 'GET', '/api/models/shortcuts'): ('scope:models:read',),
     ('api', 'POST', '/api/models/type'): ('scope:models:write',),
+    ('api', 'POST', '/api/models/integrity/keep'): ('scope:models:write',),
     ('api', 'POST', '/api/models/unload'): ('scope:models:write',),
     ('api', 'GET', '/api/pairing/qr'): ('scope:admin',),
     ('api', 'POST', '/api/pairing/qr'): ('scope:keys:admin',),

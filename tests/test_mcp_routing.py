@@ -597,7 +597,8 @@ class TestPullModel:
         made = {}
         engines = EngineCache("plain", engine_factory=lambda n: made.setdefault(
             n, _LazyEngine(n, fails_to_load=True)))
-        with patch("localm.model_manager.pull.pull_model", return_value=True):
+        with patch("localm.model_manager.pull.pull_model", return_value=True), \
+             patch("localm.model_manager.model_scan.load_check", return_value=(None, None)):
             res = _call(engines, "pull_model",
                         {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "tooly"})
         assert engines.resident == [], "a model that failed to load is listed as resident"
@@ -607,7 +608,8 @@ class TestPullModel:
 
     def test_a_pulled_model_is_loaded(self, reg):
         engines = _cache(lazy=True)
-        with patch("localm.model_manager.pull.pull_model", return_value=True):
+        with patch("localm.model_manager.pull.pull_model", return_value=True), \
+             patch("localm.model_manager.model_scan.load_check", return_value=(None, None)):
             res = _call(engines, "pull_model",
                         {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "tooly"})
         assert engines.made["tooly"].loaded and engines.resident == ["tooly"]

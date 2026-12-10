@@ -602,6 +602,8 @@ export async function refreshModelsPage() {
     if (m.expert_count > 0) {
       nameLine.appendChild(el("span", "moe-badge moe-confirmed", t(MOE_LABEL.confirmed)));
     }
+    const integrityBadge = integrityBadgeFor(m);
+    if (integrityBadge) nameLine.appendChild(integrityBadge);
     const visBadge = visionBadge(m.vision);
     if (visBadge) nameLine.appendChild(visBadge);
     for (const b of adapterBadgeSpecs(m)) {
@@ -1074,12 +1076,62 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
+// A labelled integrity badge: a span with class *cls*, text *labelKey* and a
+// title of *lines* followed by the *hintKey* text.
+function integrityPill(cls, labelKey, lines, hintKey, vars) {
+  const pill = el("span", "job-state " + cls, t(labelKey));
+  pill.title = (lines.length ? lines.join("\n") + "\n\n" : "") + t(hintKey, vars);
+  return pill;
+}
+
+// The integrity-scan state of a model row (row.integrity, present for every
+// model the scan covers): a red "unsafe file" button for a high-severity
+// finding and an amber "check file" button for medium ones (a click offers
+// Keep anyway), amber "kept as is" once the user kept it, amber "scan
+// incomplete", "scan not finished" and "scan record unreadable", neutral "not
+// scanned" (never scanned, or changed since) and "partly checked" (part of the
+// data only sampled). A fully checked model with nothing found has no badge.
+function integrityBadgeFor(m) {
+  const res = m.integrity;
+  if (!res) return null;
+  const vars = { name: m.name, when: res.acknowledged };
+  if (res.state === "missing") return integrityPill("st-unknown", "models.integrity.notScanned", [], "models.integrity.notScannedHint", vars);
+  if (res.state === "stale") return integrityPill("st-unknown", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
+  if (res.state === "pending") return integrityPill("st-warn", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
+  if (res.state !== "fresh") return integrityPill("st-warn", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
+  if (res.verdict === "sampled") return integrityPill("st-unknown", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
+  if (res.verdict === "incomplete") return integrityPill("st-warn", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars);
+  if (res.verdict !== "findings") return null;
+  const lines = res.findings || [];
+  if (res.acknowledged) return integrityPill("st-warn", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
+  const high = res.severity !== "medium";
+  const badge = el("button", "job-state " + (high ? "st-error" : "st-warn"),
+    t(high ? "models.integrity.findings" : "models.integrity.check"));
+  badge.type = "button";
+  badge.title = lines.join("\n") + "\n\n" + t(high ? "models.integrity.findingsHint" : "models.integrity.checkHint", vars);
+  badge.onclick = async () => {
+    const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
+      lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
+      t("models.integrity.keepConfirm"));
+    if (!ok) return;
+    const r = await fetch("/api/models/integrity/keep", {
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return; }
+    toast(t("models.integrity.keptToast", { name: m.name }));
+    refreshModelsPage();
+  };
+  return badge;
+}
+
 /** The vision pill for a `vision` field, or null when there must be no pill.
  *
  *  Shared by the list row and the detail modal. Tests `=== true`, never
  *  truthiness: the server sends true, false, or no key at all, and the absent
  *  case means the model's files could not be inspected. false and absent both
  *  render nothing. */
+
 function visionBadge(v) {
   if (v !== true) return null;
   const badge = el("span", "cap-badge cap-vision", t(CAP_LABEL.vision));
