@@ -420,16 +420,15 @@ CORE_FIELDS: list = [
     # first token can take minutes.
     SettingField("gguf_first_token_timeout_s", Widget.NUMBER,
                  "GGUF first-token timeout (s)",
-                 "How long a reply may go without progress, before its first token, "
-                 "until the model is treated as hung. Reading each part of a long "
-                 "prompt counts as progress. 0 means no limit. Coder tasks never "
-                 "have this limit.",
+                 "How long a reply may go without progress before its first token "
+                 "until the model counts as hung. Reading a long prompt counts as "
+                 "progress. 0 means no limit. Coder tasks have none.",
                  group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("gguf_token_timeout_s", Widget.NUMBER,
                  "GGUF between-token timeout (s)",
-                 "How long a reply may go without a new token, once its first token "
-                 "came, until the model is treated as hung. 0 means no limit. Coder "
-                 "tasks never have this limit.",
+                 "How long a reply may go without a new token, once its first came, "
+                 "until the model counts as hung. 0 means no limit. Coder tasks have "
+                 "none.",
                  group="Timeouts", min=0, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("hf_load_timeout_s", Widget.NUMBER,
                  "HuggingFace load timeout (s)",
@@ -440,9 +439,9 @@ CORE_FIELDS: list = [
     SettingField("hf_first_token_timeout_s", Widget.NUMBER,
                  "HuggingFace first-token timeout (s)",
                  "How long a HuggingFace-format model's reply may go without "
-                 "progress, before its first token, until it is treated as hung. "
-                 "Each model layer the prompt passes counts as progress. 0 means no "
-                 "limit. Coder tasks never have this limit.",
+                 "progress before its first token until it counts as hung. Each "
+                 "layer the prompt passes counts. 0 means no limit. Coder tasks "
+                 "have none.",
                  group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("hf_embed_timeout_s", Widget.NUMBER,
                  "HuggingFace embed timeout (s)",
@@ -973,8 +972,7 @@ CORE_FIELDS: list = [
     SettingField("coder_confirm_timeout", Widget.NUMBER,
                  "Coder approval timeout (s)",
                  "How long a coder approval card waits for an answer. 0 (the "
-                 "default) waits until you answer it, however long that takes; "
-                 "stopping or closing the session ends the wait. A number of "
+                 "default) waits until you answer or stop the session. A number of "
                  "seconds rejects the card after that long and the agent moves on.",
                  group="Coder", owner="coder", min=0, step=10, tier=Tier.CONFIG_WRITE),
     SettingField("coder_index_timeout", Widget.NUMBER,

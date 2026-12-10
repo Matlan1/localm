@@ -99,7 +99,7 @@ def test_a_cancel_for_another_request_is_ignored(tmp_path, no_project_scan):
     server, _ = _coder_server(factory)
     server._out = object()
     cancel = threading.Event()
-    server._inflight = (3, cancel)
+    server._inflight = {3: cancel}
     assert server._take_cancel({"jsonrpc": "2.0", "method": "notifications/cancelled",
                                 "params": {"requestId": 4}})
     assert not cancel.is_set()
@@ -563,7 +563,7 @@ def test_the_loop_waits_for_a_running_coder_task_when_stdin_ends(tmp_path, no_pr
     returned = threading.Event()
 
     def run():
-        server.run_stdio([call + "\n"], _Out())
+        server.run_stdio(_Script([(None, call + "\n")], entered), _Out())
         returned.set()
 
     threading.Thread(target=run, daemon=True).start()

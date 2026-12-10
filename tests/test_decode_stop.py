@@ -154,15 +154,18 @@ def test_a_worker_stream_publishes_its_cancel_as_the_stop_check():
     cancel.set()
     seen: list = []
 
-    class _Worker:
-        last_finish_reason = "stop"
+    from unittest.mock import MagicMock
+    worker = MagicMock()
 
-        def chat_stream(self, **kwargs):
-            seen.append(stream_stop_requested())
-            return iter(())
+    def chat_stream(**kwargs):
+        seen.append(stream_stop_requested())
+        return iter(())
 
-    _serve_stream(_Worker(), {}, lambda envelope: None, cancel)
+    worker.chat_stream.side_effect = chat_stream
+    envelopes: list = []
+    _serve_stream(worker, {}, envelopes.append, cancel)
     assert seen == [True]
+    assert envelopes and envelopes[-1][0] == "done"
 
 
 def test_a_coder_cancel_reaches_the_engine_stream_while_it_waits():

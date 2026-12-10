@@ -434,14 +434,14 @@ class TestRunnerStopRequest:
         assert r.last_done == {"finish_reason": "stop", "cancelled": True}
         assert r._proc.terminated is False
 
-    def test_without_the_flag_a_stop_request_is_ignored(self):
+    def test_without_the_flag_a_stop_request_still_cancels_the_child(self):
         from localm.inference.backends.base import stream_stop_check
         r, seen, t = _runner_with_denoising_child()
         with stream_stop_check(lambda: True):
             out = list(r.chat_stream(messages=[]))
         t.join(5)
-        assert out == ["full reply"]
-        assert seen["cancel"] is False
+        assert out == []
+        assert seen["cancel"] is True
 
     def test_keyboard_interrupt_cancels_and_drains_before_propagating(self):
         r, seen, t = _runner_with_denoising_child()
