@@ -114,6 +114,11 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
     return match.group(1).strip() if match is not None else None
 
 
+_REPAIRED_COPY_REFUSED = (
+    "localm added the missing scale tensors in a repaired copy, but llama.cpp still "
+    "refuses that copy")
+
+
 def _runtime_label() -> str:
     """A phrase naming the llama.cpp runtime localm loads (``runtime_in_use``):
     the ``LLAMA_CPP_LIB`` library, the ``binary_dir`` setting's runtime, or the
@@ -274,6 +279,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         vram_margin: Optional[int] = None,
     ) -> None:
         self.model_path = str(Path(model_path).resolve())
+        # The file the worker loads: model_path, or its scale-repaired copy.
+        self._load_path = self.model_path
+        self._scale_repair_note = None
         self.mmproj_path = mmproj_path   # multimodal projection GGUF
         self.adapters = [(os.path.abspath(p), float(s)) for p, s in (adapters or [])]
         self.applied_adapters = []
@@ -744,7 +752,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             self.effective_gpu_layers = self._effective_gpu_layers()
             self._check_vram()
             try:
-                self._load_native()
+                self._load_native_repairing_scales()
             except (ModelLoadCancelled, PretokenizerUnusableModelError,
                     UnsupportedModelRoleError, AdapterLoadError, GpuSplitConfigError):
                 # Propagate as-is, bypassing the load-failure handling below.
@@ -766,7 +774,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 scale = weight_scale_refusal(str(exc))
                 if scale is not None:
                     raise ModelFileNeedsReconversionError(refusal_message(
-                        Path(self.model_path).name, scale, _runtime_label())) from exc
+                        Path(self.model_path).name, scale, _runtime_label(),
+                        self._scale_repair_note)) from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
@@ -774,6 +783,57 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 raise RuntimeError(_load_failure_message(exc, vram_hint)) from exc
         finally:
             end_shared_gpu_reading()
+
+    def _load_native_repairing_scales(self) -> None:
+        """Run ``_load_native``, loading the scale-repaired copy of the file
+        (``gguf_scale_repair``) when one exists, and writing one and loading it
+        when llama.cpp refuses the file for a weight scale tensor it lacks.
+
+        Sets ``_scale_repair_note`` to why no repair helped when the refusal
+        stands: the repair could not be written, or the repaired copy is refused
+        too. Raises what ``_load_native`` raises, and ModelLoadCancelled when
+        the cancel event ends the copy."""
+        from localm.model_manager.gguf_scale_repair import (
+            ScaleRepairCancelled, ScaleRepairImpossible, ensure_repaired_copy,
+            existing_repaired_copy)
+
+        original = Path(self.model_path)
+        self._load_path = self.model_path
+        self._scale_repair_note = None
+        known = existing_repaired_copy(original)
+        if known is not None:
+            self._load_path = str(known.path)
+        try:
+            self._load_native()
+            return
+        except Exception as exc:
+            refusal = weight_scale_refusal(str(exc))
+            if refusal is None:
+                raise
+            if self._load_path != self.model_path:
+                self._scale_repair_note = _REPAIRED_COPY_REFUSED
+                raise
+            if not refusal.missing:
+                raise
+            first_error = exc
+        try:
+            copy = ensure_repaired_copy(
+                original, cancel=self._load_cancel,
+                announce=lambda line: console.print(f"[dim]  {line}[/dim]"))
+        except ScaleRepairCancelled:
+            raise ModelLoadCancelled(
+                f"loading {original.name} was superseded while its repaired copy was "
+                f"being written") from first_error
+        except (ScaleRepairImpossible, OSError) as repair_exc:
+            self._scale_repair_note = f"localm tried to repair it, but {repair_exc}"
+            raise first_error
+        self._load_path = str(copy.path)
+        try:
+            self._load_native()
+        except Exception as exc:
+            if weight_scale_refusal(str(exc)) is not None:
+                self._scale_repair_note = _REPAIRED_COPY_REFUSED
+            raise
 
     def _load_failure_vram_hint(self) -> str:
         """The sentence a failed load adds about VRAM, or "".
@@ -1071,7 +1131,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             self.applied_gpu_split = None
 
         params = dict(
-            model_path=self.model_path,
+            model_path=self._load_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
             n_ctx=self.n_ctx,
             n_gpu_layers=gpu_layers,

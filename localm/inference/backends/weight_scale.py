@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """llama.cpp's refusal of a model file whose quantised tensors do not fit its
 weight-scale rules (NVFP4 and FP8 weights need a scale tensor), and the message
-localm shows for it. The tensors and their scales are part of the file, so only
-a re-converted file loads."""
+localm shows when it stands: localm repairs a missing scale tensor itself
+(``model_manager.gguf_scale_repair``), so the message appears only for a file
+that repair cannot fix."""
 
 from __future__ import annotations
 
@@ -39,10 +40,13 @@ def weight_scale_refusal(reason: str) -> Optional[ScaleRefusal]:
     return None
 
 
-def refusal_message(file_name: str, refusal: ScaleRefusal, runtime: str) -> str:
+def refusal_message(file_name: str, refusal: ScaleRefusal, runtime: str,
+                    repair_note: Optional[str] = None) -> str:
     """The text for a model *file_name* that *runtime* (a phrase naming the
     llama.cpp in use) refused for *refusal*: what is wrong with the file and
-    that a re-converted file, or another file of the model, is the fix."""
+    what fixes it. *repair_note*, when given, says why localm's own repair of a
+    missing scale tensor did not help; without it the text says localm cannot
+    repair this refusal."""
     if refusal.missing:
         what = (f"its {refusal.tensor_type} tensor {refusal.tensor} is stored without "
                 f"the weight scale that current llama.cpp releases require for that "
@@ -50,7 +54,8 @@ def refusal_message(file_name: str, refusal: ScaleRefusal, runtime: str) -> str:
     else:
         what = (f"its tensor {refusal.tensor} is stored as {refusal.tensor_type}, "
                 f"which current llama.cpp releases cannot use for that tensor")
-    return (f"{file_name} cannot be loaded by {runtime}: {what}. This is a property "
-            f"of the model file; localm cannot repair it. Ask the publisher for a "
-            f"version re-converted with a current llama.cpp, or use another file "
-            f"of the same model (another quantisation).")
+    repair = (f" {repair_note}." if repair_note
+              else " localm cannot repair this.")
+    return (f"{file_name} cannot be loaded by {runtime}: {what}.{repair} Ask the "
+            f"publisher for a version re-converted with a current llama.cpp, or use "
+            f"another file of the same model (another quantisation).")
