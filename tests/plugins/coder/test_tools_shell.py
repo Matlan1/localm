@@ -210,6 +210,12 @@ class TestNeedsShell:
 #  _detect_test_runner
 # ---------------------------------------------------------------------------
 
+def _installed(monkeypatch):
+    """cargo and go found on PATH outside the project, as ``/opt/bin/<name>``."""
+    monkeypatch.setattr("localm.plugins.coder.tools.shell.resolve_tool",
+                        lambda name, project=None: f"/opt/bin/{name}")
+
+
 class TestDetectTestRunner:
     def test_detects_pytest_for_python_project(self, tmp_path):
         (tmp_path / "app.py").write_text("x = 1\n")
@@ -229,12 +235,14 @@ class TestDetectTestRunner:
         assert cmd[0] == sys.executable
         assert cmd[1:3] == ["-m", "pytest"]
 
-    def test_detects_cargo_for_rust(self, tmp_path):
+    def test_detects_cargo_for_rust(self, tmp_path, monkeypatch):
+        _installed(monkeypatch)
         (tmp_path / "Cargo.toml").write_text('[package]\nname = "x"\n')
         cmd = _detect_test_runner(tmp_path)
         assert "cargo" in cmd[0]
 
-    def test_detects_go_test(self, tmp_path):
+    def test_detects_go_test(self, tmp_path, monkeypatch):
+        _installed(monkeypatch)
         (tmp_path / "go.mod").write_text("module example.com/x\n")
         cmd = _detect_test_runner(tmp_path)
         assert "go" in cmd[0]
@@ -569,9 +577,10 @@ class TestCallerArgsReachTheRunner:
             == ["test", "--watch"]
 
     @pytest.mark.parametrize("runner", ["pytest", "cargo", "go"])
-    def test_the_other_runners_are_untouched(self, runner, tmp_path):
+    def test_the_other_runners_are_untouched(self, runner, tmp_path, monkeypatch):
         """They parse their own argv, so their flags already arrive; a
         separator here would be an invented argument."""
+        _installed(monkeypatch)
         cmd = self._cmd_for(tmp_path, runner=runner, path="tests",
                             extra_args="--watch")
         assert "--" not in cmd

@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._setup_bat import ask_routine
+
 from tests._exe_stub import write_exe_stub
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="runs a setup.bat block")
@@ -52,8 +54,12 @@ def test_the_shared_uv_is_recorded_with_its_bang(tmp_path, contained, recorded):
         assert not out.exists()
 
 
+def _bat_text() -> str:
+    return (ROOT / "setup.bat").read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
 def _shortcut_choice() -> str:
-    text = (ROOT / "setup.bat").read_text(encoding="utf-8").replace("\r\n", "\n")
+    text = _bat_text()
     a = text.index('set "SCPICK="\n')
     b = text.index('if not defined SCPICK set "SCPICK=1"\n', a)
     b = text.index("\n", text.index("y taken as", b)) + 1
@@ -64,7 +70,8 @@ def _shortcut_choice() -> str:
 def test_a_habitual_yes_at_the_shortcut_question_takes_the_default(tmp_path, answer, picked):
     driver = tmp_path / "driver.bat"
     driver.write_bytes(("@echo off\nsetlocal EnableDelayedExpansion\n" + _shortcut_choice()
-                        + "echo PICK=[%SCPICK%]\nexit /b 0\n").replace("\n", "\r\n").encode())
+                        + "echo PICK=[%SCPICK%]\nexit /b 0\n:flush\nexit /b 0\n"
+                        + ask_routine(_bat_text()) + "\n").replace("\n", "\r\n").encode())
     done = subprocess.run(["cmd.exe", "/d", "/c", str(driver)], cwd=tmp_path, input=answer + "\n",
                           capture_output=True, text=True, timeout=60)
     assert f"PICK=[{picked}]" in done.stdout, done.stdout + done.stderr
