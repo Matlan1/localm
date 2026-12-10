@@ -1909,6 +1909,7 @@
   "settings.feedback.saveButton": "Enregistrer",
   "settings.feedback.reviewHelp": "Voici le texte complet tel qu'il sera envoyé. Vous pouvez le modifier ici avant d'appuyer sur Envoyer ; la note finale sur sa modification est retirée à l'envoi. Il deviendra un ticket GitHub public. Rien n'a encore été envoyé.",
   "settings.feedback.editChanged": "Non envoyé. Votre texte modifié est enregistré : {where}  -  quelque chose en a été retiré (un secret ou un chemin). Vérifiez le texte ci-dessous, puis appuyez de nouveau sur Envoyer.",
+  "settings.feedback.earlierKept": "Le texte précédent n'a pas été supprimé ({message}) : {where}. Supprimez ce fichier vous-même s'il contient quelque chose que vous avez retiré.",
   "settings.feedback.reviewPrompt": "Enregistré : {where}  -  relisez-le ci-dessous, puis cliquez sur Envoyer.",
   "settings.feedback.previewLabel": "Texte à envoyer",
   "settings.feedback.confirmSendButton": "Envoyer",

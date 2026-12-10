@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # Spawns of the update path and of older releases, which run with the install root as cwd.
 BY_HAND = {
-    "localm/_apply_update.py", "localm/_update_parent.py", "localm/cli/update_prepare.py",
+    "localm/_apply_update.py", "localm/_update_parent.py",
     "localm/setup_llama/repair.py",
     "localm/setup_spec.py", "localm/updater_components.py", "localm/updater_old_clients.py",
     "localm/updater_runtime.py",
@@ -54,3 +54,16 @@ def test_no_spawn_outside_the_update_path_builds_dash_m_localm_by_hand():
         if n:
             found[rel] = n
     assert found == {}
+
+
+def test_the_update_preparation_runs_this_localm_from_a_folder_holding_another(tmp_path, monkeypatch):
+    from localm.cli import update_prepare
+    (tmp_path / "localm").mkdir()
+    (tmp_path / "localm" / "__init__.py").write_text("", encoding="utf-8")
+    (tmp_path / "localm" / "__main__.py").write_text("print('the other localm')\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("PYTHONPATH", raising=False)
+    lines = []
+    code, _last = update_prepare._run_localm(["--version"], lines.append)
+    assert not any("the other localm" in line for line in lines), lines
+    assert code == 0 and any("version" in line for line in lines), lines

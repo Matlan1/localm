@@ -12,6 +12,7 @@ from __future__ import annotations
 import array
 import io
 import json
+import logging
 import os
 import struct
 import subprocess
@@ -568,6 +569,53 @@ def test_the_watcher_ends_what_the_server_left_running(tmp_path):
             except psutil.NoSuchProcess:
                 pass
 
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the taskkill watcher is Windows")
+def test_a_watcher_that_cannot_open_the_server_says_why():
+    done = subprocess.run([BASE_PYTHON, "-I", "-c", _proc._WIN_WATCHER, str(os.getpid()), "0",
+                           "taskkill"], capture_output=True, text=True, timeout=60,
+                          stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    assert done.returncode == 2
+    assert "the server (pid 0) cannot be opened" in done.stdout
+
+
+def _sleeper(tmp_path):
+    return _proc.start([BASE_PYTHON, "-c", "import time; time.sleep(120)"], cwd=str(tmp_path),
+                       env=None)
+
+
+def _logged(caplog, text, seconds=30.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if text in caplog.text:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def test_a_watcher_that_ends_while_the_server_runs_is_logged(tmp_path, caplog):
+    import psutil
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        mp = _sleeper(tmp_path)
+        try:
+            psutil.Process(mp._watcher.pid).kill()
+            assert _logged(caplog, f"the exit watcher of pid {mp.pid} ended with code")
+            warned = [r for r in caplog.records if "exit watcher" in r.getMessage()]
+            assert warned and warned[-1].levelno == logging.WARNING
+        finally:
+            _proc.kill(mp, grace=10)
+
+
+def test_a_watcher_that_ends_with_a_stop_is_not_a_warning(tmp_path, caplog):
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        mp = _sleeper(tmp_path)
+        watcher = mp._watcher
+        _proc.kill(mp, grace=10)
+        watcher.wait(timeout=30)
+        assert _logged(caplog, f"the exit watcher of pid {mp.pid} ended with code")
+        assert not [r for r in caplog.records
+                    if "exit watcher" in r.getMessage() and r.levelno >= logging.WARNING]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the exit watcher is POSIX")
