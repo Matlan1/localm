@@ -5586,9 +5586,11 @@ class LlamaCpp:
         carried = (self._snapshot_cache(prompt_tokens, target)
                    if self._ctx_ptr and keep_prefix else None)
         self._consume_decode_refresh()
+        self._debug_vram_stage("before free", target)
         if self._ctx_ptr:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
+        self._debug_vram_stage("after free", target)
         self._cached_tokens = []
         self._checkpoints = []
         self.prompt_reused = 0
@@ -5651,6 +5653,7 @@ class LlamaCpp:
             )
         self._ctx_capacity = cp.n_ctx
         self._place_kv(cp.n_ctx, offload_kqv)
+        self._debug_vram_stage("after create", cp.n_ctx)
         # Update the tokenizer's ctx reference
         self._tokenizer._ctx = self._ctx_ptr
         if had_draft_context and self._mtp_usable:
@@ -5672,6 +5675,22 @@ class LlamaCpp:
             raise RuntimeError(f"llama_decode failed during prefill (code {ret})")
 
         self._cached_tokens = list(prompt_tokens)
+        self._debug_vram_stage("after prefill", cp.n_ctx)
+
+    def _debug_vram_stage(self, stage: str, n_ctx: int) -> None:
+        """Log this process's Windows video memory budget and usage at DEBUG as
+        ``vram stage: <stage> n_ctx=... budget=... usage=...``. Does nothing
+        unless DEBUG is enabled; never raises."""
+        try:
+            from localm.debuglog import logger as _dbg
+            if not _dbg.isEnabledFor(10):
+                return
+            from localm.gpu_usage import process_vram_budget
+            reading = process_vram_budget()
+            _dbg.debug("vram stage: %s n_ctx=%d budget=%s usage=%s", stage, n_ctx,
+                       reading[0] if reading else None, reading[1] if reading else None)
+        except Exception:
+            return
 
     def _snapshot_cache(self, prompt_tokens: list[int], target: int):
         """Copy sequence 0's whole state (KV cache and recurrent state) to host
