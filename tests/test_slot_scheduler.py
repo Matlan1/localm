@@ -100,6 +100,8 @@ class _SimContext:
         self.now = 0.0            # the scheduler's timer
         self.step_cost = 0.0      # timer seconds one decode takes
         self.notes = []
+        self.kv_offload = True
+        self.kv_ram_notice = None
 
     # SlotScheduler's ops seam
     def lock(self):
@@ -136,7 +138,14 @@ class _SimContext:
         self.rightsize_calls.append((need, others))
         return self.rightsize_plan
 
+    def take_kv_ram_notice(self):
+        notice, self.kv_ram_notice = self.kv_ram_notice, None
+        return notice
+
     def recreate(self, target, offload_kqv):
+        if not offload_kqv and self.kv_offload is not False:
+            self.kv_ram_notice = target
+        self.kv_offload = offload_kqv
         self.recreated.append((target, offload_kqv))
         if (target, offload_kqv) in self.recreate_fail:
             self.cap = 0
@@ -1799,3 +1808,20 @@ def test_a_privacy_reply_joining_a_running_reply_keeps_its_text_out_of_the_debug
     assert data.count(b"Grammar still awaiting trigger after token ") == (
         full_sampler.writes + private_sampler.writes), data
     assert b"ZQX" not in data, data
+
+
+def test_a_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
+    assert [r for r in ctx.recreated if r[1] is False]
+
+
+def test_a_promised_reply_past_vram_grows_with_its_kv_cache_in_system_ram(made):
+    ctx = _SimContext(capacity=256, n_ctx_max=4096, grow=256, vram_fits=lambda t: t <= 768)
+    ctx.step_choice = _take_step
+    sched = made(ctx, 2)
+    rec = _collect(sched, PROMPTS[0], 1000)
+    assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
+    assert (1280, False) in ctx.recreated
