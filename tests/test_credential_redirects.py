@@ -14,6 +14,7 @@ import threading
 import urllib.request
 
 import pytest
+import requests
 
 from localm import credential_redirects as cr
 from localm import http_ssl
@@ -89,6 +90,58 @@ def test_a_slow_config_read_is_the_default_at_debug(monkeypatch, caplog):
         assert http_ssl.credential_mode() == "same_host"
     said = [r.levelno for r in caplog.records if "config read is slow" in r.getMessage()]
     assert said == [logging.DEBUG]
+
+
+class _Scripted:
+    """A ``requests.request`` stand-in answering from a list of
+    (status, Location) pairs and recording every call."""
+
+    def __init__(self, answers):
+        self.answers = list(answers)
+        self.calls = []
+
+    def __call__(self, method, url, **kw):
+        self.calls.append((method, url, kw))
+        status, location = self.answers.pop(0)
+        resp = requests.Response()
+        resp.status_code = status
+        resp.raw = io.BytesIO(b"")
+        resp.url = url
+        if location:
+            resp.headers["Location"] = location
+        return resp
+
+
+def test_send_follows_a_post_302_as_a_get_without_the_body(monkeypatch):
+    set_config(monkeypatch, lambda: {})
+    fake = _Scripted([(302, "/next"), (200, None)])
+    monkeypatch.setattr(requests, "request", fake)
+    resp = http_ssl.send("POST", "http://a.example/x", generic=True, timeout=5,
+                         json={"k": 1}, headers={"Authorization": "Bearer t"})
+    assert resp.status_code == 200
+    assert [(m, u) for m, u, _ in fake.calls] == [
+        ("POST", "http://a.example/x"), ("GET", "http://a.example/next")]
+    second = fake.calls[1][2]
+    assert "json" not in second
+    assert second["headers"] == {"Authorization": "Bearer t"}
+    assert all(kw["allow_redirects"] is False and kw["timeout"] == 5 for _, _, kw in fake.calls)
+
+
+def test_send_keeps_method_and_body_on_a_307(monkeypatch):
+    set_config(monkeypatch, lambda: {})
+    fake = _Scripted([(307, "http://a.example/next"), (200, None)])
+    monkeypatch.setattr(requests, "request", fake)
+    http_ssl.send("POST", "http://a.example/x", generic=True, timeout=5, json={"k": 1})
+    assert fake.calls[1][0] == "POST" and fake.calls[1][2]["json"] == {"k": 1}
+
+
+def test_send_stops_after_the_hop_limit(monkeypatch):
+    set_config(monkeypatch, lambda: {})
+    fake = _Scripted([(302, "/loop")] * (http_ssl._MAX_REDIRECTS + 1))
+    monkeypatch.setattr(requests, "request", fake)
+    with pytest.raises(requests.TooManyRedirects):
+        http_ssl.send("GET", "http://a.example/x", generic=True, timeout=5)
+    assert len(fake.calls) == http_ssl._MAX_REDIRECTS + 1
 
 
 def test_the_setting_is_an_owner_select_with_the_three_values():

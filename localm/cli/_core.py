@@ -516,7 +516,7 @@ def server_call(url, headers, method: str, path: str, *, timeout: float = 30.0,
     from ..credential_redirects import CredentialRedirectRefused
     from ..http_ssl import send
     try:
-        r = send(method, f"{url}{path}", headers=headers,
+        r = send(method, f"{url}{path}", generic=True, headers=headers,
                  params=params, json=json_body, timeout=timeout,
                  verify=tls.requests_verify(url))
     except CredentialRedirectRefused as e:

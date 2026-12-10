@@ -37,7 +37,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from localm.debuglog import logger
 
@@ -144,43 +144,66 @@ def credential_mode() -> str:
     return cr.DEFAULT
 
 
-def send(method: str, url: str, **kw):
-    """``requests`` *method* to *url* in a session that keeps ``Authorization``
-    on a redirect only when ``credential_redirects`` allows it and logs a send
-    to another origin at WARNING under ``any``. Returns the response. Raises
+_MAX_REDIRECTS = 30
+_BODY_KEYS = ("data", "json", "files", "params")
+
+
+def send(method: str, url: str, *, timeout, generic: bool = False, **kwargs):
+    """``requests`` *method* to *url*, following redirects here (up to
+    ``_MAX_REDIRECTS``) with ``Authorization`` carried to a redirect target only
+    when ``credential_redirects`` allows it; a send to another origin under
+    ``any`` is logged at WARNING. A 303, or a 301 or 302 answering a POST, is
+    followed as a GET without the body. Calls ``requests.request`` when
+    *generic*, else ``requests.<method>``; *timeout* goes to every call.
+    Returns the final response. Raises
     :class:`localm.credential_redirects.CredentialRedirectRefused` when a
-    redirect target the ``Authorization`` header did not go to answers 401 or
-    403, and the ``requests`` exceptions otherwise."""
+    redirect target ``Authorization`` did not go to answers 401 or 403,
+    ``requests.TooManyRedirects`` past the hop limit, and the ``requests``
+    exceptions otherwise."""
+    import urllib.parse
+
     import requests
 
     from localm import credential_redirects as cr
     current = credential_mode()
-    dropped_at: list = []
-    session = requests.Session()
-    rebuild = session.rebuild_auth
-
-    def should_strip_auth(old_url, new_url):
-        return not cr.may_carry(old_url, new_url, current)
-
-    def rebuild_auth(prepared_request, response):
-        had = "Authorization" in prepared_request.headers
-        rebuild(prepared_request, response)
-        old, new = response.request.url or "", prepared_request.url or ""
-        if had and "Authorization" not in prepared_request.headers:
-            dropped_at.append(new)
-        elif had and current == "any" and not cr.same_origin(old, new):
-            logger.warning(cr.carried_text(old, new))
-
-    session.should_strip_auth = should_strip_auth  # pyright: ignore[reportAttributeAccessIssue]
-    session.rebuild_auth = rebuild_auth  # pyright: ignore[reportAttributeAccessIssue]
-    with session:
-        resp = session.request(method, url, **kw)
-        if resp.status_code in (401, 403) and dropped_at:
-            target = resp.url or dropped_at[-1]
+    kw: dict[str, Any] = {**kwargs, "allow_redirects": False}
+    dropped = False
+    hops = 0
+    while True:
+        if generic:
+            resp = requests.request(method, url, timeout=timeout, **kw)
+        else:
+            resp = getattr(requests, method.lower())(url, timeout=timeout, **kw)
+        status = getattr(resp, "status_code", None)
+        headers = getattr(resp, "headers", None) or {}
+        location = headers.get("Location") if status in (301, 302, 303, 307, 308) else None
+        if not location:
+            break
+        if hops >= _MAX_REDIRECTS:
             resp.close()
-            raise cr.CredentialRedirectRefused(
-                cr.refused_message(target, resp.status_code, current))
-        return resp
+            raise requests.TooManyRedirects(f"more than {_MAX_REDIRECTS} redirects from {url}")
+        hops += 1
+        new_url = urllib.parse.urljoin(url, location)
+        resp.close()
+        if status == 303 or (status in (301, 302) and method.upper() == "POST"):
+            method = "GET"
+            kw = {k: v for k, v in kw.items() if k not in _BODY_KEYS}
+        else:
+            kw = {k: v for k, v in kw.items() if k != "params"}
+        sent: dict[str, Any] = dict(kw.get("headers") or {})
+        auth = [k for k in sent if k.lower() == "authorization"]
+        if auth and not cr.may_carry(url, new_url, current):
+            for k in auth:
+                del sent[k]
+            dropped = True
+        elif auth and current == "any" and not cr.same_origin(url, new_url):
+            logger.warning(cr.carried_text(url, new_url))
+        kw["headers"] = sent
+        url = new_url
+    if dropped and status in (401, 403):
+        resp.close()
+        raise cr.CredentialRedirectRefused(cr.refused_message(url, status, current))
+    return resp
 
 
 class HttpsOnlyRedirect(urllib.request.HTTPRedirectHandler):
