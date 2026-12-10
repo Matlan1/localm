@@ -18,6 +18,9 @@ from tests.plugins.coder.test_gui_session_matrix_fixes import (  # noqa: F401
 from tests.test_coder_session_controls import _owner
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 def _call():
     return ToolCall(name="write_file", raw="", start=0, end=0,
                     args={"path": "a.txt", "content": "x"})

@@ -260,12 +260,15 @@ def test_the_stale_required_string_cache_no_longer_produces_a_ghost_match():
     that should have failed, so the fuzzy-match retry reports success on a
     subject it should have rejected. Deterministic on both sides of the fix
     (regex issue #612), so this is a real behavioral regression guard, not
-    merely a crash probe."""
+    merely a crash probe. From regex 2026.11.23 the pattern's first
+    alternative also matches the "f" that follows the literal (fuzzy
+    deletion of the second "f"), so the correct result is the span (4, 19);
+    earlier releases return None. Only the garbage span is a failure."""
     rx = _compile_model_pattern(_GHOST_MATCH_PATTERN, _model_regex_flags())
     result = _run_model_regex(rx.search, _GHOST_MATCH_SUBJECT)
-    assert result is None, (
-        "expected no match once the stale required-string cache is reset on "
-        f"a narrowed slice; got a spurious match at "
+    assert result is None or result.span() == (4, 19), (
+        "expected no match, or the span (4, 19), once the stale required-"
+        "string cache is reset on a narrowed slice; got a spurious match at "
         f"{result.span() if result else None} instead - the heap-read bug "
         "(regex issue #612) may have reappeared")
 

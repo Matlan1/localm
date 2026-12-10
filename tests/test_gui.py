@@ -2400,6 +2400,7 @@ def coder_app(tmp_path, monkeypatch):
     return app, switched
 
 
+@pytest.mark.usefixtures("close_coder_sessions")
 class TestCoderEndpoints:
     def test_create_session_rejects_bad_cwd(self, coder_app):
         app, _ = coder_app
@@ -2582,6 +2583,7 @@ class TestStaticFiles:
             assert "/sw.js" in html                     # registration present
 
 
+@pytest.mark.usefixtures("close_coder_sessions")
 class TestSessionExtras:
     def test_session_list_and_info(self, coder_app, tmp_path, monkeypatch):
         monkeypatch.setenv("LOCALM_MODE", "privacy")  # hermetic: ignore ambient config mode
