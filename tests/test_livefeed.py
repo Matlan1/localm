@@ -484,9 +484,9 @@ def test_loading_an_embedder_kicks_the_feed(recorder, monkeypatch, tmp_path):
 
     p = tmp_path / "e.gguf"
     p.write_bytes(b"0" * 1024)
-    monkeypatch.setattr("localm.config.load_config",
-                        lambda: {"embedding_model": str(p), "n_gpu_layers": 0,
-                                 "net_mode": "off"})
+    from tests._net_config import set_config
+    set_config(monkeypatch, lambda: {"embedding_model": str(p), "n_gpu_layers": 0,
+                                     "net_mode": "off"})
     monkeypatch.setattr(emb, "_maybe_swap_for_embedder", lambda *a, **k: None)
 
     class Fake:

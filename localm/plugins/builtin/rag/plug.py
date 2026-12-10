@@ -165,7 +165,10 @@ def _make_self_embed(self_url: str, active_model):
     config key), not the chat model name. /v1/embeddings recognises a registry
     entry with model_type="embedding" and routes it directly to embed_texts()
     without trying to load a chat engine - so embedding works even when no chat
-    model is loaded."""
+    model is loaded.
+
+    Returns ``EmbeddedVectors`` labelled with the model the endpoint names in
+    its reply, the model that produced the vectors."""
     def _self_embed(texts: list) -> list:
         from localm.selfclient import self_request
         from localm.audit import request_privacy_headers
@@ -190,7 +193,10 @@ def _make_self_embed(self_url: str, active_model):
                 raise EmbedTextRefused(str(detail))
             raise RuntimeError(detail or f"embeddings endpoint returned HTTP {r.status_code}")
         from localm.jsonreply import response_json
-        return [d["embedding"] for d in response_json(r)["data"]]
+        from localm.inference.embedder import EmbeddedVectors
+        body = response_json(r)
+        return EmbeddedVectors([d["embedding"] for d in body["data"]],
+                               model=body.get("model") or None)
     return _self_embed
 
 
@@ -1068,15 +1074,6 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
     unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
     if unconfirmed is not None:
         return unconfirmed
-    # The same configured-name lookup _make_self_embed sends over the wire, recorded
-    # so the collection has embedding_model() on record. None (embed off) is never
-    # reached without embed_fn.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     # The jobs kernel is always present, so a headless server also gets the streamed
     # background job and a {"job_id": ...} response.
     jobs = _require_jobs(request)
@@ -1085,7 +1082,6 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         try:
             result = coll.add_paths(
                 paths, embed_fn=embed_fn, classify_fn=self_classify,
-                model_name=model_name,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 policy=policy, force=req.reindex, allow_vector_loss=req.confirm,
@@ -1159,13 +1155,6 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
     unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
     if unconfirmed is not None:
         return unconfirmed
-    # Record which model this upload embeds with.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     # An upload streams as a background job.
     jobs = _require_jobs(request)
 
@@ -1175,7 +1164,6 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
         try:
             result = coll.add_uploads(
                 uploads, embed_fn=embed_fn, classify_fn=self_classify,
-                model_name=model_name,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
@@ -1290,16 +1278,12 @@ async def rag_reembed(name: str, request: Request):
                  "re-embed with. Set one on the Knowledge page, or run "
                  "'localm setup-embeddings'.")
 
-    from localm.config import load_config
-    from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
     from localm.rag import CollectionLockedError
-    model = str(load_config().get("embedding_model") or DEFAULT_EMBEDDING_MODEL).strip()
 
     def _run(job):
         try:
             result = coll.reembed(
-                embed_fn=self_embed, model_name=model,
-                on_progress=_job_progress(job))
+                embed_fn=self_embed, on_progress=_job_progress(job))
         except (ValueError, RuntimeError, CollectionLockedError) as e:
             # reembed only swaps the index in after the whole set is computed and
             # validated, so the previous one is intact.
@@ -1311,7 +1295,7 @@ async def rag_reembed(name: str, request: Request):
         job.mark_outcome("done")
         job.push({"type": "line",
                   "text": (f"done: {_counted(result['chunks'], 'chunk')} re-embedded at "
-                           f"{result['dim']} dimensions with {model}")})
+                           f"{result['dim']} dimensions with {result['model']}")})
         return True
 
     from localm.inference.http_server import principal_id
@@ -1390,12 +1374,6 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
         }
 
     jobs = _require_jobs(request)
-    model_name = None
-    if embed_fn is not None:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
 
     def _run(job):
         from localm.rag import CollectionLockedError
@@ -1431,7 +1409,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 classify_fn=self_classify,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
                 transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
-                model_name=model_name, policy=policy,
+                policy=policy,
                 allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:

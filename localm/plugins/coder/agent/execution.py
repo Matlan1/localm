@@ -46,7 +46,8 @@ from .constants import (
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
     _CANCELLABLE_SUBPROCESS_TOOLS,
     _SHELL_UNSCOPED_TOOLS,
-    _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNDOABLE_TOOLS, _call_target_paths,
+    _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNCHANGED_READ_RESEND_TOKENS,
+    _UNDOABLE_TOOLS, _call_target_paths,
     _WRITE_LOOP_FIRE, _WRITE_LOOP_TOOLS, _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
@@ -1654,14 +1655,38 @@ class _ExecutionMixin:
 
         return result
 
+    def _file_problem(self, path: Path) -> str:
+        """The syntax problem localm finds in *path* as the tools see it (the
+        patch overlay in patch mode), in a few words for the model
+        (``tools.files.syntax_problem``), or "" when it parses, is empty or
+        cannot be read (an OSError, or a ValueError for a path with a NUL; logged
+        at DEBUG with the path)."""
+        from ..tools.files import syntax_problem
+        text = self._patch_overlay.current(path) if self.patch_mode else None
+        if text is None:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError) as e:
+                from localm.debuglog import logger
+                logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
+                text = ""
+        return syntax_problem(path, text) if text else ""
+
     def _unchanged_read(self, call: ToolCall, result: ToolResult) -> ToolResult:
-        """*result*, a successful read_file, or a short note in its place when
-        this task read the same range of the same file before, the text is the
-        same, and that earlier result is still in the conversation: the file is
-        unchanged since that read, the problem localm knows it has (a syntax
-        error, with its line), and the next step. A read of another range, after
-        the file changed, or whose earlier result left the conversation (a
-        compaction) gets the file as always."""
+        """*result*, a successful read_file, as it goes to the model when this
+        task read the same range of the same file before, the text is the same,
+        and that earlier result is still in the conversation:
+
+        * a result of at most ``_UNCHANGED_READ_RESEND_TOKENS`` tokens is sent
+          again with one line in front: the file is unchanged since that read,
+          and the problem localm knows it has (a syntax error, with its line);
+        * a larger one is replaced by a short note: the file is unchanged since
+          that read, its text is in that earlier result, the problem localm
+          knows it has, and the next step.
+
+        A first read, a read of another range, after the file changed, or whose
+        earlier result left the conversation (a compaction) gets the file as
+        always."""
         try:
             key = (str((self.cwd / str(call.args.get("path", ""))).resolve()),
                    int(call.args.get("offset") or 0), int(call.args.get("limit") or 0))
@@ -1676,19 +1701,20 @@ class _ExecutionMixin:
                              if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)
             return result
-        from ..tools.files import syntax_problem
+        from localm.inference.compact import token_meter
         path = Path(key[0])
         rel = str(call.args.get("path", ""))
         ago = self._turns - earlier[1]
         span = (f"lines {key[1] or 1}-{key[1] + key[2] - 1 if key[2] else 'end'} of "
                 if key[1] or key[2] else "")
-        text = self._patch_overlay.current(path) if self.patch_mode else None
-        if text is None:
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                text = ""
-        problem = syntax_problem(path, text) if text else ""
+        problem = self._file_problem(path)
+        if token_meter()(result.output) <= _UNCHANGED_READ_RESEND_TOKENS:
+            line = f"{span}{rel} is unchanged since you read it {ago} turn(s) ago."
+            self._audit.notice("unchanged_read", f"{rel} read again unchanged; its text "
+                               "was sent again")
+            from dataclasses import replace
+            return replace(result, output=(f"{line} {problem}".rstrip() + "\n"
+                                           + result.output))
         if problem:
             problem = " " + problem
             step = ("fix that line with edit_file, its exact text as `old`, or write "
