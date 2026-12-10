@@ -477,3 +477,20 @@ def test_the_live_limit_is_the_commit_limit_less_the_page_files():
     assert limit == int(status.ullTotalPageFile) - page_files
     assert 0 < limit <= int(status.ullTotalPhys)
     assert charge > 0
+
+
+def test_weights_beyond_the_room_without_a_page_file_but_within_the_real_room_are_read(
+        tmp_path, monkeypatch):
+    import localm.sysstats as ss
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ss, "_windows_memory_status", lambda: _Status(64 * GiB, 20 * GiB))
+    monkeypatch.setattr(ss, "_windows_page_file_bytes", lambda: 32 * GiB)
+    charge, limit = ss.commit_charge()
+    assert limit - charge < 12 * GiB
+    b = _backend(tmp_path)
+    with patch.object(type(b), "_layers_reach_a_gpu", return_value=True), \
+         patch.object(type(b), "_mmap_byte_counts", return_value=(12 * GiB, 12 * GiB, True)), \
+         patch.object(type(b), "_ram_reading", return_value=(32 * GiB, 8 * GiB)):
+        d = b._resolve_use_mmap(99, None)
+    assert (d.use_mmap, d.reason, d.commit_available) == (False, "fits_commit", 20 * GiB)
+    assert pin_host_weights(d.host_bytes, charge, limit)[0] is False

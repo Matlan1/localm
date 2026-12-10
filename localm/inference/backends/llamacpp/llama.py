@@ -1319,10 +1319,12 @@ MOE_SKIP_MESSAGES = {
 
 def _pin_check(host_bytes: Optional[int]) -> bool:
     """Whether a load that keeps *host_bytes* of weights in system RAM may leave
-    them pinned, from the commit charge and the commit limit without page
-    files read now (``_sizing.pin_host_weights``). Logs the ``pinning:`` line
-    at INFO, or at WARNING when a figure cannot be read, and then returns
-    False."""
+    all of them pinned, from the commit charge and the commit limit without
+    page files read now (``_sizing.pin_host_weights``). Logs the ``pinning:``
+    line at INFO, or at WARNING when a figure cannot be read, and then returns
+    False. llama.cpp allocates a load's weight buffers in buffer-type name
+    order (``ctx_key_comparator`` in llama-model-loader.h), so the plain CPU
+    buffer is committed before the GPU's pinned host buffer."""
     from localm.debuglog import logger as _dbg
     from ._sizing import commit_charge_reading, pin_host_weights
     charge, limit = commit_charge_reading()
