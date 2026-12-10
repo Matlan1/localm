@@ -47,6 +47,13 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - A page load no longer waits several seconds for plugin-dependent parts (personas, Knowledge, memory, voice, a `?view=` link to Chat, Models, Plugins or Settings) when the first plugin-list request fails; the request is still retried, and an answer that comes later updates the page (an open Settings page with unsaved edits once they are saved or discarded).
 - `localm doctor` now checks that an AMD ROCm runtime has GPU kernels for the card in the machine. A runtime built for another card family (after a GPU swap) is a failure line naming the card and the command that installs the right runtime, and the GPU is no longer reported as used for inference. An integrated GPU that is not used for models beside a discrete card is only noted; whether a GPU is integrated comes from the HIP runtime, so a new APU is recognised too.
 - When the process that stops KoboldCpp if localm ends unexpectedly cannot start watching, or ends while KoboldCpp is still running, localm now logs a warning with the reason.
+- Ctrl+C at a setup question stops setup (`setup.bat` and `setup.sh`) with a message saying so, instead of taking the question's default and going on installing. On Windows, answering N at "Terminate batch job (Y/N)?" also stops setup at that question.
+
+### Security
+
+- On Windows, a network bind no longer refuses to start with "Permission denied" after a CA was copied or restored into the data folder's `tls` folder. Limiting that folder to your user account left the files inside it with no access at all; they now keep access for your account, and only for it.
+- A damaged, unreadable or half-missing TLS CA is no longer replaced without a word, which left every device that trusted the old CA failing with no explanation. localm now names what is wrong and how to recover, and does not serve the network with it: `localm serve` or `localm gui` with `-H` exits, and a network address set in Settings falls back to this computer only (127.0.0.1). To recover: restore the CA from a backup, give your account access to it, or run the new `localm tls regenerate-ca`, which asks first, keeps the old files, and makes a new CA that every device then trusts again.
+- The copies of `auth.json`, `sessions.json`, jobs and settings that localm makes before a downgrade (`updates/data-before-*`) are limited to your user account like the originals, on Windows and elsewhere. Before, other accounts on the computer could read them on Windows. When the backup cannot be limited while the originals are, the downgrade does not go ahead and says why; on a drive without permissions (FAT, exFAT) it goes ahead with a warning that the backup is as readable as the data folder.
 
 ### Security
 

@@ -461,7 +461,7 @@ def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[
     try:
         if me is None:
             raise LocalmError("the update was not started", reason=procs.problem())
-        keep_before_start(prepared)
+        keep_before_start(prepared, say)
         handoff = {"mode": mode, "starter": _key(me), "confirmed": list(confirmed),
                    "home": str(config.HOME_DIR), "old": prepared.old, "new": prepared.new,
                    "watch": watch, "restarting": prepared.restarting(),
@@ -511,19 +511,20 @@ def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[
     _not_restarting(prepared, restart_servers(prepared, say))
 
 
-def keep_before_start(prepared: Prepared) -> None:
+def keep_before_start(prepared: Prepared, say: Optional[Callable[[str], None]] = None) -> None:
     """What :func:`hand_off` keeps before it starts the applier of *prepared*: the key set
     the verified build carries (``updater._save_keyset``) and, for a release chosen by
     version, the key set this install trusts (``updater._carry_trust_forward``) and, for an
     older one, a copy of the data an older version may not read
-    (``updater._backup_data_for_downgrade``). Raises LocalmError."""
+    (``updater._backup_data_for_downgrade``, whose warnings go to *say*). Raises
+    LocalmError."""
     from localm import updater
     if prepared.keyset is not None:
         updater._save_keyset(prepared.keyset)
     if prepared.target_version is not None:
         updater._carry_trust_forward()
         if prepared.downgrade:
-            updater._backup_data_for_downgrade(prepared.new)
+            updater._backup_data_for_downgrade(prepared.new, say)
 
 
 def note_failed(prepared: Prepared, text: str) -> None:

@@ -231,6 +231,8 @@ def _setup_tls_or_exit(host, *, no_tls, tls_cert, tls_key):
     except click.UsageError:
         raise
     except Exception as e:
+        from localm.debuglog import logger
+        logger.error("could not set up built-in TLS for %s, refusing the bind: %s", host, e)
         console.print(f"[bold red]Could not set up built-in TLS: {escape(str(e))}[/bold red]")
         console.print(
             "[bold red]Refusing to serve a network bind in cleartext. Re-run with "
