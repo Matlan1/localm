@@ -1479,6 +1479,26 @@ def test_an_attribute_of_a_held_api_module_is_not_a_binding(tmp_path):
     assert bound["llama_raw_call"].required
 
 
+def test_every_native_name_called_through_the_api_module_is_checked_or_a_python_helper():
+    import ast
+
+    backend = ("localm", "inference", "backends", "llamacpp")
+    bound = abichk.bound_functions(_REPO_ROOT)
+    api_tree = ast.parse((_REPO_ROOT.joinpath(*backend) / "_api.py").read_text(encoding="utf-8"))
+    helpers = {n.name for n in ast.walk(api_tree) if isinstance(n, ast.FunctionDef)}
+    called = set()
+    for path in (_REPO_ROOT / "localm").rglob("*.py"):
+        parts = path.relative_to(_REPO_ROOT).parts
+        if parts[:len(backend)] == backend or parts[:2] == ("localm", "media"):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.Attribute) and abichk._NATIVE_NAME.match(node.attr)
+                    and ast.unparse(node.value).split(".")[-1] in abichk._PYTHON_ALIASES):
+                called.add(node.attr)
+    assert called, "no api.<native name> call found outside the backend package"
+    assert sorted(n for n in called if n not in bound and n not in helpers) == []
+
+
 def test_localm_binds_none_of_the_functions_upstream_pruned():
     bound = abichk.bound_functions(_REPO_ROOT)
     assert sorted(_REMOVED_AT_B12347 & set(bound)) == []
