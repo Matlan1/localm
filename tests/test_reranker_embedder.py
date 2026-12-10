@@ -376,7 +376,7 @@ class TestGetEmbedderRefusesAReranker:
         monkeypatch.setattr("localm.config.load_config",
                             lambda: {"embedding_model": "rr", "n_gpu_layers": 99, "net_mode": "off"})
         monkeypatch.setattr(emb, "resolve_embedding_model_path",
-                            lambda *, allow_download=None, on_progress=None: "/models/rr.gguf")
+                            lambda *, allow_download=None, on_progress=None, spec=None: "/models/rr.gguf")
         monkeypatch.setattr(emb, "_maybe_swap_for_embedder", lambda *a, **k: None)
         closed = []
 
