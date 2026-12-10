@@ -11,8 +11,10 @@ Installing the CA removes the browser's "not secure" warning and lets the PWA
 install. Because the CA is REUSED when the leaf is regenerated, a device trusted
 once stays trusted even if this machine's LAN IP later changes. That reuse is
 not unconditional: ``_load_or_make_ca`` mints a NEW CA when the old one is
-within its renewal window (the last 30 days) or past expiry, or its files are missing/unreadable, and every device
-then has to trust the new one.
+within its renewal window (the last 30 days) or past expiry, and every device
+then has to trust the new one. A CA that is unreadable, damaged or half
+missing is never replaced: ``ensure_cert`` raises ``CAUnusable``, whose message
+says how to recover.
 
 This is the same model as Caddy's ``tls internal`` and mkcert. The CA and leaf
 private keys are stored as unencrypted PEM under ``<LOCALM_HOME>/tls/`` (uvicorn
@@ -378,9 +380,19 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _new_ca_paths(home: Path) -> tuple[Path, Path]:
+    d = tls_dir(home)
+    return d / "ca.crt.new", d / "ca.key.new"
+
+
 def _make_ca(home: Path):
     """Create and persist a fresh local CA (cert + private key). Returns
-    ``(ca_cert, ca_key)``."""
+    ``(ca_cert, ca_key)``.
+
+    Both files are written in full as ``ca.crt.new`` and ``ca.key.new`` first,
+    then moved over ``ca.key`` and then ``ca.crt``. A failure while writing
+    removes the ``.new`` files and leaves the CA on disk as it was; a stop
+    between the two moves is finished by :func:`_finish_new_ca`."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -418,32 +430,148 @@ def _make_ca(home: Path):
     )
 
     _lock_down_dir(tls_dir(home))
-    ca_cert_path(home).write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    _write_private(_ca_key_path(home), key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.TraditionalOpenSSL,
-        encryption_algorithm=serialization.NoEncryption(),
-    ))
+    new_cert, new_key = _new_ca_paths(home)
+    try:
+        new_cert.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        _write_private(new_key, key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.TraditionalOpenSSL,
+            encryption_algorithm=serialization.NoEncryption(),
+        ))
+    except BaseException:
+        for p in (new_cert, new_key):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning("could not remove the unfinished %s: %s", p, e)
+        raise
+    os.replace(new_key, _ca_key_path(home))
+    os.replace(new_cert, ca_cert_path(home))
     return cert, key
 
 
-def _load_or_make_ca(home: Path):
-    """Reuse the persisted CA when present and outside its renewal window (more
-    than ``_RENEW_MARGIN_DAYS`` before its expiry), else mint a new one."""
+def _finish_new_ca(home: Path) -> None:
+    """Settle a CA change :func:`_make_ca` did not finish. With ``ca.key.new``
+    present nothing was moved yet: both ``.new`` files are removed and the CA on
+    disk stays. With only ``ca.crt.new`` left it is moved over ``ca.crt`` when
+    it belongs to ``ca.key`` (already the new key), removed when it is not a
+    readable certificate or belongs to another key, and left in place when
+    ``ca.key`` cannot be read. Raises OSError when a file cannot be moved or
+    removed."""
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
 
+    new_cert, new_key = _new_ca_paths(home)
+    if new_key.exists():
+        new_key.unlink()
+        new_cert.unlink(missing_ok=True)
+        return
+    if not new_cert.exists():
+        return
+    try:
+        key = serialization.load_pem_private_key(_ca_key_path(home).read_bytes(),
+                                                 password=None)
+    except (OSError, ValueError, TypeError):
+        return
+    try:
+        cert = x509.load_pem_x509_certificate(new_cert.read_bytes())
+    except ValueError:
+        cert = None
+    if cert is not None and _same_public_key(cert, key):
+        os.replace(new_cert, ca_cert_path(home))
+        logger.warning("finished replacing the local CA in %s that an earlier start "
+                       "left half done; every device must trust the new CA",
+                       tls_dir(home))
+        return
+    new_cert.unlink()
+    logger.info("removed %s, left by an unfinished CA change; it does not belong "
+                "to ca.key", new_cert)
+
+
+def _same_public_key(cert, key) -> bool:
+    from cryptography.hazmat.primitives import serialization
+    spki = serialization.PublicFormat.SubjectPublicKeyInfo
+    der = serialization.Encoding.DER
+    return key.public_key().public_bytes(der, spki) == cert.public_key().public_bytes(der, spki)
+
+class CAUnusable(RuntimeError):
+    """The persisted local CA exists but cannot be used: a file is unreadable,
+    damaged or missing from the pair, or the key does not match the
+    certificate. The message names the files and how to recover. Raised by
+    :func:`ensure_cert`, which never replaces such a CA on its own."""
+
+
+def _start_over_hint(d: Path) -> str:
+    return ("To start over with a new CA instead, run `localm tls regenerate-ca` (it "
+            f"keeps the old files in {d}): every device that trusted the old CA must "
+            "then trust the new one (open https://<this computer>:<port>/localm-ca.crt "
+            "on each device).")
+
+
+def _damaged(d: Path, what: str) -> CAUnusable:
+    return CAUnusable(
+        f"the local CA in {d} is damaged ({what}). localm did not replace it: "
+        "devices that trust this CA would stop connecting with no explanation. "
+        "Restore ca.crt and ca.key from a backup and start localm again. "
+        + _start_over_hint(d))
+
+
+def _load_or_make_ca(home: Path):
+    """Return ``(ca_cert, ca_key)``: the persisted CA when it is outside its
+    renewal window (more than ``_RENEW_MARGIN_DAYS`` before its expiry), a new
+    CA when neither file exists or the persisted one is inside that window.
+
+    First settles a CA change an earlier start left unfinished
+    (:func:`_finish_new_ca`). Raises :class:`CAUnusable`, and changes nothing
+    more, when either file cannot be read, either is damaged, only one of the
+    two exists, or the key does not belong to the certificate. Caller holds
+    ``store_lock(ca_cert_path(home))``."""
+    from cryptography import x509
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives import serialization
+
     cp, kp = ca_cert_path(home), _ca_key_path(home)
-    if cp.exists() and kp.exists():
-        try:
-            cert = x509.load_pem_x509_certificate(cp.read_bytes())
-            key = serialization.load_pem_private_key(kp.read_bytes(), password=None)
-            if cert.not_valid_after_utc - timedelta(days=_RENEW_MARGIN_DAYS) > _now():
-                return cert, key
-        except Exception:
-            # The files exist but are corrupt or unreadable: mint a fresh CA
-            # rather than serve a broken one. The missing case is the other branch.
-            pass
+    d = tls_dir(home)
+    try:
+        _finish_new_ca(home)
+        have_cert, have_key = cp.exists(), kp.exists()
+    except OSError as e:
+        raise CAUnusable(
+            f"localm cannot read its local CA ({e.strerror or e}: {e.filename or d}). "
+            f"Give this user account access to {d} and the files in it, then start "
+            "localm again. " + _start_over_hint(d)) from e
+    if not have_cert and not have_key:
+        return _make_ca(home)
+    if not (have_cert and have_key):
+        missing = kp if have_cert else cp
+        raise _damaged(d, f"{missing.name} is missing")
+    try:
+        cert_bytes = cp.read_bytes()
+        key_bytes = kp.read_bytes()
+    except OSError as e:
+        where = e.filename or d
+        raise CAUnusable(
+            f"localm cannot read its local CA ({e.strerror or e}: {where}). "
+            f"Give this user account access to {d} and the files in it (on Windows: "
+            "the folder's Properties > Security; elsewhere: chown/chmod), then start "
+            "localm again. " + _start_over_hint(d)) from e
+    try:
+        cert = x509.load_pem_x509_certificate(cert_bytes)
+    except ValueError as e:
+        raise _damaged(d, f"ca.crt is not a readable certificate: {e}") from e
+    try:
+        key = serialization.load_pem_private_key(key_bytes, password=None)
+    except (ValueError, TypeError, UnsupportedAlgorithm) as e:
+        raise _damaged(d, f"ca.key is not a readable private key: {e}") from e
+    if not _same_public_key(cert, key):
+        raise _damaged(d, "ca.key does not belong to ca.crt")
+    if cert.not_valid_after_utc - timedelta(days=_RENEW_MARGIN_DAYS) > _now():
+        return cert, key
+    logger.warning(
+        "the local CA in %s expires on %s, so localm made a new one; every device "
+        "that trusted the old CA must trust the new one (open "
+        "https://<this computer>:<port>/localm-ca.crt on each device)",
+        d, cert.not_valid_after_utc.date().isoformat())
     return _make_ca(home)
 
 
@@ -585,6 +713,34 @@ def _leaf_is_reusable(home: Path, hostnames: list[str], ips: list[str]) -> bool:
     return True
 
 
+def regenerate_ca(home: Path) -> Optional[Path]:
+    """Replace the local CA on the user's request: move ``ca.crt``, ``ca.key``
+    and any unfinished ``ca.*.new`` files into a new ``old-ca-<stamp>`` folder
+    inside ``<home>/tls``, remove the leaf (``server.crt``, ``server.key``,
+    ``meta.json``) and mint a new CA. The next network bind issues a new leaf
+    under it. Returns the folder holding the old files, or None when there
+    were none. Raises OSError when a file cannot be moved or written."""
+    from localm.storekit import store_lock
+    home = Path(home)
+    d = tls_dir(home)
+    _lock_down_dir(d)
+    with store_lock(ca_cert_path(home)):
+        old = [p for p in (ca_cert_path(home), _ca_key_path(home), *_new_ca_paths(home))
+               if p.exists()]
+        kept = None
+        if old:
+            kept = d / f"old-ca-{_now().strftime('%Y%m%d-%H%M%S-%f')}"
+            kept.mkdir()
+            for p in old:
+                os.replace(p, kept / p.name)
+        for p in (_leaf_cert_path(home), _leaf_key_path(home), _meta_path(home)):
+            p.unlink(missing_ok=True)
+        _make_ca(home)
+    logger.info("made a new local CA in %s on request%s; every device must trust it",
+                   d, f" (the old files are in {kept})" if kept else "")
+    return kept
+
+
 # ------------------------------------------------------------------ #
 #  Public entry point                                                 #
 # ------------------------------------------------------------------ #
@@ -605,9 +761,12 @@ def ensure_cert(
     normally reusing the CA so a device that trusted localm once stays trusted.
 
     The CA survives an ordinary leaf regeneration, but NOT unconditionally:
-    ``_load_or_make_ca`` reuses it only outside its renewal window and while its files are
-    readable, and mints a fresh one otherwise. A new CA means every device
-    repeats the one-time trust step.
+    ``_load_or_make_ca`` reuses it only outside its renewal window and mints a
+    fresh one inside it. A new CA means every device repeats the one-time trust
+    step.
+
+    Raises :class:`CAUnusable` when the persisted CA cannot be read, is
+    damaged, or is half missing; nothing in ``<home>/tls`` is replaced then.
     """
     home = Path(home)
     _lock_down_dir(tls_dir(home))
@@ -617,6 +776,9 @@ def ensure_cert(
     if _leaf_is_reusable(home, want_hosts, want_ips):
         return str(_leaf_cert_path(home)), str(_leaf_key_path(home))
 
-    ca_cert, ca_key = _load_or_make_ca(home)
-    _make_leaf(home, ca_cert, ca_key, want_hosts, want_ips)
+    from localm.storekit import store_lock
+    with store_lock(ca_cert_path(home)):
+        if not _leaf_is_reusable(home, want_hosts, want_ips):
+            ca_cert, ca_key = _load_or_make_ca(home)
+            _make_leaf(home, ca_cert, ca_key, want_hosts, want_ips)
     return str(_leaf_cert_path(home)), str(_leaf_key_path(home))

@@ -860,6 +860,19 @@ Privileged scopes (`config:write`, `plugins:admin`, `keys:admin`, `admin`, `code
 
 ---
 
+## The local CA
+
+On a network bind localm serves HTTPS with a certificate from its own local CA in `<data dir>/tls` (see [docs/tls.md](tls.md)). To replace that CA on purpose (it is damaged, or its key may have leaked):
+
+```bash
+localm tls regenerate-ca        # asks first
+localm tls regenerate-ca --yes  # does not ask
+```
+
+The old `ca.crt` and `ca.key` are kept in an `old-ca-<date>` folder in `<data dir>/tls`. Every device that trusted the old CA must trust the new one (open `https://<this computer>:<port>/localm-ca.crt` on it); a running localm uses the new CA after it restarts. localm never replaces a damaged or unreadable CA on its own: a network bind names the problem and this command.
+
+---
+
 ## Shell completion
 
 ```bash
@@ -1510,7 +1523,9 @@ shown (no desktop), the update goes on without it.
 `--to VERSION` installs the release you name, including an older one. It says when
 that is a downgrade and asks first; before a downgrade it copies your settings, model
 registry, coder sessions, memory and plugins to `updates/data-before-<version>-<date>-<time>-<8 hex>/`
-in the data directory, and `localm update --rollback` returns to the version you had.
+in the data directory (a folder only your user account can read; on a drive without
+permissions, such as FAT or exFAT, it says so and the copy is as readable as the data
+directory), and `localm update --rollback` returns to the version you had.
 That copy is not restored automatically; to restore it, stop localm and copy its files
 back into the data directory.
 The build must be the version you named. When its signature does not verify (for
