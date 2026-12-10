@@ -149,7 +149,7 @@ def test_gui_models_route_does_not_freeze_event_loop(hsclean, monkeypatch):
             lambda: endpoint(request=None, type=""))
 
     result = asyncio.run(_drive())
-    assert result == {"models": [], "active": None}
+    assert result == {"models": [], "active": None, "show_scan_marks": True}
 
 
 # --------------------------------------------------------------------------- #

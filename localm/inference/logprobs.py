@@ -80,7 +80,9 @@ class LogprobAligner:
 
     A marker that scrubbing rewrote into visible text (a quote) is reported by
     the tokens that wrote the marker; the line breaks and think tags a
-    reasoning marker is rewritten into are reported by none.
+    reasoning marker is rewritten into are reported by none. A record whose
+    logprob is ``None`` (text the prompt wrote at the start of the reply, such
+    as an open ``<think>``) spells its text and is never returned.
 
     The received text must be the token bytes decoded as UTF-8 and passed
     through :func:`localm.textnorm.scrub_text`; :meth:`take` raises
@@ -190,6 +192,8 @@ class LogprobAligner:
         first, last = self._first[r0], self._last[r1 - 1]
         for index in range(max(first, self._next), last + 1):
             data, logprob, top = self._records[index]
+            if logprob is None:
+                continue
             out.append({"bytes": bytes(data), "logprob": logprob, "top": top,
                         "offset": max(floor, self._out_offset(index, spans, src_starts))})
         self._next = max(self._next, last + 1)

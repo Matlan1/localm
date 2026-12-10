@@ -233,6 +233,13 @@ class ModelFileUnreadableError(ModelRefusedError):
     The message names the file and the operating system's reason."""
 
 
+class ModelNeedsNewerRuntimeError(ModelRefusedError):
+    """Raised by a load when the llama.cpp runtime refused the model for
+    something it does not know (an architecture, tokenizer, pre-tokenizer or
+    tensor type newer than the runtime). The message names what is missing,
+    the runtime in use and the one this localm ships."""
+
+
 class ModelFileNeedsReconversionError(ModelRefusedError):
     """Raised by a load when llama.cpp refused a tensor of the model file for its
     weight scale (a quantised tensor stored without the scale this runtime

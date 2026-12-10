@@ -60,7 +60,8 @@ def stub_run(monkeypatch):
     diagnostics, which is where the route resolves the name from."""
     def _set(report, *, block: threading.Event | None = None,
              progress: list | None = None):
-        def _fake(*, timeout=360.0, on_progress=None):
+        def _fake(*, timeout=360.0, on_progress=None, scan_models=False):
+            _set.scan_models_seen.append(scan_models)
             for ev in (progress or []):
                 if on_progress:
                     on_progress(*ev)
@@ -68,6 +69,7 @@ def stub_run(monkeypatch):
                 block.wait(10)
             return report
         monkeypatch.setattr(d, "run_report_isolated", _fake)
+    _set.scan_models_seen = []
     return _set
 
 
@@ -263,3 +265,42 @@ def test_both_routes_are_scope_gated(app, method, path):
     quals = {getattr(dep.call, "__qualname__", "")
              for dep in route.dependant.dependencies}
     assert "require_scope.<locals>.dep" in quals, quals
+
+
+# --------------------------------------------------------------------------- #
+#  The model scan is opt-in                                                    #
+# --------------------------------------------------------------------------- #
+
+def test_a_plain_run_does_not_scan_the_models(app, stub_run):
+    stub_run(_report(d.OK, d.OK, d.OK, d.OK, d.OK))
+    with TestClient(app) as client:
+        assert client.post("/api/doctor/run").status_code == 200
+        body = _wait_until_idle(client)
+        explicit_off = client.post("/api/doctor/run", json={"scan_models": False})
+        assert explicit_off.status_code == 200
+        _wait_until_idle(client)
+    assert stub_run.scan_models_seen == [False, False]
+    assert body["scan_models"] is False
+    assert [c["key"] for c in body["covers"]] == list(d.CHECK_KEYS)
+
+
+def test_scan_models_true_in_the_body_starts_the_run_with_the_scan(app, stub_run):
+    stub_run(_report(d.OK, d.OK, d.OK, d.OK, d.OK))
+    with TestClient(app) as client:
+        assert client.post("/api/doctor/run", json={"scan_models": True}).status_code == 200
+        body = _wait_until_idle(client)
+    assert stub_run.scan_models_seen == [True]
+    assert body["scan_models"] is True
+    assert [c["key"] for c in body["covers"]] == [*d.CHECK_KEYS, d.MODEL_SCAN_KEY]
+
+
+@pytest.mark.parametrize("raw", ['{"scan_models": "yes"}', '{"scan_models": 1}',
+                                 '{"scan_models": null}', '[true]', 'not json',
+                                 "[" * 100000])
+def test_a_scan_models_value_that_is_not_a_boolean_is_refused(app, stub_run, raw):
+    stub_run(_report(d.OK, d.OK, d.OK, d.OK, d.OK))
+    with TestClient(app) as client:
+        res = client.post("/api/doctor/run", content=raw,
+                          headers={"Content-Type": "application/json"})
+    assert res.status_code == 400, res.text
+    assert stub_run.scan_models_seen == []

@@ -94,11 +94,17 @@ class Finding:
     text: str
     note: str = ""
     hints: tuple = ()
+    # True for a line that only informs (an acknowledged finding, a partly
+    # checked model): its status is OK, and the terminal prints the information
+    # symbol rather than the green tick.
+    info: bool = False
 
     def as_dict(self) -> dict:
         out: dict = {"status": self.status, "text": self.text}
         if self.note:
             out["note"] = self.note
+        if self.info:
+            out["info"] = True
         if self.hints:
             out["hints"] = list(self.hints)
         return out
@@ -108,7 +114,8 @@ class Finding:
         return cls(status=str(d.get("status") or WARN),
                    text=str(d.get("text") or ""),
                    note=str(d.get("note") or ""),
-                   hints=tuple(str(h) for h in (d.get("hints") or ())))
+                   hints=tuple(str(h) for h in (d.get("hints") or ())),
+                   info=d.get("info") is True)
 
 
 @dataclass(frozen=True)
@@ -218,9 +225,15 @@ HF_PROBE_TIMEOUT_S = 120.0     # the HF probe's worker, start to verdict: its
 UNBOUNDED_HEADROOM_S = 120.0
 
 
-def worst_case_run_seconds() -> float:
-    """Every bounded step's ceiling, plus headroom for the unbounded ones."""
-    return (PROBE_TIMEOUT_S + VENV_TIMEOUT_S + VENV_PIP_TIMEOUT_S
+# What the opt-in model scan may add to a run: it reads the header, padding and a
+# sample of every registered model, so the time grows with the model count.
+MODEL_SCAN_ALLOWANCE_S = 600.0
+
+
+def worst_case_run_seconds(scan_models: bool = False) -> float:
+    """Every bounded step's ceiling, plus headroom for the unbounded ones, plus
+    the model scan's allowance when *scan_models* is true."""
+    return ((MODEL_SCAN_ALLOWANCE_S if scan_models else 0.0) + PROBE_TIMEOUT_S + VENV_TIMEOUT_S + VENV_PIP_TIMEOUT_S
             + SPAWN_REPLY_TIMEOUT_S + 2 * SPAWN_JOIN_TIMEOUT_S
             + HF_PROBE_TIMEOUT_S + 3 * SPAWN_JOIN_TIMEOUT_S
             + UNBOUNDED_HEADROOM_S)
@@ -969,6 +982,83 @@ def check_hf_backend(torch_mod: Any = None, transformers_mod: Any = None, *,
 
 
 # ------------------------------------------------------------------ #
+#  6. Model integrity (opt-in)                                         #
+# ------------------------------------------------------------------ #
+
+MODEL_SCAN_KEY = "model_integrity"
+MODEL_SCAN_LABEL = "Model integrity scan"
+
+
+def check_model_integrity() -> CheckResult:
+    """Scan every registered GGUF model and Hugging Face model folder for hidden
+    data and a poisoned chat template (``model_scan.scan_registered``; a stored
+    result whose files are unchanged is reused). A model with a high-severity
+    finding is a failure; one with only medium findings is a warning; a model
+    whose findings the user acknowledged is an information line; a scan that
+    could not check everything is a warning; models whose data was partly
+    sampled are summed up in one information line, and only fully checked
+    models with nothing found in the OK line.
+
+    NOT part of ``CHECK_KEYS``: it reads every registered model, so it runs only
+    when a caller asks for it (``localm doctor --scan-models``, the GUI's
+    "Run with model scan")."""
+    try:
+        from localm.model_manager import model_scan
+        rows = model_scan.scan_registered(use_stored=True)
+    except Exception as e:  # noqa: BLE001 - a check must not fail the run; surface why.
+        return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, [Finding(
+            WARN, "could not scan the registered models for hidden data",
+            note=f"{type(e).__name__}: {e}")])
+    findings: list = []
+    ok = 0
+    sampled: list = []
+    for names, _path, rec in rows:
+        label = ", ".join(names)
+        verdict = rec.get("verdict")
+        count = rec.get("finding_count", 1)
+        if verdict == "findings" and rec.get("acknowledged"):
+            findings.append(Finding(
+                OK, f"model {label}: {count} integrity finding(s) kept as they are "
+                    f"(acknowledged {rec['acknowledged']})",
+                note=f"localm scan {names[0]} shows them", info=True))
+        elif verdict == "findings":
+            first = (rec.get("findings") or [{}])[0].get("message", "")
+            hints = (f"details and what to do: localm scan {names[0]}; keep it as it "
+                     f"is: localm scan {names[0]} --keep-anyway",)
+            if rec.get("severity") == "medium":
+                findings.append(Finding(
+                    WARN, f"model {label}: the integrity scan found {count} thing(s) "
+                          f"to check: {first}", hints=hints))
+            else:
+                findings.append(Finding(
+                    FAIL, f"model {label}: the integrity scan found {count} "
+                          f"problem(s): {first}", hints=hints))
+        elif verdict == "incomplete":
+            why = "; ".join(rec.get("incomplete") or [])
+            findings.append(Finding(
+                WARN, f"model {label}: the integrity scan could not check everything",
+                note=why))
+        elif verdict == "sampled":
+            sampled.append(names[0])
+        else:
+            ok += 1
+    if ok:
+        findings.append(Finding(
+            OK, f"model integrity: no hidden data or suspicious chat template in "
+                f"{ok} fully checked model(s)"))
+    if sampled:
+        findings.append(Finding(
+            OK, f"model integrity: {len(sampled)} model(s) partly checked, nothing "
+                "found in what was read; part of their data was only sampled",
+            note=f"{', '.join(sampled)}; localm scan --deep reads it all", info=True))
+    if not rows:
+        findings.append(Finding(
+            OK, "model integrity: no GGUF model or model folder is registered",
+            info=True))
+    return _result(MODEL_SCAN_KEY, MODEL_SCAN_LABEL, findings)
+
+
+# ------------------------------------------------------------------ #
 #  The set                                                             #
 # ------------------------------------------------------------------ #
 
@@ -998,8 +1088,10 @@ def skipped_native_abi() -> CheckResult:
         findings=())
 
 
-def run_checks(on_check_start: Optional[Callable] = None) -> list:
-    """Run all five active checks in THIS process and return their results.
+def run_checks(on_check_start: Optional[Callable] = None, *,
+               scan_models: bool = False) -> list:
+    """Run all five active checks in THIS process and return their results,
+    plus the model integrity scan as a sixth when *scan_models* is true.
 
     ``check_native_abi`` is skipped, not run, when the library is not healthy:
     load-testing a runtime already known to be truncated tells nobody anything
@@ -1018,14 +1110,16 @@ def run_checks(on_check_start: Optional[Callable] = None) -> list:
     spawns processes and can take minutes.
     """
     results: list = []
-    total = len(CHECK_KEYS)
+    keys = CHECK_KEYS + ((MODEL_SCAN_KEY,) if scan_models else ())
+    labels = {**CHECK_LABELS, MODEL_SCAN_KEY: MODEL_SCAN_LABEL}
+    total = len(keys)
 
     def _starting(index: int) -> None:
         if on_check_start is None:
             return
-        key = CHECK_KEYS[index]
+        key = keys[index]
         try:
-            on_check_start(key, CHECK_LABELS[key], len(results), total)
+            on_check_start(key, labels[key], len(results), total)
         except Exception as e:  # noqa: BLE001 - progress must never lose a report
             try:
                 from localm.debuglog import logger as _dbg
@@ -1045,6 +1139,9 @@ def run_checks(on_check_start: Optional[Callable] = None) -> list:
     results.append(check_venv_creation())
     _starting(4)
     results.append(check_hf_backend())
+    if scan_models:
+        _starting(5)
+        results.append(check_model_integrity())
     return results
 
 
@@ -1062,9 +1159,10 @@ def build_report(checks) -> DiagnosticsReport:
     return DiagnosticsReport(checks=checks, verdict=verdict(checks))
 
 
-def run_report(on_check_start: Optional[Callable] = None) -> DiagnosticsReport:
+def run_report(on_check_start: Optional[Callable] = None, *,
+               scan_models: bool = False) -> DiagnosticsReport:
     """Run every check in THIS process and aggregate."""
-    return build_report(run_checks(on_check_start))
+    return build_report(run_checks(on_check_start, scan_models=scan_models))
 
 
 # The child command. ``-c`` rather than ``-m localm.diagnostics``: multiprocessing's
@@ -1075,8 +1173,8 @@ _CHILD_CODE = "import localm.diagnostics as d; d.main_json()"
 
 
 def run_report_isolated(*, timeout: Optional[float] = None,
-                        on_progress: Optional[Callable] = None
-                        ) -> DiagnosticsReport:
+                        on_progress: Optional[Callable] = None,
+                        scan_models: bool = False) -> DiagnosticsReport:
     """Run the checks in a FRESH child interpreter and parse its one JSON line.
 
     This is what a server surface must use, for two reasons:
@@ -1086,6 +1184,9 @@ def run_report_isolated(*, timeout: Optional[float] = None,
         request path.
       * a terminal ``localm doctor`` is itself a fresh process, so this is the
         only way the two surfaces can be expected to agree.
+
+    *scan_models* adds the model integrity scan as a sixth check (the child is
+    started with ``--scan-models``).
 
     *on_progress* is called as ``(key, label, done, total)`` each time the child
     starts a check, so a caller can report which one is in flight rather than
@@ -1107,13 +1208,14 @@ def run_report_isolated(*, timeout: Optional[float] = None,
     import threading
 
     if timeout is None:
-        timeout = worst_case_run_seconds()
+        timeout = worst_case_run_seconds(scan_models)
     try:
         # stderr is merged into stdout rather than given its own pipe: reading one
         # pipe to EOF while the other fills its buffer deadlocks. The result is
         # picked out by prefix, and non-prefixed lines are kept as the tail.
         proc = subprocess.Popen(
-            [sys.executable, "-c", _CHILD_CODE],
+            [sys.executable, "-c", _CHILD_CODE]
+            + (["--scan-models"] if scan_models else []),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     except Exception as e:
         return DiagnosticsReport(
@@ -1189,14 +1291,16 @@ def main_json() -> None:
     """Entry point for the isolated run: progress lines then one result line.
 
     Any exception becomes an ERROR report rather than a traceback and a silent
-    parent, so the caller always gets a verdict it can render."""
+    parent, so the caller always gets a verdict it can render.
+
+    ``--scan-models`` among the arguments adds the model integrity scan."""
     def _emit(key, label, done, total):
         sys.stdout.write(PROGRESS_PREFIX + json.dumps(
             {"key": key, "label": label, "done": done, "total": total}) + "\n")
         sys.stdout.flush()
 
     try:
-        report = run_report(_emit)
+        report = run_report(_emit, scan_models="--scan-models" in sys.argv[1:])
     except Exception as e:  # noqa: BLE001 - the parent must get a verdict, not a crash
         report = DiagnosticsReport(
             checks=(), verdict=ERROR,

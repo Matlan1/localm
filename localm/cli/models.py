@@ -1174,10 +1174,16 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
                 console.print(f"[dim]fit vs {basis} "
                               "(weights + ~1.5 GB overhead)[/dim]")
             for f in hf_gguf_files(text):
-                fit = fit_label(f["size_bytes"], total)
+                fit = fit_label(f.get("vram_bytes", f["size_bytes"]), total,
+                                f.get("moe", False))
                 badge = {"fits": "[green]fits[/green]",
                          "tight": "[yellow]tight[/yellow]",
-                         "too-big": "[red]needs partial CPU offload[/red]"}.get(fit, "")
+                         "too-big": "[red]needs partial CPU offload[/red]",
+                         "experts-in-ram": "[yellow]some experts in system RAM[/yellow]",
+                         }.get(fit, "")
+                badge = {"mmproj": "[dim]vision projector[/dim]",
+                         "draft": "[dim]draft head for speculative decoding[/dim]",
+                         }.get(f.get("role", "model"), badge)
                 parts = f" ({f['n_parts']} parts)" if f["n_parts"] > 1 else ""
                 # quant/file are parsed from a remote repo's own filenames
                 # (hf_gguf_files), so they are escaped.

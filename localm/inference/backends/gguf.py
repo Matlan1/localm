@@ -32,7 +32,8 @@ from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
                    ModelFileNeedsReconversionError,
-                   ModelFileUnreadableError, ModelLoadCancelled, PerThread,
+                   ModelFileUnreadableError, ModelLoadCancelled,
+                   ModelNeedsNewerRuntimeError, PerThread,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
@@ -73,9 +74,37 @@ def _count(value) -> int:
 # loaded the weights, then could not create the context.
 _CONTEXT_FAILED_MSG = "Failed to create llama context"
 
-# llama.cpp's own error when a GGUF names an architecture the runtime has no
-# model class for.
-_UNKNOWN_ARCH_RE = re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'")
+# llama.cpp's own errors when a GGUF needs something the runtime does not have:
+# an architecture with no model class, a tokenizer or pre-tokenizer the vocab
+# loader does not know, a tensor type the gguf reader does not know. Each pairs
+# a pattern with the text naming what is missing.
+_NEWER_RUNTIME_NEEDS = (
+    (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
+    (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
+    (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
+    (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
+)
+
+
+def _newer_runtime_need(reason: str) -> Optional[str]:
+    """What the model needs that this llama.cpp runtime lacks, named for the
+    user ("the 'qwen4' pre-tokenizer"), when *reason* (a load error's text)
+    shows the runtime is too old for the model, else None."""
+    for pattern, what in _NEWER_RUNTIME_NEEDS:
+        match = pattern.search(reason)
+        if match:
+            return what.format(match.group(1))
+    return None
+
+
+def _is_newer_runtime_refusal(exc: BaseException) -> bool:
+    """True when the load error *exc* is the runtime refusing a model newer
+    than itself: a plain load error whose text :func:`_newer_runtime_need`
+    names, never a runner crash or an error in localm."""
+    from .llamacpp._runner import NativeLoadCrashError, UnexpectedLoadError
+    if isinstance(exc, (NativeLoadCrashError, UnexpectedLoadError)):
+        return False
+    return _newer_runtime_need(str(exc)) is not None
 
 
 # llama.cpp's own reasons for refusing to read a GGUF file: the gguf reader's
@@ -123,15 +152,30 @@ def _runtime_label() -> str:
     """A phrase naming the llama.cpp runtime localm loads (``runtime_in_use``):
     the ``LLAMA_CPP_LIB`` library, the ``binary_dir`` setting's runtime, or the
     build ``setup-llama`` recorded (``installed_build``); "the llama.cpp
-    runtime" when none can be named."""
+    runtime" when none can be named. An amd-rocm build
+    (``<rocm tag>-cpu-<llama.cpp tag>``) is named by the llama.cpp release it is
+    built from, with the ROCm build tag after it."""
     from localm.setup_llama.runtime_dir import installed_build, runtime_in_use
-    source = runtime_in_use().get("source")
+    in_use = runtime_in_use()
+    source = in_use.get("source")
     if source == "LLAMA_CPP_LIB":
         return "the llama.cpp library LLAMA_CPP_LIB names"
     if source == "binary_dir":
         return "the llama.cpp runtime the binary_dir setting names"
     build = installed_build() if source == "provisioned" else None
-    return f"llama.cpp {build}" if build else "the llama.cpp runtime"
+    if not build:
+        return "the llama.cpp runtime"
+    rocm_tag, sep, upstream_tag = build.partition("-cpu-")
+    if sep and rocm_tag and upstream_tag and in_use.get("backend") == "amd-rocm":
+        return f"llama.cpp {upstream_tag} (AMD ROCm build {rocm_tag})"
+    return f"llama.cpp {build}"
+
+
+def _runtime_in_use() -> str:
+    """A sentence naming the llama.cpp runtime in use (:func:`_runtime_label`)
+    and the release this localm ships."""
+    from localm.setup_llama.pins import _PINNED_TAG
+    return f"The runtime in use is {_runtime_label()}; this localm ships llama.cpp {_PINNED_TAG}"
 
 
 def _load_failure_message(exc: BaseException, hint: str = "") -> str:
@@ -158,14 +202,13 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
         prefix = ("The model failed to load" if exc.phase in ("context", "draft")
                   else "Native llama runtime failed to load")
         return f"{prefix}: {reason}{hint}"
-    unknown_arch = _UNKNOWN_ARCH_RE.search(reason)
-    if unknown_arch:
-        return (f"The model failed to load: this llama.cpp runtime does not know the "
-                f"'{unknown_arch.group(1)}' architecture - the model is newer than "
-                f"the runtime.{hint}\n"
-                f"Update localm, or try a newer llama.cpp build with  "
-                f"localm setup-llama --tag latest  (upstream's newest release, "
-                f"which localm has not tested).")
+    need = _newer_runtime_need(reason)
+    if need:
+        return (f"The model failed to load: this llama.cpp runtime does not know "
+                f"{need} - the model is newer than the runtime, which works.{hint}\n"
+                f"{_runtime_in_use()}; update localm for a newer "
+                f"runtime, or try upstream's newest release with  "
+                f"localm setup-llama --tag latest  (which localm has not tested).")
     if reason.startswith(_CONTEXT_FAILED_MSG):
         return (f"The model failed to load: {reason} The weights loaded, so the "
                 f"runtime itself works; the context did not fit - try a smaller "
@@ -778,6 +821,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                     raise ModelFileNeedsReconversionError(refusal_message(
                         Path(self.model_path).name, scale, _runtime_label(),
                         self._scale_repair_note)) from exc
+                if _is_newer_runtime_refusal(exc):
+                    raise ModelNeedsNewerRuntimeError(_load_failure_message(exc)) from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
@@ -1876,6 +1921,20 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Not loaded yet, or the worker is mid-stream - chars/4 heuristic. A genuine
         # RPC failure (worker crash or timeout) propagates instead.
         return max(1, len(text) // 4)
+
+    def compute_buffers(self, windows: list[int]) -> Optional[dict]:
+        """``{window: bytes}``: the device compute buffer llama.cpp reserves for
+        a context of each of *windows* cells, measured by the worker before such
+        a context is created; a window it cannot measure is left out. None when
+        nothing was asked: the model is not loaded or the worker is busy
+        streaming."""
+        if self.loaded and self._runner is not None:
+            try:
+                return self._runner.compute_buffers(list(windows))
+            except RunnerBusy:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("gguf compute_buffers: worker busy with a live stream")
+        return None
 
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """Return exact token count of the structured messages formatted with

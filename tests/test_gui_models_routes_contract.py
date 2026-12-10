@@ -456,7 +456,7 @@ class TestModelsList:
     def test_shape_rows_and_missing_markers(self, harness):
         with TestClient(harness.app) as c:
             data = c.get("/api/models").json()
-        assert set(data) == {"models", "active"}
+        assert set(data) == {"models", "active", "show_scan_marks"}
         assert data["active"] == "m-a"
         rows = {row["name"]: row for row in data["models"]}
         assert list(rows) == ["m-a", "m-b"]
@@ -1150,7 +1150,7 @@ class TestDiscoverFiles:
             r = c.get("/api/discover/files", params={"repo": " a/b/ "})
         assert r.status_code == 200
         data = r.json()
-        assert set(data) == {"repo", "files", "mmprojs", "vram"}
+        assert set(data) == {"repo", "files", "mmprojs", "drafts", "vram"}
         assert data["repo"] == "a/b"
         assert [f["file"] for f in data["files"]] == ["m-Q4.gguf"]
         assert [f["file"] for f in data["mmprojs"]] == ["mmproj-f16.gguf"]

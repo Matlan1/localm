@@ -54,7 +54,7 @@ def test_hf_search_sends_the_saved_token(headers):
 def test_hf_gguf_files_sends_the_saved_token(headers):
     _save()
     discover.hf_gguf_files("org/repo")
-    assert headers == [_HF]
+    assert headers == [_HF, _HF]   # the tree listing, then the file's header read
 
 
 def test_civitai_search_and_file_list_send_the_saved_key(headers):

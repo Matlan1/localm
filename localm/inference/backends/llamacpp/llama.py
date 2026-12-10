@@ -46,6 +46,7 @@ from localm.textguard import (
 
 from . import _api as api
 from . import _diffusion
+from . import _logtap
 from ._chat_formats import render_known_family
 from ._drafting import (
     SPEC_DRAFT, SPEC_MTP, SPEC_NGRAM, SPEC_OFF, DraftSource, MtpSource, counted_source,
@@ -660,13 +661,16 @@ def _warn_chatml_fallback(reason: str) -> None:
         "understand; chat and vision output quality may be degraded", reason)
 
 
-def _apply_model_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optional[str]]:
+def _apply_model_template(model_ptr: ctypes.c_void_p, messages: list[dict],
+                          thinking: Optional[bool] = None) -> tuple[str, Optional[str]]:
     """
     Format *messages* using the model's own embedded Jinja chat template.
 
-    A template of a family listed in ``_chat_formats`` (Gemma 4) is rendered
-    by :func:`render_known_family`; any other goes through llama.cpp's
-    ``llama_chat_apply_template``.
+    A template of a family listed in ``_chat_formats`` (Gemma 4, harmony,
+    Qwen 4) is rendered by :func:`render_known_family`, with *thinking* (False:
+    reply without reasoning, None: the template's default); any other goes
+    through llama.cpp's ``llama_chat_apply_template``, which takes no
+    *thinking*.
 
     Falls back to :func:`_format_chatml` if:
     * The model has no embedded template (``llama_model_chat_template`` returns None).
@@ -681,13 +685,14 @@ def _apply_model_template(model_ptr: int, messages: list[dict]) -> tuple[str, Op
     reason to a channel visible without ``--debug`` once it is back in the
     parent process; see GgufBackend's ``_chatml_fallback`` latch in gguf.py.
     """
-    prompt, reason = _render_template(model_ptr, messages)
+    prompt, reason = _render_template(model_ptr, messages, thinking)
     if reason:
         _warn_chatml_fallback(reason)
     return prompt, reason
 
 
-def _render_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optional[str]]:
+def _render_template(model_ptr: ctypes.c_void_p, messages: list[dict],
+                     thinking: Optional[bool] = None) -> tuple[str, Optional[str]]:
     """Render *messages* exactly as :func:`_apply_model_template` does, without logging.
 
     Returns ``(prompt, fallback_reason)``. Split out so the untrusted-span probe
@@ -702,7 +707,7 @@ def _render_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optiona
     # Families llama.cpp's built-in matcher does not recognise are rendered here.
     known = render_known_family(tmpl_str, [
         (_extract_text(m.get("role", "user")), _extract_text(m.get("content", "")))
-        for m in messages])
+        for m in messages], thinking)
     if known is not None:
         return known, None
 
@@ -739,14 +744,16 @@ def _render_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optiona
 
 
 def _content_spans_in_prompt(
-    model_ptr: int,
+    model_ptr: ctypes.c_void_p,
     messages: list[dict],
     prompt: str,
     fallback_reason: Optional[str],
+    thinking: Optional[bool] = None,
 ) -> Optional[list[tuple[int, int, int]]]:
     """Character ranges in *prompt* holding each message's content, or ``None``.
 
-    Renders *messages* a second time with every content replaced by a unique
+    Renders *messages* a second time, with the *thinking* *prompt* was rendered
+    with, and every content replaced by a unique
     sentinel, then substitutes the real contents back into that skeleton and
     requires the result to equal *prompt*. The ranges are only returned when
     that equality holds, so a template that escapes, reorders, drops or
@@ -760,7 +767,7 @@ def _content_spans_in_prompt(
 
     def render(sentinels):
         probe = [dict(m, content=s) for m, s in zip(messages, sentinels, strict=True)]
-        skeleton, probe_reason = _render_template(model_ptr, probe)
+        skeleton, probe_reason = _render_template(model_ptr, probe, thinking)
         if probe_reason != fallback_reason:
             return None
         return skeleton
@@ -769,12 +776,14 @@ def _content_spans_in_prompt(
 
 
 def _untrusted_prompt_ranges(
-    model_ptr: int,
+    model_ptr: ctypes.c_void_p,
     messages: list[dict],
     prompt: str,
     fallback_reason: Optional[str],
+    thinking: Optional[bool] = None,
 ) -> tuple[tuple[int, int], ...]:
     """Untrusted character ranges of *prompt*, in prompt coordinates.
+    *thinking* is the setting *prompt* was rendered with.
 
     Empty when no message carries an annotation (the common case, which costs no
     extra render) and also when the spans cannot be located exactly, in which
@@ -785,7 +794,7 @@ def _untrusted_prompt_ranges(
     if not any(per_message):
         return ()
 
-    spans = _content_spans_in_prompt(model_ptr, messages, prompt, fallback_reason)
+    spans = _content_spans_in_prompt(model_ptr, messages, prompt, fallback_reason, thinking)
     if spans is None:
         from localm.debuglog import logger
         logger.warning(
@@ -802,6 +811,40 @@ def _untrusted_prompt_ranges(
 # token in isolation yields U+FFFD at the split (mid-word mojibake); an
 # incremental decoder buffers an incomplete trailing sequence until the next
 # token's bytes complete it.
+
+_THINK_OPEN = "<think>"
+
+
+def reply_opener_of(prompt: str) -> str:
+    """``"<think>"`` when the rendered chat *prompt* ends inside an open
+    ``<think>`` block (only white space after its last ``<think>``), so the
+    reply starts in the reasoning; else ``""``."""
+    _head, sep, tail = prompt.rpartition(_THINK_OPEN)
+    return _THINK_OPEN if sep and not tail.strip() else ""
+
+
+def _after(first: str | Callable[[], str], pieces: Iterator[str],
+           logprob_sink: Optional[list] = None) -> Iterator[str]:
+    """*first* (when not empty), then every piece of *pieces*. A callable
+    *first* is called after the first piece of *pieces* is taken (a generator
+    that renders its prompt before its first piece has then rendered it).
+    With *logprob_sink*, a record ``(first's bytes, None, ())`` is put at its
+    start before *first* is yielded, ahead of the records of the tokens taken
+    so far, so the records spell the text yielded."""
+    if not callable(first):
+        it, head, text = iter(pieces), None, first
+    else:
+        it = iter(pieces)
+        head = next(it, None)
+        text = first()
+    if text:
+        if logprob_sink is not None:
+            logprob_sink.insert(0, (text.encode("utf-8"), None, ()))
+        yield text
+    if head is not None:
+        yield head
+    yield from it
+
 
 def _utf8_pieces(token_bytes: Iterator[bytes]) -> Iterator[str]:
     """Decode a stream of per-token byte pieces into text, never splitting a
@@ -1338,6 +1381,30 @@ MOE_SKIP_MESSAGES = {
 }
 
 
+def _runtime_name() -> str:
+    """The folder name of the llama.cpp runtime in use, or ``"unknown runtime"``."""
+    from ._loader import runtime_binary_dir
+    try:
+        found = runtime_binary_dir()
+    except Exception:
+        found = None
+    return found.name if found is not None else "unknown runtime"
+
+
+def _probe_model_params(mp):
+    """A copy of the load parameters *mp* for a metadata-only handle of the same
+    model (``no_alloc``, no weights read, no progress callback), which keeps the
+    load's devices, tensor split and expert placement; None when *mp* is not a
+    native parameter struct."""
+    if not isinstance(mp, ctypes.Structure):
+        return None
+    probe = type(mp).from_buffer_copy(mp)
+    probe.no_alloc = True
+    probe.progress_callback = None
+    set_use_mmap(probe, False)
+    return probe
+
+
 def _apply_cpu_moe(mp, n_layers: int, model_path: str):
     """Keep the first *n_layers* layers' EXPERT weights in system RAM.
 
@@ -1465,7 +1532,7 @@ class LlamaCpp:
     _pending_h = None            # the hidden state the next draft will read
     _pending_h_pos = -1          # the position whose hidden state _pending_h holds
     _h_buf = None                # reusable copy target for it
-    _n_embd = 0
+    _n_embd = 0                  # floats per next-n hidden-state row (n_embd_out)
     # The prompt the image path last evaluated into the KV cache, one
     # (key, n_pos) pair per unit: a text token id with n_pos 1, or a media
     # chunk's key with its n_pos. The reply decoded after it is not recorded.
@@ -1572,6 +1639,12 @@ class LlamaCpp:
         self._n_ctx_grow  = max(256, n_ctx_grow)
         self._seed        = seed
         self._verbose     = verbose
+        # Bytes of the device compute buffers llama.cpp logged for the live
+        # context (None until one was parsed), and the measured buffers of
+        # contexts not yet created, by cells (measure_compute_buffer).
+        self._compute_bytes: Optional[int] = None
+        self._compute_measured: Optional[dict] = {}
+        self._compute_unparsed_warned = False
         self._model_ptr   = None   # type: ignore[assignment]
         self._ctx_ptr     = None   # type: ignore[assignment]
         self._mtp_ctx_ptr = None   # Multi-Token Prediction draft context
@@ -1805,10 +1878,14 @@ class LlamaCpp:
         self.mmap_mapped: Optional[bool] = None
         _load_failure_detail = ""
         with _mirror_ctx(), _load_ctx() as captured:
+            _logtap.install()
             api.llama_backend_init()
             if n_cpu_moe > 0:
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
                     mp, n_cpu_moe, model_path)
+            self._probe_params = _probe_model_params(mp)
+            self._probe_path = model_path
+            self._probe_keepalive = _tensor_split_keepalive
             from ._weight_pieces import weight_pieces
             with weight_pieces():
                 self._model_ptr = api.llama_model_load_from_file(model_path, mp)
@@ -1939,7 +2016,7 @@ class LlamaCpp:
         # to close, and there is nothing to capture/parse from this call.
         _ctx = _quiet_stderr if not verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = api.llama_init_from_model(self._model_ptr, cp)
+            self._ctx_ptr = self._init_context(self._model_ptr, cp)
             if self._ctx_ptr and self.is_diffusion:
                 api.llama_set_causal_attn(self._ctx_ptr, False)
         if not self._ctx_ptr:
@@ -2404,6 +2481,10 @@ class LlamaCpp:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
         self._free_adapters()
+        if self._probe_ptr:
+            api.llama_model_free(self._probe_ptr)
+            self._probe_ptr = None
+        self._probe_params = None
         if self._model_ptr:
             api.llama_model_free(self._model_ptr)
             self._model_ptr = None
@@ -3435,9 +3516,14 @@ class LlamaCpp:
         grammar_triggers: Optional[list[str]] = None,
         logprobs: Optional[int] = None,
         cache_prompt: bool = True,
+        thinking: Optional[bool] = None,
+        opener_box: Optional[list] = None,
     ) -> Iterator[int]:
         """Yield generated token ids for a chat whose prompt includes image(s)
-        or audio clip(s).
+        or audio clip(s). *thinking* is passed to the chat template renderer
+        (``_apply_model_template``); *opener_box*, when given, gets the
+        rendered prompt's ``reply_opener_of`` appended before the first token
+        is yielded.
 
         The media+text prompt is evaluated into the KV cache by
         :meth:`_prefill_vision`, which keeps the part of the cache an earlier
@@ -3514,9 +3600,12 @@ class LlamaCpp:
             sampler = None
             scorer = None
             try:
-                prompt, fallback_reason = _apply_model_template(self._model_ptr, text_messages)
+                prompt, fallback_reason = _apply_model_template(
+                    self._model_ptr, text_messages, thinking)
                 if fallback_reason:
                     self.chat_template_fallback_reason = fallback_reason
+                if opener_box is not None:
+                    opener_box.append(reply_opener_of(prompt))
                 bos_markers = ("<bos>", "<s>", "﻿")
                 add_special = not any(prompt.startswith(m) for m in bos_markers)
                 # mtmd_tokenize runs the same pre-tokenizer over the text parts
@@ -4244,6 +4333,126 @@ class LlamaCpp:
                    % before.why))
         return 0
 
+    def _main_context_params(self, target: int, offload_kqv: bool):
+        """The ``llama_context_params`` of the main context of *target* cells:
+        one micro-batch holds a whole prefill batch, *offload_kqv* False puts
+        the KV cache in system RAM, plus the parallel-slot, KV cache type, MoE
+        cache and thread settings of this load."""
+        cp = api.llama_context_default_params()
+        cp.n_ctx = target
+        cp.n_batch = min(target, 2048)
+        cp.n_ubatch = cp.n_batch
+        cp.offload_kqv = offload_kqv
+        apply_kv_cache_type(cp, self._kv_cache_type)
+        self._apply_moe_cache(cp)
+        if self._n_threads is not None:
+            cp.n_threads = self._n_threads
+            cp.n_threads_batch = self._n_threads
+        self._apply_parallel_params(cp)
+        return cp
+
+    def measure_compute_buffer(self, n_ctx: int) -> Optional[int]:
+        """The device compute buffer bytes llama.cpp reserves for a main context
+        of *n_ctx* cells with the KV cache in VRAM, before such a context is
+        created: it creates one on a second handle of this model loaded without
+        allocating or reading its weights (``no_alloc``), frees it, and returns
+        the compute buffer it logged (``_logtap.compute_since``). The handle is
+        made on the first call and freed with the model; a size already measured
+        is returned from memory. None when no handle can be made or the creation
+        logged no device compute buffer."""
+        n_ctx = int(n_ctx)
+        if self._compute_measured is None:
+            self._compute_measured = {}
+        if n_ctx in self._compute_measured:
+            return self._compute_measured[n_ctx]
+        probe = self._probe_model()
+        if probe is None:
+            return None
+        cp = self._main_context_params(n_ctx, True)
+        _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
+        with _ctx():
+            position = _logtap.mark()
+            ctx = api.llama_init_from_model(probe, cp)
+            if ctx:
+                api.llama_free(ctx)
+        found = _logtap.compute_since(position) if ctx else None
+        if found is not None:
+            self._compute_measured[n_ctx] = found
+        return found
+
+    def _probe_model(self):
+        """The ``no_alloc`` handle of this model (:meth:`measure_compute_buffer`),
+        loaded with this load's device and expert placement; None when the load
+        recorded no parameters or the handle cannot be made. Failure to make it
+        is logged once at WARNING."""
+        if self._probe_ptr:
+            return self._probe_ptr
+        params, self._probe_params = self._probe_params, None
+        path = self._probe_path
+        if params is None or path is None:
+            return None
+        _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
+        with _ctx():
+            self._probe_ptr = api.llama_model_load_from_file(path, params)
+        if not self._probe_ptr:
+            from localm.debuglog import logger
+            logger.warning("llama.cpp could not load a metadata-only handle of this model, "
+                           "so the compute buffer of a larger context is not measured "
+                           "before it is created.")
+        return self._probe_ptr
+
+    _compute_bytes = None
+    _probe_ptr = None
+    _probe_params = None
+    _probe_path = None
+    _probe_keepalive = None
+    _compute_measured = None
+    _compute_unparsed_warned = False
+
+    def _log_grow_outcome(self, n_ctx: int) -> None:
+        """At DEBUG, ask the context gate's owner (``_vram_check``'s object) to
+        log the free VRAM now beside the prediction of the check that decided
+        this context (``log_grow_outcome``). Does nothing when DEBUG is off or
+        the owner has no such method; never raises."""
+        try:
+            from localm.debuglog import logger as _dbg
+            if not _dbg.isEnabledFor(10):
+                return
+            owner = getattr(getattr(self, "_vram_check", None), "__self__", None)
+            log = getattr(owner, "log_grow_outcome", None)
+            if callable(log):
+                log(n_ctx)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("ctx-grow outcome not logged (%s)", type(exc).__name__)
+
+    def _init_context(self, model, cp):
+        """``llama_init_from_model(model, cp)`` for the main context, recording
+        the compute buffer llama.cpp logs for it (``compute_buffer_bytes``). A
+        creation that logged no parsable line leaves the previous figure and
+        warns once per load."""
+        position = _logtap.mark()
+        ctx = api.llama_init_from_model(model, cp)
+        if ctx:
+            self._record_compute(position)
+        return ctx
+
+    def _record_compute(self, position: int) -> None:
+        found = _logtap.compute_since(position)
+        self._compute_bytes = found
+        if found is None and not self._compute_unparsed_warned:
+            self._compute_unparsed_warned = True
+            from localm.debuglog import logger
+            logger.warning(
+                "llama.cpp (%s) logged no device compute buffer size for the context it "
+                "created, so the compute buffer of a larger context is not predicted for "
+                "this model.", _runtime_name())
+
+    def compute_buffer_bytes(self) -> Optional[int]:
+        """The device compute buffer bytes llama.cpp logged for the live
+        context; None when that creation logged none."""
+        return self._compute_bytes
+
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for
         the slot scheduler. Raises RuntimeError when it cannot be created; the
@@ -4252,20 +4461,10 @@ class LlamaCpp:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
         self._cached_tokens = []
-        cp = api.llama_context_default_params()
-        cp.n_ctx = target
-        cp.n_batch = min(target, 2048)
-        cp.n_ubatch = cp.n_batch
-        cp.offload_kqv = offload_kqv
-        self._apply_parallel_params(cp)
-        apply_kv_cache_type(cp, self._kv_cache_type)
-        self._apply_moe_cache(cp)
-        if self._n_threads is not None:
-            cp.n_threads = self._n_threads
-            cp.n_threads_batch = self._n_threads
+        cp = self._main_context_params(target, offload_kqv)
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = api.llama_init_from_model(model, cp)
+            self._ctx_ptr = self._init_context(model, cp)
             if self._ctx_ptr:
                 try:
                     self._apply_adapters(self._ctx_ptr)
@@ -5021,11 +5220,12 @@ class LlamaCpp:
         The draft context is sized like the main one, so a position the main
         context can hold is one the draft context can hold. Returns "" on
         success, otherwise the status naming why no draft context exists:
-        "no-mtp-graph", "no-ctx-type-field", "context-refused" or
-        "hidden-state-refused". "context-refused" carries a
+        "no-mtp-graph" (also when no model is loaded), "no-ctx-type-field",
+        "context-refused" or "hidden-state-refused". "context-refused" carries a
         ``:kv_cache_type=<type>`` suffix when the KV cache type is quantised.
         """
-        if not api.llama_model_mtp_support(self._model_ptr)[0]:
+        model = self._model_ptr
+        if model is None or not api.llama_model_mtp_support(model)[0]:
             return "no-mtp-graph"
         cp_mtp = api.llama_context_default_params()
         if not hasattr(cp_mtp, "ctx_type"):
@@ -5046,13 +5246,13 @@ class LlamaCpp:
         if quiet is None:
             quiet = contextlib.nullcontext
         with quiet():
-            self._mtp_ctx_ptr = api.llama_init_from_model(self._model_ptr, cp_mtp)
+            self._mtp_ctx_ptr = api.llama_init_from_model(model, cp_mtp)
         if not self._mtp_ctx_ptr:
             self._mtp_ctx_ptr = None
             self._mtp_ctx_capacity = 0
             return refusal_status("context-refused", self._kv_cache_type)
         self._mtp_ctx_capacity = cp_mtp.n_ctx
-        self._n_embd = api.llama_model_n_embd(self._model_ptr)
+        self._n_embd = int(api.llama_model_n_embd_out(model))
         # The target exposes its hidden state; the draft consumes it masked. Both
         # must take, or the head is starved and drafting is worse than not
         # drafting.
@@ -5652,9 +5852,11 @@ class LlamaCpp:
         carried = (self._snapshot_cache(prompt_tokens, target)
                    if self._ctx_ptr and keep_prefix else None)
         self._consume_decode_refresh()
+        self._debug_vram_stage("before free", target)
         if self._ctx_ptr:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
+        self._debug_vram_stage("after free", target)
         self._cached_tokens = []
         self._checkpoints = []
         self.prompt_reused = 0
@@ -5666,23 +5868,13 @@ class LlamaCpp:
             self._free_backend_draft_sampler()
             self._mtp_ctx_capacity = 0
 
-        cp = api.llama_context_default_params()
-        cp.n_ctx       = target
-        cp.n_batch     = min(cp.n_ctx, 2048)
-        cp.n_ubatch    = cp.n_batch   # micro-batch must match so prefill fits in one call
-        cp.offload_kqv = offload_kqv  # False -> KV cache in system RAM (VRAM was tight)
-        apply_kv_cache_type(cp, self._kv_cache_type)
-        self._apply_moe_cache(cp)
-        if self._n_threads is not None:
-            cp.n_threads = self._n_threads
-            cp.n_threads_batch = self._n_threads
-        self._apply_parallel_params(cp)
+        cp = self._main_context_params(target, offload_kqv)
         # The grown context must keep the rollback snapshots too, or speculation
         # stops working the moment a conversation outgrows its first context.
         if self._spec_rollback_wanted() and hasattr(cp, "n_rs_seq"):
             cp.n_rs_seq = self._spec_rollback_snapshots(cp)
 
-        self._ctx_ptr = api.llama_init_from_model(self._model_ptr, cp)
+        self._ctx_ptr = self._init_context(self._model_ptr, cp)
         model = self._model_ptr
         if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
             from localm.debuglog import logger
@@ -5690,7 +5882,7 @@ class LlamaCpp:
                         "not be created, keeping the KV cache in system RAM", target)
             offload_kqv = False
             cp.offload_kqv = False
-            self._ctx_ptr = api.llama_init_from_model(model, cp)
+            self._ctx_ptr = self._init_context(model, cp)
         if self._ctx_ptr and self.is_diffusion:
             api.llama_set_causal_attn(self._ctx_ptr, False)
         if self._ctx_ptr:
@@ -5717,6 +5909,8 @@ class LlamaCpp:
             )
         self._ctx_capacity = cp.n_ctx
         self._place_kv(cp.n_ctx, offload_kqv)
+        self._debug_vram_stage("after create", cp.n_ctx)
+        self._log_grow_outcome(cp.n_ctx)
         # Update the tokenizer's ctx reference
         self._tokenizer._ctx = self._ctx_ptr
         if had_draft_context and self._mtp_usable:
@@ -5738,6 +5932,22 @@ class LlamaCpp:
             raise RuntimeError(f"llama_decode failed during prefill (code {ret})")
 
         self._cached_tokens = list(prompt_tokens)
+        self._debug_vram_stage("after prefill", cp.n_ctx)
+
+    def _debug_vram_stage(self, stage: str, n_ctx: int) -> None:
+        """Log this process's Windows video memory budget and usage at DEBUG as
+        ``vram stage: <stage> n_ctx=... budget=... usage=...``. Does nothing
+        unless DEBUG is enabled; never raises."""
+        try:
+            from localm.debuglog import logger as _dbg
+            if not _dbg.isEnabledFor(10):
+                return
+            from localm.gpu_usage import process_vram_budget
+            reading = process_vram_budget()
+            _dbg.debug("vram stage: %s n_ctx=%d budget=%s usage=%s", stage, n_ctx,
+                       reading[0] if reading else None, reading[1] if reading else None)
+        except Exception:
+            return
 
     def _snapshot_cache(self, prompt_tokens: list[int], target: int):
         """Copy sequence 0's whole state (KV cache and recurrent state) to host
@@ -5927,6 +6137,8 @@ class LlamaCpp:
                 logprobs=logprobs,
             ), stream, logprob_sink)
 
+        reply_opener: str | Callable[[], str] = ""
+        vision_opener: list[str] = []
         if raw_prompt is not None:
             going_to_vision = False
             tokens = self._loaded_tokenizer().encode(
@@ -5939,7 +6151,7 @@ class LlamaCpp:
         else:
             # Use the model's embedded chat template when available (Gemma, Llama3,
             # Mistral, etc.) so we don't force ChatML on every model.
-            prompt, fallback_reason = _apply_model_template(self._model_ptr, messages)
+            prompt, fallback_reason = _apply_model_template(self._model_ptr, messages, thinking)
             if fallback_reason:
                 self.chat_template_fallback_reason = fallback_reason
 
@@ -5968,11 +6180,13 @@ class LlamaCpp:
                         "text-level defang applies to this request")
             else:
                 untrusted_ranges = _untrusted_prompt_ranges(
-                    self._model_ptr, messages, prompt, fallback_reason)
+                    self._model_ptr, messages, prompt, fallback_reason, thinking)
             if thinking is False and not going_to_vision:
                 from localm.inference.backends.base import no_think_prompt
                 prompt = no_think_prompt(
                     prompt, api.llama_model_chat_template(self._model_ptr))
+            if not going_to_vision:
+                reply_opener = reply_opener_of(prompt)
             tokens = self._tokenizer.encode(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges)
 
@@ -6006,6 +6220,8 @@ class LlamaCpp:
                 grammar_triggers=grammar_triggers,
                 logprobs=logprobs,
                 cache_prompt=cache_prompt,
+                thinking=thinking,
+                opener_box=vision_opener,
             )
         else:
             gen = self._generate(
@@ -6025,22 +6241,28 @@ class LlamaCpp:
                 cache_prompt=cache_prompt,
             )
 
-        return self._completion_result(gen, stream, logprob_sink)
+        if going_to_vision:
+            reply_opener = lambda: vision_opener[0] if vision_opener else ""  # noqa: E731
+        return self._completion_result(gen, stream, logprob_sink, reply_opener)
 
     def _completion_result(self, gen: Iterator[int], stream: bool,
-                           logprob_sink: Optional[list] = None):
+                           logprob_sink: Optional[list] = None,
+                           reply_opener: str | Callable[[], str] = ""):
         """The ``create_chat_completion`` result for the token generator *gen*:
         the streaming chunk generator when *stream*, else the whole completion
         dict. With *logprob_sink*, each token's record is appended to it as the
-        token passes (see :func:`._logprobs.tap_records`)."""
+        token passes (see :func:`._logprobs.tap_records`). *reply_opener* is
+        text the reply starts with that the prompt wrote (``reply_opener_of``),
+        put before the generated text, or a function returning it, called once
+        the first generated piece is in (see ``_after``)."""
         if logprob_sink is not None:
             from ._logprobs import tap_records
             gen = tap_records(gen, self._loaded_tokenizer().token_to_piece_bytes,
                               logprob_sink)
         if stream:
-            return self._stream_chunks(gen)
+            return self._stream_chunks(gen, reply_opener, logprob_sink)
         else:
-            full_text = "".join(self._decode_stream(gen))
+            full_text = "".join(self._decode_stream(gen, reply_opener, logprob_sink))
             return {
                 "id": _make_chunk_id(),
                 "object": "chat.completion",
@@ -6054,11 +6276,16 @@ class LlamaCpp:
                 ],
             }
 
-    def _decode_stream(self, gen: Iterator[int]) -> Iterator[str]:
+    def _decode_stream(self, gen: Iterator[int],
+                       reply_opener: str | Callable[[], str] = "",
+                       logprob_sink: Optional[list] = None) -> Iterator[str]:
         """Token-ID stream → text stream: stop-string filter, then marker
         scrub.  Chat output is always scrubbed; in debug mode the raw pre-scrub
         text is additionally written to the debug log - EXCEPT in privacy mode,
-        where chat content is never persisted (debug_content_enabled)."""
+        where chat content is never persisted (debug_content_enabled).
+        *reply_opener* (the open ``<think>`` a prompt ended with) is the first
+        text, ahead of the generated text and not in the logged raw output;
+        with *logprob_sink* it gets a record of its own there (``_after``)."""
         from localm.debuglog import debug_content_enabled, logger
         # Decode token BYTES through one UTF-8-safe stream so a character split
         # across a token boundary is reassembled, not turned into U+FFFD.
@@ -6076,17 +6303,21 @@ class LlamaCpp:
                     yield p
 
             try:
-                yield from _scrub_stream(_filtered_stream(_tee(raw), stops))
+                yield from _scrub_stream(_filtered_stream(
+                    _after(reply_opener, _tee(raw), logprob_sink), stops))
             finally:
                 if captured:
                     logger.debug("raw model output:\n%s", "".join(captured))
         else:
-            yield from _scrub_stream(_filtered_stream(raw, stops))
+            yield from _scrub_stream(_filtered_stream(
+                _after(reply_opener, raw, logprob_sink), stops))
 
-    def _stream_chunks(self, gen: Iterator[int]) -> Generator:
+    def _stream_chunks(self, gen: Iterator[int],
+                       reply_opener: str | Callable[[], str] = "",
+                       logprob_sink: Optional[list] = None) -> Generator:
         chunk_id = _make_chunk_id()
         created  = int(time.time())
-        for text in self._decode_stream(gen):
+        for text in self._decode_stream(gen, reply_opener, logprob_sink):
             yield {
                 "id": chunk_id,
                 "object": "chat.completion.chunk",

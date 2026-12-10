@@ -226,3 +226,75 @@ test("mid-run, each row says where IT is rather than all claiming to be waiting"
   // No verdict pill on any of them.
   for (const row of rows(win)) assert.equal(pillOf(row).textContent, "not run");
 });
+
+
+// --------------------------------------------------------------------------- //
+//  The model scan is opt-in                                                    //
+// --------------------------------------------------------------------------- //
+
+function runWith(clickId) {
+  const posts = [];
+  const { window: win } = loadAppWithPages({
+    fetchImpl: async (url, opts = {}) => {
+      if (String(url) === "/api/doctor/run" && opts.method === "POST") {
+        posts.push(opts.body === undefined ? null : JSON.parse(opts.body));
+        return { ok: true, status: 200, json: async () => ({ job_id: "j1" }) };
+      }
+      if (String(url) === "/api/doctor") {
+        return { ok: true, status: 200, json: async () => body({
+          report: { verdict: "ok", checks: [check("venv", "ok", "ok")] } }) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+    },
+  });
+  return { win, posts, click: async () => {
+    win.document.getElementById(clickId).click();
+    await new Promise((res) => setTimeout(res, 20));
+  } };
+}
+
+test("Run diagnostics asks for no model scan", async () => {
+  const { posts, click } = runWith("doctor-run");
+  await click();
+  assert.deepEqual(posts, [{ scan_models: false }]);
+});
+
+test("Run with model scan sends the scan option", async () => {
+  const { posts, click } = runWith("doctor-run-scan");
+  await click();
+  assert.deepEqual(posts, [{ scan_models: true }]);
+});
+
+test("both buttons are disabled while a run is in flight and enabled after it", () => {
+  const win = load();
+  win.renderDoctorReport(body({ running: true, progress: { phase: "x", done: 1, total: 6 } }));
+  assert.equal(win.document.getElementById("doctor-run").disabled, true);
+  assert.equal(win.document.getElementById("doctor-run-scan").disabled, true);
+  win.renderDoctorReport(body({ report: { verdict: "ok", checks: [check("venv", "ok", "ok")] } }));
+  assert.equal(win.document.getElementById("doctor-run").disabled, false);
+  assert.equal(win.document.getElementById("doctor-run-scan").disabled, false);
+});
+
+test("a run that included the scan shows the scan's own row", () => {
+  const win = load();
+  const covers = [...COVERS, { key: "model_integrity", label: "Model integrity scan" }];
+  win.renderDoctorReport(body({ running: true, covers, scan_models: true,
+    progress: { phase: "Model integrity scan", done: 5, total: 6 } }));
+  assert.equal(rows(win).length, 6);
+  assert.match(statusText(win), /Running: Model integrity scan \(5 of 6 done\)/);
+});
+
+test("a finding's note is shown with its text, so a model name or a reason is not lost", () => {
+  const win = load();
+  win.renderDoctorReport(body({
+    report: { verdict: "warn", checks: [
+      check("llama_lib", "warn", "model a: the integrity scan could not check everything",
+            [{ status: "warn", text: "model a: the integrity scan could not check everything",
+               note: "tensor type 142" },
+             { status: "warn", text: "model b: the integrity scan could not check everything",
+               note: "unreadable header" }]),
+    ] },
+  }));
+  const hints = [...rows(win)[0].querySelectorAll(".doctor-check-hint")].map((n) => n.textContent);
+  assert.deepEqual(hints, ["model b: the integrity scan could not check everything (unreadable header)"]);
+});

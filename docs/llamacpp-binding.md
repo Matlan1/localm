@@ -30,6 +30,7 @@
 | `_gpu_targets.py` | Checks the installed ROCm runtime's GPU kernels against the card's gfx target after a native fault, so the error can name the unsupported card and the `localm setup-llama` command that fixes it |
 | `_budget_drop.py` | `BudgetDropTracker`: whether another program's video memory use lowered a loaded model's Windows video memory budget, and how much of the model Windows moved to system RAM since |
 | `_weight_pieces.py` | `weight_pieces()`: on Windows, loads a model's GPU weights in allocations of at most 1 GiB on CUDA and ROCm, so Windows can move them to system RAM and back one at a time |
+| `_logtap.py` | One `llama_log_set` callback that forwards every native log line to stderr and records each device `compute buffer size` line, so the buffer a context reserves is known before and after it is created |
 | `_vram_probe.py` | Standalone daemon entry point that answers the native ggml backend's VRAM-view query out-of-process, so a native abort inside the query cannot take down the caller |
 | `__init__.py` | Exports `LlamaCpp` |
 
@@ -364,7 +365,7 @@ Covered functions (grouped):
 **Diffusion** (`has_diffusion_api()`): `llama_model_is_diffusion`, `llama_vocab_mask`, `llama_set_causal_attn`, `llama_sampler_apply`, `llama_n_ubatch`, an encoder pass (`has_encode()`)  
 **Reranking** (`has_rerank_api()`): `llama_vocab_bos`, `llama_vocab_eos`, `llama_vocab_sep`, `llama_vocab_get_add_bos`, `llama_vocab_get_add_eos`, `llama_vocab_get_add_sep`, `llama_model_n_cls_out`, `llama_model_cls_label`  
 **Backend sampling** (`has_backend_sampling()`): `llama_set_sampler`, `llama_get_sampled_token_ith`  
-**Other accessors**: `llama_vocab_type`, `llama_vocab_get_text`, `llama_model_n_embd_inp`, `llama_max_devices`; `penalties_needs_n_vocab()` reports whether the runtime's `llama_sampler_init_penalties` takes an `n_vocab` argument
+**Other accessors**: `llama_vocab_type`, `llama_vocab_get_text`, `llama_model_n_embd_inp`, `llama_model_n_embd_out` (the width of a next-n hidden-state row an MTP draft reads), `llama_max_devices`; `penalties_needs_n_vocab()` reports whether the runtime's `llama_sampler_init_penalties` takes an `n_vocab` argument
 
 ## LlamaCpp Class (`llama.py`)
 

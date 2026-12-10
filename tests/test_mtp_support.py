@@ -1602,7 +1602,7 @@ def _context_factory(mock_api, refuse_draft=False):
     mock_api.llama_context_default_params.side_effect = _context_params
     mock_api.llama_init_from_model.side_effect = init
     mock_api.llama_set_embeddings_nextn.return_value = True
-    mock_api.llama_model_n_embd.return_value = 4
+    mock_api.llama_model_n_embd_out.return_value = 4
     mock_api.llama_model_mtp_support.return_value = (True, "ok:qwen35")
     mock_api.llama_decode.return_value = 0
     return made
