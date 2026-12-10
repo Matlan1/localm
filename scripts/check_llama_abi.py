@@ -44,6 +44,11 @@ pinned headers declare that ``--ref`` dropped. A function upstream marks
 DEPRECATED fails too when localm calls it unconditionally, since upstream
 removes those in bulk, and is reported when localm probes for it first.
 
+IT ALSO CHECKS THE GGML BUFFER TYPE LAYOUT that ``_weight_pieces.py`` writes into
+(``struct ggml_backend_buffer_type`` and its ``iface``, from
+``ggml/src/ggml-backend-impl.h``) at the pin and at ``--ref``: the same fields
+in the same order, each a pointer or the embedded iface.
+
 IT ALSO CHECKS THE SIGNATURES localm gives the ``llama.h`` functions it binds in
 ``_api.py`` (``bound_signatures``): the number of arguments, and the size and kind
 of each type and of the return type, against the prototypes of the same headers.
@@ -67,6 +72,7 @@ Stdlib only (urllib + re + ctypes), so it runs anywhere without extra installs.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import importlib
 import re
 import sys
@@ -1138,6 +1144,97 @@ def check_signatures(signatures: dict, llama_text: str, label: str) -> int:
     return problems
 
 
+_GGML_IMPL_HEADER = "ggml/src/ggml-backend-impl.h"
+# (upstream struct, localm ctypes class in llamacpp._weight_pieces)
+_BUFFER_TYPE_STRUCTS = (
+    ("ggml_backend_buffer_type_i", "BufferTypeIface"),
+    ("ggml_backend_buffer_type", "BufferType"),
+)
+
+
+def _fetch_ggml_impl_header(ref: str) -> str:
+    """ggml/src/ggml-backend-impl.h at *ref*."""
+    url = f"https://raw.githubusercontent.com/{_REPO}/{ref}/{_GGML_IMPL_HEADER}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "localm-abi-check"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return r.read().decode("utf-8", errors="replace")
+    except Exception as e:  # noqa: BLE001
+        raise SystemExit(f"could not fetch {_GGML_IMPL_HEADER} for ref {ref!r}: {e}") from e
+
+
+def _buffer_type_fields(body: str):
+    """[(name, kind)] per field of a ggml buffer type struct body, in order.
+
+    *kind* is ``"pointer"`` for a function pointer, a pointer or a ``ggml_*_t``
+    handle typedef, ``"struct <name>"`` for an embedded struct, else the type text.
+    """
+    fields = []
+    for raw in _strip_comments(body).split(";"):
+        decl = " ".join(raw.split())
+        if not decl:
+            continue
+        fn = re.search(r"\(\s*\*\s*(\w+)\s*\)", decl)
+        if fn:
+            fields.append((fn.group(1), "pointer"))
+            continue
+        name = re.findall(r"[A-Za-z_]\w*", decl)[-1]
+        type_text = decl[: decl.rfind(name)].strip()
+        if "*" in type_text or re.fullmatch(r"ggml_\w+_t", type_text):
+            fields.append((name, "pointer"))
+        else:
+            fields.append((name, type_text))
+    return fields
+
+
+def check_buffer_type(text: str, label: str) -> int:
+    """Compare ``_weight_pieces.BufferTypeIface`` / ``BufferType`` with the
+    ggml buffer type structs in *text* (ggml-backend-impl.h). Every localm field
+    is a pointer or the embedded iface, so the same names in the same order with
+    the same kinds is the same layout. Returns the number of mismatches."""
+    _ensure_localm_importable()
+    from localm.inference.backends.llamacpp import _weight_pieces as W
+    print(f"\n=== ggml buffer type layout ({label}) ===")
+    bad = 0
+    for c_name, py_name in _BUFFER_TYPE_STRUCTS:
+        body = _extract_block_body(text, "struct", c_name)
+        if body is None:
+            print(f"  FAIL struct {c_name} not found")
+            bad += 1
+            continue
+        upstream = _buffer_type_fields(body)
+        ours = []
+        for fname, ftype in getattr(W, py_name)._fields_:
+            if isinstance(ftype, type) and issubclass(ftype, ctypes.Structure):
+                c_struct = {py: c for c, py in _BUFFER_TYPE_STRUCTS}[ftype.__name__]
+                ours.append((fname, f"struct {c_struct}"))
+            else:
+                ours.append((fname, "pointer"))
+        if upstream != ours:
+            print(f"  FAIL struct {c_name}: upstream {upstream}, localm {py_name} {ours}")
+            bad += 1
+        else:
+            print(f"  ok   struct {c_name}: {len(ours)} fields")
+    return bad
+
+
+def _check_buffer_type_layout(args) -> int:
+    """The buffer type layout check at the pin and, with --ref, at that ref too."""
+    if args.header:
+        print("\n=== ggml buffer type layout: not checked with --header ===")
+        return 0
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import check_llama_pin
+    refs = [check_llama_pin.pinned_tag()]
+    if args.ref:
+        ref = _resolve_ref(args.ref)
+        if ref not in refs:
+            refs.append(ref)
+    return sum(check_buffer_type(_fetch_ggml_impl_header(r), f"{_REPO}@{r}") for r in refs)
+
+
 def _check_bound_functions(args, deprecated: list) -> int:
     """The bound-function check for one run: against the local headers given
     (only the groups given), or else against the pinned release and, with
@@ -1239,6 +1336,7 @@ def main() -> int:
         total += check_speech(text, label, seen_speech)
     deprecated: list = []
     total += _check_bound_functions(args, deprecated)
+    total += _check_buffer_type_layout(args)
     if (not args.header and not args.ref and not args.mtmd_header
             and seen_speech != set(MTMD_SPEECH_REFS)):
         print(f"\nFAIL: expected to check every speech generation interface, only "
