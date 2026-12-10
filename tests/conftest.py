@@ -1002,6 +1002,21 @@ def _neutralise_backend_vram_query():
     _loader._gpu_mem_cache = saved
 
 
+@pytest.fixture(autouse=True)
+def _restart_does_not_reprovision_the_runtime(request, monkeypatch):
+    """``http_server._do_restart`` carries out the pending native runtime and
+    component update (``http_server._finish_pending_runtime_update``), and with
+    none pending it records one whenever the installed runtime is not the build
+    this release pins: a download plus a copy of the installed runtime into the
+    test's LOCALM_HOME. A test that restarts the server therefore sees no
+    runtime update unless it is marked ``real_runtime_update`` (the files that
+    test that step) or installs its own replacement."""
+    if request.node.get_closest_marker("real_runtime_update") is not None:
+        return
+    from localm.inference import http_server
+    monkeypatch.setattr(http_server, "_finish_pending_runtime_update", lambda: False)
+
+
 # --------------------------------------------------------------------------- #
 #  No test may leave a giant file in tmp_path                                   #
 # --------------------------------------------------------------------------- #
