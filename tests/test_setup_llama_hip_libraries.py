@@ -380,6 +380,17 @@ def test_the_gpu_question_runs_in_a_child_and_lists_each_architecture_once(tmp_p
     assert hip_libraries.hip_gpu_archs(tmp_path / "lib") == ["gfx1030", "gfx1100"]
 
 
+def test_each_gpu_carries_the_runtimes_integrated_answer(tmp_path, monkeypatch):
+    _probe_stand_in(tmp_path, monkeypatch,
+                    "print('gfx1201 0'); print('gfx1157 1'); print('gfx1036 ?'); "
+                    "print('gfx1030')\n")
+    assert hip_libraries.hip_gpus(tmp_path) == [
+        sl.Card("gfx1201", False), sl.Card("gfx1157", True), sl.Card("gfx1036", None),
+        sl.Card("gfx1030", None)]
+    assert hip_libraries.hip_gpu_archs(tmp_path) == ["gfx1201", "gfx1157", "gfx1036",
+                                                     "gfx1030"]
+
+
 def test_a_gpu_question_that_fails_says_why(tmp_path, monkeypatch, capsys):
     _probe_stand_in(tmp_path, monkeypatch,
                     "sys.stderr.write('amdhip64_7.dll did not load: [WinError 126]')\n"

@@ -242,6 +242,67 @@ def test_an_edited_text_is_saved_as_edited_and_sent(open_mode, monkeypatch, kind
     assert second["report_markdown"] == f"{body}\n\n---\n{_FOOTER}\n"
 
 
+def _files():
+    return {p for p in cfg.HOME_DIR.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("kind", ["feedback", "suggestion"])
+def test_an_edited_text_replaces_its_draft_and_privacy_mode_keeps_only_the_edit(
+        open_mode, monkeypatch, kind):
+    from localm import audit
+    monkeypatch.setenv(audit.MODE_ENV_VAR, "privacy")
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        before = _files()
+        first = _post(c, app, {"kind": kind, "text": "my address is 1 Private Lane"}).json()
+        edited = first["report_markdown"].replace("my address is 1 Private Lane", "an idea")
+        r = _post(c, app, {"kind": kind, "text": edited, "edited": True,
+                           "replaces": {"filename": first["filename"],
+                                        "sha256": first["report_sha256"]}})
+        second = r.json()
+        after = _files()
+    assert r.status_code == 200, r.text
+    assert second["replaced"] is True and "replace_error" not in second
+    assert [p.name for p in _saved()] == [second["filename"]]
+    assert [p.name for p in after - before] == [second["filename"]]
+    holding = [str(p) for p in after
+               if "Private Lane" in p.read_text(encoding="utf-8", errors="replace")]
+    assert holding == []
+
+
+@pytest.mark.parametrize("change", ["sha", "kind", "bug", "path"])
+def test_a_draft_that_does_not_match_is_kept_and_the_reason_returned(open_mode, change):
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        first = _post(c, app, {"kind": "feedback", "text": "An idea"}).json()
+        replaces = {"filename": first["filename"], "sha256": first["report_sha256"]}
+        kind = "feedback"
+        if change == "sha":
+            replaces["sha256"] = "0" * 64
+        elif change == "kind":
+            kind = "suggestion"
+        elif change == "bug":
+            bug = bugreport.save_report("# a bug\n").name
+            replaces = {"filename": bug, "sha256": bugreport.report_digest("# a bug\n")}
+        else:
+            replaces["filename"] = "../" + first["filename"]
+        r = _post(c, app, {"kind": kind, "text": "# Better\n\ntext", "edited": True,
+                           "replaces": replaces})
+    data = r.json()
+    assert r.status_code == 200, r.text
+    assert data["replaced"] is False and data["replace_error"]
+    assert first["filename"] in [p.name for p in _saved()]
+
+
+def test_replaces_must_be_an_object(open_mode):
+    app = create_app(_engine())
+    with TestClient(app) as c:
+        r = _post(c, app, {"kind": "feedback", "text": "# x\n\ny", "edited": True,
+                           "replaces": "feedback-1.md"})
+    assert r.status_code == 400
+    assert _saved() == []
+
+
 def test_an_edited_text_without_its_note_gets_it_back(open_mode):
     app = create_app(_engine())
     with TestClient(app) as c:
