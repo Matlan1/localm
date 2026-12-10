@@ -458,7 +458,10 @@ def test_a_gui_confirm_for_a_kept_job_carries_its_reason(monkeypatch):
     from localm.plugins.coder.display import requiring_exact_approval
     pushed: list = []
     fake: Any = SimpleNamespace(allowed_tools=set(), _lock=threading.Lock(), _pending={},
-                                _push=pushed.append, _diff_preview=lambda call: None)
+                                _push=pushed.append, _diff_preview=lambda call: None,
+                                closed=False, agent=SimpleNamespace(stop_pending=False))
+    fake._register_pending = lambda p: sessions.CoderSession._register_pending(fake, p)
+    fake._await_answer = lambda p, own: sessions.CoderSession._await_answer(fake, p, own=own)
     call = SimpleNamespace(name="kill_shell_job", args={"job_id": "job_x"})
     monkeypatch.setattr(sessions, "_confirm_timeout", lambda: 0.01)
     with requiring_exact_approval(True, reason="This stops the kept job job_x."):

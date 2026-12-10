@@ -272,10 +272,144 @@ def _lost_server_error(exc: BaseException, url: str, *,
         "to continue this session.")
 
 
+# Seconds between two checks for Ctrl+C while the main thread waits on the
+# network (see _interruptible_call).
+_INTERRUPT_SLICE_S = 0.5
+
+
+_recording = threading.local()
+_recorder_lock = threading.Lock()
+_recorder_installed = False
+
+
+def _install_socket_recorder() -> None:
+    """Wrap urllib3's ``HTTPConnection._new_conn`` (HTTPS connections use it
+    too) so a socket opened on a thread whose ``_recording.sockets`` is a list
+    is appended to it. No effect on a thread without that list. Idempotent."""
+    global _recorder_installed
+    with _recorder_lock:
+        if _recorder_installed:
+            return
+        from urllib3.connection import HTTPConnection
+        original = HTTPConnection._new_conn
+
+        def _new_conn(self):
+            sock = original(self)
+            sockets = getattr(_recording, "sockets", None)
+            if sockets is not None:
+                sockets.append(sock)
+            return sock
+
+        HTTPConnection._new_conn = _new_conn  # type: ignore[method-assign]
+        _recorder_installed = True
+
+
+def _cut(sockets: list) -> None:
+    """Shut down every socket in *sockets*: the worker's read ends and the
+    server sees the client leave."""
+    import socket
+    for sock in sockets:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.debug("coder: shutting down a left call's socket failed: %r", e)
+
+
+def _interruptible_call(fn: Callable[[], Any]) -> Any:
+    """``fn()``. On the main thread it runs on a worker thread while the main
+    thread waits in ``_INTERRUPT_SLICE_S`` slices, so Ctrl+C (which Windows
+    delivers only between such waits, never inside a blocking socket read)
+    raises KeyboardInterrupt at once. When the wait is left that way, the
+    sockets the call opened are shut down, so the server stops the reply,
+    and a response that still arrives is closed.
+    Returns what *fn* returns, or raises what it raises."""
+    if threading.current_thread() is not threading.main_thread():
+        return fn()
+    _install_socket_recorder()
+    box: dict = {}
+    sockets: list = []
+    done = threading.Event()
+    lock = threading.Lock()
+
+    def run() -> None:
+        _recording.sockets = sockets
+        try:
+            value = fn()
+            with lock:
+                box["value"] = value
+                left = box.get("left", False)
+            if left and hasattr(value, "close"):
+                value.close()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+        finally:
+            _recording.sockets = None
+            done.set()
+
+    threading.Thread(target=run, name="coder-http-call", daemon=True).start()
+    try:
+        while not done.wait(_INTERRUPT_SLICE_S):
+            pass
+    except BaseException:
+        with lock:
+            box["left"] = True
+            value = box.get("value")
+        if value is not None and hasattr(value, "close"):
+            value.close()
+        _cut(sockets)
+        raise
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def _interruptible_lines(resp, lines: Iterator) -> Iterator:
+    """*lines* (read from *resp*), read on a worker thread and handed over
+    through a queue that the main thread waits on in ``_INTERRUPT_SLICE_S``
+    slices, so Ctrl+C ends the wait at once. An exception the reader raises is
+    raised here. When the consumer stops early (Ctrl+C, close), *resp* is
+    closed, which ends the reader and tells the server the reply is no longer
+    read."""
+    import queue
+
+    items: queue.SimpleQueue = queue.SimpleQueue()
+
+    def pump() -> None:
+        try:
+            for line in lines:
+                items.put(("line", line))
+            items.put(("end", None))
+        except BaseException as exc:  # noqa: BLE001
+            items.put(("error", exc))
+
+    threading.Thread(target=pump, name="coder-http-lines", daemon=True).start()
+    finished = False
+    try:
+        while True:
+            try:
+                kind, value = items.get(timeout=_INTERRUPT_SLICE_S)
+            except queue.Empty:
+                continue
+            if kind == "end":
+                finished = True
+                return
+            if kind == "error":
+                finished = True
+                raise value
+            yield value
+    finally:
+        if not finished:
+            resp.close()
+
+
 def _guarded_lines(resp, url: str) -> Iterator:
     """``resp.iter_lines()`` where a connection that breaks mid-reply raises
-    the CoderServerError of :func:`_lost_server_error`."""
+    the CoderServerError of :func:`_lost_server_error`. On the main thread the
+    lines are read through :func:`_interruptible_lines`."""
     lines = iter(resp.iter_lines())
+    if threading.current_thread() is threading.main_thread():
+        lines = _interruptible_lines(resp, lines)
     while True:
         try:
             line = next(lines)
@@ -290,7 +424,8 @@ def _guarded_lines(resp, url: str) -> Iterator:
 
 
 def _post_with_retry(url: str, *, headers: dict, json_body: dict,
-                     timeout: int, stream: bool = False,
+                     timeout: float | tuple[float, Optional[float]],
+                     stream: bool = False,
                      verify=True, retry_503: bool = True,
                      pinned: bool = False) -> requests.Response:
     """POST with retry on 429/5xx. Returns the first non-retryable response.
@@ -310,14 +445,14 @@ def _post_with_retry(url: str, *, headers: dict, json_body: dict,
         try:
             if pinned:
                 from localm import netpolicy
-                resp = netpolicy.pinned_request(
+                resp = _interruptible_call(lambda: netpolicy.pinned_request(
                     "POST", url, headers=headers, json=json_body,
                     timeout=timeout, stream=stream, verify=verify,
-                    allow_redirects=False)
+                    allow_redirects=False))
             else:
-                resp = requests.post(url, headers=headers, json=json_body,
-                                     timeout=timeout, stream=stream,
-                                     verify=verify, allow_redirects=False)
+                resp = _interruptible_call(lambda: requests.post(
+                    url, headers=headers, json=json_body, timeout=timeout,
+                    stream=stream, verify=verify, allow_redirects=False))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:
@@ -491,6 +626,19 @@ class HTTPBackend(BaseLLMBackend):
     def _is_local_server(self, value: bool) -> None:
         self._local_server = bool(value)
         self._identify_armed = False
+
+    def _call_timeout(self):
+        """The ``requests`` timeout of a model call (a chat, a stream, a model
+        load): ``(connect, None)`` for a server on this machine (a loopback
+        address), which is waited on however long its model takes to answer,
+        and the constructor's ``timeout`` seconds (connect, and each read) for
+        a server elsewhere."""
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if is_loopback_host(urlsplit(self._base_url).hostname or ""):
+            return (self._timeout, None)
+        return self._timeout
 
     @property
     def supports_model_override(self) -> bool:
@@ -986,16 +1134,16 @@ class HTTPBackend(BaseLLMBackend):
         url = f"{self._base_url}/models/load?{urlencode({'model': model})}"
         _note_server_entry(url)
         try:
+            headers, timeout = self._headers(), self._call_timeout()
             if self._pinned:
                 from localm import netpolicy
-                resp = netpolicy.pinned_request(
-                    "POST", url, headers=self._headers(),
-                    timeout=self._timeout, verify=self._verify,
-                    allow_redirects=False)
+                resp = _interruptible_call(lambda: netpolicy.pinned_request(
+                    "POST", url, headers=headers, timeout=timeout,
+                    verify=self._verify, allow_redirects=False))
             else:
-                resp = requests.post(url, headers=self._headers(),
-                                     timeout=self._timeout, verify=self._verify,
-                                     allow_redirects=False)
+                resp = _interruptible_call(lambda: requests.post(
+                    url, headers=headers, timeout=timeout, verify=self._verify,
+                    allow_redirects=False))
         except _LOST_SERVER_ERRORS as exc:
             mapped = _lost_server_error(exc, url, mid_reply=False)
             if mapped is None:
@@ -1356,7 +1504,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=False, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             verify=self._verify,
             retry_503=not self._is_local_server,
             pinned=self._pinned,
@@ -1422,7 +1570,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=True, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             stream=True,
             verify=self._verify,
             retry_503=not self._is_local_server,
@@ -1539,7 +1687,7 @@ class HTTPBackend(BaseLLMBackend):
             self._chat_url(),
             headers=self._headers(),
             json_body=self._body(messages, stream=True, **kwargs),
-            timeout=self._timeout,
+            timeout=self._call_timeout(),
             stream=True,
             verify=self._verify,
             retry_503=not self._is_local_server,

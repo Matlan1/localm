@@ -871,6 +871,7 @@ class HFRunner:
         raise RuntimeError(f"Unexpected response from the {self._backend_label} model-loading process: {result!r}")
 
     def chat_stream(self, *, first_chunk_timeout: Optional[float] = None,
+                    chunk_timeout: Optional[float] = None,
                     on_status: Optional[Callable[[str], None]] = None, **kwargs):
         """Yield text tokens. On the caller's ``GeneratorExit`` (a client
         disconnect or a superseding request), requests a cooperative cancel
@@ -882,7 +883,9 @@ class HFRunner:
         generation-stage update the child sends (see the module docstring's
         ``("status", text)`` envelope) - never put on ``req_q``, so it is
         never sent across the process boundary. Keyword-only and popped
-        here, mirroring ``first_chunk_timeout``.
+        here, mirroring ``first_chunk_timeout``. *chunk_timeout* is the wait
+        for each later envelope (None: ``_STREAM_CHUNK_TIMEOUT``); ``math.inf``
+        for either means no limit.
 
         Holds ``_q_lock`` for the whole drive so no concurrent token-count
         RPC can consume this stream's envelopes off the shared response
@@ -891,6 +894,8 @@ class HFRunner:
         non-reentrant Lock is always released on the thread that took it."""
         from localm.debuglog import logger
         first_budget = first_chunk_timeout or FIRST_TOKEN_TIMEOUT_DEFAULT
+        if chunk_timeout is None:
+            chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         with self._stream_turn():
             # Incremented under _q_lock, not before it: two Python-level
@@ -904,7 +909,7 @@ class HFRunner:
             try:
                 while True:
                     deadline = time.monotonic() + (
-                        first_budget if awaiting_first else _STREAM_CHUNK_TIMEOUT)
+                        first_budget if awaiting_first else chunk_timeout)
                     result = None
                     while result is None:
                         if self._shutdown_requested:

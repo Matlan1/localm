@@ -503,20 +503,22 @@ class HFBackend(BaseBackend):
 
     @staticmethod
     def _first_token_timeout_seconds() -> float:
-        """How long to wait for a reply's FIRST token, from config
-        (``hf_first_token_timeout_s``) or the generous built-in default.
-        Mirrors ``GgufBackend._first_token_timeout_seconds`` exactly - see
-        its docstring for why this covers prompt PREFILL, not one token's
-        decode."""
-        from localm.config import load_config
-        raw = load_config().get("hf_first_token_timeout_s")
-        try:
-            return float(raw or FIRST_TOKEN_TIMEOUT_DEFAULT)
-        except (TypeError, ValueError):
-            logger.warning("hf_first_token_timeout_s is set but not a valid "
-                           "number (%r); using the default %.0fs",
-                           raw, FIRST_TOKEN_TIMEOUT_DEFAULT)
-            return FIRST_TOKEN_TIMEOUT_DEFAULT
+        """How long to wait for a reply's FIRST token
+        (``hf_first_token_timeout_s``), as ``GgufBackend`` reads its own:
+        ``math.inf`` for 0 or inside a ``base.no_stall_limits`` block."""
+        from localm.inference.backends.base import stall_limit_seconds
+        return stall_limit_seconds("hf_first_token_timeout_s", FIRST_TOKEN_TIMEOUT_DEFAULT)
+
+    @staticmethod
+    def _token_timeout_seconds() -> float:
+        """The wait for each later token: ``math.inf`` inside a
+        ``base.no_stall_limits`` block, else the runner's fixed ceiling."""
+        import math
+
+        from localm.inference.backends.base import stall_limits_apply
+
+        from ._hf_runner import _STREAM_CHUNK_TIMEOUT
+        return _STREAM_CHUNK_TIMEOUT if stall_limits_apply() else math.inf
 
     @staticmethod
     def _embed_timeout_seconds() -> float:
@@ -714,6 +716,7 @@ class HFBackend(BaseBackend):
         try:
             yield from self._runner.chat_stream(
                 first_chunk_timeout=self._first_token_timeout_seconds(),
+                chunk_timeout=self._token_timeout_seconds(),
                 on_status=on_status,
                 **extra,
                 messages=messages,

@@ -94,6 +94,8 @@ class _SimContext:
         self.recreate_fail = []
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
+        self.stops = []           # the stop check of each decode that had one
+        self.during_decode = None  # entries -> None, called inside each decode
         self.step_delay = 0.0
         self.now = 0.0            # the scheduler's timer
         self.step_cost = 0.0      # timer seconds one decode takes
@@ -146,8 +148,14 @@ class _SimContext:
     def n_batch(self):
         return min(self.cap, 2048)
 
-    def decode(self, entries):
+    def decode(self, entries, stop=None):
         self.calls.append(list(entries))
+        if stop is not None:
+            self.stops.append(stop)
+        if self.during_decode is not None:
+            self.during_decode(entries)
+        if stop is not None and stop():
+            return 2
         self.now += self.step_cost
         if self.step_delay:
             time.sleep(self.step_delay)
@@ -1129,11 +1137,11 @@ class _SlowPromptContext(_SimContext):
         self.threshold = threshold
         self.slow_started = threading.Event()
 
-    def decode(self, entries):
+    def decode(self, entries, stop=None):
         if len(entries) > self.threshold:
             self.slow_started.set()
             time.sleep(self.slow)
-        return super().decode(entries)
+        return super().decode(entries, stop)
 
 
 def test_a_long_prompt_step_keeps_the_running_reply_hearing_progress(made, monkeypatch):
