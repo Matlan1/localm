@@ -506,9 +506,11 @@ def register(app: FastAPI, ctx) -> None:
                         "error": f"The update to {prepared.new} restarts or ends these "
                                  "processes of localm: "
                                  f"{updater_handoff.describe(prepared.processes)}. A server "
-                                 "restarts into the new version by itself; a chat or a command "
-                                 "ends; an MCP server is started again by its client. The "
-                                 "same request again restarts or ends them and updates."}
+                                 "restarts into the new version by itself, and its helpers end with "
+                                 "it and start again (crash watchdog, KoboldCpp, ComfyUI); a chat "
+                                 "or a command ends; an MCP server is started again by its "
+                                 "client. The same request again restarts or ends them and "
+                                 "updates."}
         port = getattr(app.state, "instance_port", None)
         prepared.watch = {"host": _watchdog_probe_host(getattr(app.state, "bind_host", None)),
                           "port": port,
