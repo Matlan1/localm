@@ -68,9 +68,12 @@ def _registry():
     names = ("ggml_backend_dev_count", "ggml_backend_dev_get", "ggml_backend_dev_name",
              "ggml_backend_dev_type", "ggml_backend_dev_buffer_type",
              "ggml_backend_buft_get_max_size")
-    fns = {n: _ggml_sym(handles, n) for n in names}
-    if not all(fns.values()):
-        return None
+    fns = {}
+    for n in names:
+        fn = _ggml_sym(handles, n)
+        if fn is None:
+            return None
+        fns[n] = fn
     fns["ggml_backend_dev_count"].restype = ctypes.c_size_t
     fns["ggml_backend_dev_get"].restype = ctypes.c_void_p
     fns["ggml_backend_dev_get"].argtypes = [ctypes.c_size_t]
@@ -91,15 +94,17 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
 
     Yields a :class:`WeightPieces`. Off Windows, when no llama runtime is loaded
     in this process, or when it has no device registry, yields one with nothing
-    patched. A GPU device is patched
-    only when its buffer type's ``device`` field equals the device handle, its
-    ``iface.get_max_size`` slot is NULL and ``ggml_backend_buft_get_max_size``
-    returns SIZE_MAX, and the patch is kept only when that function then returns
-    *piece_bytes*; any other device is listed in ``skipped`` and left as it was.
-    Every patched slot is restored on exit, also when the block raises.
+    patched. A GPU device is patched only when its buffer type's ``device``
+    field equals the device handle, its ``iface.get_max_size`` slot is NULL and
+    ``ggml_backend_buft_get_max_size`` returns SIZE_MAX, and the patch is kept
+    only when that function then returns *piece_bytes*; any other device is
+    listed in ``skipped`` and left as it was. Every patched slot is restored on
+    exit, also when the block or the patching raises (any exception).
 
-    Allocations made on these buffer types from any thread while the block runs
-    are split too. Never raises from the patching itself.
+    Precondition: no other thread of this process allocates on a GPU buffer type
+    while the block runs (one model load per process at a time). ``pieces``
+    counts successful allocations; a tensor larger than *piece_bytes* gets an
+    allocation of its own size. Never raises from the patching itself.
     """
     from localm.debuglog import logger
     from ._loader import GGML_DEV_TYPE_CPU
@@ -118,61 +123,66 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES):
     patched = []
     keep = []
 
+    def _restore():
+        while patched:
+            st, saved = patched.pop()
+            st.iface.get_max_size, st.iface.alloc_buffer = saved
+
     def _count(alloc):
         def _alloc(buft, size):
-            if size:
+            buf = alloc(buft, size)
+            if size and buf:
                 result.pieces.append(int(size))
-            return alloc(buft, size)
+            return buf
         return _alloc
     max_cb = _GET_MAX_SIZE(lambda _buft: piece_bytes)
     keep.append(max_cb)
     try:
-        for i in range(int(fns["ggml_backend_dev_count"]())):
-            dev = fns["ggml_backend_dev_get"](i)
-            if not dev or fns["ggml_backend_dev_type"](dev) == GGML_DEV_TYPE_CPU:
-                continue
-            name = (fns["ggml_backend_dev_name"](dev) or b"?").decode("utf-8", "replace")
-            buft = fns["ggml_backend_dev_buffer_type"](dev)
-            if not buft:
-                result.skipped.append((name, "no buffer type"))
-                continue
-            st = BufferType.from_address(buft)
-            if st.device != dev:
-                result.skipped.append((name, "buffer type layout not recognised"))
-                continue
-            if st.iface.get_max_size or fns["ggml_backend_buft_get_max_size"](buft) != _SIZE_MAX:
-                result.skipped.append((name, "has a size limit"))
-                continue
-            if not st.iface.alloc_buffer:
-                result.skipped.append((name, "no alloc_buffer"))
-                continue
-            alloc_cb = _ALLOC_BUFFER(_count(_ALLOC_BUFFER(st.iface.alloc_buffer)))
-            keep.append(alloc_cb)
-            saved = (st.iface.get_max_size, st.iface.alloc_buffer)
-            patched.append((st, saved))
-            st.iface.get_max_size = ctypes.cast(max_cb, ctypes.c_void_p).value
-            st.iface.alloc_buffer = ctypes.cast(alloc_cb, ctypes.c_void_p).value
-            if fns["ggml_backend_buft_get_max_size"](buft) != piece_bytes:
-                st.iface.get_max_size, st.iface.alloc_buffer = saved
-                patched.pop()
-                result.skipped.append((name, "size limit did not take"))
-                continue
-            result.devices.append(name)
-    except Exception as e:  # noqa: BLE001 - restore what was patched, load as before
-        logger.info("weight pieces: not applied (%s: %s)", type(e).__name__, e)
-        for st, saved in patched:
-            st.iface.get_max_size, st.iface.alloc_buffer = saved
-        patched.clear()
-        result.devices.clear()
-    for name, reason in result.skipped:
-        logger.info("weight pieces: %s left as one allocation (%s)", name, reason)
-    try:
+        try:
+            for i in range(int(fns["ggml_backend_dev_count"]())):
+                dev = fns["ggml_backend_dev_get"](i)
+                if not dev or fns["ggml_backend_dev_type"](dev) == GGML_DEV_TYPE_CPU:
+                    continue
+                name = (fns["ggml_backend_dev_name"](dev) or b"?").decode("utf-8", "replace")
+                buft = fns["ggml_backend_dev_buffer_type"](dev)
+                if not buft:
+                    result.skipped.append((name, "no buffer type"))
+                    continue
+                st = BufferType.from_address(buft)
+                if st.device != dev:
+                    result.skipped.append((name, "buffer type layout not recognised"))
+                    continue
+                if (st.iface.get_max_size
+                        or fns["ggml_backend_buft_get_max_size"](buft) != _SIZE_MAX):
+                    result.skipped.append((name, "has a size limit"))
+                    continue
+                if not st.iface.alloc_buffer:
+                    result.skipped.append((name, "no alloc_buffer"))
+                    continue
+                alloc_cb = _ALLOC_BUFFER(_count(_ALLOC_BUFFER(st.iface.alloc_buffer)))
+                keep.append(alloc_cb)
+                saved = (st.iface.get_max_size, st.iface.alloc_buffer)
+                patched.append((st, saved))
+                st.iface.get_max_size = ctypes.cast(max_cb, ctypes.c_void_p).value
+                st.iface.alloc_buffer = ctypes.cast(alloc_cb, ctypes.c_void_p).value
+                if fns["ggml_backend_buft_get_max_size"](buft) != piece_bytes:
+                    patched.pop()
+                    st.iface.get_max_size, st.iface.alloc_buffer = saved
+                    result.skipped.append((name, "size limit did not take"))
+                    continue
+                result.devices.append(name)
+        except Exception as e:  # noqa: BLE001 - restore what was patched, load as before
+            logger.info("weight pieces: not applied (%s: %s)", type(e).__name__, e)
+            _restore()
+            result.devices.clear()
+        for name, reason in result.skipped:
+            logger.info("weight pieces: %s left as one allocation (%s)", name, reason)
         yield result
     finally:
-        for st, saved in patched:
-            st.iface.get_max_size, st.iface.alloc_buffer = saved
-        del keep
+        _restore()
         if result.devices:
-            logger.info("weight pieces: %s weights in %d allocation(s) of at most %d MiB "
-                        "(%d MiB in all)", ", ".join(result.devices), len(result.pieces),
-                        piece_bytes >> 20, sum(result.pieces) >> 20)
+            logger.info("weight pieces: %s weights in %d allocation(s) (limit %d MiB each, "
+                        "a larger tensor gets its own; %d MiB in all)",
+                        ", ".join(result.devices), len(result.pieces), piece_bytes >> 20,
+                        sum(result.pieces) >> 20)
+        del keep

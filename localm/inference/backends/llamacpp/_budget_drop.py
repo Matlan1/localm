@@ -23,7 +23,10 @@ class BudgetDropTracker:
     back within *spill_bytes* of ``base_shared``. ``evicted`` is the largest
     growth of shared GPU memory over ``base_shared`` seen while ``dropped``,
     counted only above *spill_bytes*; 0 otherwise. ``base_shared`` is the
-    shared GPU memory at the last rebase that found no drop under way.
+    shared GPU memory at the last rebase that found no drop under way; a rebase
+    during a drop moves it by the change of shared GPU memory since the reading
+    before it, so this process's own change at a context creation is never
+    counted as moved out. ``shared`` is the latest shared GPU memory reading.
     ``budget`` is the latest budget. Every method takes the tracker's lock, so
     readings from a watch thread and checks from the worker's thread never
     interleave. Never raises."""
@@ -34,6 +37,7 @@ class BudgetDropTracker:
         self.base_budget: Optional[int] = None
         self.base_shared: Optional[int] = None
         self.budget: Optional[int] = None
+        self.shared: Optional[int] = None
         self.dropped = False
         self.low = False
         self.evicted = 0
@@ -51,19 +55,26 @@ class BudgetDropTracker:
         """Take *reading* (``(budget, usage)`` bytes, or None) and *shared*
         (bytes, or None) right after a context creation. A budget more than
         *spill_bytes* below ``base_budget`` is a drop, not a new base; while a
-        drop is under way ``base_shared`` and ``evicted`` are kept."""
+        drop is under way ``evicted`` is kept and ``base_shared`` moves by the
+        change of *shared* since the previous reading."""
         with self._lock:
             if reading:
                 self._take_budget(reading[0], self._spill)
             if not self.dropped:
                 self.base_shared = shared
                 self.evicted = 0
+            elif (shared is not None and self.shared is not None
+                  and self.base_shared is not None):
+                self.base_shared += shared - self.shared
+            self.shared = shared
 
     def observe(self, reading: Optional[tuple[int, int]], shared: Optional[int]) -> int:
         """Record a later *reading* and *shared*; returns the bytes newly
         found pushed out by this reading (0 when none or no more than
         before)."""
         with self._lock:
+            if shared is not None:
+                self.shared = shared
             if reading:
                 self._take_budget(reading[0], 0)
             if not self.dropped:

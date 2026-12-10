@@ -102,7 +102,7 @@ def test_an_unbounded_gpu_buffer_type_is_capped_counted_and_restored(win, monkey
     assert res.devices == ["ROCm0"] and res.pieces == [1000, 645] and res.skipped == []
     assert gpu.snapshot() == before
     assert fns["ggml_backend_buft_get_max_size"](gpu.buft) == W._SIZE_MAX
-    assert "ROCm0 weights in 2 allocation(s) of at most 1024 MiB" in caplog.text
+    assert "ROCm0 weights in 2 allocation(s) (limit 1024 MiB each" in caplog.text
 
 
 @pytest.mark.parametrize("dev, reason", [
@@ -147,6 +147,35 @@ def test_the_buffer_type_is_restored_when_the_load_raises(win, monkeypatch):
             assert gpu.snapshot() != before
             raise OSError("load failed")
     assert gpu.snapshot() == before
+
+
+def test_a_failed_allocation_is_not_counted_as_a_piece(win, monkeypatch):
+    gpu = _Device(0x1000, "ROCm0", GPU)
+    gpu._real_alloc = lambda buft, size: 0
+    gpu._alloc = W._ALLOC_BUFFER(gpu._real_alloc)
+    gpu.st.iface.alloc_buffer = ctypes.cast(gpu._alloc, ctypes.c_void_p).value
+    monkeypatch.setattr(W, "_registry", lambda: _registry([gpu]))
+    with W.weight_pieces() as res:
+        assert _alloc_through(gpu, 1000) is None
+    assert res.pieces == []
+
+
+def test_an_interrupt_while_patching_restores_what_was_written(win, monkeypatch):
+    a, b = _Device(0x1000, "ROCm0", GPU), _Device(0x2000, "ROCm1", GPU)
+    before = a.snapshot()
+    fns = _registry([a, b])
+    real_name = fns["ggml_backend_dev_name"]
+
+    def name(h):
+        if h == b.handle:
+            raise KeyboardInterrupt
+        return real_name(h)
+    fns["ggml_backend_dev_name"] = name
+    monkeypatch.setattr(W, "_registry", lambda: fns)
+    with pytest.raises(KeyboardInterrupt):
+        with W.weight_pieces():
+            pass
+    assert a.snapshot() == before
 
 
 def test_two_gpus_are_each_capped(win, monkeypatch):

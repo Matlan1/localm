@@ -9484,11 +9484,15 @@ async def reload_after_eviction(engine, *,
     not reloaded for an eviction again until a clean reply,
     :func:`_clear_eviction_reloads`) and loads it again as before. Logs at
     INFO."""
-    if getattr(engine, "active_requests", 0) > 1:
-        return engine
     refresh = getattr(engine, "refresh_live_context", None)
     if callable(refresh):
         await asyncio.get_running_loop().run_in_executor(None, refresh)
+    if not _budget_held_elsewhere(getattr(engine, "live_context", None)):
+        engine.vram_taken_said = False
+        if not _eviction_reload_due(engine):
+            return engine
+    if getattr(engine, "active_requests", 0) > 1:
+        return engine
     name = next((n for n, e in _engines.items() if e is engine), None)
     if name is None:
         return engine
