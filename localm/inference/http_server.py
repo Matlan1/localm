@@ -9256,7 +9256,9 @@ async def move_experts_for_context(engine, tokens: int, *,
     memory budget (:func:`expert_move_plan`), so the KV cache stays in VRAM.
 
     First reloads *engine* when a context creation pushed its memory out of
-    VRAM (:func:`reload_after_eviction`). Returns the engine that answers
+    VRAM (:func:`reload_after_eviction`). Nothing is moved while another
+    program holds video memory the model needs (:func:`_budget_held_elsewhere`).
+    Returns the engine that answers
     now, holding the request's pin. Sends
     *on_status* ``protocol.moving_experts_status``, with the time the model's
     last load took (:func:`_last_load_seconds`), before such a reload, and
@@ -9284,6 +9286,8 @@ async def move_experts_for_context(engine, tokens: int, *,
     _clear_eviction_reloads(engine)
     _lower_expert_floor(engine, tokens)
     engine = await reload_after_eviction(engine, on_status=on_status)
+    if _budget_held_elsewhere(getattr(engine, "live_context", None)):
+        return engine
     loop = asyncio.get_running_loop()
     plan = await loop.run_in_executor(None, expert_move_plan, engine, tokens)
     if plan is None:
@@ -9411,10 +9415,15 @@ async def reload_after_eviction(engine, *,
     not reloaded for an eviction again until a clean reply,
     :func:`_clear_eviction_reloads`) and loads it again as before. Logs at
     INFO."""
-    if not _eviction_reload_due(engine) or getattr(engine, "active_requests", 0) > 1:
+    if getattr(engine, "active_requests", 0) > 1:
         return engine
+    refresh = getattr(engine, "refresh_live_context", None)
+    if callable(refresh):
+        await asyncio.get_running_loop().run_in_executor(None, refresh)
     name = next((n for n, e in _engines.items() if e is engine), None)
     if name is None:
+        return engine
+    if _vram_taken(engine, name, on_status) or not _eviction_reload_due(engine):
         return engine
     from localm.debuglog import logger as _dbg
     from localm.inference import protocol
@@ -9476,6 +9485,42 @@ async def reload_after_eviction(engine, *,
     answering.eviction_reload_replies = getattr(
         getattr(answering, "_backend", None), "replies_done", 0)
     return answering
+
+
+def _budget_held_elsewhere(live) -> bool:
+    """Whether worker report *live* (``live_context``) says a drop of the
+    model's video memory budget by another program's video memory use is under
+    way: ``budget_dropped``, ``budget_short`` or ``evicted_by``
+    ``"budget_drop"``. Reads state only."""
+    if not isinstance(live, dict):
+        return False
+    return bool(live.get("budget_dropped") or live.get("budget_short")
+                or live.get("evicted_by") == "budget_drop")
+
+
+def _vram_taken(engine, name: str, on_status) -> bool:
+    """Whether a drop of *engine*'s video memory budget by another program's
+    video memory use is under way (:func:`_budget_held_elsewhere`). The model then keeps serving as it is,
+    and Windows moves what it moved out back into VRAM on its own: no reload
+    and no expert move changes its placement. The first time in each such
+    drop that Windows moved memory out (``evicted_by`` ``"budget_drop"``) this
+    is logged at INFO and *on_status* gets ``protocol.vram_taken_status``
+    (``vram_taken_said`` on *engine*, cleared by a call that finds no drop)."""
+    live = getattr(engine, "live_context", None)
+    if not isinstance(live, dict) or not _budget_held_elsewhere(live):
+        engine.vram_taken_said = False
+        return False
+    if live.get("evicted_by") == "budget_drop" and not getattr(engine, "vram_taken_said", False):
+        engine.vram_taken_said = True
+        from localm.debuglog import logger as _dbg
+        from localm.inference import protocol
+        mib = int(live.get("evicted", 0) or 0) // 1024 ** 2
+        _dbg.info("context: another program took video memory '%s' was using; Windows "
+                  "moved %d MiB of it to system RAM, so replies run slower until Windows "
+                  "moves it back; localm keeps serving and does not reload it", name, mib)
+        if on_status is not None:
+            on_status(protocol.vram_taken_status(mib))
+    return True
 
 
 def _without_growing(on_status):

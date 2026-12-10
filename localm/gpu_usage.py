@@ -973,6 +973,8 @@ _VT_RELEASE = 2
 _VT_ENUM_ADAPTERS1 = 12
 _VT_GET_DESC1 = 10
 _VT_QUERY_VIDEO_MEMORY_INFO = 14
+_VT_REGISTER_BUDGET_CHANGE = 16
+_VT_UNREGISTER_BUDGET_CHANGE = 17
 
 
 class _Guid(ctypes.Structure):
@@ -1091,6 +1093,150 @@ def _dxgi_adapters(group: int) -> list[tuple[int, int, int, str]]:
     finally:
         _com_method(factory, _VT_RELEASE)(factory)
     return out
+
+
+
+class BudgetWatch:
+    """Calls *on_change* on its own thread each time Windows signals that this
+    process's video memory budget changed on a hardware adapter
+    (``IDXGIAdapter3::RegisterVideoMemoryBudgetChangeNotificationEvent``, one
+    auto-reset event registered on every hardware adapter). *on_change*
+    takes no arguments; an exception it raises is logged at DEBUG.
+
+    :meth:`start` returns True when the watch runs, False when it cannot
+    register on any adapter (off Windows, or a DXGI failure logged at DEBUG).
+    :meth:`stop` ends the thread, unregisters every adapter and releases the
+    COM objects and the event; it is safe to call more than once. Not
+    thread-safe between start and stop."""
+
+    def __init__(self, on_change, poll_seconds: float = 0.5):
+        self._on_change = on_change
+        self._poll_ms = max(1, int(poll_seconds * 1000))
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._event = None
+        self._factory = None
+        self._adapters: list = []
+
+    def start(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            self._open()
+        except Exception as exc:
+            logger.debug("gpu_usage: video memory budget notifications unavailable: %s", exc)
+            self._close()
+            return False
+        if not self._adapters:
+            self._close()
+            return False
+        self._thread = threading.Thread(target=self._run, name="vram-budget-watch",
+                                        daemon=True)
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        """Stop the watch thread, then unregister and release the DXGI adapters
+        and close the event. When the thread has not ended within 5 s they are
+        left open, logged at DEBUG."""
+        self._stop.set()
+        thread, self._thread = self._thread, None
+        if thread is not None:
+            thread.join(timeout=5)
+            if thread.is_alive():
+                from localm.debuglog import logger
+                logger.debug("gpu_usage: budget watch thread still running after 5 s; its "
+                             "DXGI registrations and event are left open")
+                return
+        self._close()
+
+    def _kernel32(self):
+        if sys.platform != "win32":
+            raise OSError("kernel32 is Windows-only")
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateEventW.restype = ctypes.c_void_p
+        k.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+        k.WaitForSingleObject.restype = ctypes.c_uint32
+        k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+        return k
+
+    def _open(self) -> None:
+        if sys.platform != "win32":
+            raise OSError("DXGI is Windows-only")
+        k = self._kernel32()
+        self._event = k.CreateEventW(None, 0, 0, None)
+        if not self._event:
+            raise OSError(f"CreateEventW failed ({ctypes.get_last_error()})")
+        iid_factory1 = _guid(0x770AAE78, 0xF26F, 0x4DBA,
+                             b"\xa8\x29\x25\x3c\x83\xd1\xb3\x87")
+        iid_adapter3 = _guid(0x645967A4, 0x1392, 0x4310,
+                             b"\xa7\x98\x80\x53\xce\x3e\x93\xfd")
+        factory = ctypes.c_void_p()
+        hr = ctypes.WinDLL("dxgi").CreateDXGIFactory1(ctypes.byref(iid_factory1),
+                                                      ctypes.byref(factory))
+        if hr != 0 or not factory:
+            raise OSError(f"CreateDXGIFactory1 failed (0x{hr & 0xFFFFFFFF:08x})")
+        self._factory = factory
+        enum = _com_method(factory, _VT_ENUM_ADAPTERS1, ctypes.c_uint,
+                           ctypes.POINTER(ctypes.c_void_p))
+        index = 0
+        while True:
+            adapter = ctypes.c_void_p()
+            if enum(factory, index, ctypes.byref(adapter)) != 0 or not adapter:
+                break
+            index += 1
+            try:
+                desc = _DxgiAdapterDesc1()
+                hr = _com_method(adapter, _VT_GET_DESC1, ctypes.POINTER(_DxgiAdapterDesc1))(
+                    adapter, ctypes.byref(desc))
+                if hr != 0 or desc.Flags & _DXGI_ADAPTER_FLAG_SOFTWARE:
+                    continue
+                adapter3 = ctypes.c_void_p()
+                hr = _com_method(adapter, _VT_QUERY_INTERFACE, ctypes.POINTER(_Guid),
+                                 ctypes.POINTER(ctypes.c_void_p))(
+                    adapter, ctypes.byref(iid_adapter3), ctypes.byref(adapter3))
+                if hr != 0 or not adapter3:
+                    continue
+                cookie = ctypes.c_uint32()
+                hr = _com_method(adapter3, _VT_REGISTER_BUDGET_CHANGE, ctypes.c_void_p,
+                                 ctypes.POINTER(ctypes.c_uint32))(
+                    adapter3, self._event, ctypes.byref(cookie))
+                if hr != 0:
+                    _com_method(adapter3, _VT_RELEASE)(adapter3)
+                    logger.debug("gpu_usage: budget notification refused by an adapter "
+                                 "(0x%08x)", hr & 0xFFFFFFFF)
+                    continue
+                self._adapters.append((adapter3, cookie.value))
+            finally:
+                _com_method(adapter, _VT_RELEASE)(adapter)
+
+    def _run(self) -> None:
+        k = self._kernel32()
+        while not self._stop.is_set():
+            if k.WaitForSingleObject(self._event, self._poll_ms) != 0:
+                continue
+            if self._stop.is_set():
+                break
+            try:
+                self._on_change()
+            except Exception as exc:
+                logger.debug("gpu_usage: video memory budget change handler failed: %s", exc)
+
+    def _close(self) -> None:
+        for adapter3, cookie in self._adapters:
+            try:
+                _com_method(adapter3, _VT_UNREGISTER_BUDGET_CHANGE, ctypes.c_uint32)(
+                    adapter3, cookie)
+            finally:
+                _com_method(adapter3, _VT_RELEASE)(adapter3)
+        self._adapters = []
+        if self._factory is not None:
+            _com_method(self._factory, _VT_RELEASE)(self._factory)
+            self._factory = None
+        if self._event:
+            self._kernel32().CloseHandle(self._event)
+            self._event = None
 
 
 # Share of a device's total VRAM an adapter's dedicated video memory may differ
