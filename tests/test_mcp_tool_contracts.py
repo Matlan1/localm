@@ -635,11 +635,11 @@ class TestClientSuppliedStringsAreGuarded:
         pull.assert_called_once_with("nobody/registered", name="m")
         assert "not loaded" in _text(reply)
 
-    def _pull_registers(self, monkeypatch, tmp_path, *, template):
+    def _pull_registers(self, monkeypatch, tmp_path, *, template, tensors=None):
         import localm.model_manager.pull as pull
         from localm.config import update_registry
         from tests.test_gguf_integrity_scan import basic_tensors, write_gguf
-        p = write_gguf(tmp_path / "pm.gguf", basic_tensors(), template=template)
+        p = write_gguf(tmp_path / "pm.gguf", tensors or basic_tensors(), template=template)
 
         def _fake(*a, **k):
             def _add(reg):
@@ -702,6 +702,26 @@ class TestClientSuppliedStringsAreGuarded:
         assert again["isError"] is False, _text(again)
         assert "kept as it is despite" in _text(again)
         assert model_scan.ACK_KEY in load_registry()["pm"]
+
+    def test_pull_model_with_an_incomplete_scan_loads_only_with_keep_anyway(
+            self, all_tools, monkeypatch, tmp_path):
+        from tests.test_gguf_integrity_scan import QWEN_LIKE
+        self._pull_registers(monkeypatch, tmp_path, template=QWEN_LIKE,
+                             tensors=[("w", (32,), 142, bytes(64))])
+        engines = all_tools["_engines"]
+        load = MagicMock(return_value=MagicMock(gpu_placement=None))
+        monkeypatch.setattr(engines, "get_loaded", load)
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm"})
+        assert reply["isError"] is True
+        assert "could not check everything" in _text(reply) and "NOT loaded" in _text(reply)
+        load.assert_not_called()
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm",
+                       "keep_anyway": True})
+        assert reply["isError"] is False, _text(reply)
+        assert "could not check everything" in _text(reply)
+        load.assert_called_once_with("pm")
 
     def test_pull_model_with_a_clean_model_loads(self, all_tools, monkeypatch, tmp_path):
         from localm.config import load_registry

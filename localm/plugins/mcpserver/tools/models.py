@@ -366,8 +366,9 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 "built-in list; any other repo is refused until it is pulled once on "
                 "the host with 'localm pull'. Use list_model_files to pick the "
                 "file/quant. The download is scanned for hidden data and a poisoned "
-                "chat template; a model with findings is registered but not loaded "
-                "unless keep_anyway is true, and the result names the findings."
+                "chat template; a model with findings, or one the scan could not "
+                "fully check, is registered but not loaded unless keep_anyway is true, "
+                "and the result says why."
             ),
             "inputSchema": {
                 "type": "object",
@@ -380,9 +381,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
                              "description": "Load it into the engine after pulling (default true)"},
                     "keep_anyway": {"type": "boolean",
                                     "description": "Keep and load the model as it is even when "
-                                                   "the integrity scan finds a problem; the "
-                                                   "findings are recorded as acknowledged until "
-                                                   "the file changes (default false)"},
+                                                   "the integrity scan finds a problem or cannot "
+                                                   "check everything; findings are recorded as "
+                                                   "acknowledged until the file changes "
+                                                   "(default false)"},
                 },
                 "required": ["repo", "name"],
             },

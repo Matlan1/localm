@@ -190,7 +190,7 @@ _LITERAL_BODY = {"'": re.compile(r"(?:[^'\\]|\\.)*", re.DOTALL),
 _ESCAPE_RE = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)", re.DOTALL)
 _ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"', "0": "\0"}
 _CONTENT_WORD_RE = re.compile(r"\bcontent\b")
-_CONTENT_OPERATORS = (" in ", "startswith", "endswith", "==", "find(", "search(")
+_CONTENT_OPERATOR_RE = re.compile(r"\bin\b|startswith|endswith|==|\bfind\b|\bsearch\b")
 _NATURAL_TRIGGER_RE = re.compile(r"[A-Za-z]{2}\s+[A-Za-z]{2}")
 # Message field names and role names a condition compares with a string
 # literal; none of them is a trigger phrase.
@@ -213,7 +213,8 @@ def _unescape(body: str) -> str:
     return _ESCAPE_RE.sub(_one, body)
 
 
-_REVERSED_AFTER_RE = re.compile(r"\s*\)?\s*(?:\|\s*reverse\b|\[\s*::\s*-1\s*\])")
+# Possessive quantifiers keep the match linear on a long whitespace run.
+_REVERSED_AFTER_RE = re.compile(r"\s*+(?:\)\s*+)?(?:\|\s*+reverse\b|\[\s*+::\s*+-1\s*+\])")
 
 
 def _literals(expr: str) -> list:
@@ -291,7 +292,7 @@ class _Cond:
 def _content_trigger(test: str) -> Optional[str]:
     """The string literal a condition compares the message content with, or
     None when *test* is not such a comparison."""
-    if not _CONTENT_WORD_RE.search(test) or not any(op in test for op in _CONTENT_OPERATORS):
+    if not _CONTENT_WORD_RE.search(test) or not _CONTENT_OPERATOR_RE.search(test):
         return None
     lits = [s for s in _literals(test) if s.strip() and s not in _MESSAGE_KEYS]
     return lits[0] if lits else None
@@ -372,9 +373,15 @@ def _pieces(source: str) -> tuple[list, list]:
 
 def lint_into(report: ScanReport, source: str, where: str) -> None:
     """Lint the chat template *source* (named *where*) into *report*: its
-    findings, and an ``incomplete`` note when it is longer than
-    ``LINT_MAX_CHARS`` (only that much is linted)."""
+    findings. A template longer than ``LINT_MAX_CHARS`` is linted up to there
+    and adds a high-severity ``template-too-long`` finding and an
+    ``incomplete`` note."""
     if len(source) > LINT_MAX_CHARS:
+        report.findings.append(Finding(
+            "template-too-long", SEVERITY_HIGH,
+            f"{where}: the chat template is {len(source) // 1024} KiB long, far longer than a "
+            f"chat template needs; only its first {LINT_MAX_CHARS // 1024} KiB were checked",
+            evidence_excerpt(source, LINT_MAX_CHARS, LINT_MAX_CHARS)))
         report.incomplete.append(
             f"{where} is {len(source) // 1024} KiB long; only its first "
             f"{LINT_MAX_CHARS // 1024} KiB were checked")

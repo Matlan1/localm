@@ -397,9 +397,11 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
     fresh and scans the model now otherwise (``scan_registered``), so it may
     read the file and write the result to the registry. *refusal* names the
     unacknowledged findings, or says the scan failed; *note* says when the model
-    was kept despite acknowledged findings or its scan could not check
-    everything. With *keep_anyway*, unacknowledged findings are acknowledged
-    (``acknowledge``) and reported in *note* instead of refusing. Both None for a model the scan does not cover (not registered,
+    was kept despite acknowledged findings, its scan could not check
+    everything, or it was only partly read. A scan that could not check
+    everything is a refusal unless *keep_anyway*. With *keep_anyway*,
+    unacknowledged findings are acknowledged (``acknowledge``) and reported in
+    *note* instead of refusing. Both None for a model the scan does not cover (not registered,
     no usable path, not a GGUF or template folder) or one with nothing found."""
     try:
         results = scan_registered([name])
@@ -428,8 +430,12 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
                 "--sanitize'; to keep and load it as it is, pull again with keep_anyway "
                 f"true or run 'localm scan {name} --keep-anyway'"), None
     if verdict == VERDICT_INCOMPLETE:
-        return None, "its integrity scan could not check everything: " + "; ".join(
-            rec.get("incomplete") or [])
+        why = "; ".join(rec.get("incomplete") or [])
+        if not keep_anyway:
+            return (f"its integrity scan could not check everything ({why}). Inspect it with "
+                    f"'localm scan {name}' on the host; to load it as it is, pull again with "
+                    "keep_anyway true"), None
+        return None, f"loaded although its integrity scan could not check everything: {why}"
     if verdict == VERDICT_SAMPLED:
         return None, "its integrity scan checked part of the data: " + "; ".join(
             rec.get("sampled") or [])

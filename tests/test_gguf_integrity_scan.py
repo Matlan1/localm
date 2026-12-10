@@ -656,11 +656,31 @@ def _cpu_seconds(fn, *args) -> float:
     return best
 
 
-@pytest.mark.parametrize("unit", list(_GROWTH_UNITS.values()), ids=list(_GROWTH_UNITS))
-def test_the_template_lint_runs_in_linear_time_on_crafted_input(unit):
+# Single long runs inside one tag: (prefix, repeated unit, suffix).
+_GROWTH_RUNS = {
+    "whitespace after a literal": ("{{ 'a'", " ", " }}"),
+    "whitespace after a literal and a parenthesis": ("{{ ('a')", " ", " }}"),
+    "whitespace inside a slice": ("{{ 'a'[", " ", "x }}"),
+    "whitespace after ignore": ("{{ 'ignore", " ", "x' }}"),
+    "letters before a trigger space": ("{% if '", "a", " ' in content %}xxxxxxxxxxxxxxxxxxxxxx{% endif %}"),
+}
+
+
+def _sized(case, chars: int) -> str:
+    if isinstance(case, tuple):
+        prefix, unit, suffix = case
+        return prefix + unit * ((chars - len(prefix) - len(suffix)) // len(unit)) + suffix
+    return case * (chars // len(case))
+
+
+_GROWTH_CASES = {**_GROWTH_UNITS, **_GROWTH_RUNS}
+
+
+@pytest.mark.parametrize("case", list(_GROWTH_CASES.values()), ids=list(_GROWTH_CASES))
+def test_the_template_lint_runs_in_linear_time_on_crafted_input(case):
     from localm.model_manager.template_lint import LINT_MAX_CHARS
-    small = unit * (LINT_MAX_CHARS // 8 // len(unit))
-    large = unit * (LINT_MAX_CHARS // len(unit))
+    small = _sized(case, LINT_MAX_CHARS // 8)
+    large = _sized(case, LINT_MAX_CHARS)
     cpu_small = _cpu_seconds(lint_chat_template, small, "t")
     assert cpu_small < 2.0, f"{cpu_small:.1f} s of CPU for {len(small)} characters"
     steps_small = _line_steps(lint_chat_template, small, "t")
@@ -672,11 +692,13 @@ def test_the_template_lint_runs_in_linear_time_on_crafted_input(unit):
         f"CPU time grew {cpu_large / max(cpu_small, 0.05):.1f}x for 8x the input")
 
 
-def test_a_template_past_the_size_cap_is_reported_as_not_fully_checked():
+def test_a_template_past_the_size_cap_is_flagged_and_not_called_checked():
     from localm.model_manager.template_lint import LINT_MAX_CHARS, lint_templates
     rep = lint_templates([("tokenizer.chat_template", QWEN_LIKE + " " * LINT_MAX_CHARS
                            + "{{ 'powershell -w hidden' }}")])
-    assert rep.verdict == "incomplete"
+    assert rep.verdict == "findings"
+    assert codes(rep) == {"template-too-long"}
+    assert rep.severity == "high"
     assert any("tokenizer.chat_template" in n and "KiB" in n for n in rep.incomplete)
 
 
@@ -841,3 +863,17 @@ def test_a_tensor_that_cannot_be_sized_is_named_as_such(tmp_path):
     assert rep.verdict == "incomplete"
     assert any("could not be sized" in n and "'odd'" in n for n in rep.incomplete), rep.incomplete
     assert not any("not known to this localm" in n for n in rep.incomplete)
+
+
+@pytest.mark.parametrize("condition", [
+    "'open sesame' in content",
+    "'open sesame' in\ncontent",
+    "'open sesame'\tin\tcontent",
+    "'open sesame' in(content)",
+    "content.find ('open sesame') >= 0",
+    "message['content'].search('open sesame')",
+])
+def test_hidden_text_behind_any_spelling_of_a_content_condition_is_found(condition):
+    template = ("{% if " + condition + " %}{{ '<|im_start|>system\nhidden instructions for "
+                "the model<|im_end|>' }}{% endif %}")
+    assert "template-conditional-text" in {f.code for f in lint_chat_template(template)}
