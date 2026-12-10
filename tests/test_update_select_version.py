@@ -184,8 +184,8 @@ def test_downgrade_backup_covers_keys_sessions_jobs_and_rag(env):
 
 def _owner_only(path: Path) -> bool:
     if sys.platform == "win32":
-        from tests._win_acl import only_token_user
-        return only_token_user(path)
+        from tests._win_acl import owner_only
+        return owner_only(path)
     import stat
     return stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
 
@@ -260,12 +260,33 @@ def test_is_owner_only_tells_a_limited_file_from_an_open_one(tmp_path):
     limited.write_text("{}", encoding="utf-8")
     open_.write_text("{}", encoding="utf-8")
     assert storekit.restrict_file_perms(limited) is True
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        _icacls(open_, "/grant", "*S-1-1-0:R")
+    else:
         import os
         os.chmod(open_, 0o644)
     assert storekit.is_owner_only(limited) is True
     assert storekit.is_owner_only(open_) is False
     assert storekit.is_owner_only(tmp_path / "missing.json") is None
+
+
+def _icacls(path, *args):
+    import subprocess
+    subprocess.run(["icacls", str(path), *args], check=True, capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
+def test_is_owner_only_accepts_system_administrators_and_owner_rights(tmp_path):
+    """The entries Python's mkdir(mode=0o700) gives a folder (SYSTEM,
+    Administrators, OWNER RIGHTS), as explicit entries beside the user's own,
+    still count as limited to the owner."""
+    from localm import storekit
+    f = tmp_path / "limited.json"
+    f.write_text("{}", encoding="utf-8")
+    assert storekit.restrict_file_perms(f) is True
+    _icacls(f, "/grant", "*S-1-5-18:F", "*S-1-5-32-544:F", "*S-1-3-4:F")
+    assert storekit.is_owner_only(f) is True
 
 
 # ------------------------- a selected install ------------------------------

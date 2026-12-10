@@ -408,9 +408,9 @@ def test_a_ca_copied_into_a_new_home_is_used(tmp_path):
     assert tls.ca_cert_path(new).read_bytes() == tls.ca_cert_path(src).read_bytes()
     _verify_chain(_load(cert_path), _load(tls.ca_cert_path(src)))
     if sys.platform == "win32":
-        from tests._win_acl import aces, only_token_user
+        from tests._win_acl import aces, owner_only
         for p in (tls.ca_cert_path(new), tls._ca_key_path(new), tls.tls_dir(new)):
-            assert only_token_user(p), (p.name, aces(p))
+            assert owner_only(p), (p.name, aces(p))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
@@ -421,7 +421,7 @@ def test_a_home_left_with_empty_acls_is_repaired_on_the_next_start(tmp_path):
     import shutil
     import subprocess
     from localm.storekit import current_user_sid
-    from tests._win_acl import aces, only_token_user
+    from tests._win_acl import OTHERS_ALLOWED, aces, owner_only
     src = tmp_path / "old"
     tls.ensure_cert(src)
     home = tmp_path / "home"
@@ -431,6 +431,9 @@ def test_a_home_left_with_empty_acls_is_repaired_on_the_next_start(tmp_path):
         shutil.copyfile(p, d / p.name)
     subprocess.run(["icacls", str(d), "/inheritance:r", "/grant:r", f"*{current_user_sid()}:F"],
                    check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+    for p in (d, d / "ca.crt", d / "ca.key"):
+        subprocess.run(["icacls", str(p), "/remove:g", *(f"*{s}" for s in OTHERS_ALLOWED)],
+                       check=True, capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
     with pytest.raises(PermissionError):
         (d / "ca.key").read_bytes()
     assert aces(d / "ca.key") == []
@@ -440,7 +443,7 @@ def test_a_home_left_with_empty_acls_is_repaired_on_the_next_start(tmp_path):
     assert tls.ca_cert_path(home).read_bytes() == tls.ca_cert_path(src).read_bytes()
     _verify_chain(_load(cert_path), _load(tls.ca_cert_path(src)))
     for p in (tls.ca_cert_path(home), tls._ca_key_path(home)):
-        assert only_token_user(p), (p.name, aces(p))
+        assert owner_only(p), (p.name, aces(p))
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
@@ -449,7 +452,7 @@ def test_dir_lock_down_keeps_contents_readable_by_the_owner(tmp_path):
     what is inside: files already there and files copied in later."""
     import shutil
     from localm.storekit import restrict_file_perms
-    from tests._win_acl import aces, only_token_user
+    from tests._win_acl import aces, owner_only
     d = tmp_path / "locked"
     d.mkdir()
     (d / "sub").mkdir()
@@ -464,7 +467,7 @@ def test_dir_lock_down_keeps_contents_readable_by_the_owner(tmp_path):
     assert (d / "sub" / "deep.txt").read_text(encoding="utf-8") == "b"
     assert (d / "after.txt").read_text(encoding="utf-8") == "c"
     for p in (d, d / "sub", d / "before.txt", d / "sub" / "deep.txt", d / "after.txt"):
-        assert only_token_user(p), (p.name, aces(p))
+        assert owner_only(p), (p.name, aces(p))
 
 
 # ------------------------------------------------------------------ #

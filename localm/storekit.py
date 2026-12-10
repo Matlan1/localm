@@ -289,14 +289,14 @@ def filesystem_name(path: Path) -> Optional[str]:
         return None
 
 
-_ADMIN_SIDS = ("S-1-5-18", "S-1-5-32-544")
+_OTHERS_ALLOWED_SIDS = ("S-1-5-18", "S-1-5-32-544", "S-1-3-4")
 
 
 def is_owner_only(path: Path) -> Optional[bool]:
     """Whether *path* is limited to the current user the way
     :func:`restrict_file_perms` leaves it: on POSIX no group or other mode
     bits; on Windows every allow entry of its ACL names the process token's
-    user, SYSTEM or Administrators. False for an ACL that lets anyone else in,
+    user, SYSTEM, Administrators or OWNER RIGHTS (the object's owner). False for an ACL that lets anyone else in,
     a NULL DACL, or a volume that keeps no permissions (no
     FILE_PERSISTENT_ACLS, as on FAT or exFAT). None when it cannot be read."""
     try:
@@ -363,7 +363,7 @@ def _windows_owner_only(path: Path) -> Optional[bool]:
                 sid = text.value or ""
             finally:
                 kernel32.LocalFree(text)
-            if sid != user and sid not in _ADMIN_SIDS:
+            if sid != user and sid not in _OTHERS_ALLOWED_SIDS:
                 return False
         return True
     finally:
