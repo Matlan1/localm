@@ -96,16 +96,18 @@ def _take_import_summary() -> "str | None":
 
 
 def _import_status(text: str, *, log: bool = True, done: int = 0, total: int = 0,
-                   rate: "float | None" = None, summary: bool = False) -> None:
+                   rate: "float | None" = None, summary: bool = False,
+                   one_line: bool = False) -> None:
     """Say what a folder import is doing: a console line (unless *log* is False)
     and, in GUI mode, an ``import`` progress frame carrying *text* as its detail
     so the page and the Activity list show it. *summary* marks *text* as the
-    import's closing summary, which ``_take_import_summary`` returns."""
+    import's closing summary, which ``_take_import_summary`` returns.
+    *summary* and *one_line* print the line unwrapped, whatever the console width."""
     global _IMPORT_SUMMARY
     if summary:
         _IMPORT_SUMMARY = text
     if log:
-        console.print(text, markup=False, highlight=False, style="dim")
+        console.print(text, markup=False, highlight=False, style="dim", soft_wrap=summary or one_line)
     if os.environ.get("LOCALM_PROGRESS_JSON") == "1":
         _emit_progress(done, total, phase="import", detail=text, rate=rate,
                        zero_is_unknown=True)

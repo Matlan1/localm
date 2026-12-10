@@ -118,6 +118,7 @@ class TestGuiJobChannel:
             "LOCALM_HOME": str(tmp_path / "jobhome"),
             "PYTHONPATH": str(_REPO),
             "PYTHONIOENCODING": "utf-8",
+            "COLUMNS": "80",
         }
         job = gj.JobManager().start_cli(
             "pull", ["pull", "--", str(folder)], extra_env=env)

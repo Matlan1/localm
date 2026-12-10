@@ -571,10 +571,10 @@ def _close_gui_job(flagged: int) -> None:
     note = (f"{flagged} with scan findings (see the Models page)" if flagged else "")
     summary = _shared._take_import_summary()
     if summary:
-        _shared._import_status(f"{summary}, {note}" if note else summary)
+        _shared._import_status(f"{summary}, {note}" if note else summary, one_line=True)
     elif flagged:
         console.print(f"{flagged} model(s) with scan findings (see the Models page)",
-                      markup=False, highlight=False)
+                      markup=False, highlight=False, soft_wrap=True)
 
 
 def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) -> bool:
@@ -671,9 +671,9 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
                           "reviewed one")
         if can_keep and gui:
             console.print("      remove the model:      on the Models page, click Remove on "
-                          "the model's card")
+                          "the model's card", soft_wrap=True)
             console.print("      keep it as it is:      on the Models page, click the flag on "
-                          "the model's card and choose Keep anyway")
+                          "the model's card and choose Keep anyway", soft_wrap=True)
         elif can_keep:
             console.print(f"      remove the model:      localm rm {label}")
             console.print(f"      keep it as it is:      localm scan {label} --keep-anyway")
