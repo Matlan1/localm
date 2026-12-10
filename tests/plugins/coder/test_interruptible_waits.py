@@ -136,3 +136,46 @@ def test_a_stream_that_breaks_still_maps_to_a_lost_server_error():
     assert next(lines) == b"data: a"
     with pytest.raises(http_mod.CoderServerLostError, match="stopped answering"):
         next(lines)
+
+
+def test_ctrl_c_during_a_loopback_call_tells_the_server_the_client_left():
+    import _thread
+    import signal
+    import socket
+
+    import requests
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    left = threading.Event()
+
+    def serve() -> None:
+        conn, _ = listener.accept()
+        conn.settimeout(30)
+        try:
+            while conn.recv(4096):
+                pass
+            left.set()
+        except TimeoutError:
+            pass
+        except OSError:
+            left.set()
+        finally:
+            conn.close()
+            listener.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    previous = signal.signal(signal.SIGINT, signal.default_int_handler)
+    timer = threading.Timer(0.5, _thread.interrupt_main)
+    try:
+        timer.start()
+        with pytest.raises(KeyboardInterrupt):
+            http_mod._interruptible_call(lambda: requests.post(
+                f"http://127.0.0.1:{port}/v1/chat/completions", json={"x": 1},
+                timeout=(5, None)))
+    finally:
+        timer.cancel()
+        signal.signal(signal.SIGINT, previous)
+    assert left.wait(10), "the server never saw the client leave"

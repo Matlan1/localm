@@ -586,6 +586,69 @@ def test_the_loop_waits_for_a_running_coder_task_when_stdin_ends(tmp_path, no_pr
     assert any('"id": 9' in line for line in lines)
 
 
+def _stoppable_engine_factory(entered, stopped, release):
+    """The scripted stub engine, whose reply waits until the coder's stop
+    check says stop (then sets *stopped*) or *release* is set."""
+    from localm.inference.backends.base import stream_stop_requested
+    base = _scripted_engine_factory(["done"])
+
+    def factory(model_name):
+        engine = base(model_name)
+
+        def chat_stream(messages, **kw):
+            def pieces():
+                entered.set()
+                while not release.is_set():
+                    if stream_stop_requested():
+                        stopped.set()
+                        return
+                    time.sleep(0.02)
+                yield "done"
+            return pieces()
+
+        engine.chat_stream.side_effect = chat_stream
+        return engine
+
+    factory.loads = base.loads
+    return factory
+
+
+def test_a_loop_that_fails_cancels_the_running_coder_task(tmp_path, no_project_scan):
+    entered, stopped, release = threading.Event(), threading.Event(), threading.Event()
+    server, _ = _coder_server(_stoppable_engine_factory(entered, stopped, release))
+    call = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "tools/call",
+                       "params": {"name": "run_coder_task",
+                                  "arguments": {"task": "t", "cwd": str(_project(tmp_path))}}})
+    ping = json.dumps({"jsonrpc": "2.0", "id": 10, "method": "ping"})
+
+    class _Out:
+        def write(self, text):
+            if '"id": 10' in text:
+                raise OSError("the protocol stream broke")
+
+        def flush(self):
+            pass
+
+    returned, raised = threading.Event(), []
+
+    def run():
+        try:
+            server.run_stdio(_Script([(None, call + "\n"), (entered, ping + "\n")],
+                                     threading.Event()), _Out())
+        except OSError as e:
+            raised.append(e)
+        returned.set()
+
+    threading.Thread(target=run, daemon=True).start()
+    try:
+        assert entered.wait(10)
+        assert returned.wait(20), "the loop waited for a coder task nothing cancelled"
+        assert stopped.is_set()
+        assert raised and "protocol stream broke" in str(raised[0])
+    finally:
+        release.set()
+
+
 def test_a_run_that_ended_before_its_cancel_was_seen_keeps_its_result():
     from localm.plugins.coder.runner import _wait_for_worker
     worker = threading.Thread(target=lambda: None)

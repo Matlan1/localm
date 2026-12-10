@@ -1497,9 +1497,10 @@ class MCPStdioServer:
         return True
 
     def _client_closed(self) -> None:
-        """The client closed stdin (or it could not be read): cancel every call
-        being handled and every call handled after this. Called on the stdin
-        reader thread."""
+        """The client closed stdin (or it could not be read), or the loop
+        ended: cancel every call being handled and every call handled after
+        this. Called on the stdin reader thread, and by :meth:`run_stdio` on
+        its way out."""
         with self._inflight_lock:
             self._client_gone = True
             for cancel in self._inflight.values():
@@ -1515,7 +1516,9 @@ class MCPStdioServer:
         on the calling thread. The end of *stdin* (the client is gone) cancels
         every call being handled and every call still queued, which are then
         answered; the loop returns once the calls on threads of their own have
-        ended. An error reading *stdin* is raised here, after the same cancel."""
+        ended. An error reading *stdin* is raised here, after the same cancel.
+        A loop left any other way (an error, KeyboardInterrupt) cancels the
+        calls still running the same way before it waits for them."""
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         self._out = stdout
@@ -1556,6 +1559,7 @@ class MCPStdioServer:
         try:
             self._dispatch(inbox, own_threads)
         finally:
+            self._client_closed()
             for thread in own_threads:
                 thread.join()
             self._dispatch_thread = None

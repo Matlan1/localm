@@ -276,28 +276,88 @@ def _lost_server_error(exc: BaseException, url: str, *,
 _INTERRUPT_SLICE_S = 0.5
 
 
+_recording = threading.local()
+_recorder_lock = threading.Lock()
+_recorder_installed = False
+
+
+def _install_socket_recorder() -> None:
+    """Wrap urllib3's ``HTTPConnection._new_conn`` (HTTPS connections use it
+    too) so a socket opened on a thread whose ``_recording.sockets`` is a list
+    is appended to it. No effect on a thread without that list. Idempotent."""
+    global _recorder_installed
+    with _recorder_lock:
+        if _recorder_installed:
+            return
+        from urllib3.connection import HTTPConnection
+        original = HTTPConnection._new_conn
+
+        def _new_conn(self):
+            sock = original(self)
+            sockets = getattr(_recording, "sockets", None)
+            if sockets is not None:
+                sockets.append(sock)
+            return sock
+
+        HTTPConnection._new_conn = _new_conn  # type: ignore[method-assign]
+        _recorder_installed = True
+
+
+def _cut(sockets: list) -> None:
+    """Shut down every socket in *sockets*: the worker's read ends and the
+    server sees the client leave."""
+    import socket
+    for sock in sockets:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.debug("coder: shutting down a left call's socket failed: %r", e)
+
+
 def _interruptible_call(fn: Callable[[], Any]) -> Any:
     """``fn()``. On the main thread it runs on a worker thread while the main
     thread waits in ``_INTERRUPT_SLICE_S`` slices, so Ctrl+C (which Windows
     delivers only between such waits, never inside a blocking socket read)
-    raises KeyboardInterrupt at once; the worker then finishes on its own.
+    raises KeyboardInterrupt at once. When the wait is left that way, the
+    sockets the call opened are shut down, so the server stops the reply,
+    and a response that still arrives is closed.
     Returns what *fn* returns, or raises what it raises."""
     if threading.current_thread() is not threading.main_thread():
         return fn()
+    _install_socket_recorder()
     box: dict = {}
+    sockets: list = []
     done = threading.Event()
+    lock = threading.Lock()
 
     def run() -> None:
+        _recording.sockets = sockets
         try:
-            box["value"] = fn()
+            value = fn()
+            with lock:
+                box["value"] = value
+                left = box.get("left", False)
+            if left and hasattr(value, "close"):
+                value.close()
         except BaseException as exc:  # noqa: BLE001
             box["error"] = exc
         finally:
+            _recording.sockets = None
             done.set()
 
     threading.Thread(target=run, name="coder-http-call", daemon=True).start()
-    while not done.wait(_INTERRUPT_SLICE_S):
-        pass
+    try:
+        while not done.wait(_INTERRUPT_SLICE_S):
+            pass
+    except BaseException:
+        with lock:
+            box["left"] = True
+            value = box.get("value")
+        if value is not None and hasattr(value, "close"):
+            value.close()
+        _cut(sockets)
+        raise
     if "error" in box:
         raise box["error"]
     return box["value"]

@@ -186,3 +186,33 @@ def test_only_an_owner_coder_request_drops_the_limits(monkeypatch, headers, owne
     app.add_middleware(CoderRequestMiddleware)
     reply = TestClient(app).get("/probe", headers=headers)
     assert reply.json() == {"limits": expected}
+
+
+@pytest.mark.parametrize("url,limited,expect", [
+    ("http://127.0.0.1:9/v1", True, (None, 300)),
+    ("http://127.0.0.1:9/v1", False, ("coder", (300, None))),
+    ("http://192.0.2.10:9/v1", False, ("coder", 300)),
+])
+def test_a_peer_engine_call_with_no_stall_limits_is_a_coder_call(monkeypatch, url,
+                                                                 limited, expect):
+    import contextlib
+
+    import requests
+
+    from localm.inference.http_engine import HttpEngine
+
+    class _Sent(Exception):
+        pass
+
+    sent: list = []
+
+    def post(_url, **kw):
+        sent.append((kw["headers"].get("X-Client-Id"), kw["timeout"]))
+        raise _Sent()
+
+    monkeypatch.setattr(requests, "post", post)
+    engine = HttpEngine(url, token="t", model="m")
+    with contextlib.nullcontext() if limited else no_stall_limits():
+        with pytest.raises(_Sent):
+            next(iter(engine.chat_stream([{"role": "user", "content": "hi"}])))
+    assert sent == [expect]
