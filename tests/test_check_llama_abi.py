@@ -1232,6 +1232,7 @@ def offline_main(monkeypatch):
     monkeypatch.setattr(abichk, "_check", lambda *a: 0)
     monkeypatch.setattr(abichk, "_check_enum", lambda *a: 0)
     monkeypatch.setattr(abichk, "_check_bound_functions", lambda *a: 0)
+    monkeypatch.setattr(abichk, "_check_buffer_type_layout", lambda args: 0)
     fetched = []
 
     def run(argv, headers):
@@ -1497,6 +1498,7 @@ def offline_functions(monkeypatch):
                         lambda text, label, seen: seen.update(abichk.MTMD_SPEECH_REFS) or 0)
     monkeypatch.setattr(abichk, "bound_functions",
                         lambda root: _bound(llama_model_free=True, llama_vocab_bos=False))
+    monkeypatch.setattr(abichk, "_check_buffer_type_layout", lambda args: 0)
     fetched = []
 
     def run(argv, headers):
@@ -1651,3 +1653,57 @@ def test_the_context_type_values_are_checked(capsys):
     assert abichk._check_enum(binding, header % 1, []) == 0
     assert abichk._check_enum(binding, header % 2, []) == 1
     assert "LLAMA_CONTEXT_TYPE_MTP" in capsys.readouterr().out
+
+
+_GGML_IMPL = """
+    struct ggml_backend_buffer_type_i {
+        const char *          (*get_name)      (ggml_backend_buffer_type_t buft);
+        // allocate a buffer of this type
+        ggml_backend_buffer_t (*alloc_buffer)  (ggml_backend_buffer_type_t buft, size_t size);
+        ggml_backend_buffer_t (*alloc_buffer_n)(ggml_backend_buffer_type_t buft, struct ggml_tensor ** tensors, int n_tensors);
+        size_t                (*get_alignment) (ggml_backend_buffer_type_t buft);
+        size_t                (*get_max_size)  (ggml_backend_buffer_type_t buft);
+        size_t                (*get_alloc_size)(ggml_backend_buffer_type_t buft, const struct ggml_tensor * tensor);
+        size_t                (*get_alloc_size_n)(ggml_backend_buffer_type_t buft, struct ggml_tensor ** tensors, int n_tensors);
+        bool                  (*is_host)       (ggml_backend_buffer_type_t buft);
+    };
+
+    struct ggml_backend_buffer_type {
+        struct ggml_backend_buffer_type_i  iface;
+        ggml_backend_dev_t device;
+        void * context;
+    };
+"""
+
+
+def test_the_buffer_type_layout_matches_the_upstream_structs():
+    assert abichk.check_buffer_type(_GGML_IMPL, "fixture") == 0
+
+
+@pytest.mark.parametrize("old, new", [
+    ("(*get_max_size)  (", "(*get_max_bytes) ("),
+    ("    ggml_backend_dev_t device;", "    int flags;\n    ggml_backend_dev_t device;"),
+    ("        bool                  (*is_host)       (ggml_backend_buffer_type_t buft);\n",
+     ""),
+])
+def test_a_moved_renamed_or_dropped_buffer_type_field_fails(old, new, capsys):
+    changed = _GGML_IMPL.replace(old, new)
+    assert changed != _GGML_IMPL
+    assert abichk.check_buffer_type(changed, "fixture") == 1
+    assert "FAIL struct ggml_backend_buffer_type" in capsys.readouterr().out
+
+
+def test_the_buffer_type_layout_is_checked_at_the_pin_and_the_ref(monkeypatch):
+    from types import SimpleNamespace
+    fetched = []
+    monkeypatch.setattr(abichk, "_fetch_ggml_impl_header",
+                        lambda ref: fetched.append(ref) or _GGML_IMPL)
+    monkeypatch.setattr(abichk, "_resolve_ref", lambda ref: ref)
+    assert abichk._check_buffer_type_layout(SimpleNamespace(header=None, ref="b99999")) == 0
+    assert fetched == [_pin(), "b99999"]
+    fetched.clear()
+    monkeypatch.setattr(abichk, "_fetch_ggml_impl_header",
+                        lambda ref: fetched.append(ref) or _GGML_IMPL.replace(
+                            "void * context;", "void * context; int extra;"))
+    assert abichk._check_buffer_type_layout(SimpleNamespace(header=None, ref=None)) == 1
+    assert fetched == [_pin()]

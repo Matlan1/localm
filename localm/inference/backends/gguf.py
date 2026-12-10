@@ -1612,6 +1612,28 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                    or (vram_margins.recall(self.model_path, gpu) or 0) >= margin)
         return True
 
+    def refresh_live_context(self) -> Optional[dict]:
+        """On Windows, for a load with layers on the GPU: ask the worker for
+        its ``live_context`` now, so a fall of the video memory budget between
+        replies is seen before the next one, and keep it as ``live_context``.
+        Returns ``live_context``. A worker busy with a reply, or a failed
+        request (logged at DEBUG), leaves it as last reported."""
+        import sys
+        runner = getattr(self, "_runner", None)
+        if (sys.platform != "win32" or runner is None
+                or not int(getattr(self, "n_gpu_layers", 0) or 0)):
+            return self.live_context
+        try:
+            context = runner.live_context()
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf: live context not refreshed (%s)", type(exc).__name__)
+            return self.live_context
+        if isinstance(context, dict):
+            self.live_context = context
+            self._keep_vram_margin(context)
+        return self.live_context
+
     def _keep_vram_margin(self, context: Optional[dict]) -> None:
         """Raise the margin (:meth:`_raise_vram_margin`) to *context*'s
         ``vram_margin`` (a worker's live_context)."""
@@ -1631,9 +1653,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         video memory budget (``vram_budget`` less ``vram_usage``) than one grow
         step of KV cache (``ctx_grow`` tokens at ``kv_per_token``), learned as
         ``vram_margins.DEATH_AFTER_GROW``. The margin is that room, at least 0,
-        plus ``VRAM_MARGIN_STEP_BYTES``. A raise is logged at WARNING; any other
-        death before the first token learns nothing and is logged at INFO with
-        its exit reason."""
+        plus ``VRAM_MARGIN_STEP_BYTES``. Nothing is learned when the last
+        ``live_context`` shows a fall of the video memory budget pending
+        (``budget_dropped``, ``budget_short`` or ``evicted_by``), logged at
+        INFO. A raise is logged at WARNING; any other death before the first
+        token learns nothing and is logged at INFO with its exit reason."""
         if not getattr(failure, "before_reply", False):
             return
         from localm.debuglog import logger as _dbg
@@ -1658,6 +1682,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                   and isinstance(per, int) and isinstance(step, int)):
             _dbg.info("gguf: the model process died before a reply (exit %s) with no sign of a "
                       "video memory fault; no margin is learned from it", exit_reason or "unknown")
+            return
+        if live.get("budget_dropped") or live.get("budget_short") or live.get("evicted_by"):
+            _dbg.info("gguf: the model process died before a reply (exit %s, a %s) while "
+                      "another program held video memory (the Windows video memory budget "
+                      "had fallen); no margin is learned from it", exit_reason or "unknown",
+                      source)
             return
         from localm.inference.backends.llamacpp._sizing import (
             VRAM_MARGIN_BYTES, VRAM_MARGIN_STEP_BYTES)
