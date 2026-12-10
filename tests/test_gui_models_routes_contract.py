@@ -456,7 +456,7 @@ class TestModelsList:
     def test_shape_rows_and_missing_markers(self, harness):
         with TestClient(harness.app) as c:
             data = c.get("/api/models").json()
-        assert set(data) == {"models", "active"}
+        assert set(data) == {"models", "active", "show_scan_marks"}
         assert data["active"] == "m-a"
         rows = {row["name"]: row for row in data["models"]}
         assert list(rows) == ["m-a", "m-b"]

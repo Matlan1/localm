@@ -1920,6 +1920,12 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
   border: 1px solid var(--border);
   color: var(--text-dim);
 }
+/* The quiet model-scan mark: a small dim icon, noticeable only when looked for
+   (its tooltip carries the state). Findings use the .job-state pills instead. */
+.scan-mark { display: inline-flex; align-items: center; vertical-align: middle;
+  color: var(--text-dim); opacity: 0.45; cursor: help; }
+.scan-mark svg { width: 13px; height: 13px; }
+.scan-mark:hover { opacity: 0.9; }
 .job-state.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
 /* Run-status pills (a job's last_status, or a result row's status). Backgrounds are
    color-mixed from the theme tokens so both themes follow the palette (no raw hex). */

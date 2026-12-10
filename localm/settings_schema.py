@@ -859,6 +859,12 @@ CORE_FIELDS: list = [
                  "Ask for confirmation before `localm rm` deletes a model's "
                  "files on disk. The Remove button on the Models page always asks.",
                  group="Models", tier=Tier.CONFIG_WRITE),
+    SettingField("models_show_scan_marks", Widget.TOGGLE,
+                 "Show model scan marks",
+                 "Show small dim scan icons on models in the Models list (not scanned, partly "
+                 "checked, kept as is, clean). Off hides them; unsafe file, check file and "
+                 "incomplete scan always show.",
+                 group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("autoprune_missing_models", Widget.TOGGLE,
                  "Auto-remove entries for missing files",
                  "When a model file in the models folder has gone, delete its "
