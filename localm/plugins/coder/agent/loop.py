@@ -2308,7 +2308,9 @@ class _LoopMixin:
         # broken tool call - the repair turn below handles that.
         attempt = not examples and looks_like_tool_attempt(response, tool_names)
         if not attempt:
-            gated = self._run_verify_gate(response, interactive, st)
+            gated = self._refuse_weakened_tests(response, interactive, st)
+            if gated is None:
+                gated = self._run_verify_gate(response, interactive, st)
             if gated is None:
                 gated = self._run_session_tests_gate(response, interactive, st)
             if gated is not None:
@@ -3356,12 +3358,40 @@ class _LoopMixin:
         return (True, response + notice + self._grounding_footer()
                 + self._sensitive_changes_notice())
 
+    def _refuse_weakened_tests(self, response, interactive, st):
+        """The refusal of a test that was weakened after it failed (assertions
+        removed, or the test switched off): once per task, the model is asked to
+        fix the code or say why the assertion was wrong. Applies whether or not
+        the session has a project check (``verify_cmd``).
+
+        Returns None to go on, or the ``(should_break, final_response)`` pair
+        ``_handle_no_tool_calls`` returns. Not applied in plan mode, dry-run or
+        patch mode, in a restricted session, or when verification is off."""
+        if (self.verify_off or self.plan_mode or self.restricted or self.dry_run
+                or self.patch_mode or getattr(st, "weakened_refused", False)
+                or not self._task_turns_left()):
+            return None
+        weakened = self._session_tests.weakened()
+        if not weakened:
+            return None
+        st.weakened_refused = True
+        from ..session_tests import weakened_feedback
+        self._add_assistant(response)
+        self._add_user(weakened_feedback(weakened))
+        msg = ("a test that failed lost assertions: asking the agent to fix "
+               "the code or say why the assertion was wrong")
+        self._emit("info", text=msg)
+        self._audit.notice("test_weakened", ", ".join(sorted(weakened)))
+        if interactive:
+            _agent.print_warning(f"({msg})")
+        return (False, "")
+
     def _run_session_tests_gate(self, response, interactive, st):
         """The pre-done check of a run that has no project check (``verify_cmd``):
-        a test that failed in this run and lost assertions afterwards is refused
-        once, and the test files this run wrote, plus those whose last run failed,
-        run again with the language's own runner. A red result is fed back, up to
-        ``verify_max_retries`` times, then ends the answer as not verified.
+        the test files this run wrote, those that cover the files it changed and
+        those whose last run failed run again with the language's own runner. A
+        red result is fed back, up to ``verify_max_retries`` times, then ends the
+        answer as not verified.
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns. Not run in plan mode, dry-run or patch
@@ -3370,20 +3400,6 @@ class _LoopMixin:
                 or self.restricted or self.dry_run or self.patch_mode):
             return None
         tests = self._session_tests
-        if not getattr(st, "weakened_refused", False) and self._task_turns_left():
-            weakened = tests.weakened()
-            if weakened:
-                st.weakened_refused = True
-                from ..session_tests import weakened_feedback
-                self._add_assistant(response)
-                self._add_user(weakened_feedback(weakened))
-                msg = ("a test that failed lost assertions: asking the agent to fix "
-                       "the code or say why the assertion was wrong")
-                self._emit("info", text=msg)
-                self._audit.notice("test_weakened", ", ".join(sorted(weakened)))
-                if interactive:
-                    _agent.print_warning(f"({msg})")
-                return (False, "")
         if getattr(st, "session_tests_settled", False):
             return None
         files = tests.to_rerun([f["path"] for f in self._written_files()])

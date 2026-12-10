@@ -367,3 +367,11 @@ def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp
     ])
     assert _runs(tmp_path) == 3
     assert "FAILED" not in result
+
+
+def test_a_weakened_test_is_refused_even_when_the_project_check_passes(tmp_path):
+    agent = _make_agent(tmp_path, verify_cmd=[sys.executable, "-c", "pass"])
+    result, used = _run(agent, "add value()", _weakening_script(),
+                        then="The assertion was wrong.")
+    assert used == 7
+    assert "test_mod.py was weakened after it failed" in result
