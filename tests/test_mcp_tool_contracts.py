@@ -459,6 +459,7 @@ _NOT_BOOLEANS = ["false", "true", "False", "0", "", 0, 1, 0.0, None, [], {}]
 # What each boolean argument's handler would do first if it misread the value.
 _SIDE_EFFECTS = {
     ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
+    ("pull_model", "keep_anyway"): "localm.model_manager.pull.pull_model",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("uninstall_plugin", "delete_data"): "localm.plugins.engine.PluginManager.uninstall_report",
