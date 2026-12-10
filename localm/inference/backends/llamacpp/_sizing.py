@@ -2184,7 +2184,7 @@ class VramSizingMixin:
         from localm.debuglog import logger as _dbg
         _target, free, charge, in_vram = prediction
         after = self._free_vram_bytes()
-        logged = getattr(self._llm, "compute_buffer_bytes", lambda: None)()
+        logged = getattr(getattr(self, "_llm", None), "compute_buffer_bytes", lambda: None)()
         _dbg.debug("ctx-grow outcome: target=%d kv_in_vram=%s free_before=%d charge=%d "
                    "predicted_free_after=%d free_after=%d compute_logged=%s", n_ctx, in_vram,
                    free, charge, free - charge, after if after is not None else -1, logged)
@@ -2223,12 +2223,17 @@ class VramSizingMixin:
         less the live context's logged one (all of it when that was not logged),
         never below 0. 0 when the target cannot be measured, with one WARNING
         per load: the charge is then the KV cache alone. Never raises."""
-        measure = getattr(self._llm, "measure_compute_buffer", None)
+        llm = getattr(self, "_llm", None)
+        measure = getattr(llm, "measure_compute_buffer", None)
         if not callable(measure):
             return 0
+        target: Optional[int]
+        live: Optional[int]
         try:
-            target = measure(int(n_ctx))
-            live = self._llm.compute_buffer_bytes()
+            found = measure(int(n_ctx))
+            logged = getattr(llm, "compute_buffer_bytes", lambda: None)()
+            target = found if isinstance(found, int) else None
+            live = logged if isinstance(logged, int) else None
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("compute buffer of the %d-token context not measured (%s)",
@@ -2247,7 +2252,7 @@ class VramSizingMixin:
         return max(0, int(target) - int(live or 0))
 
     _compute_unmeasured_warned = False
-    _compute_target = None
+    _compute_target: Optional[tuple[int, int]] = None
 
     # Bounds for VRAM-derived context ceilings
     _AUTO_CTX_MIN = 4096

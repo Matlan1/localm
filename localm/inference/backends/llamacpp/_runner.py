@@ -622,6 +622,8 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
 
         if name == "compute_buffers":
             try:
+                if worker is None:
+                    raise RuntimeError("no model is loaded")
                 resp_q.put(("ok", worker.compute_buffers(payload)))
             except Exception as e:
                 resp_q.put(("error", str(e)))

@@ -1580,7 +1580,7 @@ class LlamaCpp:
         # context (None until one was parsed), and the measured buffers of
         # contexts not yet created, by cells (measure_compute_buffer).
         self._compute_bytes: Optional[int] = None
-        self._compute_measured: dict = {}
+        self._compute_measured: Optional[dict] = {}
         self._compute_unparsed_warned = False
         self._model_ptr   = None   # type: ignore[assignment]
         self._ctx_ptr     = None   # type: ignore[assignment]
@@ -4285,11 +4285,12 @@ class LlamaCpp:
         if self._probe_ptr:
             return self._probe_ptr
         params, self._probe_params = self._probe_params, None
-        if params is None:
+        path = self._probe_path
+        if params is None or path is None:
             return None
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
-            self._probe_ptr = api.llama_model_load_from_file(self._probe_path, params)
+            self._probe_ptr = api.llama_model_load_from_file(path, params)
         if not self._probe_ptr:
             from localm.debuglog import logger
             logger.warning("llama.cpp could not load a metadata-only handle of this model, "
@@ -4297,12 +4298,12 @@ class LlamaCpp:
                            "before it is created.")
         return self._probe_ptr
 
-    _compute_bytes: Optional[int] = None
+    _compute_bytes = None
     _probe_ptr = None
     _probe_params = None
     _probe_path = None
     _probe_keepalive = None
-    _compute_measured: Optional[dict] = None
+    _compute_measured = None
     _compute_unparsed_warned = False
 
     def _log_grow_outcome(self, n_ctx: int) -> None:

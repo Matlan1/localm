@@ -492,9 +492,12 @@ class GgufWorker(VramSizingMixin):
         context of each of *windows* cells, measured before such a context is
         created (``LlamaCpp.measure_compute_buffer``). A window that cannot be
         measured is left out."""
+        llm = self._llm
+        if llm is None:
+            raise RuntimeError("no model is loaded")
         out: dict = {}
         for window in windows:
-            measured = self._llm.measure_compute_buffer(int(window))
+            measured = llm.measure_compute_buffer(int(window))
             if measured is not None:
                 out[int(window)] = int(measured)
         return out

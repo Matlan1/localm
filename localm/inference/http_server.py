@@ -9278,7 +9278,8 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     measured: Optional[dict] = {}
     if callable(measure):
         try:
-            measured = measure([target, ahead])
+            found = measure([target, ahead])
+            measured = found if isinstance(found, dict) else None
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("expert move: compute buffers not measured (%s)", type(exc).__name__)
