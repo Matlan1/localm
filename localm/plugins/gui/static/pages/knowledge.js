@@ -4,7 +4,7 @@
 
 // --- ES module imports ---
 import { chat, deleteAllServerConversations, lsSetScoped, retainConversations } from "../app/chat.js";
-import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, toast } from "../app/helpers.js";
+import { $, authHeaders, confirmDanger, el, jobStatusWord, openModal, reloadApp, showInlineError, streamJob, streamJobToLog, toast } from "../app/helpers.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { pickPath } from "../app/picker.js";
@@ -386,10 +386,7 @@ async function applyEmbeddingModel(model) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     // The job's own lines carry the outcome (a leading "error:" means it failed).
     const failed = /(^|\n)error:/i.test(log.textContent) || end.status !== "done";
     toast(failed ? t("knowledge.embed.setupFailed") : t("knowledge.embed.ready"), failed);
@@ -594,10 +591,7 @@ export async function kbRunAdd(name, paths, embed, log, retried = false, reindex
       return kbRunAdd(name, paths, embed, log, true, reindex);   // retry once
     }
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.indexing.finished")
                                 : t("knowledge.indexing.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -626,10 +620,7 @@ export async function kbReembedCollection(name) {
       { method: "POST", headers: authHeaders() });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.reembed.finished")
                                 : t("knowledge.reembed.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -739,10 +730,7 @@ export async function kbRepairCollection(name) {
       data = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(data.detail || r.statusText);
     }
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.repair.finished")
                                 : t("knowledge.repair.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");
@@ -850,10 +838,7 @@ export async function uploadAndIndexFiles(name, files) {
       });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await streamJob(data.job_id, (line) => {
-      log.textContent += line + "\n";
-      log.scrollTop = log.scrollHeight;
-    });
+    const end = await streamJobToLog(data.job_id, log);
     toast(end.status === "done" ? t("knowledge.upload.indexed")
                                 : t("knowledge.upload.status", { status: jobStatusWord(end.status) }),
           end.status !== "done");

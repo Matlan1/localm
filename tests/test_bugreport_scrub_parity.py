@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._bash import bash_env, bash_has, find_bash
+
 from localm import pathscrub
 from localm.bugreport import scrub as br_scrub
 
@@ -246,9 +248,9 @@ def _sh_scrub_function() -> str:
 
 
 def _bash_with_perl():
-    bash = shutil.which("bash")
-    if not bash or "system32" in bash.lower() or not shutil.which("perl"):
-        pytest.skip("no bash with perl on PATH")
+    bash = find_bash()
+    if not bash or not bash_has("perl"):
+        pytest.skip("needs bash with perl (on Windows, Git for Windows' bash)")
     return bash
 
 
@@ -262,7 +264,7 @@ def _run_sh_scrub(tmp_path, lines, home):
     outfile = tmp_path / "sh_out.txt"
     env = dict(os.environ, HOME=home, RI_EMAIL=ri.MAINTAINER_EMAIL)
     proc = subprocess.run([bash, driver.as_posix(), infile.as_posix(), outfile.as_posix()],
-                          capture_output=True, text=True, timeout=120, env=env)
+                          capture_output=True, text=True, timeout=120, env=bash_env(env))
     assert proc.returncode == 0, proc.stderr
     return outfile.read_text(encoding="utf-8").split("\n")[:-1]
 
@@ -302,7 +304,8 @@ def _run_curl_fallback(tmp_path, bash, *, drop_terminal_check):
          'p="$(cygpath -u "$1" 2>/dev/null || printf %s "$1")"; '
          'PATH="$p:$PATH"; cd "$2" && bash fallback.sh',
          "_", fake.as_posix(), work.as_posix()],
-        input="it broke\ny\n", capture_output=True, text=True, timeout=120, env=env)
+        input="it broke\ny\n", capture_output=True, text=True, timeout=120,
+        env=bash_env(env))
     return proc, sink
 
 

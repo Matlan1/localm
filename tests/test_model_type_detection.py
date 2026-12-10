@@ -722,7 +722,8 @@ def test_setup_embeddings_registers_once_not_twice(isolated_home, monkeypatch):
     # fake file sits under <home>/models/embeddings so the registry-sync branch
     # fires.
     monkeypatch.setattr(embedder, "resolve_embedding_model_path",
-                        lambda allow_download=True: str(fake))
+                        lambda **_: str(fake))
+    monkeypatch.setattr(embedder, "probe_embedding_model", lambda path: 384)
 
     runner = CliRunner()
     res1 = runner.invoke(setup_embeddings, [])

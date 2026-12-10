@@ -9,6 +9,7 @@ import base64
 import importlib.util
 import io
 import json
+import sys
 import zipfile
 from pathlib import Path
 
@@ -179,6 +180,115 @@ def test_downgrade_backup_covers_keys_sessions_jobs_and_rag(env):
     for rel in ("auth.json", "auth.kdf.json", "sessions.json",
                 "jobs/jobs.json", "rag/coll/chunks.json"):
         assert (dest / rel).is_file(), rel
+
+
+def _owner_only(path: Path) -> bool:
+    if sys.platform == "win32":
+        from tests._win_acl import owner_only
+        return owner_only(path)
+    import stat
+    return stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
+
+
+def test_downgrade_backup_of_secrets_stays_owner_only(env):
+    """The copies of the credential stores are as private as the originals,
+    and the backup folder itself is limited to the owner."""
+    from localm import storekit
+    home, _inst = env
+    for name in ("auth.json", "auth.kdf.json", "sessions.json"):
+        (home / name).write_text("[]", encoding="utf-8")
+        assert storekit.restrict_file_perms(home / name) is True
+    (home / "jobs").mkdir()
+    (home / "jobs" / "jobs.json").write_text("{}", encoding="utf-8")
+    assert storekit.restrict_file_perms(home / "jobs" / "jobs.json") is True
+
+    dest = updater._backup_data_for_downgrade("0.2.0")
+
+    assert _owner_only(dest)
+    if sys.platform != "win32":
+        import stat
+        assert stat.S_IMODE(dest.stat().st_mode) == 0o700
+    for rel in ("auth.json", "auth.kdf.json", "sessions.json", "jobs/jobs.json"):
+        assert _owner_only(dest / rel), rel
+
+
+def test_downgrade_stops_when_the_backup_cannot_be_made_private(env, monkeypatch):
+    """A backup folder that cannot be limited to the owner is removed before
+    anything is copied, and the downgrade is refused with the reason."""
+    from localm import storekit
+    home, _inst = env
+    if sys.platform == "win32":
+        _icacls(home / "config.json", "/grant", "*S-1-1-0:R")
+    (home / "auth.json").write_text("[]", encoding="utf-8")
+    assert storekit.restrict_file_perms(home / "auth.json") is True
+    seen = []
+
+    def refuse(path, *, mode=0o600):
+        seen.append((Path(path), sorted(p.name for p in Path(path).iterdir())))
+        return "icacls: Access is denied."
+
+    monkeypatch.setattr(storekit, "restrict_file_perms_why", refuse)
+    with pytest.raises(LocalmError) as info:
+        updater._backup_data_for_downgrade("0.2.0")
+
+    assert "could not be limited to your user account" in str(info.value.reason)
+    assert "auth.json" in str(info.value.reason)
+    assert "icacls: Access is denied.; file system: " in str(info.value.reason)
+    assert len(seen) == 1 and seen[0][1] == []
+    assert _data_backups(home) == []
+
+
+def test_downgrade_on_a_volume_without_permissions_goes_on_with_a_warning(env, monkeypatch):
+    """Where the backup cannot be limited and no original is limited either (a
+    FAT or exFAT drive), the backup is made and the user is warned."""
+    from localm import storekit
+    home, _inst = env
+    (home / "auth.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(storekit, "restrict_file_perms_why",
+                        lambda path, *, mode=0o600: "icacls: not supported")
+    monkeypatch.setattr(storekit, "is_owner_only", lambda path: False)
+    said = []
+
+    dest = updater._backup_data_for_downgrade("0.2.0", said.append)
+
+    assert (dest / "auth.json").read_text(encoding="utf-8") == "[]"
+    assert len(said) == 1 and "as readable as your data folder" in said[0]
+    assert "icacls: not supported; file system: " in said[0]
+
+
+def test_is_owner_only_tells_a_limited_file_from_an_open_one(tmp_path):
+    from localm import storekit
+    limited, open_ = tmp_path / "limited.json", tmp_path / "open.json"
+    limited.write_text("{}", encoding="utf-8")
+    open_.write_text("{}", encoding="utf-8")
+    assert storekit.restrict_file_perms(limited) is True
+    if sys.platform == "win32":
+        _icacls(open_, "/grant", "*S-1-1-0:R")
+    else:
+        import os
+        os.chmod(open_, 0o644)
+    assert storekit.is_owner_only(limited) is True
+    assert storekit.is_owner_only(open_) is False
+    assert storekit.is_owner_only(tmp_path / "missing.json") is None
+
+
+def _icacls(path, *args):
+    import subprocess
+    subprocess.run(["icacls", str(path), *args], check=True, capture_output=True,
+                   creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACLs")
+def test_is_owner_only_accepts_system_administrators_and_owner_rights(tmp_path):
+    """The entries Python's mkdir(mode=0o700) gives a folder (SYSTEM,
+    Administrators, OWNER RIGHTS), as explicit entries beside the user's own,
+    still count as limited to the owner."""
+    from localm import storekit
+    f = tmp_path / "limited.json"
+    f.write_text("{}", encoding="utf-8")
+    assert storekit.restrict_file_perms(f) is True
+    _icacls(f, "/grant", "*S-1-5-18:F", "*S-1-5-32-544:F", "*S-1-3-4:F")
+    assert storekit.is_owner_only(f) is True
 
 
 # ------------------------- a selected install ------------------------------

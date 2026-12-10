@@ -311,6 +311,7 @@ def test_jsonl_run_closes_the_session_in_the_foreground(proj, scripted,
     _invoke("-m", "stub-model", "--cwd", str(proj), "--yes",
             "--output-format", "jsonl", "say hi")
     assert built and built[0].reflect_in_background is False
+    assert built[0].share_child_events is True
 
 
 def test_jsonl_does_not_leave_the_console_pointed_at_stderr(proj, scripted):

@@ -46,12 +46,18 @@ from .constants import (
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
     _CANCELLABLE_SUBPROCESS_TOOLS,
     _SHELL_UNSCOPED_TOOLS,
-    _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNDOABLE_TOOLS, _call_target_paths,
+    _TEST_COMMAND_MARKERS, _TODO_TOOLS, _UNCHANGED_READ_RESEND_TOKENS,
+    _UNDOABLE_TOOLS, _call_target_paths,
     _WRITE_LOOP_FIRE, _WRITE_LOOP_TOOLS, _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
 from .scope import _scope_pattern
+
+# The file tools whose result carries the language note of the project part a
+# file sits in.
+_LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_files",
+                                  "patch_file"})
 
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
@@ -338,6 +344,7 @@ class _ExecutionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         restricted: bool
+        language_context: Any
         _undo_stack: list
         @property
         def stop_pending(self) -> bool: ...
@@ -360,6 +367,8 @@ class _ExecutionMixin:
         detached: bool
         parent: Any
         _changed_files: dict
+        _asks_open: int
+        _asks_lock: Any
 
         def _record_changed_file(self, path_arg: str, old_content: bytes | None,
                                  tool: str) -> None: ...
@@ -882,13 +891,42 @@ class _ExecutionMixin:
             self._audit.notice("data_guard_error", msg)
             return "localm's data folder (the check could not run)"
 
+    def _with_language_note(self, call: ToolCall, result: ToolResult) -> ToolResult:
+        """*result* with the language note of each project part the call's
+        files sit in (``LanguageContext.file_note``: once per part until the
+        context is compacted, only where the part's languages differ from the
+        project folder's)."""
+        args = call.args if isinstance(call.args, dict) else {}
+        paths = [args.get("path")]
+        if isinstance(args.get("edits"), list):
+            paths += [e.get("path") for e in args["edits"] if isinstance(e, dict)]
+        notes: list[str] = []
+        for path in paths:
+            if not isinstance(path, str) or not path:
+                continue
+            try:
+                note = self.language_context.file_note(Path(self.cwd) / path)
+            except Exception as e:                             # noqa: BLE001
+                from localm.debuglog import logger
+                logger.warning("coder languages: no language note for %s: %s", path, e)
+                note = ""
+            if note and note not in notes:
+                notes.append(note)
+        if not notes:
+            return result
+        from dataclasses import replace as _replace
+        from localm.textguard import compose
+        return _replace(result, output=compose(result.output, "\n", "\n".join(notes)))
+
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         previous = getattr(_CALL_CONTEXT, "call_id", None)
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
         _CALL_CONTEXT.call_id = f"c{next(_CALL_SEQUENCE)}"
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
+        from ..toolchains import using_context
         try:
-            result = self._execute_tool_body(call, interactive)
+            with using_context(self.language_context):
+                result = self._execute_tool_body(call, interactive)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
                                         f"aborted: {type(exc).__name__}")
@@ -1395,8 +1433,7 @@ class _ExecutionMixin:
                             reason=(f"This stops the {kept_hit}." if kept_hit
                                     else None)):
                     if self.confirm_handler is not None:
-                        approved = invoke_confirm(self.confirm_handler, call,
-                                                  agent=self._confirm_agent_label())
+                        approved = self._invoke_confirm_counted(call)
                     else:
                         approved = self._confirm_tool(call)
                 if consume_confirm_always() and approved and session_allowable:
@@ -1624,6 +1661,8 @@ class _ExecutionMixin:
             if run is not None:
                 self._last_test_run = run
 
+        if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
+            result = self._with_language_note(call, result)
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:
@@ -1654,14 +1693,43 @@ class _ExecutionMixin:
 
         return result
 
+    def _file_problem(self, path: Path) -> str:
+        """The syntax problem localm finds in *path* as the tools see it (the
+        patch overlay in patch mode), in a few words for the model
+        (``tools.files.syntax_problem``), or "" when it parses, is empty or
+        cannot be read (an OSError, or a ValueError for a path with a NUL; logged
+        at DEBUG with the path). The check runs with the session's language
+        context, also when called outside a tool call."""
+        from ..toolchains import using_context
+        from ..tools.files import syntax_problem
+        text = self._patch_overlay.current(path) if self.patch_mode else None
+        if text is None:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except (OSError, ValueError) as e:
+                from localm.debuglog import logger
+                logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
+                text = ""
+        if not text:
+            return ""
+        with using_context(self.language_context):
+            return syntax_problem(path, text)
+
     def _unchanged_read(self, call: ToolCall, result: ToolResult) -> ToolResult:
-        """*result*, a successful read_file, or a short note in its place when
-        this task read the same range of the same file before, the text is the
-        same, and that earlier result is still in the conversation: the file is
-        unchanged since that read, the problem localm knows it has (a syntax
-        error, with its line), and the next step. A read of another range, after
-        the file changed, or whose earlier result left the conversation (a
-        compaction) gets the file as always."""
+        """*result*, a successful read_file, as it goes to the model when this
+        task read the same range of the same file before, the text is the same,
+        and that earlier result is still in the conversation:
+
+        * a result of at most ``_UNCHANGED_READ_RESEND_TOKENS`` tokens is sent
+          again with one line in front: the file is unchanged since that read,
+          and the problem localm knows it has (a syntax error, with its line);
+        * a larger one is replaced by a short note: the file is unchanged since
+          that read, its text is in that earlier result, the problem localm
+          knows it has, and the next step.
+
+        A first read, a read of another range, after the file changed, or whose
+        earlier result left the conversation (a compaction) gets the file as
+        always."""
         try:
             key = (str((self.cwd / str(call.args.get("path", ""))).resolve()),
                    int(call.args.get("offset") or 0), int(call.args.get("limit") or 0))
@@ -1676,19 +1744,20 @@ class _ExecutionMixin:
                              if m.get("role") == "user")):
             seen[key] = (result.output, self._turns)
             return result
-        from ..tools.files import syntax_problem
+        from localm.inference.compact import token_meter
         path = Path(key[0])
         rel = str(call.args.get("path", ""))
         ago = self._turns - earlier[1]
         span = (f"lines {key[1] or 1}-{key[1] + key[2] - 1 if key[2] else 'end'} of "
                 if key[1] or key[2] else "")
-        text = self._patch_overlay.current(path) if self.patch_mode else None
-        if text is None:
-            try:
-                text = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                text = ""
-        problem = syntax_problem(path, text) if text else ""
+        problem = self._file_problem(path)
+        if token_meter()(result.output) <= _UNCHANGED_READ_RESEND_TOKENS:
+            line = f"{span}{rel} is unchanged since you read it {ago} turn(s) ago."
+            self._audit.notice("unchanged_read", f"{rel} read again unchanged; its text "
+                               "was sent again")
+            from dataclasses import replace
+            return replace(result, output=(f"{line} {problem}".rstrip() + "\n"
+                                           + result.output))
         if problem:
             problem = " " + problem
             step = ("fix that line with edit_file, its exact text as `old`, or write "
@@ -1929,13 +1998,16 @@ class _ExecutionMixin:
             return False
         return self._hook_run_gate() == "confirm"
 
-    def _may_need_terminal_confirm(self, calls, interactive: bool) -> bool:
+    def _may_ask_at_terminal(self, calls, interactive: bool) -> bool:
         """Whether a call in *calls* may be asked about at this session's own
-        terminal: it is interactive with no confirm handler, and a call is gated
-        (ask-by-default or code-running tool), reaches the network, or touches
-        localm's own data. Such calls run one at a time with *interactive*
-        passed on, so the prompt is shown instead of the call being denied as
-        unconfirmable."""
+        terminal: it is interactive with no confirm handler, and a call is
+        gated (ask-by-default or code-running tool), is a network tool that may
+        ask (see ``_network_call_may_ask``), or touches localm's own data. Such
+        calls run one at a time with *interactive* passed on, so the prompt is
+        shown instead of the call being denied as unconfirmable. A confirm
+        handler (a GUI card) can show several questions at once, so its calls
+        stay in the parallel batch, whose deadline does not count the time a
+        question is open."""
         if not interactive or self.confirm_handler is not None:
             return False
         registry = _agent.TOOL_REGISTRY
@@ -1943,10 +2015,45 @@ class _ExecutionMixin:
             td = registry.get(call.name)
             if td is None or td.destructive or td.ask_by_default \
                     or getattr(td, "executes_project_code", False) is True \
-                    or call.name in _NETWORK_TOOLS \
+                    or (call.name in _NETWORK_TOOLS and self._network_call_may_ask(call, td)) \
                     or self._data_guard_verdict(call) is not None:
                 return True
         return False
+
+    def asking_user(self) -> bool:
+        """Whether an approval question of this agent is waiting for an answer."""
+        with self._asks_lock:
+            return self._asks_open > 0
+
+    def _invoke_confirm_counted(self, call) -> bool:
+        """``invoke_confirm`` on this agent's confirm handler, with the
+        question counted as open (``asking_user``) while it waits."""
+        with self._asks_lock:
+            self._asks_open += 1
+        try:
+            return invoke_confirm(self.confirm_handler, call,
+                                  agent=self._confirm_agent_label(), asker=self)
+        finally:
+            with self._asks_lock:
+                self._asks_open -= 1
+
+    def _network_call_may_ask(self, call, tool_def) -> bool:
+        """Whether network tool *call* may be asked about: net_mode is "ask",
+        an untrusted tool result came earlier in the task, the call was
+        recovered from a loose format, or always_confirm names the tool. A
+        mode that cannot be read counts as asking."""
+        try:
+            from localm.netpolicy import network_mode
+            if network_mode() == "ask":
+                return True
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("coder: the network mode could not be read; %s is "
+                           "treated as a call that may ask", call.name, exc_info=True)
+            return True
+        return (getattr(self, "_untrusted_in_context", False) is True
+                or (isinstance(call, ToolCall) and call.lenient)
+                or confirm_forced(self.always_confirm, call.name, tool_def))
 
     def _hook_permit(self, interactive: bool):
         """A callback deciding, per hook run, whether it may run: None to run
@@ -1976,8 +2083,7 @@ class _ExecutionMixin:
                             raw="", start=0, end=0)
             with offering_session_allow(False), requiring_exact_approval(True):
                 if self.confirm_handler is not None:
-                    approved = invoke_confirm(self.confirm_handler, call,
-                                              agent=self._confirm_agent_label())
+                    approved = self._invoke_confirm_counted(call)
                 else:
                     approved = self._confirm_tool(call)
             consume_confirm_always()

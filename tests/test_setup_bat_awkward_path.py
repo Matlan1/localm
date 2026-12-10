@@ -143,8 +143,8 @@ def bat_text():
 def test_the_install_folders_keep_the_exact_folder_name(tmp_path, bat_text, name):
     start = bat_text.index('set "CONTAINED=0"')
     end = bat_text.index("call :step_done portable-choice")
-    region = bat_text[start:end].replace("call :flush\n", "").replace(
-        'set /p "STOREPICK=  Pick 1 or 2 [1]: "\n', "")
+    region = bat_text[start:end].replace(
+        'set "ASKQ=  Pick 1 or 2 [1]: " & call :ask STOREPICK\n', "")
     folder = _awkward_dir(tmp_path, name)
     out_file = tmp_path / "vars.txt"
     probe = (_bootstrap(bat_text) + '\nset "STOREPICK=1"\n' + region +

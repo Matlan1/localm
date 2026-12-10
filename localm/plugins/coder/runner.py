@@ -13,9 +13,10 @@ calls them with an engine it already holds.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from .agent import Agent
 from .agent.persistence import drop_created_and_deleted
@@ -214,7 +215,8 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
                 browser_enabled: bool = False, on_event=None,
                 max_tokens_explicit: bool = False,
                 server_side: bool = False,
-                allow_network: bool = False) -> Agent:
+                allow_network: bool = False,
+                language_context=None) -> Agent:
     """Construct the Agent for a session the way the CLI does.
 
     A one-shot task auto-approves file writes; without ``auto_approve``
@@ -236,7 +238,11 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
     without asking under net_mode "ask" when nobody can be asked. The agent's
     ``unattended_network`` is that flag OR the ``coder_unattended_network``
     setting being "allow" (:func:`unattended_network_setting`). net_mode "off"
-    still refuses them, and a run that can ask still asks."""
+    still refuses them, and a run that can ask still asks.
+
+    ``language_context`` is the session's ``toolchains.LanguageContext``
+    (``toolchains.session_context``); None resolves it from the project on
+    first use."""
     always_confirm = set(always_confirm or ())
     if unattended_shell_gated(task, auto_approve):
         always_confirm = set(always_confirm) | {EXECUTES_PROJECT_CODE}
@@ -259,6 +265,7 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
         server_side=server_side,
         # Only the interactive REPL (no task) can answer a question or approve a plan.
         interactive_tools=not task,
+        language_context=language_context,
         **(gen_kw or {}),
     )
     agent.taint_rearms_confirm = not auto_approve
@@ -418,21 +425,31 @@ def finish_agent(agent: Agent) -> Optional[Path]:
 
 def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
                           *, on_finished=None,
-                          requested_timeout: Optional[float] = None) -> TaskResult:
+                          requested_timeout: Optional[float] = None,
+                          cancel: Optional[threading.Event] = None,
+                          tick: Optional[Callable[[float], None]] = None,
+                          tick_s: float = 60.0) -> TaskResult:
     """Run one task on a worker thread, then close the agent there.
 
-    ``requested_timeout``, when given, is the budget the timeout messages name
-    (a caller that spent part of its budget before this call passes the
-    remainder as ``timeout``).
+    ``timeout`` is the seconds the caller waits for the run, or None to wait
+    however long it takes. ``requested_timeout``, when given, is the budget the
+    timeout messages name (a caller that spent part of its budget before this
+    call passes the remainder as ``timeout``).
+
+    ``cancel``, when given, is an event the caller sets to give the run up; it
+    is checked every ``_CANCEL_POLL_S`` seconds. ``tick``, when given, is called
+    with the seconds waited so far every ``tick_s`` seconds while the run goes
+    on (a heartbeat for the caller's own client); it must not raise.
 
     ``on_finished`` runs on the worker thread once the agent is closed, whether
-    or not the caller is still waiting. When ``timeout`` elapses the run is
-    CANCELLED (``Agent.cancel``): no further tool call runs, the tool call in
-    flight is killed or refused, the generation in flight is aborted, and every
-    child of the run is cancelled with it. If the worker has not closed within
-    STOP_GRACE_SECONDS the run is reported as timed out and left to wind down
-    and close on its own; an error it raises after that is logged. The host is
-    long-lived, so the close-time reflection runs on its own thread."""
+    or not the caller is still waiting. When ``timeout`` elapses or ``cancel``
+    is set the run is CANCELLED (``Agent.cancel``): no further tool call runs,
+    the tool call in flight is killed or refused, the generation in flight is
+    aborted, and every child of the run is cancelled with it. If the worker has
+    not closed within STOP_GRACE_SECONDS the run is reported as timed out (or
+    cancelled) and left to wind down and close on its own; an error it raises
+    after that is logged. The host is long-lived, so the close-time reflection
+    runs on its own thread."""
     box: dict = {}
     agent.reflect_in_background = True
     # Nobody is asked about this run's background jobs.
@@ -464,18 +481,23 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
             if on_finished is not None:
                 on_finished()
         raise
-    worker.join(timeout)
-    if not worker.is_alive():
+    given_up = _wait_for_worker(worker, timeout, cancel, tick, tick_s)
+    if given_up is None:
         if "error" in box:
             raise box["error"]
         if "close_error" in box:
             raise box["close_error"]
         return _with_job_lines(box["result"], box.get("job_lines"))
-    box["cancelled"] = True
-    shown = timeout if requested_timeout is None else requested_timeout
-    agent.cancel(f"timed out after {shown:g}s")
+    if given_up == "timeout":
+        shown = timeout if requested_timeout is None else requested_timeout
+        reason = f"timed out after {shown:g}s"
+        note = f"coder task timed out after {shown:g}s and was cancelled"
+    else:
+        reason = "cancelled by the caller"
+        note = "coder task cancelled by the caller"
+    box["cancelled"] = note
+    agent.cancel(reason)
     worker.join(STOP_GRACE_SECONDS)
-    note = f"coder task timed out after {shown:g}s and was cancelled"
     if worker.is_alive():
         response = (f"{note}: no further tool call will run; it is being "
                     "wound down")
@@ -488,8 +510,44 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
                 tails.append(f"{key} while winding down: {box[key]}")
         response = "\n".join([note, *tails])
     return TaskResult(success=False, response=response, turns=agent.turns,
-                      total_tokens=agent.total_tokens, timed_out=True,
+                      total_tokens=agent.total_tokens,
+                      timed_out=given_up == "timeout",
                       denied=tuple(agent.denied_unconfirmed))
+
+
+# Seconds between two checks of a run's cancel event.
+_CANCEL_POLL_S = 0.25
+
+
+def _wait_for_worker(worker: threading.Thread, timeout: Optional[float],
+                     cancel: Optional[threading.Event],
+                     tick: Optional[Callable[[float], None]],
+                     tick_s: float) -> Optional[str]:
+    """Wait for *worker* to end. Returns None when it ended, "timeout" when
+    *timeout* seconds (None: no limit) passed first, "cancelled" when *cancel*
+    was set first. Calls *tick* every *tick_s* seconds while waiting."""
+    started = time.monotonic()
+    deadline = None if timeout is None else started + timeout
+    next_tick = started + tick_s if tick is not None else None
+    while True:
+        now = time.monotonic()
+        if not worker.is_alive():
+            return None
+        if cancel is not None and cancel.is_set():
+            return "cancelled"
+        if deadline is not None and now >= deadline:
+            return "timeout"
+        waits = [w for w in (
+            None if deadline is None else deadline - now,
+            None if next_tick is None else next_tick - now,
+            None if cancel is None else _CANCEL_POLL_S) if w is not None]
+        worker.join(max(0.0, min(waits)) if waits else None)
+        if not worker.is_alive():
+            return None
+        if (tick is not None and next_tick is not None
+                and time.monotonic() >= next_tick):
+            tick(time.monotonic() - started)
+            next_tick += tick_s
 
 
 def _with_job_lines(result: TaskResult, lines) -> TaskResult:
@@ -508,6 +566,6 @@ def _report_late_failure(box: dict) -> None:
     from localm.debuglog import logger
     for key in ("error", "close_error"):
         if key in box:
-            logger.warning("coder task (cancelled after its timeout): %s: %s",
-                           key, box[key])
+            logger.warning("%s, then failed while winding down: %s: %s",
+                           box["cancelled"], key, box[key])
             print_warning(f"cancelled coder task: {key}: {box[key]}")

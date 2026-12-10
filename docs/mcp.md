@@ -26,7 +26,7 @@ always present; several are conditional (marked below).
 | `system_stats` | Live CPU/RAM/VRAM/GPU load, for judging model/quant fit | read-only |
 | `search_models` | Search HuggingFace for GGUF repos | read-only |
 | `list_model_files` | A repo's GGUF files with quant, size, and VRAM-fit | read-only |
-| `pull_model` | Download, register, and (by default) load a GGUF. The repo must be the source of an already-registered model or one of a short built-in list; any other repo is refused with the `localm pull` command to run on the host | |
+| `pull_model` | Download, register, and (by default) load a GGUF. The repo must be the source of an already-registered model or one of a short built-in list; any other repo is refused with the `localm pull` command to run on the host. The download is scanned for hidden data and a poisoned chat template ([Model safety](models.md#model-safety)); a model with findings, or one the scan could not fully check, is registered but not loaded, and the reply names the findings. `keep_anyway: true` loads it as it is and records the findings as acknowledged until the file changes | |
 | `setup_embeddings` | Install the on-device embedding model | |
 | `remove_model` | Remove a model and delete its file if under the models dir | **destructive** |
 | `run_doctor` | Run `localm doctor` and return the report | read-only |
@@ -38,9 +38,21 @@ always present; several are conditional (marked below).
 | `embed` | Embedding vectors from the local model (only when the default model's backend can embed or an embedding model is registered, for example after `localm setup-embeddings`) | |
 | `rerank` | Rank documents by relevance to a query with a registered reranker model | |
 | `run_coder_task` | Delegate a whole coding task to the local coder agent (only when the coder plugin is active and not `--no-coder`) | |
+| `start_coder_task` | Start the same task in the background and return its id at once (coder tools: coder plugin active and not `--no-coder`) | |
+| `coder_task_status` | State, latest progress and, once ended, the result of a task `start_coder_task` started; without `task_id`, every such task | read-only |
+| `cancel_coder_task` | Cancel a task `start_coder_task` started | |
 | `generate_image` | Local image generation through the image plugin's backend: the built-in stable-diffusion.cpp runtime, or ComfyUI (omit with `--no-images`). `output_path` must be a new `.png`, `.jpg`, `.jpeg` or `.webp` file: a relative path goes under the data directory's `mcp-images` folder, an absolute one must be inside `mcp-images` or `gui_images`; without it the image gets a new name in `mcp-images`, or in privacy mode (unless `privacy_keep` lists `media`) a file, named in the reply, that is removed when the MCP server stops | |
 | `memory_recall` | Read the owner's durable chat memory (only when the memory plugin is active and not `--no-memory`) | read-only |
 | `memory_append` | Offer one fact for that memory (memory plugin active, and only with `--memory-write`) | |
+
+### Argument types
+
+A tool's boolean arguments (`yes` on `run_coder_task`, `delete_data` on
+`uninstall_plugin`, `with_deps` on `install_plugin`, `load` and `keep_anyway` on `pull_model`) take
+only a JSON `true` or `false`. Any other value, such as the string `"false"`, a
+number or `null`, is an error that names the argument and its type, and the tool
+does not run. A call's `arguments` must be a JSON object; leaving it out, or
+sending `null`, means no arguments.
 
 ### Tool annotations
 
@@ -51,7 +63,7 @@ a destructive call. The annotations are advisory metadata the server advertises;
 the server itself does not prompt. Coverage is deliberately narrow: only those two
 carry `destructiveHint`. Other state-changing tools (for example `pull_model`,
 `setup_embeddings`, the plugin install/enable/disable tools, and the conditional
-`run_coder_task`, `generate_image`, and `memory_append`, which run code, write
+coder tools, `generate_image`, and `memory_append`, which run code, write
 files, or write to your durable memory) carry no hint, so an
 annotation-only client cannot tell they mutate. localm's own coder client
 (below) does not read these hints from remote servers; it gates on the
@@ -69,13 +81,21 @@ Options for the server:
 ```bash
 localm mcp --model NAME      # default model (else LOCALM_MODEL env, else the first chat-eligible registered model)
 localm mcp --no-images       # do not expose generate_image
-localm mcp --no-coder        # do not expose run_coder_task
+localm mcp --no-coder        # do not expose the coder tools
 localm mcp --no-memory       # do not expose memory_recall even if the memory plugin is active
 localm mcp --memory-write    # also expose memory_append (needs --no-memory to be absent)
-localm mcp --coder-shell     # let run_coder_task auto-approve shell commands (yes=true or a project's auto_approve); off by default
-localm mcp --coder-root DIR  # only let run_coder_task work in DIR or below
+localm mcp --coder-shell     # let the coder tools auto-approve shell commands (yes=true or a project's auto_approve); off by default
+localm mcp --coder-root DIR  # only let the coder tools work in DIR or below
 localm mcp --share-loaded-models  # use a model another localm instance already has loaded
 ```
+
+`run_coder_task` also takes `language` (`"python@3.13"`, several comma separated; default: detected from the project) and `toolchains` (`{"python": "/usr/bin/python3.13"}`, the interpreter or compiler per language, whose version is read from the program; it needs `--coder-shell`). See [cli.md](cli.md#project-language-and-version).
+
+### Long coder tasks
+
+A coder task runs until it is done: there is no time limit unless the call passes `timeout_seconds` (0 also means none), because a local model can be slow, depending on the machine and the model's size. `run_coder_task` holds the call open for the whole task and sends a progress notification at each new step, and a "still working" one every minute, to a client that asked for progress. While the task runs the server goes on answering the client's other requests (`ping`, `coder_task_status`, `cancel_coder_task` and the other tools). Cancelling the call (an MCP `notifications/cancelled`), or the client closing the connection, stops the task, also while the model is still reading a long prompt. A coder task never ends because the model is slow: the GGUF and HuggingFace first-token and between-token limits (`gguf_first_token_timeout_s`, `gguf_token_timeout_s`, `hf_first_token_timeout_s`) do not apply to it.
+
+Many MCP clients give up on a tool call after their own timeout: the MCP TypeScript SDK and `mcporter` after 60 seconds unless told otherwise (`mcporter call --timeout <ms>`), Claude Code after about 28 hours (`MCP_TOOL_TIMEOUT`), or sooner when a stdio call sends neither a reply nor progress for 30 minutes. For a client like that, use `start_coder_task`: it takes the same arguments, returns a task id at once, and the task runs on in the server. `coder_task_status` with that id reports its state and latest progress, and once it has ended its result, in the form `run_coder_task` returns; its `wait_seconds` waits up to that long for the end before answering. `cancel_coder_task` stops it; a task still loading its model ends once the load has finished. Tasks run until they end or the MCP server stops; the last 50 ended ones stay available to `coder_task_status`.
 
 `run_coder_task` writes files in the folder it is given, but its shell calls are denied unless you start the server with `--coder-shell`; the client's `yes` argument and a project's `auto_approve` only take effect with that flag. `--coder-root` limits which folders a client can name.
 

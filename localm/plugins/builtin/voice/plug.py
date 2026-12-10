@@ -226,9 +226,13 @@ def on_install() -> str:
     still be installing; the prefetch needs only huggingface_hub (a core
     dependency), not faster-whisper. With no running event loop (the CLI,
     setup, the MCP tool) it runs inline, because that process may exit as soon
-    as this hook returns, which ends a daemon thread mid-download.
+    as this hook returns, which ends a daemon thread mid-download, and shows
+    localm's single download progress line; on the background thread it shows
+    nothing.
 
-    Returns a one-line note for the person installing."""
+    Returns a one-line note for the person installing. Raises RuntimeError with
+    the reason when the inline download fails, so the install step is reported
+    as unfinished (``PluginManager.install_unfinished``)."""
     import asyncio
     import threading
 
@@ -246,26 +250,51 @@ def on_install() -> str:
         logger.info("voice: %s", note)
         return note
 
-    def _prefetch() -> str:
+    def _prefetch(shown: bool) -> tuple[bool, str]:
         try:
-            ok, reason = prefetch_stt_model(allow_download=True, name=name)
+            if shown:
+                ok, reason = _prefetch_with_progress(name)
+            else:
+                ok, reason = prefetch_stt_model(allow_download=True, name=name)
         except Exception as e:
             reason = f"Whisper model '{name}' prefetch failed: {e}"
             logger.warning("voice: %s", reason)
-            return reason
+            return False, reason
         if ok:
-            return (f"Downloaded the Whisper '{name}' speech model; speech-to-text "
-                    "now runs fully offline.")
-        return reason                              # prefetch logged it
+            return True, (f"Downloaded the Whisper '{name}' speech model; speech-to-text "
+                          "now runs fully offline.")
+        return False, reason or f"the Whisper '{name}' speech model was not downloaded"
 
     try:
         asyncio.get_running_loop()
+        on_loop = True
     except RuntimeError:
-        return _prefetch()
-    threading.Thread(target=_prefetch, name=PREFETCH_THREAD_NAME,
+        on_loop = False
+    if not on_loop:
+        ok, note = _prefetch(True)
+        if not ok:
+            raise RuntimeError(note)
+        return note
+    threading.Thread(target=_prefetch, args=(False,), name=PREFETCH_THREAD_NAME,
                      daemon=True).start()
     return (f"Downloading the Whisper '{name}' speech model in the background "
             "(one time).")
+
+
+def _prefetch_with_progress(name: str) -> tuple[bool, str]:
+    """``prefetch_stt_model(allow_download=True, name=name)`` showing localm's
+    single download progress line (``localm pull``'s: a terminal bar removed
+    when the download ends, else a plain line on stderr every few seconds)."""
+    from localm.model_manager._transfer import METER, meter_tqdm_class
+    from localm.model_manager.pull import _snapshot_progress
+    from localm.voice import prefetch_stt_model
+    with _snapshot_progress(lambda: max(METER.written, METER.transferred), 0,
+                            label=f"Whisper {name}") as outcome:
+        ok, reason = prefetch_stt_model(allow_download=True, name=name,
+                                        tqdm_class=meter_tqdm_class())
+        if ok:
+            outcome.ok()
+    return ok, reason
 
 
 def unregister() -> None:

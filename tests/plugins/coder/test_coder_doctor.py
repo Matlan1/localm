@@ -376,7 +376,7 @@ def test_run_doctor_runs_every_check_in_order(serve, tmp_path):
     url = serve(200, {"data": [{"id": "m1"}]})
     checks = doctor.run_doctor(tmp_path, HTTPBackend(url, "m1"))
     assert [c.name for c in checks] == [
-        "model", "tool-calls", "context", "git", "verify", "config", "mcp"]
+        "model", "tool-calls", "context", "git", "verify", "syntax", "config", "mcp"]
     assert doctor.report_ok(checks)
 
 

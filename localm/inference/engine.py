@@ -293,6 +293,8 @@ def create_backend(
     spec_draft_tokens: Optional[int] = None,
     spec_draft_model: Optional[str] = None,
     ctx_reserve: Optional[int] = None,
+    moe_cpu_floor: Optional[int] = None,
+    vram_margin: Optional[int] = None,
 ) -> BaseBackend:
     """
     Return the appropriate backend for the given model path, without loading it.
@@ -317,6 +319,9 @@ def create_backend(
                   or path overrides it the same way.
     ctx_reserve:  None reads the ``ctx_reserve`` config key; an int raises it
                   for this backend only (the larger of the two applies).
+    vram_margin:  the margin below the Windows video memory budget a GGUF
+                  backend starts from (``GgufBackend.vram_margin``); None for
+                  the default.
     """
     cfg = load_config()
 
@@ -365,6 +370,8 @@ def create_backend(
             moe_cache_mib=_resolve_moe_cache_mib(cfg),
             parallel_slots=resolve_parallel_slots(cfg),
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
+            moe_cpu_floor=int(moe_cpu_floor or 0),
+            vram_margin=vram_margin,
         )
 
     raise ValueError(
@@ -493,6 +500,7 @@ class Engine:
         spec_draft_tokens: Optional[int] = None,
         spec_draft_model: Optional[str] = None,
         ctx_reserve: Optional[int] = None,
+        moe_cpu_floor: Optional[int] = None,
     ) -> None:
         self.model_path = model_path
         self.display_name = display_name or model_display_name(model_path)
@@ -513,6 +521,7 @@ class Engine:
             spec_draft_tokens=spec_draft_tokens,
             spec_draft_model=spec_draft_model,
             ctx_reserve=ctx_reserve,
+            moe_cpu_floor=moe_cpu_floor,
         )
         self._backend = create_backend(model_path, **self._backend_args)
         self._backend_fresh = True
@@ -521,6 +530,13 @@ class Engine:
         # Set by http_server.switch_engine after a load placed partly on the
         # CPU: a PlacementHeal naming what held the VRAM, else None.
         self.placement_heal = None
+        # Set by http_server's expert move and recovery reload
+        # (move_experts_for_context, reload_after_eviction).
+        self.moe_set_said = 0
+        self.expert_move_failed: Optional[int] = None
+        self.eviction_reload_failed = False
+        self.eviction_reload_replies: Optional[int] = None
+        self.moe_floor_window: Optional[int] = None
         # Set True by an unload/eviction path for the duration of the native
         # free, so get_engine()/switch_engine()'s fast paths refuse to hand this
         # engine back, and so refuse to let a request pin it, while it is being
@@ -592,7 +608,16 @@ class Engine:
         args = getattr(self, "_backend_args", None)
         if args is not None and not getattr(self, "_backend_fresh", True):
             # A reload builds a new backend: config-read settings take their
-            # current values, the explicit arguments are kept.
+            # current values, the explicit arguments are kept, and so is the
+            # margin below the video memory budget the old one learned when
+            # vram_margins does not hold it.
+            margin = getattr(self._backend, "vram_margin", None)
+            if isinstance(margin, int) and not (
+                    getattr(self._backend, "_vram_gpu_name", None)
+                    and getattr(self._backend, "_vram_margin_saved", True)):
+                args["vram_margin"] = margin
+            else:
+                args.pop("vram_margin", None)
             self._backend = create_backend(self.model_path, **args)
             if getattr(self, "_load_cancel", None) is not None:
                 self._backend.set_load_cancel(self._load_cancel)
@@ -602,6 +627,10 @@ class Engine:
             f"Loading [bold cyan]{self.display_name}[/bold cyan] "
             f"[dim](backend: {backend_type})[/dim]"
         )
+        from localm.model_manager.model_scan import unchecked_load_warning
+        integrity_warning = unchecked_load_warning(self.model_path, self.display_name)
+        if integrity_warning:
+            console.print(f"[yellow]Warning: {escape(integrity_warning)}[/yellow]")
         self._attach_registered_adapters()
         for path, scale in getattr(self._backend, "adapters", None) or ():
             console.print(f"[dim]  with LoRA adapter {escape(Path(path).name)} "
@@ -859,6 +888,20 @@ class Engine:
         backend: Any = self._backend
         if hasattr(backend, "ctx_reserve"):
             backend.ctx_reserve = int(tokens)
+        self._backend_fresh = False
+
+    def reserve_experts(self, layers: int) -> None:
+        """Make the next load keep the routed experts of at least *layers*
+        layers in system RAM when it chooses its own n_cpu_moe: the backend's
+        ``moe_cpu_floor`` is set to *layers* now and when it is rebuilt at its
+        next load. A configured n_cpu_moe is not changed. Does not reload a
+        loaded model."""
+        args = getattr(self, "_backend_args", None)
+        if args is not None:
+            args["moe_cpu_floor"] = int(layers)
+        backend: Any = self._backend
+        if hasattr(backend, "moe_cpu_floor"):
+            backend.moe_cpu_floor = int(layers)
         self._backend_fresh = False
 
     @property
@@ -1203,6 +1246,7 @@ class Engine:
         on_logprobs: Optional[Callable[[list], None]] = None,
         cache_prompt: Optional[bool] = None,
         raw_prompt: Optional[str] = None,
+        repeat_penalty_source: Optional[str] = None,
     ) -> Iterator[str]:
         """Stream the reply to *messages*, or with *raw_prompt* the continuation
         of that text, tokenised as given with no chat template (*messages* are
@@ -1215,7 +1259,13 @@ class Engine:
         first. *logprobs* and *on_logprobs* are passed only when *logprobs* is
         set; check :attr:`supports_logprobs` first. ``cache_prompt=False`` is
         passed on (see the backend's ``chat_stream``); ``None`` and ``True`` keep
-        the prompt cache. The other parameters default to the config values."""
+        the prompt cache. The other parameters default to the config values.
+
+        Each call writes one DEBUG line with the sampling the backend gets:
+        ``sampling: model=<name> temperature=<t> top_p=<p> top_k=<k>
+        repeat_penalty=<r> (<source>)``, where *source* is
+        *repeat_penalty_source* when given, else ``client`` for a given
+        *repeat_penalty* and ``server default`` for the configured one."""
         if raw_prompt is not None and not self.supports_raw_prompt:
             from localm.inference.backends.base import UnsupportedInputError
             raise UnsupportedInputError(RAW_PROMPT_UNSUPPORTED_MESSAGE)
@@ -1234,6 +1284,15 @@ class Engine:
                     _livefeed.kick("model loaded")
 
         cfg = load_config()
+        temperature = temperature if temperature is not None else cfg["temperature"]
+        top_p = top_p if top_p is not None else cfg["top_p"]
+        top_k = top_k if top_k is not None else cfg["top_k"]
+        source = repeat_penalty_source or (
+            "client" if repeat_penalty is not None else "server default")
+        repeat_penalty = repeat_penalty if repeat_penalty is not None else cfg["repeat_penalty"]
+        logger.debug("sampling: model=%s temperature=%s top_p=%s top_k=%s "
+                     "repeat_penalty=%s (%s)", self.display_name, temperature,
+                     top_p, top_k, repeat_penalty, source)
         extra: dict = {"thinking": thinking} if thinking is not None else {}
         for key, value in (("min_p", min_p), ("presence_penalty", presence_penalty),
                            ("frequency_penalty", frequency_penalty)):
@@ -1253,10 +1312,10 @@ class Engine:
         return scrub_stream(self._backend.chat_stream(
             messages,
             max_tokens=max_tokens if max_tokens is not None else cfg["max_tokens"],
-            temperature=temperature if temperature is not None else cfg["temperature"],
-            top_p=top_p if top_p is not None else cfg["top_p"],
-            top_k=top_k if top_k is not None else cfg["top_k"],
-            repeat_penalty=repeat_penalty if repeat_penalty is not None else cfg["repeat_penalty"],
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            repeat_penalty=repeat_penalty,
             grammar=grammar,
             grammar_lazy=grammar_lazy,
             grammar_triggers=grammar_triggers,

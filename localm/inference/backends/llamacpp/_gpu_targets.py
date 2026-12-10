@@ -9,9 +9,10 @@ checked here against the files on disk: the architecture names the HIP runtime
 reports for the installed cards against the names present in the ggml-hip
 library.
 
-:func:`unsupported_gpu_detail` is the one entry point; the runners append its
-sentence to every native-fault report, so every surface (coder CLI, coder GUI,
-chat, server) shows the same words.
+:func:`unsupported_gpu_detail` is the entry point of the runners, which append
+its sentence to every native-fault report, so every surface (coder CLI, coder
+GUI, chat, server) shows the same words. ``localm doctor`` asks
+:func:`cards_and_kernels` before anything fails.
 """
 
 from __future__ import annotations
@@ -28,22 +29,48 @@ SETUP_COMMAND = (
     "localm setup-llama --backend amd-rocm --force" if sys.platform == "win32"
     else "localm setup-llama --backend hip --force")
 
-def _card_archs(binary_dir: Path) -> list[str]:
-    """The architecture names of the GPUs the runtime's HIP library reports;
-    empty when it cannot be asked (no HIP runtime library beside the ggml-hip
-    library or in its HIP libraries folder)."""
+def _cards(binary_dir: Path) -> list:
+    """The GPUs (:class:`localm.setup_llama.Card`) the runtime's HIP library
+    reports; empty when there is no HIP runtime library to ask (none beside the
+    ggml-hip library or in its HIP libraries folder). Raises
+    :class:`localm.setup_llama.HipLibrariesError` when it could not be asked."""
     from localm.inference.backends.llamacpp._loader import hip_library_dirs
-    from localm.setup_llama import HipLibrariesError, hip_gpu_archs
+    from localm.setup_llama import hip_gpus
     from localm.setup_llama._hip_probe import runtime_in
     for folder in [Path(binary_dir), *hip_library_dirs(binary_dir)]:
-        if runtime_in(folder) is None:
-            continue
-        try:
-            return hip_gpu_archs(folder)
-        except HipLibrariesError as e:
-            logger.warning("gpu targets: the GPU check failed: %s", e)
-            return []
+        if runtime_in(folder) is not None:
+            return hip_gpus(folder)
     return []
+
+
+def is_integrated(card) -> bool:
+    """Whether *card* is an integrated GPU: the HIP runtime's own answer, or,
+    when it gave none, whether its architecture is in
+    ``hwdetect.AMD_INTEGRATED_ARCHS``."""
+    if card.integrated is not None:
+        return card.integrated
+    from localm.hwdetect import AMD_INTEGRATED_ARCHS
+    return card.arch in AMD_INTEGRATED_ARCHS
+
+
+def used_cards(cards: list) -> list[str]:
+    """The architecture names of the cards of *cards* llama.cpp loads models on,
+    each once: every discrete GPU, or every GPU when all are integrated
+    (:func:`is_integrated`)."""
+    discrete = [c.arch for c in cards if not is_integrated(c)]
+    return list(dict.fromkeys(discrete or [c.arch for c in cards]))
+
+
+def cards_and_kernels(binary_dir: Path) -> Optional[tuple[list, set[str]]]:
+    """``(cards, targets)``: this machine's GPUs (:class:`localm.setup_llama.Card`)
+    as the runtime's HIP library reports them (empty when there is none to ask),
+    and the targets the ggml-hip library in *binary_dir* has kernels for. None
+    when *binary_dir* holds no readable ggml-hip library. Raises
+    :class:`localm.setup_llama.HipLibrariesError` when the GPUs could not be read."""
+    have = runtime_kernel_targets(binary_dir)
+    if not have:
+        return None
+    return _cards(binary_dir), have
 
 
 def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
@@ -57,10 +84,11 @@ def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
             binary_dir = runtime_binary_dir()
         if binary_dir is None:
             return ""
-        have = runtime_kernel_targets(binary_dir)
-        if not have:
+        found = cards_and_kernels(binary_dir)
+        if found is None:
             return ""
-        missing = [a for a in _card_archs(binary_dir) if a not in have]
+        cards, have = found
+        missing = [a for a in used_cards(cards) if a not in have]
     except Exception as e:  # noqa: BLE001 - a diagnostic must never replace the crash report
         logger.warning("gpu targets: the runtime check failed (%s: %s)",
                        type(e).__name__, e)

@@ -191,6 +191,13 @@ def build_argv(key: ServerKey, port: int) -> list:
     return argv
 
 
+def _credential_opener() -> urllib.request.OpenerDirector:
+    """An opener with no proxy whose redirects follow ``credential_redirects``
+    (:class:`localm.http_ssl.CredentialRedirect`)."""
+    from localm.http_ssl import CredentialRedirect
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), CredentialRedirect)
+
+
 class _Server:
     def __init__(self, key: ServerKey, work_dir: Path) -> None:
         self.key = key
@@ -200,7 +207,7 @@ class _Server:
         self.mp: Optional[_proc.ManagedProcess] = None
         self.log: collections.deque = collections.deque(maxlen=_LOG_LINES)
         self._reader: Optional[threading.Thread] = None
-        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        self._opener = _credential_opener()
 
     @property
     def base(self) -> str:
@@ -334,7 +341,8 @@ class _Server:
                     result["ctype"] = r.headers.get("Content-Type") or ""
                     result["data"] = r.read()
             except urllib.error.HTTPError as e:
-                result["error"] = f"HTTP {e.code}"
+                from localm.http_ssl import credential_note
+                result["error"] = credential_note(e) or f"HTTP {e.code}"
                 result["http"] = True
             except (OSError, ValueError) as e:
                 result["error"] = str(e) or type(e).__name__

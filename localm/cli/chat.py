@@ -576,7 +576,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
         import subprocess
         import time
         
-        cmd = [sys.executable, "-m", "localm", "gui", "--no-browser", "--api-mode"]
+        from localm import selfcmd
+        cmd = selfcmd.argv("gui", "--no-browser", "--api-mode")
         # Use no_model if no model was provided, else pass it
         if not model:
             cmd.append("--no-model")

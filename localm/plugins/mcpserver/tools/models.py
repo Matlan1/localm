@@ -9,7 +9,7 @@ from pathlib import Path
 
 from localm.pathsafe import is_unc_or_device_path
 
-from ..server import EngineCache, _quiet_stdout, _text_result
+from ..server import EngineCache, _quiet_stdout, _text_result, bool_arg
 
 
 # HuggingFace repos pull_model's MCP-client-supplied `repo` may target
@@ -94,6 +94,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
     def pull_model(args: dict) -> dict:
         repo = args.get("repo", "")
         name = args.get("name", "")
+        load = bool_arg(args, "load", True)
+        keep_anyway = bool_arg(args, "keep_anyway", False)
         if not repo:
             return _text_result("'repo' is required", is_error=True)
         if not name:
@@ -154,15 +156,23 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # which Console instance is in play.
         with _quiet_stdout(), progress_listener(report_progress):
             try:
-                ok = _pull(spec, name=name)
+                ok = (_pull(spec, name=name, keep_anyway=True) if keep_anyway
+                      else _pull(spec, name=name))
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
             return _text_result(f"pull failed for {spec!r} - see server stderr for detail",
                                  is_error=True)
 
-        if not args.get("load", True):
-            return _text_result(f"pulled and registered as {name!r} (not loaded)")
+        from localm.model_manager.model_scan import load_check
+        refusal, note = load_check(name, keep_anyway=keep_anyway)
+        if refusal is not None:
+            return _text_result(f"pulled and registered as {name!r} but NOT loaded: {refusal}",
+                                 is_error=True)
+        suffix = f" ({note})" if note else ""
+
+        if not load:
+            return _text_result(f"pulled and registered as {name!r} (not loaded){suffix}")
 
         try:
             # Output printed while loading goes to stderr, not to the JSON-RPC
@@ -175,7 +185,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result(
                 f"pulled and registered as {name!r}, but loading it failed: {e}",
                 is_error=True)
-        msg = f"pulled, registered, and loaded {name!r} - ready to use"
+        msg = f"pulled, registered, and loaded {name!r} - ready to use{suffix}"
         # gpu_placement is None whenever the backend cannot report per-layer
         # placement for this engine - never fabricate a degraded warning without
         # evidence a load actually happened. When it IS known and partial/zero,
@@ -193,8 +203,12 @@ def build(engines: EngineCache) -> dict[str, dict]:
         model = args.get("model")
         from localm.config import load_registry
         from localm.config_write import set_global_config_key
-        from localm.inference.embedder import (KNOWN_EMBEDDING_MODELS,
-                                          resolve_embedding_model_path)
+        from localm.config import load_config
+        from localm.inference.embedder import (DEFAULT_EMBEDDING_MODEL,
+                                               KNOWN_EMBEDDING_MODELS,
+                                               EmbeddingProbeFailed,
+                                               probe_embedding_model,
+                                               resolve_embedding_model_path)
         # `model` is a free-form string chosen by the MCP CLIENT, and this
         # writes the admin_only `embedding_model` key. stdio gives no principal
         # to gate on, so the gate here is on the VALUE: a known key or a
@@ -217,23 +231,36 @@ def build(engines: EngineCache) -> dict[str, dict]:
             if why:
                 return _text_result(
                     f"Refusing to set the embedding model: {why}", is_error=True)
-            set_global_config_key("embedding_model", model, is_owner=True)
+        spec = (model or str(load_config().get("embedding_model") or "")
+                or DEFAULT_EMBEDDING_MODEL).strip()
 
         from ..server import report_progress
         with _quiet_stdout():
             try:
                 path = resolve_embedding_model_path(allow_download=True,
-                                                    on_progress=report_progress)
+                                                    on_progress=report_progress,
+                                                    spec=spec)
             except Exception as e:
                 return _text_result(f"Failed to setup embeddings: {e}", is_error=True)
-        if not path:
-            return _text_result(
-                "Could not install the embedding model. It must be a known "
-                f"key {tuple(KNOWN_EMBEDDING_MODELS)}, a registered model, or a GGUF "
-                "path, and network must be enabled (net_mode is not 'off').",
-                is_error=True
-            )
-        return _text_result(f"Embedding model ready: {path}. Memory and RAG will now use semantic search.")
+            if not path:
+                return _text_result(
+                    "Could not install the embedding model. It must be a known "
+                    f"key {tuple(KNOWN_EMBEDDING_MODELS)}, a registered model, or a GGUF "
+                    "path, and network must be enabled (net_mode is not 'off').",
+                    is_error=True
+                )
+            try:
+                dim = probe_embedding_model(path)
+            except EmbeddingProbeFailed as e:
+                return _text_result(
+                    f"{spec} cannot be used as the embedding model: {e}. The "
+                    "embedding model setting was not changed.", is_error=True)
+        if model:
+            set_global_config_key("embedding_model", model, is_owner=True)
+        return _text_result(
+            f"Embedding model ready: {path} ({dim}-dim). Memory uses it for new "
+            "items; a RAG collection built with another model, or without one, "
+            "stays lexical until re-embedded ('localm rag reembed <name>').")
 
     def _local_hold(model: str, reg: dict):
         """Whether an engine resident in THIS process is holding *model*'s file.
@@ -338,7 +365,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 "that an already-registered model came from, or one on the short "
                 "built-in list; any other repo is refused until it is pulled once on "
                 "the host with 'localm pull'. Use list_model_files to pick the "
-                "file/quant."
+                "file/quant. The download is scanned for hidden data and a poisoned "
+                "chat template; a model with findings, or one the scan could not "
+                "fully check, is registered but not loaded unless keep_anyway is true, "
+                "and the result says why."
             ),
             "inputSchema": {
                 "type": "object",
@@ -349,6 +379,12 @@ def build(engines: EngineCache) -> dict[str, dict]:
                     "name": {"type": "string", "description": "Registry name to give this model"},
                     "load": {"type": "boolean",
                              "description": "Load it into the engine after pulling (default true)"},
+                    "keep_anyway": {"type": "boolean",
+                                    "description": "Keep and load the model as it is even when "
+                                                   "the integrity scan finds a problem or cannot "
+                                                   "check everything; findings are recorded as "
+                                                   "acknowledged until the file changes "
+                                                   "(default false)"},
                 },
                 "required": ["repo", "name"],
             },
