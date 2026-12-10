@@ -3737,7 +3737,7 @@ def scan_gguf(path: Path, deep: bool = False):
 
     Returns a ``template_lint.ScanReport``. Never raises: a file that cannot be
     read or parsed gives a report whose ``incomplete`` says why."""
-    from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, lint_into
+    from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, lint_all_into
 
     report = ScanReport(path=str(path))
     try:
@@ -3748,9 +3748,8 @@ def scan_gguf(path: Path, deep: bool = False):
             except (struct.error, UnicodeDecodeError, ValueError, OverflowError) as exc:
                 report.incomplete.append(f"the GGUF header could not be parsed ({exc})")
                 return report
-            for key, text in layout.templates:
-                lint_into(report, text, key)
-            report.checked.append(f"chat templates linted: {len(layout.templates)}")
+            linted = lint_all_into(report, layout.templates)
+            report.checked.append(f"chat templates linted: {linted}")
             for key, why in gguf_suspicious_metadata(layout).items():
                 report.findings.append(Finding(
                     "gguf-metadata-payload", SEVERITY_HIGH,

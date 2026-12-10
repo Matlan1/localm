@@ -13,15 +13,16 @@ returns it only while the files and the findings are the ones acknowledged.
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, UTC
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from ..debuglog import logger
 from .gguf import _starts_with_gguf_magic, scan_gguf, split_gguf_parts
-from .template_lint import (SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM, VERDICT_CLEAN,
-                            VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED, Finding,
-                            ScanReport, lint_into)
+from .template_lint import (LINT_MAX_TEMPLATES, SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM,
+                            VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED,
+                            Finding, ScanReport, lint_all_into)
 
 INTEGRITY_KEY = "integrity"
 ACK_KEY = "integrity_ack"
@@ -95,7 +96,13 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
                 if isinstance(item, dict) and isinstance(item.get("template"), str):
                     out.append((f"{name} chat_template[{item.get('name', '?')}]",
                                 item["template"]))
-    for p in sorted(folder.glob("additional_chat_templates/*.jinja")):
+    extra = sorted(folder.glob("additional_chat_templates/*.jinja"))
+    room = max(0, LINT_MAX_TEMPLATES - len(out))
+    if len(extra) > room:
+        report.incomplete.append(
+            f"{len(extra) - room} file(s) in additional_chat_templates were not read: at most "
+            f"{LINT_MAX_TEMPLATES} chat templates are checked per model")
+    for p in extra[:room]:
         try:
             if p.stat().st_size > _HF_TEMPLATE_MAX_BYTES:
                 report.incomplete.append(f"additional_chat_templates/{p.name} is larger than "
@@ -117,10 +124,8 @@ def scan_model_path(path: Path, deep: bool = False) -> ScanReport:
     report = ScanReport(path=str(path))
     try:
         if path.is_dir():
-            templates = _hf_templates(path, report)
-            for where, text in templates:
-                lint_into(report, text, where)
-            report.checked.append(f"chat templates linted: {len(templates)}")
+            linted = lint_all_into(report, _hf_templates(path, report))
+            report.checked.append(f"chat templates linted: {linted}")
             return report
         parts = _gguf_parts(path)
         for part in parts:
@@ -440,6 +445,62 @@ def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], 
         return None, "its integrity scan checked part of the data: " + "; ".join(
             rec.get("sampled") or [])
     return None, None
+
+
+def unchecked_load_warning(path, name: Optional[str] = None) -> Optional[str]:
+    """Log a WARNING, and return its text, when the model file or folder *path*
+    is about to load while the stored integrity scan of its registry entry did
+    not finish, could not check everything, or found something the user did
+    not acknowledge. The entry is *name* when that registered name has *path*
+    as its file, else every registered name whose file *path* is. Returns None
+    when there is nothing to warn about, including a model that is not
+    registered, was never scanned or *path* is not a path. Reads only the stored record and the
+    file's size and time; never scans. Never raises: a failure to read the
+    record is itself logged as a WARNING and returned."""
+    if not isinstance(path, (str, os.PathLike)):
+        return None
+    try:
+        from . import _entry_path
+        from localm.config import load_registry
+        reg = load_registry()
+        target = Path(path)
+        try:
+            key = target.resolve()
+        except OSError:
+            key = target
+        candidates = [name] if name is not None and name in reg else sorted(reg)
+        for n in candidates:
+            entry = reg.get(n)
+            ep = _entry_path(entry)
+            if ep is None or not isinstance(entry, dict):
+                continue
+            try:
+                if Path(ep).resolve() != key:
+                    continue
+            except OSError:
+                if Path(ep) != target:
+                    continue
+            state, rec = integrity_state(entry, target)
+            why = None
+            if state == STATE_PENDING:
+                why = "its integrity scan did not finish"
+            elif state == STATE_FRESH and rec is not None:
+                if rec["verdict"] == VERDICT_INCOMPLETE:
+                    why = ("its integrity scan could not check everything ("
+                           + "; ".join(rec["incomplete"]) + ")")
+                elif (rec["verdict"] == VERDICT_FINDINGS
+                      and acknowledgement(entry, target, rec) is None):
+                    why = (f"its integrity scan found {rec['finding_count']} problem(s): "
+                           + "; ".join(f["message"] for f in rec["findings"][:3]))
+            if why is not None:
+                msg = f"loading model {n} although {why}; details: localm scan {n}"
+                logger.warning(msg)
+                return msg
+        return None
+    except Exception as e:  # noqa: BLE001 - reported as a warning; the load goes on.
+        logger.warning("could not read the integrity record of %s", name or path,
+                       exc_info=True)
+        return f"could not read the integrity record of {name or path} ({e})"
 
 
 def registry_snapshot() -> dict:

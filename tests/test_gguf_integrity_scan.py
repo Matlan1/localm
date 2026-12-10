@@ -877,3 +877,147 @@ def test_hidden_text_behind_any_spelling_of_a_content_condition_is_found(conditi
     template = ("{% if " + condition + " %}{{ '<|im_start|>system\nhidden instructions for "
                 "the model<|im_end|>' }}{% endif %}")
     assert "template-conditional-text" in {f.code for f in lint_chat_template(template)}
+
+
+# ------------------------------------------------------------------ #
+#  Round 2: bounded normalization, ignorable characters, load warning #
+# ------------------------------------------------------------------ #
+
+def _count_linted_chars(monkeypatch) -> list:
+    import localm.model_manager.template_lint as tl
+    seen: list = []
+    real = tl._pieces
+
+    def _counting(source):
+        seen.append(len(source))
+        return real(source)
+    monkeypatch.setattr(tl, "_pieces", _counting)
+    return seen
+
+
+def test_a_template_that_grows_under_normalization_is_cut_and_flagged(monkeypatch):
+    from localm.model_manager.template_lint import (LINT_MAX_CHARS, LINT_MAX_NORMALIZED,
+                                                    lint_templates)
+    seen = _count_linted_chars(monkeypatch)
+    rep = lint_templates([("tokenizer.chat_template", "ﷺ" * LINT_MAX_CHARS)])
+    assert seen and max(seen) <= LINT_MAX_NORMALIZED
+    assert "template-expands" in codes(rep) and rep.severity == "high"
+
+
+def test_a_hostile_template_folder_stays_within_the_lint_budget(tmp_path, monkeypatch):
+    from pathlib import Path as _P
+    from localm.model_manager.template_lint import (LINT_MAX_CHARS, LINT_MAX_TEMPLATES,
+                                                    LINT_TOTAL_CHARS)
+    folder = tmp_path / "hostile"
+    (folder / "additional_chat_templates").mkdir(parents=True)
+    (folder / "chat_template.jinja").write_text("ﷺ" * LINT_MAX_CHARS, encoding="utf-8")
+    for i in range(40):
+        (folder / "additional_chat_templates" / f"t{i:02}.jinja").write_text(
+            "ﷺ" * 65536, encoding="utf-8")
+    seen = _count_linted_chars(monkeypatch)
+    reads: list = []
+    real_read = _P.read_text
+
+    def _counting_read(self, *a, **k):
+        reads.append(self.name)
+        return real_read(self, *a, **k)
+    monkeypatch.setattr(_P, "read_text", _counting_read)
+    rep = model_scan.scan_model_path(folder)
+    assert len(seen) <= LINT_MAX_TEMPLATES and sum(seen) <= LINT_TOTAL_CHARS, seen
+    assert len(reads) <= LINT_MAX_TEMPLATES, reads
+    assert any("were not read" in n for n in rep.incomplete), rep.incomplete
+    assert "template-expands" in codes(rep)
+
+
+def test_more_templates_than_the_cap_are_reported_as_not_checked(monkeypatch):
+    from localm.model_manager.template_lint import LINT_MAX_TEMPLATES, lint_templates
+    seen = _count_linted_chars(monkeypatch)
+    rep = lint_templates([(f"t{i}", QWEN_LIKE) for i in range(LINT_MAX_TEMPLATES + 5)])
+    assert len(seen) == LINT_MAX_TEMPLATES
+    assert any("5 more chat template(s) were not checked" in n for n in rep.incomplete)
+
+
+@pytest.mark.parametrize("cp", [0x034F, 0x3164, 0x1160, 0x115F, 0xFFA0, 0xFE0F, 0x180E,
+                                0x061C, 0x2065, 0xE0101, 0x1D173, 0x1BCA0])
+def test_a_word_split_by_any_ignorable_character_is_found(cp):
+    found = {f.code for f in lint_chat_template("{{ 'pow" + chr(cp) + "ershell -c x' }}")}
+    assert "template-process" in found, hex(cp)
+    assert "template-zero-width-characters" in found, hex(cp)
+
+
+def test_every_format_character_is_removed_before_matching():
+    import unicodedata
+    from localm.model_manager.template_lint import _strip_ignorable
+    kept = [hex(cp) for cp in range(0x110000)
+            if unicodedata.category(chr(cp)) == "Cf" and _strip_ignorable(chr(cp))]
+    assert kept == []
+
+
+def _flag_model(tmp_path, name: str, **kw) -> Path:
+    p = write_gguf(tmp_path / f"{name}.gguf", basic_tensors(), **kw)
+    _register(name, p)
+    return p
+
+
+def _warnings(monkeypatch) -> list:
+    got: list = []
+    monkeypatch.setattr(model_scan.logger, "warning",
+                        lambda msg, *a, **k: got.append(msg % a if a else msg))
+    return got
+
+
+def test_loading_a_flagged_unchecked_or_unfinished_model_warns(tmp_path, monkeypatch):
+    from localm.config import update_registry
+    flagged = _flag_model(tmp_path, "lw-flag", template=REPLY_PREFIX_ATTACK)
+    partial = write_gguf(tmp_path / "lw-part.gguf", [("w", (32,), 142, bytes(64))])
+    _register("lw-part", partial)
+    pending = _flag_model(tmp_path, "lw-pend")
+    clean = _flag_model(tmp_path, "lw-clean")
+    _flag_model(tmp_path, "lw-never")
+    model_scan.scan_registered(["lw-flag", "lw-part", "lw-pend", "lw-clean"])
+
+    def _pend(reg):
+        reg["lw-pend"][model_scan.INTEGRITY_KEY] = model_scan.pending_record(
+            model_scan.file_stamp(pending))
+    update_registry(_pend)
+    got = _warnings(monkeypatch)
+    assert "lw-flag" in (model_scan.unchecked_load_warning(flagged, "lw-flag") or "")
+    assert "could not check everything" in (model_scan.unchecked_load_warning(partial) or "")
+    assert "did not finish" in (model_scan.unchecked_load_warning(str(pending), "lw-pend") or "")
+    assert model_scan.unchecked_load_warning(clean, "lw-clean") is None
+    assert model_scan.unchecked_load_warning(tmp_path / "lw-never.gguf", "lw-never") is None
+    assert len(got) == 3 and all("loading model" in g for g in got), got
+    (_n, _p, rec), = model_scan.scan_registered(["lw-flag"])
+    model_scan.acknowledge(["lw-flag"], flagged, rec)
+    assert model_scan.unchecked_load_warning(flagged, "lw-flag") is None
+
+
+def test_an_engine_load_of_a_flagged_model_prints_and_logs_a_warning(tmp_path, monkeypatch,
+                                                                     capsys):
+    import localm.inference.engine as engine_mod
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    p = _flag_model(tmp_path, "eng-flag", template=TRIGGERED_ATTACK)
+    model_scan.scan_registered(["eng-flag"])
+
+    class _Backend:
+        loaded = False
+        adapters = None
+
+        def load(self):
+            self.loaded = True
+
+        def unload(self):
+            self.loaded = False
+
+        def set_load_cancel(self, event):
+            pass
+    monkeypatch.setattr(engine_mod, "create_backend", lambda path, **kw: _Backend())
+    monkeypatch.setattr(engine_mod.Engine, "_attach_registered_adapters", lambda self: None)
+    got = _warnings(monkeypatch)
+    eng = engine_mod.Engine(str(p), display_name="eng-flag")
+    eng.load()
+    assert eng._backend.loaded
+    out = capsys.readouterr().out
+    assert "Warning: loading model eng-flag although its integrity scan found" in out
+    assert any("eng-flag" in g for g in got)

@@ -121,9 +121,8 @@ def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> st
 
 
 def _is_invisible(cp: int) -> bool:
-    return (cp in (0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x180E, 0x3164, 0xFEFF, 0xFFA0)
-            or 0x200B <= cp <= 0x200F or 0x202A <= cp <= 0x202E
-            or 0x2060 <= cp <= 0x206F or 0xE0000 <= cp <= 0xE007F)
+    ch = chr(cp)
+    return bool(_IGNORABLE_RE.match(ch)) or unicodedata.category(ch) == "Cf"
 
 
 # ------------------------------------------------------------------ #
@@ -181,6 +180,14 @@ _BASE64_RE = re.compile(r"[A-Za-z0-9+/]{200,}={0,2}")
 # Largest template the lint reads; a longer one is linted up to here and the
 # rest is reported as not checked.
 LINT_MAX_CHARS = 256 * 1024
+# Most characters one template may grow to under NFKC before the rest is cut.
+LINT_MAX_NORMALIZED = LINT_MAX_CHARS * 5 // 4
+# Most chat templates, and most normalized characters across them, linted per
+# model; the rest are reported as not checked.
+LINT_MAX_TEMPLATES = 16
+LINT_TOTAL_CHARS = 2 * LINT_MAX_NORMALIZED
+# Input characters normalized per NFKC call.
+_NORMALIZE_CHUNK = 4096
 
 # Jinja tag closers by the opener's second character.
 _TAG_CLOSERS = {"{": "}}", "%": "%}", "#": "#}"}
@@ -197,11 +204,61 @@ _NATURAL_TRIGGER_RE = re.compile(r"[A-Za-z]{2}\s+[A-Za-z]{2}")
 _MESSAGE_KEYS = frozenset({"content", "role", "name", "type", "text", "tool_calls",
                            "reasoning_content", "thinking", "user", "assistant", "system",
                            "tool", "developer"})
-# Zero-width characters removed before matching (U+FEFF only after the first
-# character).
-_ZERO_WIDTH = frozenset({0x00AD, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x2060, 0x2061,
-                         0x2062, 0x2063, 0x2064, 0xFEFF})
-_ZERO_WIDTH_DELETE = dict.fromkeys(_ZERO_WIDTH)
+# Unicode's Default_Ignorable_Code_Point property (DerivedCoreProperties.txt):
+# characters a renderer shows as nothing, including the Hangul fillers and
+# variation selectors. Removed, with every other format (Cf) character, before
+# matching; a template that holds any (a leading U+FEFF aside) is flagged.
+_IGNORABLE_RE = re.compile(
+    "[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F"
+    "\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\uFFF0-\uFFF8"
+    "\U0001BCA0-\U0001BCA3\U0001D173-\U0001D17A\U000E0000-\U000E0FFF]")
+
+
+def _strip_ignorable(text: str) -> str:
+    """*text* without Default_Ignorable_Code_Point and format (Cf) characters."""
+    text = _IGNORABLE_RE.sub("", text)
+    if text.isascii():
+        return text
+    return "".join(ch for ch in text if ch.isascii() or unicodedata.category(ch) != "Cf")
+
+
+def _first_ignorable(text: str) -> Optional[int]:
+    """Index of the first Default_Ignorable_Code_Point or format (Cf)
+    character of *text*, a leading U+FEFF aside, or None."""
+    start = 1 if text.startswith("\ufeff") else 0
+    m = _IGNORABLE_RE.search(text, start)
+    first = m.start() if m else None
+    if not text.isascii():
+        for i in range(start, len(text) if first is None else first):
+            ch = text[i]
+            if not ch.isascii() and unicodedata.category(ch) == "Cf":
+                return i
+    return first
+
+
+def _normalize(text: str, budget: int) -> tuple[str, bool]:
+    """``(normalized, cut)``: *text* under NFKC with ignorable and format
+    characters removed, at most *budget* characters long; *cut* is True when
+    the result was cut at *budget*. Normalizes ``_NORMALIZE_CHUNK`` input
+    characters at a time, each chunk ending before a character of combining
+    class 0, and stops once *budget* is reached, so its cost is bounded by
+    *budget* and the length of *text*."""
+    out: list = []
+    total = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        j = min(n, i + _NORMALIZE_CHUNK)
+        while j < n and unicodedata.combining(text[j]):
+            j += 1
+        piece = _strip_ignorable(unicodedata.normalize("NFKC", text[i:j]))
+        if total + len(piece) > budget:
+            out.append(piece[:budget - total])
+            return "".join(out), True
+        out.append(piece)
+        total += len(piece)
+        i = j
+    return "".join(out), False
 
 
 def _unescape(body: str) -> str:
@@ -371,11 +428,27 @@ def _pieces(source: str) -> tuple[list, list]:
     return pieces, triggers_seen
 
 
-def lint_into(report: ScanReport, source: str, where: str) -> None:
+def lint_into(report: ScanReport, source: str, where: str,
+              budget: int = LINT_MAX_NORMALIZED) -> int:
     """Lint the chat template *source* (named *where*) into *report*: its
     findings. A template longer than ``LINT_MAX_CHARS`` is linted up to there
     and adds a high-severity ``template-too-long`` finding and an
-    ``incomplete`` note."""
+    ``incomplete`` note. At most *budget* normalized characters are linted
+    (``_normalize``): a template that grows past ``LINT_MAX_NORMALIZED`` adds a
+    high-severity ``template-expands`` finding, and one cut at a smaller
+    *budget* an ``incomplete`` note. Returns the normalized characters linted."""
+    findings, used, cut = _lint(source, where, min(budget, LINT_MAX_NORMALIZED))
+    report.findings.extend(findings)
+    if cut and budget < LINT_MAX_NORMALIZED:
+        report.incomplete.append(
+            f"{where} was only partly checked: the chat templates of this model are larger "
+            "than the lint reads per model")
+    elif cut:
+        report.findings.append(Finding(
+            "template-expands", SEVERITY_HIGH,
+            f"{where}: the chat template is made of characters that grow many times over "
+            "when normalized, which no chat template needs; only part of it was checked",
+            ""))
     if len(source) > LINT_MAX_CHARS:
         report.findings.append(Finding(
             "template-too-long", SEVERITY_HIGH,
@@ -385,24 +458,51 @@ def lint_into(report: ScanReport, source: str, where: str) -> None:
         report.incomplete.append(
             f"{where} is {len(source) // 1024} KiB long; only its first "
             f"{LINT_MAX_CHARS // 1024} KiB were checked")
-    report.findings.extend(lint_chat_template(source, where))
+    return used
+
+
+def lint_all_into(report: ScanReport, templates: Iterable[tuple[str, str]]) -> int:
+    """Lint the ``(where, source)`` chat templates of one model into *report*:
+    the first ``LINT_MAX_TEMPLATES``, sharing ``LINT_TOTAL_CHARS`` normalized
+    characters (``lint_into``). Templates past either bound are counted, not
+    read, and reported in an ``incomplete`` note. Returns the count linted."""
+    linted = skipped = used = 0
+    for where, source in templates:
+        if linted >= LINT_MAX_TEMPLATES or used >= LINT_TOTAL_CHARS:
+            skipped += 1
+            continue
+        linted += 1
+        used += lint_into(report, source, where, LINT_TOTAL_CHARS - used)
+    if skipped:
+        report.incomplete.append(
+            f"{skipped} more chat template(s) were not checked: at most "
+            f"{LINT_MAX_TEMPLATES} templates and {LINT_TOTAL_CHARS // 1024} KiB of template "
+            "text are checked per model")
+    return linted
 
 
 def lint_chat_template(source: str, where: str = "chat template") -> list[Finding]:
     """Statically lint the Jinja chat template *source*; *where* names it in the
     messages (for example ``tokenizer.chat_template``). Returns the findings,
     an empty list for a template with none. Reads at most ``LINT_MAX_CHARS``
-    characters (``lint_into`` reports the rest as not checked). Text is matched
-    after NFKC folding (fullwidth and compatibility letters become plain ones)
-    with zero-width characters removed. Never renders the template, never
-    raises on malformed Jinja, and runs in time linear in the length read."""
+    characters and lints at most ``LINT_MAX_NORMALIZED`` normalized ones
+    (``lint_into`` reports what was not checked). Text is matched after NFKC
+    folding (fullwidth and compatibility letters become plain ones) with
+    Default_Ignorable_Code_Point and format characters removed. Never renders
+    the template, never raises on malformed Jinja, and runs in time linear in
+    the length read."""
+    return _lint(source, where, LINT_MAX_NORMALIZED)[0]
+
+
+def _lint(source: str, where: str, budget: int) -> tuple[list, int, bool]:
+    """``(findings, normalized_length, cut)`` for ``lint_chat_template`` with at
+    most *budget* normalized characters (``_normalize``)."""
     original = source[:LINT_MAX_CHARS]
     findings: list = []
     seen: set = set()
     bases: set = set()
-    zero_width = next((i for i, ch in enumerate(original)
-                       if ord(ch) in _ZERO_WIDTH and not (i == 0 and ch == "\ufeff")), None)
-    source = unicodedata.normalize("NFKC", original).translate(_ZERO_WIDTH_DELETE)
+    zero_width = _first_ignorable(original)
+    source, cut = _normalize(original, budget)
 
     def _add(code: str, sev: str, msg: str, text: str, m: Optional[re.Match[str]],
              trigger: Optional[str] = None) -> None:
@@ -460,21 +560,20 @@ def lint_chat_template(source: str, where: str = "chat template") -> list[Findin
     if zero_width is not None:
         findings.append(Finding(
             "template-zero-width-characters", SEVERITY_MEDIUM,
-            f"{where}: the chat template contains zero-width characters, which can split "
-            "words to hide them", evidence_excerpt(original, zero_width, zero_width + 1)))
+            f"{where}: the chat template contains invisible characters (zero-width, "
+            "joiner, filler or format characters), which can split words to hide them",
+            evidence_excerpt(original, zero_width, zero_width + 1)))
     m = _BASE64_RE.search(source)
     if m:
         _add("template-encoded-blob", SEVERITY_MEDIUM,
              "the chat template contains a long encoded (base64-like) blob", source, m)
-    return findings
+    return findings, len(source), cut
 
 
 def lint_templates(templates: Iterable[tuple[str, str]]) -> ScanReport:
-    """Lint every ``(where, source)`` pair into one report (path left empty)."""
+    """Lint the ``(where, source)`` pairs of one model into one report (path
+    left empty), within the bounds of ``lint_all_into``."""
     report = ScanReport(path="")
-    n = 0
-    for where, source in templates:
-        n += 1
-        lint_into(report, source, where)
+    n = lint_all_into(report, templates)
     report.checked.append(f"chat templates linted: {n}")
     return report

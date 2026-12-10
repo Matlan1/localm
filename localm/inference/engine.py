@@ -602,6 +602,10 @@ class Engine:
             f"Loading [bold cyan]{self.display_name}[/bold cyan] "
             f"[dim](backend: {backend_type})[/dim]"
         )
+        from localm.model_manager.model_scan import unchecked_load_warning
+        integrity_warning = unchecked_load_warning(self.model_path, self.display_name)
+        if integrity_warning:
+            console.print(f"[yellow]Warning: {escape(integrity_warning)}[/yellow]")
         self._attach_registered_adapters()
         for path, scale in getattr(self._backend, "adapters", None) or ():
             console.print(f"[dim]  with LoRA adapter {escape(Path(path).name)} "
