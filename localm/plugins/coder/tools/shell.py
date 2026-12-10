@@ -430,10 +430,10 @@ DEFAULT_SHELL_TIMEOUT_S = 30
 
 
 def _idle_cut_message(what: str, idle_s: int) -> str:
-    """The result text of a test run stopped for printing nothing for *idle_s* seconds."""
+    """The result text of a test run stopped for printing nothing and using no CPU for *idle_s* seconds."""
     return (f"{what} timed out: no output for {idle_s}s. This is a limit of the tool, "
             "not a test failure: the run did not finish and says nothing about your "
-            "change. localm stops a test run only when it prints nothing for that long; "
+            "change. localm stops a test run only when it prints nothing and uses no CPU for that long; "
             "run a smaller selection, or pass timeout=N to set a wall-clock limit.")
 
 
@@ -451,7 +451,7 @@ def tool_run_shell(
 
     *timeout* is the wall-clock limit in seconds. Left out, a command gets
     ``DEFAULT_SHELL_TIMEOUT_S``, except a test run (``testrunners.runs_tests``):
-    that has no wall-clock limit and is stopped when it prints nothing for
+    that has no wall-clock limit and is stopped when it prints nothing and uses no CPU for
     ``TEST_IDLE_TIMEOUT_S`` seconds.
 
     In privacy mode (``_privacy=True``) the subprocess environment has

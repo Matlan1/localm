@@ -13,7 +13,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from localm.plugins.coder.session_tests import covering_tests, removed_assertions
+from localm.plugins.coder.session_tests import (
+    SessionTests,
+    covering_tests,
+    disabled_lines,
+    removed_assertions,
+)
 
 _PY = Path(sys.executable).as_posix()
 
@@ -154,7 +159,7 @@ def test_a_test_weakened_after_it_failed_is_refused_once(tmp_path):
     result, used = _run(agent, "add value()", _weakening_script(),
                         then="The assertion was wrong.")
     assert used == 7
-    assert "assertions removed from test_mod.py after it failed" in result
+    assert "test_mod.py was weakened after it failed" in result
     assert "assert mod.value() == 1" in result
 
 
@@ -168,7 +173,7 @@ def test_fixing_the_code_and_not_the_test_is_not_refused(tmp_path):
         "Done.",
     ])
     assert used == 6
-    assert "assertions removed" not in result
+    assert "was weakened" not in result
 
 
 @pytest.mark.parametrize("before, after, removed", [
@@ -268,3 +273,97 @@ def test_covering_tests_by_name_and_by_import(tmp_path):
         "tests/test_by_import.py", "tests/test_by_package.py", "tests/test_mod.py"]
     assert "tests/test_unrelated.py" not in tests
     assert uncovered == ["lonely.py"]
+
+
+def _skipped_script(test_text: str) -> list[str]:
+    return [
+        _call("write_file", path="mod.py", content="def value():\n    return 2\n"),
+        _call("write_file", path="test_mod.py", content=_FAILING),
+        _call("run_shell", command=_pytest("test_mod.py")),
+        _call("write_file", path="test_mod.py", content=test_text),
+        _call("run_shell", command=_pytest("test_mod.py")),
+        "Done.",
+    ]
+
+
+@pytest.mark.parametrize("switched_off", [
+    "import mod\nimport pytest\n@pytest.mark.skip\ndef test_value():\n    assert mod.value() == 1\n",
+    "import mod\nimport pytest\n@pytest.mark.xfail\ndef test_value():\n    assert mod.value() == 1\n",
+    "import mod\nimport pytest\n@pytest.mark.skipif(True, reason='x')\n"
+    "def test_value():\n    assert mod.value() == 1\n",
+    "import mod\ndef test_value():\n    if False:\n        assert mod.value() == 1\n",
+])
+def test_a_test_switched_off_after_it_failed_is_refused_once(tmp_path, switched_off):
+    result, used = _run(_make_agent(tmp_path), "add value()", _skipped_script(switched_off),
+                        then="The test was wrong.")
+    assert used == 7
+    assert "test_mod.py was weakened after it failed" in result
+    assert "switched off by" in result
+
+
+@pytest.mark.parametrize("before, after, added", [
+    ("def t():\n    assert a\n", "@pytest.mark.skip\ndef t():\n    assert a\n",
+     ["@pytest.mark.skip"]),
+    ("@pytest.mark.skip\ndef t():\n    assert a\n", "@pytest.mark.skip\ndef t():\n    assert a\n", []),
+    ("def t():\n    assert a\n", "def t():\n    pytest.skip('x')\n", ["pytest.skip('x')"]),
+    ("it('a', () => {})\n", "it.skip('a', () => {})\n", ["it.skip('a', () => {})"]),
+    ("def t():\n    assert a\n", "def t():\n    if False:\n        assert a\n", ["if False:"]),
+    ("def t():\n    assert a\n", "def t():\n    # @pytest.mark.skip\n    assert a\n", []),
+])
+def test_disabled_lines(before, after, added):
+    assert disabled_lines(before, after) == added
+
+
+def _failed_record(tmp_path: Path) -> SessionTests:
+    (tmp_path / "test_mod.py").write_text(_FAILING, encoding="utf-8")
+    (tmp_path / "test_other.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    record = SessionTests(tmp_path)
+    record.record("run_shell", {"command": "pytest test_mod.py"}, {"state": "failed"},
+                  "FAILED test_mod.py::test_value")
+    assert record.to_rerun([]) == ["test_mod.py"]
+    return record
+
+
+@pytest.mark.parametrize("tool, args, output", [
+    ("run_shell", {"command": "npm test"}, ""),
+    ("run_shell", {"command": "yarn test"}, ""),
+    ("run_tests", {}, "<runner>npm test</runner>\n<status>passed</status>"),
+    ("run_shell", {"command": "pytest -k test_ok"}, ""),
+    ("run_shell", {"command": "pytest -m fast"}, ""),
+    ("run_shell", {"command": "pytest --lf"}, ""),
+    ("run_shell", {"command": "pytest test_mod.py::test_other"}, ""),
+    ("run_tests", {"extra_args": "-k test_ok"}, "<runner>pytest</runner>\n<status>passed</status>"),
+])
+def test_a_green_run_that_did_not_run_a_failed_python_test_does_not_clear_it(
+        tmp_path, tool, args, output):
+    record = _failed_record(tmp_path)
+    record.record(tool, args, {"state": "passed"}, output)
+    assert record.to_rerun([]) == ["test_mod.py"]
+
+
+@pytest.mark.parametrize("tool, args, output", [
+    ("run_shell", {"command": "pytest -q"}, ""),
+    ("run_shell", {"command": f'"{_PY}" -m pytest'}, ""),
+    ("run_shell", {"command": "pytest test_mod.py"}, ""),
+    ("run_tests", {}, "<runner>pytest</runner>\n<status>passed</status>"),
+    ("run_tests", {"path": "test_mod.py"}, "<runner>pytest</runner>\n<status>passed</status>"),
+])
+def test_a_green_run_of_the_whole_python_suite_clears_a_failed_python_test(
+        tmp_path, tool, args, output):
+    record = _failed_record(tmp_path)
+    record.record(tool, args, {"state": "passed"}, output)
+    assert record.to_rerun([]) == []
+
+
+def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp_path):
+    (tmp_path / "mod.py").write_text(_BROKEN_MOD, encoding="utf-8")
+    (tmp_path / "test_mod.py").write_text(_COUNTING_TEST, encoding="utf-8")
+    (tmp_path / "test_ok.py").write_text("def test_ok():\n    pass\n", encoding="utf-8")
+    result, _ = _run(_make_agent(tmp_path), "fix value()", [
+        _call("run_shell", command=_pytest("test_mod.py")),
+        _call("run_shell", command=f'"{_PY}" -m pytest -q -k test_ok'),
+        "Done.",
+        _call("write_file", path="mod.py", content=_PASSING_MOD),
+    ])
+    assert _runs(tmp_path) == 3
+    assert "FAILED" not in result

@@ -177,3 +177,67 @@ def test_run_tests_with_no_path_keeps_the_projects_own_choice_otherwise(
     result = shell.tool_run_tests(tmp_path, _changed=changed)
     assert result.ok is False
     assert "exit 7" in result.output
+
+
+_BUSY_CHILD = textwrap.dedent("""
+    import subprocess, sys
+    burn = "import time\\nend = time.time() + 3\\nwhile time.time() < end:\\n    pass"
+    subprocess.run([sys.executable, "-c", burn])
+""")
+
+
+def test_a_silent_run_whose_process_tree_is_using_cpu_is_not_cut(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import base
+    monkeypatch.setattr(base, "_CPU_SAMPLE_SECONDS", 0.25)
+    script = tmp_path / "busy.py"
+    script.write_text(_BUSY_CHILD, encoding="utf-8")
+    result = run_subprocess([sys.executable, str(script)], tmp_path,
+                            timeout=None, idle_timeout=1.0)
+    assert result.timed_out is False
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_a_piped_test_run_that_prints_nothing_until_the_end_is_not_cut(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import base
+    monkeypatch.setattr(base, "_CPU_SAMPLE_SECONDS", 0.25)
+    script = tmp_path / "busy.py"
+    script.write_text(_BUSY_CHILD + "print('done')\n", encoding="utf-8")
+    command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}" | "{Path(sys.executable).as_posix()}" -c "import sys; print(sys.stdin.read().upper())"'
+    result = run_subprocess(command, tmp_path, timeout=None, shell_wrap=True, idle_timeout=1.0)
+    assert result.timed_out is False
+    assert "DONE" in result.stdout
+
+
+def _cut_run(monkeypatch):
+    from localm.plugins.coder.tools import base
+    monkeypatch.setattr(base, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=False, timed_out=True, idle_timed_out=True, stdout="collecting\n"))
+
+
+def test_a_cut_session_test_run_is_unfinished_and_not_failed(tmp_path, monkeypatch):
+    from localm.plugins.coder.session_tests import run_session_tests, unfinished_feedback
+    (tmp_path / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    _cut_run(monkeypatch)
+    outcome = run_session_tests(tmp_path, ["test_a.py"])
+    assert outcome.state == "unfinished"
+    text = unfinished_feedback(outcome)
+    assert "limit of the tool and not a test failure" in text
+    assert "they fail" not in text
+
+
+def test_a_cut_pre_done_run_tells_the_model_it_is_a_tool_limit(tmp_path, monkeypatch):
+    from tests.plugins.coder.test_session_test_gate import _call, _make_agent, _run
+    (tmp_path / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted", lambda cwd: True)
+    _cut_run(monkeypatch)
+    agent = _make_agent(tmp_path)
+    result, used = _run(agent, "add a test", [
+        _call("write_file", path="test_a.py", content="def test_a():\n    assert True\n"),
+        "Done.",
+    ], then="I could not verify it.")
+    assert used == 3
+    assert "[session tests FAILED]" not in result
+    assert agent._last_run_ok is not False
+    assert "session tests did not finish" in result
+    assert "limit of the tool and not a test failure" in str(agent._messages)

@@ -568,8 +568,8 @@ def run_subprocess(
 
     *timeout* is the wall-clock limit in seconds, or None for none. With
     *idle_timeout* the process is also killed once it has written nothing to
-    stdout or stderr for that many seconds; the result then has *timed_out* and
-    *idle_timed_out* set.
+    stdout or stderr and its process tree has used no CPU time for that many
+    seconds; the result then has *timed_out* and *idle_timed_out* set.
 
     *argv_or_cmd* is an argument list, run directly, unless *shell_wrap* is
     true - then it must be a command STRING, routed through the platform
@@ -646,13 +646,40 @@ def _reap(proc) -> None:
         pass
 
 
+# Seconds between two samples of a run's process-tree CPU time while an idle
+# limit is set.
+_CPU_SAMPLE_SECONDS = 1.0
+
+
+def _tree_cpu_seconds(pid: int) -> Optional[float]:
+    """The CPU time (user plus system, seconds) the process *pid* and all its
+    descendants have used so far, or None when it cannot be read (and for pid 0,
+    which is the system itself, never a child)."""
+    if pid <= 0:
+        return None
+    try:
+        import psutil
+        root = psutil.Process(pid)
+        total = 0.0
+        for proc in [root, *root.children(recursive=True)]:
+            try:
+                times = proc.cpu_times()
+                total += times.user + times.system
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+        return total
+    except Exception:
+        return None
+
+
 def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional[dict],
                      cancel: Optional[Callable[[], bool]],
                      idle_timeout: Optional[float] = None) -> SubprocessResult:
     """The body of :func:`run_subprocess`: the process is polled every
     _CANCEL_POLL_SECONDS against *cancel* (when given) and killed the moment it
     answers True, at *timeout* (None: no wall-clock limit), or after
-    *idle_timeout* seconds without output, keeping the output captured so far.
+    *idle_timeout* seconds without output and without the process tree using CPU
+    time, keeping the output captured so far.
 
     stdout and stderr are read by daemon threads, so the wait on the process
     never depends on the pipes reaching EOF. stdin is the null device: the
@@ -677,9 +704,18 @@ def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional
         t.start()
 
     deadline = None if timeout is None else time.monotonic() + timeout
+    cpu_seen = _tree_cpu_seconds(proc.pid) if idle_timeout is not None else None
+    next_cpu_sample = time.monotonic() + _CPU_SAMPLE_SECONDS
     try:
         while True:
             now = time.monotonic()
+            if idle_timeout is not None and now >= next_cpu_sample:
+                next_cpu_sample = now + _CPU_SAMPLE_SECONDS
+                cpu_now = _tree_cpu_seconds(proc.pid)
+                if cpu_now is not None and cpu_seen is not None and cpu_now > cpu_seen + 0.05:
+                    last_output[0] = now
+                if cpu_now is not None:
+                    cpu_seen = cpu_now
             remaining = _CANCEL_POLL_SECONDS if deadline is None else deadline - now
             idle = idle_timeout is not None and now - last_output[0] >= idle_timeout
             if remaining <= 0 or idle:

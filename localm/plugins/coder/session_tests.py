@@ -31,6 +31,20 @@ _FILE_NAME = re.compile(
 # A line of a runner's output that reports a failure or shows where one happened.
 _FAILURE_LINE = re.compile(
     r"\bFAILED\b|\bERROR\b|Error\b|Traceback|\.(?:py|js|ts|mjs|cjs|jsx|tsx):\d+|^E ")
+# A line that switches a test off: a skip or expected-failure marker, a skipped
+# JavaScript test, or a block that can never run.
+_DISABLER = re.compile(
+    r"@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\("
+    r"|@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\("
+    r"|\b(?:it|test|describe)\.(?:skip|todo)\b|\b(?:xit|xtest|xdescribe)\s*\("
+    r"|^\s*if\s+(?:False|0|not\s+True)\s*:|^\s*if\s*\(\s*(?:false|0)\s*\)")
+# A flag that narrows a run to some of its tests.
+_FILTER_FLAG = re.compile(
+    r"(?:^|\s)(?:-k|-m|--lf|--last-failed|--ff|--failed-first|--sw|--stepwise"
+    r"|--deselect|-t|--testNamePattern|--test-name-pattern|--grep|--filter)(?:\s|=|$)")
+_PYTHON_RUNNER = re.compile(r"\b(?:pytest|py\.test|unittest|tox|nox)\b")
+_JS_RUNNER = re.compile(
+    r"\b(?:npm|pnpm|yarn|bun|npx|jest|vitest|mocha|ava)\b|\bnode\s+--test\b")
 _JS_TEST_NAME = re.compile(r"\.(?:test|spec)\.(?:js|mjs|cjs|jsx|ts|tsx)$")
 
 _MAX_SHOWN = 5
@@ -63,6 +77,23 @@ def removed_assertions(before: str, after: str) -> list[str]:
         else:
             removed.append(line.strip())
     return removed
+
+
+def disabled_lines(before: str, after: str) -> list[str]:
+    """The lines of *after* that switch a test off (a skip or expected-failure
+    marker, a skipped JavaScript test, an ``if False:`` block) and that *before*
+    did not have, each as the stripped line, in order."""
+    remaining = Counter(_squash(ln) for ln in before.splitlines())
+    added = []
+    for line in after.splitlines():
+        if _COMMENT.match(line) or not _DISABLER.search(line):
+            continue
+        key = _squash(line)
+        if remaining[key] > 0:
+            remaining[key] -= 1
+        else:
+            added.append(line.strip())
+    return added
 
 
 def test_file_kind(path: str) -> Optional[str]:
@@ -103,7 +134,7 @@ class SessionTests:
         """A digest of the test file *rel* and of every file this run has written:
         a pass counts only until one of them changes."""
         parts = [self._text(rel)] + [self._text(p) for p in sorted(self.written())]
-        return _digest("\\x00".join(parts))
+        return _digest("\x00".join(parts))
 
     def _text(self, rel: str) -> str:
         try:
@@ -115,7 +146,7 @@ class SessionTests:
         """``(files, folders, from_output)``: the test files the call names, the
         folders it names, and the test files its output mentions."""
         if tool == "run_tests":
-            given = str(args.get("path") or "")
+            given = f"{args.get('path') or ''} {args.get('extra_args') or ''}"
         else:
             given = str(args.get("command") or "")
         files, folders = set(), []
@@ -136,23 +167,64 @@ class SessionTests:
             if test_file_kind(found) and (self.cwd / found).is_file()}
         return files, folders, seen - files
 
-    def _covers(self, rel: str, files: set, folders: list) -> bool:
-        """True when a run that named *files* and *folders* ran the file *rel*;
-        a run that named nothing ran everything."""
-        if not files and not folders:
-            return True
+    @staticmethod
+    def _languages(tool: str, args: dict, output: str) -> set:
+        """The test languages (``python``, ``js``) a run used, from the runner
+        ``run_tests`` names in its output or from the command ``run_shell`` ran."""
+        if tool == "run_tests":
+            match = re.search(r"<runner>([^<]*)</runner>", output or "")
+            text = match.group(1) if match else ""
+        else:
+            text = str(args.get("command") or "")
+        found = set()
+        if _PYTHON_RUNNER.search(text):
+            found.add("python")
+        if _JS_RUNNER.search(text):
+            found.add("js")
+        return found
+
+    @staticmethod
+    def _filtered(tool: str, args: dict) -> bool:
+        """True when the run was narrowed to some of its tests (``-k``, ``-m``,
+        ``--lf``, a test id with ``::`` ...). Only the arguments after the
+        runner's name count, so ``python -m pytest`` is not a ``-m`` filter."""
+        if tool == "run_tests":
+            text = f"{args.get('path') or ''} {args.get('extra_args') or ''}"
+        else:
+            text = str(args.get("command") or "")
+            starts = [m.end() for m in (_PYTHON_RUNNER.search(text), _JS_RUNNER.search(text))
+                      if m]
+            text = text[min(starts):] if starts else text
+        return "::" in text or bool(_FILTER_FLAG.search(text))
+
+    def _covers(self, rel: str, files: set, folders: list, languages: set) -> bool:
+        """True when a run of *languages* that named *files* and *folders* ran
+        every test of the file *rel*; a run that named nothing ran the files of
+        its own languages."""
         if rel in files:
             return True
+        kind = test_file_kind(rel)
+        if not files and not folders:
+            return kind in languages
+        if languages and kind not in languages:
+            return False
         target = (self.cwd / rel).resolve()
         return any(folder == target.parent or folder in target.parents
                    for folder in folders)
 
     def record(self, tool: str, args: dict, run: dict, output: str) -> None:
-        """Take in one finished test run (*run* is ``agent.execution.read_test_run``'s answer)."""
+        """Take in one finished test run (*run* is ``agent.execution.read_test_run``'s answer).
+
+        A passing run clears the earlier failure of a test file only when it ran
+        the whole file: a run narrowed to some tests clears nothing, and a run
+        that names no file clears the files of its own language."""
         files, folders, mentioned = self._named(tool, args, output)
         if run["state"] == "passed":
+            if self._filtered(tool, args):
+                return
+            languages = self._languages(tool, args, output)
             for rel in list(self.state) + sorted(files):
-                if self._covers(rel, files, folders):
+                if self._covers(rel, files, folders, languages):
                     self.state[rel] = "passed"
                     self.passed_digest[rel] = self._stamp(rel)
                     if not self._removed(rel):
@@ -166,11 +238,14 @@ class SessionTests:
         before = self.baseline.get(rel)
         if before is None:
             return []
-        return removed_assertions(before, self._text(rel))
+        text = self._text(rel)
+        return removed_assertions(before, text) + [
+            f"switched off by: {line}" for line in disabled_lines(before, text)]
 
     def weakened(self) -> dict[str, list[str]]:
-        """``{file: removed assertion lines}`` for every test that failed in this
-        run and now lacks an assertion it had when it failed."""
+        """``{file: lines}`` for every test that failed in this run and now lacks
+        an assertion it had when it failed (the removed lines) or was switched
+        off since (``switched off by: <line>``)."""
         found = {}
         for rel in sorted(self.baseline):
             removed = self._removed(rel)
@@ -297,8 +372,10 @@ def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]
 
 @dataclass
 class SessionRun:
-    """The result of :func:`run_session_tests`: *state* is ``passed``,
-    ``failed`` or ``inconclusive`` (nothing ran or nothing was collected)."""
+    """The result of :func:`run_session_tests`: *state* is ``passed``, ``failed``,
+    ``unfinished`` (the tool stopped a run that printed nothing, which is no
+    verdict on the tests) or ``inconclusive`` (nothing ran or nothing was
+    collected)."""
     state: str
     files: list = field(default_factory=list)
     unrun: list = field(default_factory=list)
@@ -348,7 +425,7 @@ def _command(cwd: Path, kind: str, files: list[str]):
 def run_session_tests(cwd: Path, files: list[str],
                       cancel: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
-    project's own runner, stopping a run only when it prints nothing for
+    project's own runner, stopping a run only when it prints nothing and uses no CPU for
     ``TEST_IDLE_TIMEOUT_S`` seconds. A file no runner here collects is
     listed in ``unrun``."""
     from .tools import shell
@@ -378,9 +455,9 @@ def run_session_tests(cwd: Path, files: list[str],
             outcome.unrun += members
             outputs.append("stopped before the tests finished")
         elif result.timed_out:
-            states.append("failed")
-            outputs.append(f"{members}: no output for {TEST_IDLE_TIMEOUT_S}s, "
-                           f"stopped{_partial_on_timeout(result)}")
+            states.append("unfinished")
+            outputs.append(f"{members}: stopped by the tool after {TEST_IDLE_TIMEOUT_S}s "
+                           f"without output{_partial_on_timeout(result)}")
         elif shell._collected_nothing(cmd, result.returncode, text):
             outputs.append(f"{members}: collected no tests")
         elif result.returncode == 0:
@@ -391,6 +468,8 @@ def run_session_tests(cwd: Path, files: list[str],
     outcome.output = "\n\n".join(outputs)
     if "failed" in states:
         outcome.state = "failed"
+    elif "unfinished" in states:
+        outcome.state = "unfinished"
     elif "passed" in states:
         outcome.state = "passed"
     return outcome
@@ -405,11 +484,23 @@ def weakened_feedback(weakened: dict[str, list[str]]) -> str:
         if len(removed) > _MAX_SHOWN:
             lines.append(f"    ... and {len(removed) - _MAX_SHOWN} more")
     return (
-        "[tests weakened] A test of yours failed earlier in this task, and it no "
-        "longer has these assertions:\n" + "\n".join(lines) + "\n"
+        "[tests weakened] A test of yours failed earlier in this task, and it now "
+        "checks less (assertions removed, or the test switched off):\n"
+        + "\n".join(lines) + "\n"
         "A failing assertion shows what the code does wrong. Fix the code so the "
         "assertion holds. Keep the assertion unless it was wrong; if it was, say "
         "in your answer why it was wrong and what the right one is.")
+
+
+def unfinished_feedback(outcome: SessionRun) -> str:
+    """The message that tells the model its tests were stopped by the tool."""
+    tail = (outcome.output or "").strip()[-1500:] or "(no output)"
+    return (
+        f"[tests] Before finishing, the tests of this task ({', '.join(outcome.files)}) "
+        f"were started and the tool stopped them before they finished:\n{tail}\n\n"
+        "This is a limit of the tool and not a test failure: the run did not finish and "
+        "says nothing about your change. Run the tests yourself with a smaller selection, "
+        "or with timeout=N, and answer from their result.")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

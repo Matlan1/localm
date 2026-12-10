@@ -3079,6 +3079,9 @@ class _LoopMixin:
                 parts.append(f"session tests passed: {names}")
             elif result["state"] == "failed":
                 parts.append(f"session tests FAILED: {names}")
+            elif result["state"] == "unfinished":
+                parts.append(f"session tests did not finish (stopped by the tool, "
+                             f"no verdict): {names}")
             else:
                 parts.append(f"session tests not run: {names}")
             if result["unrun"]:
@@ -3087,7 +3090,7 @@ class _LoopMixin:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
         for rel, removed in tests.weakened().items():
             shown = "; ".join(removed[:3])
-            parts.append(f"assertions removed from {rel} after it failed: {shown}")
+            parts.append(f"{rel} was weakened after it failed: {shown}")
         return parts
 
     def untested_files(self) -> list[str]:
@@ -3386,7 +3389,8 @@ class _LoopMixin:
         files = tests.to_rerun([f["path"] for f in self._written_files()])
         if not files:
             return None
-        from ..session_tests import SessionRun, run_session_tests, tests_feedback
+        from ..session_tests import (SessionRun, run_session_tests, tests_feedback,
+                                     unfinished_feedback)
         label = "tests: " + ", ".join(files)
         refusal = self._verify_refusal(label, interactive)
         if refusal is not None:
@@ -3409,6 +3413,19 @@ class _LoopMixin:
                 state == "failed" for state in tests.state.values()):
             self._last_test_run = {"state": "passed", "detail": ""}
             self._unverified_writes.clear()
+        if outcome.state == "unfinished":
+            st.session_tests_settled = True
+            if not getattr(st, "session_tests_cut_told", False) and self._task_turns_left():
+                st.session_tests_cut_told = True
+                self._add_assistant(response)
+                self._add_user(unfinished_feedback(outcome))
+                msg = ("the tests of this run were stopped by the tool before they "
+                       "finished: telling the agent it is a tool limit, not a failure")
+                self._emit("info", text=msg)
+                if interactive:
+                    _agent.print_warning(f"({msg})")
+                return (False, "")
+            return None
         if outcome.state != "failed":
             if outcome.state == "inconclusive":
                 st.session_tests_settled = True
