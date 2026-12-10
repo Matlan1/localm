@@ -5149,7 +5149,7 @@ export function mountStatusIndicator(bodyEl, text, isWarn = false) {
 // of which language the accompanying text is in.
 const WARN_STATUS_CODES = new Set(["vision_cpu_retry", "audio_cpu_retry", "loading_beside",
   "load_degraded", "window_short", "kv_in_ram", "moving_experts", "moving_experts_timed",
-  "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed"]);
+  "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed", "vram_taken"]);
 
 /** The chat.status.* catalog key for a snake_case server status code. */
 function statusIndicatorI18nKey(code) {

@@ -217,7 +217,9 @@ class GgufWorker(VramSizingMixin):
         by the bytes that creation moved (``LlamaCpp.pushed_out_last``), at most
         ``vram_margin_cap`` (a cap that applies is logged at WARNING).
         ``_last_vram_fit`` is cleared after learning, so a later check never
-        learns from the same push-out. Logs a raise at INFO."""
+        learns from the same push-out. Logs a raise at INFO. Nothing is learned
+        from a push-out while a fall of the video memory budget is pending
+        (:meth:`_budget_drop_pending`), logged at INFO."""
         from localm.inference.backends.llamacpp._sizing import (
             VRAM_MARGIN_BYTES, capped_vram_margin, learned_vram_margin)
         llm = self._llm
@@ -226,6 +228,13 @@ class GgufWorker(VramSizingMixin):
             self._learned_events = events
             fit = getattr(self, "_last_vram_fit", None)
             self._last_vram_fit = None
+            if self._budget_drop_pending():
+                from localm.debuglog import logger as _dbg
+                _dbg.info("gguf worker: a context creation moved %d MiB of this model out of "
+                          "VRAM while another program held video memory (the Windows video "
+                          "memory budget fell); no margin is learned from it",
+                          int(getattr(llm, "pushed_out_last", 0) or 0) // 1024 ** 2)
+                return super()._vram_margin()
             old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
             if isinstance(fit, tuple):
                 new = learned_vram_margin(old, fit[0], fit[1] + fit[2])
@@ -245,6 +254,25 @@ class GgufWorker(VramSizingMixin):
                 self.vram_margin = new
         return super()._vram_margin()
 
+    def _budget_drop_pending(self) -> bool:
+        """Whether this process's Windows video memory budget fell around the
+        last push-out: the budget tracker held ``dropped`` before it is read
+        again now (:meth:`_observe_budget`, which rebases it after a new
+        context), still holds it after, or the budget read right after the
+        push-out (``LlamaCpp.pushed_out_reading``) is more than
+        ``_KV_SPILL_BYTES`` below the tracker's base. False with no tracker
+        (off Windows, a CPU-only load)."""
+        tracker = getattr(self, "_budget_tracker", None)
+        if tracker is None:
+            return False
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        was, base = tracker.dropped, tracker.base_budget
+        self._observe_budget()
+        reading = getattr(self._llm, "pushed_out_reading", None)
+        fell = (isinstance(reading, tuple) and base is not None
+                and reading[0] < base - LlamaCpp._KV_SPILL_BYTES)
+        return bool(was or tracker.dropped or fell)
+
     @property
     def live_context(self) -> Optional[dict]:
         """``{"n_ctx": int, "kv_in_vram": bool}`` for the loaded model's live
@@ -260,7 +288,15 @@ class GgufWorker(VramSizingMixin):
 
         It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
         the bytes a context creation of this load pushed out of VRAM
-        (``LlamaCpp.memory_pushed_out``, 0 when none), and, when it is a
+        (``LlamaCpp.memory_pushed_out``, 0 when none). When no creation did
+        but a fall of the Windows video memory budget since the last one did
+        (the budget tracker, read again here, and rebased here after a
+        context creation),
+        ``evicted`` is those bytes and ``evicted_by`` is ``"budget_drop"``.
+        While such a fall is pending since the last context creation,
+        ``budget_dropped`` is True, and while the budget is still that low,
+        ``budget_short`` is True (``BudgetDropTracker.dropped`` and ``low``).
+        And, when it is a
         positive int, ``ctx_grow``, the step the context grows in. When the model's KV bytes per token are
         known it carries them as ``kv_ram_per_token`` (what a KV cache in
         system RAM takes), and with ``vram_budget`` also ``vram_ctx``: the
@@ -275,6 +311,16 @@ class GgufWorker(VramSizingMixin):
                                      and getattr(llm, "_offload_kqv", True) is not False),
                       "vram_margin": self._vram_margin(),
                       "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0)}
+        tracker = getattr(self, "_budget_tracker", None)
+        if tracker is not None:
+            self._observe_budget()
+            if tracker.dropped:
+                live["budget_dropped"] = True
+            if tracker.low:
+                live["budget_short"] = True
+            if tracker.evicted > 0 and live["evicted"] == 0:
+                live["evicted"] = tracker.evicted
+                live["evicted_by"] = "budget_drop"
         grow = getattr(self, "n_ctx_grow", None)
         if isinstance(grow, int) and grow > 0:
             live["ctx_grow"] = grow
@@ -426,6 +472,7 @@ class GgufWorker(VramSizingMixin):
             **optional,
         )
         self._loaded = True
+        self._start_budget_watch()
         meta = {
             "n_layers": getattr(self._llm, "n_layers", None),
             "kv_bytes_per_token": getattr(self._llm, "kv_bytes_per_token", 0),
@@ -451,7 +498,71 @@ class GgufWorker(VramSizingMixin):
                 or _diffusion_default_reply_tokens())
         return meta
 
+    def _start_budget_watch(self) -> None:
+        """On Windows, for a load with layers on the GPU: track whether
+        another program's video memory use pushes the model out of VRAM
+        (``_budget_drop.BudgetDropTracker``, rebased at each context creation)
+        and watch the budget for changes (``gpu_usage.BudgetWatch``, which
+        calls :meth:`_observe_budget`). A watch that cannot start is logged
+        at DEBUG; the tracker is then still checked by :attr:`live_context`."""
+        import sys
+        if sys.platform != "win32" or not self.effective_gpu_layers or self._llm is None:
+            return
+        from localm.gpu_usage import BudgetWatch
+        from localm.inference.backends.llamacpp._budget_drop import BudgetDropTracker
+        from localm.inference.backends.llamacpp.llama import LlamaCpp
+        self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
+        self._budget_ctx = None
+        self._observe_budget()
+        watch = BudgetWatch(self._observe_budget)
+        if watch.start():
+            self._budget_watch = watch
+        else:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf worker: no video memory budget notifications; the budget is "
+                       "checked at each request instead")
+
+    def _observe_budget(self) -> None:
+        """Read the video memory budget and this process's video memory in
+        shared system memory (``llama._paged_gpu_bytes``, without pinned host
+        memory; None when it cannot be measured) into the budget tracker: as
+        its new base when the live context changed since the last reading,
+        else as a later reading. Logs at INFO when a budget drop pushed memory
+        out of VRAM. Never raises."""
+        tracker = getattr(self, "_budget_tracker", None)
+        llm = self._llm
+        if tracker is None or llm is None:
+            return
+        from localm.debuglog import logger as _dbg
+        try:
+            from localm.gpu_usage import process_vram_budget
+            from localm.inference.backends.llamacpp.llama import _paged_gpu_bytes
+            reading, paged = process_vram_budget(), _paged_gpu_bytes()
+            shared = paged.paged if paged is not None else None
+        except Exception as exc:
+            _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
+            return
+        ctx = getattr(llm, "_ctx_ptr", None)
+        if ctx != getattr(self, "_budget_ctx", None):
+            self._budget_ctx = ctx
+            tracker.rebase(reading, shared)
+            return
+        before = tracker.base_budget
+        had = tracker.evicted
+        grew = tracker.observe(reading, shared)
+        if grew and not had:
+            _dbg.info("gguf worker: another program took video memory: this process's "
+                      "Windows video memory budget fell from %.2f GB to %.2f GB and %d MiB "
+                      "of the model moved to system RAM; replies run slower until Windows "
+                      "moves it back", (before or 0) / 1024 ** 3, (tracker.budget or 0) / 1024 ** 3,
+                      tracker.evicted // 1024 ** 2)
+
     def close(self) -> None:
+        watch = getattr(self, "_budget_watch", None)
+        self._budget_watch = None
+        if watch is not None:
+            watch.stop()
+        self._budget_tracker = None
         if self._llm is not None and hasattr(self._llm, "close"):
             try:
                 self._llm.close()
