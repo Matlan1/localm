@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Once a margin was learned (_vram_margin above 0), a context grow that would
-take the process within that margin of the Windows video memory budget read
-now keeps the full window with the KV cache in system RAM. Without a learned
-margin the budget is not checked.
+"""A context grow keeps its KV cache in VRAM when the growth it charges (the net
+KV growth, or the whole KV when the live one is in system RAM, plus the growth
+of the compute buffer) fits the free VRAM read now, and keeps the full window
+with the KV cache in system RAM when it does not. The process's Windows video
+memory budget is not a limit.
 
 GgufBackend._check_context_fit is the one check every grow path asks (the slot
 scheduler's admission, extension and promised extension, the single-reply
 context path, the step reservation and the promotion back to VRAM). It judges
-the growth only: a recreate that adds nothing to the GPU set is never refused,
-also for a process already over its budget."""
+the growth only: a recreate that adds nothing to the GPU set is never refused."""
 
 import logging
 import threading
@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 from localm.inference.backends.gguf import GgufBackend
+from localm.inference.backends.llamacpp._sizing import grow_fits, grow_shortfall
 from tests._bare_llama import make_bare_llama
 from tests.test_context_rightsize import _capacity_api, _generate
 from tests.test_slot_scheduler import (
@@ -25,14 +26,13 @@ from tests.test_slot_scheduler import (
 from localm.inference.backends.llamacpp._slots import SlotScheduler
 
 GB = 1024 ** 3
-MARGIN = 256 * 1024 ** 2
 BUDGET = "localm.gpu_usage.process_vram_budget"
 
 
 def _backend(tmp_path, n_ctx=4096, per_token=None):
     f = tmp_path / "model.gguf"
-    f.write_bytes(b"\0" * 4096)
-    b = GgufBackend(str(f), n_gpu_layers=99, n_ctx=n_ctx, vram_margin=MARGIN)
+    f.write_bytes(b"\\0" * 4096)
+    b = GgufBackend(str(f), n_gpu_layers=99, n_ctx=n_ctx)
     b._model_bytes = lambda: 9_000_000_000
     b._llm = SimpleNamespace(_offload_kqv=True)
     if per_token is not None:
@@ -41,138 +41,146 @@ def _backend(tmp_path, n_ctx=4096, per_token=None):
     return b
 
 
+def _free(monkeypatch, value):
+    """Make the gate read *value* bytes (or ``value()``) as the free VRAM."""
+    read = value if callable(value) else (lambda: value)
+    monkeypatch.setattr(GgufBackend, "_free_vram_bytes", classmethod(lambda cls: read()))
+
+
 @pytest.fixture(autouse=True)
 def _free_vram_is_plenty(monkeypatch):
-    """Free VRAM always holds the growth, so the budget alone decides."""
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     monkeypatch.setattr(GgufBackend, "_VRAM_OVERHEAD_BYTES", 15_000_000)
     monkeypatch.setattr(VramSizingMixin, "_torch_rocm_init_broken", False)
     monkeypatch.setattr(GgufBackend, "_split_free_total_bytes",
                         classmethod(lambda cls: (None, None, 0)))
-    monkeypatch.setattr(GgufBackend, "_free_vram_bytes", classmethod(lambda cls: 64 * GB))
+    _free(monkeypatch, 64 * GB)
+
+
+class TestTheRule:
+    def test_a_charge_that_fits_is_in_vram(self):
+        assert grow_fits(100, 100) and grow_fits(0, 0) and grow_fits(-5, 0)
+        assert not grow_fits(101, 100)
+
+    def test_the_shortfall_is_what_does_not_fit(self):
+        assert grow_shortfall(150, 100) == 50
+        assert grow_shortfall(100, 100) == 0 and grow_shortfall(-1, 100) == 0
 
 
 class TestTheGate:
-    def test_a_growth_past_the_budget_puts_the_kv_cache_in_ram(self, tmp_path):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
-
-    def test_a_growth_within_the_budget_keeps_the_kv_cache_in_vram(self, tmp_path):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(10 * GB, 7 * GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
-
-    def test_a_growth_just_past_the_room_is_refused(self, tmp_path):
+    def test_a_growth_past_the_free_vram_puts_the_kv_cache_in_ram(self, tmp_path, monkeypatch):
         b = _backend(tmp_path, per_token=1000)
-        room = 10 * GB - 4096 * 1000 - MARGIN
-        with patch(BUDGET, return_value=(10 * GB, room + 1)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
-        with patch(BUDGET, return_value=(10 * GB, room)):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
+        _free(monkeypatch, 4096 * 1000 - 1)
+        assert b._check_context_fit(8192, current_ctx=4096) is False
 
-    def test_the_budget_read_now_is_used_not_a_lower_one_read_before(self, tmp_path):
+    def test_a_growth_that_fits_the_free_vram_keeps_the_kv_cache_in_vram(self, tmp_path, monkeypatch):
         b = _backend(tmp_path, per_token=1000)
-        room = 10 * GB - 4096 * 1000 - MARGIN
-        with patch(BUDGET, return_value=(10 * GB - 1, room)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
-        with patch(BUDGET, return_value=(10 * GB, room)):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
+        _free(monkeypatch, 4096 * 1000)
+        assert b._check_context_fit(8192, current_ctx=4096) is True
 
-    @pytest.mark.parametrize("margin", [None, 0])
-    def test_without_a_learned_margin_the_budget_is_not_checked(self, tmp_path, margin):
-        b = _backend(tmp_path)
-        b.vram_margin = margin
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
-
-    def test_a_larger_margin_given_to_the_load_is_used(self, tmp_path):
+    def test_the_free_vram_read_now_is_used(self, tmp_path, monkeypatch):
         b = _backend(tmp_path, per_token=1000)
-        b.vram_margin = MARGIN + GB
-        room = 10 * GB - 4096 * 1000 - MARGIN
-        with patch(BUDGET, return_value=(10 * GB, room - GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
-        with patch(BUDGET, return_value=(10 * GB, room - GB + 1)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
+        free = [4096 * 1000 - 1]
+        _free(monkeypatch, lambda: free[0])
+        assert b._check_context_fit(8192, current_ctx=4096) is False
+        free[0] = 4096 * 1000
+        assert b._check_context_fit(8192, current_ctx=4096) is True
 
-    def test_a_process_over_its_budget_still_shrinks_in_vram_without_asking(self, tmp_path):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(9 * GB, 10 * GB)) as read:
-            assert b._check_context_fit(4096, current_ctx=8192) is True
+    def test_the_video_memory_budget_is_not_read(self, tmp_path):
+        b = _backend(tmp_path, per_token=1000)
+        with patch(BUDGET, return_value=(1 * GB, 10 * GB)) as read:
+            assert b._check_context_fit(8192, current_ctx=4096) is True
         read.assert_not_called()
 
-    def test_a_process_over_its_budget_still_recreates_at_the_same_size_in_vram(self, tmp_path):
+    def test_a_shrink_and_a_same_size_recreate_stay_in_vram(self, tmp_path, monkeypatch):
         b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(9 * GB, 10 * GB)) as read:
-            assert b._check_context_fit(8192, current_ctx=8192) is True
-        read.assert_not_called()
+        _free(monkeypatch, 0)
+        assert b._check_context_fit(4096, current_ctx=8192) is True
+        assert b._check_context_fit(8192, current_ctx=8192) is True
 
-    def test_a_process_over_its_budget_grows_with_the_kv_cache_in_ram(self, tmp_path):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(9 * GB, 10 * GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
-
-    def test_no_budget_reading_leaves_the_free_vram_decision(self, tmp_path):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=None):
-            assert b._check_context_fit(8192, current_ctx=4096) is True
-
-    def test_a_cache_in_ram_returns_to_vram_only_when_all_of_it_fits_the_budget(self, tmp_path):
+    def test_a_cache_in_ram_returns_to_vram_only_when_all_of_it_fits(self, tmp_path, monkeypatch):
         b = _backend(tmp_path, per_token=1000)
         b._llm = SimpleNamespace(_offload_kqv=False)
         whole = 8192 * 1000
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB - whole - MARGIN + 1)):
-            assert b._check_context_fit(8192, 8192, hint=False) is False
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB - whole - MARGIN)):
-            assert b._check_context_fit(8192, 8192, hint=False) is True
+        _free(monkeypatch, whole - 1)
+        assert b._check_context_fit(8192, 8192, hint=False) is False
+        _free(monkeypatch, whole)
+        assert b._check_context_fit(8192, 8192, hint=False) is True
 
-    def test_free_vram_still_decides_first(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(GgufBackend, "_free_vram_bytes", classmethod(lambda cls: 1000))
+    def test_no_free_vram_reading_keeps_the_default(self, tmp_path, monkeypatch):
         b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(64 * GB, 1 * GB)):
-            assert b._check_context_fit(8192, current_ctx=4096) is False
+        _free(monkeypatch, lambda: None)
+        assert b._check_context_fit(8192, current_ctx=4096) is None
 
-    def test_a_refusal_for_the_budget_is_warned_once_and_names_it(self, tmp_path, caplog):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB)), \
-             caplog.at_level(logging.WARNING, logger="localm"):
+    def test_a_refusal_is_warned_once_and_names_the_free_vram(self, tmp_path, monkeypatch, caplog):
+        b = _backend(tmp_path, per_token=1000)
+        _free(monkeypatch, 1000)
+        with caplog.at_level(logging.WARNING, logger="localm"):
             b._check_context_fit(8192, current_ctx=4096)
             b._check_context_fit(12288, current_ctx=8192)
         warned = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
         assert len(warned) == 1
-        assert "video memory budget" in warned[0]
+        assert "does not fit free VRAM" in warned[0]
         assert "system RAM" in warned[0]
 
-    def test_the_debug_line_states_the_budget_and_the_verdict(self, tmp_path, caplog):
-        b = _backend(tmp_path)
-        with patch(BUDGET, return_value=(10 * GB, 10 * GB)), \
-             caplog.at_level(logging.DEBUG, logger="localm"):
+    def test_the_debug_line_states_the_prediction_and_the_verdict(self, tmp_path, monkeypatch, caplog):
+        b = _backend(tmp_path, per_token=1000)
+        b._llm = SimpleNamespace(_offload_kqv=True, compute_buffer_bytes=lambda: (700, 900))
+        _free(monkeypatch, 5000)
+        with caplog.at_level(logging.DEBUG, logger="localm"):
             b._check_context_fit(8192, current_ctx=4096, hint=False)
         line = next(r.getMessage() for r in caplog.records
                     if r.getMessage().startswith("ctx-grow fit:"))
-        assert f"budget={10 * GB} usage={10 * GB} margin={MARGIN}" in line
-        assert line.endswith("-> KV in system RAM (past the video memory budget)")
+        assert "free=5000" in line and "charge=4096200" in line
+        assert "compute live=700 largest=900" in line
+        assert line.endswith("-> KV in system RAM")
 
 
-class TestAProcessAlreadyOverItsBudget:
-    """A 30B coder session over its budget at a 16384-token context: usage
-    15899099136 bytes against a budget of 14608490482, 98304 KV bytes per
-    token."""
+class TestTheComputeBufferIsCharged:
+    def _with(self, tmp_path, live, largest):
+        b = _backend(tmp_path, per_token=1000)
+        b._llm = SimpleNamespace(_offload_kqv=True, compute_buffer_bytes=lambda: (live, largest))
+        return b
+
+    def test_the_growth_over_the_live_compute_buffer_is_added(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000, largest=1_600_000)
+        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000 + 600_000
+
+    def test_a_live_buffer_at_the_largest_adds_nothing(self, tmp_path):
+        b = self._with(tmp_path, live=1_600_000, largest=1_600_000)
+        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000
+
+    def test_an_unlogged_live_buffer_charges_the_largest_whole(self, tmp_path):
+        b = self._with(tmp_path, live=None, largest=1_600_000)
+        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000 + 1_600_000
+
+    def test_no_logged_buffer_charges_the_configured_reserve(self, tmp_path, monkeypatch):
+        b = self._with(tmp_path, live=None, largest=0)
+        assert b._ctx_grow_charge(8192, 4096, 99)[0] == 4096 * 1000 + 15_000_000
+
+    def test_the_compute_growth_decides_the_placement(self, tmp_path, monkeypatch):
+        b = self._with(tmp_path, live=1_000_000, largest=1_600_000)
+        _free(monkeypatch, 4096 * 1000 + 600_000 - 1)
+        assert b._check_context_fit(8192, current_ctx=4096, hint=False) is False
+        _free(monkeypatch, 4096 * 1000 + 600_000)
+        assert b._check_context_fit(8192, current_ctx=4096, hint=False) is True
+
+
+class TestAProcessOverItsVideoMemoryBudget:
+    """A 30B coder session over its Windows video memory budget at a
+    16384-token context (usage 15899099136 bytes against a budget of
+    14608490482), 98304 KV bytes per token, with free VRAM for the growth."""
 
     READING = (14608490482, 15899099136)
 
-    def test_its_current_size_stays_in_vram_without_a_budget_read(self, tmp_path):
+    def test_the_next_step_up_keeps_the_kv_cache_in_vram(self, tmp_path, monkeypatch):
         b = _backend(tmp_path, per_token=98304)
+        _free(monkeypatch, 4096 * 98304)
         with patch(BUDGET, return_value=self.READING) as read:
-            assert b._check_context_fit(16384, 16384) is True
+            assert b._check_context_fit(20480, 16384) is True
         read.assert_not_called()
 
-    def test_the_next_step_up_gets_the_full_window_in_system_ram(self, tmp_path):
-        b = _backend(tmp_path, per_token=98304)
-        with patch(BUDGET, return_value=self.READING):
-            assert b._check_context_fit(20480, 16384) is False
-
-    def test_a_reply_past_the_live_context_grows_in_system_ram(self, tmp_path):
+    def test_a_reply_past_the_live_context_grows_in_vram(self, tmp_path, monkeypatch):
         b = _backend(tmp_path, per_token=98304)
         llm = make_bare_llama(_model_ptr=111, _ctx_ptr=222, _n_ctx=4096,
                               _n_ctx_max=65536, _n_ctx_grow=4096,
@@ -180,26 +188,18 @@ class TestAProcessAlreadyOverItsBudget:
         llm._cached_tokens = []
         llm._tokenizer.is_eog.return_value = False
         llm._vram_check = b._check_context_fit
+        llm._compute_bytes = llm._compute_largest = 1_000_000
         b._llm = llm
+        _free(monkeypatch, 4096 * 98304)
         api, _cp, created = _capacity_api(llm)
-        with patch(BUDGET, return_value=self.READING):
-            out = _generate(llm, api, prompt=list(range(1, 14385)), max_new_tokens=4096)
+        out = _generate(llm, api, prompt=list(range(1, 14385)), max_new_tokens=4096)
         assert len(out) == 4096
-        assert created == [(20480, False)]
-        assert llm._ctx_capacity == 20480 and llm._offload_kqv is False
+        assert created == [(20480, True)]
+        assert llm._ctx_capacity == 20480 and llm._offload_kqv is True
 
 
-class _Budget:
-    """A process budget whose usage follows the live context: *base* bytes
-    plus the KV cache when it is in VRAM."""
-
-    def __init__(self, backend, sim, base, budget, per_token):
-        self.b, self.sim, self.base, self.budget, self.per_token = (
-            backend, sim, base, budget, per_token)
-
-    def __call__(self):
-        kv = self.sim.cap * self.per_token if self.b._llm._offload_kqv else 0
-        return self.budget, self.base + kv
+PER_TOKEN = 1_000_000
+ROOM_TOKENS = 1000
 
 
 class _GatedSim(_SimContext):
@@ -217,8 +217,10 @@ class _GatedSim(_SimContext):
         self.b._llm._offload_kqv = offload_kqv
 
 
-PER_TOKEN = 1_000_000
-ROOM_TOKENS = 1000
+def _room_free(sim, backend):
+    """Free VRAM with ROOM_TOKENS of KV cache fitting in all: the live KV cache
+    in VRAM already holds ``sim.cap`` of them."""
+    return (ROOM_TOKENS - (sim.cap if backend._llm._offload_kqv else 0)) * PER_TOKEN
 
 
 @pytest.fixture
@@ -228,8 +230,8 @@ def gated(tmp_path):
     def make(**kw):
         b = _backend(tmp_path, n_ctx=kw.get("capacity", 256), per_token=PER_TOKEN)
         sim = _GatedSim(b, **kw)
-        usage = _Budget(b, sim, 10 * GB, 10 * GB + ROOM_TOKENS * PER_TOKEN + MARGIN, PER_TOKEN)
-        p = patch(BUDGET, side_effect=usage)
+        p = patch.object(GgufBackend, "_free_vram_bytes",
+                         classmethod(lambda cls: _room_free(sim, b)))
         p.start()
         sched = SlotScheduler(sim, 2, timer=sim.timer)
         scheds.append((sched, p))
@@ -240,8 +242,8 @@ def gated(tmp_path):
         p.stop()
 
 
-def _no_vram_kv_past_the_budget(sim):
-    assert any(t > ROOM_TOKENS for t, _o in sim.recreated), "the context never grew past the budget"
+def _no_vram_kv_past_the_room(sim):
+    assert any(t > ROOM_TOKENS for t, _o in sim.recreated), "the context never grew past the room"
     for target, offload in sim.recreated:
         assert offload is (target <= ROOM_TOKENS), (target, offload, sim.recreated)
 
@@ -259,14 +261,14 @@ class TestEverySlotsGrowPathAsksTheGate:
         rec = _collect(sched, PROMPTS[0], 1000)
         assert (rec["out"], rec["reason"]) == _reference(PROMPTS[0], 1000)
         assert sim.recreated == [(768, True), (1280, False)]
-        _no_vram_kv_past_the_budget(sim)
+        _no_vram_kv_past_the_room(sim)
 
-    def test_a_reply_with_no_budget_extending_its_reservation(self, gated):
+    def test_a_reply_with_no_limit_extending_its_reservation(self, gated):
         sim, sched = gated(capacity=256, n_ctx_max=2048, grow=256)
         rec = _collect(sched, PROMPTS[0], 0)
         assert rec["reason"] == "length"
         assert rec["out"] == _reference(PROMPTS[0], len(rec["out"]))[0]
-        _no_vram_kv_past_the_budget(sim)
+        _no_vram_kv_past_the_room(sim)
 
     def test_a_promised_reply_beside_another_reply(self, gated):
         sim, sched = gated(capacity=256, n_ctx_max=2048, grow=256)
@@ -282,14 +284,14 @@ class TestEverySlotsGrowPathAsksTheGate:
         t.join(30)
         assert got + rest == _reference(PROMPTS[0], 900)[0]
         assert done["b"]["out"] == _reference(PROMPTS[1], 700)[0]
-        _no_vram_kv_past_the_budget(sim)
+        _no_vram_kv_past_the_room(sim)
 
 
 class TestTheSingleReplyPath:
     """The context path of a model without parallel slots, with the real gate
     wired as its ``vram_check``, as the worker wires it."""
 
-    def _llm(self, tmp_path, room):
+    def _llm(self, tmp_path, room, monkeypatch):
         b = _backend(tmp_path, per_token=PER_TOKEN)
         llm = make_bare_llama(_model_ptr=111, _ctx_ptr=222, _n_ctx=4096,
                               _n_ctx_max=65536, _n_ctx_grow=4096,
@@ -297,23 +299,23 @@ class TestTheSingleReplyPath:
         llm._cached_tokens = []
         llm._tokenizer.is_eog.return_value = False
         llm._vram_check = b._check_context_fit
+        llm._compute_bytes = llm._compute_largest = 1_000_000
         b._llm = llm
-        budget = lambda: (10 * GB, 10 * GB - room * PER_TOKEN)  # noqa: E731
-        return llm, budget
+        _free(monkeypatch, lambda: (room - (llm._ctx_capacity if llm._offload_kqv else 0))
+              * PER_TOKEN)
+        return llm
 
-    def test_a_reply_past_the_budget_grows_in_system_ram(self, tmp_path):
-        llm, budget = self._llm(tmp_path, room=1000)
+    def test_a_reply_past_the_free_vram_grows_in_system_ram(self, tmp_path, monkeypatch):
+        llm = self._llm(tmp_path, 1000, monkeypatch)
         api, _cp, created = _capacity_api(llm)
-        with patch(BUDGET, side_effect=budget):
-            out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=4096)
+        out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=4096)
         assert len(out) == 4096
         assert created and all(offload is False for _n, offload in created), created
 
-    def test_a_reply_within_the_budget_grows_in_vram(self, tmp_path):
-        llm, budget = self._llm(tmp_path, room=8192)
+    def test_a_reply_within_the_free_vram_grows_in_vram(self, tmp_path, monkeypatch):
+        llm = self._llm(tmp_path, 8192, monkeypatch)
         api, _cp, created = _capacity_api(llm)
-        with patch(BUDGET, side_effect=budget):
-            out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=4096)
+        out = _generate(llm, api, prompt=list(range(1, 301)), max_new_tokens=4096)
         assert len(out) == 4096
         assert created == [(8192, True)]
 
@@ -334,7 +336,7 @@ class TestTheUserIsTold:
         assert told[0].args == {"tokens": "1,280"}
         assert "system RAM" in told[0] and "slower" in told[0]
 
-    def test_a_slots_grow_within_the_budget_says_nothing(self, gated):
+    def test_a_slots_grow_within_the_free_vram_says_nothing(self, gated):
         sim, sched = gated(capacity=256, n_ctx_max=4096, grow=256)
         rec = _collect(sched, PROMPTS[0], 500)
         assert sim.recreated == [(768, True)]
@@ -345,12 +347,11 @@ class TestTheUserIsTold:
         rec = _collect(sched, PROMPTS[0], 0)
         assert len(_kv_statuses(rec["statuses"])) == 1
 
-    def test_the_single_reply_path_warns_when_it_grows_into_ram(self, tmp_path):
-        llm, budget = TestTheSingleReplyPath()._llm(tmp_path, room=1000)
+    def test_the_single_reply_path_warns_when_it_grows_into_ram(self, tmp_path, monkeypatch):
+        llm = TestTheSingleReplyPath()._llm(tmp_path, 1000, monkeypatch)
         api, _cp, _created = _capacity_api(llm)
         statuses = []
-        with patch(BUDGET, side_effect=budget), \
-             patch("localm.inference.backends.llamacpp.llama.api", api), \
+        with patch("localm.inference.backends.llamacpp.llama.api", api), \
              patch("localm.inference.backends.llamacpp.llama._build_sampler", return_value=999):
             list(llm._generate(prompt_tokens=list(range(1, 301)), max_new_tokens=4096,
                                temperature=0.0, top_k=1, top_p=1.0, repeat_penalty=1.0,

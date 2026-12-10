@@ -1,0 +1,118 @@
+"""llama.cpp log tap: one ``llama_log_set`` callback that writes every line to
+stderr, as llama.cpp's own default callback does, and records the
+``<device> compute buffer size = N MiB`` lines a context creation logs.
+
+Callers bracket a context creation with :func:`mark` and :func:`compute_since`.
+The line wording is a contract with the pinned runtime: see
+:func:`parse_compute_line` and ``scripts/check_llama_log_contract.py``.
+"""
+from __future__ import annotations
+
+import ctypes
+import os
+import re
+import threading
+from typing import Optional
+
+# "sched_reserve:      ROCm0 compute buffer size =  1693.09 MiB". The device
+# name is alphanumeric/underscore, so the pattern cannot backtrack across the
+# text. The destructor's "compute buffer size is N MiB, matches expectation"
+# has no "=" and does not match.
+_COMPUTE_RE = re.compile(r"([A-Za-z0-9_]+) compute buffer size\s*=\s*([\d.]+)\s*MiB")
+
+_LOG_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
+
+_lock = threading.Lock()
+_installed = False
+_callback = None
+_events: list[tuple[str, int]] = []
+_EVENTS_KEPT = 64
+_counter = [0]
+
+
+def parse_compute_line(text: str) -> list[tuple[str, int]]:
+    """``[(device, bytes), ...]`` for every compute-buffer line in *text*; an
+    empty list when none matches."""
+    out = []
+    for m in _COMPUTE_RE.finditer(text):
+        out.append((m.group(1), int(float(m.group(2)) * 1024 * 1024)))
+    return out
+
+
+def is_host_device(name: str) -> bool:
+    """True for a host-memory buffer name (``CPU``, ``CPU_*``, ``*_Host``)."""
+    return name == "CPU" or name.startswith("CPU_") or name.endswith("_Host")
+
+
+def record(text: bytes) -> None:
+    """Record the compute-buffer lines of *text* (what the callback does
+    after it writes the text to stderr)."""
+    found = parse_compute_line(text.decode("utf-8", "replace"))
+    with _lock:
+        _events.extend(found)
+        del _events[:-_EVENTS_KEPT]
+        _counter[0] += len(found)
+
+
+def _on_log(level: int, text: Optional[bytes], user_data) -> None:
+    """The log callback. Never raises."""
+    try:
+        if not text:
+            return
+        try:
+            os.write(2, text)
+        except OSError:
+            pass
+        record(text)
+    except Exception as exc:
+        from localm.debuglog import logger
+        logger.debug("llama.cpp log tap: a line was not recorded (%s)", type(exc).__name__)
+
+
+def install() -> bool:
+    """Route the loaded runtime's log through the tap; True when installed (or
+    already). False when the runtime does not export ``llama_log_set``."""
+    global _installed, _callback
+    from . import _api as api
+    with _lock:
+        if _installed:
+            return True
+        lib = api.load_lib()
+        fn = getattr(lib, "llama_log_set", None)
+        if fn is None:
+            return False
+        fn.restype = None
+        fn.argtypes = [_LOG_CALLBACK, ctypes.c_void_p]
+        _callback = _LOG_CALLBACK(_on_log)
+        fn(_callback, None)
+        _installed = True
+        return True
+
+
+def mark() -> int:
+    """A position in the record of compute-buffer lines."""
+    with _lock:
+        return _counter[0]
+
+
+def compute_since(position: int) -> Optional[int]:
+    """The summed bytes of the device (not host) compute-buffer lines logged
+    since *position*; None when none was logged (the tap is not installed, or
+    the runtime's wording changed)."""
+    with _lock:
+        new = _counter[0] - position
+        if new <= 0:
+            return None
+        recent = _events[-min(new, len(_events)):]
+    total = sum(b for name, b in recent if not is_host_device(name))
+    return total if total > 0 else None
+
+
+def lines_since(position: int) -> list[tuple[str, int]]:
+    """Every ``(device, bytes)`` compute-buffer line logged since *position*,
+    host devices included, oldest first (at most the last 64)."""
+    with _lock:
+        new = _counter[0] - position
+        if new <= 0:
+            return []
+        return list(_events[-min(new, len(_events)):])

@@ -46,6 +46,7 @@ from localm.textguard import (
 
 from . import _api as api
 from . import _diffusion
+from . import _logtap
 from ._chat_formats import render_known_family
 from ._drafting import (
     SPEC_DRAFT, SPEC_MTP, SPEC_NGRAM, SPEC_OFF, DraftSource, MtpSource, counted_source,
@@ -1550,6 +1551,12 @@ class LlamaCpp:
         self._n_ctx_grow  = max(256, n_ctx_grow)
         self._seed        = seed
         self._verbose     = verbose
+        # Bytes of the device compute buffers llama.cpp logged for the live
+        # context (None until one was parsed) and the largest of any context
+        # this load created.
+        self._compute_bytes: Optional[int] = None
+        self._compute_largest = 0
+        self._compute_unparsed_warned = False
         self._model_ptr   = None   # type: ignore[assignment]
         self._ctx_ptr     = None   # type: ignore[assignment]
         self._mtp_ctx_ptr = None   # Multi-Token Prediction draft context
@@ -1772,6 +1779,7 @@ class LlamaCpp:
         self.mmap_mapped: Optional[bool] = None
         _load_failure_detail = ""
         with _mirror_ctx(), _load_ctx() as captured:
+            _logtap.install()
             api.llama_backend_init()
             if n_cpu_moe > 0:
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
@@ -1904,7 +1912,7 @@ class LlamaCpp:
         # to close, and there is nothing to capture/parse from this call.
         _ctx = _quiet_stderr if not verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = api.llama_init_from_model(self._model_ptr, cp)
+            self._ctx_ptr = self._init_context(self._model_ptr, cp)
             if self._ctx_ptr and self.is_diffusion:
                 api.llama_set_causal_attn(self._ctx_ptr, False)
         if not self._ctx_ptr:
@@ -4179,6 +4187,60 @@ class LlamaCpp:
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
 
+    _compute_bytes: Optional[int] = None
+    _compute_largest = 0
+    _compute_unparsed_warned = False
+
+    def _log_grow_outcome(self, n_ctx: int) -> None:
+        """At DEBUG, ask the context gate's owner (``_vram_check``'s object) to
+        log the free VRAM now beside the prediction of the check that decided
+        this context (``log_grow_outcome``). Does nothing when DEBUG is off or
+        the owner has no such method; never raises."""
+        try:
+            from localm.debuglog import logger as _dbg
+            if not _dbg.isEnabledFor(10):
+                return
+            owner = getattr(getattr(self, "_vram_check", None), "__self__", None)
+            log = getattr(owner, "log_grow_outcome", None)
+            if callable(log):
+                log(n_ctx)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("ctx-grow outcome not logged (%s)", type(exc).__name__)
+
+    def _init_context(self, model, cp):
+        """``llama_init_from_model(model, cp)`` for the main context, recording
+        the compute buffer llama.cpp logs for it (``compute_buffer_bytes``). A
+        creation that logged no parsable line leaves the previous figure and
+        warns once per load."""
+        position = _logtap.mark()
+        ctx = api.llama_init_from_model(model, cp)
+        if ctx:
+            self._record_compute(position)
+        return ctx
+
+    def _record_compute(self, position: int) -> None:
+        found = _logtap.compute_since(position)
+        if found is None:
+            self._compute_bytes = None
+            if not self._compute_unparsed_warned:
+                self._compute_unparsed_warned = True
+                from localm.debuglog import logger
+                logger.warning(
+                    "llama.cpp logged no parsable compute buffer size for the context it "
+                    "created, so a later context growth is charged the largest one "
+                    "recorded for this model, or the configured VRAM reserve when there "
+                    "is none.")
+            return
+        self._compute_bytes = found
+        self._compute_largest = max(self._compute_largest, found)
+
+    def compute_buffer_bytes(self) -> tuple[Optional[int], int]:
+        """``(live, largest)``: the device compute buffer bytes llama.cpp logged
+        for the live context (None when that creation logged none) and the
+        largest logged for any context of this load (0 when none)."""
+        return self._compute_bytes, self._compute_largest
+
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for
         the slot scheduler. Raises RuntimeError when it cannot be created; the
@@ -4200,7 +4262,7 @@ class LlamaCpp:
             cp.n_threads_batch = self._n_threads
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = api.llama_init_from_model(model, cp)
+            self._ctx_ptr = self._init_context(model, cp)
             if self._ctx_ptr:
                 try:
                     self._apply_adapters(self._ctx_ptr)
@@ -5618,7 +5680,7 @@ class LlamaCpp:
         if self._spec_rollback_wanted() and hasattr(cp, "n_rs_seq"):
             cp.n_rs_seq = self._spec_rollback_snapshots(cp)
 
-        self._ctx_ptr = api.llama_init_from_model(self._model_ptr, cp)
+        self._ctx_ptr = self._init_context(self._model_ptr, cp)
         model = self._model_ptr
         if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
             from localm.debuglog import logger
@@ -5626,7 +5688,7 @@ class LlamaCpp:
                         "not be created, keeping the KV cache in system RAM", target)
             offload_kqv = False
             cp.offload_kqv = False
-            self._ctx_ptr = api.llama_init_from_model(model, cp)
+            self._ctx_ptr = self._init_context(model, cp)
         if self._ctx_ptr and self.is_diffusion:
             api.llama_set_causal_attn(self._ctx_ptr, False)
         if self._ctx_ptr:
@@ -5654,6 +5716,7 @@ class LlamaCpp:
         self._ctx_capacity = cp.n_ctx
         self._place_kv(cp.n_ctx, offload_kqv)
         self._debug_vram_stage("after create", cp.n_ctx)
+        self._log_grow_outcome(cp.n_ctx)
         # Update the tokenizer's ctx reference
         self._tokenizer._ctx = self._ctx_ptr
         if had_draft_context and self._mtp_usable:

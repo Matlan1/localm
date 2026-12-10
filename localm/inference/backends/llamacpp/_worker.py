@@ -252,7 +252,10 @@ class GgufWorker(VramSizingMixin):
         KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
         them), and, when this process's Windows video memory budget is
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
-        ``vram_usage`` in bytes.
+        ``vram_usage`` in bytes. With layers on the GPU it also carries
+        ``vram_free``, the free VRAM the context gate reads (absent when it
+        cannot be measured), and ``compute_growth``, the bytes the compute
+        buffer of a recreated context may add (:meth:`_compute_growth_bytes`).
 
         It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
         the bytes a context creation of this load pushed out of VRAM
@@ -289,6 +292,14 @@ class GgufWorker(VramSizingMixin):
                 parts = None
             if parts is not None:
                 live["kv_per_token"] = int(parts[1])
+            try:
+                free = self._free_vram_bytes()
+                if free is not None:
+                    live["vram_free"] = int(free)
+                live["compute_growth"] = int(self._compute_growth_bytes())
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("live context: free VRAM unavailable (%s)", type(exc).__name__)
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
             if budget is not None:
