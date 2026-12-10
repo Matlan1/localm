@@ -2587,8 +2587,8 @@ def find_binary_dir() -> Optional[Path]:
     if cfg.get("binary_dir"):
         candidates.append(Path(cfg["binary_dir"]))
     try:
-        import localm_llama_runtime
-        d = localm_llama_runtime.lib_dir()
+        from localm import runtime_location
+        d = runtime_location.provisioned_lib_dir()
         if d:
             candidates.append(Path(d))
     except Exception:

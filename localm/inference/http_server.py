@@ -186,6 +186,11 @@ _switch_loading: Optional[str] = None
 # Model names a switch_engine call is making resident right now (making room
 # included), with the number of calls for each. Read by /health.
 _loads_in_flight: dict[str, int] = {}
+# Per model a switch_engine call is making resident: when the oldest such call
+# started (``time.monotonic()``) and the last status line it reported. Read by
+# the stall watch from its own thread.
+_load_started: dict[str, float] = {}
+_load_stage: dict[str, str] = {}
 _switch_cancel: Optional[threading.Event] = None
 
 # Cross-install GPU/VRAM coordination (multi-instance, see localm.gpu_registry).
@@ -834,11 +839,19 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
     """
     lease = _SwitchLease(name)
     _loads_in_flight[name] = _loads_in_flight.get(name, 0) + 1
+    _load_started.setdefault(name, time.monotonic())
+
+    caller_status = on_status
+
+    def _note_stage(status: str) -> None:
+        _load_stage[name] = str(status)
+        if caller_status is not None:
+            caller_status(status)
     try:
         return await _switch_engine_leased(
             name, make_engine, lease, on_active=on_active, preempt=preempt,
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
-            on_status=on_status, allow_embedding=allow_embedding,
+            on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
     finally:
@@ -848,7 +861,33 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
             _loads_in_flight[name] = left
         else:
             _loads_in_flight.pop(name, None)
+            _load_started.pop(name, None)
+            _load_stage.pop(name, None)
         await lease.drop(asyncio.get_running_loop())
+
+
+def stall_server_activity(jobs=None) -> dict:
+    """What this server is working on, for a stall record: ``loads`` (model,
+    seconds running, last status line), ``jobs`` (running jobs: kind, phase,
+    pct; never a label or detail, which can carry what the user typed), ``engines`` (each loaded model and whether it has
+    requests in flight) and ``requests`` (``METHOD /path`` and age in seconds
+    of every request in flight). *jobs* is the ``JobManager``. Read from the
+    stall watch's thread; no request body, query string or chat text."""
+    now = time.monotonic()
+    out: dict = {
+        "loads": [{"model": n, "running_s": round(now - _load_started.get(n, now), 1),
+                   "stage": _load_stage.get(n)} for n in list(_loads_in_flight)],
+        "engines": {n: ("serving a request" if _has_requests_in_flight(e) else "idle")
+                    for n, e in list(_engines.items()) if e.loaded},
+    }
+    if jobs is not None:
+        out["jobs"] = [{k: j.get(k) for k in ("kind", "phase", "pct")}
+                       for j in jobs.snapshot() if j.get("status") == "running"]
+    from localm.inference import _hang_alarm
+    entries, _ = _hang_alarm._TRACKER.observe()
+    out["requests"] = [{"label": label, "age_s": round(age, 1)}
+                       for age, label in sorted(entries, reverse=True)]
+    return out
 
 
 def loading_model_name() -> Optional[str]:
@@ -7120,8 +7159,17 @@ def _make_lifespan():
                         None if _hb_monotonic is None
                         else time.monotonic() - _hb_monotonic),
                     loop_thread=threading.get_ident(),
-                    trace_sink=trace_sink).start()
+                    trace_sink=trace_sink,
+                    server_activity=lambda: stall_server_activity(
+                        getattr(app.state, "jobs", None))).start()
                 _sw.set_active(stall_watch)
+                from localm.bugreport import diagnostics as _report_sources
+                from localm.inference import _stall_evidence as _se
+                _report_sources.add_source(
+                    "system_state", lambda: _se.state_lines(_se.report_state()))
+                _report_sources.add_source(
+                    "server_activity", lambda: _se.server_activity_lines(
+                        stall_server_activity(getattr(app.state, "jobs", None))))
             except Exception as e:
                 from localm.debuglog import logger as _dbg
                 _dbg.warning("stall watch startup failed (continuing without it): %s", e)
@@ -7290,6 +7338,9 @@ def _make_lifespan():
             if stall_watch is not None:
                 from localm.inference import _stall_watch as _sw
                 _sw.set_active(None)
+                from localm import bugreport as _bugreport
+                _bugreport._diagnostic_sources.pop("system_state", None)
+                _bugreport._diagnostic_sources.pop("server_activity", None)
                 stall_watch.stop(timeout=2)
             if hang_alarm is not None:
                 hang_alarm.stop()

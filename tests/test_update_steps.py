@@ -17,6 +17,7 @@ import pytest
 
 from localm.update_mechanism import disk, job, mover, steps
 from tests import _update_mechanism as um
+from tests._runtime_pkg import as_pip_install
 
 #: A component before and after: changed, unchanged, added, removed, a name that
 #: changes only its case, a folder that comes and one that goes, and a file that is
@@ -243,6 +244,7 @@ def test_the_runtime_is_put_back_before_it_is_loaded(tmp_path, monkeypatch):
     from localm.inference.backends.llamacpp import _loader
     root = component(tmp_path / "localm_llama_runtime")
     _interrupted(root)
+    as_pip_install(monkeypatch, tmp_path / "site-packages")
     monkeypatch.setitem(sys.modules, "localm_llama_runtime",
                         types.SimpleNamespace(LIB_DIR=str(root / "lib")))
     for found in (root / "lib", None):
@@ -260,6 +262,7 @@ def test_a_runtime_the_user_chose_is_neither_put_back_nor_blocked(tmp_path, monk
     _interrupted(root)
     _lose(root)
     um.write(chosen, {_loader.lib_filename(): "x"})
+    as_pip_install(monkeypatch, tmp_path / "site-packages")
     monkeypatch.setitem(sys.modules, "localm_llama_runtime",
                         types.SimpleNamespace(LIB_DIR=str(root / "lib"), lib_dir=lambda: None))
     monkeypatch.setattr(_loader, "_loaded_lib", None)
@@ -275,6 +278,7 @@ def test_a_runtime_whose_files_are_being_replaced_is_not_loaded(tmp_path, monkey
     from localm.inference.backends.llamacpp import _loader
     root = component(tmp_path / "localm_llama_runtime")
     _interrupted(root)
+    as_pip_install(monkeypatch, tmp_path / "site-packages")
     monkeypatch.setitem(sys.modules, "localm_llama_runtime",
                         types.SimpleNamespace(LIB_DIR=str(root / "lib")))
     monkeypatch.setattr(_loader, "_loaded_lib", None)

@@ -26,6 +26,8 @@ from localm.media.sdcpp.runtime import platform_key
 from tests._net_config import set_config
 from tests._update_signing import envelope, keyset
 
+pytestmark = pytest.mark.real_runtime_update
+
 _PRIV = Ed25519PrivateKey.generate()
 _RECOVERY = [Ed25519PrivateKey.generate() for _ in range(3)]
 _PLAT = platform_key() or "windows"
@@ -289,6 +291,7 @@ def test_the_server_defers_the_components_to_its_restart(tmp_path, install, home
         defer=True)
     assert res["components"] is None
     assert uc.read_pending()["components"] == ["sdcpp"]
+    assert updater_runtime.read_pending() is None
     import localm.inference.http_server as hs
     monkeypatch.setattr(updater, "repo_root", lambda: install)
     fake = _fake_children(home)

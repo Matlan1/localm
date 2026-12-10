@@ -82,8 +82,8 @@ RuntimeError: Authorization: <redacted> for <redacted-email>
 llama_context: constructing llama_co
 ```
 
-## Server hang trace (event-loop stall)
-The hang watchdog captured every thread's stack when the server froze. The event loop thread is listed first; its top frame is what the server's event loop was blocked in:
+## Server stall (the server stopped answering)
+The stall watch recorded this when the server froze: what it was doing, whether the process itself kept running, the memory, paging and GPU state of the PC, the log lines around it, and every thread's stack (the event loop thread first; threads with the same stack are grouped):
 ```
 Thread 0x0002 (most recent call first):
   localm/notes.txt:40 in _run_once

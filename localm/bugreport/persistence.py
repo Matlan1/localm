@@ -10,7 +10,7 @@ import threading
 from pathlib import Path
 from typing import Callable, Optional, TypeGuard
 
-from localm.bugreport.logs import _recent_hang_traces, _recent_log_tail_result
+from localm.bugreport.logs import _recent_hang_traces_result, _recent_log_tail_result
 from localm.bugreport.assembly import (
     FEEDBACK_KINDS, build_feedback, build_feedback_edit, build_report, report_title,
 )
@@ -189,8 +189,8 @@ def save_user_report(description: str = "", *, summary: str = "",
     it found in a DIFFERENT process (see live_server_hang_trace) - the self-pid
     check below only ever catches the caller's own freeze, which is never the
     CLI's own case. *stall_stacks* (the server's in-memory record of its
-    newest stall with every thread's stack) is attached in the same section
-    when no hang trace was found. Returns None on a write failure (the
+    newest stall with every thread's stack and the evidence read at the
+    time) is attached in the same section in place of the hang trace file's text. Returns None on a write failure (the
     caller surfaces that rather than reporting a false success). Serialized on
     ``_SAVE_REPORT_LOCK`` (see the comment above that lock) so two GUI-triggered
     calls running on different worker threads at once cannot race the shared
@@ -233,7 +233,7 @@ def save_user_report(description: str = "", *, summary: str = "",
         # our own pid like the log tail above, so an old freeze from a previous
         # run is never presented as this report's diagnosis.
         import os as _os
-        hang = _recent_hang_traces(pid=_os.getpid())
+        hang, hang_unavailable = _recent_hang_traces_result(pid=_os.getpid())
         # extra_hang_trace covers the ``localm bug-report`` CLI's own case: it is
         # a separate, short-lived process whose OWN pid never froze, while the
         # server that DID freeze is a different, still-running process - a pid-of-
@@ -241,10 +241,12 @@ def save_user_report(description: str = "", *, summary: str = "",
         # (live_server_hang_trace) and passes what it found in here instead.
         if extra_hang_trace:
             hang = f"{hang}\n\n{extra_hang_trace}" if hang else extra_hang_trace
-        if not hang and stall_stacks:
+        if stall_stacks:
             hang = stall_stacks
         if hang:
             context["hang_traces"] = hang
+        elif hang_unavailable:
+            context["hang_unavailable"] = hang_unavailable
         if isinstance(client, dict) and client:
             context["client"] = client
         text = build_report(summary, context=context)

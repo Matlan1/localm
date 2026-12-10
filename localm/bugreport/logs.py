@@ -139,12 +139,13 @@ def _recent_log_tail(home=None, pid=None, max_chars: int = 6000) -> str:
 _HANG_TRACE_MAX_AGE_S = 24 * 3600
 
 
-def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
+def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) -> tuple:
     """The event-loop hang trace captured by the run being reported
     (``<logs>/hang_<date>_<pid>.log``), if the always-on stall watchdog captured
     one - every thread's stack at the moment the server froze, which is exactly
-    what diagnoses an intermittent "it hung" report. Kept HEAD-first (the first
-    snapshot names where the loop first stuck). Frame lines are shortened by
+    what diagnoses an intermittent "it hung" report. A trace longer than
+    *max_chars* keeps its first two thirds (where the loop first stuck) and its
+    last third (the evidence block). Frame lines are shortened by
     pathscrub.compact_stack_text, then home paths are scrubbed. Empty when
     that run captured no freeze. Never raises.
 
@@ -156,7 +157,7 @@ def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
         build, VRAM pressure) writes a trace, and nothing ever prunes them. With
         no filter, an ordinary report about something else entirely ("the model
         gave a wrong answer") would attach whatever freeze happened to be
-        newest, rendered under "## Server hang trace" asserting "the server
+        newest, rendered under "## Server stall" asserting "the server
         froze".
       * A pid alone is not an identity (pids get reused), so an ancient trace
         carrying this run's pid would still slip through; the age bound stops it.
@@ -164,7 +165,12 @@ def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
         instance is not this report's problem; the pid match stops that.
 
     A caller that cannot name the run (no pid) gets nothing rather than a
-    guess."""
+    guess.
+
+    Returns ``(trace, unavailable)``: *unavailable* is "" unless the trace
+    could not be read or scrubbed, then a reason naming the error type only,
+    and *trace* is "" (a trace is never returned unscrubbed). Never raises.
+    ``_recent_hang_traces`` returns the trace alone."""
     try:
         import time as _time
         from pathlib import Path as _P
@@ -174,23 +180,32 @@ def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
         else:
             d = _P(home) / "logs"
         if not d.is_dir() or pid is None:
-            return ""
+            return "", ""
         cutoff = _time.time() - _HANG_TRACE_MAX_AGE_S
         traces = sorted(
             (p for p in d.glob(f"hang_*_{pid}.log") if p.stat().st_mtime >= cutoff),
             key=lambda p: p.stat().st_mtime, reverse=True)
         if not traces:
-            return ""
+            return "", ""
         text = traces[0].read_text(encoding="utf-8", errors="replace").strip()
         if not text:
-            return ""
+            return "", ""
         scrubbed = _br._scrub_secrets(compact_stack_text(text))
         if len(scrubbed) > max_chars:
-            scrubbed = scrubbed[:max_chars] + \
-                "\n... (trace truncated - full stacks in the hang_*.log file)"
-        return scrubbed
-    except Exception:
-        return ""
+            head = max_chars * 2 // 3
+            scrubbed = (scrubbed[:head]
+                        + "\n... (trace truncated - full stacks in the hang_*.log file) ...\n"
+                        + scrubbed[-(max_chars - head):])
+        return scrubbed, ""
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("bugreport: the hang trace could not be read or scrubbed", exc_info=True)
+        return "", f"the hang trace could not be read or scrubbed ({type(e).__name__})"
+
+
+def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
+    """The trace of ``_recent_hang_traces_result`` alone."""
+    return _recent_hang_traces_result(home, max_chars, pid=pid)[0]
 
 
 def live_server_hang_trace(home=None) -> str:
