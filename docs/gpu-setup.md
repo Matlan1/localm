@@ -415,11 +415,25 @@ Settings page has the same field ("Memory-map model files").
 ## Unpinned host weights: when loading a large model freezes the desktop
 
 A GPU model's weights that stay in system RAM (MoE experts kept off the GPU, the
-token embeddings) are held in the GPU driver's pinned host memory, which is
-llama.cpp's default and what localm does. Pinned memory is locked in RAM, so a
-large amount of it can make Windows page other programs out, which can freeze the
-desktop for seconds while a large model loads, typically on a machine with a
-Windows pagefile. `gguf_unpin_host_weights` avoids the pinning:
+token embeddings) and are read into memory go to the GPU driver's pinned host
+memory, which is llama.cpp's default, as far as physical RAM can hold them:
+localm pins them only while the machine's commit charge plus the pinned bytes stay
+under physical RAM less 2 GiB, which is as much as pinning could take on a
+machine without a page file. When all of them fit, all are pinned; otherwise the
+experts of the first layers are pinned while they fit, and the rest stay in normal
+memory, which Windows can page out instead of other programs. The decision and
+its figures are logged at INFO level as a `pinning:` line, and it is the same with
+or without a page file. A model memory-mapped from disk is not pinned.
+
+Every localm process, and every process localm starts, also runs at the lowest
+memory priority Windows has (very low), so when RAM runs short Windows takes
+localm's memory before the desktop's and other programs'. Each process logs it
+once at INFO level as `memory priority very low`, or a warning when it could not be
+set. Linux and macOS have no per-process memory priority, so nothing is set there.
+
+Pinned memory is locked in RAM, so a large amount of it can make Windows page
+other programs out, which can freeze the desktop for seconds while a large model
+loads. `gguf_unpin_host_weights` turns pinning off altogether:
 
 ```bash
 localm config gguf_unpin_host_weights true    # unpinned

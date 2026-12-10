@@ -633,6 +633,8 @@ def main() -> None:
     # Honour LOCALM_DEBUG=1 by opening the log file, not just flipping verbose
     # semantics. No-op unless the env var is set.
     honor_env_debug()
+    from localm._mp_spawn import lower_and_report_memory_priority
+    lower_and_report_memory_priority("localm")
     bugreport.install_global_handlers()
     ctx = click.get_current_context()
     _export_subcommand_mode(ctx)

@@ -87,6 +87,8 @@ def _runner_main(req_q, resp_q, cancel, crash_trace_path=None) -> None:
     from localm._mp_spawn import (ignore_interrupt_signals,
                                    install_parent_death_watchdog,
                                    suppress_native_error_dialogs)
+    from localm._mp_spawn import lower_and_report_memory_priority
+    lower_and_report_memory_priority("speech worker")
     install_parent_death_watchdog()
     ignore_interrupt_signals()
     suppress_native_error_dialogs()

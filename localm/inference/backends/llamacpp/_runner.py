@@ -473,6 +473,7 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
 
     from localm._mp_spawn import (ignore_interrupt_signals,
                                    install_parent_death_watchdog,
+                                   lower_and_report_memory_priority,
                                    suppress_native_error_dialogs)
     install_parent_death_watchdog()   # die with the server even on a hard kill
                                        # (End Task / force-close) - daemon=True does
@@ -486,6 +487,7 @@ def _runner_main(req_q, resp_q, ctrl_q) -> None:
                                        # worker's own VRAM checks are known to hit -
                                        # see _sizing.py) must degrade to a catchable
                                        # exception, never a blocking modal dialog.
+    lower_and_report_memory_priority("gguf worker")
 
     from localm.inference.backends.base import InvalidGrammarError, ModelLoadCancelled
     from localm.inference.backends.llamacpp._worker import GgufWorker

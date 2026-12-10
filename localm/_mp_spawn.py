@@ -80,6 +80,9 @@ _native_error_dialogs_suppressed = False
 # per-process scoping rationale as the watchdog flag above.
 _interrupts_ignored = False
 
+# Set once this process's memory priority has been lowered.
+_memory_priority_lowered = False
+
 # The os.add_dll_directory handles add_venv_dll_directories registered in this
 # process, keyed by normalised directory. Held for the life of the process:
 # closing a handle takes its directory off the search path again.
@@ -526,3 +529,110 @@ def ignore_interrupt_signals() -> bool:
         return False
     _interrupts_ignored = True
     return True
+
+
+def lower_memory_priority() -> bool:
+    """Set THIS process's memory priority to MEMORY_PRIORITY_VERY_LOW
+    (``SetProcessInformation`` with ``ProcessMemoryPriority``) for the rest of
+    the process's life; processes it starts afterwards inherit it.
+
+    Returns True when the call succeeded, False on another platform or when it
+    failed (the Windows error code is then in ``ctypes.get_last_error()``).
+    Windows-only. Idempotent. Never raises."""
+    global _memory_priority_lowered
+    if _memory_priority_lowered:
+        return True
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _MemoryPriorityInformation(ctypes.Structure):
+            _fields_ = [("MemoryPriority", wintypes.ULONG)]
+
+        process_memory_priority = 0
+        memory_priority_very_low = 1
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.SetProcessInformation.restype = wintypes.BOOL
+        info = _MemoryPriorityInformation(memory_priority_very_low)
+        ok = kernel32.SetProcessInformation(
+            kernel32.GetCurrentProcess(), process_memory_priority,
+            ctypes.byref(info), ctypes.sizeof(info))
+    except Exception:
+        return False
+    if not ok:
+        return False
+    _memory_priority_lowered = True
+    return True
+
+
+def memory_priority() -> Optional[int]:
+    """THIS process's memory priority as ``GetProcessInformation`` with
+    ``ProcessMemoryPriority`` reads it (1 is MEMORY_PRIORITY_VERY_LOW, 5
+    MEMORY_PRIORITY_NORMAL). None on another platform or when the call fails.
+    Windows-only. Never raises."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _MemoryPriorityInformation(ctypes.Structure):
+            _fields_ = [("MemoryPriority", wintypes.ULONG)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        kernel32.GetProcessInformation.restype = wintypes.BOOL
+        info = _MemoryPriorityInformation(0)
+        if not kernel32.GetProcessInformation(
+                kernel32.GetCurrentProcess(), 0, ctypes.byref(info), ctypes.sizeof(info)):
+            return None
+        return int(info.MemoryPriority)
+    except Exception:
+        return None
+
+
+def lower_and_report_memory_priority(process: str) -> Optional[int]:
+    """Lower THIS process's memory priority to MEMORY_PRIORITY_VERY_LOW
+    (:func:`lower_memory_priority`), read it back (:func:`memory_priority`)
+    and log the outcome once, naming *process*: INFO when the read-back is 1,
+    a WARNING otherwise on Windows, a DEBUG line elsewhere (no memory priority
+    to set), on the ``localm`` logger. Returns the read-back value. Call first
+    thing in every localm process, once its log handlers exist; child processes
+    inherit the priority as well. Never raises."""
+    import logging
+    lowered = lower_memory_priority()
+    read_back = memory_priority()
+    if sys.platform != "win32":
+        level, msg, args = (logging.DEBUG, "%s: no process memory priority on this platform",
+                            (process,))
+    elif lowered and read_back == 1:
+        level, msg, args = (logging.INFO, "%s: memory priority very low (read back %d)",
+                            (process, read_back))
+    else:
+        level, msg, args = (logging.WARNING,
+                            "%s: memory priority not lowered (set %s, read back %s); its "
+                            "pages are not repurposed before other programs'",
+                            (process, "ok" if lowered else f"failed, error {_last_error()}",
+                             read_back))
+    try:
+        logging.getLogger("localm").log(level, msg, *args)
+    except Exception:
+        pass
+    return read_back
+
+
+def _last_error() -> int:
+    """``ctypes.get_last_error()``, 0 when it cannot be read."""
+    try:
+        import ctypes
+        return int(ctypes.get_last_error())
+    except Exception:
+        return 0
+

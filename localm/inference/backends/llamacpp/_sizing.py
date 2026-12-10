@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import NamedTuple, Optional
 
@@ -71,11 +72,31 @@ MTP_DRAFT_SCORE_BYTES = 4
 MTP_DRAFT_COMPUTE_MARGIN_BYTES = 384 * 1024 * 1024
 
 
+def _sysstats():
+    """The ``localm.sysstats`` module."""
+    from localm import sysstats
+    return sysstats
+
+
 def ram_reading() -> tuple[Optional[int], Optional[int]]:
     """``(total, available)`` system RAM bytes (``sysstats.system_ram``), each
     None when it cannot be read."""
-    from localm.sysstats import system_ram
-    return system_ram()
+    return _sysstats().system_ram()
+
+
+def commit_charge_reading() -> tuple[Optional[int], Optional[int]]:
+    """``(charge, physical)`` bytes (``sysstats.commit_charge``), each None
+    when it cannot be read."""
+    return _sysstats().commit_charge()
+
+
+def commit_reading() -> Optional[int]:
+    """On Windows, bytes the machine can still commit
+    (``sysstats.commit_available``); None elsewhere (no hard commit limit) and
+    when it cannot be read."""
+    if sys.platform != "win32":
+        return None
+    return _sysstats().commit_available()
 
 
 
@@ -92,24 +113,27 @@ class MmapDecision(NamedTuple):
     ``use_mmap`` is True to force mmap, False to force it off, None to keep the
     runtime's own default (mmap on every device that supports it). ``reason``
     is one of ``"user_on"``, ``"user_off"``, ``"partial_offload"``,
-    ``"no_gpu"``, ``"cpu_exceeds_ram"``, ``"fits_ram"``, ``"exceeds_ram"``,
-    ``"ram_unknown"`` or ``"host_unknown"``. ``host_bytes`` is the weight bytes the load keeps in
+    ``"no_gpu"``, ``"cpu_exceeds_ram"``, ``"fits_ram"``, ``"fits_commit"``,
+    ``"exceeds_ram"``, ``"ram_unknown"`` or ``"host_unknown"``. ``host_bytes`` is the weight bytes the load keeps in
     system RAM and ``ram_total``/``ram_available`` the RAM reading, each None
     when not known or not needed. ``cpu_read_bytes`` is the part of
     ``host_bytes`` the CPU reads while generating (without the row-lookup
     embedding tables, of which a token reads one row), None when not counted
-    separately."""
+    separately. ``commit_available`` is the commit room the decision read
+    (:func:`commit_reading`), None when it read none."""
     use_mmap: Optional[bool]
     reason: str
     host_bytes: Optional[int] = None
     ram_total: Optional[int] = None
     ram_available: Optional[int] = None
     cpu_read_bytes: Optional[int] = None
+    commit_available: Optional[int] = None
 
 
 def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
                     ram_total: Optional[int], ram_available: Optional[int],
-                    cpu_read_bytes: Optional[int] = None) -> MmapDecision:
+                    cpu_read_bytes: Optional[int] = None,
+                    commit_available: Optional[int] = None) -> MmapDecision:
     """The mmap mode for one load.
 
     *setting* is the configured ``use_mmap``: ``"on"`` or ``"off"`` (any case)
@@ -122,8 +146,10 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
       ``partial_offload`` otherwise;
     - a full-offload load reads its host-resident weights into memory (mmap
       off) when *host_bytes* plus :data:`HOST_RAM_HEADROOM_BYTES` fits
-      *ram_available*, and keeps the runtime default when it does not, when
-      *ram_available* is None, or when *host_bytes* is None.
+      *ram_available* (``fits_ram``), or else fits *commit_available*, the
+      RAM plus page file room the machine can still commit (``fits_commit``);
+      it keeps the runtime default when neither fits, when *ram_available* is
+      None, or when *host_bytes* is None.
 
     ``"off"`` keeps *host_bytes*, *cpu_read_bytes* and the RAM reading in the
     decision.
@@ -146,7 +172,64 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
         return MmapDecision(None, "ram_unknown", host_bytes, ram_total, None, cpu_read_bytes)
     if host_bytes + HOST_RAM_HEADROOM_BYTES <= ram_available:
         return MmapDecision(False, "fits_ram", *reading)
-    return MmapDecision(None, "exceeds_ram", *reading)
+    if commit_available is not None and host_bytes + HOST_RAM_HEADROOM_BYTES <= commit_available:
+        return MmapDecision(False, "fits_commit", *reading, commit_available)
+    return MmapDecision(None, "exceeds_ram", *reading, commit_available)
+
+
+class PinPlan(NamedTuple):
+    """How much of a load's host-held weights goes to the GPU's pinned host
+    buffer. *pinned_layers* None: the runtime's default, every host-held
+    weight pinned. An int: the routed experts of the first *pinned_layers*
+    expert layers pinned, every other host-held weight in plain memory.
+    *pinned_bytes* is what the plan pins; *host_bytes*, *charge* and
+    *physical* are the figures it was decided from."""
+    pinned_layers: Optional[int]
+    host_bytes: int
+    pinned_bytes: int
+    charge: int
+    physical: int
+
+
+def plan_pinning(host_bytes: Optional[int], expert_bytes_by_layer: dict[int, int],
+                 n_cpu_moe: int, charge: Optional[int],
+                 physical: Optional[int]) -> Optional[PinPlan]:
+    """The :class:`PinPlan` for a load that reads *host_bytes* of weights into
+    system RAM, with the routed experts of the first *n_cpu_moe* layers
+    (*expert_bytes_by_layer*) among them, on a machine whose commit charge is
+    *charge* bytes and whose physical RAM is *physical* bytes. Pinned bytes are
+    kept to what the commit charge plus them leaves under *physical* less
+    :data:`HOST_RAM_HEADROOM_BYTES`: everything when *host_bytes* fits that
+    room, else the experts of the first layers, in layer order, while they fit
+    (none when the first does not). None when *host_bytes*, *charge* or
+    *physical* is unknown."""
+    if host_bytes is None or charge is None or physical is None:
+        return None
+    room = physical - HOST_RAM_HEADROOM_BYTES - charge
+    if host_bytes <= room:
+        return PinPlan(None, host_bytes, host_bytes, charge, physical)
+    layers = 0
+    pinned = 0
+    for layer in range(max(0, int(n_cpu_moe))):
+        size = expert_bytes_by_layer.get(layer, 0)
+        if pinned + size > room:
+            break
+        pinned += size
+        layers += 1
+    return PinPlan(layers, host_bytes, pinned, charge, physical)
+
+
+def describe_pin_plan(plan: PinPlan) -> str:
+    """One line naming what *plan* pins and the figures it was decided from."""
+    gib = 1024 ** 3
+    figures = (f"commit charge {plan.charge / gib:.1f} GB, physical RAM "
+               f"{plan.physical / gib:.1f} GB, {HOST_RAM_HEADROOM_BYTES / gib:.0f} GB headroom")
+    if plan.pinned_layers is None:
+        return (f"pinning: all {plan.host_bytes / gib:.1f} GB of weights held in system RAM "
+                f"pinned ({figures})")
+    return (f"pinning: {plan.pinned_bytes / gib:.1f} GB pinned (the experts of "
+            f"{plan.pinned_layers} layers), {(plan.host_bytes - plan.pinned_bytes) / gib:.1f} GB "
+            f"of weights held in system RAM in normal memory ({figures})")
 
 
 # Dedicated video memory a context must leave free below the lowest Windows
@@ -213,6 +296,10 @@ def describe_mmap_decision(setting, decision: MmapDecision) -> str:
         "user_off": f"use_mmap is off; {host} are read into memory, {ram}",
         "fits_ram": f"every layer is on the GPU and the {host} fit {ram}, "
                     f"so they are read into memory",
+        "fits_commit": f"every layer is on the GPU and the {host} do not fit {ram} "
+                       f"but fit the {gb(decision.commit_available)} the machine can still "
+                       f"commit, so they are read into plain memory instead of mapping "
+                       f"the model file",
         "exceeds_ram": f"every layer is on the GPU but the {host} do not fit {ram}, "
                        f"so they stay mapped from the model file (first tokens slower)",
         "cpu_exceeds_ram": f"the {cpu} do not fit {ram}, so it reads them from the "
@@ -2943,6 +3030,25 @@ class VramSizingMixin:
         """``(total, available)`` system RAM bytes (:func:`ram_reading`)."""
         return ram_reading()
 
+    @staticmethod
+    def _commit_reading() -> Optional[int]:
+        """Bytes the machine can still commit (:func:`commit_reading`)."""
+        return commit_reading()
+
+    @staticmethod
+    def _commit_charge_reading() -> tuple[Optional[int], Optional[int]]:
+        """``(charge, physical)`` bytes (:func:`commit_charge_reading`)."""
+        return commit_charge_reading()
+
+    def _pin_plan(self, host_bytes: Optional[int], n_cpu_moe: int) -> Optional[PinPlan]:
+        """The :func:`plan_pinning` for a load that reads *host_bytes* into
+        system RAM with the routed experts of the first *n_cpu_moe* layers
+        among them, from the commit charge read now. None when a figure is
+        unknown."""
+        charge, physical = self._commit_charge_reading()
+        experts = self._moe_expert_bytes_by_layer() if n_cpu_moe > 0 else {}
+        return plan_pinning(host_bytes, experts, n_cpu_moe, charge, physical)
+
     def _mmap_byte_counts(self, gpu_layers: int, on_gpu: bool, n_cpu_moe: int
                           ) -> tuple[Optional[int], Optional[int], bool]:
         """``(host, read, per_token)`` for a load with *gpu_layers* (reaching a
@@ -2972,11 +3078,14 @@ class VramSizingMixin:
 
     def _mmap_decision_for(self, setting, gpu_layers: int, on_gpu: bool,
                            host: Optional[int], read: Optional[int], per_token: bool,
-                           total: Optional[int], available: Optional[int]) -> MmapDecision:
+                           total: Optional[int], available: Optional[int],
+                           commit: Optional[int] = None) -> MmapDecision:
         """The :class:`MmapDecision` for the byte counts of
-        :meth:`_mmap_byte_counts` and a RAM reading. Changes nothing."""
+        :meth:`_mmap_byte_counts`, a RAM reading and a commit reading. Changes
+        nothing."""
         full = gpu_layers >= self._DEFAULT_GPU_LAYERS
-        decision = decide_use_mmap(setting, full and on_gpu, host, total, available, read)
+        decision = decide_use_mmap(setting, full and on_gpu, host, total, available, read,
+                                   commit)
         if not on_gpu and gpu_layers > 0 and decision.reason == "partial_offload":
             decision = decision._replace(reason="no_gpu")
         if (per_token and decision.reason == "exceeds_ram" and read is not None
@@ -3010,7 +3119,8 @@ class VramSizingMixin:
         True when weights the CPU reads on every token (layers on the CPU, or
         routed experts or a draft model in system RAM) do not fit available RAM
         with :data:`HOST_RAM_HEADROOM_BYTES` to spare, whatever ``use_mmap`` is,
-        so generating reads them from the model file. None when the load would
+        so generating reads them from the model file; False for a load that reads
+        them into memory because they fit the commit room (``fits_commit``). None when the load would
         spread over two or more GPUs, a GPU split is configured, VRAM cannot be
         read, or the model's bytes cannot be counted. Reads the GGUF header and
         may take a GPU and a RAM reading; must not run on an event loop thread."""
@@ -3041,11 +3151,13 @@ class VramSizingMixin:
         if ram_available is None:
             ram_total, ram_available = self._ram_reading()
         decision = self._mmap_decision_for(getattr(self, "use_mmap", "auto"), layers, on_gpu,
-                                           host, read, per_token, ram_total, ram_available)
+                                           host, read, per_token, ram_total, ram_available,
+                                           self._commit_reading())
         full = layers >= self._DEFAULT_GPU_LAYERS
         from_disk = ((not full or per_token) and read is not None and read > 0
                      and ram_available is not None
-                     and read + HOST_RAM_HEADROOM_BYTES > ram_available)
+                     and read + HOST_RAM_HEADROOM_BYTES > ram_available
+                     and decision.reason != "fits_commit")
         return {"layers": layers, "full": full, "n_cpu_moe": n_cpu_moe,
                 "mmap": decision.reason, "host_bytes": host, "cpu_read_bytes": read,
                 "ram_available": ram_available, "reads_from_disk": bool(from_disk)}
@@ -3087,15 +3199,18 @@ class VramSizingMixin:
                     on_gpu = False
             host, read, per_token = self._mmap_byte_counts(
                 gpu_layers, on_gpu, self._load_n_cpu_moe())
-            total = available = None
+            total = available = commit = None
             if host is not None:
                 total, available = self._ram_reading()
+                commit = self._commit_reading()
             decision = self._mmap_decision_for(setting, gpu_layers, on_gpu, host, read,
-                                               per_token, total, available)
+                                               per_token, total, available, commit)
         self.last_mmap_decision = decision
-        _dbg.debug("%s (host %s bytes, CPU read %s bytes, RAM available %s of %s bytes)",
+        _dbg.debug("%s (host %s bytes, CPU read %s bytes, RAM available %s of %s bytes, "
+                   "commit available %s bytes)",
                    describe_mmap_decision(setting, decision), decision.host_bytes,
-                   decision.cpu_read_bytes, decision.ram_available, decision.ram_total)
+                   decision.cpu_read_bytes, decision.ram_available, decision.ram_total,
+                   decision.commit_available)
         return decision
 
     def _effective_gpu_layers(self) -> int:

@@ -192,6 +192,55 @@ def _platform_ram() -> tuple[int | None, int | None]:
 def _windows_ram() -> tuple[int | None, int | None]:
     """``(ullTotalPhys, ullAvailPhys)`` from ``GlobalMemoryStatusEx``, or
     ``(None, None)`` when the call fails."""
+    status = _windows_memory_status()
+    if status is None:
+        return None, None
+    return int(status.ullTotalPhys), int(status.ullAvailPhys)
+
+
+def commit_available() -> int | None:
+    """Bytes this machine can still commit: on Windows ``ullAvailPageFile`` of
+    ``GlobalMemoryStatusEx`` (the commit limit, RAM plus page files, less the
+    commit charge), elsewhere psutil's available RAM plus free swap. None when
+    it cannot be read. Never raises; a failed read is logged at debug."""
+    try:
+        if sys.platform == "win32":
+            status = _windows_memory_status()
+            return None if status is None else int(status.ullAvailPageFile)
+        import psutil
+        return int(psutil.virtual_memory().available) + int(psutil.swap_memory().free)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("commit_available: read failed: %s", e)
+        return None
+
+
+def commit_charge() -> tuple[int | None, int | None]:
+    """``(charge, physical)``: the bytes committed on this machine now and its
+    physical RAM. On Windows from ``GlobalMemoryStatusEx``: ``ullTotalPageFile``
+    less ``ullAvailPageFile`` (the commit charge) and ``ullTotalPhys``;
+    elsewhere psutil's total RAM less its available RAM, and its total RAM.
+    ``(None, None)`` when it cannot be read. Never raises; a failed read is
+    logged at debug."""
+    try:
+        if sys.platform == "win32":
+            status = _windows_memory_status()
+            if status is None:
+                return None, None
+            return (int(status.ullTotalPageFile) - int(status.ullAvailPageFile),
+                    int(status.ullTotalPhys))
+        import psutil
+        vm = psutil.virtual_memory()
+        return int(vm.total) - int(vm.available), int(vm.total)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.debug("commit_charge: read failed: %s", e)
+        return None, None
+
+
+def _windows_memory_status():
+    """The filled ``MEMORYSTATUSEX`` of ``GlobalMemoryStatusEx``, or None when
+    the call fails (logged at debug)."""
     import ctypes
     from ctypes import wintypes
 
@@ -214,8 +263,8 @@ def _windows_ram() -> tuple[int | None, int | None]:
         from localm.debuglog import logger
         logger.debug("system_ram: GlobalMemoryStatusEx failed (error %s)",
                      ctypes.GetLastError())
-        return None, None
-    return int(status.ullTotalPhys), int(status.ullAvailPhys)
+        return None
+    return status
 
 
 def _meminfo_ram(path: Path) -> tuple[int | None, int | None]:

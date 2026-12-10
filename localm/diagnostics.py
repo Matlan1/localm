@@ -509,6 +509,8 @@ def _worker_spawn_probe(conn) -> None:
     target by its module path + name in the child, which only works for a
     plain top-level function. Does nothing but confirm it started; the point
     is proving the spawn ITSELF works, not anything the child does afterward."""
+    from localm._mp_spawn import lower_and_report_memory_priority
+    lower_and_report_memory_priority("doctor spawn probe")
     try:
         conn.send("ok")
     finally:

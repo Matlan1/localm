@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """A GPU load keeps the weights it holds in system RAM in the GPU backend's
-pinned host buffer unless the user turns on gguf_unpin_host_weights. The only
-localm code that names no_host is the llama_model_params layout and the opt-in
-path (backend -> worker -> LlamaCpp); nothing decides it from RAM, mmap or a
-VRAM budget."""
+pinned host buffer unless the user turns on gguf_unpin_host_weights or the
+load's pin plan pins less than all of them (pin_expert_layers). The only localm
+code that names no_host is the llama_model_params layout and the opt-in path
+(backend -> worker -> LlamaCpp); the backend never sets no_host from RAM, mmap
+or a VRAM budget."""
 
 import ast
 from pathlib import Path
@@ -58,7 +59,9 @@ def test_the_backend_sets_no_host_only_from_the_setting():
 def test_the_worker_and_llamacpp_set_no_host_only_from_their_argument():
     for path in (WORKER, LLAMA):
         for test in _if_tests_enclosing_no_host(path):
-            assert test in {"self.no_host", "no_host", "hasattr(mp, 'no_host')"}, (path.name, test)
+            assert test in {"self.no_host", "no_host", "hasattr(mp, 'no_host')",
+                            "no_host or pin_expert_layers is not None",
+                            "n_cpu_moe > 0"}, (path.name, test)
 
 
 def test_no_host_is_assigned_only_from_the_argument_or_true_under_the_flag():

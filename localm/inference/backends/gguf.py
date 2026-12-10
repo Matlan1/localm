@@ -1009,6 +1009,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         mmap_decision = self._resolve_use_mmap(gpu_layers, vram_before)
         self.mmap_ram_short_note = self._warn_unmapped_weights_exceed_ram(mmap_decision)
         self.mmap_disk_note = self._warn_cpu_reads_from_disk(mmap_decision)
+        self._note_mapped_load_may_stall(mmap_decision)
 
         # Record what this load applies, for the GUI's loaded-model status: the
         # auto override when computed, else the config ratios, else equal, through
@@ -1095,6 +1096,14 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["moe_cache_size"] = self._MOE_CACHE_BYTES
         if gpu_layers != 0 and cfg.get("gguf_unpin_host_weights") is True:
             params["no_host"] = True
+        elif gpu_layers != 0 and mmap_decision.use_mmap is False:
+            pin_plan = self._pin_plan(mmap_decision.host_bytes, params["n_cpu_moe"] or 0)
+            if pin_plan is not None:
+                from localm.debuglog import logger as _dbg
+                from .llamacpp._sizing import describe_pin_plan
+                _dbg.info(describe_pin_plan(pin_plan))
+                if pin_plan.pinned_layers is not None:
+                    params["pin_expert_layers"] = pin_plan.pinned_layers
         timeout = self._load_timeout_seconds()
 
         cap_label = f"→{ctx_max}" if ctx_max else "→∞"
@@ -1378,6 +1387,28 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.debuglog import logger as _dbg
         _dbg.warning("mmap on: %s", note)
         return "mmap on: " + note
+
+    @staticmethod
+    def _note_mapped_load_may_stall(decision) -> str:
+        """Before a load whose mmap *decision* maps the model file because the
+        weights it keeps in system RAM fit neither the available RAM nor the
+        commit room it read (``exceeds_ram`` or ``cpu_exceeds_ram`` with a
+        known ``commit_available``): log at INFO that the file is memory-mapped
+        and that the desktop may stall while it loads, and return that line.
+        "" otherwise."""
+        if (decision.reason not in ("exceeds_ram", "cpu_exceeds_ram")
+                or decision.use_mmap is False or decision.host_bytes is None
+                or decision.commit_available is None):
+            return ""
+        gib = 1024 ** 3
+        line = (f"mmap: the model file is memory-mapped: the {decision.host_bytes / gib:.1f} GB "
+                f"of weights kept in system RAM fit neither the "
+                f"{(decision.ram_available or 0) / gib:.1f} GB of available RAM nor the "
+                f"{decision.commit_available / gib:.1f} GB the machine can still commit; "
+                f"the desktop may stall while it loads")
+        from localm.debuglog import logger as _dbg
+        _dbg.info(line)
+        return line
 
     @staticmethod
     def _warn_unmapped_weights_exceed_ram(decision) -> str:

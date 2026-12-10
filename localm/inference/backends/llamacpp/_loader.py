@@ -843,6 +843,52 @@ def cpu_buffer_type() -> Optional[int]:
     return None
 
 
+def gpu_host_buffer_type(devices: Optional[int] = None) -> Optional[int]:
+    """The pinned host buffer type llama.cpp gives a model's host-held weights
+    (``ggml_backend_dev_host_buffer_type``), as an opaque pointer: that of the
+    first device in the model's device list that has one. *devices* is
+    ``llama_model_params.devices`` (the address of a NULL-terminated array of
+    ``ggml_backend_dev_t``); when it is 0 or None the list is llama.cpp's
+    default, the devices of type GPU in ggml's order, or the other non-CPU
+    devices when there is no GPU. None when the build has no such accessor,
+    no device in the list has a host buffer type, or the query fails (logged
+    at debug). Never raises."""
+    load_lib()
+    handles = _ggml_dev_handles()
+    cnt = _ggml_sym(handles, "ggml_backend_dev_count")
+    get = _ggml_sym(handles, "ggml_backend_dev_get")
+    type_fn = _ggml_sym(handles, "ggml_backend_dev_type")
+    host_fn = _ggml_sym(handles, "ggml_backend_dev_host_buffer_type")
+    if not (cnt and get and type_fn and host_fn):
+        return None
+    cnt.restype = ctypes.c_size_t
+    get.restype = ctypes.c_void_p
+    get.argtypes = [ctypes.c_size_t]
+    type_fn.restype = ctypes.c_int
+    type_fn.argtypes = [ctypes.c_void_p]
+    host_fn.restype = ctypes.c_void_p
+    host_fn.argtypes = [ctypes.c_void_p]
+    try:
+        if devices:
+            listed = []
+            array = ctypes.cast(devices, ctypes.POINTER(ctypes.c_void_p))
+            for i in range(64):
+                if not array[i]:
+                    break
+                listed.append(array[i])
+        else:
+            every = [d for d in (get(i) for i in range(int(cnt()))) if d]
+            gpus = [d for d in every if int(type_fn(d)) == GGML_DEV_TYPE_GPU]
+            listed = gpus or [d for d in every if int(type_fn(d)) != GGML_DEV_TYPE_CPU]
+        for dev in listed:
+            buft = host_fn(dev)
+            if buft:
+                return buft
+    except Exception as e:  # noqa: BLE001 - a probe must never break a load
+        logger.debug("gpu_host_buffer_type() query failed (%s)", type(e).__name__)
+    return None
+
+
 def _ggml_sym(handles: list[ctypes.CDLL], name: str):
     for h in handles:
         fn = getattr(h, name, None)
