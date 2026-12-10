@@ -1150,7 +1150,7 @@ class TestDiscoverFiles:
             r = c.get("/api/discover/files", params={"repo": " a/b/ "})
         assert r.status_code == 200
         data = r.json()
-        assert set(data) == {"repo", "files", "mmprojs", "vram"}
+        assert set(data) == {"repo", "files", "mmprojs", "drafts", "vram"}
         assert data["repo"] == "a/b"
         assert [f["file"] for f in data["files"]] == ["m-Q4.gguf"]
         assert [f["file"] for f in data["mmprojs"]] == ["mmproj-f16.gguf"]

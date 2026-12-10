@@ -1,0 +1,237 @@
+{
+ "cases": [
+  {
+   "name": "user_only",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hello there."
+    }
+   ],
+   "thinking": null,
+   "pairs": [
+    [
+     "user",
+     "Hello there."
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHello there.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "system_and_user",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are terse."
+    },
+    {
+     "role": "user",
+     "content": "Name a prime."
+    }
+   ],
+   "thinking": null,
+   "pairs": [
+    [
+     "system",
+     "You are terse."
+    ],
+    [
+     "user",
+     "Name a prime."
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a prime.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "multi_turn",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello! How can I help?"
+    },
+    {
+     "role": "user",
+     "content": "Count to 3."
+    }
+   ],
+   "thinking": null,
+   "pairs": [
+    [
+     "user",
+     "Hi"
+    ],
+    [
+     "assistant",
+     "Hello! How can I help?"
+    ],
+    [
+     "user",
+     "Count to 3."
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello! How can I help?<|im_end|>\n<|im_start|>user\nCount to 3.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "assistant_reasoning",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2+2?"
+    },
+    {
+     "role": "assistant",
+     "reasoning_content": "Simple sum.",
+     "content": "4"
+    },
+    {
+     "role": "user",
+     "content": "And 3+3?"
+    }
+   ],
+   "thinking": null,
+   "pairs": [
+    [
+     "user",
+     "2+2?"
+    ],
+    [
+     "assistant",
+     "<think>Simple sum.</think>4"
+    ],
+    [
+     "user",
+     "And 3+3?"
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n2+2?<|im_end|>\n<|im_start|>assistant\n<think>Simple sum.</think>4<|im_end|>\n<|im_start|>user\nAnd 3+3?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "tool_result",
+   "messages": [
+    {
+     "role": "system",
+     "content": "Use tools."
+    },
+    {
+     "role": "user",
+     "content": "Weather?"
+    },
+    {
+     "role": "assistant",
+     "content": "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"
+    },
+    {
+     "role": "tool",
+     "content": "{\"temp\": 21}"
+    }
+   ],
+   "thinking": null,
+   "pairs": [
+    [
+     "system",
+     "Use tools."
+    ],
+    [
+     "user",
+     "Weather?"
+    ],
+    [
+     "assistant",
+     "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call>"
+    ],
+    [
+     "tool",
+     "{\"temp\": 21}"
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nUse tools.<|im_end|>\n<|im_start|>user\nWeather?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temp\": 21}\n<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "developer_role",
+   "messages": [
+    {
+     "role": "developer",
+     "content": "Answer in French."
+    },
+    {
+     "role": "user",
+     "content": "Hello"
+    }
+   ],
+   "thinking": null,
+   "pairs": [
+    [
+     "developer",
+     "Answer in French."
+    ],
+    [
+     "user",
+     "Hello"
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nAnswer in French.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "thinking_off",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are terse."
+    },
+    {
+     "role": "user",
+     "content": "Name a prime."
+    }
+   ],
+   "thinking": false,
+   "pairs": [
+    [
+     "system",
+     "You are terse."
+    ],
+    [
+     "user",
+     "Name a prime."
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nName a prime.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "thinking_off_history",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi"
+    },
+    {
+     "role": "assistant",
+     "content": "Hello!"
+    },
+    {
+     "role": "user",
+     "content": "Bye"
+    }
+   ],
+   "thinking": false,
+   "pairs": [
+    [
+     "user",
+     "Hi"
+    ],
+    [
+     "assistant",
+     "Hello!"
+    ],
+    [
+     "user",
+     "Bye"
+    ]
+   ],
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello!<|im_end|>\n<|im_start|>user\nBye<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  }
+ ]
+}

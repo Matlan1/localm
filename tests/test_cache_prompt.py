@@ -232,7 +232,7 @@ def test_the_image_path_drops_the_vision_record_without_the_cache(monkeypatch):
     llm._mtmd = MagicMock()
     llm._mtmd.encode_count = 0
     monkeypatch.setattr(llm, "_prefill_vision", fake_prefill)
-    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages: ("p", None))
+    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages, thinking=None: ("p", None))
     monkeypatch.setattr(L.pretokenizer_guard, "check_text", lambda *a: None)
     msgs = [{"role": "user", "content": "hi"}]
     with patch.object(L, "api"), pytest.raises(RuntimeError, match="stop here"):
@@ -256,7 +256,7 @@ def _capture(llm, monkeypatch, name):
 @pytest.mark.parametrize("given, want", [({}, True), ({"cache_prompt": False}, False)])
 def test_create_chat_completion_passes_it_to_the_text_path(monkeypatch, given, want):
     llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1)
-    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages: ("hi", None))
+    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages, thinking=None: ("hi", None))
     monkeypatch.setattr(L, "_untrusted_prompt_ranges", lambda *a: ())
     llm._tokenizer.encode = lambda text, add_bos=True, untrusted_ranges=(): [1, 2]
     seen = _capture(llm, monkeypatch, "_generate")
@@ -267,7 +267,7 @@ def test_create_chat_completion_passes_it_to_the_text_path(monkeypatch, given, w
 def test_create_chat_completion_passes_it_to_the_image_path(monkeypatch):
     llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1)
     llm._mtmd = object()
-    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages: ("hi", None))
+    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages, thinking=None: ("hi", None))
     monkeypatch.setattr(L, "_untrusted_prompt_ranges", lambda *a: ())
     llm._tokenizer.encode = lambda text, add_bos=True, untrusted_ranges=(): [1, 2]
     seen = _capture(llm, monkeypatch, "_generate_image")
@@ -450,7 +450,7 @@ def test_the_media_is_decoded_before_the_exclusive_section(monkeypatch):
         raise RuntimeError("stop here")
     monkeypatch.setattr(llm, "_messages_with_markers", fake_markers)
     monkeypatch.setattr(llm, "_prefill_vision", fake_prefill)
-    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages: ("p", None))
+    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages, thinking=None: ("p", None))
     monkeypatch.setattr(L.pretokenizer_guard, "check_text", lambda *a: None)
     msgs = [{"role": "user", "content": "hi"}]
     with patch.object(L, "api"), pytest.raises(RuntimeError, match="stop here"):

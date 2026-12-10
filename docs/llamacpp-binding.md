@@ -364,7 +364,7 @@ Covered functions (grouped):
 **Diffusion** (`has_diffusion_api()`): `llama_model_is_diffusion`, `llama_vocab_mask`, `llama_set_causal_attn`, `llama_sampler_apply`, `llama_n_ubatch`, an encoder pass (`has_encode()`)  
 **Reranking** (`has_rerank_api()`): `llama_vocab_bos`, `llama_vocab_eos`, `llama_vocab_sep`, `llama_vocab_get_add_bos`, `llama_vocab_get_add_eos`, `llama_vocab_get_add_sep`, `llama_model_n_cls_out`, `llama_model_cls_label`  
 **Backend sampling** (`has_backend_sampling()`): `llama_set_sampler`, `llama_get_sampled_token_ith`  
-**Other accessors**: `llama_vocab_type`, `llama_vocab_get_text`, `llama_model_n_embd_inp`, `llama_max_devices`; `penalties_needs_n_vocab()` reports whether the runtime's `llama_sampler_init_penalties` takes an `n_vocab` argument
+**Other accessors**: `llama_vocab_type`, `llama_vocab_get_text`, `llama_model_n_embd_inp`, `llama_model_n_embd_out` (the width of a next-n hidden-state row an MTP draft reads), `llama_max_devices`; `penalties_needs_n_vocab()` reports whether the runtime's `llama_sampler_init_penalties` takes an `n_vocab` argument
 
 ## LlamaCpp Class (`llama.py`)
 

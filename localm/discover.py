@@ -689,11 +689,14 @@ def hf_gguf_files(repo: str, token: Optional[str] = None) -> list[dict]:
 
     singles: list[dict] = []
     groups: dict[tuple, dict] = {}
+    # Each listed file to read the head of: (entry it informs, path, size, oid, kind).
+    heads: list[tuple[dict, str, int, Optional[str], str]] = []
     for entry in tree:
         path = entry.get("path", "")
         if not path.lower().endswith(".gguf"):
             continue
         size = entry.get("size") or (entry.get("lfs") or {}).get("size") or 0
+        oid = (entry.get("lfs") or {}).get("oid")
         m = _SPLIT_RE.match(path)
         if m:
             key = (m.group("stem").lower(), m.group("total"))
@@ -705,21 +708,141 @@ def hf_gguf_files(repo: str, token: Optional[str] = None) -> list[dict]:
             g["n_parts"] += 1
             if m.group("part") == "00001":
                 g["file"] = path
+                heads.append((g, path, size, oid, "first"))
+            else:
+                heads.append((g, path, size, oid, "part"))
         else:
-            singles.append({
+            single = {
                 "file": path,
                 "quant": _quant_of(path),
                 "size_bytes": size,
                 "n_parts": 1,
-            })
+            }
+            singles.append(single)
+            heads.append((single, path, size, oid, "single"))
 
     files = singles + [g for g in groups.values() if g["file"]]
     if not files:
         raise DiscoverError(
             f"{repo} has no GGUF files. It may be a transformers-format "
             f"repo - pull it whole with:  localm pull {repo}")
+    _read_heads(repo, [h for h in heads if h[0]["file"]], token)
+    for f in files:
+        f["vram_bytes"] = max(0, f["size_bytes"] - f.pop("_host_bytes", 0))
+        f.setdefault("role", "model")
+        f.setdefault("moe", False)
     files.sort(key=lambda f: f["size_bytes"])
     return files
+
+
+# Leading bytes read from each GGUF file of a repo listing: they hold the
+# general.* keys and <arch>.block_count / expert_count, and the whole header of
+# a split part that carries no tokenizer.
+_HEAD_PROBE_BYTES = 256 * 1024
+# Most distinct files read for one listing, the reads in flight at once, and
+# the seconds one listing waits for them; each read is bounded by the same
+# number of seconds.
+_HEAD_PROBE_MAX = 64
+_HEAD_PROBE_WORKERS = 16
+_HEAD_PROBE_SECONDS = 10.0
+# What each file was read to say, (gguf_head_summary dict, input-layer bytes or
+# None), keyed by its LFS sha256, or "repo/path:size" for a file without one.
+_HEAD_FACTS: dict[str, tuple[dict, Optional[int]]] = {}
+_HEAD_FACTS_MAX = 4096
+_HEAD_FACTS_LOCK = threading.Lock()
+
+
+def _head_facts(repo: str, path: str, size: int, token: Optional[str]
+                ) -> tuple[dict, Optional[int]]:
+    """``(gguf_head_summary, gguf_head_input_layer_bytes)`` of *path* in *repo*
+    (*size* bytes), from its first ``_HEAD_PROBE_BYTES``. Raises what the fetch
+    raises."""
+    import urllib.parse
+
+    from localm import netpolicy
+    from localm.model_manager.gguf import gguf_head_input_layer_bytes, gguf_head_summary
+    url = f"{HF_API}/{repo}/resolve/main/{urllib.parse.quote(path)}"
+    _final, _ctype, head = netpolicy.safe_fetch_bytes(
+        url, max_bytes=_HEAD_PROBE_BYTES, timeout=int(_HEAD_PROBE_SECONDS),
+        total_timeout=_HEAD_PROBE_SECONDS,
+        allow_when_off=netpolicy.downloads_allowed_when_off(),
+        extra_headers=_hf_auth_headers(token))
+    return gguf_head_summary(head), gguf_head_input_layer_bytes(head, size)
+
+
+def _read_heads(repo: str, heads: list, token: Optional[str]) -> None:
+    """Fill in, on the entries of :func:`hf_gguf_files`, what the GGUF headers
+    of their files say, read concurrently, at most ``_HEAD_PROBE_MAX`` distinct
+    files and ``_HEAD_PROBE_SECONDS`` in all. *heads* holds ``(entry, path,
+    size, oid, kind)`` with *kind* ``"single"``, ``"first"`` (a split's first
+    part) or ``"part"`` (a later part).
+
+    - ``"_host_bytes"``: bytes of the input-layer tensors llama.cpp keeps in
+      system RAM (``token_embd``, ``per_layer_token_embd``, ...) in the files
+      whose whole tensor list fits in the bytes read (a part holding only such a
+      table does; a first part with a large tokenizer does not), summed per
+      entry.
+    - ``"role"``: ``"mmproj"`` for a vision/audio projector, ``"draft"`` for a
+      single file that is a draft head for speculative decoding (an
+      architecture that is not a chat model, such as ``dflash``, or fewer
+      tensors than its architecture has blocks, an MTP head alone).
+    - ``"moe"``: True when the header names more than one expert.
+
+    A file not read (over the limit, a failed or late read) adds nothing, so
+    its entry keeps its whole size; each such file is logged at debug level."""
+    import concurrent.futures as cf
+
+    todo: dict[str, tuple[str, int]] = {}
+    for _entry, path, size, oid, _kind in heads:
+        key = oid or f"{repo}/{path}:{size}"
+        with _HEAD_FACTS_LOCK:
+            known = key in _HEAD_FACTS
+        if not known and key not in todo and len(todo) < _HEAD_PROBE_MAX:
+            todo[key] = (path, size)
+    if todo:
+        pool = cf.ThreadPoolExecutor(max_workers=_HEAD_PROBE_WORKERS)
+        futures = {pool.submit(_head_facts, repo, path, size, token): (key, path)
+                   for key, (path, size) in todo.items()}
+        done, late = cf.wait(futures, timeout=_HEAD_PROBE_SECONDS)
+        pool.shutdown(wait=False, cancel_futures=True)
+        for fut in done:
+            key, path = futures[fut]
+            try:
+                facts = fut.result()
+            except Exception as e:
+                logger.debug("discover: could not read the GGUF header of %s in %s (%s: %s)",
+                             path, repo, type(e).__name__, e)
+                continue
+            with _HEAD_FACTS_LOCK:
+                if len(_HEAD_FACTS) >= _HEAD_FACTS_MAX:
+                    _HEAD_FACTS.clear()
+                _HEAD_FACTS[key] = facts
+        for fut in late:
+            logger.debug("discover: the GGUF header of %s in %s was not read within %.0f s",
+                         futures[fut][1], repo, _HEAD_PROBE_SECONDS)
+    for entry, path, size, oid, kind in heads:
+        with _HEAD_FACTS_LOCK:
+            facts = _HEAD_FACTS.get(oid or f"{repo}/{path}:{size}")
+        if facts is None:
+            if (oid or f"{repo}/{path}:{size}") not in todo:
+                logger.debug("discover: %s in %s is over the header read limit", path, repo)
+            continue
+        summary, input_bytes = facts
+        entry["_host_bytes"] = entry.get("_host_bytes", 0) + (input_bytes or 0)
+        if kind == "part":
+            continue
+        arch = summary.get("architecture")
+        entry["moe"] = summary.get("expert_count", 0) > 1
+        if summary.get("type") == "mmproj" or arch == "clip":
+            entry["role"] = "mmproj"
+        elif kind == "single" and (
+                arch in _DRAFT_ARCHITECTURES
+                or summary.get("tensor_count", 0) < summary.get("block_count", 0)):
+            entry["role"] = "draft"
+
+
+# Architectures of standalone draft models for speculative decoding.
+_DRAFT_ARCHITECTURES = frozenset({"dflash", "eagle3", "gemma4-assistant"})
 
 
 def _quant_of(name: str) -> str:
@@ -5695,10 +5818,15 @@ def plan_media_placement(config: Optional[dict] = None, *,
     return {"model": None, "clip": second, "vae": second}
 
 
-def fit_label(size_bytes: int, total_vram: Optional[int]) -> str:
+def fit_label(size_bytes: int, total_vram: Optional[int], moe: bool = False) -> str:
     """
     Capacity badge for one file, against a single-GPU (or combined-split) VRAM
-    ceiling: "fits" / "tight" / "too-big", or "" when VRAM is unknown. "tight"
+    ceiling: "fits" / "tight" / "too-big" / "experts-in-ram", or "" when VRAM
+    is unknown. *size_bytes* are the weights that go to the GPU (for a repo
+    listing, ``vram_bytes``: tensors kept in system RAM left out). A model too
+    big for VRAM is "experts-in-ram" when *moe* is True (a mixture-of-experts
+    model, which loads with some experts in system RAM) and "too-big"
+    otherwise. "tight"
     means it should load with little headroom (small context, nothing else on the
     GPU); "too-big" still runs, with some layers offloaded to system RAM (slower).
     That partial offload is delivered automatically: with n_gpu_layers_auto on
@@ -5722,4 +5850,4 @@ def fit_label(size_bytes: int, total_vram: Optional[int]) -> str:
         return "fits"
     if need <= total_vram:
         return "tight"
-    return "too-big"
+    return "experts-in-ram" if moe else "too-big"

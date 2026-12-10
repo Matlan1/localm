@@ -1391,6 +1391,7 @@
   "models.fit.tight": "tient de justesse",
   "models.fit.exceedsMemory": "Plus grand que la mémoire vidéo et la RAM réunies : il lit depuis le disque, les réponses sont donc très lentes. Un GGUF de ce modèle conviendra peut-être mieux.",
   "models.fit.tooBig": "nécessite un offload partiel sur CPU",
+  "models.fit.expertsInRam": "certains experts en mémoire système",
   "models.fmt.gguf": "GGUF",
   "models.fmt.hf": "Safetensors",
   "models.importComfy.allAlreadyRegistered": "Les {count} modèle(s) trouvé(s) sont déjà tous enregistrés.",

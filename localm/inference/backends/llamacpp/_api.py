@@ -301,6 +301,16 @@ def llama_model_n_embd_inp(model: ctypes.c_void_p) -> int:
     return llama_model_n_embd(model)
 
 
+def llama_model_n_embd_out(model: ctypes.c_void_p) -> int:
+    """Floats per output hidden-state row, the width of a next-n hidden-state
+    row and of an MTP draft's state embedding (four times ``n_embd`` on a
+    model with four hyper-connection streams), or ``llama_model_n_embd`` on a
+    build that does not export this accessor."""
+    if hasattr(load_lib(), "llama_model_n_embd_out"):
+        return _bind("llama_model_n_embd_out", ctypes.c_int32, LlamaModel)(model)
+    return llama_model_n_embd(model)
+
+
 def llama_model_n_layer(model: ctypes.c_void_p) -> int:
     return _bind("llama_model_n_layer", ctypes.c_int32, LlamaModel)(model)
 

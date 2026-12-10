@@ -92,7 +92,7 @@ class TestNoThinkPrompt:
 def _llama_with_template(monkeypatch, rendered: str, template: str):
     from localm.inference.backends.llamacpp import llama as llama_mod
     monkeypatch.setattr(llama_mod, "_apply_model_template",
-                        lambda ptr, msgs: (rendered, None))
+                        lambda ptr, msgs, thinking=None: (rendered, None))
     monkeypatch.setattr(llama_mod, "_untrusted_prompt_ranges",
                         lambda *a, **k: ())
     monkeypatch.setattr(llama_mod.api, "llama_model_chat_template",
