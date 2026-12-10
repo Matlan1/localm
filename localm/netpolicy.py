@@ -992,15 +992,10 @@ def safe_fetch_bytes(
     allow_when_off: bool = False,
     extra_headers: Optional[dict] = None,
     total_timeout: Optional[float] = None,
-    first_bytes: Optional[int] = None,
 ) -> tuple[str, str, bytes]:
     """
     Policy-checked GET returning RAW bytes. Returns (final_url, content_type,
     body_bytes).
-
-    *first_bytes*, when set (a positive int), asks every hop for only the
-    file's first *first_bytes* bytes (``Range: bytes=0-<first_bytes - 1>``); a
-    server that ignores it sends the whole body, which *max_bytes* still caps.
 
     Same protections as safe_fetch - redirects are followed manually so every
     hop is re-validated against the policy (a public page cannot bounce the
@@ -1048,8 +1043,6 @@ def safe_fetch_bytes(
                        and _origin(current) == original_origin else None)
         hop_timeout = timeout
         fixed_headers = {"User-Agent": _USER_AGENT, "Host": _host_header(parsed)}
-        if first_bytes is not None and first_bytes > 0:
-            fixed_headers["Range"] = f"bytes=0-{first_bytes - 1}"
         if deadline is not None:
             left = deadline - time.monotonic()
             if left <= 0:

@@ -295,11 +295,11 @@ def _serve(monkeypatch, files: dict[str, bytes], fetched: list | None = None):
             for p, b in files.items()]
     discover._HEAD_FACTS.clear()
 
-    def fake(url, max_bytes=None, first_bytes=None, **kw):
+    def fake(url, max_bytes=None, **kw):
         if "/api/models/" in url:
             return url, "application/json", json.dumps(tree).encode()
         path = url.split("/resolve/main/", 1)[1]
-        assert first_bytes == max_bytes == discover._HEAD_PROBE_BYTES
+        assert max_bytes == discover._HEAD_PROBE_BYTES
         if fetched is not None:
             fetched.append(path)
         return url, "application/octet-stream", files[path][:max_bytes]

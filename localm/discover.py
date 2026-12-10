@@ -766,7 +766,7 @@ def _head_facts(repo: str, path: str, size: int, token: Optional[str]
         url, max_bytes=_HEAD_PROBE_BYTES, timeout=int(_HEAD_PROBE_SECONDS),
         total_timeout=_HEAD_PROBE_SECONDS,
         allow_when_off=netpolicy.downloads_allowed_when_off(),
-        extra_headers=_hf_auth_headers(token), first_bytes=_HEAD_PROBE_BYTES)
+        extra_headers=_hf_auth_headers(token))
     return gguf_head_summary(head), gguf_head_input_layer_bytes(head, size)
 
 
