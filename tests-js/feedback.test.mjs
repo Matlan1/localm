@@ -78,7 +78,8 @@ for (const kind of ["feedback", "suggestion"]) {
     $(`${kind}-confirm`).click();
     await flush();
     assert.deepEqual(calls[1], { url: "/api/feedback",
-      body: { kind, text: "# better\n\nbetter\n", edited: true } });
+      body: { kind, text: "# better\n\nbetter\n", edited: true,
+        replaces: { filename: SAVED.filename, sha256: SAVED.report_sha256 } } });
     assert.deepEqual(calls[2], { url: "/api/bug-report/send",
       body: { filename: EDITED.filename, sha256: EDITED.report_sha256 } });
     assert.equal(calls.length, 3);
@@ -101,6 +102,17 @@ test("an edited text the server changed is shown again and not sent", async () =
   await flush();
   assert.equal(calls.length, 3, "the shown text is sent as it is, without another save");
   assert.deepEqual(calls[2].body, { filename: changed.filename, sha256: changed.report_sha256 });
+});
+
+test("an earlier draft the server could not delete is named, and the edit is still sent", async () => {
+  const kept = { ...EDITED, replaced: false, replace_error: "it could not be deleted: busy" };
+  const { window, $, calls } = boot({ saves: [SAVED, kept] });
+  await review($, "feedback");
+  $("feedback-preview").value = "# better\n\nbetter\n";
+  $("feedback-confirm").click();
+  await flush();
+  assert.equal(calls.length, 3, "the edited text is sent");
+  assert.match(["toast", "toast-errors"].map((id) => window.document.getElementById(id)?.textContent || "").join(" "), /earlier text was not deleted \(it could not be deleted: busy\).*feedback-1\.md/);
 });
 
 test("an edited text that is empty is neither saved nor sent", async () => {
