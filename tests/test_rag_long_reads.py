@@ -108,11 +108,27 @@ def test_audio_with_no_transcriber_is_skipped_unread(tmp_path, monkeypatch):
 
 
 def test_a_file_is_hashed_in_blocks(tmp_path, monkeypatch):
-    f = tmp_path / "notes.txt"
-    f.write_bytes(b"x" * (3 * 1024 + 5))
-    monkeypatch.setattr(indexing, "_HASH_BLOCK", 1024)
+    import builtins
     import hashlib
+    f = tmp_path / "notes.txt"
+    f.write_bytes(os.urandom(3 * 1024 + 5))
+    monkeypatch.setattr(indexing, "_HASH_BLOCK", 1024)
+    reads = []
+
+    def spy_open(path, mode="r", *a, **k):
+        fh = builtins.open(path, mode, *a, **k)
+        real_read = fh.read
+
+        def read(n=-1):
+            reads.append(n)
+            return real_read(n)
+
+        fh.read = read
+        return fh
+
+    monkeypatch.setattr(indexing, "open", spy_open, raising=False)
     assert indexing._sha256_file(f) == hashlib.sha256(f.read_bytes()).hexdigest()
+    assert reads and all(0 < n <= 1024 for n in reads)
 
 
 def _tone_wav(path: Path, seconds: float, rate: int = 8000) -> None:
