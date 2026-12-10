@@ -10,9 +10,9 @@ import { emptyState, iconEl } from "../app/icons.js";
 import { pickPath } from "../app/picker.js";
 import { caps, refreshKbSelect } from "../app/settings-perf.js";
 
-// Selectable file types, matching rag/extract.py EXTRACTABLE_SUFFIXES. Files
-// outside this set are shown greyed in the picker. Folders are indexed
-// recursively, picking up any of these.
+// Selectable file types: rag/extract.py EXTRACTABLE_SUFFIXES plus
+// AUDIO_SUFFIXES. Files outside this set are shown greyed in the picker.
+// Folders are indexed recursively, picking up any of these.
 const RAG_EXTS = [
   ".txt", ".md", ".markdown", ".rst", ".log", ".csv", ".tsv", ".json", ".jsonl",
   ".yaml", ".yml", ".toml", ".ini", ".cfg", ".py", ".js", ".ts", ".jsx", ".tsx",
@@ -21,6 +21,7 @@ const RAG_EXTS = [
   ".pdf", ".docx", ".html", ".htm", ".ipynb",
   ".png", ".jpg", ".jpeg", ".webp", ".gif",
   ".zip", ".tar", ".gz", ".bz2", ".xz", ".tgz", ".tbz", ".txz",
+  ".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac",
 ];
 
 /* ================================================================ */

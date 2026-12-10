@@ -23,6 +23,9 @@ from localm.plugins.coder.episodes import EpisodeStore
 from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
 from tests.test_coder_sessions_closed_on_exit import _coder_app, _open_session
 
+
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
 _LESSON = json.dumps({"summary": "s", "what_worked": "w", "what_failed": "f",
                       "lesson": "write the lesson before the model goes"})
 

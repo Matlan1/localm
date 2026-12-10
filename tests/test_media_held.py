@@ -1007,11 +1007,13 @@ def test_a_stop_killed_during_the_move_leaves_a_note_for_the_next_start(monkeypa
 @pytest.mark.parametrize("headers", [{"X-Localm-Session-Mode": "privacy"},
                                      {"X-Client-Id": "chat"}])
 def test_a_private_stop_request_does_not_make_a_kept_job_private(server, headers, monkeypatch):
+    from localm import instances
     from localm.inference import http_server
     app, client = server
     _config(mode="log", chat_mode="privacy")
     stopping = threading.Event()
     monkeypatch.setattr(http_server, "_do_shutdown", lambda **k: stopping.set())
+    monkeypatch.setattr(instances, "_extra_wait_providers", {})
     started, finish = threading.Event(), threading.Event()
 
     def fake(prompt, out, **kwargs):
