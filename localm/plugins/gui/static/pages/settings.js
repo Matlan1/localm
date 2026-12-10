@@ -4101,7 +4101,7 @@ function renderDoctorCheck(check) {
   const findings = check.findings || [];
   const lead = findings.find((f) => f.status === check.status);
   for (const f of findings) {
-    if (f !== lead) box.appendChild(el("div", "doctor-check-hint", f.text));
+    if (f !== lead) box.appendChild(el("div", "doctor-check-hint", f.note ? `${f.text} (${f.note})` : f.text));
     for (const h of (f.hints || [])) box.appendChild(el("div", "doctor-check-hint", h));
   }
   return box;
@@ -4109,13 +4109,15 @@ function renderDoctorCheck(check) {
 
 /** Paint the card from one GET /api/doctor body. */
 export function renderDoctorReport(body) {
-  const status = $("doctor-status"), list = $("doctor-checks"), btn = $("doctor-run");
+  const status = $("doctor-status"), list = $("doctor-checks");
   if (!list) return;
   list.textContent = "";
   const report = body.report;
   const covers = body.covers || [];
 
-  if (btn) btn.disabled = !!body.running;
+  for (const id of ["doctor-run", "doctor-run-scan"]) {
+    if ($(id)) $(id).disabled = !!body.running;
+  }
   if (status) {
     status.hidden = false;
     if (body.running) {
@@ -4195,24 +4197,32 @@ export async function pollDiagnostics() {
     // still-running check look identical from the outside.
     const status = $("doctor-status");
     if (status) { status.hidden = false; status.textContent = t("settings.diagnostics.lostContact"); }
-    const btn = $("doctor-run");
-    if (btn) btn.disabled = false;
+    for (const id of ["doctor-run", "doctor-run-scan"]) {
+      if ($(id)) $(id).disabled = false;
+    }
   } finally { _doctorPolling = false; }
 }
 
-export async function runDiagnostics() {
-  const btn = $("doctor-run"), status = $("doctor-status");
-  if (btn) btn.disabled = true;
+/** Start a diagnostics run. `scanModels` adds the model integrity scan (the
+ *  "Run with model scan" button); the plain button leaves the models unscanned. */
+export async function runDiagnostics(scanModels = false) {
+  const status = $("doctor-status");
+  const buttons = ["doctor-run", "doctor-run-scan"].map((id) => $(id)).filter(Boolean);
+  for (const b of buttons) b.disabled = true;
   if (status) { status.hidden = false; status.textContent = t("settings.diagnostics.startingChecks"); }
   try {
-    const r = await fetch("/api/doctor/run", { method: "POST", headers: authHeaders() });
+    const r = await fetch("/api/doctor/run", {
+      method: "POST", headers: authHeaders(),
+      body: JSON.stringify({ scan_models: scanModels === true }),
+    });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
   } catch (e) {
     showInlineError(status, t("settings.diagnostics.couldNotStart", { message: e.message }));
-    if (btn) btn.disabled = false;
+    for (const b of buttons) b.disabled = false;
     return;
   }
   pollDiagnostics();
 }
-if ($("doctor-run")) $("doctor-run").onclick = runDiagnostics;
+if ($("doctor-run")) $("doctor-run").onclick = () => runDiagnostics(false);
+if ($("doctor-run-scan")) $("doctor-run-scan").onclick = () => runDiagnostics(true);

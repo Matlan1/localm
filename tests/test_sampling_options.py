@@ -84,7 +84,7 @@ def test_a_repeat_penalty_alone_is_still_skipped_quietly_without_the_stage():
 
 def _llm(monkeypatch, **overrides):
     llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1, **overrides)
-    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages: ("hi", None))
+    monkeypatch.setattr(L, "_apply_model_template", lambda model, messages, thinking=None: ("hi", None))
     monkeypatch.setattr(L, "_untrusted_prompt_ranges", lambda *a: ())
     llm._tokenizer.encode = lambda text, add_bos=True, untrusted_ranges=(): [1, 2]
     return llm

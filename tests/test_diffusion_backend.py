@@ -266,7 +266,7 @@ class TestGenerateDiffusion:
             yield from ()
         monkeypatch.setattr(llm, "_generate_diffusion", fake_generate)
         monkeypatch.setattr(llama_mod, "_apply_model_template",
-                            lambda model, messages: ("hi", None))
+                            lambda model, messages, thinking=None: ("hi", None))
         monkeypatch.setattr(llama_mod, "_untrusted_prompt_ranges", lambda *a: ())
         llm._tokenizer.encode = lambda text, add_bos=True, untrusted_ranges=(): [1, 2]
         llm._mtmd = None

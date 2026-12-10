@@ -478,7 +478,7 @@ def test_drafts_are_picked_by_a_greedy_chain_and_the_draft_context_samples_on_th
         mock_api.llama_init_from_model.return_value = ctypes.c_void_p(9)
         mock_api.llama_model_mtp_support.return_value = (True, "ok")
         mock_api.llama_set_embeddings_nextn.return_value = True
-        mock_api.llama_model_n_embd.return_value = 4
+        mock_api.llama_model_n_embd_out.return_value = 4
         mock_api.has_backend_sampling.return_value = True
         mock_api.llama_set_sampler.return_value = True
         assert llm._create_mtp_context(4096) == ""
@@ -503,7 +503,7 @@ def test_a_refused_backend_sampler_is_freed_and_drafting_samples_on_the_cpu():
         mock_api.llama_init_from_model.return_value = ctypes.c_void_p(9)
         mock_api.llama_model_mtp_support.return_value = (True, "ok")
         mock_api.llama_set_embeddings_nextn.return_value = True
-        mock_api.llama_model_n_embd.return_value = 4
+        mock_api.llama_model_n_embd_out.return_value = 4
         mock_api.has_backend_sampling.return_value = True
         mock_api.llama_set_sampler.return_value = False
         assert llm._create_mtp_context(4096) == ""

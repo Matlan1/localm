@@ -16,7 +16,7 @@ abort only ever kills this process, never the server."""
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Optional, cast
+from typing import Any, Callable, Optional
 
 from localm.inference.backends.base import PerThread
 
@@ -291,7 +291,11 @@ class GgufWorker(VramSizingMixin):
         KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
         them), and, when this process's Windows video memory budget is
         readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
-        ``vram_usage`` in bytes.
+        ``vram_usage`` in bytes. With layers on the GPU it also carries
+        ``vram_free``, the free VRAM the context gate reads (absent when it
+        cannot be measured), and ``compute_live``, the device compute buffer
+        bytes llama.cpp logged for the live context (absent when it logged
+        none).
 
         It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
         the bytes a context creation of this load pushed out of VRAM
@@ -346,6 +350,16 @@ class GgufWorker(VramSizingMixin):
                 parts = None
             if parts is not None:
                 live["kv_per_token"] = int(parts[1])
+            try:
+                free = self._free_vram_bytes()
+                if free is not None:
+                    live["vram_free"] = int(free)
+                compute = llm.compute_buffer_bytes()
+                if isinstance(compute, int):
+                    live["compute_live"] = compute
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("live context: free VRAM unavailable (%s)", type(exc).__name__)
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
             if budget is not None:
@@ -590,6 +604,21 @@ class GgufWorker(VramSizingMixin):
     def count_tokens(self, text: str) -> int:
         return len(self._llm.tokenize(text, add_bos=False))
 
+    def compute_buffers(self, windows: list[int]) -> dict:
+        """``{window: bytes}``: the device compute buffer llama.cpp reserves for a
+        context of each of *windows* cells, measured before such a context is
+        created (``LlamaCpp.measure_compute_buffer``). A window that cannot be
+        measured is left out."""
+        llm = self._llm
+        if llm is None:
+            raise RuntimeError("no model is loaded")
+        out: dict = {}
+        for window in windows:
+            measured = llm.measure_compute_buffer(int(window))
+            if measured is not None:
+                out[int(window)] = int(measured)
+        return out
+
     def count_messages_tokens(self, messages: list[dict]) -> int:
         """Exact token count of the structured messages formatted with the
         model's embedded chat template, or, for an encoder-decoder model, of
@@ -617,10 +646,10 @@ class GgufWorker(VramSizingMixin):
         prompt, _fallback_reason = _apply_model_template(self._llm._model_ptr, text_messages)
         bos_markers = ("<bos>", "<s>", "﻿")
         add_bos = not any(prompt.startswith(m) for m in bos_markers)
-        if llm is None:
+        if llm is None or llm._model_ptr is None:
             raise RuntimeError("no model is loaded")
         untrusted_ranges = _untrusted_prompt_ranges(
-            cast(int, llm._model_ptr), text_messages, prompt, _fallback_reason)
+            llm._model_ptr, text_messages, prompt, _fallback_reason)
         if untrusted_ranges:
             return len(llm.tokenize(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges))

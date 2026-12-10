@@ -304,6 +304,19 @@ class _AutoLayerBudget(NamedTuple):
     moe_cpu_layers: int = 0
 
 
+def grow_fits(charge: int, free: int) -> bool:
+    """True when growing a context by *charge* bytes of VRAM fits *free* bytes
+    of free VRAM: the one rule the context-growth gate and the expert-move plan
+    share. Free VRAM is the only limit."""
+    return charge <= free
+
+
+def grow_shortfall(charge: int, free: int) -> int:
+    """The bytes by which *charge* exceeds *free* (0 when it fits, see
+    :func:`grow_fits`)."""
+    return max(0, charge - free)
+
+
 class VramSizingMixin:
     """VRAM measurement, preflight checks, and GPU-layer/context auto-sizing.
 
@@ -2152,23 +2165,18 @@ class VramSizingMixin:
         can't-fit-even-in-RAM case is still surfaced by
         ``_prefill_fresh_context``'s NULL-pointer check on the native context.
 
-        Once a margin was learned (:meth:`_vram_margin` above 0), a growth
-        (charge above zero) that fits free VRAM is also checked against this
-        process's Windows video memory budget read now
-        (``gpu_usage.process_vram_budget``): when usage + charge comes within
-        that margin of it, the answer is False, also for a process already over
-        its budget. The budget, usage and charge of every check that read the
-        budget are kept as ``_last_vram_fit``.
         A charge of zero or less (a shrink, or a same-size recreate with the KV
-        cache in VRAM) answers True without reading the budget. No budget
-        reading (not Windows, DXGI unreadable) leaves the free-VRAM answer.
+        cache in VRAM and no larger compute buffer) answers True. The only limit
+        is the free VRAM read now (:func:`grow_fits`); this process's Windows
+        video memory budget is not consulted.
 
         The charge depends on WHERE the currently-resident KV lives. When it is
         in VRAM, only the NET growth is charged: recreation frees that KV back to
         VRAM, and ``free`` was measured with it still resident. When a prior grow
         already moved the KV to system RAM, the GPU holds none, so the FULL target
-        is charged. Weights and the compute buffers are already resident and do
-        not change with the context length (n_batch is unchanged), so neither is
+        is charged. Either way the charge adds the growth of the compute buffer,
+        measured for the target before the context is created
+        (:meth:`_compute_growth_bytes`); the weights are resident and are not
         charged.
 
         With *hint* False the once-per-session system-RAM warning is not
@@ -2193,62 +2201,62 @@ class VramSizingMixin:
         parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
         if parts is None:
             return None
-        charge, per_token, kv_in_ram = parts
+        kv_charge, per_token, kv_in_ram = parts
+        self._compute_target = None
+        compute = (self._compute_growth_bytes(n_ctx)
+                   if kv_in_ram or n_ctx > max(int(current_ctx), self.n_ctx) else 0)
+        charge = kv_charge + compute
         from localm.debuglog import logger as _dbg
-        debug = _dbg.isEnabledFor(logging.DEBUG)
-        budget = None
-        if debug or 0 < charge <= free:
-            from localm.gpu_usage import process_vram_budget
-            budget = process_vram_budget()
-        margin = self._vram_margin()
-        past_budget = False
-        if budget is not None:
-            past_budget = (margin > 0 and 0 < charge <= free
-                           and charge > budget[0] - budget[1] - margin)
-            self._last_vram_fit = (int(budget[0]), int(budget[1]), int(charge))
-        in_vram = charge <= free and not past_budget
-        if debug:
-            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s usage=%s "
-                       "margin=%d per_token=%d charge=%d kv_in_ram=%s -> KV in %s", n_ctx,
-                       free, budget[0] if budget else None,
-                       budget[1] if budget else None, margin, per_token, charge, kv_in_ram,
-                       "VRAM" if in_vram else
-                       "system RAM (past the video memory budget)" if past_budget else
-                       "system RAM")
+        in_vram = grow_fits(charge, free)
+        self._grow_prediction = (int(n_ctx), int(free), int(charge), bool(in_vram))
+        if _dbg.isEnabledFor(logging.DEBUG):
+            measured = self._compute_target[1] if self._compute_target else None
+            _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d kv=%d compute=%d "
+                       "(measured %s) charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
+                       per_token, kv_charge, compute, measured, charge, kv_in_ram,
+                       "VRAM" if in_vram else "system RAM")
         if in_vram:
             return True
         # The FULL window is kept with the KV cache in system RAM. The hint is
         # emitted once per loaded-model session.
         if hint and not self._ram_kv_hint_shown:
             self._ram_kv_hint_shown = True
-            if past_budget and budget is not None:
-                _dbg.warning(
-                    "large context (%s tokens): growing the KV cache in VRAM by %.2f GB "
-                    "would take this process within %.2f GB of its Windows video memory "
-                    "budget (%.2f GB budget, %.2f GB in use), where Windows pages its GPU memory "
-                    "and the GPU driver can fail, so the KV cache is kept in system RAM and "
-                    "generation will be slower. Close other programs that use the GPU or "
-                    "lower n_ctx_max for full-speed GPU KV cache.",
-                    f"{n_ctx:,}", charge / 1024**3, margin / 1024**3, budget[0] / 1024**3,
-                    budget[1] / 1024**3)
-            else:
-                # The quoted GB figure can still be the raw, cross-process-blind
-                # reading when the device-global correction declined.
-                blind_note = (" (this reading may not see other processes' VRAM use)"
-                              if self._free_reading_may_be_blind() else "")
-                _dbg.warning(
-                    "large context (%s tokens): the KV cache does not fit free VRAM "
-                    "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
-                    "generation will be slower. Free VRAM or lower n_ctx_max for "
-                    "full-speed GPU KV cache.",
-                    f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
+            # The quoted GB figure can still be the raw, cross-process-blind
+            # reading when the device-global correction declined.
+            blind_note = (" (this reading may not see other processes' VRAM use)"
+                          if self._free_reading_may_be_blind() else "")
+            _dbg.warning(
+                "large context (%s tokens): the KV cache does not fit free VRAM "
+                "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
+                "generation will be slower. Free VRAM or lower n_ctx_max for "
+                "full-speed GPU KV cache.",
+                f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
         return False
+
+    def log_grow_outcome(self, n_ctx: int) -> None:
+        """At DEBUG, log the free VRAM read now beside what the last
+        :meth:`_check_context_fit` predicted for a context of *n_ctx* tokens:
+        ``ctx-grow outcome: target free_before charge predicted_free_after
+        free_after`` (``free_after`` is -1 when it cannot be measured). Does
+        nothing when no prediction for *n_ctx* is kept. The free reading runs
+        the isolated probe; never raises."""
+        prediction = getattr(self, "_grow_prediction", None)
+        if not prediction or prediction[0] != int(n_ctx):
+            return
+        from localm.debuglog import logger as _dbg
+        _target, free, charge, in_vram = prediction
+        after = self._free_vram_bytes()
+        logged = getattr(getattr(self, "_llm", None), "compute_buffer_bytes", lambda: None)()
+        _dbg.debug("ctx-grow outcome: target=%d kv_in_vram=%s free_before=%d charge=%d "
+                   "predicted_free_after=%d free_after=%d compute_logged=%s", n_ctx, in_vram,
+                   free, charge, free - charge, after if after is not None else -1, logged)
 
     def _ctx_grow_charge(self, n_ctx: int, current_ctx: int,
                          gpu_layers: int) -> Optional[tuple[int, int, bool]]:
-        """``(charge, per_token, kv_in_ram)`` for growing the live context to
+        """``(kv_charge, per_token, kv_in_ram)`` for growing the live context to
         *n_ctx* tokens with *gpu_layers* layers on the GPU: the bytes of KV
-        cache that must newly land in VRAM, the KV bytes per token charged, and
+        cache that must newly land in VRAM (the compute buffer is
+        :meth:`_compute_growth_bytes`), the KV bytes per token charged, and
         whether the live KV cache is in system RAM. None when the model keeps
         no per-token KV on the GPU.
 
@@ -2269,6 +2277,44 @@ class VramSizingMixin:
         current = max(int(current_ctx), self.n_ctx)
         charge = n_ctx * per_token if kv_in_ram else (n_ctx - current) * per_token
         return charge, per_token, kv_in_ram
+
+    def _compute_growth_bytes(self, n_ctx: int) -> int:
+        """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
+        live context's: the buffer llama.cpp reserves for *n_ctx* cells,
+        measured before the context is created (``LlamaCpp.measure_compute_buffer``),
+        less the live context's logged one (all of it when that was not logged),
+        never below 0. 0 when the target cannot be measured, with one WARNING
+        per load: the charge is then the KV cache alone. Never raises."""
+        llm = getattr(self, "_llm", None)
+        measure = getattr(llm, "measure_compute_buffer", None)
+        if not callable(measure):
+            return 0
+        target: Optional[int]
+        live: Optional[int]
+        try:
+            found = measure(int(n_ctx))
+            logged = getattr(llm, "compute_buffer_bytes", lambda: None)()
+            target = found if isinstance(found, int) else None
+            live = logged if isinstance(logged, int) else None
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("compute buffer of the %d-token context not measured (%s)",
+                       n_ctx, type(exc).__name__)
+            target, live = None, None
+        if target is None:
+            if not self._compute_unmeasured_warned:
+                self._compute_unmeasured_warned = True
+                from localm.debuglog import logger as _dbg
+                _dbg.warning(
+                    "The compute buffer of a larger context could not be measured before "
+                    "it is created (llama.cpp reported none for a metadata-only handle "
+                    "of this model), so a context growth is charged its KV cache alone.")
+            return 0
+        self._compute_target = (int(n_ctx), int(target))
+        return max(0, int(target) - int(live or 0))
+
+    _compute_unmeasured_warned = False
+    _compute_target: Optional[tuple[int, int]] = None
 
     # Bounds for VRAM-derived context ceilings
     _AUTO_CTX_MIN = 4096

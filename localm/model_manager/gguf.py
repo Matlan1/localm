@@ -986,7 +986,27 @@ _GGUF_KV_SHAPE_SUFFIXES = (
     ".attention.head_count_kv",
     ".attention.key_length",
     ".attention.value_length",
+    ".attention.indexer.key_length",
 )
+
+# Architectures whose attending layers keep a sparse-attention indexer key cache
+# beside the KV cache (llama.cpp's llama_memory_hybrid_idx), and the key whose
+# per-layer ratios say the indexer also caches a pooled key per token.
+_GGUF_INDEXER_CACHE_ARCHITECTURES = frozenset({"qwen4exp"})
+_GGUF_COMPRESS_RATIOS_SUFFIX = ".attention.compress_ratios"
+
+
+def _indexer_bytes_per_layer(architecture: str, key_length: int,
+                             compress_ratios: Optional[list]) -> int:
+    """f16 bytes per token one attending layer's indexer key cache takes:
+    ``key_length`` values, twice that when any of *compress_ratios* is above
+    zero (the raw key and the pooled key side by side), at 2 bytes each. 0 for
+    an architecture not in ``_GGUF_INDEXER_CACHE_ARCHITECTURES`` or a
+    *key_length* of 0."""
+    if architecture not in _GGUF_INDEXER_CACHE_ARCHITECTURES or key_length <= 0:
+        return 0
+    rows = 2 if any(r > 0 for r in compress_ratios or ()) else 1
+    return key_length * rows * 2
 
 # The one shape key a hybrid architecture states PER LAYER rather than once for
 # the whole stack, so it needs an array read the others do not.
@@ -1265,6 +1285,7 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
     architecture = None
     vals: dict = {}
     per_layer_kv: dict = {}
+    compress: dict = {}
     recurrent_keys: set = set()
     try:
         if buf[:4] != b"GGUF":
@@ -1289,6 +1310,12 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
             if key.endswith(_GGUF_KV_HEADS_SUFFIX) and vtype == _GGUF_TYPE_ARRAY:
                 try:
                     per_layer_kv[key], off = _gguf_read_int_array(buf, off)
+                    continue
+                except struct.error:
+                    pass        # not an integer array - skip it normally
+            if key.endswith(_GGUF_COMPRESS_RATIOS_SUFFIX) and vtype == _GGUF_TYPE_ARRAY:
+                try:
+                    compress[key], off = _gguf_read_int_array(buf, off)
                     continue
                 except struct.error:
                     pass        # not an integer array - skip it normally
@@ -1335,6 +1362,8 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
             return 0
         total_kv_heads = (sum(v for v in per_layer if v > 0)
                           + extra * sum(v for v in per_layer[start:end] if v > 0))
+        attending_layers = (sum(1 for v in per_layer if v > 0)
+                            + extra * sum(1 for v in per_layer[start:end] if v > 0))
     else:
         n_head_kv = _get(_GGUF_KV_HEADS_SUFFIX)
         if not n_head_kv and encoder_decoder:
@@ -1351,17 +1380,22 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
             if not attending:
                 return 0        # could not tell - no signal, caller falls back
             repeated = sum(1 for il in attending if start <= il < end)
-            total_kv_heads = (len(attending) + extra * repeated) * n_head_kv
+            attending_layers = len(attending) + extra * repeated
         else:
-            total_kv_heads = (n_layers + extra * (end - start)) * n_head_kv
+            attending_layers = n_layers + extra * (end - start)
+        total_kv_heads = attending_layers * n_head_kv
     if total_kv_heads <= 0:
         return 0                # e.g. a fully recurrent stack: no KV cache
-    total_kv_heads *= _get(".num_loops") or 1
+    loops = _get(".num_loops") or 1
+    total_kv_heads *= loops
+    indexer = attending_layers * loops * _indexer_bytes_per_layer(
+        architecture, _get(".attention.indexer.key_length"),
+        compress.get(f"{architecture}{_GGUF_COMPRESS_RATIOS_SUFFIX}"))
 
     k_len = _get(".attention.key_length")
     v_len = _get(".attention.value_length")
     if k_len and v_len:
-        return total_kv_heads * (k_len + v_len) * 2
+        return total_kv_heads * (k_len + v_len) * 2 + indexer
     n_embd = _get(".embedding_length")
     n_head = _get(".attention.head_count")
     if not n_embd or not n_head:
@@ -1369,7 +1403,7 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
     head_dim = n_embd // n_head
     if head_dim <= 0:
         return 0
-    return total_kv_heads * head_dim * 2 * 2
+    return total_kv_heads * head_dim * 2 * 2 + indexer
 
 
 # The same four key spellings llamacpp/_api.py's _MTP_META_KEYS checks for MTP
@@ -1487,6 +1521,7 @@ def _gguf_f16_mtp_draft_kv_bytes_per_token(path: Path, nextn_layers: int) -> int
     architecture = None
     vals: dict = {}
     per_layer_kv: dict = {}
+    compress: dict = {}
     try:
         if buf[:4] != b"GGUF":
             return 0
@@ -1505,6 +1540,12 @@ def _gguf_f16_mtp_draft_kv_bytes_per_token(path: Path, nextn_layers: int) -> int
             if key.endswith(_GGUF_KV_HEADS_SUFFIX) and vtype == _GGUF_TYPE_ARRAY:
                 try:
                     per_layer_kv[key], off = _gguf_read_int_array(buf, off)
+                    continue
+                except struct.error:
+                    pass        # not an integer array - skip it normally
+            if key.endswith(_GGUF_COMPRESS_RATIOS_SUFFIX) and vtype == _GGUF_TYPE_ARRAY:
+                try:
+                    compress[key], off = _gguf_read_int_array(buf, off)
                     continue
                 except struct.error:
                     pass        # not an integer array - skip it normally
@@ -1547,7 +1588,10 @@ def _gguf_f16_mtp_draft_kv_bytes_per_token(path: Path, nextn_layers: int) -> int
         if head_dim <= 0:
             return 0
         per_head_bytes = head_dim * 2 * 2
-    return n_head_kv * per_head_bytes * nextn_layers
+    indexer = _indexer_bytes_per_layer(
+        architecture, _get(".attention.indexer.key_length"),
+        compress.get(f"{architecture}{_GGUF_COMPRESS_RATIOS_SUFFIX}"))
+    return (n_head_kv * per_head_bytes + indexer) * nextn_layers
 
 
 def gguf_attention_head_count(path: Path) -> int:
@@ -1716,32 +1760,47 @@ def _gguf_tensor_offset_entries(
     try:
         file_size = path.stat().st_size
         with open(path, "rb") as f:
-            if f.read(4) != b"GGUF":
-                return None
-            (version,) = struct.unpack("<I", f.read(4))
-            if not gguf_version_supported(version):
-                return None
-            tensor_count, kv_count = struct.unpack("<QQ", f.read(16))
-            for _ in range(kv_count):
-                _gguf_read_string_stream(f)          # key (value unused here)
-                (vtype,) = struct.unpack("<I", f.read(4))
-                _gguf_skip_value_stream(f, vtype)
-            entries = []
-            for _ in range(tensor_count):
-                name = _gguf_read_string_stream(f)
-                (n_dims,) = struct.unpack("<I", f.read(4))
-                if n_dims > _GGUF_MAX_TENSOR_DIMS:
-                    raise struct.error(f"implausible tensor n_dims {n_dims}")
-                f.seek(8 * n_dims, 1)   # dims[] - unneeded for offset-delta sizing
-                f.seek(4, 1)            # ggml_type - unneeded too
-                (offset,) = struct.unpack("<Q", f.read(8))
-                entries.append((name, offset))
-            data_start = f.tell()
+            return _gguf_offset_entries_from(f, file_size, path.name)
+    except OSError as exc:
+        logger.debug("gguf tensor-offset probe: could not read %s (%s)",
+                     path.name, type(exc).__name__)
+        return None
+
+
+def _gguf_offset_entries_from(
+        f, file_size: int, label: str) -> "Optional[tuple[list[tuple[str, int]], int, int]]":
+    """``_gguf_tensor_offset_entries`` over *f*, a binary stream positioned at
+    the start of a GGUF file of *file_size* bytes; *label* names it in the
+    debug log. *f* may hold only a leading part of the file (a downloaded
+    header): the parse needs the bytes up to the end of the tensor-info
+    section and returns ``None`` when they are not all there. Never raises."""
+    try:
+        if f.read(4) != b"GGUF":
+            return None
+        (version,) = struct.unpack("<I", f.read(4))
+        if not gguf_version_supported(version):
+            return None
+        tensor_count, kv_count = struct.unpack("<QQ", f.read(16))
+        for _ in range(kv_count):
+            _gguf_read_string_stream(f)          # key (value unused here)
+            (vtype,) = struct.unpack("<I", f.read(4))
+            _gguf_skip_value_stream(f, vtype)
+        entries = []
+        for _ in range(tensor_count):
+            name = _gguf_read_string_stream(f)
+            (n_dims,) = struct.unpack("<I", f.read(4))
+            if n_dims > _GGUF_MAX_TENSOR_DIMS:
+                raise struct.error(f"implausible tensor n_dims {n_dims}")
+            f.seek(8 * n_dims, 1)   # dims[] - unneeded for offset-delta sizing
+            f.seek(4, 1)            # ggml_type - unneeded too
+            (offset,) = struct.unpack("<Q", f.read(8))
+            entries.append((name, offset))
+        data_start = f.tell()
     # ValueError: an out-of-range seek from a hostile KV array count.
     except (OSError, struct.error, IndexError, UnicodeDecodeError,
             ValueError) as exc:
         logger.debug("gguf tensor-offset probe: could not parse %s (%s)",
-                     path.name, type(exc).__name__)
+                     label, type(exc).__name__)
         return None
 
     remainder = data_start % _GGUF_DEFAULT_ALIGNMENT
@@ -2029,6 +2088,52 @@ def gguf_row_lookup_bytes(path: Path, output_on_cpu: bool,
     names = [n for n in _ROW_LOOKUP_TENSOR_NAMES
              if not (n == "token_embd" and output_on_cpu and "output.weight" not in sizes)]
     return sum(sizes.get(f"{n}.weight", 0) for n in names)
+
+
+def gguf_head_input_layer_bytes(head: bytes, file_size: int) -> Optional[int]:
+    """Bytes of the input-layer tensors (``_INPUT_LAYER_TENSOR_NAMES``) in the
+    GGUF file of *file_size* bytes whose leading bytes are *head* (a header
+    downloaded without the tensor data). ``None`` - never raises - when *head*
+    does not hold the whole header and tensor-info section, or does not parse."""
+    import io
+    parsed = _gguf_offset_entries_from(io.BytesIO(head), file_size, "downloaded header")
+    return None if parsed is None else _input_layer_bytes_of(parsed)
+
+
+def gguf_head_summary(head: bytes) -> dict:
+    """What the leading bytes *head* of a GGUF file say about the model, read
+    as far as *head* reaches: ``architecture`` and ``type`` (``general.*``,
+    str), ``tensor_count`` (int), and ``block_count`` and ``expert_count`` of
+    that architecture (int). A key not read is absent; a buffer that is not a
+    GGUF gives ``{}``. Never raises."""
+    out: dict = {}
+    off = 0
+    try:
+        if head[:4] != b"GGUF":
+            return out
+        (version,) = struct.unpack_from("<I", head, 4)
+        if not gguf_version_supported(version):
+            return out
+        tensor_count, kv_count = struct.unpack_from("<QQ", head, 8)
+        out["tensor_count"] = tensor_count
+        off = 24
+        for _ in range(kv_count):
+            key, off = _gguf_read_string(head, off)
+            (vtype,) = struct.unpack_from("<I", head, off)
+            off += 4
+            arch = out.get("architecture")
+            if key in ("general.architecture", "general.type") and vtype == _GGUF_TYPE_STRING:
+                value, off = _gguf_read_string(head, off)
+                out["architecture" if key == "general.architecture" else "type"] = value
+            elif arch and key in (f"{arch}.block_count", f"{arch}.expert_count"):
+                value, off = _gguf_read_scalar(head, off, vtype)
+                out[key.rsplit(".", 1)[1]] = int(value)
+            else:
+                off = _gguf_skip_value(head, off, vtype)
+    except (struct.error, IndexError, UnicodeDecodeError, ValueError) as exc:
+        logger.debug("gguf header summary: read stops at byte %d of %d (%s)",
+                     off, len(head), type(exc).__name__)
+    return out
 
 
 def _input_layer_bytes_of(parsed: "tuple[list[tuple[str, int]], int, int]") -> int:

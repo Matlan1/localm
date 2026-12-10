@@ -72,6 +72,7 @@ const APP_ICONS = {
   // Filled/outline pair sharing one geometry.
   dot:      iconMarkup('<path d="M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12z" fill="currentColor" stroke="none"/>'),
   ring:     iconMarkup('<path d="M12 18a6 6 0 1 0 0-12 6 6 0 0 0 0 12z"/>'),
+  shield:   iconMarkup('<path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/>'),
   caret:    iconMarkup('<path d="M12 8l5 8H7z" fill="currentColor" stroke="none"/>'),
 };
 

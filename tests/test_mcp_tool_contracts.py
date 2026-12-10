@@ -105,7 +105,7 @@ CONTRACTS = {
     "coder_task_status": ({"task_id": _STR, "wait_seconds": _NUM}, None, _READ_ONLY),
     "cancel_coder_task": ({"task_id": _STR}, ("task_id",), None),
     "server_activity": ({}, None, _READ_ONLY),
-    "run_doctor": ({}, None, _READ_ONLY),
+    "run_doctor": ({"scan_models": _BOOL}, None, _READ_ONLY),
     "list_plugins": ({}, None, _READ_ONLY),
     "install_plugin": (
         {"plugin": _STR, "with_deps": _BOOL},
@@ -471,6 +471,7 @@ _SIDE_EFFECTS = {
     ("pull_model", "keep_anyway"): "localm.model_manager.pull.pull_model",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
+    ("run_doctor", "scan_models"): "subprocess.run",
     ("start_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("uninstall_plugin", "delete_data"): "localm.plugins.engine.PluginManager.uninstall_report",
 }
@@ -955,6 +956,24 @@ class TestInventoryAndDiagnosticTools:
         assert env["LOCALM_HOME"] == str(home_dir())
         assert env["PYTHONSAFEPATH"] == "1"
         assert run.call_args.kwargs["timeout"] == 60
+
+    def test_run_doctor_scans_the_models_only_when_asked(self, all_tools):
+        proc = MagicMock(stdout="all good", stderr="")
+        with patch("subprocess.run", return_value=proc) as run:
+            _call(all_tools, "run_doctor", {"scan_models": False})
+            plain = run.call_args
+            _call(all_tools, "run_doctor", {"scan_models": True})
+            scanned = run.call_args
+        assert plain.args[0] == [sys.executable, "-P", "-m", "localm", "doctor"]
+        assert plain.kwargs["timeout"] == 60
+        assert scanned.args[0] == [sys.executable, "-P", "-m", "localm", "doctor", "--scan-models"]
+        assert scanned.kwargs["timeout"] > 60
+
+    def test_run_doctor_refuses_a_scan_models_that_is_not_a_boolean(self, all_tools):
+        with patch("subprocess.run") as run:
+            with pytest.raises(srv.BadArgument, match="scan_models"):
+                _call(all_tools, "run_doctor", {"scan_models": "false"})
+        run.assert_not_called()
 
     def test_server_activity_with_no_server_is_not_reported_as_idle(self, all_tools, monkeypatch):
         from localm import instances

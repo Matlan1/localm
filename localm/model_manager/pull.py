@@ -1796,6 +1796,21 @@ def _hf_repo_files(repo_id: str) -> Optional[list[str]]:
         return None
 
 
+def _one_per_projector(cands: list[str], *, speech: bool = False) -> list[str]:
+    """*cands*, mmproj filenames from one repo listing, with the builds of each
+    projector reduced to one: names whose ``_model_key`` is equal differ only by
+    their precision or quantisation tag (``mmproj-BF16.gguf``,
+    ``mmproj-F16.gguf``, ``mmproj-F32.gguf``), and of those the one
+    ``_pick_best_of_same_repo_mmprojs`` picks (with *speech*) is kept. Sorted."""
+    from .registry import _model_key
+    builds: dict[str, list[str]] = {}
+    for c in cands:
+        builds.setdefault(_model_key(c), []).append(c)
+    return sorted(group[0] if len(group) == 1
+                  else _pick_best_of_same_repo_mmprojs(group, speech=speech)
+                  for group in builds.values())
+
+
 def _pick_mmproj_from_listing(
     files: list[str], model_filename: str, base_dir: Path, *, speech: bool = False,
 ) -> Optional[str]:
@@ -1821,6 +1836,7 @@ def _pick_mmproj_from_listing(
              and _mm._safe_models_filename(f, base_dir) is not None]
     if not cands:
         return None
+    cands = _one_per_projector(cands, speech=speech)
     model_name = Path(model_filename).name
     others = sorted({first_split_part(Path(f).name) for f in files
                      if f.lower().endswith(".gguf") and "mmproj" not in f.lower()}
