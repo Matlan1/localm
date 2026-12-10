@@ -197,3 +197,74 @@ def test_issues_with_network_off_prints_the_remedy(monkeypatch):
     assert opened == []
     assert "Could not load issues" in output
     assert config.NET_OFF_REMEDY in output
+
+
+_SERVER = {"key": "10-a", "pid": 10, "purpose": "server", "parent": None, "restarts": True}
+_DOG = {"key": "11-b", "pid": 11, "purpose": "crash watchdog", "parent": "10-a"}
+
+
+def _update_with(monkeypatch, processes, *args, **invoke):
+    """``localm update`` against a prepared update that finds *processes* running; returns
+    the result and the keys the hand-over was confirmed with (None: not handed over)."""
+    from localm import _update_parent, updater_handoff
+    _newer(monkeypatch)
+    monkeypatch.setenv(_update_parent.WORK, "1")
+    handed = {}
+    monkeypatch.setattr(
+        updater_handoff, "prepare",
+        lambda aid, **kw: updater_handoff.Prepared(
+            Path("."), "0" * 32, "0.1.0", "0.2.0", None, True, None, False, None,
+            processes=[dict(p) for p in processes],
+            servers={"10-a": {"url": "http://127.0.0.1:1/v1", "token": None}}))
+    monkeypatch.setattr(updater_handoff, "hand_off",
+                        lambda prepared, **kw: handed.update(confirmed=kw["confirmed"]))
+    r = CliRunner().invoke(main, ["update", *args], **invoke)
+    return r, handed.get("confirmed")
+
+
+def test_yes_updates_a_running_server_with_its_crash_watchdog(monkeypatch):
+    from localm import _update_parent
+    r, confirmed = _update_with(monkeypatch, [_SERVER, _DOG], "--yes")
+    assert r.exit_code == _update_parent.HANDED_OFF, r.output
+    assert confirmed == ["10-a", "11-b"]
+
+
+def test_yes_still_refuses_a_process_that_is_not_part_of_a_server(monkeypatch):
+    chat = {"key": "12-c", "pid": 12, "purpose": "chat", "parent": None}
+    r, confirmed = _update_with(monkeypatch, [_SERVER, _DOG, chat], "--yes")
+    refusal = " ".join(r.output.split()).split("Not installed")[1]
+    assert r.exit_code == 1 and confirmed is None
+    assert "chat (pid 12)" in refusal and "crash watchdog" not in refusal
+
+
+@pytest.mark.parametrize("parent", [None, "99-z"])
+def test_yes_still_refuses_a_watchdog_that_belongs_to_no_restarting_server(monkeypatch, parent):
+    r, confirmed = _update_with(monkeypatch, [_SERVER, {**_DOG, "parent": parent}], "--yes")
+    assert r.exit_code == 1 and confirmed is None
+    assert "crash watchdog (pid 11)" in " ".join(r.output.split()).split("Not installed")[1]
+
+
+def test_agreeing_updates_a_running_server_with_its_crash_watchdog(monkeypatch):
+    """Without ``--yes`` at a terminal the user is asked once and agrees; the hand-over
+    confirms the server and its watchdog, so the update ends the watchdog with the server."""
+    import sys
+
+    from localm import _update_parent, updater_handoff
+    from localm.cli import maintenance
+    monkeypatch.setenv(_update_parent.WORK, "1")
+    asked, handed = [], {}
+    monkeypatch.setattr(
+        updater_handoff, "prepare",
+        lambda aid, **kw: updater_handoff.Prepared(
+            Path("."), "0" * 32, "0.1.0", "0.2.0", None, True, None, False, None,
+            processes=[dict(_SERVER), dict(_DOG)],
+            servers={"10-a": {"url": "http://127.0.0.1:1/v1", "token": None}}))
+    monkeypatch.setattr(updater_handoff, "hand_off",
+                        lambda prepared, **kw: handed.update(confirmed=kw["confirmed"]))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(maintenance.click, "confirm", lambda *a, **k: asked.append(a) or True)
+    with pytest.raises(SystemExit) as stop:
+        maintenance._install_with_applier(3, None, yes=False)
+    assert stop.value.code == _update_parent.HANDED_OFF
+    assert len(asked) == 1 and handed["confirmed"] == ["10-a", "11-b"]

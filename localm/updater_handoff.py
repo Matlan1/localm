@@ -39,6 +39,11 @@ APPLIER = Path("localm") / "update_mechanism" / "applier.py"
 #: The purposes of the processes an update may end because they come back by themselves:
 #: an MCP server is started again by its client (``localm mcp``, and one the coder runs).
 COMES_BACK = frozenset({"mcp", "mcp server"})
+#: The purposes of the helpers a server starts for itself and starts again when it runs:
+#: its crash watchdog (started at every server start) and the coder's syntax checker
+#: (started on its first use). One whose parent is a server that restarts into the update
+#: ends with that server and comes back with it.
+SERVER_OWNED = frozenset({"crash watchdog", "python syntax checker"})
 
 
 @dataclass
@@ -75,10 +80,17 @@ class Prepared:
         """The other processes the update ends: those that do not restart."""
         return [p for p in self.processes if p["key"] not in self.servers]
 
+    def owned(self, process: dict) -> bool:
+        """Whether *process* is a helper of a server that restarts into the update: one of
+        :data:`SERVER_OWNED` whose parent is that server."""
+        return process["purpose"] in SERVER_OWNED and process.get("parent") in self.servers
+
     def lost(self) -> list:
         """The other processes the update ends that do not come back by themselves:
-        neither a server that restarts nor one of :data:`COMES_BACK`."""
-        return [p for p in self.ended() if p["purpose"] not in COMES_BACK]
+        neither a server that restarts, nor a helper of one (:meth:`owned`), nor one of
+        :data:`COMES_BACK`."""
+        return [p for p in self.ended()
+                if p["purpose"] not in COMES_BACK and not self.owned(p)]
 
     def discard(self) -> None:
         """Delete what was prepared."""
@@ -253,6 +265,7 @@ def look_around(prepared: Prepared) -> Prepared:
     prepared.servers = servers_of(prepared.processes)
     for p in prepared.processes:
         p["restarts"] = p["key"] in prepared.servers
+        p["owned"] = prepared.owned(p)
     return prepared
 
 
@@ -353,7 +366,8 @@ def _family(root) -> tuple:
 def other_processes(root) -> list:
     """The running processes of the install at *root* that an update ends: every recorded
     one but this process, those above it that go on (:func:`ancestors`) and those it
-    started."""
+    started, as ``{"key", "pid", "purpose", "parent"}``; *parent* is the key of the process
+    that started it, or None."""
     from localm import procs
     me = procs.current()
     running, above = _family(root)
@@ -371,7 +385,8 @@ def other_processes(root) -> list:
             e = by_key.get(tuple(e.parent)) if e.parent else None
         return False
 
-    return [{"key": _key(e), "pid": e.pid, "purpose": e.purpose} for e in running
+    return [{"key": _key(e), "pid": e.pid, "purpose": e.purpose,
+             "parent": f"{e.parent[0]}-{e.parent[1]}" if e.parent else None} for e in running
             if e.recorded and (e.pid, e.start) not in skip and not started_by_me(e)]
 
 
@@ -438,7 +453,9 @@ def _not_restarting(prepared: Prepared, keys: list) -> None:
 def describe(processes: list) -> str:
     """The processes an update ends or restarts, for the user."""
     return ", ".join(f"{p['purpose']} (pid {p['pid']})"
-                     + (", restarts" if p.get("restarts") else "") for p in processes)
+                     + (", restarts" if p.get("restarts") else
+                        ", ends and starts again with its server" if p.get("owned") else "")
+                     for p in processes)
 
 
 def hand_off(prepared: Prepared, *, mode: str, confirmed: list, watch: Optional[dict] = None,

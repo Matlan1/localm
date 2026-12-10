@@ -1385,6 +1385,10 @@ class _Prepared:
     def ended(self):
         return [p for p in self.processes if p["key"] not in self.servers]
 
+    def owned(self, process):
+        from localm import updater_handoff
+        return updater_handoff.Prepared.owned(self, process)   # type: ignore[arg-type]
+
     def lost(self):
         from localm import updater_handoff
         return updater_handoff.Prepared.lost(self)   # type: ignore[arg-type]
@@ -1794,3 +1798,34 @@ def test_prepare_downloads_checks_extracts_and_runs_the_check_of_the_new_build(
     finally:
         prepared.discard()
     assert not work.exists() and update.tree() == tree
+
+
+def test_other_processes_name_the_process_that_started_each(monkeypatch):
+    """Each process an update ends carries the key of the process that started it, which
+    is how a server's crash watchdog is told from a stranger's."""
+    from localm import procs, updater_handoff
+    me = procs.Entry(99, "z", "update", None)
+    server = procs.Entry(10, "a", "server", None)
+    dog = procs.Entry(11, "b", "crash watchdog", (10, "a"))
+    monkeypatch.setattr(procs, "current", lambda: me)
+    monkeypatch.setattr(updater_handoff, "_family", lambda _root: ([server, dog], []))
+    found = {p["purpose"]: p for p in updater_handoff.other_processes("root")}
+    assert found["server"]["parent"] is None
+    assert found["crash watchdog"]["parent"] == "10-a"
+
+
+def test_a_server_helper_counts_with_its_server_only_while_the_server_restarts():
+    from localm import updater_handoff
+    server = {"key": "10-a", "pid": 10, "purpose": "server", "parent": None}
+    dog = {"key": "11-b", "pid": 11, "purpose": "crash watchdog", "parent": "10-a"}
+    checker = {"key": "12-c", "pid": 12, "purpose": "python syntax checker", "parent": "10-a"}
+    job = {"key": "13-d", "pid": 13, "purpose": "coder shell", "parent": "10-a"}
+
+    def prepared(servers):
+        return updater_handoff.Prepared(Path("."), "0" * 32, "1", "2", None, True, None, False,
+                                        None, processes=[server, dog, checker, job],
+                                        servers=servers)
+
+    assert [p["purpose"] for p in prepared({"10-a": {}}).lost()] == ["coder shell"]
+    assert [p["purpose"] for p in prepared({}).lost()] == [
+        "server", "crash watchdog", "python syntax checker", "coder shell"]
