@@ -1724,6 +1724,26 @@ def _private_stdin():
                 errors="replace")
 
 
+#: Seconds the stdio server's shutdown waits for the coder lessons still being
+#: distilled in the background before it skips them and unloads the models.
+_SHUTDOWN_LESSON_BUDGET_S = 60.0
+
+
+def _finish_coder_lessons() -> None:
+    """Shutdown step: give the coder lessons being distilled up to
+    ``_SHUTDOWN_LESSON_BUDGET_S`` to finish, skip the rest, then mark the
+    process as ending so the unload that follows is logged as the stop it is.
+    Runs before the engines unload. Never raises; a failure is logged."""
+    try:
+        reflections = sys.modules.get("localm.plugins.coder.agent.session")
+        if reflections is not None:
+            reflections.finish_lessons_for_exit(_SHUTDOWN_LESSON_BUDGET_S)
+    except Exception as e:
+        _log(f"warning: finishing the coder lessons at shutdown failed: {e}")
+    from localm.vram import PROCESS_ENDING
+    PROCESS_ENDING.set()
+
+
 def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
                  enable_coder: bool = True, enable_memory: bool = True,
                  enable_memory_write: bool = False,
@@ -1753,6 +1773,7 @@ def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
     finally:
         try:
             _run_shutdown_hooks()
+            _finish_coder_lessons()
             unregister_evictor()
             # Every resident engine, not just the most recent one: freeing one of N
             # would leave the rest holding VRAM past exit.

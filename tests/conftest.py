@@ -811,6 +811,20 @@ def _no_home_bound_work_left_running(request):
 
 
 @pytest.fixture(autouse=True)
+def _process_stop_flags_start_clear():
+    """Every test starts with the process-wide stop flags clear: a test that ran
+    ``serve_stdio`` or a shutdown path to its end leaves ``PROCESS_ENDING`` and the
+    coder's reflection-abandon flag set for the rest of the run."""
+    vram = sys.modules.get("localm.vram")
+    if vram is not None:
+        vram.PROCESS_ENDING.clear()
+    reflections = sys.modules.get("localm.plugins.coder.agent.session")
+    if reflections is not None:
+        reflections._abandoning.clear()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_owner_key_env(monkeypatch):
     """Every test starts in open mode: the invoking shell's LOCALM_API_KEY is not visible to it."""
     monkeypatch.delenv("LOCALM_API_KEY", raising=False)

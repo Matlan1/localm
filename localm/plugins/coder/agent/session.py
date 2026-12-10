@@ -73,6 +73,98 @@ def abandon_reflections() -> list[str]:
     return [r.session_id for r in live]
 
 
+def finish_lessons_for_exit(lesson_budget: float) -> list[str]:
+    """Wait at most *lesson_budget* seconds for the lessons being distilled in
+    the background, then skip every one still running (``abandon_reflections``):
+    its model call ends in a skip, not a stored lesson, and while the process
+    stops a session that closes later starts no reflection. A lesson still
+    unfinished at the budget is named at INFO. Returns the checkpoint ids of the
+    lessons that were still running when the budget ended. Call it before the
+    model unloads."""
+    import time as _time
+    unfinished = wait_for_reflections(_time.monotonic() + lesson_budget)
+    abandoned = abandon_reflections()
+    if unfinished:
+        from localm.debuglog import logger
+        logger.info("coder: %d lesson(s) were still being distilled %.1fs after "
+                    "the stop began (sessions %s); each is skipped unless "
+                    "it finishes first", len(abandoned), lesson_budget,
+                    ", ".join(unfinished))
+    return unfinished
+
+
+def _reflection_complete(backend, abandoned: threading.Event | None,
+                         deadline: float | None, failed: list):
+    """The model call of a reflection: ``complete(prompt) -> reply`` for
+    ``episodes.reflect_and_store``, on *backend*. Raises ``ReflectionAbandoned``
+    when *abandoned* is set before or during the call, or when the process is
+    stopping and the call fails or answers nothing. *deadline*, when not None,
+    bounds the call in seconds (``TimeoutError``). An error of the call itself is
+    appended to *failed* before it is raised."""
+    from localm.textnorm import strip_think
+
+    def _complete(prompt: str) -> str:
+        def _call() -> str:
+            # 1024 tokens: a thinking model spends the first hundreds of tokens
+            # on its reasoning channel, and a lower cap leaves no room for the
+            # JSON. strip_think keeps the scratchpad out of the stored lesson.
+            return backend.chat([{"role": "user", "content": prompt}],
+                                max_tokens=1024) or ""
+
+        if abandoned is not None:
+            from localm.vram import MEDIA_CLOSING
+            if abandoned.is_set():
+                raise ReflectionAbandoned()
+            try:
+                text = _call()
+            except Exception as e:
+                if abandoned.is_set() or MEDIA_CLOSING.is_set():
+                    raise ReflectionAbandoned() from None
+                failed.append(e)
+                raise
+            answer = strip_think(text)
+            if abandoned.is_set() or (MEDIA_CLOSING.is_set()
+                                      and not answer.strip()):
+                raise ReflectionAbandoned()
+            return answer
+        if deadline is None:
+            try:
+                return strip_think(_call())
+            except Exception as e:
+                failed.append(e)
+                raise
+        # Bounded: run the blocking HTTP/inference call off-thread and cap the
+        # wait, so a slow or wedged backend cannot hold the CLI open.
+        # reflect_and_store treats an exception from _complete as "no usable
+        # reply" and, when the session had real tool/command errors, still stores
+        # a thin failure episode from those (episodes.py), so a timeout costs the
+        # model's prose, not the evidence. daemon=True: an expired deadline
+        # abandons this thread rather than joining it, and it must never block
+        # interpreter exit.
+        holder: dict = {}
+
+        def _target() -> None:
+            try:
+                holder["text"] = _call()
+            except Exception as e:
+                holder["error"] = e
+
+        t = threading.Thread(target=_target, daemon=True)
+        t.start()
+        t.join(deadline)
+        if t.is_alive():
+            error: Exception = TimeoutError(
+                f"reflection did not finish within {deadline:.0f}s")
+            failed.append(error)
+            raise error
+        if "error" in holder:
+            failed.append(holder["error"])
+            raise holder["error"]
+        return strip_think(holder.get("text", ""))
+
+    return _complete
+
+
 class _SessionMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
@@ -460,16 +552,24 @@ class _SessionMixin:
         if in_background is None:
             in_background = self.on_event is not None
         if in_background:
-            from localm.vram import MEDIA_CLOSING
-            if _abandoning.is_set() and MEDIA_CLOSING.is_set():
+            from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
+            if _abandoning.is_set() and (MEDIA_CLOSING.is_set()
+                                         or PROCESS_ENDING.is_set()):
                 from localm.debuglog import logger
                 logger.info("episodic memory: the lesson of session %s was not "
                             "written; the server is stopping", self._checkpoint_id)
                 return
+            import time as _time
+
+            from .. import pending_lessons
+            pending = pending_lessons.write(
+                cwd=self.cwd, ts=_time.time(),
+                **self._reflection_input(changed, diff_override))
             abandoned = threading.Event()
             thread = threading.Thread(
                 target=self._reflect_into_episode, args=(changed,),
-                kwargs={"diff_override": diff_override, "abandoned": abandoned},
+                kwargs={"diff_override": diff_override, "abandoned": abandoned,
+                        "pending": pending},
                 daemon=True)
             with _reflections_lock:
                 _reflections.append(_Reflection(thread, self._checkpoint_id, abandoned))
@@ -482,9 +582,52 @@ class _SessionMixin:
                 changed, diff_override=diff_override,
                 deadline=_CLI_REFLECTION_DEADLINE_S)
 
+    def _start_pending_lessons(self) -> None:
+        """The first episodic agent of the process distils, on a background
+        thread with this agent's backend, the lessons an earlier process left
+        pending (:mod:`..pending_lessons`). The thread is a reflection like any
+        other: a stop waits for it for a while and then abandons it."""
+        try:
+            from .. import pending_lessons
+            abandoned = threading.Event()
+            complete = _reflection_complete(self.backend, abandoned, None, [])
+            thread = pending_lessons.start_recovery(complete, abandoned)
+            if thread is None:
+                return
+            with _reflections_lock:
+                _reflections.append(_Reflection(thread, "pending-lessons", abandoned))
+                thread.start()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("episodic memory: the lessons left pending by an earlier "
+                           "run could not be started (%s)", e)
+
+    def _reflection_input(self, changed: list, diff_override=None) -> dict:
+        """What the close-time reflection reads, for the changes *changed*:
+        ``task``, ``diff``, ``outcome``, ``files``, ``turns`` and ``errors``.
+        *diff_override* supplies the work-log diff when the changes were detected
+        outside the write-tool tracker (e.g. run_shell writes via git); None means
+        use the tracker's cumulative session_diff()."""
+        files = [c.get("path") for c in changed if c.get("path")]
+        task = self._episode_task or next(
+            (m.get("content", "") for m in self._messages
+             if m.get("role") == "user"), "")
+        # The per-run flag, not the session-level one used by the trigger in
+        # _maybe_store_episode: this records how the session ENDED ("did not
+        # complete" vs "completed with errors"). A session that failed and then
+        # recovered completed; its failure is carried by what_failed.
+        outcome = "ok" if self._last_run_ok else "incomplete"
+        diff = diff_override if diff_override is not None else self.session_diff()
+        # Real evidence of what went wrong, so the reflection can fill
+        # what_failed instead of restating the diff.
+        errors = "\\n".join(self._error_trace)
+        return {"task": task, "diff": diff, "outcome": outcome, "files": files,
+                "turns": self.turns, "errors": errors}
+
     def _reflect_into_episode(self, changed: list, diff_override=None,
                               deadline: float | None = None,
-                              abandoned: threading.Event | None = None) -> None:
+                              abandoned: threading.Event | None = None,
+                              pending: Path | None = None) -> None:
         """Build and store one episode for this session (best-effort).
 
         *diff_override* supplies the work-log diff when the changes were detected
@@ -493,88 +636,24 @@ class _SessionMixin:
         call itself (seconds); None means unbounded, which is correct for the
         GUI/web path, since it already runs this off a daemon thread with nobody
         waiting on it. The CLI caller always passes one. *abandoned*, set while
-        the model call runs, ends the reflection with a logged skip."""
+        the model call runs, ends the reflection with a logged skip. *pending* is
+        the lesson's kept input (:mod:`..pending_lessons`): deleted once the lesson
+        is settled, kept when the model call failed or the reflection was
+        abandoned."""
         print_warning = _agent.print_warning  # live: honour a patched agent.print_warning
         try:
             import time as _time
 
+            from .. import pending_lessons
             from ..episodes import reflect_and_store
-            files = [c.get("path") for c in changed if c.get("path")]
-            task = self._episode_task or next(
-                (m.get("content", "") for m in self._messages
-                 if m.get("role") == "user"), "")
-            # The per-run flag, not the session-level one used by the trigger
-            # above: this records how the session ENDED ("did not complete" vs
-            # "completed with errors"). A session that failed and then recovered
-            # completed; its failure is carried by what_failed.
-            outcome = "ok" if self._last_run_ok else "incomplete"
-            diff = diff_override if diff_override is not None else self.session_diff()
-            # Real evidence of what went wrong, so the reflection can fill
-            # what_failed instead of restating the diff.
-            errors = "\n".join(self._error_trace)
-
-            def _complete(prompt: str) -> str:
-                # 1024 tokens: a thinking model spends the first hundreds of
-                # tokens on its reasoning channel, and a lower cap leaves no room
-                # for the JSON. strip_think keeps the scratchpad out of the stored
-                # lesson.
-                from localm.textnorm import strip_think
-
-                def _call() -> str:
-                    return self.backend.chat(
-                        [{"role": "user", "content": prompt}],
-                        max_tokens=1024) or ""
-
-                if abandoned is not None:
-                    from localm.vram import MEDIA_CLOSING
-                    if abandoned.is_set():
-                        raise ReflectionAbandoned()
-                    try:
-                        text = _call()
-                    except Exception:
-                        if abandoned.is_set() or MEDIA_CLOSING.is_set():
-                            raise ReflectionAbandoned() from None
-                        raise
-                    answer = strip_think(text)
-                    if abandoned.is_set() or (MEDIA_CLOSING.is_set()
-                                              and not answer.strip()):
-                        raise ReflectionAbandoned()
-                    return answer
-                if deadline is None:
-                    return strip_think(_call())
-                # Bounded: run the blocking HTTP/inference call off-thread and cap
-                # the wait, so a slow or wedged backend cannot hold the CLI open.
-                # reflect_and_store treats an exception from _complete as "no
-                # usable reply" and, when the session had real tool/command errors,
-                # still stores a thin failure episode from those (episodes.py), so
-                # a timeout costs the model's prose, not the evidence.
-                # daemon=True: an expired deadline abandons this thread rather than
-                # joining it, and it must never block interpreter exit.
-                # Named "_holder": the enclosing _reflect_into_episode already
-                # binds "outcome" to the "ok"/"incomplete" episode-outcome
-                # string.
-                _holder: dict = {}
-
-                def _target() -> None:
-                    try:
-                        _holder["text"] = _call()
-                    except Exception as e:
-                        _holder["error"] = e
-
-                t = threading.Thread(target=_target, daemon=True)
-                t.start()
-                t.join(deadline)
-                if t.is_alive():
-                    raise TimeoutError(
-                        f"reflection did not finish within {deadline:.0f}s")
-                if "error" in _holder:
-                    raise _holder["error"]
-                return strip_think(_holder.get("text", ""))
-
+            failed: list = []
             reflect_and_store(
-                self._episode_store, task=task, diff=diff,
-                outcome=outcome, files=files, turns=self.turns,
-                errors=errors, complete=_complete, ts=_time.time())
+                self._episode_store, **self._reflection_input(changed, diff_override),
+                complete=_reflection_complete(self.backend, abandoned, deadline,
+                                              failed),
+                ts=_time.time())
+            if not failed:
+                pending_lessons.discard(pending)
         except ReflectionAbandoned:
             from localm.debuglog import logger
             logger.info("episodic memory: the lesson of session %s was not written; "
