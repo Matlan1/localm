@@ -801,19 +801,23 @@ def reply_opener_of(prompt: str) -> str:
     return _THINK_OPEN if sep and not tail.strip() else ""
 
 
-def _after(first: str | Callable[[], str], pieces: Iterator[str]) -> Iterator[str]:
+def _after(first: str | Callable[[], str], pieces: Iterator[str],
+           logprob_sink: Optional[list] = None) -> Iterator[str]:
     """*first* (when not empty), then every piece of *pieces*. A callable
     *first* is called after the first piece of *pieces* is taken (a generator
-    that renders its prompt before its first piece has then rendered it)."""
+    that renders its prompt before its first piece has then rendered it).
+    With *logprob_sink*, a record ``(first's bytes, None, ())`` is put at its
+    start before *first* is yielded, ahead of the records of the tokens taken
+    so far, so the records spell the text yielded."""
     if not callable(first):
-        if first:
-            yield first
-        yield from pieces
-        return
-    it = iter(pieces)
-    head = next(it, None)
-    text = first()
+        it, head, text = iter(pieces), None, first
+    else:
+        it = iter(pieces)
+        head = next(it, None)
+        text = first()
     if text:
+        if logprob_sink is not None:
+            logprob_sink.insert(0, (text.encode("utf-8"), None, ()))
         yield text
     if head is not None:
         yield head
@@ -6042,9 +6046,9 @@ class LlamaCpp:
             gen = tap_records(gen, self._loaded_tokenizer().token_to_piece_bytes,
                               logprob_sink)
         if stream:
-            return self._stream_chunks(gen, reply_opener)
+            return self._stream_chunks(gen, reply_opener, logprob_sink)
         else:
-            full_text = "".join(self._decode_stream(gen, reply_opener))
+            full_text = "".join(self._decode_stream(gen, reply_opener, logprob_sink))
             return {
                 "id": _make_chunk_id(),
                 "object": "chat.completion",
@@ -6059,13 +6063,15 @@ class LlamaCpp:
             }
 
     def _decode_stream(self, gen: Iterator[int],
-                       reply_opener: str | Callable[[], str] = "") -> Iterator[str]:
+                       reply_opener: str | Callable[[], str] = "",
+                       logprob_sink: Optional[list] = None) -> Iterator[str]:
         """Token-ID stream → text stream: stop-string filter, then marker
         scrub.  Chat output is always scrubbed; in debug mode the raw pre-scrub
         text is additionally written to the debug log - EXCEPT in privacy mode,
         where chat content is never persisted (debug_content_enabled).
         *reply_opener* (the open ``<think>`` a prompt ended with) is the first
-        text, ahead of the generated text and not in the logged raw output."""
+        text, ahead of the generated text and not in the logged raw output;
+        with *logprob_sink* it gets a record of its own there (``_after``)."""
         from localm.debuglog import debug_content_enabled, logger
         # Decode token BYTES through one UTF-8-safe stream so a character split
         # across a token boundary is reassembled, not turned into U+FFFD.
@@ -6084,18 +6090,20 @@ class LlamaCpp:
 
             try:
                 yield from _scrub_stream(_filtered_stream(
-                    _after(reply_opener, _tee(raw)), stops))
+                    _after(reply_opener, _tee(raw), logprob_sink), stops))
             finally:
                 if captured:
                     logger.debug("raw model output:\n%s", "".join(captured))
         else:
-            yield from _scrub_stream(_filtered_stream(_after(reply_opener, raw), stops))
+            yield from _scrub_stream(_filtered_stream(
+                _after(reply_opener, raw, logprob_sink), stops))
 
     def _stream_chunks(self, gen: Iterator[int],
-                       reply_opener: str | Callable[[], str] = "") -> Generator:
+                       reply_opener: str | Callable[[], str] = "",
+                       logprob_sink: Optional[list] = None) -> Generator:
         chunk_id = _make_chunk_id()
         created  = int(time.time())
-        for text in self._decode_stream(gen, reply_opener):
+        for text in self._decode_stream(gen, reply_opener, logprob_sink):
             yield {
                 "id": chunk_id,
                 "object": "chat.completion.chunk",

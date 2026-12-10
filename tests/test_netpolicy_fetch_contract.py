@@ -124,6 +124,22 @@ class TestRequestShape:
         assert calls[0][1]["headers"]["X-Token"] == "t"
         assert calls[0][1]["headers"]["User-Agent"] == netpolicy._USER_AGENT
 
+    def test_first_bytes_asks_every_hop_for_the_leading_range(self, monkeypatch):
+        def responder(url, kw):
+            if "cdn" not in url:
+                return _Resp(status=302, headers={"Location": "https://cdn.example.org/f"})
+            return _Resp(headers={"Content-Type": "application/octet-stream"}, body=b"x")
+        calls = _transport(monkeypatch, responder)
+        safe_fetch_bytes("https://example.com/f", first_bytes=4096,
+                         extra_headers={"Authorization": "Bearer t"})
+        assert [kw["headers"].get("Range") for _url, kw in calls] == ["bytes=0-4095"] * 2
+        assert "Authorization" not in calls[1][1]["headers"]
+
+    def test_no_range_without_first_bytes(self, monkeypatch):
+        calls = _transport(monkeypatch, _ok)
+        safe_fetch_bytes("https://example.com/")
+        assert "Range" not in calls[0][1]["headers"]
+
     def test_a_relative_redirect_is_resolved_against_the_current_url(self, monkeypatch):
         def responder(url, kw):
             if url.endswith("/start"):

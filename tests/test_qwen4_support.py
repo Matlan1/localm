@@ -149,6 +149,30 @@ def test_a_lazy_opener_is_read_after_the_first_piece():
     assert list(_after(lambda: box[0] if box else "", pieces())) == ["<think>", "a", "b"]
 
 
+def test_logprobs_line_up_with_a_reply_the_prompt_opened():
+    from localm.inference.logprobs import LogprobAligner
+    sink: list = []
+
+    def tokens():
+        for text in ["Hi", "</think>", "Ok"]:
+            sink.append((text.encode(), -0.5, ()))
+            yield text
+
+    received = "".join(_after(lambda: "<think>", tokens(), sink))
+    assert received == "<think>Hi</think>Ok"
+    assert [r[0] for r in sink] == [b"<think>", b"Hi", b"</think>", b"Ok"]
+    aligner = LogprobAligner()
+    aligner.add(sink)
+    aligner.finish()
+    aligner.received(received)
+    at = received.index("Ok")
+    assert aligner.take([(0, len(received))]) == [
+        {"bytes": b"Hi", "logprob": -0.5, "top": (), "offset": 7},
+        {"bytes": b"</think>", "logprob": -0.5, "top": (), "offset": 9},
+        {"bytes": b"Ok", "logprob": -0.5, "top": (), "offset": at},
+    ]
+
+
 def test_qwen4_names_a_thinking_family():
     assert is_thinking_model("Qwen4-35B-A3B-UD-IQ2_XS")
 
@@ -172,10 +196,23 @@ def test_a_model_newer_than_the_runtime_is_not_blamed_on_the_install(native, nam
         f"Failed to load model: m.gguf\nllama_model_load: error loading model: {native}\n"))
     assert f"does not know {named}" in msg
     assert "newer than the runtime" in msg
-    assert f"ships llama.cpp {_PINNED_TAG}" in msg
+    assert f"this localm ships llama.cpp {_PINNED_TAG}" in msg
     assert "update localm" in msg
     assert "Provision or repair" not in msg
     assert "LLAMA_CPP_LIB" not in msg
+
+
+def test_the_load_error_names_the_recorded_runtime_build(monkeypatch):
+    monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
+    monkeypatch.setattr("localm.setup_llama.runtime_dir.installed_build", lambda: "b9999")
+    msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
+    assert "The runtime in use is llama.cpp b9999;" in msg
+
+
+def test_the_load_error_names_a_runtime_from_llama_cpp_lib(monkeypatch):
+    monkeypatch.setenv("LLAMA_CPP_LIB", "C:/x/llama.dll")
+    msg = _load_failure_message(RuntimeError("unknown pre-tokenizer type: 'qwen4'"))
+    assert "The runtime in use is the library LLAMA_CPP_LIB names;" in msg
 
 
 # --------------------------------------------------------------------------- #
@@ -259,10 +296,11 @@ def _serve(monkeypatch, files: dict[str, bytes], fetched: list | None = None):
             for p, b in files.items()]
     discover._HEAD_FACTS.clear()
 
-    def fake(url, max_bytes=None, **kw):
+    def fake(url, max_bytes=None, first_bytes=None, **kw):
         if "/api/models/" in url:
             return url, "application/json", json.dumps(tree).encode()
         path = url.split("/resolve/main/", 1)[1]
+        assert first_bytes == max_bytes == discover._HEAD_PROBE_BYTES
         if fetched is not None:
             fetched.append(path)
         return url, "application/octet-stream", files[path][:max_bytes]
@@ -327,6 +365,16 @@ def test_a_file_whose_head_cannot_be_read_keeps_its_whole_size(monkeypatch):
     assert entry["vram_bytes"] == entry["size_bytes"]
 
 
+def test_a_single_file_whose_header_lists_its_input_tensors_leaves_them_out(monkeypatch):
+    single = _gguf([("general.architecture", _T_STRING, "gemma3n"),
+                    ("gemma3n.block_count", _T_UINT32, 2)],
+                   [("per_layer_token_embd.weight", PLE_BYTES), ("blk.0.w.weight", 64),
+                    ("blk.1.w.weight", 64)])
+    _serve(monkeypatch, {"m-Q4_K_M.gguf": single})
+    (entry,) = discover.hf_gguf_files("org/repo", token="")
+    assert entry["vram_bytes"] == entry["size_bytes"] - PLE_BYTES
+
+
 def test_fit_of_a_moe_model_too_big_for_vram_is_experts_in_ram():
     total = 16_000_000_000
     assert discover.fit_label(int(20e9), total) == "too-big"
@@ -345,6 +393,14 @@ def test_pull_picks_one_build_of_a_generic_projector(tmp_path):
              "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
              "mmproj-BF16.gguf", "mmproj-F16.gguf", "mmproj-F32.gguf"]
     assert pull._pick_mmproj_from_listing(files, files[0], tmp_path) == "mmproj-F16.gguf"
+
+
+def test_a_speech_model_keeps_its_projector_preference_across_builds(tmp_path):
+    from localm.model_manager import pull
+    files = ["Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf", "mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
+             "mmproj-Qwen3-TTS-12Hz-1.7B-Base-f16.gguf", "mmproj-Qwen3-TTS-12Hz-1.7B-Base-bf16.gguf"]
+    assert pull._pick_mmproj_from_listing(files, files[0], tmp_path, speech=True) == files[1]
+    assert pull._pick_mmproj_from_listing(files, files[0], tmp_path) == files[2]
 
 
 def test_pull_still_refuses_projectors_of_different_models(tmp_path):

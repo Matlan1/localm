@@ -745,8 +745,8 @@ _HEAD_PROBE_BYTES = 256 * 1024
 _HEAD_PROBE_MAX = 64
 _HEAD_PROBE_WORKERS = 16
 _HEAD_PROBE_SECONDS = 10.0
-# What each file content (its LFS sha256) was read to say:
-# (gguf_head_summary dict, input-layer bytes or None).
+# What each file was read to say, (gguf_head_summary dict, input-layer bytes or
+# None), keyed by its LFS sha256, or "repo/path:size" for a file without one.
 _HEAD_FACTS: dict[str, tuple[dict, Optional[int]]] = {}
 _HEAD_FACTS_MAX = 4096
 _HEAD_FACTS_LOCK = threading.Lock()
@@ -766,7 +766,7 @@ def _head_facts(repo: str, path: str, size: int, token: Optional[str]
         url, max_bytes=_HEAD_PROBE_BYTES, timeout=int(_HEAD_PROBE_SECONDS),
         total_timeout=_HEAD_PROBE_SECONDS,
         allow_when_off=netpolicy.downloads_allowed_when_off(),
-        extra_headers=_hf_auth_headers(token))
+        extra_headers=_hf_auth_headers(token), first_bytes=_HEAD_PROBE_BYTES)
     return gguf_head_summary(head), gguf_head_input_layer_bytes(head, size)
 
 
@@ -777,8 +777,11 @@ def _read_heads(repo: str, heads: list, token: Optional[str]) -> None:
     size, oid, kind)`` with *kind* ``"single"``, ``"first"`` (a split's first
     part) or ``"part"`` (a later part).
 
-    - ``"_host_bytes"``: bytes of input-layer tensors in a later part
-      (``per_layer_token_embd`` held in system RAM), summed per entry.
+    - ``"_host_bytes"``: bytes of the input-layer tensors llama.cpp keeps in
+      system RAM (``token_embd``, ``per_layer_token_embd``, ...) in the files
+      whose whole tensor list fits in the bytes read (a part holding only such a
+      table does; a first part with a large tokenizer does not), summed per
+      entry.
     - ``"role"``: ``"mmproj"`` for a vision/audio projector, ``"draft"`` for a
       single file that is a draft head for speculative decoding (an
       architecture that is not a chat model, such as ``dflash``, or fewer
@@ -791,7 +794,7 @@ def _read_heads(repo: str, heads: list, token: Optional[str]) -> None:
 
     todo: dict[str, tuple[str, int]] = {}
     for _entry, path, size, oid, _kind in heads:
-        key = oid or f"{path}:{size}"
+        key = oid or f"{repo}/{path}:{size}"
         with _HEAD_FACTS_LOCK:
             known = key in _HEAD_FACTS
         if not known and key not in todo and len(todo) < _HEAD_PROBE_MAX:
@@ -819,14 +822,14 @@ def _read_heads(repo: str, heads: list, token: Optional[str]) -> None:
                          futures[fut][1], repo, _HEAD_PROBE_SECONDS)
     for entry, path, size, oid, kind in heads:
         with _HEAD_FACTS_LOCK:
-            facts = _HEAD_FACTS.get(oid or f"{path}:{size}")
+            facts = _HEAD_FACTS.get(oid or f"{repo}/{path}:{size}")
         if facts is None:
-            if len(todo) >= _HEAD_PROBE_MAX:
+            if (oid or f"{repo}/{path}:{size}") not in todo:
                 logger.debug("discover: %s in %s is over the header read limit", path, repo)
             continue
         summary, input_bytes = facts
+        entry["_host_bytes"] = entry.get("_host_bytes", 0) + (input_bytes or 0)
         if kind == "part":
-            entry["_host_bytes"] = entry.get("_host_bytes", 0) + (input_bytes or 0)
             continue
         arch = summary.get("architecture")
         entry["moe"] = summary.get("expert_count", 0) > 1

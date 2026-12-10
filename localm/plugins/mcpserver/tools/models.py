@@ -344,9 +344,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
         },
         "list_model_files": {
             "description": (
-                "List a HuggingFace repo's GGUF files (quant, size, and a fit "
-                "badge - 'fits'/'tight'/'too-big' - against this machine's VRAM) "
-                "so you can pick the right quant before pulling."
+                "List a HuggingFace repo's GGUF files (quant, size, the bytes that "
+                "go to the GPU, role 'model'/'mmproj'/'draft', moe, and a fit "
+                "badge - 'fits'/'tight'/'too-big'/'experts-in-ram' - against this "
+                "machine's VRAM) so you can pick the right quant before pulling."
             ),
             "inputSchema": {
                 "type": "object",

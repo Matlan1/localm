@@ -130,6 +130,20 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
     return match.group(1).strip() if match is not None else None
 
 
+def _runtime_in_use() -> str:
+    """A sentence naming the llama.cpp runtime in use and the release this
+    localm ships: the ``LLAMA_CPP_LIB`` library when that is set, else the build
+    ``setup-llama`` recorded (``installed_build``), else an unrecorded build."""
+    from localm.setup_llama.pins import _PINNED_TAG
+    from localm.setup_llama.runtime_dir import installed_build
+    if os.environ.get("LLAMA_CPP_LIB"):
+        running = "the library LLAMA_CPP_LIB names"
+    else:
+        build = installed_build()
+        running = f"llama.cpp {build}" if build else "a llama.cpp build of an unrecorded release"
+    return f"The runtime in use is {running}; this localm ships llama.cpp {_PINNED_TAG}"
+
+
 def _load_failure_message(exc: BaseException, hint: str = "") -> str:
     """The user-facing text for a failed native load, from the worker's error
     *exc*, plus *hint* (extra sentences, may be empty).
@@ -156,10 +170,9 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
         return f"{prefix}: {reason}{hint}"
     need = _newer_runtime_need(reason)
     if need:
-        from localm.setup_llama.pins import _PINNED_TAG
         return (f"The model failed to load: this llama.cpp runtime does not know "
                 f"{need} - the model is newer than the runtime, which works.{hint}\n"
-                f"This localm ships llama.cpp {_PINNED_TAG}; update localm for a newer "
+                f"{_runtime_in_use()}; update localm for a newer "
                 f"runtime, or try upstream's newest release with  "
                 f"localm setup-llama --tag latest  (which localm has not tested).")
     if reason.startswith(_CONTEXT_FAILED_MSG):
