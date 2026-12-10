@@ -34,7 +34,7 @@ tagged-envelope style of ``voice.py`` rather than shipping exception objects):
 ``req_q`` (parent -> child), one command processed at a time:
     ("load", {model_path, mmproj_path, n_ctx, n_gpu_layers, n_ctx_max, n_ctx_grow,
               vram_overhead_bytes, gpu_split_ratios, n_cpu_moe, use_mmap,
-              main_gpu?, adapters?, n_parallel?, kv_cache_type?, moe_cache_size?})
+              main_gpu?, adapters?, n_parallel?, kv_cache_type?, moe_cache_size?, no_host?})
     ("chat_stream", {messages, max_tokens, temperature, top_p, top_k,
                       repeat_penalty, grammar, grammar_lazy, grammar_triggers, seed,
                       thinking?, min_p?, presence_penalty?, frequency_penalty?,
@@ -283,6 +283,9 @@ def _runner_entry(req_q, resp_q, ctrl_q, crash_trace_path=None,
     parent's crash detection covers that, plus the faulthandler trace
     :func:`_arm_native_crash_trace` leaves behind."""
     _arm_native_crash_trace(crash_trace_path)
+    if crash_trace_path is not None:
+        from localm.debuglog import set_native_fault_sink
+        set_native_fault_sink(f"{crash_trace_path}.gpu-faults")
     if coder_privacy is not None:
         from localm.audit import adopt_shared_coder_privacy
         adopt_shared_coder_privacy(coder_privacy)
@@ -888,6 +891,7 @@ class ModelRunner:
         # The load phase read from the last consumed fault trace (see
         # crash_phase_from_trace); None when none was captured.
         self._last_crash_phase = None
+        self._last_fault_text = ""
         # The death report of the child it was read for, as (proc, report),
         # read once under _death_lock however many streams see the death.
         self._death_cache = None
@@ -962,16 +966,30 @@ class ModelRunner:
             self._discard_native_crash_trace()
         return text
 
+    def _native_fault_lines(self) -> str:
+        """The native lines naming a GPU memory or device fault this child
+        wrote beside its crash trace (``debuglog.set_native_fault_sink``),
+        or "" when there are none. Never raises."""
+        path = self._crash_trace_path
+        if path is None:
+            return ""
+        try:
+            return path.with_name(path.name + ".gpu-faults").read_text(
+                encoding="utf-8", errors="replace").strip()
+        except OSError:
+            return ""
+
     def _discard_native_crash_trace(self) -> None:
         """Remove this child's trace file. Best-effort: a leftover costs one
         small file in the logs dir, never correctness."""
         path = self._crash_trace_path
         if path is None:
             return
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        for p in (path, path.with_name(path.name + ".gpu-faults")):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _death_report(self):
         """``(native_evidenced, detail)`` for a dead worker.
@@ -996,7 +1014,9 @@ class ModelRunner:
         cached = self._death_cache
         if cached is not None and proc is not None and cached[0] is proc:
             return cached[1]
+        faults = self._native_fault_lines()
         trace = self._native_crash_trace()
+        self._last_fault_text = trace + ("\n" + faults if faults else "")
         self._last_crash_phase = crash_phase_from_trace(trace)
         native = self._exit_was_native_fault(trace_captured=bool(trace))
         if not trace:
@@ -1335,7 +1355,11 @@ class ModelRunner:
                                     f"{opening} (worker exit "
                                     f"{self._exit_reason()}).{clause} The model has "
                                     "been unloaded and will reload on the next "
-                                    "request." + detail
+                                    "request." + detail,
+                                    before_reply=(awaiting_first
+                                                  or self._last_crash_phase == "context"),
+                                    exit_reason=self._exit_reason(),
+                                    fault_text=getattr(self, "_last_fault_text", ""),
                                 ) from e
                             if time.monotonic() > deadline:
                                 self.shutdown(grace=0)
@@ -1574,7 +1598,11 @@ class ModelRunner:
                             raise WorkerDiedError(
                                 f"{opening} (worker exit {self._exit_reason()}).{clause} "
                                 "The model has been unloaded and will reload on the next "
-                                "request." + detail) from e
+                                "request." + detail,
+                                before_reply=(awaiting_first
+                                              or self._last_crash_phase == "context"),
+                                exit_reason=self._exit_reason(),
+                                fault_text=getattr(self, "_last_fault_text", "")) from e
                         if time.monotonic() > deadline:
                             self.shutdown(grace=0)
                             if awaiting_first:

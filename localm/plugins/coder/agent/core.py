@@ -796,7 +796,8 @@ class Agent(
         except Exception:
             _episodic_cfg = True
             _recall_in_privacy = False
-        _privacy_ok = self.mode != SessionMode.PRIVACY or _recall_in_privacy
+        _private = self.mode == SessionMode.PRIVACY
+        _privacy_ok = not _private or _recall_in_privacy
         self._episodic: bool = _episodic_cfg and not self.restricted and _privacy_ok
         if self._episodic:
             try:
@@ -805,6 +806,8 @@ class Agent(
             except Exception:
                 self._episode_store = None
                 self._episodic = False
+        if self._episodic and self._episode_store is not None and not _private:
+            self._start_pending_lessons()
 
     def _init_provenance(self) -> None:
         # Provenance tagging: re-frame results from untrusted (network / MCP)

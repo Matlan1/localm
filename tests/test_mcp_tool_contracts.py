@@ -82,7 +82,7 @@ CONTRACTS = {
         {"repo": _STR},
         ("repo",), _READ_ONLY),
     "pull_model": (
-        {"repo": _STR, "file": _STR, "name": _STR, "load": _BOOL},
+        {"repo": _STR, "file": _STR, "name": _STR, "load": _BOOL, "keep_anyway": _BOOL},
         ("repo", "name"), None),
     "setup_embeddings": (
         {"model": _STR},
@@ -468,6 +468,7 @@ _NOT_BOOLEANS = ["false", "true", "False", "0", "", 0, 1, 0.0, None, [], {}]
 # What each boolean argument's handler would do first if it misread the value.
 _SIDE_EFFECTS = {
     ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
+    ("pull_model", "keep_anyway"): "localm.model_manager.pull.pull_model",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("start_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
@@ -644,6 +645,110 @@ class TestClientSuppliedStringsAreGuarded:
         assert reply["isError"] is False
         pull.assert_called_once_with("nobody/registered", name="m")
         assert "not loaded" in _text(reply)
+
+    def _pull_registers(self, monkeypatch, tmp_path, *, template, tensors=None):
+        import localm.model_manager.pull as pull
+        from localm.config import update_registry
+        from tests.test_gguf_integrity_scan import basic_tensors, write_gguf
+        p = write_gguf(tmp_path / "pm.gguf", tensors or basic_tensors(), template=template)
+
+        def _fake(*a, **k):
+            def _add(reg):
+                reg["pm"] = {"path": str(p), "source": "hf:bartowski/Qwen2.5-7B-Instruct-GGUF",
+                             "model_type": "llm"}
+            update_registry(_add)
+            return True
+        monkeypatch.setattr(pull, "_pull_model_unscanned", _fake)
+        return p
+
+    def test_pull_model_with_integrity_findings_does_not_load(self, all_tools, monkeypatch,
+                                                              tmp_path):
+        from localm.config import load_registry
+        from localm.model_manager import model_scan
+        from tests.test_gguf_integrity_scan import REPLY_PREFIX_ATTACK
+        self._pull_registers(monkeypatch, tmp_path, template=REPLY_PREFIX_ATTACK)
+        engines = all_tools["_engines"]
+        load = MagicMock()
+        monkeypatch.setattr(engines, "get_loaded", load)
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm"})
+        assert reply["isError"] is True
+        assert "NOT loaded" in _text(reply) and "keep_anyway" in _text(reply)
+        assert "command" in _text(reply)
+        assert "ready to use" not in _text(reply)
+        load.assert_not_called()
+        assert model_scan.ACK_KEY not in load_registry()["pm"]
+
+    def test_pull_model_keep_anyway_acknowledges_and_loads(self, all_tools, monkeypatch,
+                                                          tmp_path):
+        from localm.config import load_registry
+        from localm.model_manager import model_scan
+        from tests.test_gguf_integrity_scan import REPLY_PREFIX_ATTACK
+        self._pull_registers(monkeypatch, tmp_path, template=REPLY_PREFIX_ATTACK)
+        engines = all_tools["_engines"]
+        load = MagicMock(return_value=MagicMock(gpu_placement=None))
+        monkeypatch.setattr(engines, "get_loaded", load)
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm",
+                       "keep_anyway": True})
+        assert reply["isError"] is False, _text(reply)
+        assert "kept as it is despite" in _text(reply)
+        load.assert_called_once_with("pm")
+        assert model_scan.ACK_KEY in load_registry()["pm"]
+
+    def test_pull_model_keep_anyway_on_an_unchanged_flagged_model_acknowledges(
+            self, all_tools, monkeypatch, tmp_path):
+        from localm.config import load_registry
+        from localm.model_manager import model_scan
+        from tests.test_gguf_integrity_scan import REPLY_PREFIX_ATTACK
+        self._pull_registers(monkeypatch, tmp_path, template=REPLY_PREFIX_ATTACK)
+        engines = all_tools["_engines"]
+        monkeypatch.setattr(engines, "get_loaded", MagicMock())
+        first = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm"})
+        assert first["isError"] is True
+        again = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm",
+                       "keep_anyway": True, "load": False})
+        assert again["isError"] is False, _text(again)
+        assert "kept as it is despite" in _text(again)
+        assert model_scan.ACK_KEY in load_registry()["pm"]
+
+    def test_pull_model_with_an_incomplete_scan_loads_only_with_keep_anyway(
+            self, all_tools, monkeypatch, tmp_path):
+        from tests.test_gguf_integrity_scan import QWEN_LIKE
+        self._pull_registers(monkeypatch, tmp_path, template=QWEN_LIKE,
+                             tensors=[("w", (32,), 142, bytes(64))])
+        engines = all_tools["_engines"]
+        load = MagicMock(return_value=MagicMock(gpu_placement=None))
+        monkeypatch.setattr(engines, "get_loaded", load)
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm"})
+        assert reply["isError"] is True
+        assert "could not check everything" in _text(reply) and "NOT loaded" in _text(reply)
+        load.assert_not_called()
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm",
+                       "keep_anyway": True})
+        assert reply["isError"] is False, _text(reply)
+        assert "could not check everything" in _text(reply)
+        load.assert_called_once_with("pm")
+
+    def test_pull_model_with_a_clean_model_loads(self, all_tools, monkeypatch, tmp_path):
+        from localm.config import load_registry
+        from localm.model_manager import model_scan
+        from tests.test_gguf_integrity_scan import QWEN_LIKE
+        p = self._pull_registers(monkeypatch, tmp_path, template=QWEN_LIKE)
+        engines = all_tools["_engines"]
+        load = MagicMock(return_value=MagicMock(gpu_placement=None))
+        monkeypatch.setattr(engines, "get_loaded", load)
+        reply = _call(all_tools, "pull_model",
+                      {"repo": "bartowski/Qwen2.5-7B-Instruct-GGUF", "name": "pm"})
+        assert reply["isError"] is False, _text(reply)
+        assert _text(reply).endswith("ready to use")
+        load.assert_called_once_with("pm")
+        state, rec = model_scan.integrity_state(load_registry()["pm"], p)
+        assert state == model_scan.STATE_FRESH and rec["verdict"] == "clean"
 
     def test_run_coder_task_refuses_a_unc_cwd(self, all_tools):
         reply = _call(all_tools, "run_coder_task", {"task": "x", "cwd": _UNC})

@@ -1483,8 +1483,11 @@ class MCPStdioServer:
             params = msg.get("params", {}) or {}
             if not isinstance(params, dict):
                 return self._error(mid, -32602, "Invalid params: expected a JSON object")
-            name = params.get("name", "")
-            spec = self.tools.get(name) if isinstance(name, str) else None
+            name = params.get("name")
+            if not isinstance(name, str):
+                return self._error(mid, -32602, "Invalid params: 'name' must be a string "
+                                                f"naming a tool, not {_json_type(name)}")
+            spec = self.tools.get(name)
             if spec is None:
                 return self._error(mid, -32602, f"Unknown tool: {name}")
             arguments = params.get("arguments")
@@ -1642,11 +1645,16 @@ class MCPStdioServer:
     RUNS_OFF_THREAD = frozenset({"run_coder_task"})
 
     def _runs_off_thread(self, msg) -> bool:
-        """Whether *msg* is a ``tools/call`` of a tool in ``RUNS_OFF_THREAD``."""
+        """Whether *msg* is a ``tools/call`` of a tool in ``RUNS_OFF_THREAD``.
+        A tool name that is not a string is never one; :meth:`handle` answers it
+        Invalid params. Never raises."""
         if not isinstance(msg, dict) or msg.get("method") != "tools/call":
             return False
         params = msg.get("params")
-        return isinstance(params, dict) and params.get("name") in self.RUNS_OFF_THREAD
+        if not isinstance(params, dict):
+            return False
+        name = params.get("name")
+        return isinstance(name, str) and name in self.RUNS_OFF_THREAD
 
     def _handle_and_reply(self, msg: dict) -> None:
         """Handle *msg* and write its reply. Never raises."""
@@ -1724,6 +1732,26 @@ def _private_stdin():
                 errors="replace")
 
 
+#: Seconds the stdio server's shutdown waits for the coder lessons still being
+#: distilled in the background before it skips them and unloads the models.
+_SHUTDOWN_LESSON_BUDGET_S = 60.0
+
+
+def _finish_coder_lessons() -> None:
+    """Shutdown step: give the coder lessons being distilled up to
+    ``_SHUTDOWN_LESSON_BUDGET_S`` to finish, skip the rest, then mark the
+    process as ending so the unload that follows is logged as the stop it is.
+    Runs before the engines unload. Never raises; a failure is logged."""
+    try:
+        reflections = sys.modules.get("localm.plugins.coder.agent.session")
+        if reflections is not None:
+            reflections.finish_lessons_for_exit(_SHUTDOWN_LESSON_BUDGET_S)
+    except Exception as e:
+        _log(f"warning: finishing the coder lessons at shutdown failed: {e}")
+    from localm.vram import PROCESS_ENDING
+    PROCESS_ENDING.set()
+
+
 def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
                  enable_coder: bool = True, enable_memory: bool = True,
                  enable_memory_write: bool = False,
@@ -1753,6 +1781,7 @@ def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
     finally:
         try:
             _run_shutdown_hooks()
+            _finish_coder_lessons()
             unregister_evictor()
             # Every resident engine, not just the most recent one: freeing one of N
             # would leave the rest holding VRAM past exit.

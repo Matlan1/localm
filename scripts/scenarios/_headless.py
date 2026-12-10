@@ -975,7 +975,7 @@ class TreeRecord:
             for p in self._psutil.process_iter(["pid", "ppid", "create_time"]):
                 info = p.info
                 pid, parent, made = info.get("pid"), info.get("ppid"), info.get("create_time")
-                if pid in self._seen or pid in self._keep or parent not in self._seen or made is None:
+                if pid is None or pid in self._seen or pid in self._keep or parent not in self._seen or made is None:
                     continue
                 if made >= self._seen[parent]:
                     self._seen[pid] = made
@@ -994,7 +994,7 @@ class TreeRecord:
             return
         for p in self._psutil.process_iter(["pid", "create_time"]):
             pid, made = p.info.get("pid"), p.info.get("create_time")
-            if pid in self._seen or pid in self._keep or made is None:
+            if pid is None or pid in self._seen or pid in self._keep or made is None:
                 continue
             try:
                 if p.environ().get(self._mark) == "1":

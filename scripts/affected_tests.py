@@ -182,6 +182,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "builds its install from the update mechanism and reads every launch script"),
     "tests/test_check_pins.py": (_LOCALM_PY, "greps every tracked localm/*.py for pin-shaped constants"),
     "tests/test_selfcmd.py": (_LOCALM_PY, "parses every localm/*.py for hand-built -m localm commands"),
+    "tests/test_host_weight_pinning.py": (_LOCALM_PY, "reads every localm/*.py for the no_host load parameter"),
     "tests/test_no_job_objects.py": (_PY, "greps every .py under localm, scripts and tests for job-object calls"),
     "tests/test_info_unusable_temp_and_home_cfg.py": (
         _LOCALM_PY, "runs `python -m localm info` from the checkout in a subprocess"),

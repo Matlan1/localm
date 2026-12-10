@@ -136,6 +136,8 @@ def test_self_describe_image_empty_success_returns_empty_string(monkeypatch):
 
     class OkEmpty:
         ok = True
+        status_code = 200
+        headers: dict = {}
 
         def json(self):
             return {"choices": [{"message": {"content": "   "}}]}

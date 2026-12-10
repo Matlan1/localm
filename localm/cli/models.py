@@ -761,9 +761,13 @@ def spec_drafts(model):
 @click.option("--dismiss-interrupted", "dismiss_id", default=None, metavar="ID",
               help="Stop offering the interrupted download ID; its files are "
                    "kept and --list-interrupted still shows it.")
+@click.option("--keep-anyway", "keep_anyway", is_flag=True,
+              help="If the integrity scan finds hidden data or a suspicious chat "
+                   "template, keep the model as it is without asking; the finding is "
+                   "acknowledged until the file changes.")
 def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
          comfy_dest_dir, register, remote_only, list_interrupted, resume, delete_id,
-         dismiss_id):
+         dismiss_id, keep_anyway):
     """Download a model from HuggingFace, CivitAI, or a URL.
 
     \b
@@ -824,13 +828,15 @@ def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
         if os.environ.get("LOCALM_PROGRESS_JSON") != "1":
             _offer_interrupted(model_spec, name)
         rc = _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
-                       comfy_dest_dir, register, type_hint, remote_only=remote_only)
+                       comfy_dest_dir, register, type_hint, remote_only=remote_only,
+                       keep_anyway=keep_anyway)
     if rc:
         sys.exit(rc)
 
 
 def _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
-              comfy_dest_dir, register, type_hint=False, remote_only=False) -> int:
+              comfy_dest_dir, register, type_hint=False, remote_only=False,
+              keep_anyway=False) -> int:
     """Run one pull as ``localm pull`` does; returns its exit code (0, 1, or
     130 when Ctrl+C stopped it)."""
     from ..model_manager.pull import forget_stopped_download
@@ -839,7 +845,8 @@ def _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
         ok = pull_model(model_spec, name, expected_sha256=sha256, redownload=redownload,
                         mmproj_spec=mmproj, model_type=type, store=store,
                         dest_dir=comfy_dest_dir, register=register,
-                        type_is_hint=type_hint, allow_local=not remote_only)
+                        type_is_hint=type_hint, allow_local=not remote_only,
+                        keep_anyway=keep_anyway)
     except KeyboardInterrupt:
         click.echo("\n" + _stopped_pull_message(), err=True)
         return 130
@@ -1436,7 +1443,11 @@ def rm(model, yes):
 @click.option("--mmproj", default=None, metavar="FILE",
               help="A projector (mmproj) GGUF on disk to attach to the model, "
                    "e.g. the speech stages of a text-to-speech model.")
-def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj):
+@click.option("--keep-anyway", "keep_anyway", is_flag=True,
+              help="If the integrity scan finds hidden data or a suspicious chat "
+                   "template, add the model as it is without asking; the finding is "
+                   "acknowledged until the file changes.")
+def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj, keep_anyway):
     """Register a local model file, a HuggingFace model directory, or a folder of them.
 
     Also reads where other tools keep models: the Hugging Face hub cache, an Ollama
@@ -1467,8 +1478,12 @@ def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj):
     from localm import cli as _cli
     add_local = _cli.add_local
     model_type = None if type == "auto" else type
-    if not add_local(path, name, on_duplicate=on_duplicate,
-                     no_hash=no_hash, fast=fast, model_type=model_type, store=store):
+    from ..model_manager import model_scan
+    snapshot = model_scan.registry_snapshot()
+    added = add_local(path, name, on_duplicate=on_duplicate,
+                      no_hash=no_hash, fast=fast, model_type=model_type, store=store)
+    model_scan.scan_after_change(snapshot, keep_anyway=keep_anyway)
+    if not added:
         sys.exit(1)
     if mmproj:
         from rich.markup import escape
@@ -1479,6 +1494,193 @@ def add(path, name, no_hash, fast, on_duplicate, type, store, mmproj):
                       else f"[red]--mmproj was not applied:[/red] {escape(message)}")
         if not ok:
             sys.exit(1)
+
+
+@main.command("scan")
+@click.argument("target", required=False, shell_complete=_complete_model_name)
+@click.option("--deep", is_flag=True,
+              help="Read every Q8_0 block and all alignment padding instead of a sample.")
+@click.option("--sanitize", is_flag=True,
+              help="Write a cleaned copy of the GGUF beside it: nothing after the last tensor, "
+                   "zeroed padding, hidden Q8_0 data cleared (the weights stay the same).")
+@click.option("--chat-template-file", default=None, metavar="FILE",
+              type=click.Path(exists=True, dir_okay=False),
+              help="With --sanitize: a reviewed chat template to put in the copy in place of "
+                   "the file's own.")
+@click.option("--drop-chat-template", is_flag=True,
+              help="With --sanitize: leave the file's chat template out of the copy.")
+@click.option("--keep-anyway", "keep_anyway", is_flag=True,
+              help="Keep TARGET as it is despite its findings: they are acknowledged "
+                   "and no longer flagged until the file changes.")
+@click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
+@click.option("-v", "--verbose", is_flag=True, help="List every check that ran.")
+def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, keep_anyway,
+             as_json, verbose):
+    """Scan models for hidden data and a poisoned chat template.
+
+    TARGET is a registered model name or a path; without it every registered
+    model is scanned. Checks a GGUF for data after the last tensor, non-zero
+    alignment padding and data hidden behind zero-scale Q8_0 blocks, and lints
+    every chat template (GGUF metadata, or a Hugging Face folder's
+    tokenizer_config.json and chat_template.jinja) for commands, downloads, file
+    access, decompression and injected directives. Nothing is changed unless
+    --sanitize is given, and then only a new file is written. --keep-anyway
+    keeps a registered model with findings as it is: they are shown as
+    acknowledged, not as clean, until the file changes.
+
+    Exits 1 when a scan finds a problem that is not acknowledged or could not
+    check everything; with --sanitize, exits 0 when the copy was written and
+    scans clean, else 1.
+
+    \b
+    Examples:
+      localm scan
+      localm scan qwen3-8b --deep
+      localm scan qwen3-8b --sanitize --chat-template-file reviewed.jinja
+    """
+    import json as _json
+
+    from rich.markup import escape
+
+    from ..model_manager import model_scan
+    from ..model_manager.registry import get_model_path
+
+    if (chat_template_file or drop_chat_template) and not sanitize:
+        console.print("[red]--chat-template-file and --drop-chat-template go with --sanitize.[/red]")
+        sys.exit(2)
+    if chat_template_file and drop_chat_template:
+        console.print("[red]Give --chat-template-file or --drop-chat-template, not both.[/red]")
+        sys.exit(2)
+    if keep_anyway and (sanitize or not target):
+        console.print("[red]--keep-anyway needs one registered model and goes without "
+                      "--sanitize.[/red]")
+        sys.exit(2)
+    results: list = []
+    path_only = None
+    names = None
+    if target:
+        reg_path = get_model_path(target)
+        if reg_path is not None:
+            names = [target]
+        elif keep_anyway:
+            console.print(f"[red]--keep-anyway needs a registered model name; "
+                          f"{escape(target)} is not one.[/red]")
+            sys.exit(2)
+        elif Path(target).expanduser().exists():
+            path_only = Path(target).expanduser()
+        else:
+            console.print(f"[red]No registered model or path named {escape(target)}.[/red]")
+            sys.exit(2)
+
+    def _shown(name, path, report, record):
+        results.append((name, path, report, record))
+        if not as_json:
+            model_scan.print_report(name, record, report=report, verbose=verbose,
+                                    is_gguf=not Path(path).is_dir(),
+                                    can_keep=path_only is None)
+
+    if path_only is not None:
+        if not model_scan.scannable(path_only):
+            console.print(f"[red]{escape(str(path_only))} is not a GGUF file or a model folder "
+                          "with a chat template.[/red]")
+            sys.exit(2)
+        report = model_scan.scan_model_path(path_only, deep=deep)
+        _shown(str(path_only), path_only,
+               report, model_scan.result_record(report, model_scan.file_stamp(path_only), deep))
+    else:
+        rows = model_scan.scan_registered(names, deep=deep, use_stored=False,
+                                          on_result=None if keep_anyway else _shown)
+        if keep_anyway:
+            for entry_names, path, rec in rows:
+                if rec.get("verdict") == "findings" and not rec.get("acknowledged"):
+                    if model_scan.offer_keep_anyway(entry_names, path, rec, True):
+                        rec = {**rec, "acknowledged": True}
+                results.append((entry_names[0], path, None, rec))
+                if not as_json and rec.get("verdict") != "findings":
+                    model_scan.print_report(entry_names[0], rec, verbose=verbose,
+                                            is_gguf=not Path(path).is_dir())
+        if names and not results:
+            console.print(f"[red]{escape(target)} is not a GGUF file or a model folder with a "
+                          "chat template; there is nothing to scan.[/red]")
+            sys.exit(2)
+    if as_json:
+        click.echo(_json.dumps([{"name": n, "path": str(p), **rec}
+                                for n, p, _r, rec in results], indent=2))
+    elif not target:
+        bad = sum(1 for *_x, rec in results if _needs_attention(rec))
+        console.print(f"[dim]{len(results)} model(s) scanned; {bad} need attention.[/dim]")
+    failed = any(_needs_attention(rec) for *_x, rec in results)
+    if sanitize:
+        if len(results) != 1:
+            console.print("[red]--sanitize needs one model: name it.[/red]")
+            sys.exit(2)
+        name, path, report, _rec = results[0]
+        failed = not _sanitize_copy(name, Path(path), report, chat_template_file,
+                                    drop_chat_template)
+    if failed:
+        sys.exit(1)
+
+
+def _needs_attention(rec: dict) -> bool:
+    """True for a scan result with unacknowledged findings or an incomplete scan."""
+    verdict = rec.get("verdict")
+    return verdict == "incomplete" or (verdict == "findings" and not rec.get("acknowledged"))
+
+
+def _sanitize_copy(name: str, src: Path, report, chat_template_file: Optional[str],
+                   drop_chat_template: bool) -> bool:
+    """Write and check the sanitized copy of the GGUF *src* for ``localm scan
+    --sanitize``; *report* is its scan. Returns True when the copy was written and
+    its own scan finds nothing, printing every step and every failure."""
+    import shutil
+
+    from rich.markup import escape
+
+    from ..model_manager import model_scan
+    from ..model_manager.gguf import split_gguf_parts, write_gguf_sanitized
+
+    if src.is_dir() or split_gguf_parts(src.name):
+        console.print("[red]--sanitize writes single-file GGUF models only; this model is a "
+                      "folder or a split GGUF.[/red]")
+        return False
+    template_hit = any(f.code.startswith("template-") for f in report.findings)
+    if template_hit and not (chat_template_file or drop_chat_template):
+        console.print("[red]The chat template of this model is suspicious, so the copy will not "
+                      "keep it.[/red] Pass --chat-template-file FILE with a reviewed template "
+                      "(for example the original model's), or --drop-chat-template.")
+        return False
+    template = None
+    if chat_template_file:
+        try:
+            template = Path(chat_template_file).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            console.print(f"[red]Could not read {escape(chat_template_file)}:[/red] "
+                          f"{escape(str(exc))}")
+            return False
+    dst = src.with_name(src.stem + ".sanitized.gguf")
+    try:
+        free = shutil.disk_usage(dst.parent).free
+        if free < src.stat().st_size + (256 << 20):
+            console.print(f"[red]Not enough free space in {escape(str(dst.parent))} for the "
+                          "copy.[/red]")
+            return False
+        console.print(f"Writing {escape(str(dst))} ...")
+        write_gguf_sanitized(src, dst, chat_template=template,
+                             replace_template=bool(chat_template_file or drop_chat_template))
+    except (OSError, ValueError) as exc:
+        console.print(f"[red]The sanitized copy was not written:[/red] {escape(str(exc))}")
+        return False
+    check = model_scan.scan_model_path(dst, deep=True)
+    record = model_scan.result_record(check, model_scan.file_stamp(dst), True)
+    model_scan.print_report(dst.name, record, report=check)
+    if record["verdict"] != "clean":
+        console.print("[red]The copy did not scan clean; it was kept for inspection at "
+                      f"{escape(str(dst))}.[/red]")
+        return False
+    console.print(f"[green]✓[/green] Sanitized copy written: {escape(str(dst))}\n"
+                  f"  register it:    localm add \"{escape(str(dst))}\" --name {escape(name)}-sanitized\n"
+                  f"  remove the old: localm rm {escape(name)}")
+    return True
 
 
 @main.command("attach-mmproj")

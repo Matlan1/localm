@@ -1792,15 +1792,8 @@ def close_all_for_exit(timeout_s: Optional[float] = None,
             from localm.debuglog import logger
             logger.warning("coder: live sessions were still closing after %.1fs "
                            "at exit; the exit goes ahead without them", budget)
-        from .agent.session import abandon_reflections, wait_for_reflections
-        unfinished = wait_for_reflections(time.monotonic() + lesson_budget)
-        abandoned = abandon_reflections()
-        if unfinished:
-            from localm.debuglog import logger
-            logger.info("coder: %d lesson(s) were still being distilled %.1fs after "
-                        "the sessions closed (sessions %s); each is skipped unless "
-                        "it finishes first", len(abandoned), lesson_budget,
-                        ", ".join(unfinished))
+        from .agent.session import finish_lessons_for_exit
+        finish_lessons_for_exit(lesson_budget)
     except Exception:
         from localm.debuglog import logger
         logger.warning("coder: closing sessions at exit failed", exc_info=True)

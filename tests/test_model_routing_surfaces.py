@@ -324,6 +324,118 @@ class TestKnowledgeImageDescription:
         assert "seer" in hs._routing_loaded, "nobody chose seer: routing may unload it"
         assert "plain" not in hs._routing_loaded
 
+    def test_an_accepted_route_is_refused_while_the_chat_model_is_in_use(
+            self, live, monkeypatch):
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+        hs._touch_activity("plain")
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False,
+                                    "route_without_asking": True})
+        assert reply.status_code == 503, reply.text
+        assert reply.headers["X-Localm-Model-In-Use"] == "plain"
+        assert reply.headers["Retry-After"] == "15"
+        assert _answering(engines) == []
+        assert "seer" not in engines or not engines["seer"].loaded
+        assert engines["plain"].loaded
+
+    def test_an_accepted_route_is_refused_while_the_chat_model_is_answering(
+            self, live, monkeypatch):
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+        monkeypatch.setattr(engines["plain"], "active_requests", 1, raising=False)
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False,
+                                    "route_without_asking": True})
+        assert reply.status_code == 503, reply.text
+        assert reply.headers["X-Localm-Model-In-Use"] == "plain"
+        assert _answering(engines) == []
+
+    def test_loading_the_chat_model_alone_does_not_count_as_use(self, live, monkeypatch):
+        import requests
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        self._seer_unloads_plain(monkeypatch)
+        hs._last_activity_per_model["plain"] = time.monotonic()
+        reply = requests.post(f"{base}/chat/completions", timeout=30,
+                              json={"messages": _IMAGE, "stream": False,
+                                    "route_without_asking": True})
+        assert reply.status_code == 200, reply.text
+        assert _answering(engines) == ["seer"]
+
+    def test_the_describer_waits_for_the_chat_model_then_describes(
+            self, live, monkeypatch):
+        import localm.selfclient as selfclient
+        from localm.plugins.builtin.rag import plug as ragplug
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        monkeypatch.setattr(selfclient, "get_api_key", lambda: None, raising=False)
+        monkeypatch.setattr(hs, "MODEL_IN_USE_RETRY_S", 1)
+        self._seer_unloads_plain(monkeypatch)
+        hs._touch_activity("plain")
+        lines = []
+
+        def say(line):
+            if line.startswith("waiting:"):
+                hs._last_request_per_model["plain"] = time.monotonic() - 3600
+            if line:
+                lines.append(line)
+
+        describe = ragplug._describer_with_notes(
+            ragplug._make_self_describe_image(base, lambda: "plain"), say)
+        assert describe(b"\\x89PNG\\r\\n\\x1a\\n" + b"0" * 16, "image/png") == "answered-by-seer"
+        assert lines == [
+            "waiting: describing images loads a vision model, which unloads plain; it "
+            "is in use, so images are described once it is idle",
+            "plain is idle; describing images goes on",
+            "images are described by seer (loading it unloads plain)",
+        ]
+
+    def test_a_cancelled_job_stops_waiting_for_the_chat_model(self, live, monkeypatch):
+        import localm.selfclient as selfclient
+        from localm.plugins.builtin.rag import plug as ragplug
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        monkeypatch.setattr(selfclient, "get_api_key", lambda: None, raising=False)
+        self._seer_unloads_plain(monkeypatch)
+        hs._touch_activity("plain")
+
+        class _Cancelled(Exception):
+            pass
+
+        def say(line):
+            if not line:
+                raise _Cancelled()
+
+        describe = ragplug._describer_with_notes(
+            ragplug._make_self_describe_image(base, lambda: "plain"), say)
+        started = time.monotonic()
+        with pytest.raises(_Cancelled):
+            describe(b"\\x89PNG\\r\\n\\x1a\\n" + b"0" * 16, "image/png")
+        assert time.monotonic() - started < 10
+        assert _answering(engines) == []
+
+    def test_a_vision_model_that_reads_weights_from_disk_is_not_used(
+            self, live, monkeypatch):
+        import localm.selfclient as selfclient
+        from localm.plugins.builtin.rag import plug as ragplug
+        base, engines, _ = live
+        monkeypatch.setattr(cr, "configured_mode", lambda: "image")
+        monkeypatch.setattr(selfclient, "get_api_key", lambda: None, raising=False)
+        monkeypatch.setattr(hs, "routing_fit_assessor", lambda peers=(): (
+            lambda names: {n: cr.Fit(cr.FIT_DISK, disk_read_bytes=8 * 1024 ** 3)
+                           for n in names}))
+        describe = ragplug._make_self_describe_image(base, lambda: "plain")
+        with pytest.raises(RuntimeError) as exc:
+            describe(b"\\x89PNG\\r\\n\\x1a\\n" + b"0" * 16, "image/png")
+        assert "seer was not loaded" in str(exc.value)
+        assert "from disk" in str(exc.value)
+        assert _answering(engines) == []
+
     def test_an_accepted_route_that_cannot_load_is_not_reported_as_accepted(
             self, live, monkeypatch):
         import json as _json

@@ -313,4 +313,5 @@ class TestLiveContextKvPlacement:
         w = GgufWorker.__new__(GgufWorker)
         w.effective_gpu_layers = gpu_layers
         w._llm = SimpleNamespace(_ctx_ptr=1, _ctx_capacity=4096, _offload_kqv=offload_kqv)
-        assert w.live_context == {"n_ctx": 4096, "kv_in_vram": in_vram}
+        live = w.live_context
+        assert (live["n_ctx"], live["kv_in_vram"]) == (4096, in_vram)

@@ -262,6 +262,11 @@ which models:
 - **Model facts.** `<data dir>/model_meta.json` holds the file name, size, change
   time and layer count of every model file loaded (the newest 256), so a later load
   needs no new measurement. `registry.json` lists the models you added.
+- **Video memory margins.** On Windows, `<data dir>/vram_margins.json` holds, for each model
+  file a growing context pushed out of video memory (or whose process died before a reply
+  with a video memory fault), the GPU's name, the model file's name and size, the video
+  memory localm keeps free for it from then on, what that was learned from, and when.
+  Delete it to reset the margins; that applies from the next load of each model.
 - **Running operations.** While a background operation runs (a generation, a model
   download), `<data dir>/activity/<pid>-<run>.json` holds its kind, label, start time,
   process id and the id of the key that started it. In privacy mode its row is removed
