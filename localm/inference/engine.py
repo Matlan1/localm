@@ -535,6 +535,7 @@ class Engine:
         self.moe_set_said = 0
         self.expert_move_failed: Optional[int] = None
         self.eviction_reload_failed = False
+        self.vram_taken_said = False
         self.eviction_reload_replies: Optional[int] = None
         self.moe_floor_window: Optional[int] = None
         # Set True by an unload/eviction path for the duration of the native
@@ -911,6 +912,16 @@ class Engine:
         or None for a backend that does not report it or before a load."""
         context = getattr(self._backend, "live_context", None)
         return dict(context) if isinstance(context, dict) else None
+
+    def refresh_live_context(self) -> Optional[dict]:
+        """:attr:`live_context` after the backend read it again from its
+        worker (``refresh_live_context``), for a backend that can; else as
+        last reported. Blocks on a worker round trip: call it off the event
+        loop."""
+        refresh = getattr(self._backend, "refresh_live_context", None)
+        if callable(refresh):
+            refresh()
+        return self.live_context
 
     @property
     def kv_cache_type(self) -> Optional[str]:

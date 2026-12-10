@@ -571,6 +571,19 @@ def evicted_reload_status(mib: int, seconds: Optional[float] = None) -> StatusTe
                       "evicted_reload_timed", args)
 
 
+VRAM_TAKEN_STATUS = ("Another program is using video memory this model was using, so Windows "
+                     "moved {mib} MB of the model to system RAM and replies run slower until "
+                     "Windows moves it back")
+
+
+def vram_taken_status(mib: int) -> StatusText:
+    """VRAM_TAKEN_STATUS for a model of which *mib* MB moved out of VRAM when
+    another program's video memory use lowered this process's budget, as a
+    StatusText with code ``vram_taken`` and arg ``mib``."""
+    args = {"mib": f"{int(mib):,}"}
+    return StatusText(VRAM_TAKEN_STATUS.format(**args), "vram_taken", args)
+
+
 KV_IN_RAM_MOE_SET_STATUS = ("n_cpu_moe is set to {n_cpu_moe} in the settings, so localm does "
                             "not move more routed experts to system RAM on its own: the KV "
                             "cache of a {tokens}-token context will not fit the GPU memory "
@@ -633,6 +646,7 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "kv_in_ram_moe_set": ("n_cpu_moe", "tokens"),
     "evicted_reload": ("mib",),
     "evicted_reload_timed": ("mib", "seconds"),
+    "vram_taken": ("mib",),
 }
 
 
@@ -642,7 +656,7 @@ STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
 WARN_STATUS_CODES: frozenset[str] = frozenset({
     "vision_cpu_retry", "audio_cpu_retry", "loading_beside",
     "load_degraded", "window_short", "kv_in_ram", "moving_experts", "moving_experts_timed",
-    "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed",
+    "kv_in_ram_moe_set", "evicted_reload", "evicted_reload_timed", "vram_taken",
 })
 
 

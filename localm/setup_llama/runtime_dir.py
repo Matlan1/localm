@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from localm import config, hwdetect, uv_tool
+from localm import config, hwdetect, runtime_location, uv_tool
 from localm.debuglog import logger
 from localm.setup_llama._common import _net_allowed, console
 from localm.setup_llama.library_files import RUNTIME_SUBDIRS
@@ -314,10 +314,9 @@ def runtime_in_use() -> dict:
 
 
 def _repo_runtime_lib() -> Path:
-    """The localm-llama-runtime wheel's lib/ dir."""
+    """The runtime folder of this install (``runtime_location.runtime_lib_dir``)."""
     try:
-        import localm_llama_runtime
-        return Path(localm_llama_runtime.LIB_DIR)
+        return runtime_location.runtime_lib_dir()
     except Exception as e:
         # The wheel is legitimately ABSENT before `setup-llama` installs it, so
         # the repo-relative fallback is correct then - do NOT hard-fail. But a
@@ -327,8 +326,7 @@ def _repo_runtime_lib() -> Path:
         # visible-fallback pattern in assets._auto_backend.
         logger.debug("localm_llama_runtime import failed (%s); "
                      "using the repo-relative runtime lib dir", e)
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        return repo_root / "runtime" / "localm_llama_runtime" / "lib"
+        return runtime_location.install_root() / "runtime" / "localm_llama_runtime" / "lib"
 
 
 def _runtime_pkg_dir() -> Path:

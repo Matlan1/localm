@@ -111,6 +111,11 @@ role = "Store mechanics every JSON and JSONL store shares: atomic writes, the ch
 units = ["storekit"]
 
 [[tier]]
+name = "runtime-location"
+role = "The folder the native runtime of an install lives in, derived from the install root, so setup-llama, the updater, the loader and configuration all read it from one place. Stdlib only and below configuration."
+units = ["runtime_location"]
+
+[[tier]]
 name = "process-leftovers"
 role = "What an ended GPU process of localm leaves outside the data folder and its removal. Below configuration, which hands it the data folder, so every place that starts or is such a process can use it."
 units = ["comgr_temp"]
