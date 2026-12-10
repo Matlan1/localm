@@ -1,0 +1,249 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The version-aware syntax note for Java, C and C++ files: an error only the
+project's own release or standard reports becomes a note, an error both the
+project's and the newest one report does not, and nothing runs without a known
+version, a compiler or outside a normal session."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder import langdetect, toolchains, versioncheck
+from localm.plugins.coder.syntaxcheck import other_syntax_note
+from localm.plugins.coder.toolchains import LanguageContext, session_context
+
+JAVA_OLD = "public class A {\n    record P(int x) {}\n}\n"
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
+    langdetect._cache.clear()
+    langdetect._parts_cache.clear()
+    versioncheck._javac_major.clear()
+    versioncheck._compile_commands.clear()
+    monkeypatch.setattr(toolchains, "_python_lists", {})
+
+
+def _java_project(tmp_path: Path, release: str = "8"):
+    (tmp_path / "pom.xml").write_text(
+        f"<project><properties><maven.compiler.release>{release}"
+        "</maven.compiler.release></properties></project>")
+    return session_context(tmp_path)
+
+
+def _fake_javac(monkeypatch, newest: int, reports: dict):
+    """A javac of release *newest* whose ``--release N`` run prints
+    ``reports[N]`` (a list of ``(line, message)``); returns the argv list."""
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/javac"
+                        if (language, name) == ("java", "javac") else None)
+    calls: list[list[str]] = []
+
+    def run(argv, *, cwd, stdin=None):
+        calls.append(list(argv))
+        if "-version" in argv:
+            return 0, f"javac {newest}.0.2\n"
+        rel = int(argv[argv.index("--release") + 1])
+        lines = "".join(f"A.java:{n}: error: {m}\n    source\n    ^\n"
+                        for n, m in reports.get(rel, []))
+        return (1 if lines else 0), lines
+
+    monkeypatch.setattr(versioncheck, "_run", run)
+    return calls
+
+
+def test_a_java_8_project_given_a_record_gets_a_note(tmp_path, monkeypatch):
+    ctx = _java_project(tmp_path, "8")
+    calls = _fake_javac(monkeypatch, 21, {8: [(2, "records are not supported in -source 8")]})
+    note = other_syntax_note(tmp_path / "A.java", JAVA_OLD, ctx)
+    assert note is not None
+    assert "javac --release 8 reports in A.java: line 2: records are not supported" in note
+    assert "--release 21 accepts this" in note and "Java 8" in note
+    assert ["--release", "8"] == calls[1][calls[1].index("--release"):][:2]
+    assert "-proc:none" in calls[1]
+
+
+def test_an_error_both_releases_report_is_not_a_version_error(tmp_path, monkeypatch):
+    ctx = _java_project(tmp_path, "8")
+    same = [(2, "cannot find symbol")]
+    _fake_javac(monkeypatch, 21, {8: same, 21: same})
+    note = other_syntax_note(tmp_path / "A.java", JAVA_OLD, ctx)
+    assert note is None or "javac --release" not in note
+
+
+def test_a_project_on_the_newest_release_runs_no_compiler_again(tmp_path, monkeypatch):
+    ctx = _java_project(tmp_path, "21")
+    calls = _fake_javac(monkeypatch, 21, {21: [(2, "boom")]})
+    other_syntax_note(tmp_path / "A.java", JAVA_OLD, ctx)
+    assert not any("--release" in c for c in calls)
+
+
+def test_no_note_without_a_known_version_or_a_compiler(tmp_path, monkeypatch):
+    (tmp_path / "pom.xml").write_text("<project/>")
+    ctx = session_context(tmp_path)
+    calls = _fake_javac(monkeypatch, 21, {8: [(2, "x")]})
+    note = other_syntax_note(tmp_path / "A.java", JAVA_OLD, ctx)
+    assert note is None or "javac --release" not in note
+    assert not any("--release" in c for c in calls)
+
+def test_no_note_without_a_compiler(tmp_path, monkeypatch):
+    ctx = _java_project(tmp_path, "8")
+    monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None: None)
+    calls: list = []
+    monkeypatch.setattr(versioncheck, "_run", lambda *a, **k: calls.append(a) or (0, ""))
+    assert versioncheck.version_note("java", tmp_path / "A.java", JAVA_OLD, ctx) is None
+    assert calls == []
+
+
+def test_a_restricted_session_runs_nothing(tmp_path, monkeypatch):
+    (tmp_path / "pom.xml").write_text(
+        "<project><properties><maven.compiler.release>8</maven.compiler.release>"
+        "</properties></project>")
+    ctx = session_context(tmp_path, restricted=True)
+    calls = _fake_javac(monkeypatch, 21, {8: [(2, "x")]})
+    assert versioncheck.version_note("java", tmp_path / "A.java", JAVA_OLD, ctx) is None
+    assert calls == []
+
+
+def test_a_compiler_that_cannot_run_gives_no_note(tmp_path, monkeypatch):
+    ctx = _java_project(tmp_path, "8")
+    _fake_javac(monkeypatch, 21, {})
+
+    def broken(argv, *, cwd, stdin=None):
+        raise OSError("not runnable")
+
+    monkeypatch.setattr(versioncheck, "_run", broken)
+    assert versioncheck.version_note("java", tmp_path / "A.java", JAVA_OLD, ctx) is None
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("8", 8), ("1.8", 8), ("1.8.0", 8), ("17", 17), ("17.0.2", 17), ("21", 21),
+    ("", None), ("abc", None)])
+def test_release_numbers(text, expected):
+    assert versioncheck.release_number(text) == expected
+
+
+def test_compile_commands_flags_keep_only_include_paths_and_macros(tmp_path):
+    entry = {"directory": str(tmp_path), "file": "a.cpp", "arguments": [
+        "g++", "-I", "inc", "-Ilib", "-isystem", "sys", "-DX=1", "-D", "Y",
+        "-fplugin=evil.so", "-include", "boom.h", "-o", "a.o", "-c", "a.cpp"]}
+    flags = versioncheck._entry_flags(entry)
+    assert flags == [f"-I{tmp_path / 'inc'}", f"-I{tmp_path / 'lib'}",
+                     f"-isystem{tmp_path / 'sys'}", "-DX=1", "-DY"]
+    string_entry = {"directory": str(tmp_path), "file": "a.cpp",
+                    "command": "g++ -Iinc -DZ=2 -fplugin=evil.so -c a.cpp"}
+    assert versioncheck._entry_flags(string_entry) == [f"-I{tmp_path / 'inc'}", "-DZ=2"]
+
+
+def test_compile_commands_are_found_by_file(tmp_path):
+    (tmp_path / "build").mkdir()
+    (tmp_path / "a.cpp").write_text("int main() {}\n")
+    (tmp_path / "build" / "compile_commands.json").write_text(json.dumps(
+        [{"directory": str(tmp_path), "file": "a.cpp", "command": "g++ -Ifoo -c a.cpp"}]))
+    found = versioncheck._load_compile_commands(tmp_path)
+    key = os.path.normcase(os.path.realpath(tmp_path / "a.cpp"))
+    assert key in found
+    (tmp_path / "build" / "compile_commands.json").write_text("not json")
+    versioncheck._compile_commands.clear()
+    assert versioncheck._load_compile_commands(tmp_path) == {}
+
+
+def _gpp():
+    return shutil.which("g++") or shutil.which("clang++")
+
+
+CPP20_ONLY = "#include <concepts>\ntemplate <std::integral T> T f(T x) { return x; }\n"
+
+
+def _cpp_project(tmp_path: Path, standard: str):
+    (tmp_path / "CMakeLists.txt").write_text(
+        f"cmake_minimum_required(VERSION 3.16)\nproject(p CXX)\nset(CMAKE_CXX_STANDARD {standard})\n")
+    return session_context(tmp_path)
+
+
+@pytest.mark.skipif(_gpp() is None, reason="no g++ or clang++ on this machine")
+def test_a_cpp17_project_given_cpp20_syntax_gets_a_note_from_the_real_compiler(tmp_path):
+    ctx = _cpp_project(tmp_path, "17")
+    note = other_syntax_note(tmp_path / "a.cpp", CPP20_ONLY, ctx)
+    assert note is not None and "-std=c++17 reports in a.cpp" in note, note
+    assert "std::integral" in note and "project's C++17" in note
+
+
+@pytest.mark.skipif(_gpp() is None, reason="no g++ or clang++ on this machine")
+def test_a_cpp20_project_gets_no_version_note_for_cpp20_syntax(tmp_path):
+    ctx = _cpp_project(tmp_path, "20")
+    note = other_syntax_note(tmp_path / "a.cpp", CPP20_ONLY, ctx)
+    assert note is None, note
+
+
+@pytest.mark.skipif(_gpp() is None, reason="no g++ or clang++ on this machine")
+def test_a_real_syntax_error_is_left_to_the_tree_sitter_note(tmp_path):
+    ctx = _cpp_project(tmp_path, "17")
+    note = other_syntax_note(tmp_path / "a.cpp", "int main() { return 0 }\n", ctx)
+    assert note is not None and "tree-sitter" in note and "-std=" not in note
+
+
+@pytest.mark.skipif(shutil.which("gcc") is None and shutil.which("clang") is None,
+                    reason="no gcc or clang on this machine")
+def test_a_c99_project_given_a_c23_keyword_gets_a_note(tmp_path):
+    (tmp_path / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\nproject(p C)\nset(CMAKE_C_STANDARD 99)\n")
+    ctx = session_context(tmp_path)
+    note = other_syntax_note(tmp_path / "a.c", "int main(void) { constexpr int x = 1; return x; }\n", ctx)
+    assert note is not None and "-std=c99 reports in a.c" in note, note
+
+
+def test_javac_is_given_a_fixed_file_name_never_the_projects(tmp_path, monkeypatch):
+    ctx = _java_project(tmp_path, "8")
+    calls = _fake_javac(monkeypatch, 21, {8: [(2, "records are not supported in -source 8")]})
+    note = other_syntax_note(tmp_path / "@evil.java", JAVA_OLD, ctx)
+    compiles = [c for c in calls if "--release" in c]
+    assert compiles and all(c[-1] == versioncheck._JAVA_FILE for c in compiles)
+    assert "@evil.java" not in " ".join(" ".join(c) for c in calls)
+    assert note is not None and "in @evil.java" in note
+
+
+def test_network_include_paths_from_compile_commands_are_dropped(tmp_path):
+    entry = {"directory": str(tmp_path), "file": "a.cpp", "arguments": [
+        "g++", "-I//host/share/inc", "-I", "\\\\host\\share\\inc", "-isystem//h/s", "-Iok"]}
+    assert versioncheck._entry_flags(entry) == [f"-I{tmp_path / 'ok'}"]
+
+
+def test_compilers_run_with_the_english_locale(tmp_path, monkeypatch):
+    seen: dict = {}
+
+    class _Done:
+        returncode, stderr, stdout = 0, b"", b""
+
+    def fake_run(argv, **kwargs):
+        seen.update(kwargs.get("env") or {})
+        return _Done()
+
+    monkeypatch.setattr(versioncheck.subprocess, "run", fake_run)
+    versioncheck._run(["x"], cwd=str(tmp_path))
+    assert seen["LC_ALL"] == "C" and seen["LANG"] == "C"
+
+
+def test_a_compiler_that_cannot_run_is_warned_about_once_and_not_cached(tmp_path, monkeypatch, caplog):
+    ctx = _java_project(tmp_path, "8")
+    monkeypatch.setattr(LanguageContext, "tool",
+                        lambda self, language, name, path=None: "/fake/javac"
+                        if (language, name) == ("java", "javac") else None)
+    versioncheck._warned.clear()
+
+    def broken(argv, *, cwd, stdin=None):
+        raise OSError("not runnable")
+
+    monkeypatch.setattr(versioncheck, "_run", broken)
+    with caplog.at_level("DEBUG", logger="localm"):
+        for _ in range(2):
+            assert versioncheck.version_note("java", tmp_path / "A.java", JAVA_OLD, ctx) is None
+    warnings = [r for r in caplog.records if r.levelname == "WARNING"
+                and "version check" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "/fake/javac" not in versioncheck._javac_major

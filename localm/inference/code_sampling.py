@@ -5,9 +5,11 @@ A request that sets no ``repeat_penalty`` and is a coding request is sampled
 with the ``coding_repeat_penalty`` setting (``coding_repeat_penalty()``, 1.0 by
 default) in place of the general ``repeat_penalty`` setting, which every other
 request keeps. A coding request is one that carries tool definitions (with a
-``tool_choice`` other than ``"none"``), or one answered by a model whose name
-marks it as a code model (``is_code_model``). A value the client sends is
-always used as sent."""
+``tool_choice`` other than ``"none"``), one answered by a model whose name
+marks it as a code model (``is_code_model``), or one the client marked with the
+``X-Localm-Coding`` header (``header_marks_coding``). A value the client sends is
+always used as sent. A client whose requests carry neither tools nor a code
+model's name can mark them with the ``X-Localm-Coding`` header."""
 
 from __future__ import annotations
 
@@ -22,6 +24,20 @@ from typing import Optional
 _CODE_MODEL_RE = re.compile(
     r"(?<!de)(?<!en)(?<!trans)coder|opencoder|codellama|code-llama|codestral"
     r"|devstral|codegemma|codeqwen|codegeex|codeshell|mellum|[-_]code(?:[-_.]|$)")
+
+
+# A client that edits code through a general model and sends neither tools nor a
+# repeat_penalty (Aider's edit formats, Continue chat or edit, Cline) adds this
+# header (value 1, true, yes or on) to mark its requests as coding requests.
+CODING_HEADER = "X-Localm-Coding"
+_TRUE_HEADER_VALUES = frozenset({"1", "true", "yes", "on"})
+
+
+def header_marks_coding(headers) -> bool:
+    """True when *headers* (a mapping with case-insensitive ``get``) carry
+    ``CODING_HEADER`` with a true value."""
+    value = headers.get(CODING_HEADER) if headers is not None else None
+    return str(value or "").strip().lower() in _TRUE_HEADER_VALUES
 
 
 def is_code_model(model_id: str) -> bool:
@@ -69,22 +85,25 @@ def coding_repeat_penalty() -> float:
 
 
 def request_repeat_penalty(requested: Optional[float], engine, *,
-                           tools: bool) -> Optional[float]:
+                           tools: bool, coding_header: bool = False) -> Optional[float]:
     """The ``repeat_penalty`` a request is generated with, or None for the
     general ``repeat_penalty`` setting. *requested* is the client's value and is
     returned as sent when not None. Otherwise ``coding_repeat_penalty()`` when
     the request is a coding request (*tools*, the request carries tool
-    definitions that may be called; or *engine*'s model is a code model,
-    ``is_code_model``); None in every other case."""
+    definitions that may be called; *coding_header*, the client marked the
+    request as coding with ``CODING_HEADER`` (``header_marks_coding``); or
+    *engine*'s model is a code model, ``is_code_model``); None in every other
+    case."""
     if requested is not None:
         return requested
-    if not tools and not is_code_model(engine_model_id(engine)):
+    if not tools and not coding_header and not is_code_model(engine_model_id(engine)):
         return None
     value = coding_repeat_penalty()
     from localm.debuglog import logger
-    logger.debug("repeat_penalty %s for a coding request (%s)", value,
-                 "it carries tools" if tools
-                 else f"code model {getattr(engine, 'display_name', '')!r}")
+    why = ("it carries tools" if tools
+           else f"it sent the {CODING_HEADER} header" if coding_header
+           else f"code model {getattr(engine, 'display_name', '')!r}")
+    logger.debug("repeat_penalty %s for a coding request (%s)", value, why)
     return value
 
 

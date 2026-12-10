@@ -93,6 +93,11 @@ def finish_lessons_for_exit(lesson_budget: float) -> list[str]:
     return unfinished
 
 
+# Token caps of a reflection call: each is tried when the one before it ended
+# in the length limit before any answer text.
+REFLECTION_TOKEN_CAPS = (1024, 4096, 16384)
+
+
 def _reflection_complete(backend, abandoned: threading.Event | None,
                          deadline: float | None, failed: list):
     """The model call of a reflection: ``complete(prompt) -> reply`` for
@@ -105,11 +110,19 @@ def _reflection_complete(backend, abandoned: threading.Event | None,
 
     def _complete(prompt: str) -> str:
         def _call() -> str:
-            # 1024 tokens: a thinking model spends the first hundreds of tokens
-            # on its reasoning channel, and a lower cap leaves no room for the
-            # JSON. strip_think keeps the scratchpad out of the stored lesson.
-            return backend.chat([{"role": "user", "content": prompt}],
-                                max_tokens=1024) or ""
+            # Thinking is off for the reflection (a short JSON summary). A
+            # reply the token cap cut before any answer is asked again with the
+            # next cap; strip_think keeps the scratchpad out of the stored lesson.
+            text = ""
+            for cap in REFLECTION_TOKEN_CAPS:
+                if abandoned is not None and abandoned.is_set():
+                    raise ReflectionAbandoned()
+                text = backend.chat([{"role": "user", "content": prompt}],
+                                    max_tokens=cap, thinking=False) or ""
+                cut = getattr(backend, "last_finish_reason", "") == "length"
+                if strip_think(text).strip() or not cut:
+                    break
+            return text
 
         if abandoned is not None:
             from localm.vram import MEDIA_CLOSING
