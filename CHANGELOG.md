@@ -18,6 +18,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder: Java, C, C++, C#, TypeScript, JavaScript, Go and Rust files get a syntax note after an edit (tree-sitter, or `gofmt`/`rustfmt` when installed); the note never refuses a change.
 - **Long MCP coder tasks for clients with a short tool-call timeout.** `start_coder_task` starts the same task as `run_coder_task` in the background and returns its id at once; `coder_task_status` reports its progress and, once it has ended, its result, and `cancel_coder_task` stops it. Stopping the MCP server cancels the tasks still running.
 - A **GGUF between-token timeout** setting (`gguf_token_timeout_s`, 120 seconds by default): how long a reply may go without a new token before the model is treated as hung. It was fixed at 120 seconds.
+- A **Keep host weights unpinned** setting (`gguf_unpin_host_weights`, off by default): keeps the weights of a GPU model that are held in system RAM out of the GPU driver's pinned memory. It can help when reloading a large model freezes the desktop on Windows; prompt processing of a model with weights in system RAM can be up to about a third slower. Off keeps today's behaviour. Applies at the next model load.
 
 ### Changed
 

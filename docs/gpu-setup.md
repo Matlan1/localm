@@ -412,6 +412,24 @@ swap, and the GUI load toast and the load response (`mmap_ram_short`,
 `mmap_note`) carry the same warning. The
 Settings page has the same field ("Memory-map model files").
 
+## Unpinned host weights: when a reload freezes the desktop
+
+A GPU model's weights that stay in system RAM (the token embeddings, MoE experts
+kept off the GPU) are held in the GPU backend's pinned host memory, which is
+llama.cpp's default and what localm does. On Windows, reloading a large model can
+freeze the desktop while that memory is pinned. `gguf_unpin_host_weights` keeps
+those weights out of pinned memory instead:
+
+```bash
+localm config gguf_unpin_host_weights true    # unpinned
+localm config gguf_unpin_host_weights false   # pinned - the default
+```
+
+The cost: prompt processing of a model with weights in system RAM can be up to
+about a third slower. It changes nothing for a model fully on the GPU or a
+CPU-only load, and applies at the next model load. A load that runs unpinned says
+so in the log at INFO level.
+
 ## Vision projector (image understanding) placement
 
 Loading an image runs the vision projector (mtmd) on the GPU by default,
