@@ -16,7 +16,7 @@ abort only ever kills this process, never the server."""
 from __future__ import annotations
 
 import threading
-from typing import Any, Callable, Optional, cast
+from typing import Any, Callable, Optional
 
 from localm.inference.backends.base import PerThread
 
@@ -500,10 +500,10 @@ class GgufWorker(VramSizingMixin):
         prompt, _fallback_reason = _apply_model_template(self._llm._model_ptr, text_messages)
         bos_markers = ("<bos>", "<s>", "﻿")
         add_bos = not any(prompt.startswith(m) for m in bos_markers)
-        if llm is None:
+        if llm is None or llm._model_ptr is None:
             raise RuntimeError("no model is loaded")
         untrusted_ranges = _untrusted_prompt_ranges(
-            cast(int, llm._model_ptr), text_messages, prompt, _fallback_reason)
+            llm._model_ptr, text_messages, prompt, _fallback_reason)
         if untrusted_ranges:
             return len(llm.tokenize(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges))

@@ -520,3 +520,14 @@ def test_a_runner_crash_naming_an_architecture_is_not_a_newer_runtime_refusal():
     assert _is_newer_runtime_refusal(RuntimeError(_OLD_RUNTIME_QWEN4))
     assert not _is_newer_runtime_refusal(UnexpectedLoadError(_OLD_RUNTIME_QWEN4))
     assert not _is_newer_runtime_refusal(RuntimeError("out of memory"))
+
+
+def test_no_mtp_context_without_a_loaded_model():
+    from localm.inference.backends.llamacpp import llama as llama_mod
+    from tests._bare_llama import make_bare_llama
+
+    llm = make_bare_llama(_model_ptr=None)
+    with patch.object(llama_mod, "api") as mock_api:
+        assert llm._create_mtp_context(4096) == "no-mtp-graph"
+    mock_api.llama_model_mtp_support.assert_not_called()
+    mock_api.llama_init_from_model.assert_not_called()

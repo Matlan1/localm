@@ -639,7 +639,7 @@ def _warn_chatml_fallback(reason: str) -> None:
         "understand; chat and vision output quality may be degraded", reason)
 
 
-def _apply_model_template(model_ptr: int, messages: list[dict],
+def _apply_model_template(model_ptr: ctypes.c_void_p, messages: list[dict],
                           thinking: Optional[bool] = None) -> tuple[str, Optional[str]]:
     """
     Format *messages* using the model's own embedded Jinja chat template.
@@ -669,7 +669,7 @@ def _apply_model_template(model_ptr: int, messages: list[dict],
     return prompt, reason
 
 
-def _render_template(model_ptr: int, messages: list[dict],
+def _render_template(model_ptr: ctypes.c_void_p, messages: list[dict],
                      thinking: Optional[bool] = None) -> tuple[str, Optional[str]]:
     """Render *messages* exactly as :func:`_apply_model_template` does, without logging.
 
@@ -722,7 +722,7 @@ def _render_template(model_ptr: int, messages: list[dict],
 
 
 def _content_spans_in_prompt(
-    model_ptr: int,
+    model_ptr: ctypes.c_void_p,
     messages: list[dict],
     prompt: str,
     fallback_reason: Optional[str],
@@ -754,7 +754,7 @@ def _content_spans_in_prompt(
 
 
 def _untrusted_prompt_ranges(
-    model_ptr: int,
+    model_ptr: ctypes.c_void_p,
     messages: list[dict],
     prompt: str,
     fallback_reason: Optional[str],
@@ -5017,11 +5017,12 @@ class LlamaCpp:
         The draft context is sized like the main one, so a position the main
         context can hold is one the draft context can hold. Returns "" on
         success, otherwise the status naming why no draft context exists:
-        "no-mtp-graph", "no-ctx-type-field", "context-refused" or
-        "hidden-state-refused". "context-refused" carries a
+        "no-mtp-graph" (also when no model is loaded), "no-ctx-type-field",
+        "context-refused" or "hidden-state-refused". "context-refused" carries a
         ``:kv_cache_type=<type>`` suffix when the KV cache type is quantised.
         """
-        if not api.llama_model_mtp_support(self._model_ptr)[0]:
+        model = self._model_ptr
+        if model is None or not api.llama_model_mtp_support(model)[0]:
             return "no-mtp-graph"
         cp_mtp = api.llama_context_default_params()
         if not hasattr(cp_mtp, "ctx_type"):
@@ -5042,13 +5043,13 @@ class LlamaCpp:
         if quiet is None:
             quiet = contextlib.nullcontext
         with quiet():
-            self._mtp_ctx_ptr = api.llama_init_from_model(self._model_ptr, cp_mtp)
+            self._mtp_ctx_ptr = api.llama_init_from_model(model, cp_mtp)
         if not self._mtp_ctx_ptr:
             self._mtp_ctx_ptr = None
             self._mtp_ctx_capacity = 0
             return refusal_status("context-refused", self._kv_cache_type)
         self._mtp_ctx_capacity = cp_mtp.n_ctx
-        self._n_embd = int(api.llama_model_n_embd_out(self._model_ptr))
+        self._n_embd = int(api.llama_model_n_embd_out(model))
         # The target exposes its hidden state; the draft consumes it masked. Both
         # must take, or the head is starved and drafting is worse than not
         # drafting.
