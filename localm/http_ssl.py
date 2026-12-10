@@ -150,18 +150,21 @@ _BODY_KEYS = ("data", "json", "files", "params")
 
 def send(method: str, url: str, *, timeout, generic: bool = False, **kwargs):
     """``requests`` *method* to *url*, following redirects here (up to
-    ``_MAX_REDIRECTS``) with ``Authorization`` carried to a redirect target only
-    when ``credential_redirects`` allows it; a send to another origin under
-    ``any`` is logged at WARNING. A 303, or a 301 or 302 answering a POST, is
-    followed as a GET without the body. Calls ``requests.request`` when
-    *generic*, else ``requests.<method>``; *timeout* goes to every call.
+    ``_MAX_REDIRECTS``). On a hop the setting ``credential_redirects`` does not
+    allow, every credential is dropped: the headers in
+    :data:`localm.credential_redirects.CREDENTIAL_HEADERS`, the ``auth``
+    argument and the ``cookies`` argument. Under ``any`` a credential sent to
+    another origin is logged at WARNING. A 303, or a 301 or 302 answering a
+    POST, is followed as a GET without the body. Calls ``requests.request``
+    when *generic*, else ``requests.<method>``; *timeout* goes to every call.
+
     Returns the final response. Raises
+    :class:`localm.credential_redirects.RedirectRefused` for a redirect off
+    HTTPS (under every setting) or to a scheme other than http or https,
     :class:`localm.credential_redirects.CredentialRedirectRefused` when a
-    redirect target ``Authorization`` did not go to answers 401 or 403,
+    redirect target the credentials did not go to answers 401 or 403,
     ``requests.TooManyRedirects`` past the hop limit, and the ``requests``
     exceptions otherwise."""
-    import urllib.parse
-
     import requests
 
     from localm import credential_redirects as cr
@@ -179,24 +182,31 @@ def send(method: str, url: str, *, timeout, generic: bool = False, **kwargs):
         location = headers.get("Location") if status in (301, 302, 303, 307, 308) else None
         if not location:
             break
-        if hops >= _MAX_REDIRECTS:
-            resp.close()
-            raise requests.TooManyRedirects(f"more than {_MAX_REDIRECTS} redirects from {url}")
-        hops += 1
         new_url = urllib.parse.urljoin(url, location)
         resp.close()
+        new_scheme = urllib.parse.urlsplit(new_url).scheme.lower()
+        if new_scheme not in cr.FOLLOWED_SCHEMES:
+            raise cr.RedirectRefused(cr.unsupported_scheme_text(status, new_url))
+        if urllib.parse.urlsplit(url).scheme.lower() == "https" and new_scheme != "https":
+            raise cr.RedirectRefused(cr.downgrade_text(status, new_url))
+        if hops >= _MAX_REDIRECTS:
+            raise requests.TooManyRedirects(f"more than {_MAX_REDIRECTS} redirects from {url}")
+        hops += 1
         if status == 303 or (status in (301, 302) and method.upper() == "POST"):
             method = "GET"
             kw = {k: v for k, v in kw.items() if k not in _BODY_KEYS}
         else:
             kw = {k: v for k, v in kw.items() if k != "params"}
         sent: dict[str, Any] = dict(kw.get("headers") or {})
-        auth = [k for k in sent if k.lower() == "authorization"]
-        if auth and not cr.may_carry(url, new_url, current):
-            for k in auth:
-                del sent[k]
+        carries = (cr.has_credential(sent) or kw.get("auth") is not None
+                   or bool(kw.get("cookies")))
+        if carries and not cr.may_carry(url, new_url, current):
+            sent = {k: v for k, v in sent.items()
+                    if str(k).lower() not in cr.CREDENTIAL_HEADERS}
+            kw.pop("auth", None)
+            kw.pop("cookies", None)
             dropped = True
-        elif auth and current == "any" and not cr.same_origin(url, new_url):
+        elif carries and current == "any" and not cr.same_origin(url, new_url):
             logger.warning(cr.carried_text(url, new_url))
         kw["headers"] = sent
         url = new_url
@@ -260,17 +270,14 @@ class CredentialRedirect(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        from localm import credential_redirects as cr
         old = urllib.parse.urlsplit(req.get_full_url()).scheme.lower()
         new = urllib.parse.urlsplit(newurl).scheme.lower()
         if old == "https" and new != "https":
-            raise RedirectDowngradeRefused(
-                f"refused an HTTPS -> {new or 'scheme-less'} downgrade redirect "
-                f"(HTTP {code}, to {newurl!r}) - the response after it would "
-                "travel in cleartext")
+            raise RedirectDowngradeRefused(cr.downgrade_text(code, newurl))
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is None:
             return None
-        from localm import credential_redirects as cr
         current = credential_mode()
         dropped = getattr(req, "localm_credential_dropped", False)
         sent = {**req.headers, **req.unredirected_hdrs}

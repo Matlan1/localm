@@ -144,6 +144,66 @@ def test_send_stops_after_the_hop_limit(monkeypatch):
     assert len(fake.calls) == http_ssl._MAX_REDIRECTS + 1
 
 
+@pytest.mark.parametrize("extra, gone", [
+    ({"headers": {"X-Localm-Token": "t"}}, lambda kw: "X-Localm-Token" not in kw["headers"]),
+    ({"headers": {"x-api-key": "t"}}, lambda kw: "x-api-key" not in kw["headers"]),
+    ({"headers": {"Cookie": "s=1"}}, lambda kw: "Cookie" not in kw["headers"]),
+    ({"headers": {"Proxy-Authorization": "Basic t"}},
+     lambda kw: "Proxy-Authorization" not in kw["headers"]),
+    ({"auth": ("u", "p")}, lambda kw: "auth" not in kw),
+    ({"cookies": {"s": "1"}}, lambda kw: "cookies" not in kw),
+], ids=["x-localm-token", "x-api-key", "cookie-header", "proxy-authorization",
+        "auth-argument", "cookies-argument"])
+def test_send_drops_every_credential_on_a_cross_host_redirect(monkeypatch, extra, gone):
+    set_config(monkeypatch, lambda: {})
+    fake = _Scripted([(302, "http://b.example/y"), (200, None)])
+    monkeypatch.setattr(requests, "request", fake)
+    http_ssl.send("GET", "http://a.example/x", generic=True, timeout=5,
+                  headers={"Accept": "application/json"}, **extra)
+    first, second = fake.calls[0][2], fake.calls[1][2]
+    assert not gone(first)
+    assert gone(second)
+    assert second["headers"].get("Accept") == "application/json"
+
+
+def test_send_keeps_the_auth_argument_on_a_same_origin_redirect(monkeypatch):
+    set_config(monkeypatch, lambda: {})
+    fake = _Scripted([(302, "/y"), (200, None)])
+    monkeypatch.setattr(requests, "request", fake)
+    http_ssl.send("GET", "http://a.example/x", generic=True, timeout=5,
+                  auth=("u", "p"), cookies={"s": "1"})
+    assert fake.calls[1][2]["auth"] == ("u", "p")
+    assert fake.calls[1][2]["cookies"] == {"s": "1"}
+
+
+@pytest.mark.parametrize("mode", list(cr.MODES))
+def test_send_refuses_an_https_downgrade_under_every_value(monkeypatch, mode):
+    set_config(monkeypatch, lambda: {cr.SETTING: mode})
+    fake = _Scripted([(302, "http://a.example/y"), (200, None)])
+    monkeypatch.setattr(requests, "request", fake)
+    with pytest.raises(cr.RedirectRefused) as caught:
+        http_ssl.send("GET", "https://a.example/x", generic=True, timeout=5,
+                      headers={"Authorization": "Bearer t"})
+    assert str(caught.value) == cr.downgrade_text(302, "http://a.example/y")
+    assert len(fake.calls) == 1
+
+
+@pytest.mark.parametrize("target", ["file:///etc/passwd", "ftp://a.example/f",
+                                    "data:text/plain,hi"])
+def test_send_refuses_a_redirect_to_an_unsupported_scheme(monkeypatch, target):
+    set_config(monkeypatch, lambda: {cr.SETTING: "any"})
+    fake = _Scripted([(302, target), (200, None)])
+    monkeypatch.setattr(requests, "request", fake)
+    with pytest.raises(cr.RedirectRefused) as caught:
+        http_ssl.send("GET", "http://a.example/x", generic=True, timeout=5)
+    assert "unsupported scheme" in str(caught.value) and target in str(caught.value)
+    assert len(fake.calls) == 1
+
+
+def test_a_redirect_refusal_reaches_the_cli_like_a_credential_refusal():
+    assert issubclass(cr.RedirectRefused, cr.CredentialRedirectRefused)
+
+
 def test_the_setting_is_an_owner_select_with_the_three_values():
     from localm import settings_schema as ss
     from localm.config import DEFAULT_CONFIG

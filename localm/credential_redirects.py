@@ -24,6 +24,7 @@ the setting, and :mod:`localm.http_ssl` applies it to urllib and ``requests``.
 
 from __future__ import annotations
 
+import urllib.parse
 from typing import Optional
 
 SETTING = "credential_redirects"
@@ -40,7 +41,6 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 def url_origin(url: str):
     """``(scheme, host, port)`` of *url*, lowercased, with the scheme's default
     port filled in; None when *url* has no scheme or host or a bad port."""
-    import urllib.parse
     try:
         parts = urllib.parse.urlsplit(url)
         scheme = (parts.scheme or "").lower()
@@ -110,6 +110,24 @@ def never_follows_message(target: str) -> str:
             f"final address instead.")
 
 
+FOLLOWED_SCHEMES = ("http", "https")
+
+
+def downgrade_text(code, newurl: str) -> str:
+    """The refusal text for a redirect from HTTPS to *newurl* off HTTPS."""
+    new = urllib.parse.urlsplit(newurl).scheme.lower()
+    return (f"refused an HTTPS -> {new or 'scheme-less'} downgrade redirect "
+            f"(HTTP {code}, to {newurl!r}) - the response after it would "
+            "travel in cleartext")
+
+
+def unsupported_scheme_text(code, newurl: str) -> str:
+    """The refusal text for a redirect to a scheme other than http or https."""
+    new = urllib.parse.urlsplit(newurl).scheme.lower()
+    return (f"refused a redirect to the unsupported scheme {new or 'none'!r} "
+            f"(HTTP {code}, to {newurl!r}); localm follows only http and https")
+
+
 def has_credential(headers) -> bool:
     """True when the header mapping *headers* carries a credential header."""
     return any(str(k).lower() in CREDENTIAL_HEADERS for k in (headers or {}))
@@ -130,3 +148,8 @@ def origin_text(url: str) -> str:
 class CredentialRedirectRefused(Exception):
     """A 401 or 403 from a redirect target the credential did not go to.
     ``str()`` names the target and the setting, for the user."""
+
+
+class RedirectRefused(CredentialRedirectRefused):
+    """A redirect localm did not follow: off HTTPS, or to a scheme other than
+    http or https. ``str()`` names the target, for the user."""

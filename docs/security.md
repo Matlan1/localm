@@ -496,8 +496,14 @@ runtime's password:
 | `any` | every redirect target; each send to another origin is logged at WARNING with both addresses |
 
 A redirect the setting does not allow is still followed, without the
-credential. If that target answers 401 or 403, the error names the redirect
+credential: the `Authorization`, `Proxy-Authorization`, `X-Localm-Token`,
+`X-Api-Key` and `Cookie` headers and any cookies or login the request carried
+are dropped. If that target answers 401 or 403, the error names the redirect
 target and the setting: use the final address, or change `credential_redirects`.
+
+Under every value, a redirect from `https` to anything else is refused (the
+reply would travel in cleartext), and so is a redirect to a scheme other than
+`http` or `https` (such as `file:` or `ftp:`). The error names the target.
 
 The coder's `--url` backend, remote coder jobs and peer routing never follow a
 redirect, whatever this setting says. A redirect there is an error that names
