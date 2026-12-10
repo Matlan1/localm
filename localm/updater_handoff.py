@@ -39,11 +39,13 @@ APPLIER = Path("localm") / "update_mechanism" / "applier.py"
 #: The purposes of the processes an update may end because they come back by themselves:
 #: an MCP server is started again by its client (``localm mcp``, and one the coder runs).
 COMES_BACK = frozenset({"mcp", "mcp server"})
-#: The purposes of the helpers a server starts for itself and starts again when it runs:
-#: its crash watchdog (started at every server start) and the coder's syntax checker
-#: (started on its first use). One whose parent is a server that restarts into the update
-#: ends with that server and comes back with it.
-SERVER_OWNED = frozenset({"crash watchdog", "python syntax checker"})
+#: The purposes of the helpers a server starts and starts again when it needs them: its
+#: crash watchdog (at every server start), the coder's syntax checker, and the media
+#: runtimes it launches for a generation (a KoboldCpp with its exit watcher, a ComfyUI).
+#: One whose parent is a server that restarts into the update ends with that server; the
+#: restarted server starts it again, a generation running in it excepted.
+SERVER_OWNED = frozenset({"crash watchdog", "python syntax checker", "koboldcpp",
+                          "koboldcpp watcher", "comfyui"})
 
 
 @dataclass
@@ -454,7 +456,7 @@ def describe(processes: list) -> str:
     """The processes an update ends or restarts, for the user."""
     return ", ".join(f"{p['purpose']} (pid {p['pid']})"
                      + (", restarts" if p.get("restarts") else
-                        ", ends and starts again with its server" if p.get("owned") else "")
+                        ", ends with its server, which starts it again" if p.get("owned") else "")
                      for p in processes)
 
 

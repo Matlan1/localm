@@ -573,8 +573,9 @@ def _install_with_applier(asset_id, signature, *, yes: bool, target_version=None
             named = updater_handoff.describe(prepared.processes)
             console.print(f"[yellow]The update restarts or ends these processes of "
                           f"localm:[/yellow] {escape(named)}. A server restarts into the new "
-                          "version by itself, and so does its crash watchdog; a chat or a "
-                          "command ends; an MCP server is started again by its client.")
+                          "version by itself, and its helpers end with it and start again "
+                          "(crash watchdog, KoboldCpp, ComfyUI); a chat or a command ends; "
+                          "an MCP server is started again by its client.")
             lost = prepared.lost()
             if yes and lost:
                 console.print("[red]Not installed:[/red] --yes restarts the servers, ends the "

@@ -1814,18 +1814,19 @@ def test_other_processes_name_the_process_that_started_each(monkeypatch):
     assert found["crash watchdog"]["parent"] == "10-a"
 
 
-def test_a_server_helper_counts_with_its_server_only_while_the_server_restarts():
+@pytest.mark.parametrize("purpose", ["crash watchdog", "python syntax checker", "koboldcpp",
+                                     "koboldcpp watcher", "comfyui"])
+def test_a_server_helper_counts_with_its_server_only_while_the_server_restarts(purpose):
     from localm import updater_handoff
     server = {"key": "10-a", "pid": 10, "purpose": "server", "parent": None}
-    dog = {"key": "11-b", "pid": 11, "purpose": "crash watchdog", "parent": "10-a"}
-    checker = {"key": "12-c", "pid": 12, "purpose": "python syntax checker", "parent": "10-a"}
+    helper = {"key": "11-b", "pid": 11, "purpose": purpose, "parent": "10-a"}
     job = {"key": "13-d", "pid": 13, "purpose": "coder shell", "parent": "10-a"}
 
     def prepared(servers):
         return updater_handoff.Prepared(Path("."), "0" * 32, "1", "2", None, True, None, False,
-                                        None, processes=[server, dog, checker, job],
-                                        servers=servers)
+                                        None, processes=[server, helper, job], servers=servers)
 
     assert [p["purpose"] for p in prepared({"10-a": {}}).lost()] == ["coder shell"]
-    assert [p["purpose"] for p in prepared({}).lost()] == [
-        "server", "crash watchdog", "python syntax checker", "coder shell"]
+    assert [p["purpose"] for p in prepared({}).lost()] == ["server", purpose, "coder shell"]
+    assert "ends with its server" in updater_handoff.describe(
+        [{**helper, "owned": True}])

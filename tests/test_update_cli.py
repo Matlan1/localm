@@ -210,23 +210,32 @@ def _update_with(monkeypatch, processes, *args, **invoke):
     _newer(monkeypatch)
     monkeypatch.setenv(_update_parent.WORK, "1")
     handed = {}
-    monkeypatch.setattr(
-        updater_handoff, "prepare",
-        lambda aid, **kw: updater_handoff.Prepared(
+
+    def prepare(aid, **kw):
+        prepared = updater_handoff.Prepared(
             Path("."), "0" * 32, "0.1.0", "0.2.0", None, True, None, False, None,
             processes=[dict(p) for p in processes],
-            servers={"10-a": {"url": "http://127.0.0.1:1/v1", "token": None}}))
+            servers={"10-a": {"url": "http://127.0.0.1:1/v1", "token": None}})
+        for p in prepared.processes:
+            p["owned"] = prepared.owned(p)
+        return prepared
+
+    monkeypatch.setattr(updater_handoff, "prepare", prepare)
     monkeypatch.setattr(updater_handoff, "hand_off",
                         lambda prepared, **kw: handed.update(confirmed=kw["confirmed"]))
     r = CliRunner().invoke(main, ["update", *args], **invoke)
     return r, handed.get("confirmed")
 
 
-def test_yes_updates_a_running_server_with_its_crash_watchdog(monkeypatch):
+@pytest.mark.parametrize("purpose", ["crash watchdog", "koboldcpp", "koboldcpp watcher",
+                                     "comfyui"])
+def test_yes_updates_a_running_server_with_its_helpers(monkeypatch, purpose):
     from localm import _update_parent
-    r, confirmed = _update_with(monkeypatch, [_SERVER, _DOG], "--yes")
+    helper = {**_DOG, "purpose": purpose}
+    r, confirmed = _update_with(monkeypatch, [_SERVER, helper], "--yes")
     assert r.exit_code == _update_parent.HANDED_OFF, r.output
     assert confirmed == ["10-a", "11-b"]
+    assert "ends with its server" in " ".join(r.output.split())
 
 
 def test_yes_still_refuses_a_process_that_is_not_part_of_a_server(monkeypatch):
@@ -237,11 +246,21 @@ def test_yes_still_refuses_a_process_that_is_not_part_of_a_server(monkeypatch):
     assert "chat (pid 12)" in refusal and "crash watchdog" not in refusal
 
 
+@pytest.mark.parametrize("purpose", ["crash watchdog", "comfyui"])
 @pytest.mark.parametrize("parent", [None, "99-z"])
-def test_yes_still_refuses_a_watchdog_that_belongs_to_no_restarting_server(monkeypatch, parent):
-    r, confirmed = _update_with(monkeypatch, [_SERVER, {**_DOG, "parent": parent}], "--yes")
+def test_yes_still_refuses_a_helper_that_belongs_to_no_restarting_server(
+        monkeypatch, purpose, parent):
+    r, confirmed = _update_with(
+        monkeypatch, [_SERVER, {**_DOG, "purpose": purpose, "parent": parent}], "--yes")
     assert r.exit_code == 1 and confirmed is None
-    assert "crash watchdog (pid 11)" in " ".join(r.output.split()).split("Not installed")[1]
+    assert f"{purpose} (pid 11)" in " ".join(r.output.split()).split("Not installed")[1]
+
+
+def test_yes_still_refuses_a_coder_background_job_of_a_server(monkeypatch):
+    r, confirmed = _update_with(
+        monkeypatch, [_SERVER, {**_DOG, "purpose": "coder shell"}], "--yes")
+    assert r.exit_code == 1 and confirmed is None
+    assert "coder shell (pid 11)" in " ".join(r.output.split()).split("Not installed")[1]
 
 
 def test_agreeing_updates_a_running_server_with_its_crash_watchdog(monkeypatch):
