@@ -546,10 +546,12 @@ class GgufWorker(VramSizingMixin):
                        "checked at each request instead")
 
     def _observe_budget(self) -> None:
-        """Read the video memory budget and this process's shared GPU memory
-        into the budget tracker: as its new base when the live context changed
-        since the last reading, else as a later reading. Logs at INFO when a
-        budget drop pushed memory out of VRAM. Never raises."""
+        """Read the video memory budget and this process's video memory in
+        shared system memory (``llama._paged_gpu_bytes``, without pinned host
+        memory; None when it cannot be measured) into the budget tracker: as
+        its new base when the live context changed since the last reading,
+        else as a later reading. Logs at INFO when a budget drop pushed memory
+        out of VRAM. Never raises."""
         tracker = getattr(self, "_budget_tracker", None)
         llm = self._llm
         if tracker is None or llm is None:
@@ -557,8 +559,9 @@ class GgufWorker(VramSizingMixin):
         from localm.debuglog import logger as _dbg
         try:
             from localm.gpu_usage import process_vram_budget
-            from localm.inference.backends.llamacpp.llama import _shared_gpu_bytes
-            reading, shared = process_vram_budget(), _shared_gpu_bytes()
+            from localm.inference.backends.llamacpp.llama import _paged_gpu_bytes
+            reading, paged = process_vram_budget(), _paged_gpu_bytes()
+            shared = paged.paged if paged is not None else None
         except Exception as exc:
             _dbg.debug("gguf worker: video memory reading failed (%s)", type(exc).__name__)
             return

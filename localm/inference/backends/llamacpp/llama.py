@@ -1336,16 +1336,16 @@ class _GrammarSampler:
             api.llama_sampler_free(self.grammar)
 
 
-def _shared_gpu_bytes() -> Optional[int]:
-    """This process's shared GPU memory in bytes
-    (``gpu_usage.process_gpu_memory``), or None on platforms other than
-    Windows and when it cannot be read."""
+def _paged_gpu_bytes():
+    """This process's video memory in shared system memory, without pinned
+    host memory (``gpu_usage.process_paged_vram``, a ``PagedVram`` whose
+    ``paged`` is None with the reason in ``why`` when it cannot be read), or
+    None on platforms other than Windows."""
     import sys
     if sys.platform != "win32":
         return None
-    from localm.gpu_usage import process_gpu_memory
-    reading = process_gpu_memory()
-    return reading[1] if reading else None
+    from localm.gpu_usage import process_paged_vram
+    return process_paged_vram()
 
 
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
@@ -4007,21 +4007,21 @@ class LlamaCpp:
         return t
 
     def _note_residency(self) -> None:
-        """On Windows, log at INFO when the WDDM counters show this process
-        holding at least ``_RESIDENCY_SHARED_MIN`` bytes and
-        ``_RESIDENCY_SHARED_RATIO`` of its dedicated VRAM in shared system
-        memory, once per spell: the next line follows only after a reading
-        under that threshold, which is logged at INFO too. The line names this
-        process's own video memory budget (``gpu_usage.process_vram_budget``) as
-        the cause when its dedicated plus shared GPU memory is over that budget,
-        else other programs' VRAM use.
+        """On Windows, log at INFO when this process holds at least
+        ``_RESIDENCY_SHARED_MIN`` bytes and ``_RESIDENCY_SHARED_RATIO`` of its
+        dedicated VRAM of video memory in shared system memory
+        (``gpu_usage.process_paged_vram``, which leaves pinned host memory
+        out), once per spell: the next line follows only after a reading under
+        that threshold, which is logged at INFO too. The line names this
+        process's own video memory budget as the cause when its DXGI usage is
+        over that budget, else other programs' VRAM use.
 
         Reads at most once per ``_RESIDENCY_RECHECK_S`` seconds, and at the
         first call after a load or a context recreate. Does nothing on other
         platforms, for an instance ``__init__`` did not build, while
         ``_decode_judged`` is False, or while the KV cache is in system RAM.
-        The first unavailable reading is logged here at DEBUG
-        (``gpu_usage.process_gpu_memory`` logs each failed query itself).
+        The first reading that cannot be taken is logged at INFO with the
+        reason; such a reading reports nothing.
         Never raises. Caller holds ``_gen_lock``."""
         import sys
         if (sys.platform != "win32" or not self._residency_watch or not self._decode_judged
@@ -4033,23 +4033,22 @@ class LlamaCpp:
         self._residency_check_after = now + self._RESIDENCY_RECHECK_S
         from localm import gpu_usage
         from localm.debuglog import logger
-        reading = gpu_usage.process_gpu_memory()
-        if reading is None:
+        reading = gpu_usage.process_paged_vram()
+        if reading.paged is None:
             if not self._residency_unavailable_said:
                 self._residency_unavailable_said = True
-                logger.debug("gguf context: the GPU Process Memory counters are "
-                             "unavailable, residency is not checked")
+                logger.info("gguf model: whether Windows holds this model's GPU memory in "
+                            "shared system memory is not checked: %s", reading.why)
             return
-        dedicated, shared = reading
+        dedicated, shared = reading.dedicated, reading.paged
         over = (shared >= self._RESIDENCY_SHARED_MIN
                 and shared >= self._RESIDENCY_SHARED_RATIO * dedicated)
         if over and not self._residency_reported:
             self._residency_reported = True
-            budget = gpu_usage.process_vram_budget()
-            if budget is not None and dedicated + shared > budget[0]:
+            if reading.usage > reading.budget:
                 cause = (". This model needs more than the %.2f GB of VRAM Windows lets "
                          "this process keep resident; a shorter conversation or a lower "
-                         "n_ctx_max keeps it in VRAM" % (budget[0] / 1024 ** 3))
+                         "n_ctx_max keeps it in VRAM" % (reading.budget / 1024 ** 3))
             else:
                 cause = " until other programs release VRAM and Windows moves it back"
             logger.info("gguf model: Windows holds %.2f GB of this model's GPU memory in "
@@ -4303,9 +4302,12 @@ class LlamaCpp:
             cp.n_seq_max = self.n_parallel
             cp.kv_unified = True
 
-    # Growth of this process's shared GPU memory over a context rebuild past
-    # which the new context counts as having pushed memory out of VRAM.
+    # Growth of this process's video memory in shared system memory
+    # (_paged_gpu_bytes) over a context rebuild past which the new context
+    # counts as having pushed memory out of VRAM.
     _KV_SPILL_BYTES = 512 * 1024 ** 2
+    # Set once an unmeasurable spill check was logged (_spill_moved).
+    _spill_unmeasured_said = False
 
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
@@ -4314,7 +4316,8 @@ class LlamaCpp:
         recreate.
 
         With *offload_kqv* on Windows, a new context after which this
-        process's shared GPU memory (:func:`_shared_gpu_bytes`) is more than
+        process's video memory in shared system memory
+        (:func:`_paged_gpu_bytes`, :meth:`_spill_moved`) is more than
         ``_KV_SPILL_BYTES`` above its reading before the old context was freed
         is logged at WARNING: Windows moved part of the model's memory to
         system RAM, and replies run slower. The bytes moved are kept as
@@ -4327,10 +4330,10 @@ class LlamaCpp:
         if not model:
             raise RuntimeError("Model not loaded")
         self._consume_decode_refresh()
-        before = _shared_gpu_bytes() if offload_kqv else None
+        before = _paged_gpu_bytes() if offload_kqv else None
         self._new_slots_context(model, target, offload_kqv)
-        after = _shared_gpu_bytes() if before is not None else None
-        moved = after - before if after is not None and before is not None else 0
+        after = _paged_gpu_bytes() if before is not None else None
+        moved = self._spill_moved(target, before, after)
         if moved > self._KV_SPILL_BYTES:
             from localm.gpu_usage import process_vram_budget
             self.memory_pushed_out = max(self.memory_pushed_out, moved)
@@ -4344,6 +4347,33 @@ class LlamaCpp:
                          moved // 1024 ** 2)
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
+
+    def _spill_moved(self, target: int, before, after) -> int:
+        """Bytes the creation of the *target*-cell context moved to shared
+        system memory: *after* less *before* (``gpu_usage.PagedVram``
+        readings, or None when none was taken) when both were measured, else
+        0. A creation that could not be checked is logged at INFO: the first
+        one whose readings were both unmeasurable (``_spill_unmeasured_said``,
+        with the reason), and every one where only one of the two readings
+        was measured."""
+        if before is None or after is None:
+            return 0
+        if before.paged is not None and after.paged is not None:
+            return after.paged - before.paged
+        from localm.debuglog import logger as _dbg
+        if before.paged is None and after.paged is None:
+            if not self._spill_unmeasured_said:
+                self._spill_unmeasured_said = True
+                _dbg.info("gguf slots: a new context is not checked for memory Windows "
+                          "moves out of VRAM: %s", before.why)
+            return 0
+        _dbg.info("gguf slots: the %d-token context is not checked for memory Windows "
+                  "moved out of VRAM: %s", target,
+                  ("the reading before it was measured and the one after was not (%s)"
+                   % after.why) if after.paged is None else
+                  ("the reading before it was not measured (%s) and the one after was"
+                   % before.why))
+        return 0
 
     def _main_context_params(self, target: int, offload_kqv: bool):
         """The ``llama_context_params`` of the main context of *target* cells:

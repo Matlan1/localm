@@ -90,8 +90,8 @@ def _worker_with(monkeypatch, readings):
     monkeypatch.setattr("sys.platform", "win32")
     monkeypatch.setattr(gpu_usage, "process_vram_budget",
                         lambda: (readings["budget"], readings["usage"]))
-    monkeypatch.setattr("localm.inference.backends.llamacpp.llama._shared_gpu_bytes",
-                        lambda: readings["shared"])
+    monkeypatch.setattr("localm.inference.backends.llamacpp.llama._paged_gpu_bytes",
+                        lambda: gpu_usage.PagedVram(readings["shared"], 0, 0, 0, ""))
     monkeypatch.setattr(gpu_usage.BudgetWatch, "start", lambda self: False)
     w = object.__new__(_worker.GgufWorker)
     w._llm = _Llm()
@@ -117,6 +117,13 @@ class TestTheWorker:
         assert live["evicted"] == 2 * GIB and live["evicted_by"] == "budget_drop"
         assert live["budget_dropped"] is True and live["budget_short"] is True
         assert w._llm.pushed_out_events == 0 and w.vram_margin is None
+
+    def test_an_unmeasurable_paged_reading_counts_nothing_as_pushed_out(self, monkeypatch):
+        r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
+        w = _worker_with(monkeypatch, r)
+        r.update(budget=10 * GIB, usage=10 * GIB, shared=None)
+        w._observe_budget()
+        assert w.live_context["evicted"] == 0 and w._budget_tracker.shared == 1 * GIB
 
     def test_the_drop_lasts_until_windows_moved_the_model_back(self, monkeypatch):
         r = {"budget": 14 * GIB, "usage": 12 * GIB, "shared": 1 * GIB}
