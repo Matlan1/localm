@@ -661,12 +661,12 @@ def test_the_template_lint_runs_in_linear_time_on_crafted_input(unit):
     from localm.model_manager.template_lint import LINT_MAX_CHARS
     small = unit * (LINT_MAX_CHARS // 8 // len(unit))
     large = unit * (LINT_MAX_CHARS // len(unit))
+    cpu_small = _cpu_seconds(lint_chat_template, small, "t")
+    assert cpu_small < 2.0, f"{cpu_small:.1f} s of CPU for {len(small)} characters"
     steps_small = _line_steps(lint_chat_template, small, "t")
     steps_large = _line_steps(lint_chat_template, large, "t")
     assert steps_large <= 12 * max(steps_small, 1), (
         f"interpreted steps grew {steps_large / max(steps_small, 1):.1f}x for 8x the input")
-    cpu_small = _cpu_seconds(lint_chat_template, small, "t")
-    assert cpu_small < 2.0, f"{cpu_small:.1f} s of CPU for {len(small)} characters"
     cpu_large = _cpu_seconds(lint_chat_template, large, "t")
     assert cpu_large <= 24 * max(cpu_small, 0.05), (
         f"CPU time grew {cpu_large / max(cpu_small, 0.05):.1f}x for 8x the input")
@@ -748,9 +748,11 @@ def test_an_unreadable_record_is_shown_for_that_model_and_the_list_still_loads(t
     model_scan.scan_registered()
 
     def _break(reg):
-        reg["u"][model_scan.INTEGRITY_KEY] = {"scanner": model_scan.SCANNER_VERSION,
-                                              "verdict": "findings", "findings": "not a list"}
+        reg["u"][model_scan.INTEGRITY_KEY]["verdict"] = "findings"
+        reg["u"][model_scan.INTEGRITY_KEY]["findings"] = "not a list"
     update_registry(_break)
+    from localm.config import load_registry
+    assert model_scan.integrity_state(load_registry()["u"])[0] == model_scan.STATE_UNREADABLE
     rows = _gui_rows()
     assert rows["u"]["integrity"] == {"state": "unreadable"}
     assert rows["ok"]["integrity"]["state"] == "fresh"
