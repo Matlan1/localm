@@ -2320,6 +2320,25 @@ def _wait_until(pred, timeout=10.0) -> bool:
 
 
 class TestRunCoderTaskInProcess:
+    @pytest.mark.parametrize("coder_shell", [False, True])
+    def test_a_projects_toolchain_runs_only_with_coder_shell(self, coder_env, tmp_path,
+                                                            monkeypatch, coder_shell):
+        from localm.plugins.coder import toolchains
+        project = _project(tmp_path)
+        (project / ".localcoder").mkdir()
+        (project / ".localcoder" / "config.toml").write_text(
+            f'[toolchains]\npython = "{Path(sys.executable).as_posix()}"\n',
+            encoding="utf-8")
+        monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted",
+                            lambda cwd: True)
+        ran = []
+        monkeypatch.setattr(toolchains, "probe_version",
+                            lambda name, path: ran.append(path) or "3.12.1")
+        server, _ = _coder_server(_scripted_engine_factory(["done"]),
+                                  coder_shell=coder_shell)
+        _run_task(server, project)
+        assert (ran != []) is coder_shell
+
     def test_tool_is_listed_when_the_coder_plugin_is_active(self, coder_env):
         server, _ = _coder_server(_scripted_engine_factory(["done"]))
         names = {t["name"] for t in _req(server, "tools/list")["result"]["tools"]}
