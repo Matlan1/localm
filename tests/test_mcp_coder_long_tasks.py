@@ -235,20 +235,10 @@ print("captured child read", captured.stdout.strip(), flush=True)
 
 
 def test_a_child_process_starts_while_the_server_waits_for_input():
-    import subprocess
-    import sys
-    proc = subprocess.Popen([sys.executable, "-c", _CHILD_WHILE_READING],
-                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
-    try:
-        out = proc.stdout.readline()
-        assert "child started" in out, proc.stderr.read() if proc.poll() is not None else out
-        captured = proc.stdout.readline()
-        assert captured.strip() == "captured child read ''", (
-            captured, proc.stderr.read() if proc.poll() is not None else "")
-    finally:
-        proc.stdin.close()
-        proc.wait(30)
+    lines = _lines_within(_CHILD_WHILE_READING, 2, 60)
+    assert len(lines) >= 1 and "child started" in lines[0], (
+        "a child process did not start while the server waited for input", lines)
+    assert len(lines) >= 2 and lines[1].strip() == "captured child read ''", lines
 
 
 def test_start_coder_task_returns_before_the_model_is_loaded(tmp_path, monkeypatch,
@@ -381,18 +371,40 @@ print(sys.stdin.isatty(), os.isatty(0), repr(sys.stdin.read()), src is not sys.s
 """
 
 
-def test_the_server_stdin_is_an_empty_input_that_is_not_a_terminal():
+def _lines_within(script: str, count: int, seconds: float) -> list:
+    """The first *count* stdout lines of a Python child running *script* with
+    its stdin a pipe this process keeps open, read for up to *seconds*. The
+    child and its own children are then killed."""
     import subprocess
     import sys
-    proc = subprocess.Popen([sys.executable, "-c", _STDIN_AFTER],
+
+    import psutil
+    proc = subprocess.Popen([sys.executable, "-c", script],
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
+    lines: list = []
+    reader = threading.Thread(target=lambda: lines.extend(proc.stdout.readlines()),
+                              daemon=True)
+    reader.start()
     try:
-        out = proc.stdout.readline()
+        deadline = time.monotonic() + seconds
+        while len(lines) < count and time.monotonic() < deadline and reader.is_alive():
+            time.sleep(0.1)
+        return list(lines[:count])
     finally:
+        try:
+            for child in psutil.Process(proc.pid).children(recursive=True):
+                child.kill()
+        except psutil.NoSuchProcess:
+            pass
         proc.stdin.close()
+        proc.kill()
         proc.wait(30)
-    assert out.split() == ["False", "False", "''", "True"], (out, proc.stderr.read())
+
+
+def test_the_server_stdin_is_an_empty_input_that_is_not_a_terminal():
+    lines = _lines_within(_STDIN_AFTER, 1, 60)
+    assert lines and lines[0].split() == ["False", "False", "''", "True"], lines
 
 
 def test_a_stdin_that_is_not_fd_0_is_left_alone(monkeypatch):
