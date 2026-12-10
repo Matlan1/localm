@@ -1576,7 +1576,8 @@ def scan_cmd(target, deep, sanitize, chat_template_file, drop_chat_template, kee
         results.append((name, path, report, record))
         if not as_json:
             model_scan.print_report(name, record, report=report, verbose=verbose,
-                                    is_gguf=not Path(path).is_dir())
+                                    is_gguf=not Path(path).is_dir(),
+                                    can_keep=path_only is None)
 
     if path_only is not None:
         if not model_scan.scannable(path_only):

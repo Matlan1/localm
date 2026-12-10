@@ -152,17 +152,26 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # module-level singleton in model_manager/_shared.py, imported by value
         # into pull.py at load time). redirect_stdout catches it regardless of
         # which Console instance is in play.
+        keep_anyway = args.get("keep_anyway") is True
         with _quiet_stdout(), progress_listener(report_progress):
             try:
-                ok = _pull(spec, name=name)
+                ok = (_pull(spec, name=name, keep_anyway=True) if keep_anyway
+                      else _pull(spec, name=name))
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
             return _text_result(f"pull failed for {spec!r} - see server stderr for detail",
                                  is_error=True)
 
+        from localm.model_manager.model_scan import load_check
+        refusal, note = load_check(name, keep_anyway=keep_anyway)
+        if refusal is not None:
+            return _text_result(f"pulled and registered as {name!r} but NOT loaded: {refusal}",
+                                 is_error=True)
+        suffix = f" ({note})" if note else ""
+
         if not args.get("load", True):
-            return _text_result(f"pulled and registered as {name!r} (not loaded)")
+            return _text_result(f"pulled and registered as {name!r} (not loaded){suffix}")
 
         try:
             # Output printed while loading goes to stderr, not to the JSON-RPC
@@ -175,7 +184,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result(
                 f"pulled and registered as {name!r}, but loading it failed: {e}",
                 is_error=True)
-        msg = f"pulled, registered, and loaded {name!r} - ready to use"
+        msg = f"pulled, registered, and loaded {name!r} - ready to use{suffix}"
         # gpu_placement is None whenever the backend cannot report per-layer
         # placement for this engine - never fabricate a degraded warning without
         # evidence a load actually happened. When it IS known and partial/zero,
@@ -338,7 +347,9 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 "that an already-registered model came from, or one on the short "
                 "built-in list; any other repo is refused until it is pulled once on "
                 "the host with 'localm pull'. Use list_model_files to pick the "
-                "file/quant."
+                "file/quant. The download is scanned for hidden data and a poisoned "
+                "chat template; a model with findings is registered but not loaded "
+                "unless keep_anyway is true, and the result names the findings."
             ),
             "inputSchema": {
                 "type": "object",
@@ -349,6 +360,11 @@ def build(engines: EngineCache) -> dict[str, dict]:
                     "name": {"type": "string", "description": "Registry name to give this model"},
                     "load": {"type": "boolean",
                              "description": "Load it into the engine after pulling (default true)"},
+                    "keep_anyway": {"type": "boolean",
+                                    "description": "Keep and load the model as it is even when "
+                                                   "the integrity scan finds a problem; the "
+                                                   "findings are recorded as acknowledged until "
+                                                   "the file changes (default false)"},
                 },
                 "required": ["repo", "name"],
             },

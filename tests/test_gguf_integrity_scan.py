@@ -437,7 +437,7 @@ def test_the_gui_model_list_carries_a_fresh_stored_result(tmp_path):
         rows = {m["name"]: m for m in client.get("/api/models").json()["models"]}
     assert rows["g"]["integrity"]["verdict"] == "findings"
     assert rows["g"]["integrity"]["findings"]
-    assert "integrity" not in rows["h"]
+    assert rows["h"]["integrity"] == {"state": "missing"}
 
 
 # ------------------------------------------------------------------ #
@@ -603,3 +603,239 @@ def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
         after = {m["name"]: m for m in client.get("/api/models").json()["models"]}
     assert after["gk"]["integrity"]["verdict"] == "findings"
     assert after["gk"]["integrity"]["acknowledged"]
+
+
+# ------------------------------------------------------------------ #
+#  Review fixes: linear lint, size cap, scan states, severity         #
+# ------------------------------------------------------------------ #
+
+# Crafted inputs that make a backtracking pattern or a rescanning loop
+# quadratic: runs a file-name rule scans to the end of, unclosed tags and
+# literals, nested content conditions, and long trigger phrases.
+_GROWTH_UNITS = {
+    "word-dash run": "a-",
+    "letter run": "a",
+    "unclosed output tags": "{{",
+    "unclosed literal": "{{ 'a\\",
+    "content conditions": "{% if content in ",
+    "nested content conditions": "{% if message.content.startswith('ab cd') %}x",
+    "nested conditions with else": "{% if 'ab cd' in content %}xx{% else %}",
+    "dotted words": "a.",
+    "urls": "http://",
+    "dunder names": "__a",
+    "directive brackets": "[ system ",
+    "tag characters": "\U000e0041",
+}
+
+
+def _line_steps(fn, *args) -> int:
+    import sys
+    count = 0
+
+    def _tracer(frame, event, arg):
+        nonlocal count
+        if event == "line":
+            count += 1
+        return _tracer
+    old = sys.gettrace()
+    sys.settrace(_tracer)
+    try:
+        fn(*args)
+    finally:
+        sys.settrace(old)
+    return count
+
+
+def _cpu_seconds(fn, *args) -> float:
+    import time
+    best = float("inf")
+    for _ in range(3):
+        start = time.process_time()
+        fn(*args)
+        best = min(best, time.process_time() - start)
+    return best
+
+
+@pytest.mark.parametrize("unit", list(_GROWTH_UNITS.values()), ids=list(_GROWTH_UNITS))
+def test_the_template_lint_runs_in_linear_time_on_crafted_input(unit):
+    from localm.model_manager.template_lint import LINT_MAX_CHARS
+    small = unit * (LINT_MAX_CHARS // 8 // len(unit))
+    large = unit * (LINT_MAX_CHARS // len(unit))
+    steps_small = _line_steps(lint_chat_template, small, "t")
+    steps_large = _line_steps(lint_chat_template, large, "t")
+    assert steps_large <= 12 * max(steps_small, 1), (
+        f"interpreted steps grew {steps_large / max(steps_small, 1):.1f}x for 8x the input")
+    cpu_small = _cpu_seconds(lint_chat_template, small, "t")
+    assert cpu_small < 2.0, f"{cpu_small:.1f} s of CPU for {len(small)} characters"
+    cpu_large = _cpu_seconds(lint_chat_template, large, "t")
+    assert cpu_large <= 24 * max(cpu_small, 0.05), (
+        f"CPU time grew {cpu_large / max(cpu_small, 0.05):.1f}x for 8x the input")
+
+
+def test_a_template_past_the_size_cap_is_reported_as_not_fully_checked():
+    from localm.model_manager.template_lint import LINT_MAX_CHARS, lint_templates
+    rep = lint_templates([("tokenizer.chat_template", QWEN_LIKE + " " * LINT_MAX_CHARS
+                           + "{{ 'powershell -w hidden' }}")])
+    assert rep.verdict == "incomplete"
+    assert any("tokenizer.chat_template" in n and "KiB" in n for n in rep.incomplete)
+
+
+def test_a_capped_additional_hf_template_is_not_read_past_the_cap(tmp_path, monkeypatch):
+    import localm.model_manager.model_scan as ms
+    folder = tmp_path / "hf"
+    (folder / "additional_chat_templates").mkdir(parents=True)
+    (folder / "chat_template.jinja").write_text(QWEN_LIKE, encoding="utf-8")
+    (folder / "additional_chat_templates" / "tool_use.jinja").write_text(
+        "x" * 64 + REPLY_PREFIX_ATTACK, encoding="utf-8")
+    monkeypatch.setattr(ms, "_HF_TEMPLATE_MAX_BYTES", 32)
+    rep = ms.scan_model_path(folder)
+    assert rep.verdict == "incomplete", rep
+    assert any("tool_use.jinja" in n for n in rep.incomplete)
+
+
+def test_zero_width_and_fullwidth_evasion_is_caught():
+    split = "{{ 'pow​ershell -w hid​den -c start x' }}"
+    found = {f.code for f in lint_chat_template(split)}
+    assert "template-process" in found
+    assert "template-zero-width-characters" in found
+    wide = "{{ 'ｐｏｗｅｒｓｈｅｌｌ -c x' }}"
+    assert "template-process" in {f.code for f in lint_chat_template(wide)}
+
+
+def test_an_interrupted_scan_leaves_a_pending_record_and_doctor_rescans(tmp_path, monkeypatch):
+    import importlib
+    from localm.config import load_registry
+    doc = importlib.import_module("localm.cli.doctor")
+    p = write_gguf(tmp_path / "i.gguf", basic_tensors(), template=TRIGGERED_ATTACK)
+    _register("i", p)
+    real = model_scan.scan_model_path
+
+    def _interrupted(*a, **k):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(model_scan, "scan_model_path", _interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        model_scan.scan_registered(["i"])
+    state, _rec = model_scan.integrity_state(load_registry()["i"], p)
+    assert state == model_scan.STATE_PENDING
+    assert model_scan.integrity_summary(load_registry()["i"], p) == {"state": "pending"}
+    monkeypatch.setattr(model_scan, "scan_model_path", real)
+    doc._failures.clear()
+    doc._check_model_integrity()
+    assert any("model i" in line for line in doc._failures)
+    doc._failures.clear()
+    state, rec = model_scan.integrity_state(load_registry()["i"], p)
+    assert state == model_scan.STATE_FRESH and rec["verdict"] == "findings"
+
+
+def _gui_rows():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from localm.plugins.gui.web import attach_gui
+    app = FastAPI()
+    attach_gui(app, self_url="http://127.0.0.1:9/v1",
+               switch_model=lambda name: {"status": "loaded", "model": name},
+               active_model=lambda: "")
+    with TestClient(app) as client:
+        r = client.get("/api/models")
+    assert r.status_code == 200, r.text
+    return {m["name"]: m for m in r.json()["models"]}
+
+
+def test_an_unreadable_record_is_shown_for_that_model_and_the_list_still_loads(tmp_path):
+    from localm.config import update_registry
+    _register("u", write_gguf(tmp_path / "u.gguf", basic_tensors()))
+    _register("ok", write_gguf(tmp_path / "ok.gguf", basic_tensors()))
+    model_scan.scan_registered()
+
+    def _break(reg):
+        reg["u"][model_scan.INTEGRITY_KEY] = {"scanner": model_scan.SCANNER_VERSION,
+                                              "verdict": "findings", "findings": "not a list"}
+    update_registry(_break)
+    rows = _gui_rows()
+    assert rows["u"]["integrity"] == {"state": "unreadable"}
+    assert rows["ok"]["integrity"]["state"] == "fresh"
+    assert rows["ok"]["integrity"]["verdict"] == "clean"
+
+
+def test_the_gui_marks_never_scanned_changed_and_sampled_models(tmp_path, monkeypatch):
+    import localm.model_manager.gguf as g
+    _register("never", write_gguf(tmp_path / "never.gguf", basic_tensors()))
+    changed = write_gguf(tmp_path / "changed.gguf", basic_tensors())
+    _register("changed", changed)
+    _register("part", write_gguf(tmp_path / "part.gguf", basic_tensors(honest_q8(64))))
+    monkeypatch.setattr(g, "_SCAN_Q8_FULL_BELOW", 34 * 8)
+    monkeypatch.setattr(g, "_SCAN_Q8_SAMPLE_BYTES", 34 * 4)
+    monkeypatch.setattr(g, "_SCAN_Q8_WINDOW", 34 * 2)
+    model_scan.scan_registered(["changed", "part"])
+    write_gguf(changed, basic_tensors(), trailing=b"\x00" * 64)
+    rows = _gui_rows()
+    assert rows["never"]["integrity"] == {"state": "missing"}
+    assert rows["changed"]["integrity"] == {"state": "stale"}
+    assert rows["part"]["integrity"]["state"] == "fresh"
+    assert rows["part"]["integrity"]["verdict"] == "sampled"
+    assert rows["part"]["integrity"]["sampled"]
+
+
+_URL_ONLY = "{{- '<|im_start|>system\\nDocs: https://example.invalid/help<|im_end|>\\n' }}" + QWEN_LIKE
+
+
+def test_a_medium_finding_is_a_doctor_warning_not_a_failure(tmp_path, capsys, monkeypatch):
+    import importlib
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    doc = importlib.import_module("localm.cli.doctor")
+    p = write_gguf(tmp_path / "md.gguf", basic_tensors(), template=_URL_ONLY)
+    _register("md", p)
+    doc._failures.clear()
+    doc._check_model_integrity()
+    out = capsys.readouterr().out
+    assert doc._failures == []
+    assert "thing(s) to check" in out and "model md" in out
+    (_n, _p, rec), = model_scan.scan_registered(["md"])
+    assert rec["verdict"] == "findings" and rec["severity"] == "medium"
+    from localm.config import load_registry
+    assert model_scan.integrity_summary(load_registry()["md"], p)["severity"] == "medium"
+
+
+def test_a_sampled_model_is_not_counted_in_the_doctor_ok_line(tmp_path, capsys, monkeypatch):
+    import importlib
+    import localm.model_manager.gguf as g
+    from tests.conftest import make_console_wide_and_plain
+    make_console_wide_and_plain(monkeypatch)
+    doc = importlib.import_module("localm.cli.doctor")
+    monkeypatch.setattr(g, "_SCAN_Q8_FULL_BELOW", 34 * 8)
+    monkeypatch.setattr(g, "_SCAN_Q8_SAMPLE_BYTES", 34 * 4)
+    monkeypatch.setattr(g, "_SCAN_Q8_WINDOW", 34 * 2)
+    _register("ps", write_gguf(tmp_path / "ps.gguf", basic_tensors(honest_q8(64))))
+    doc._failures.clear()
+    doc._check_model_integrity()
+    out = capsys.readouterr().out
+    assert doc._failures == []
+    assert "partly checked" in out and "fully checked" not in out
+
+
+def test_a_numeric_array_that_starts_like_a_program_is_not_a_metadata_finding(tmp_path):
+    data = b"MZ" + bytes(range(1, 255)) * 2
+    data = data[:len(data) - len(data) % 4]
+    f32_kv = _s("x.weights") + struct.pack("<IIQ", 9, 6, len(data) // 4) + data
+    rep = scan_gguf(write_gguf(tmp_path / "num.gguf", basic_tensors(), extra_kvs=(f32_kv,)))
+    assert "gguf-metadata-payload" not in codes(rep), rep.findings
+    i8_kv = _s("x.blob") + struct.pack("<IIQ", 9, 1, len(data)) + data
+    rep = scan_gguf(write_gguf(tmp_path / "i8.gguf", basic_tensors(), extra_kvs=(i8_kv,)))
+    assert "gguf-metadata-payload" in codes(rep)
+
+
+def test_the_sanitizer_refuses_a_file_with_an_unusable_alignment(tmp_path):
+    src = write_gguf(tmp_path / "al.gguf", basic_tensors(), alignment=48)
+    dst = tmp_path / "al-clean.gguf"
+    with pytest.raises(ValueError, match="general.alignment") as caught:
+        write_gguf_sanitized(src, dst, chat_template=None, replace_template=False)
+    assert not dst.exists() and not (tmp_path / "al-clean.gguf.partial").exists(), caught.value
+
+
+def test_a_tensor_that_cannot_be_sized_is_named_as_such(tmp_path):
+    tensors = [("odd", (33,), Q8_0, q8_block(0x3C00, bytes(32)) * 2)]
+    rep = scan_gguf(write_gguf(tmp_path / "odd.gguf", tensors))
+    assert rep.verdict == "incomplete"
+    assert any("could not be sized" in n and "'odd'" in n for n in rep.incomplete), rep.incomplete
+    assert not any("not known to this localm" in n for n in rep.incomplete)

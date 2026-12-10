@@ -1076,30 +1076,39 @@ const MOE_LABEL = { confirmed: "models.moe.confirmed", likely: "models.moe.likel
 const CAP_LABEL = { vision: "models.cap.vision" };
 const CAP_TITLE = { vision: "models.cap.visionTitle" };
 
-// The stored integrity-scan result of a model row (row.integrity, present only
-// while it matches the model's files): a red "unsafe file" button when the scan
-// found a problem (a click offers Keep anyway), an amber "kept as is" badge once
-// the user kept it, an amber "scan incomplete" badge when it could not check
-// everything, none otherwise. The title lists what was found.
+// A labelled integrity badge: a span with class *cls*, text *labelKey* and a
+// title of *lines* followed by the *hintKey* text.
+function integrityPill(cls, labelKey, lines, hintKey, vars) {
+  const pill = el("span", "job-state " + cls, t(labelKey));
+  pill.title = (lines.length ? lines.join("\n") + "\n\n" : "") + t(hintKey, vars);
+  return pill;
+}
+
+// The integrity-scan state of a model row (row.integrity, present for every
+// model the scan covers): a red "unsafe file" button for a high-severity
+// finding and an amber "check file" button for medium ones (a click offers
+// Keep anyway), amber "kept as is" once the user kept it, amber "scan
+// incomplete", "scan not finished" and "scan record unreadable", neutral "not
+// scanned" (never scanned, or changed since) and "partly checked" (part of the
+// data only sampled). A fully checked model with nothing found has no badge.
 function integrityBadgeFor(m) {
   const res = m.integrity;
-  if (!res || (res.verdict !== "findings" && res.verdict !== "incomplete")) return null;
-  const found = res.verdict === "findings";
-  const lines = found ? (res.findings || []) : (res.incomplete || []);
-  if (found && res.acknowledged) {
-    const kept = el("span", "job-state st-warn", t("models.integrity.kept"));
-    kept.title = lines.join("\n") + "\n\n" + t("models.integrity.keptHint",
-      { name: m.name, when: res.acknowledged });
-    return kept;
-  }
-  if (!found) {
-    const partial = el("span", "job-state st-warn", t("models.integrity.incomplete"));
-    partial.title = lines.join("\n") + "\n\n" + t("models.integrity.incompleteHint", { name: m.name });
-    return partial;
-  }
-  const badge = el("button", "job-state st-error", t("models.integrity.findings"));
+  if (!res) return null;
+  const vars = { name: m.name, when: res.acknowledged };
+  if (res.state === "missing") return integrityPill("st-unknown", "models.integrity.notScanned", [], "models.integrity.notScannedHint", vars);
+  if (res.state === "stale") return integrityPill("st-unknown", "models.integrity.notScanned", [], "models.integrity.staleHint", vars);
+  if (res.state === "pending") return integrityPill("st-warn", "models.integrity.pending", [], "models.integrity.pendingHint", vars);
+  if (res.state !== "fresh") return integrityPill("st-warn", "models.integrity.unreadable", [], "models.integrity.unreadableHint", vars);
+  if (res.verdict === "sampled") return integrityPill("st-unknown", "models.integrity.sampled", res.sampled || [], "models.integrity.sampledHint", vars);
+  if (res.verdict === "incomplete") return integrityPill("st-warn", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint", vars);
+  if (res.verdict !== "findings") return null;
+  const lines = res.findings || [];
+  if (res.acknowledged) return integrityPill("st-warn", "models.integrity.kept", lines, "models.integrity.keptHint", vars);
+  const high = res.severity !== "medium";
+  const badge = el("button", "job-state " + (high ? "st-error" : "st-warn"),
+    t(high ? "models.integrity.findings" : "models.integrity.check"));
   badge.type = "button";
-  badge.title = lines.join("\n") + "\n\n" + t("models.integrity.findingsHint", { name: m.name });
+  badge.title = lines.join("\n") + "\n\n" + t(high ? "models.integrity.findingsHint" : "models.integrity.checkHint", vars);
   badge.onclick = async () => {
     const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
       lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),

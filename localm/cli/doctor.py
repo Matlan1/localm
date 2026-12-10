@@ -927,11 +927,13 @@ def _check_installed_parts() -> None:
 def _check_model_integrity() -> None:
     """Scan every registered GGUF model and Hugging Face model folder for hidden
     data and a poisoned chat template (``model_scan.scan_registered``; a stored
-    result whose files are unchanged is reused). A model with a finding is a
-    failure line naming how to inspect it and how to keep it as it is; a model
-    whose findings the user acknowledged is an information line, never counted
-    as clean; a scan that could not check everything is a warning; models with
-    nothing found are summed up in one line."""
+    result whose files are unchanged is reused). A model with a high-severity
+    finding is a failure line naming how to inspect it and how to keep it as it
+    is; one with only medium findings is a warning; a model whose findings the
+    user acknowledged is an information line; a scan that could not check
+    everything is a warning; models whose data was partly sampled are summed up
+    in an information line, and only fully checked models with nothing found in
+    the OK line."""
     from rich.markup import escape
     try:
         from localm.model_manager import model_scan
@@ -940,7 +942,8 @@ def _check_model_integrity() -> None:
         console.print(f"  {_WARN_SYM}  could not scan the registered models for hidden data "
                       f"[dim]({escape(str(e))})[/dim]")
         return
-    ok = sampled = 0
+    ok = 0
+    sampled: list = []
     for names, _path, rec in rows:
         label = escape(", ".join(names))
         verdict = rec.get("verdict")
@@ -951,8 +954,12 @@ def _check_model_integrity() -> None:
                           f"{escape(names[0])} shows them)[/dim]")
         elif verdict == "findings":
             first = (rec.get("findings") or [{}])[0].get("message", "")
-            _line(_FAIL_SYM, f"model {label}: the integrity scan found "
-                             f"{rec.get('finding_count', 1)} problem(s): {escape(first)}")
+            if rec.get("severity") == "medium":
+                console.print(f"  {_WARN_SYM}  model {label}: the integrity scan found "
+                              f"{rec.get('finding_count', 1)} thing(s) to check: {escape(first)}")
+            else:
+                _line(_FAIL_SYM, f"model {label}: the integrity scan found "
+                                 f"{rec.get('finding_count', 1)} problem(s): {escape(first)}")
             console.print(f"       [dim]details and what to do: localm scan {escape(names[0])}; "
                           f"keep it as it is: localm scan {escape(names[0])} "
                           "--keep-anyway[/dim]")
@@ -960,15 +967,19 @@ def _check_model_integrity() -> None:
             why = "; ".join(rec.get("incomplete") or [])
             console.print(f"  {_WARN_SYM}  model {label}: the integrity scan could not check "
                           f"everything [dim]({escape(why)})[/dim]")
+        elif verdict == "sampled":
+            sampled.append(names[0])
         else:
             ok += 1
-            sampled += verdict == "sampled"
-    if rows and ok:
-        note = (f" [dim]({sampled} with part of the Q8_0 data sampled; localm scan --deep reads "
-                "it all)[/dim]" if sampled else "")
+    if ok:
         console.print(f"  {_OK_SYM}  model integrity: no hidden data or suspicious chat template "
-                      f"in {ok} model(s){note}")
-    elif not rows:
+                      f"in {ok} fully checked model(s)")
+    if sampled:
+        console.print(f"  {_HINT_SYM}  model integrity: {len(sampled)} model(s) partly checked, "
+                      "nothing found in what was read; part of their data was only sampled "
+                      f"[dim]({escape(', '.join(sampled))}; localm scan --deep reads it "
+                      "all)[/dim]")
+    if not rows:
         console.print(f"  {_HINT_SYM}  model integrity: no GGUF model or model folder is "
                       "registered")
 

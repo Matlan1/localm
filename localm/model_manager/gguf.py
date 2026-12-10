@@ -947,6 +947,8 @@ def gguf_chat_refusal(architecture: Optional[str],
 _GGUF_FIXED_TYPE_SIZES = {
     0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8,
 }
+_GGUF_TYPE_UINT8 = 0
+_GGUF_TYPE_INT8 = 1
 _GGUF_TYPE_UINT32 = 4
 _GGUF_TYPE_INT32 = 5
 _GGUF_TYPE_BOOL = 7
@@ -3472,9 +3474,10 @@ class GgufTensorInfo(NamedTuple):
 class GgufScanLayout(NamedTuple):
     """A GGUF header read for the integrity scan. ``kv_spans`` holds each KV
     entry's ``(key, start, end)`` file offsets; ``kv_values`` holds ``(key,
-    size, head)`` for every string value and every array of fixed-width
-    elements (other than the chat templates): the value's byte size and its
-    first 8 data bytes. ``alignment_ok`` is False when ``general.alignment`` is
+    size, head, raw)`` for every string value and every array of fixed-width
+    elements (other than the chat templates): the value's byte size, its first
+    8 data bytes, and whether it holds raw bytes (a string, or an array of u8 or
+    i8). ``alignment_ok`` is False when ``general.alignment`` is
     present but not a usable u32 power of two."""
     version: int
     alignment: int
@@ -3539,20 +3542,23 @@ def _gguf_scan_layout(f) -> GgufScanLayout:
         else:
             value_start = f.tell()
             head_at = None
+            raw = False
             if vtype == _GGUF_TYPE_STRING:
                 head_at = value_start + 8
+                raw = True
             elif vtype == _GGUF_TYPE_ARRAY:
                 (elem_type,) = struct.unpack("<I", f.read(4))
                 f.seek(value_start)
                 if elem_type != _GGUF_TYPE_STRING:
                     head_at = value_start + 12
+                    raw = elem_type in (_GGUF_TYPE_UINT8, _GGUF_TYPE_INT8)
             _gguf_skip_value_stream(f, vtype)
             if head_at is not None:
                 end = f.tell()
                 f.seek(head_at)
                 head = f.read(min(8, max(0, end - head_at)))
                 f.seek(end)
-                values.append((key, end - value_start, head))
+                values.append((key, end - value_start, head, raw))
         spans.append((key, start, f.tell()))
     tensors = []
     for _ in range(tensor_count):
@@ -3584,13 +3590,13 @@ _KV_LARGE_KEYS = frozenset({
 
 def gguf_suspicious_metadata(layout: GgufScanLayout) -> "dict[str, str]":
     """``{key: reason}`` for the metadata values of *layout* that look like an
-    embedded file: a value of at least ``_KV_MAGIC_MIN_BYTES`` that starts with
-    a file signature, or one larger than ``_KV_LARGE_BYTES`` under a key outside
+    embedded file: a raw-bytes value (a string, or an array of u8 or i8) of at
+    least ``_KV_MAGIC_MIN_BYTES`` that starts with a file signature, or one larger than ``_KV_LARGE_BYTES`` under a key outside
     ``_KV_LARGE_KEYS``."""
     out = {}
-    for key, size, head in layout.kv_values:
+    for key, size, head, raw in layout.kv_values:
         for magic, what in _KV_FILE_MAGIC:
-            if head.startswith(magic) and size >= _KV_MAGIC_MIN_BYTES:
+            if raw and head.startswith(magic) and size >= _KV_MAGIC_MIN_BYTES:
                 out[key] = f"starts like {what}"
                 break
         else:
@@ -3731,7 +3737,7 @@ def scan_gguf(path: Path, deep: bool = False):
 
     Returns a ``template_lint.ScanReport``. Never raises: a file that cannot be
     read or parsed gives a report whose ``incomplete`` says why."""
-    from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, lint_chat_template
+    from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, lint_into
 
     report = ScanReport(path=str(path))
     try:
@@ -3743,7 +3749,7 @@ def scan_gguf(path: Path, deep: bool = False):
                 report.incomplete.append(f"the GGUF header could not be parsed ({exc})")
                 return report
             for key, text in layout.templates:
-                report.findings.extend(lint_chat_template(text, key))
+                lint_into(report, text, key)
             report.checked.append(f"chat templates linted: {len(layout.templates)}")
             for key, why in gguf_suspicious_metadata(layout).items():
                 report.findings.append(Finding(
@@ -3783,11 +3789,18 @@ def _scan_gguf_data(f, layout: GgufScanLayout, file_size: int, deep: bool, repor
                 "gguf-unaligned-tensor", MEDIUM,
                 f"tensor {t.name!r} starts at an offset that is not a multiple of the "
                 f"alignment ({align}); llama.cpp refuses this file"))
-    if unknown:
-        names = sorted({str(t.ggml_type) for t in unknown})
+    unknown_types = sorted({str(t.ggml_type) for t in unknown
+                            if t.ggml_type not in GGML_TYPE_BLOCKS})
+    unsized = sorted(t.name for t in unknown if t.ggml_type in GGML_TYPE_BLOCKS)
+    if unknown_types:
         report.incomplete.append(
-            "tensor type(s) " + ", ".join(names) + " are not known to this localm, so the "
-            "true end of the tensor data could not be computed")
+            "tensor type(s) " + ", ".join(unknown_types) + " are not known to this localm, so "
+            "the true end of the tensor data could not be computed")
+    if unsized:
+        report.incomplete.append(
+            f"{len(unsized)} tensor(s) could not be sized (no dimensions, or a first dimension "
+            f"that is not a whole number of blocks), for example {unsized[0]!r}, so the true end "
+            "of the tensor data could not be computed")
     ordered = sorted(sized, key=lambda e: e[0].offset)
     if unknown:
         known_end = None
@@ -3913,8 +3926,8 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
     None, is written as ``tokenizer.chat_template``.
 
     The copy is written to ``<dst>.partial`` and renamed into place. Raises
-    ValueError when *src* cannot be parsed, holds a tensor type this localm does
-    not know, or *dst* exists, and OSError on an I/O failure."""
+    ValueError when *src* cannot be parsed, has an unusable ``general.alignment``,
+    holds a tensor this localm cannot size, or *dst* exists, and OSError on an I/O failure."""
     if dst.exists():
         raise ValueError(f"{dst.name} already exists")
     tmp = dst.with_name(dst.name + ".partial")
@@ -3923,12 +3936,18 @@ def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]"
             layout = _gguf_scan_layout(f)
         except (struct.error, UnicodeDecodeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{src.name} is not a readable GGUF file: {exc}") from exc
+        if not layout.alignment_ok:
+            raise ValueError(f"{src.name} has an unusable general.alignment, so where its "
+                             "tensor data starts is not known")
         sizes = []
         for t in layout.tensors:
             n = gguf_tensor_nbytes(t)
             if n is None:
-                raise ValueError(f"tensor {t.name!r} has type {t.ggml_type}, which this "
-                                 "localm cannot size")
+                why = (f"has type {t.ggml_type}, which this localm does not know"
+                       if t.ggml_type not in GGML_TYPE_BLOCKS else
+                       "could not be sized (no dimensions, or a first dimension that is not a "
+                       "whole number of blocks)")
+                raise ValueError(f"tensor {t.name!r} {why}")
             sizes.append(n)
         data_start = _align_up(layout.info_end, layout.alignment)
         file_size = os.fstat(f.fileno()).st_size

@@ -149,8 +149,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             packages: dict = {}
             # Names of the embedding-type rows that are rerankers.
             rerankers: set = set()
-            # The stored integrity-scan result per NAME, present only while the
-            # model's files still match it.
+            # The integrity-scan state per NAME (model_scan.integrity_summary),
+            # absent for a model the scan does not cover.
             integrity: dict = {}
             # The per-row resolve() has exactly one consumer, the resident-model
             # identity comparison below, so it is skipped entirely when neither an
@@ -175,18 +175,14 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 tool_use[_n] = _caps.model_tool_use_capability(_n, reg=registry)
                 if _m == "embedding" and _entry_is_reranker(_n, _e):
                     rerankers.add(_n)
-                rec = _model_scan.stored_result(_e, p)
-                if rec is not None:
-                    ack = _model_scan.acknowledgement(_e, p, rec)
-                    integrity[_n] = {
-                        "acknowledged": ack.get("at") if ack else None,
-                        "verdict": rec.get("verdict"),
-                        "findings": [f.get("message", "") for f in rec.get("findings") or []
-                                     if isinstance(f, dict)],
-                        "incomplete": list(rec.get("incomplete") or []),
-                        "sampled": list(rec.get("sampled") or []),
-                        "scanned_at": rec.get("scanned_at"),
-                    }
+                try:
+                    summary = _model_scan.integrity_summary(_e, p)
+                except Exception:  # noqa: BLE001 - one bad record must not fail the whole list.
+                    logger.warning("could not read the integrity record of %s", _n,
+                                   exc_info=True)
+                    summary = {"state": _model_scan.STATE_UNREADABLE}
+                if summary is not None:
+                    integrity[_n] = summary
                 if p.is_dir():
                     if _uses_transformers_classes(str(p)):
                         own_code_off.add(_n)
@@ -286,7 +282,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # Present only when the folder ships code that does not run.
             if name in own_code_off:
                 row_out["own_code_off"] = True
-            # Present only when a stored integrity scan matches the model's files.
+            # Present for every model the integrity scan covers.
             if name in integrity_results:
                 row_out["integrity"] = integrity_results[name]
             if context_lens.get(name) is not None:

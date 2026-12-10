@@ -19,12 +19,25 @@ from typing import Callable, Iterable, Optional
 
 from ..debuglog import logger
 from .gguf import _starts_with_gguf_magic, scan_gguf, split_gguf_parts
-from .template_lint import (SCANNER_VERSION, SEVERITY_HIGH, VERDICT_CLEAN, VERDICT_FINDINGS,
-                            VERDICT_INCOMPLETE, VERDICT_SAMPLED, Finding, ScanReport,
-                            lint_chat_template)
+from .template_lint import (SCANNER_VERSION, SEVERITY_HIGH, SEVERITY_MEDIUM, VERDICT_CLEAN,
+                            VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED, Finding,
+                            ScanReport, lint_into)
 
 INTEGRITY_KEY = "integrity"
 ACK_KEY = "integrity_ack"
+
+# The verdict of a record written before a scan starts; it stays when the scan
+# is interrupted.
+VERDICT_PENDING = "pending"
+_VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE, VERDICT_SAMPLED,
+                       VERDICT_PENDING})
+
+# States of a stored record (``integrity_state``).
+STATE_FRESH = "fresh"
+STATE_PENDING = "pending"
+STATE_STALE = "stale"
+STATE_MISSING = "missing"
+STATE_UNREADABLE = "unreadable"
 
 # Hugging Face folder files that can carry a chat template.
 _HF_TEMPLATE_FILES = ("tokenizer_config.json", "chat_template.jinja", "chat_template.json",
@@ -84,6 +97,11 @@ def _hf_templates(folder: Path, report: ScanReport) -> list[tuple[str, str]]:
                                 item["template"]))
     for p in sorted(folder.glob("additional_chat_templates/*.jinja")):
         try:
+            if p.stat().st_size > _HF_TEMPLATE_MAX_BYTES:
+                report.incomplete.append(f"additional_chat_templates/{p.name} is larger than "
+                                         f"{_HF_TEMPLATE_MAX_BYTES // (1024 * 1024)} MiB and "
+                                         "was not read")
+                continue
             out.append((f"additional_chat_templates/{p.name}", p.read_text(encoding="utf-8")))
         except (OSError, UnicodeDecodeError) as exc:
             report.incomplete.append(f"{p.name} could not be read ({exc})")
@@ -101,7 +119,7 @@ def scan_model_path(path: Path, deep: bool = False) -> ScanReport:
         if path.is_dir():
             templates = _hf_templates(path, report)
             for where, text in templates:
-                report.findings.extend(lint_chat_template(text, where))
+                lint_into(report, text, where)
             report.checked.append(f"chat templates linted: {len(templates)}")
             return report
         parts = _gguf_parts(path)
@@ -139,6 +157,7 @@ def result_record(report: ScanReport, stamp: Optional[list], deep: bool) -> dict
     return {
         "scanner": SCANNER_VERSION,
         "verdict": report.verdict,
+        "severity": report.severity,
         "deep": bool(deep),
         "stamp": stamp,
         "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -151,16 +170,87 @@ def result_record(report: ScanReport, stamp: Optional[list], deep: bool) -> dict
     }
 
 
-def stored_result(entry: Optional[dict], path: Optional[Path] = None) -> Optional[dict]:
-    """The integrity result stored on registry *entry* when it came from this
-    scanner version and, with *path* given, the model's files still have the
-    stamps it was computed from; else None."""
+def pending_record(stamp: Optional[list]) -> dict:
+    """The record stored on an entry while its scan runs."""
+    return {"scanner": SCANNER_VERSION, "verdict": VERDICT_PENDING, "severity": None,
+            "deep": False, "stamp": stamp,
+            "scanned_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "findings": [], "finding_count": 0, "codes": [], "incomplete": [], "sampled": []}
+
+
+def _str_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _record_valid(rec) -> bool:
+    """True when *rec* has the shape ``result_record`` writes."""
+    if not isinstance(rec, dict) or rec.get("verdict") not in _VERDICTS:
+        return False
+    findings = rec.get("findings")
+    if not isinstance(findings, list) or not all(
+            isinstance(f, dict) and isinstance(f.get("message"), str)
+            and isinstance(f.get("code"), str) for f in findings):
+        return False
+    stamp = rec.get("stamp")
+    return (_str_list(rec.get("incomplete")) and _str_list(rec.get("sampled"))
+            and _str_list(rec.get("codes")) and isinstance(rec.get("finding_count"), int)
+            and rec.get("severity") in (None, SEVERITY_HIGH, SEVERITY_MEDIUM)
+            and (stamp is None or isinstance(stamp, list)))
+
+
+def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
+    """``(state, record)`` of the integrity record on registry *entry*:
+    ``missing`` (none), ``unreadable`` (not the shape this localm writes),
+    ``stale`` (another scanner version, or with *path* given the files changed
+    since), ``pending`` (a scan started and did not finish), or ``fresh``.
+    *record* is the stored dict for every state but ``missing`` and
+    ``unreadable``. Never raises."""
     rec = entry.get(INTEGRITY_KEY) if isinstance(entry, dict) else None
-    if not isinstance(rec, dict) or rec.get("scanner") != SCANNER_VERSION:
-        return None
+    if rec is None:
+        return STATE_MISSING, None
+    if not isinstance(rec, dict):
+        return STATE_UNREADABLE, None
+    if rec.get("scanner") != SCANNER_VERSION:
+        return STATE_STALE, rec
+    if not _record_valid(rec):
+        return STATE_UNREADABLE, None
     if path is not None and (rec.get("stamp") is None or rec.get("stamp") != file_stamp(path)):
+        return STATE_STALE, rec
+    if rec.get("verdict") == VERDICT_PENDING:
+        return STATE_PENDING, rec
+    return STATE_FRESH, rec
+
+
+def integrity_summary(entry: Optional[dict], path: Path) -> Optional[dict]:
+    """What the model list shows for the registry *entry* of the model at
+    *path*: ``{"state": ...}`` from ``integrity_state``, plus for a fresh record
+    its ``verdict``, ``severity``, finding messages, ``incomplete`` and
+    ``sampled`` notes, ``scanned_at`` and ``acknowledged`` (when the user kept
+    it, else None). None for a model the scan does not cover that has no
+    record."""
+    state, rec = integrity_state(entry, path)
+    if state in (STATE_MISSING, STATE_STALE) and not scannable(path):
         return None
-    return rec
+    out: dict = {"state": state}
+    if state == STATE_FRESH and rec is not None:
+        ack = acknowledgement(entry, path, rec)
+        out.update({
+            "verdict": rec["verdict"],
+            "severity": rec.get("severity"),
+            "findings": [f["message"] for f in rec["findings"]],
+            "incomplete": list(rec["incomplete"]),
+            "sampled": list(rec["sampled"]),
+            "scanned_at": rec.get("scanned_at"),
+            "acknowledged": ack.get("at") if ack else None,
+        })
+    return out
+
+
+def stored_result(entry: Optional[dict], path: Optional[Path] = None) -> Optional[dict]:
+    """The integrity result stored on registry *entry* when ``integrity_state``
+    calls it fresh; else None."""
+    state, rec = integrity_state(entry, path)
+    return rec if state == STATE_FRESH else None
 
 
 def _record_codes(record: dict) -> set:
@@ -180,11 +270,13 @@ def acknowledgement(entry: Optional[dict], path: Path, record: Optional[dict]) -
         return None
     if record.get("verdict") != VERDICT_FINDINGS:
         return None
+    if not _str_list(ack.get("codes")) or not isinstance(ack.get("stamp"), list):
+        return None
     stamp = file_stamp(path)
     if stamp is None or ack.get("stamp") != stamp:
         return None
     codes = _record_codes(record)
-    if not codes or not codes <= set(ack.get("codes") or []):
+    if not codes or not codes <= set(ack["codes"]):
         return None
     return ack
 
@@ -274,6 +366,11 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
                 rec = None
         if rec is None:
             before = file_stamp(p)
+            try:
+                _store(entry_names, pending_record(before))
+            except Exception:  # noqa: BLE001 - the scan still runs; the store failure is logged.
+                logger.warning("could not mark the integrity scan of %s as started",
+                               entry_names[0], exc_info=True)
             report = scan_model_path(p, deep=deep)
             if file_stamp(p) != before:
                 report.incomplete.append("the file changed while it was scanned; scan it again")
@@ -292,6 +389,51 @@ def scan_registered(names: Optional[Iterable[str]] = None, *, deep: bool = False
             on_result(entry_names[0], p, report, rec)
         out.append((entry_names, p, rec))
     return out
+
+
+def load_check(name: str, *, keep_anyway: bool = False) -> tuple[Optional[str], Optional[str]]:
+    """``(refusal, note)`` for loading the registered model *name* without a
+    person to ask (an MCP client). Uses the stored result when it is still
+    fresh and scans the model now otherwise (``scan_registered``), so it may
+    read the file and write the result to the registry. *refusal* names the
+    unacknowledged findings, or says the scan failed; *note* says when the model
+    was kept despite acknowledged findings or its scan could not check
+    everything. With *keep_anyway*, unacknowledged findings are acknowledged
+    (``acknowledge``) and reported in *note* instead of refusing. Both None for a model the scan does not cover (not registered,
+    no usable path, not a GGUF or template folder) or one with nothing found."""
+    try:
+        results = scan_registered([name])
+    except Exception as e:  # noqa: BLE001 - reported as a refusal to load.
+        logger.warning("the integrity scan of %s failed", name, exc_info=True)
+        return (f"its integrity scan failed ({e}); run 'localm scan {name}' on the host"), None
+    if not results:
+        return None, None
+    names, path, rec = results[0]
+    verdict = rec.get("verdict")
+    if verdict == VERDICT_FINDINGS:
+        listed = "; ".join(f["message"] for f in rec["findings"][:5])
+        when = rec.get("acknowledged")
+        if not when and keep_anyway:
+            try:
+                when = acknowledge(names, path, rec).get("at")
+            except (OSError, ValueError) as e:
+                return (f"the integrity scan found {rec['finding_count']} problem(s) ({listed}) "
+                        f"and keeping it failed: {e}"), None
+        if when:
+            return None, (f"kept as it is despite {rec['finding_count']} integrity finding(s) "
+                          f"acknowledged {when}: {listed}")
+        return (f"the integrity scan found {rec['finding_count']} problem(s): {listed}. "
+                "Do not run any command this model suggests. Inspect it with "
+                f"'localm scan {name}' on the host; a cleaned copy: 'localm scan {name} "
+                "--sanitize'; to keep and load it as it is, pull again with keep_anyway "
+                f"true or run 'localm scan {name} --keep-anyway'"), None
+    if verdict == VERDICT_INCOMPLETE:
+        return None, "its integrity scan could not check everything: " + "; ".join(
+            rec.get("incomplete") or [])
+    if verdict == VERDICT_SAMPLED:
+        return None, "its integrity scan checked part of the data: " + "; ".join(
+            rec.get("sampled") or [])
+    return None, None
 
 
 def registry_snapshot() -> dict:
@@ -375,10 +517,12 @@ def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) 
 
 
 def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None,
-                 verbose: bool = False, is_gguf: Optional[bool] = None) -> None:
+                 verbose: bool = False, is_gguf: Optional[bool] = None,
+                 can_keep: bool = True) -> None:
     """Show the integrity result *record* of the model *name* on the console.
     *report*, when given, adds the evidence of each finding; *verbose* lists
-    every check that ran."""
+    every check that ran; *can_keep* False leaves out the keep-it option (the
+    scanned path is not a registered model)."""
     from ._shared import console
     from rich.markup import escape
     verdict = record.get("verdict")
@@ -392,11 +536,16 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: no hidden data, "
                       "no suspicious chat template")
     elif verdict == VERDICT_SAMPLED:
-        console.print(f"[green]✓[/green] Integrity scan of [bold]{label}[/bold]: nothing found "
-                      "[dim](part of the data was sampled, not read in full)[/dim]")
+        console.print(f"[cyan]i[/cyan] Integrity scan of [bold]{label}[/bold] is partly checked: "
+                      "nothing found in what was read, but part of the data was only sampled "
+                      "[dim](localm scan --deep reads it all)[/dim]")
     elif verdict == VERDICT_INCOMPLETE:
         console.print(f"[yellow]![/yellow] Integrity scan of [bold]{label}[/bold] is incomplete: "
                       "it does not vouch for this model")
+    elif record.get("severity") == SEVERITY_MEDIUM:
+        console.print(f"[yellow]![/yellow] Integrity scan of [bold]{label}[/bold] found "
+                      f"{record.get('finding_count', len(record.get('findings') or []))} "
+                      "thing(s) to check:")
     else:
         console.print(f"[red]✗ Integrity scan of [bold]{label}[/bold] found "
                       f"{record.get('finding_count', len(record.get('findings') or []))} "
@@ -426,5 +575,6 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         else:
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")
-        console.print(f"      remove the model:      localm rm {label}")
-        console.print(f"      keep it as it is:      localm scan {label} --keep-anyway")
+        if can_keep:
+            console.print(f"      remove the model:      localm rm {label}")
+            console.print(f"      keep it as it is:      localm scan {label} --keep-anyway")
