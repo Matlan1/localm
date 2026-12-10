@@ -26,6 +26,7 @@ from localm.setup_llama import (
     _repo_runtime_lib,
     _safe_extractall_tar,
 )
+from tests._runtime_pkg import as_pip_install
 
 # _safe_extractall_tar is the Python<3.12 path (no extraction filter); calling it
 # on a 3.12+ interpreter trips the extraction-filter deprecation on its
@@ -131,10 +132,11 @@ def test_repo_runtime_lib_falls_back_without_raising():
     assert p.parts[-2:] == ("localm_llama_runtime", "lib")
 
 
-def test_repo_runtime_lib_logs_the_swallowed_import(monkeypatch, caplog):
+def test_repo_runtime_lib_logs_the_swallowed_import(monkeypatch, caplog, tmp_path):
     # A broken install (the import raises something other than not-found) is
     # surfaced at debug level.
     import builtins
+    as_pip_install(monkeypatch, tmp_path / "site-packages")
     real_import = builtins.__import__
 
     def boom(name, *a, **k):

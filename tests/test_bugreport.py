@@ -1368,5 +1368,5 @@ def test_build_report_scrubs_json_credentials_in_every_context_block():
     # Positive control: the blocks really were rendered, so the assertions above
     # cannot pass by the sections being absent.
     for heading in ("Browser / client", "Recent log (tail)",
-                    "Native fault trace", "Server hang trace"):
+                    "Native fault trace", "Server stall"):
         assert heading in text, f"{heading} block missing:\n{text}"

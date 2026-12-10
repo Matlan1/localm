@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from localm.bugreport.logs import _find_run_log, _recent_hang_traces, _recent_log_tail_result
+from localm.bugreport.logs import _find_run_log, _recent_hang_traces_result, _recent_log_tail_result
 from localm.bugreport.assembly import trim_trace_for_report
 from localm.bugreport.crash_guard import _all_crash_markers, _all_crash_stopping_records, _read_exit_record, _trace_path_for_marker, _trace_path_for_stopping_record
 import localm.bugreport as _br
@@ -296,9 +296,11 @@ def _report_one_crash_marker(d, marker, home, interactive: bool):
         # its stacks too: a hang the user force-quit is exactly this recovery path.
         # The CRASHED run's freeze, matched by its pid like the log tail above -
         # not this recovering process's, and not some unrelated older one.
-        hang = _recent_hang_traces(home, pid=info.get("pid"))
+        hang, hang_unavailable = _recent_hang_traces_result(home, pid=info.get("pid"))
         if hang:
             ctx["hang_traces"] = hang
+        elif hang_unavailable:
+            ctx["hang_unavailable"] = hang_unavailable
         # Classify the death from the evidence actually collected, rather than
         # a blind 3-way guess ("a native crash, an OS kill, or a force-closed
         # window") that names neither which one nor what was in flight.

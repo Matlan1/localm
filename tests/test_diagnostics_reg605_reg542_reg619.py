@@ -170,7 +170,7 @@ def _write_hang(home, pid, age_s, text="MainThread stack:\n  frozen_call()\n"):
 def test_stale_hang_trace_from_a_previous_run_is_not_attached(tmp_path):
     """THE REGRESSION. A freeze captured weeks ago by a long-dead process must
     not be attached to today's unrelated report. The report renders it under
-    "## Server hang trace (event-loop stall)" asserting "the server froze", which
+    "## Server stall (the server stopped answering)" asserting "the server froze", which
     turns an old, irrelevant trace into a confident false diagnosis."""
     from localm import bugreport
 

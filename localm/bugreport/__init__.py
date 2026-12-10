@@ -68,7 +68,8 @@ from localm.bugreport.diagnostics import (
 from localm.bugreport.logs import (
     _LOG_TAIL_READ_BYTES, _find_run_log, _LOG_UNAVAILABLE_NO_FILE, _log_failure_reason,
     _recent_log_tail_result, _recent_log_tail, _HANG_TRACE_MAX_AGE_S,
-    _recent_hang_traces, live_server_hang_trace, live_server_log_pid,
+    _recent_hang_traces, _recent_hang_traces_result, live_server_hang_trace,
+    live_server_log_pid,
 )
 from localm.bugreport.assembly import (
     _format_error, _kv_lines, _app_state_lines, build_report, _report_footer,
@@ -133,7 +134,7 @@ __all__ = [
     "mailto_url", "MAINTAINER_EMAIL", "_MAX_PREFILL_BODY", "_NATIVE_OP_LINE_RE",
     "_NOT_DETECTED", "offer_to_send", "_POSIX_FAULT_LINE_RE", "_QUERY_SECRET_RE",
     "RateLimitedError", "_raw_tail_truncation_signal", "_read_exit_record",
-    "_recent_hang_traces", "_recent_log_tail", "_recent_log_tail_result",
+    "_recent_hang_traces", "_recent_hang_traces_result", "_recent_log_tail", "_recent_log_tail_result",
     "release_crash_trace", "report_failure", "_report_footer",
     "_report_one_crash_marker", "_report_one_stopping_record", "report_title",
     "report_title_from_markdown", "FEEDBACK_KINDS", "build_feedback", "feedback_text", "build_feedback_edit", "edited_feedback_text",
