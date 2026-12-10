@@ -26,6 +26,8 @@ from tests._net_config import set_config
 from tests._update_signing import envelope, keyset
 from localm.setup_llama import card_family
 
+pytestmark = pytest.mark.real_runtime_update
+
 _PRIV = Ed25519PrivateKey.generate()
 _RECOVERY = [Ed25519PrivateKey.generate() for _ in range(3)]
 
@@ -90,6 +92,16 @@ def cfg(tmp_path, monkeypatch):
     home.mkdir()
     monkeypatch.setattr("localm.config.home_dir", lambda: home)
     return conf
+
+
+@pytest.fixture(autouse=True)
+def _setup_llama_installs_into_the_install_being_updated(monkeypatch):
+    """The fake `setup-llama` child installs into the runtime folder of the install
+    under test (``updater.repo_root()``), as the real child does in a normal
+    install, not into the folder of the localm_llama_runtime package of the
+    interpreter running the tests."""
+    import localm.setup_llama as sl
+    monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: _lib(updater.repo_root()))
 
 
 # ------------------------------- the decision --------------------------------
@@ -647,6 +659,52 @@ def test_a_pending_reprovision_of_a_rolled_back_version_is_dropped(install):
         root=install, runner=lambda c: pytest.fail(f"must not provision {c}")) is None
     assert updater_runtime.read_pending() is None
     assert _marker(install) == "amd-rocm b1349-cpu-b11719"
+
+
+def _spawned_setup_llama(monkeypatch):
+    """Record the setup-llama child finish_pending starts, without starting it."""
+    from types import SimpleNamespace
+    spawned = []
+    real_run = subprocess.run
+
+    def run(cmd, *a, **k):
+        if "setup-llama" in cmd:
+            spawned.append(list(cmd))
+            return SimpleNamespace(returncode=0)
+        return real_run(cmd, *a, **k)
+    monkeypatch.setattr(subprocess, "run", run)
+    return spawned
+
+
+def test_a_reprovision_is_not_run_when_setup_llama_would_install_into_another_tree(
+        install, tmp_path, monkeypatch):
+    import localm.setup_llama as sl
+    data, sig = _release()
+    old_client_update(install, data, defer=True)
+    other = tmp_path / "other-tree" / "runtime" / "localm_llama_runtime" / "lib"
+    other.mkdir(parents=True)
+    monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: other)
+    spawned = _spawned_setup_llama(monkeypatch)
+    status = updater_runtime.finish_pending(root=install)
+    assert spawned == []
+    assert status["state"] == "kept", status
+    assert str(other) in status["note"] and "Nothing was changed" in status["note"]
+    assert _marker(install) == "amd-rocm b1349-cpu-b11719"
+    assert list(other.iterdir()) == []
+    assert updater_runtime.read_pending() is None
+    assert updater_runtime.kept_runtime(_lib(install)) is None
+    assert not updater_runtime.failed(status)
+
+
+def test_a_reprovision_runs_setup_llama_when_it_installs_into_this_tree(
+        install, monkeypatch):
+    import localm.setup_llama as sl
+    data, sig = _release()
+    old_client_update(install, data, defer=True)
+    monkeypatch.setattr(sl, "_repo_runtime_lib", lambda: _lib(install))
+    spawned = _spawned_setup_llama(monkeypatch)
+    updater_runtime.finish_pending(root=install)
+    assert len(spawned) == 1 and "--backend" in spawned[0]
 
 
 @pytest.mark.skipif(not (sys.platform == "win32" or sys.platform.startswith("linux")),
