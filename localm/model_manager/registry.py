@@ -2310,6 +2310,18 @@ def find_aliases_by_path(path: Path, reg: Optional[dict] = None) -> list[str]:
     return sorted(out)
 
 
+def forget_stored_digest(path: Path) -> None:
+    """Drop the stored sha256 of every registered entry whose file is *path*,
+    after the file's bytes changed. An entry without a digest is hashed when a
+    duplicate check needs one."""
+    def _drop(reg):
+        for name in find_aliases_by_path(path, reg):
+            entry = reg.get(name)
+            if isinstance(entry, dict):
+                entry.pop("sha256", None)
+    _mm.update_registry(_drop)
+
+
 def _reaches(path: Path, target: Path) -> bool:
     """True when *path* resolves to *target* (already resolved), or both are the
     same name in the same folder."""
@@ -5014,6 +5026,8 @@ def remove_model(name: str) -> bool:
                     console.print(f"[dim]Deleted {escape(str(part_path))}[/dim]")
     elif path.exists():
         console.print("[dim]Unregistered (file not deleted - lives outside <data dir>/models)[/dim]")
+    from .gguf_scale_repair import remove_repaired_copy
+    remove_repaired_copy(path)
     _mm.update_registry(lambda r: _pop_model_entry(r, name))       # atomic RMW
     console.print(f"[green]✓[/green] Removed [bold]{escape(name)}[/bold]")
     return True

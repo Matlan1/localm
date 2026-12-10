@@ -17,15 +17,22 @@ _LOG_TAIL_READ_BYTES = 2_000_000
 
 def _find_run_log(home=None, pid=None):
     """The Path to a run's OWN log, matched by the pid embedded in the log
-    filename (localm_<date>_<time>_<pid>.log), or None if none is found. With
+    filename (localm_<date>_<time>_<pid>.log), or None if none is found. For
+    this process's own pid (with no *home*), the file ``debuglog.log_file_path``
+    names comes first, whatever pid its name carries. With
     *pid* None, the newest log that is not this process's own.
     Shared by _recent_log_tail (below) and _classify_prior_death's raw-tail
     truncation check, so the two never disagree about WHICH file a crash's
     evidence comes from. Records this process has queued for its debug log
     file are written first (``debuglog.drain_debug_log``). Never raises."""
+    import os as _os
     from pathlib import Path as _P
-    from localm.debuglog import drain_debug_log
+    from localm.debuglog import drain_debug_log, log_file_path
     drain_debug_log()
+    if home is None and pid is not None and pid == _os.getpid():
+        own = log_file_path()
+        if own is not None and own.is_file():
+            return own
     if home is None:
         from localm.debuglog import logs_dir
         d = logs_dir()
@@ -47,6 +54,8 @@ def _find_run_log(home=None, pid=None):
 # FAILURES to collect and the third is a clean result, so a caller attaches one
 # of these reasons and the report SAYS which happened.
 _LOG_UNAVAILABLE_NO_FILE = "no log file was found for that run"
+_LOG_UNAVAILABLE_CONSOLE_ONLY = ("debug logging is on but this run writes no log file "
+                                 "(console only)")
 
 
 def _log_failure_reason(exc: BaseException) -> str:
@@ -84,6 +93,17 @@ def _log_failure_reason(exc: BaseException) -> str:
     return _br._scrub_secrets(reason)[:200]
 
 
+def _no_log_reason(home, pid) -> str:
+    """Why no log file was found for the run: it writes none (debug logging
+    names no file) when that run is this process, else no file matched."""
+    import os as _os
+    from localm.debuglog import debug_enabled, log_file_path
+    if (home is None and pid == _os.getpid() and debug_enabled()
+            and log_file_path() is None):
+        return _LOG_UNAVAILABLE_CONSOLE_ONLY
+    return _LOG_UNAVAILABLE_NO_FILE
+
+
 def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple:
     """``(digest, unavailable_reason)`` - the digest _recent_log_tail returns,
     plus WHY it is empty when it is empty.
@@ -94,7 +114,7 @@ def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple
     try:
         chosen = _find_run_log(home, pid)
         if chosen is None:
-            return "", _LOG_UNAVAILABLE_NO_FILE
+            return "", _no_log_reason(home, pid)
         raw = chosen.read_text(encoding="utf-8", errors="replace")
         from localm._log_digest import build_digest, latest_header_epoch
         truncated = len(raw) > _br._LOG_TAIL_READ_BYTES
