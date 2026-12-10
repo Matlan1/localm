@@ -202,16 +202,19 @@ _READ_PRIORITY = (
 @pytest.mark.skipif(sys.platform != "win32", reason="memory priority is a Windows setting")
 def test_a_program_started_for_the_user_and_its_children_run_at_normal_priority(tmp_path):
     out = str(tmp_path / "prio.txt")
-    grandchild = _READ_PRIORITY.format(root=str(ROOT.parent), out=out)
+    grandchild = tmp_path / "grandchild.py"
+    grandchild.write_text(_READ_PRIORITY.format(root=str(ROOT.parent), out=out))
+    child = tmp_path / "child.py"
+    child.write_text("import subprocess, sys\n"
+                     f"subprocess.run([sys.executable, {str(grandchild)!r}], creationflags=0x08000000)\n")
     code = (
-        "import subprocess, sys\n"
+        "import sys\n"
         f"sys.path.insert(0, {str(ROOT.parent)!r})\n"
         "from localm._mp_spawn import lower_memory_priority, memory_priority\n"
         "from localm.procs import start_at_normal_memory_priority\n"
         "lower_memory_priority()\n"
-        "child = [sys.executable, '-c', 'import subprocess, sys; subprocess.run([sys.executable, "
-        f"\"-c\", {grandchild!r}], creationflags=0x08000000)']\n"
-        "print(memory_priority(), start_at_normal_memory_priority(child).wait(60))\n"
+        f"proc = start_at_normal_memory_priority([sys.executable, {str(child)!r}])\n"
+        "print(memory_priority(), proc.wait(60))\n"
     )
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          timeout=120, creationflags=0x08000000)
