@@ -364,44 +364,123 @@ def _read(path: Path) -> str:
         return ""
 
 
+_QUOTED = r"""(?:'([^']*)'|"([^"]*)")"""
+
+
+def _gradle_settings(root: Path) -> Optional[Path]:
+    """The ``settings.gradle`` or ``settings.gradle.kts`` file of the build at
+    *root*, or None."""
+    for name in ("settings.gradle", "settings.gradle.kts"):
+        if (root / name).is_file():
+            return root / name
+    return None
+
+
+def gradle_projects(root: Path) -> Optional[dict[str, str]]:
+    """The Gradle subprojects the settings file at *root* includes, as
+    ``{folder: project path}``: *folder* is a POSIX path relative to *root*,
+    *project path* the task prefix (``:libs:core``). Reads every literal
+    ``include`` argument (``include 'a', ':b:c'``, ``include("a")``) and
+    every ``project(':x').projectDir = file('dir')`` (or ``new File(settingsDir,
+    'dir')``, ``File(rootDir, "dir")``). None when there is no settings file, or
+    when an ``include`` names its projects in code (no quoted argument), so
+    the folders cannot be read from the text."""
+    settings = _gradle_settings(root)
+    if settings is None:
+        return None
+    text = re.sub(r"//[^\n]*|/\*.*?\*/", "", _read(settings), flags=re.S)
+    paths: list[str] = []
+    for call in re.finditer(r"\binclude\b\s*\(?([^\n)]*)", text):
+        args = call.group(1)
+        found = [a or b for a, b in re.findall(_QUOTED, args)]
+        if not found and args.strip():
+            return None
+        paths += found
+    folders = {}
+    for project in paths:
+        project = ":" + project.lstrip(":")
+        folders[project] = project.strip(":").replace(":", "/")
+    moved = re.finditer(
+        r"project\s*\(\s*" + _QUOTED + r"\s*\)\s*\.projectDir\s*=\s*"
+        r"(?:new\s+)?(?:file|File)\s*\(\s*(?:(?:settingsDir|rootDir|rootProject\.projectDir)"
+        r"\s*,\s*)?" + _QUOTED, text)
+    for m in moved:
+        project = ":" + (m.group(1) or m.group(2) or "").lstrip(":")
+        folder = (m.group(3) or m.group(4) or "").replace("\\", "/").strip("/")
+        if project in folders and folder:
+            try:
+                folders[project] = (root / folder).resolve().relative_to(
+                    root.resolve()).as_posix()
+            except ValueError:
+                folders.pop(project)
+    return {folder: project for project, folder in folders.items()}
+
+
+_CMAKE_ROOT_VARS = ("CMAKE_SOURCE_DIR", "PROJECT_SOURCE_DIR")
+_CMAKE_HERE_VARS = ("CMAKE_CURRENT_SOURCE_DIR", "CMAKE_CURRENT_LIST_DIR")
+
+
+def _cmake_subdirs(folder: Path, root: Path) -> Optional[list[Path]]:
+    """The folders the ``add_subdirectory`` calls in *folder*'s
+    ``CMakeLists.txt`` name, resolved; ``${CMAKE_CURRENT_SOURCE_DIR}``,
+    ``${CMAKE_CURRENT_LIST_DIR}``, ``${CMAKE_SOURCE_DIR}``,
+    ``${PROJECT_SOURCE_DIR}`` (*root*) and a variable ``set()`` to one literal
+    in that file are expanded. None when an argument keeps a variable that
+    cannot be expanded."""
+    text = re.sub(r"#[^\n]*", "", _read(folder / "CMakeLists.txt"))
+    names = {v: str(root) for v in _CMAKE_ROOT_VARS}
+    names.update({v: str(folder) for v in _CMAKE_HERE_VARS})
+    for m in re.finditer(r"\bset\s*\(\s*(\w+)\s+(\"[^\"]*\"|[^\s)]+)\s*\)", text, re.I):
+        names.setdefault(m.group(1), m.group(2).strip('"'))
+    out = []
+    for m in re.finditer(r"\badd_subdirectory\s*\(\s*(\"[^\"]*\"|[^\s)]+)", text, re.I):
+        arg = re.sub(r"\$\{(\w+)\}", lambda v: names.get(v.group(1), v.group(0)),
+                     m.group(1).strip('"'))
+        if "${" in arg or "$ENV{" in arg:
+            return None
+        out.append((folder / arg).resolve())
+    return out
+
+
 def _not_a_module(cwd: Path, kind: str, subdir: str) -> Optional[str]:
     """Why the folder *subdir* is not a module of the *kind* build rooted at
-    *cwd*, naming its build file, or None when a build file above it lists it:
-    a ``<module>`` of a ``pom.xml`` that resolves to it, its name in quotes in
-    the nearest ``settings.gradle(.kts)``, or an ``add_subdirectory`` naming
-    it (or using a variable, which cannot be checked) in a ``CMakeLists.txt``
-    above it."""
-    target = (cwd / subdir).resolve()
-    name = target.name
-    folder = target.parent
+    *cwd*, naming its build file, or None when it is one: a ``<module>`` of a
+    ``pom.xml`` above it resolves to it; the root settings file includes a
+    project in that folder (:func:`gradle_projects`); an ``add_subdirectory``
+    of a ``CMakeLists.txt`` above it resolves to it (:func:`_cmake_subdirs`).
+    None too when a settings file or ``CMakeLists.txt`` names its folders in
+    code that cannot be read as text."""
     base = cwd.resolve()
+    target = (base / subdir).resolve()
+    if kind == "gradle":
+        settings = _gradle_settings(base)
+        if settings is None:
+            return (f"{subdir}/build.gradle is not a module of the root build (there is no "
+                    "settings.gradle at the project root), so its tests cannot be run from "
+                    f"the root build. Run them with run_shell in {subdir}/.")
+        projects = gradle_projects(base)
+        if projects is None or subdir in projects:
+            return None
+        return (f"{subdir}/build.gradle is not included in {settings.name} (no project "
+                f"there has the folder {subdir}), so its tests cannot be run from the root "
+                f"build. Run them with run_shell in {subdir}/, or include it.")
+    folder = target.parent
     while True:
         if kind == "maven" and (folder / "pom.xml").is_file():
-            for value in re.findall(r"<module>\s*([^<]+?)\s*</module>",
+            for value in re.findall(r"<module>\\s*([^<]+?)\\s*</module>",
                                     _read(folder / "pom.xml")):
                 if (folder / value).resolve() == target:
                     return None
-        if kind == "gradle":
-            for settings in ("settings.gradle", "settings.gradle.kts"):
-                if (folder / settings).is_file():
-                    text = _read(folder / settings)
-                    if re.search(rf"['\"][^'\"]*\b{re.escape(name)}\b[^'\"]*['\"]", text):
-                        return None
-                    return (f"{subdir}/build.gradle is not included in {settings} "
-                            f"(no '{name}' in it), so its tests cannot be run from the root "
-                            f"build. Run them with run_shell in {subdir}/, or include it.")
         if kind == "cmake" and (folder / "CMakeLists.txt").is_file():
-            for arg in re.findall(r"add_subdirectory\s*\(([^)]*)\)",
-                                  _read(folder / "CMakeLists.txt"), re.I):
-                if "$" in arg or re.search(rf"\b{re.escape(name)}\b", arg):
-                    return None
+            subdirs = _cmake_subdirs(folder, base)
+            if subdirs is None or target in subdirs:
+                return None
         if folder == base or folder.parent == folder:
             break
         folder = folder.parent
-    file = {"maven": "pom.xml", "gradle": "build.gradle", "cmake": "CMakeLists.txt"}[kind]
+    file = {"maven": "pom.xml", "cmake": "CMakeLists.txt"}[kind]
     how = {"maven": f"no <module> of a pom.xml above it names {subdir}",
-           "gradle": "no settings.gradle above it",
-           "cmake": f"no add_subdirectory above it names {name}"}[kind]
+           "cmake": f"no add_subdirectory above it names {subdir}"}[kind]
     return (f"{subdir}/{file} is not a module of the root build ({how}), so its tests "
             f"cannot be run from the root build. Run them with run_shell in {subdir}/, or "
             "add it to the root build.")
@@ -443,7 +522,9 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
             raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
                               "the project has no gradlew wrapper.")
         if subdir:
-            task = ":" + ":".join(subdir.split("/")) + ":test"
+            project = ((gradle_projects(cwd.resolve()) or {}).get(subdir)
+                       or ":" + ":".join(subdir.split("/")))
+            task = project + ":test"
             return TestPlan("gradle", (("test", (exe, task, "--console=plain")),),
                             note=f"Ran subproject {subdir} from the root build ({task}).",
                             env=_java_env(ctx, cwd))

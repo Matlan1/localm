@@ -1180,9 +1180,10 @@ The interpreter or compiler comes from this machine: the Windows `py` launcher, 
 the Pythons uv manages, and Pythons installed into localm's home folder. A program
 inside the project folder is never picked up or run by itself (a Python on PATH there
 is not even asked its version), and PATH is searched only in its absolute folders,
-never the current folder; the same holds for the build tools `run_tests` runs (cmake,
-ctest, meson, mvn, gradle, dotnet, make), except the project's own `mvnw` or `gradlew`
-wrapper, which is its pinned build tool. Name one with `--toolchain
+never the current folder; the same holds for the build tools `run_tests` and the
+verify check run (cargo, go, npm, yarn, cmake, ctest, meson, mvn, gradle, dotnet, make),
+except the project's own `mvnw` or `gradlew` wrapper, which is its pinned build tool. A
+PATH folder that is a link or junction into the project counts as inside it. Name one with `--toolchain
 LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
 `toolchains` parameter (needs the server's `--coder-shell`; without it an MCP task runs
 no toolchain program at all, so a project's `[toolchains]` table is not used and `.py`
@@ -1236,11 +1237,13 @@ tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name
 a `.cmd` or `.bat` script on Windows. In a multi-module build, `run_tests path=<folder>`
 for a module (a folder with its own `pom.xml`, `build.gradle` or `CMakeLists.txt` under
 the root's) runs only that module from the root build: `mvn -pl <folder> -am` (which
-also builds and tests the modules it depends on), `gradle :<folder>:test`, or ctest in
-that folder of the root's build folder. Such a module is not a separate part of the
+also builds and tests the modules it depends on), `gradle <project>:test` (the project
+path the root `settings.gradle` gives that folder, also through `projectDir`), or ctest
+in that folder of the root's build folder. Such a module is not a separate part of the
 project. A folder whose build file no build file above it lists as a module (no
-`<module>`, no `settings.gradle` include, no `add_subdirectory`) gets an answer naming
-that file instead of a run.
+`<module>`, no `settings.gradle` include, no `add_subdirectory` that leads to it, with
+`${CMAKE_CURRENT_SOURCE_DIR}` and variables set in the same file expanded) gets an
+answer naming that file instead of a run.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs

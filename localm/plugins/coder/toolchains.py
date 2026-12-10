@@ -229,22 +229,46 @@ def toolchains_home() -> Optional[Path]:
         return None
 
 
+def _system_folder(path: str) -> bool:
+    """True when *path* (as text) is the Windows system folder
+    (``%SystemRoot%``) or below it."""
+    root = os.environ.get("SystemRoot") if sys.platform == "win32" else None
+    return bool(root) and _under_any(path, {_text(root)})
+
+
 def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     """The full path of the program *name* in an absolute PATH folder
     (``sysprog.find_on_path``, which never looks in the current folder), or
     None; never a program in the current folder itself, even when that folder
-    is on PATH, nor one inside the folder *exclude*. A PATH entry is compared
-    as text (case, slashes and a trailing separator normalised) against every
-    spelling of those two folders (:func:`_spellings`), so it is never itself
-    resolved; such a program is passed over and the next PATH folder is
-    searched."""
+    is on PATH, nor one inside the folder *exclude*.
+
+    Each candidate is compared as text (case, slashes and a trailing separator
+    normalised) against every spelling of those two folders
+    (:func:`_spellings`). A candidate that passes and is an existing file then
+    has its own folder resolved (links and junctions) and compared again, so a
+    PATH entry that is a link into the project is caught too; only the folder
+    of such a file is resolved, never a PATH entry without one, and never a
+    folder in the Windows system folder (:func:`_system_folder`). A skipped
+    program is passed over and the next PATH folder is searched."""
     from localm import sysprog
     here = _spellings(os.getcwd())
     project = _spellings(exclude) if exclude is not None else set()
 
+    def inside(path: str) -> bool:
+        return _text(os.path.dirname(path)) in here or _under_any(path, project)
+
     def skip(candidate: str) -> bool:
-        folder = _text(os.path.dirname(os.path.abspath(candidate)))
-        return folder in here or _under_any(candidate, project)
+        path = os.path.abspath(candidate)
+        if inside(path):
+            return True
+        if not os.path.isfile(path) or _system_folder(path):
+            return False
+        try:
+            real = os.path.join(os.path.realpath(os.path.dirname(path)),
+                                os.path.basename(path))
+        except (OSError, ValueError):
+            return False
+        return _text(real) != _text(path) and inside(real)
 
     return sysprog.find_on_path(name, skip=skip)
 

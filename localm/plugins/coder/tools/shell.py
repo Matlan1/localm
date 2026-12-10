@@ -872,7 +872,7 @@ def _runner_basename(token: str) -> str:
     lowercased.
 
     So a package script's ``node_modules/.bin/jest.cmd`` reads as ``jest``, and
-    the absolute ``...\\nodejs\\npm.CMD`` that :func:`resolve_runner` hands back
+    the absolute ``...\\nodejs\\npm.CMD`` that :func:`resolve_tool` hands back
     reads as ``npm``.
     """
     name = token.replace("\\", "/").rsplit("/", 1)[-1].lower()
@@ -926,7 +926,7 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
     The flag goes only to a runner that HAS it (see
     :data:`_NO_TESTS_OK_RUNNERS`); anything else gets a plain ``<pm> test``.
     """
-    cmd = [resolve_runner(package_manager) or package_manager, "test"]
+    cmd = [resolve_tool(package_manager, cwd) or package_manager, "test"]
     if _script_runner_takes_no_tests_flag(cwd):
         # npm forwards nothing flag-shaped without the separator; yarn forwards
         # it fine and warns that a future version will pass an explicit `--`
@@ -1096,9 +1096,9 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     late: list[str] = []
     for kind in preferred_order(cwd):
         if kind == "cargo" and (cwd / "Cargo.toml").exists():
-            return kind, [resolve_runner("cargo") or "cargo", "test", "--color=never"]
+            return kind, [resolve_tool("cargo", cwd) or "cargo", "test", "--color=never"]
         if kind == "go" and (cwd / "go.mod").exists():
-            return kind, [resolve_runner("go") or "go", "test", "./..."]
+            return kind, [resolve_tool("go", cwd) or "go", "test", "./..."]
         if kind == "js" and (cwd / "package.json").exists():
             if _has_js_test_script(cwd):
                 return kind, _js_test_command(cwd, _package_manager(cwd))
@@ -1438,9 +1438,9 @@ def tool_run_tests(
             return ToolResult.error(python.reason)
         cmd = _pytest_command(python.python)
     elif runner == "cargo":
-        cmd = [resolve_runner("cargo") or "cargo", "test", "--color=never"]
+        cmd = [resolve_tool("cargo", cwd) or "cargo", "test", "--color=never"]
     elif runner == "go":
-        cmd = [resolve_runner("go") or "go", "test", "./..."]
+        cmd = [resolve_tool("go", cwd) or "go", "test", "./..."]
     elif runner in ("npm", "yarn"):
         # Same builder as the auto branch, so an explicitly requested `npm`
         # gets the same resolved path (a bare name is not launchable as argv[0]
