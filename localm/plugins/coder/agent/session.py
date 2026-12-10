@@ -93,6 +93,10 @@ def finish_lessons_for_exit(lesson_budget: float) -> list[str]:
     return unfinished
 
 
+# Token cap of a reflection call (four short fields of a JSON object).
+REFLECTION_MAX_TOKENS = 1024
+
+
 def _reflection_complete(backend, abandoned: threading.Event | None,
                          deadline: float | None, failed: list):
     """The model call of a reflection: ``complete(prompt) -> reply`` for
@@ -105,11 +109,20 @@ def _reflection_complete(backend, abandoned: threading.Event | None,
 
     def _complete(prompt: str) -> str:
         def _call() -> str:
-            # 1024 tokens: a thinking model spends the first hundreds of tokens
-            # on its reasoning channel, and a lower cap leaves no room for the
-            # JSON. strip_think keeps the scratchpad out of the stored lesson.
-            return backend.chat([{"role": "user", "content": prompt}],
-                                max_tokens=1024) or ""
+            # Thinking is off for the reflection (a short JSON summary). A
+            # reply the token cap cut is logged with its token count.
+            text = backend.chat([{"role": "user", "content": prompt}],
+                                max_tokens=REFLECTION_MAX_TOKENS,
+                                thinking=False) or ""
+            if getattr(backend, "last_finish_reason", "") == "length":
+                usage = getattr(backend, "last_usage", None)
+                used = usage.get("completion_tokens") if isinstance(usage, dict) else None
+                from localm.debuglog import logger
+                logger.warning(
+                    "reflection reply was cut by the token limit: %s tokens "
+                    "generated, cap %d", used if used is not None else "unknown",
+                    REFLECTION_MAX_TOKENS)
+            return text
 
         if abandoned is not None:
             from localm.vram import MEDIA_CLOSING
@@ -168,6 +181,7 @@ def _reflection_complete(backend, abandoned: threading.Event | None,
 class _SessionMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
+    backend: Any
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.

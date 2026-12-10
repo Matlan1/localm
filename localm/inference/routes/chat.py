@@ -222,12 +222,14 @@ def register(app: FastAPI, ctx) -> None:
                     # routed: only models routing loaded may be unloaded for
                     # it, and a load that would need the user's yes is refused;
                     # a route the request accepted in advance loads like a
-                    # model the user picked, under the unload_for_room setting.
+                    # model the user picked, under the unload_for_room setting,
+                    # except that no model answering a request is unloaded.
                     loaded_before = _hs._is_reusable(_hs._engines.get(_cand))
                     engine = await _hs.get_engine(_cand, activate=False,
                                                   skip_if_latched=True,
                                                   routed=not route.accepted,
-                                                  on_status=_say_routed)
+                                                  on_status=_say_routed,
+                                                  spare_busy=route.accepted)
                     if route.accepted and not loaded_before:
                         _hs.mark_routing_loaded(_cand)
                 except _hs.LoadSkipped as e:
@@ -684,6 +686,11 @@ def register(app: FastAPI, ctx) -> None:
                 min_context=req.min_context, autoswitch=req.model_autoswitch))
         if req.route_without_asking:
             route = route.accept_suggestion()
+            if route.accepted:
+                _fit = route.fits.get(route.resolved or "")
+                _in_use = _hs.models_in_use(_fit.evicts_user if _fit else ())
+                if _in_use:
+                    raise _hs.model_in_use_refusal(route.resolved or "", _in_use)
 
         # An empty model means "no preference" and resolves the same way the None
         # default does. Still a 400 when there is nothing to resolve to.

@@ -23,6 +23,9 @@ from fastapi.testclient import TestClient
 from localm.plugins.coder.sessions import CoderSession
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 class _StubBackend:
     model_id = "stub-model"
     native_tools = False

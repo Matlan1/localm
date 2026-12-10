@@ -538,6 +538,7 @@ def scan_after_change(snapshot: dict, keep_anyway: bool = False) -> None:
     *keep_anyway* acknowledges them; otherwise, at a terminal, the user is asked
     whether to keep the model as it is. Never raises: a scan that cannot run is
     reported as not done."""
+    from . import _shared
     from ._shared import console
     from rich.markup import escape
     try:
@@ -545,13 +546,35 @@ def scan_after_change(snapshot: dict, keep_anyway: bool = False) -> None:
         if not names:
             return
         rows = scan_registered(names, on_result=lambda n, p, r, rec: print_report(n, rec, report=r))
+        flagged = 0
         for entry_names, path, rec in rows:
             if rec.get("verdict") == VERDICT_FINDINGS and not rec.get("acknowledged"):
-                offer_keep_anyway(entry_names, path, rec, keep_anyway)
+                if not offer_keep_anyway(entry_names, path, rec, keep_anyway):
+                    flagged += 1
+        if _shared._gui_job():
+            _close_gui_job(flagged)
     except Exception as exc:  # noqa: BLE001 - the pull or add already succeeded; say the scan did not run.
         logger.warning("integrity scan after a registry change failed", exc_info=True)
         console.print(f"[yellow]The integrity scan did not run:[/yellow] {escape(str(exc))}. "
                       "Run [bold]localm scan[/bold] to check the new model.")
+        if _shared._gui_job():
+            _close_gui_job(0)
+
+
+def _close_gui_job(flagged: int) -> None:
+    """End a GUI job's output with its result line, after the scan reports: the
+    folder import's summary (with the count of models that have scan findings
+    appended) when the job was a folder import, else a line naming the count when
+    there is one. Without a summary and without findings nothing is added."""
+    from . import _shared
+    from ._shared import console
+    note = (f"{flagged} with scan findings (see the Models page)" if flagged else "")
+    summary = _shared._take_import_summary()
+    if summary:
+        _shared._import_status(f"{summary}, {note}" if note else summary, one_line=True)
+    elif flagged:
+        console.print(f"{flagged} model(s) with scan findings (see the Models page)",
+                      markup=False, highlight=False, soft_wrap=True)
 
 
 def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) -> bool:
@@ -585,12 +608,16 @@ def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) 
 
 def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None,
                  verbose: bool = False, is_gguf: Optional[bool] = None,
-                 can_keep: bool = True) -> None:
+                 can_keep: bool = True, gui: Optional[bool] = None) -> None:
     """Show the integrity result *record* of the model *name* on the console.
     *report*, when given, adds the evidence of each finding; *verbose* lists
     every check that ran; *can_keep* False leaves out the keep-it option (the
-    scanned path is not a registered model)."""
+    scanned path is not a registered model); *gui* True words the options for
+    the Models page instead of the command line (default: True in a GUI job)."""
+    from . import _shared
     from ._shared import console
+    if gui is None:
+        gui = _shared._gui_job()
     from rich.markup import escape
     verdict = record.get("verdict")
     label = escape(name)
@@ -642,6 +669,11 @@ def print_report(name: str, record: dict, *, report: Optional[ScanReport] = None
         else:
             console.print("      replace the chat template in the files named above with a "
                           "reviewed one")
-        if can_keep:
+        if can_keep and gui:
+            console.print("      remove the model:      on the Models page, click Remove on "
+                          "the model's card", soft_wrap=True)
+            console.print("      keep it as it is:      on the Models page, click the flag on "
+                          "the model's card and choose Keep anyway", soft_wrap=True)
+        elif can_keep:
             console.print(f"      remove the model:      localm rm {label}")
             console.print(f"      keep it as it is:      localm scan {label} --keep-anyway")

@@ -17,6 +17,9 @@ from localm.plugins.coder.parser import ToolCall
 from tests.test_coder_session_controls import _owner, _scoped, _start, _stub
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 @pytest.fixture(autouse=True)
 def _close_sessions(monkeypatch):
     """Close every coder session a test started, so its audit log is released."""

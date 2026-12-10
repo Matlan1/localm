@@ -114,7 +114,7 @@ def plugin(home, monkeypatch):
 
     import localm.voice as voice
     monkeypatch.setattr(voice, "prefetch_stt_model",
-                        lambda allow_download=None, name=None: (False, "stubbed in tests"))
+                        lambda allow_download=None, name=None, **_: (False, "stubbed in tests"))
     from localm.plugins.engine import PluginManager
     app = FastAPI()
     PluginManager(app, external_root=home / "noplugins").install("voice")
@@ -190,7 +190,39 @@ class TestEngineChoice:
         assert r.json() == {"text": REPLY}
         assert r.headers["X-Localm-Transcription-Model"] == MODEL
         assert state.whisper_calls == []
-        assert state.asked == [(MODEL, {"activate": False})]
+        assert state.asked == [(MODEL, {"activate": False, "spare_busy": False})]
+
+    def test_sparing_models_in_use_refuses_a_load_that_unloads_one(
+            self, client, state, monkeypatch):
+        seen = []
+
+        def unloaded_by(name):
+            seen.append(name)
+            return ["chat-model"]
+
+        monkeypatch.setattr(hs, "models_in_use_unloaded_by", unloaded_by)
+        r = _post(client, data={"spare_models_in_use": "true"})
+        assert r.status_code == 503, r.text
+        assert r.headers["X-Localm-Model-In-Use"] == "chat-model"
+        assert r.headers["Retry-After"] == str(hs.MODEL_IN_USE_RETRY_S)
+        assert seen == [MODEL]
+        assert state.asked == [] and state.engine.calls == []
+
+    def test_sparing_models_in_use_loads_without_unloading_a_busy_one(
+            self, client, state, monkeypatch):
+        monkeypatch.setattr(hs, "models_in_use_unloaded_by", lambda name: [])
+        r = _post(client, data={"spare_models_in_use": "true"})
+        assert r.status_code == 200, r.text
+        assert state.asked == [(MODEL, {"activate": False, "spare_busy": True})]
+
+    def test_whisper_never_checks_for_models_in_use(self, client, state, monkeypatch):
+        state.whisper = True
+        checked = []
+        monkeypatch.setattr(hs, "models_in_use_unloaded_by",
+                            lambda name: checked.append(name) or [])
+        r = _post(client, data={"spare_models_in_use": "true"})
+        assert r.status_code == 200 and r.json() == {"text": "whisper words"}
+        assert checked == [], "Whisper loads no chat-engine model"
 
     def test_naming_the_audio_model_wins_over_installed_whisper(self, client, state):
         state.whisper = True
@@ -487,7 +519,7 @@ class TestMicRoute:
         assert r.status_code == 200, r.text
         assert r.json() == {"text": REPLY}
         assert state.whisper_calls == []
-        assert state.asked == [(MODEL, {"activate": False})]
+        assert state.asked == [(MODEL, {"activate": False, "spare_busy": False})]
 
     def test_whisper_stays_the_default_when_it_works(self, client, state):
         state.whisper = True
@@ -507,7 +539,7 @@ class TestMicRoute:
         r = _mic(client)
         assert r.status_code == 200, r.text
         assert r.json() == {"text": REPLY}
-        assert state.asked == [(MODEL, {"activate": False})]
+        assert state.asked == [(MODEL, {"activate": False, "spare_busy": False})]
 
     def test_an_unavailable_whisper_without_an_audio_model_keeps_its_409(
             self, client, state, monkeypatch):

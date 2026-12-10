@@ -446,7 +446,7 @@ Five localm extensions on the request body steer this:
 | `required_capabilities` | Capabilities the answering model must have, any of `vision`, `audio_input`, `tool_use`, `reasoning`. Vision, audio input and context length never need listing: an image part, an audio part and the prompt's size already say so. |
 | `min_context` | Tokens the answering model's trained context window must hold. The larger of this and what the prompt's own size implies applies. |
 | `model_autoswitch` | One of `off`, `image`, `ask`, `loaded`, `auto`, `eager`: the autoswitch mode this one request is routed under, in place of the `model_autoswitch` setting. Unset: the setting applies. A pinned request is never moved whatever the mode. |
-| `route_without_asking` | `true`: when the model routing would use needs your yes first (loading it unloads a model you chose, it would run on the CPU only or read its weights from disk, or its fit cannot be measured), it answers without asking, loaded under the `unload_for_room` setting. Meant for a client with nobody to ask, such as a background job. The model you chose stays the one an unnamed request resolves to. Ignored for a pinned request. |
+| `route_without_asking` | `true`: when the model routing would use needs your yes first (loading it unloads a model you chose, it would run on the CPU only, or its fit cannot be measured), it answers without asking, loaded under the `unload_for_room` setting. A model that would read its weights from disk is still not used. When loading it would unload a model that is answering a request or was used in the last two minutes, nothing is loaded and the request gets a 503 with `Retry-After` and an `X-Localm-Model-In-Use` header naming that model; a model that starts answering while the load is under way is not unloaded. Meant for a client with nobody to ask, such as a background job. The model you chose stays the one an unnamed request resolves to. Ignored for a pinned request. |
 
 Only installed chat models whose file is present are candidates (never an
 embedding, diffusion, VAE, LoRA or projector entry), a candidate is only
@@ -759,6 +759,7 @@ never used as a path.
 | `response_format` | `json` (default, `{"text": ...}`), `text`, `srt`, `vtt`, or `verbose_json` (task, language name, duration, text, segments with timing and confidence). |
 | `temperature` | Optional, 0 to 1. |
 | `timestamp_granularities[]` | `segment` and/or `word`, with `verbose_json` only. `word` adds a `words` list; asking for `word` alone omits `segments`. |
+| `spare_models_in_use` | localm only. `true`: when an installed audio model would answer and is not loaded, and loading it would unload a model that is answering a request or was used in the last two minutes, nothing is loaded and the request gets a 503 with `Retry-After` and an `X-Localm-Model-In-Use` header naming that model; a model that starts answering while the load is under way is not unloaded. Meant for a background client. |
 
 **Which engine answers.** Whisper answers whenever faster-whisper is installed and `model`
 is left out or is a Whisper name. An installed model that hears audio answers when
