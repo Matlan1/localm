@@ -178,6 +178,27 @@ class _CapturedStderr:
         text = self._read().strip()
         return text[-max_chars:] if len(text) > max_chars else text
 
+    def failure_detail(self, max_chars: int = 1500) -> str:
+        """The captured native text of a failed model load, at most *max_chars*:
+        the loader's own error lines (``error loading model`` and ``failed to
+        load model``, the last three) first, then the last whole lines that
+        came before them (the end of the last line when that alone is too long).
+        Best-effort: "" when nothing was captured."""
+        lines = [ln.strip() for ln in self._read().splitlines() if ln.strip()]
+        cause = [ln for ln in lines
+                 if "error loading model" in ln or "failed to load model" in ln]
+        head = "\n".join(cause[-3:])[-max_chars:]
+        room = max_chars - len(head) - 1
+        context: list = []
+        for ln in reversed([ln for ln in lines if ln not in cause]):
+            if room < len(ln) + 1:
+                if not context and room > 1:
+                    context.append(ln[-(room - 1):])
+                break
+            context.append(ln)
+            room -= len(ln) + 1
+        return "\n".join(([head] if head else []) + context[::-1])
+
     def model_buffers(self) -> list:
         """Every ``load_tensors: <backend> model buffer size = N MiB`` line from
         the captured native load log, as ``[{"backend", "mib", "is_ram"}, ...]``.
@@ -1796,7 +1817,7 @@ class LlamaCpp:
                     self.weight_placement = captured.model_buffers()
                     self.mmap_mapped = captured.mapped()
                 else:
-                    _load_failure_detail = captured.tail()
+                    _load_failure_detail = captured.failure_detail()
         if self._model_ptr:
             self.moe_cache_bytes = self._resolve_moe_cache(moe_cache_size, n_cpu_moe)
         if not self._model_ptr:

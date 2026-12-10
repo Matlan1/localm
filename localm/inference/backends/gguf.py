@@ -31,10 +31,12 @@ from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence
 from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
+                   ModelFileNeedsReconversionError,
                    ModelFileUnreadableError, ModelLoadCancelled, PerThread,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
+from .weight_scale import refusal_message, weight_scale_refusal
 
 if TYPE_CHECKING:
     from localm.inference.parallel_setting import ParallelSetting
@@ -110,6 +112,26 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
     else None."""
     match = _OPEN_FAILED_RE.search(str(exc))
     return match.group(1).strip() if match is not None else None
+
+
+_REPAIRED_COPY_REFUSED = (
+    "localm added the missing scale tensors in a repaired copy, but llama.cpp still "
+    "refuses that copy")
+
+
+def _runtime_label() -> str:
+    """A phrase naming the llama.cpp runtime localm loads (``runtime_in_use``):
+    the ``LLAMA_CPP_LIB`` library, the ``binary_dir`` setting's runtime, or the
+    build ``setup-llama`` recorded (``installed_build``); "the llama.cpp
+    runtime" when none can be named."""
+    from localm.setup_llama.runtime_dir import installed_build, runtime_in_use
+    source = runtime_in_use().get("source")
+    if source == "LLAMA_CPP_LIB":
+        return "the llama.cpp library LLAMA_CPP_LIB names"
+    if source == "binary_dir":
+        return "the llama.cpp runtime the binary_dir setting names"
+    build = installed_build() if source == "provisioned" else None
+    return f"llama.cpp {build}" if build else "the llama.cpp runtime"
 
 
 def _load_failure_message(exc: BaseException, hint: str = "") -> str:
@@ -229,6 +251,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     parallel_slots = 1
     parallel_note = ""
     draft_status = ""
+
+    # The file the worker loads when it is not model_path (its scale-repaired
+    # copy), and why a refusal for a missing weight scale still stands.
+    _load_path: Optional[str] = None
+    _scale_repair_note: Optional[str] = None
 
     def __init__(
         self,
@@ -727,7 +754,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             self.effective_gpu_layers = self._effective_gpu_layers()
             self._check_vram()
             try:
-                self._load_native()
+                self._load_native_repairing_scales()
             except (ModelLoadCancelled, PretokenizerUnusableModelError,
                     UnsupportedModelRoleError, AdapterLoadError, GpuSplitConfigError):
                 # Propagate as-is, bypassing the load-failure handling below.
@@ -746,6 +773,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                         f"{Path(self.model_path).name} is damaged or not a valid "
                         f"model file: llama.cpp could not read it ({damaged}). "
                         f"Download it again, or use a different file.") from exc
+                scale = weight_scale_refusal(str(exc))
+                if scale is not None:
+                    raise ModelFileNeedsReconversionError(refusal_message(
+                        Path(self.model_path).name, scale, _runtime_label(),
+                        self._scale_repair_note)) from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
@@ -753,6 +785,73 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 raise RuntimeError(_load_failure_message(exc, vram_hint)) from exc
         finally:
             end_shared_gpu_reading()
+
+    def _load_native_repairing_scales(self) -> None:
+        """Run ``_load_native``, loading the scale-repaired copy of the file
+        (``gguf_scale_repair``) when one exists, and repairing the file and
+        loading it when llama.cpp refuses it for a weight scale tensor it lacks:
+        a file in localm's model store is rewritten in place, any other file is
+        left alone and loaded from a repaired copy in the cache folder (its size
+        is printed on every load).
+
+        Sets ``_scale_repair_note`` to why no repair helped when the refusal
+        stands: the repair could not be written, or the repaired file is refused
+        too. Raises what ``_load_native`` raises, and ModelLoadCancelled when
+        the cancel event ends the repair."""
+        from localm.model_manager.gguf_scale_repair import (
+            ScaleRepairCancelled, ScaleRepairImpossible, existing_repaired_copy,
+            repair_model_file)
+
+        original = Path(self.model_path)
+        self._load_path = self.model_path
+        self._scale_repair_note = None
+        repaired = False
+        known = existing_repaired_copy(original)
+        if known is not None:
+            self._load_path = str(known.path)
+            repaired = True
+            self._say_repaired_copy_in_use(known)
+        try:
+            self._load_native()
+            return
+        except Exception as exc:
+            refusal = weight_scale_refusal(str(exc))
+            if refusal is None:
+                raise
+            if repaired:
+                self._scale_repair_note = _REPAIRED_COPY_REFUSED
+                raise
+            if not refusal.missing:
+                raise
+            first_error = exc
+        try:
+            copy = repair_model_file(
+                original, cancel=self._load_cancel,
+                announce=lambda line: console.print(f"[dim]  {line}[/dim]"))
+        except ScaleRepairCancelled:
+            raise ModelLoadCancelled(
+                f"loading {original.name} was superseded while it was being repaired"
+            ) from first_error
+        except (ScaleRepairImpossible, OSError) as repair_exc:
+            self._scale_repair_note = f"localm tried to repair it, but {repair_exc}"
+            raise first_error from repair_exc
+        self._load_path = str(copy.path)
+        if not copy.in_place:
+            self._say_repaired_copy_in_use(copy)
+        try:
+            self._load_native()
+        except Exception as exc:
+            if weight_scale_refusal(str(exc)) is not None:
+                self._scale_repair_note = _REPAIRED_COPY_REFUSED
+            raise
+
+    @staticmethod
+    def _say_repaired_copy_in_use(copy) -> None:
+        """Print which repaired copy is loaded in place of the user's file and
+        how much disk it uses."""
+        console.print(
+            f"[dim]  loading the repaired copy of this file ({copy.path.stat().st_size / 1024**3:.1f} GB "
+            f"on disk in {copy.path.parent}); your file is unchanged[/dim]")
 
     def _load_failure_vram_hint(self) -> str:
         """The sentence a failed load adds about VRAM, or "".
@@ -1050,7 +1149,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             self.applied_gpu_split = None
 
         params = dict(
-            model_path=self.model_path,
+            model_path=self._load_path or self.model_path,
             mmproj_path=self.mmproj_path,       # vision via mtmd, in the child
             n_ctx=self.n_ctx,
             n_gpu_layers=gpu_layers,
