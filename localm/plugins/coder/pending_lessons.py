@@ -232,6 +232,8 @@ def _recover_one(path: Path, complete: Callable[[str], str],
                     "failed (%s); it stays for the next start", path.name, failed[0])
         return 0
     discard(path)
+    logger.info("episodic memory: the pending lesson %s from an earlier run was "
+                "distilled and stored", path.name)
     return 1
 
 

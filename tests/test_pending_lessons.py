@@ -105,7 +105,7 @@ def test_the_lessons_input_is_on_disk_from_the_close_until_it_is_stored(
 
 
 def test_a_lesson_cut_by_the_stop_keeps_its_file_and_the_next_start_stores_it_once(
-        tmp_path, home):
+        tmp_path, home, caplog):
     gate = threading.Event()
     backend = _Backend(gate=gate, fail=True)
     with TestClient(home) as client:
@@ -126,7 +126,9 @@ def test_a_lesson_cut_by_the_stop_keeps_its_file_and_the_next_start_stores_it_on
         return _LESSON
 
     episodes_root = tmp_path / "episodes"
-    assert pending_lessons.recover(complete, store_root=episodes_root) == 1
+    with caplog.at_level(logging.INFO):
+        assert pending_lessons.recover(complete, store_root=episodes_root) == 1
+    assert any("distilled and stored" in r.getMessage() for r in caplog.records)
     stored = EpisodeStore(tmp_path / "proj", root=episodes_root).all()
     assert [e.lesson for e in stored] == ["write the lesson before the model goes"]
     assert "marker task" in calls[0]
