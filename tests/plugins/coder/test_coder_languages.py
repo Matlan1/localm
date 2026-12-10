@@ -1517,3 +1517,87 @@ def test_the_tree_sitter_requirements_take_patch_releases_of_the_locked_version(
         assert req.specifier.contains(str(locked)), req
         assert req.specifier.contains(patch), req
         assert not req.specifier.contains(minor), req
+
+
+
+@pytest.mark.parametrize("runner,marker", [
+    ("auto", ("Cargo.toml", '[package]\nname = "p"\n')),
+    ("auto", ("go.mod", "module p\n")),
+    ("auto", ("package.json", '{"scripts": {"test": "jest"}}')),
+    ("cargo", None), ("go", None), ("npm", None), ("yarn", None),
+])
+def test_a_runner_only_in_the_project_is_never_run(tmp_path, monkeypatch, runner, marker):
+    from localm.plugins.coder.tools import shell
+    project = tmp_path / "p"
+    _programs(project, "cargo", "go", "npm", "yarn")
+    if marker:
+        (project / marker[0]).write_text(marker[1])
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("PATH", str(project))
+    seen = _record_runs(monkeypatch)
+    result = shell.tool_run_tests(project, runner=runner)
+    assert not result.ok and seen == []
+    assert "is not installed: it is not on PATH outside the project folder" in result.output
+
+
+@pytest.mark.parametrize("name,text", [
+    ("settings.gradle.kts", 'include(\n    ":app",\n    ":lib",\n)\n'),
+    ("settings.gradle", "include 'app',\n        'lib'\n"),
+])
+def test_a_gradle_include_over_several_lines_lists_every_module(tmp_path, monkeypatch,
+                                                                 name, text):
+    from localm.plugins.coder.testrunners import build_plan
+    (tmp_path / name).write_text(text)
+    for folder in ("app", "lib"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "build.gradle").write_text("")
+    _fake_tools(monkeypatch, "gradle")
+    assert build_plan("gradle", tmp_path, subdir="lib").steps[0][1][1] == ":lib:test"
+
+
+@pytest.mark.parametrize("text", [
+    'def p = "demo"\ninclude "${p}-app"\n',
+    "include ':e'\nproject(':e').projectDir = file('/opt/elsewhere')\n",
+    "['demo-app'].each { include it }\n",
+])
+def test_a_gradle_settings_file_it_cannot_read_accepts_the_module(tmp_path, monkeypatch, text):
+    from localm.plugins.coder.testrunners import build_plan
+    (tmp_path / "settings.gradle").write_text(text)
+    (tmp_path / "demo-app").mkdir()
+    (tmp_path / "demo-app" / "build.gradle").write_text("")
+    _fake_tools(monkeypatch, "gradle")
+    assert build_plan("gradle", tmp_path, subdir="demo-app").steps[0][1][1] == ":demo-app:test"
+
+
+def test_cmake_follows_each_branch_and_skips_bracket_comments(tmp_path, monkeypatch):
+    from localm.plugins.coder.testrunners import NotRunnable, build_plan
+    (tmp_path / "CMakeLists.txt").write_text(
+        "project(p CXX)\nenable_testing()\nif(WIN32)\n  set(D win)\nelse()\n  set(D posix)\n"
+        "endif()\nadd_subdirectory(${D})\n#[[\nadd_subdirectory(hidden)\n]]\n")
+    for name in ("win", "posix", "hidden"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "CMakeLists.txt").write_text("")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={tmp_path}\n")
+    _fake_tools(monkeypatch, "cmake", "ctest")
+    assert build_plan("cmake", tmp_path, subdir="win").steps
+    assert build_plan("cmake", tmp_path, subdir="posix").steps
+    with pytest.raises(NotRunnable, match="hidden/CMakeLists.txt is not a module"):
+        build_plan("cmake", tmp_path, subdir="hidden")
+
+
+def test_a_program_whose_folder_cannot_be_resolved_counts_as_inside(tmp_path, monkeypatch,
+                                                                   caplog):
+    import logging
+    _programs(tmp_path / "tools", "cmake")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path / "tools"))
+
+    def refuse(path, *a, **k):
+        raise OSError("cannot resolve")
+
+    monkeypatch.setattr(os.path, "realpath", refuse)
+    with caplog.at_level(logging.DEBUG, logger="localm"):
+        assert toolchains.find_tool("cmake", tmp_path / "p") is None
+    assert "could not be resolved" in caplog.text

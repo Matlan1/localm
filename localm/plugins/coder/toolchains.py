@@ -248,8 +248,10 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
     has its own folder resolved (links and junctions) and compared again, so a
     PATH entry that is a link into the project is caught too; only the folder
     of such a file is resolved, never a PATH entry without one, and never a
-    folder in the Windows system folder (:func:`_system_folder`). A skipped
-    program is passed over and the next PATH folder is searched."""
+    folder in the Windows system folder (:func:`_system_folder`). A program
+    whose folder cannot be resolved counts as inside the project (logged at
+    DEBUG). A skipped program is passed over and the next PATH folder is
+    searched."""
     from localm import sysprog
     here = _spellings(os.getcwd())
     project = _spellings(exclude) if exclude is not None else set()
@@ -266,8 +268,10 @@ def _which(name: str, exclude: Optional[Path] = None) -> Optional[str]:
         try:
             real = os.path.join(os.path.realpath(os.path.dirname(path)),
                                 os.path.basename(path))
-        except (OSError, ValueError):
-            return False
+        except (OSError, ValueError) as e:
+            _log().debug("toolchains: %s passed over: its folder could not be resolved "
+                         "to check it is outside the project (%s)", path, e)
+            return True
         return _text(real) != _text(path) and inside(real)
 
     return sysprog.find_on_path(name, skip=skip)

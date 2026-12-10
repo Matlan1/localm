@@ -117,7 +117,7 @@ dependencies = [
     # Python when no interpreter of the project's version is installed).
     # Grammar wheels bundle their parser; nothing is downloaded at run time.
     # See localm/plugins/coder/syntaxcheck.py.
-    # Exact versions, so the installers install these and no newer core or grammar.
+    # Patch releases of the locked version; the installers take the exact versions from uv.lock.
     "tree-sitter~=0.27.0",
     "tree-sitter-c~=0.24.2",
     "tree-sitter-c-sharp~=0.24.0",

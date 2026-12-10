@@ -1183,7 +1183,12 @@ is not even asked its version), and PATH is searched only in its absolute folder
 never the current folder; the same holds for the build tools `run_tests` and the
 verify check run (cargo, go, npm, yarn, cmake, ctest, meson, mvn, gradle, dotnet, make),
 except the project's own `mvnw` or `gradlew` wrapper, which is its pinned build tool. A
-PATH folder that is a link or junction into the project counts as inside it. Name one with `--toolchain
+PATH folder that is a link or junction into the project counts as inside it, and so does
+one that cannot be resolved. When such a program is not on PATH outside the project,
+`run_tests` says it is not installed and runs nothing. The `mvnw` and `gradlew` wrappers
+are project code, trusted like the project's tests that `run_tests` runs anyway: they run
+wherever `run_tests` is allowed, and a restricted session, which has no `run_tests`, never
+runs them. Name one with `--toolchain
 LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
 `toolchains` parameter (needs the server's `--coder-shell`; without it an MCP task runs
 no toolchain program at all, so a project's `[toolchains]` table is not used and `.py`
@@ -1243,7 +1248,10 @@ in that folder of the root's build folder. Such a module is not a separate part 
 project. A folder whose build file no build file above it lists as a module (no
 `<module>`, no `settings.gradle` include, no `add_subdirectory` that leads to it, with
 `${CMAKE_CURRENT_SOURCE_DIR}` and variables set in the same file expanded) gets an
-answer naming that file instead of a run.
+answer naming that file instead of a run. When a settings file or `CMakeLists.txt` names
+its modules in code that cannot be read as text (an `include` of a variable, a
+`projectDir` outside the project, a variable set in another file), every folder is
+accepted.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs
