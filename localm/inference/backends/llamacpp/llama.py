@@ -1486,7 +1486,7 @@ class LlamaCpp:
     _pending_h = None            # the hidden state the next draft will read
     _pending_h_pos = -1          # the position whose hidden state _pending_h holds
     _h_buf = None                # reusable copy target for it
-    _n_embd = 0
+    _n_embd = 0                  # floats per next-n hidden-state row (n_embd_out)
     # The prompt the image path last evaluated into the KV cache, one
     # (key, n_pos) pair per unit: a text token id with n_pos 1, or a media
     # chunk's key with its n_pos. The reply decoded after it is not recorded.
@@ -5048,7 +5048,7 @@ class LlamaCpp:
             self._mtp_ctx_capacity = 0
             return refusal_status("context-refused", self._kv_cache_type)
         self._mtp_ctx_capacity = cp_mtp.n_ctx
-        self._n_embd = api.llama_model_n_embd(self._model_ptr)
+        self._n_embd = int(api.llama_model_n_embd_out(self._model_ptr))
         # The target exposes its hidden state; the draft consumes it masked. Both
         # must take, or the head is starved and drafting is worse than not
         # drafting.

@@ -448,3 +448,75 @@ def test_an_architecture_without_an_indexer_cache_adds_nothing(tmp_path):
 def test_qwen4_mtp_draft_kv_counts_its_indexer_keys(tmp_path):
     assert (_gguf_f16_mtp_draft_kv_bytes_per_token(_qwen4_shape(tmp_path), 1)
             == ATTN_PER_TOKEN + 128 * 2 * 2)
+
+
+def test_mtp_hidden_rows_are_as_wide_as_the_model_output():
+    import ctypes
+
+    from localm.inference.backends.llamacpp import llama as llama_mod
+    from tests._bare_llama import make_bare_llama
+
+    llm = make_bare_llama(_model_ptr=ctypes.c_void_p(1), _ctx_ptr=ctypes.c_void_p(2))
+    with patch.object(llama_mod, "api") as mock_api:
+        mock_api.llama_init_from_model.return_value = ctypes.c_void_p(9)
+        mock_api.llama_model_mtp_support.return_value = (True, "ok")
+        mock_api.llama_set_embeddings_nextn.return_value = True
+        mock_api.has_backend_sampling.return_value = False
+        mock_api.llama_model_n_embd.return_value = 2048
+        mock_api.llama_model_n_embd_out.return_value = 8192
+        assert llm._create_mtp_context(4096) == ""
+    assert llm._n_embd == 8192
+
+
+def test_n_embd_out_falls_back_to_n_embd_on_a_runtime_without_it():
+    from localm.inference.backends.llamacpp import _api
+
+    lib = MagicMock(spec=["llama_model_n_embd"])
+    with patch.object(_api, "load_lib", return_value=lib), \
+         patch.object(_api, "llama_model_n_embd", return_value=2048) as n_embd:
+        assert _api.llama_model_n_embd_out(object()) == 2048
+    n_embd.assert_called_once()
+
+
+_OLD_RUNTIME_QWEN4 = (
+    "llama_model_load: error loading model: error loading model vocabulary: "
+    "unknown pre-tokenizer type: 'qwen4'")
+
+
+def test_a_model_newer_than_the_runtime_is_refused_not_a_crash(tmp_path, monkeypatch):
+    from localm.inference.backends.base import (ModelNeedsNewerRuntimeError,
+                                                ModelRefusedError)
+    from tests.test_model_refusals_are_truthful import _backend_failing_with
+
+    backend = _backend_failing_with(tmp_path, monkeypatch, _OLD_RUNTIME_QWEN4)
+    with pytest.raises(ModelNeedsNewerRuntimeError) as caught:
+        backend.load()
+    assert isinstance(caught.value, ModelRefusedError)
+    text = str(caught.value)
+    assert "the 'qwen4' pre-tokenizer" in text
+    assert "repair" not in text and "VRAM" not in text
+
+
+def test_the_cli_prints_a_newer_runtime_refusal_with_no_bug_report(tmp_path, monkeypatch):
+    from click.testing import CliRunner
+
+    from localm.inference.backends.base import ModelNeedsNewerRuntimeError
+    from tests.test_model_refusals_are_truthful import _group
+
+    monkeypatch.setattr("localm.config.home_dir", lambda: tmp_path)
+    monkeypatch.setenv("LOCALM_KEEP_DIAGNOSTICS", "1")
+    message = _load_failure_message(RuntimeError(_OLD_RUNTIME_QWEN4))
+    res = CliRunner().invoke(_group(ModelNeedsNewerRuntimeError(message)), ["load"])
+    assert res.exit_code == 1
+    assert "the 'qwen4' pre-tokenizer" in res.output
+    assert "Sorry -" not in res.output
+    assert not (tmp_path / "bug-reports").exists()
+
+
+def test_a_runner_crash_naming_an_architecture_is_not_a_newer_runtime_refusal():
+    from localm.inference.backends.gguf import _is_newer_runtime_refusal
+    from localm.inference.backends.llamacpp._runner import UnexpectedLoadError
+
+    assert _is_newer_runtime_refusal(RuntimeError(_OLD_RUNTIME_QWEN4))
+    assert not _is_newer_runtime_refusal(UnexpectedLoadError(_OLD_RUNTIME_QWEN4))
+    assert not _is_newer_runtime_refusal(RuntimeError("out of memory"))

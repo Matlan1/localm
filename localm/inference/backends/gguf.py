@@ -31,7 +31,8 @@ from typing import TYPE_CHECKING, Callable, Iterator, Optional, Sequence
 from localm.console import console
 
 from .base import (AdapterLoadError, BaseBackend, ModelFileDamagedError,
-                   ModelFileUnreadableError, ModelLoadCancelled, PerThread,
+                   ModelFileUnreadableError, ModelLoadCancelled,
+                   ModelNeedsNewerRuntimeError, PerThread,
                    PretokenizerUnsafeInputError, PretokenizerUnusableModelError,
                    UnsupportedModelRoleError, WorkerDiedError)
 from .llamacpp._runner import RunnerBusy
@@ -92,6 +93,16 @@ def _newer_runtime_need(reason: str) -> Optional[str]:
         if match:
             return what.format(match.group(1))
     return None
+
+
+def _is_newer_runtime_refusal(exc: BaseException) -> bool:
+    """True when the load error *exc* is the runtime refusing a model newer
+    than itself: a plain load error whose text :func:`_newer_runtime_need`
+    names, never a runner crash or an error in localm."""
+    from .llamacpp._runner import NativeLoadCrashError, UnexpectedLoadError
+    if isinstance(exc, (NativeLoadCrashError, UnexpectedLoadError)):
+        return False
+    return _newer_runtime_need(str(exc)) is not None
 
 
 # llama.cpp's own reasons for refusing to read a GGUF file: the gguf reader's
@@ -777,6 +788,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                         f"{Path(self.model_path).name} is damaged or not a valid "
                         f"model file: llama.cpp could not read it ({damaged}). "
                         f"Download it again, or use a different file.") from exc
+                if _is_newer_runtime_refusal(exc):
+                    raise ModelNeedsNewerRuntimeError(_load_failure_message(exc)) from exc
                 vram_hint = self._load_failure_vram_hint()
                 split_note = getattr(self, "_split_fit_note", "")
                 if split_note:
