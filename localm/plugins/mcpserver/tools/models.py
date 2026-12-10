@@ -9,7 +9,7 @@ from pathlib import Path
 
 from localm.pathsafe import is_unc_or_device_path
 
-from ..server import EngineCache, _quiet_stdout, _text_result
+from ..server import EngineCache, _quiet_stdout, _text_result, bool_arg
 
 
 # HuggingFace repos pull_model's MCP-client-supplied `repo` may target
@@ -94,6 +94,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
     def pull_model(args: dict) -> dict:
         repo = args.get("repo", "")
         name = args.get("name", "")
+        load = bool_arg(args, "load", True)
+        keep_anyway = bool_arg(args, "keep_anyway", False)
         if not repo:
             return _text_result("'repo' is required", is_error=True)
         if not name:
@@ -152,7 +154,6 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # module-level singleton in model_manager/_shared.py, imported by value
         # into pull.py at load time). redirect_stdout catches it regardless of
         # which Console instance is in play.
-        keep_anyway = args.get("keep_anyway") is True
         with _quiet_stdout(), progress_listener(report_progress):
             try:
                 ok = (_pull(spec, name=name, keep_anyway=True) if keep_anyway
@@ -170,7 +171,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
                                  is_error=True)
         suffix = f" ({note})" if note else ""
 
-        if not args.get("load", True):
+        if not load:
             return _text_result(f"pulled and registered as {name!r} (not loaded){suffix}")
 
         try:
@@ -202,8 +203,12 @@ def build(engines: EngineCache) -> dict[str, dict]:
         model = args.get("model")
         from localm.config import load_registry
         from localm.config_write import set_global_config_key
-        from localm.inference.embedder import (KNOWN_EMBEDDING_MODELS,
-                                          resolve_embedding_model_path)
+        from localm.config import load_config
+        from localm.inference.embedder import (DEFAULT_EMBEDDING_MODEL,
+                                               KNOWN_EMBEDDING_MODELS,
+                                               EmbeddingProbeFailed,
+                                               probe_embedding_model,
+                                               resolve_embedding_model_path)
         # `model` is a free-form string chosen by the MCP CLIENT, and this
         # writes the admin_only `embedding_model` key. stdio gives no principal
         # to gate on, so the gate here is on the VALUE: a known key or a
@@ -226,23 +231,36 @@ def build(engines: EngineCache) -> dict[str, dict]:
             if why:
                 return _text_result(
                     f"Refusing to set the embedding model: {why}", is_error=True)
-            set_global_config_key("embedding_model", model, is_owner=True)
+        spec = (model or str(load_config().get("embedding_model") or "")
+                or DEFAULT_EMBEDDING_MODEL).strip()
 
         from ..server import report_progress
         with _quiet_stdout():
             try:
                 path = resolve_embedding_model_path(allow_download=True,
-                                                    on_progress=report_progress)
+                                                    on_progress=report_progress,
+                                                    spec=spec)
             except Exception as e:
                 return _text_result(f"Failed to setup embeddings: {e}", is_error=True)
-        if not path:
-            return _text_result(
-                "Could not install the embedding model. It must be a known "
-                f"key {tuple(KNOWN_EMBEDDING_MODELS)}, a registered model, or a GGUF "
-                "path, and network must be enabled (net_mode is not 'off').",
-                is_error=True
-            )
-        return _text_result(f"Embedding model ready: {path}. Memory and RAG will now use semantic search.")
+            if not path:
+                return _text_result(
+                    "Could not install the embedding model. It must be a known "
+                    f"key {tuple(KNOWN_EMBEDDING_MODELS)}, a registered model, or a GGUF "
+                    "path, and network must be enabled (net_mode is not 'off').",
+                    is_error=True
+                )
+            try:
+                dim = probe_embedding_model(path)
+            except EmbeddingProbeFailed as e:
+                return _text_result(
+                    f"{spec} cannot be used as the embedding model: {e}. The "
+                    "embedding model setting was not changed.", is_error=True)
+        if model:
+            set_global_config_key("embedding_model", model, is_owner=True)
+        return _text_result(
+            f"Embedding model ready: {path} ({dim}-dim). Memory uses it for new "
+            "items; a RAG collection built with another model, or without one, "
+            "stays lexical until re-embedded ('localm rag reembed <name>').")
 
     def _local_hold(model: str, reg: dict):
         """Whether an engine resident in THIS process is holding *model*'s file.

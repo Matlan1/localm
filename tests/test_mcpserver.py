@@ -1978,13 +1978,15 @@ class TestNewToolCalls:
         it is now refused, so use a known key to exercise the same success path.
         The refusal itself is covered in tests/test_config_admin_gating.py."""
         server, _ = _server()
-        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve:
+        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve, \
+             patch("localm.inference.embedder.probe_embedding_model", return_value=384) as mock_probe:
             resp = _req(server, "tools/call",
                         {"name": "setup_embeddings",
                          "arguments": {"model": "bge-small-en-v1.5"}})
         assert resp["result"]["isError"] is False
         assert "ready" in resp["result"]["content"][0]["text"]
         mock_resolve.assert_called_once()
+        mock_probe.assert_called_once_with("fake-path")
 
     def test_remove_model(self):
         server, _ = _server()
@@ -2318,6 +2320,25 @@ def _wait_until(pred, timeout=10.0) -> bool:
 
 
 class TestRunCoderTaskInProcess:
+    @pytest.mark.parametrize("coder_shell", [False, True])
+    def test_a_projects_toolchain_runs_only_with_coder_shell(self, coder_env, tmp_path,
+                                                            monkeypatch, coder_shell):
+        from localm.plugins.coder import toolchains
+        project = _project(tmp_path)
+        (project / ".localcoder").mkdir()
+        (project / ".localcoder" / "config.toml").write_text(
+            f'[toolchains]\npython = "{Path(sys.executable).as_posix()}"\n',
+            encoding="utf-8")
+        monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted",
+                            lambda cwd: True)
+        ran = []
+        monkeypatch.setattr(toolchains, "probe_version",
+                            lambda name, path: ran.append(path) or "3.12.1")
+        server, _ = _coder_server(_scripted_engine_factory(["done"]),
+                                  coder_shell=coder_shell)
+        _run_task(server, project)
+        assert (ran != []) is coder_shell
+
     def test_tool_is_listed_when_the_coder_plugin_is_active(self, coder_env):
         server, _ = _coder_server(_scripted_engine_factory(["done"]))
         names = {t["name"] for t in _req(server, "tools/list")["result"]["tools"]}
@@ -2546,6 +2567,23 @@ class TestRunCoderTaskInProcess:
         text = resp["result"]["content"][0]["text"]
         assert not marker.exists(), "yes=true approved shell on a server without --coder-shell"
         assert "[denied]" in text and "run_shell" in text
+
+    @pytest.mark.parametrize("yes", ["false", "true", "0", 1, None])
+    def test_a_non_boolean_yes_runs_nothing_under_coder_shell(
+            self, coder_env, tmp_path, yes):
+        project = _project(tmp_path)
+        marker = project / "marker.txt"
+        cmd = f'"{sys.executable}" -c "open(\'marker.txt\', \'w\').close()"'
+        factory = _scripted_engine_factory([_tool_call("run_shell", command=cmd), "finished"])
+        server, engines = _coder_server(factory, coder_shell=True)
+        loads_before = list(factory.loads)
+        engine = engines._engines["stub-model"]
+        result = _run_task(server, project, yes=yes)["result"]
+        assert not marker.exists(), f"yes={yes!r} ran a shell command"
+        assert factory.loads == loads_before, "a model loaded for a refused call"
+        engine.chat_stream.assert_not_called()
+        assert result["isError"] is True
+        assert "'yes' must be true or false" in result["content"][0]["text"]
 
     def test_project_auto_approve_does_not_approve_shell_without_coder_shell(
             self, coder_env, tmp_path):

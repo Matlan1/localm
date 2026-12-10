@@ -92,6 +92,17 @@ def _check_llama_lib(find_binary_dir) -> bool:
     return result.healthy
 
 
+def _check_gpu_kernels(find_binary_dir) -> bool:
+    """Print whether the ROCm runtime has kernels for this machine's GPUs, when it
+    is a ROCm runtime; return False only when it has none for a card
+    (diagnostics.check_gpu_kernels)."""
+    result = diagnostics.check_gpu_kernels(find_binary_dir)
+    if result is None:
+        return True
+    _render(result)
+    return result.status != diagnostics.FAIL
+
+
 def _check_native_abi() -> None:
     """Print the native ABI self-check line. The probe is
     diagnostics.check_native_abi, which loads the provisioned runtime in a
@@ -492,7 +503,8 @@ def _probe_gpu_devices() -> Optional[dict]:
     return _run_probe_subprocess(_GPU_PROBE_CODE, "GPU_PROBE:")
 
 
-def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: bool) -> bool:
+def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: bool, *,
+                       kernels_ok: bool = True) -> bool:
     """Report GPU capability from what localm will ACTUALLY use for inference,
     not from nvidia-smi / rocm-smi / torch alone, which miss the Vulkan, Metal
     and bundled-ROCm paths.
@@ -511,11 +523,21 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
     "CPU mode only" is emitted only for a genuine cpu build, a runtime that
     loads with no GPU device, or a truly indeterminate no-signal case.
 
+    A ROCm runtime without kernels for the card (*kernels_ok* False, the GPU
+    kernels line above says so) is reported as not used, before any of these.
+
     Returns True when the verdict is a GPU used for inference (a GPU device in
     the loaded runtime, or a trusted GPU backend marker), else False."""
     from rich.markup import escape
 
     backend = _provisioned_backend_name(find_binary_dir)
+    if not kernels_ok:
+        tag = f" ({escape(backend)})" if backend and backend != "custom" else ""
+        console.print(f"  {_WARN_SYM}  GPU: not used for GGUF models{tag} - the runtime has "
+                      "no kernels for it")
+        console.print("       [dim]see the GPU kernels line above for the command that "
+                      "fixes it[/dim]")
+        return False
     probe = _probe_gpu_devices() if lib_healthy else None
     loaded = bool(probe.get("loaded")) if probe else False
     devices = (probe.get("devices") or []) if probe else []
@@ -1024,6 +1046,7 @@ def doctor():
     _failures.clear()
     _check_python()
     lib_healthy = _check_llama_lib(find_binary_dir)
+    kernels_ok = _check_gpu_kernels(find_binary_dir) if lib_healthy else True
     # Immediately after the lib line and BEFORE the ABI check.
     _check_runtime_build(find_binary_dir)
     _check_backend_choice()
@@ -1039,7 +1062,7 @@ def doctor():
     gpu_found = _check_gpu_driver()
     torch_gpu_found = _check_vram_torch()
     gpu_in_use = _check_gpu_verdict(find_binary_dir, lib_healthy,
-                                    gpu_found or torch_gpu_found)
+                                    gpu_found or torch_gpu_found, kernels_ok=kernels_ok)
     if not gpu_in_use:
         _check_adapter_probe()
     modules = _check_packages()

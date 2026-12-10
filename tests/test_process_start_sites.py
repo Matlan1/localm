@@ -103,6 +103,7 @@ STARTED = {
     "localm/media/koboldcpp/runtime.py": 1,
     "localm/plugins/coder/background.py": 1,
     "localm/plugins/coder/mcp.py": 1,
+    "localm/plugins/coder/pycheck.py": 1,
     "localm/portmux.py": 1,
     "localm/updater_handoff.py": 1,
     "localm/updater_old_clients.py": 1,

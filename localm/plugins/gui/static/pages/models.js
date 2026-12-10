@@ -11,7 +11,7 @@ import { onServerUnreachable } from "../app/init.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { refreshModels, showKeyGate, switchModel, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
-import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsReady, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
+import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -1859,7 +1859,7 @@ document.addEventListener("click", async (e) => {
   if (e.target && e.target.id === "pull-browse") {
     const spec = $("pull-spec");
     if (!spec) return;
-    await capsReady;
+    await capsLoaded;
     if (caps.fsAccess !== "host") { toast(t("models.pull.browseNoHost"), true); return; }
     const dir = await pickDirectory(t("models.pull.browseDialogTitle"),
                                     looksLikeLocalPath(spec.value) ? spec.value.trim() : "");
@@ -3515,14 +3515,21 @@ function initFeedbackCard(kind) {
   // Save the edited review text; ``reviewed`` and the box then hold the saved
   // text. Returns true when the saved text is what was edited, false when it must
   // be reviewed again. Throws when the save failed.
+  // The draft on review is replaced: the server deletes it once the edit is saved.
   const saveEdit = async (edited) => {
+    const earlier = reviewed;
     const r = await fetch("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...authHeaders() },
-      body: JSON.stringify({ kind, text: edited, edited: true }),
+      body: JSON.stringify({ kind, text: edited, edited: true,
+        replaces: { filename: earlier.filename, sha256: earlier.sha256 } }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || r.statusText);
+    if (data.replaced === false) {
+      toast(t("settings.feedback.earlierKept", { where: earlier.where,
+        message: data.replace_error || "" }), true);
+    }
     if (!data.report_markdown || !data.report_sha256 || !data.filename) {
       throw new Error(t("settings.bug.reviewUnavailable", {
         where: data.path || data.filename || t("settings.bug.unnamedReport") }));

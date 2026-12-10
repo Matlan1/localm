@@ -42,6 +42,15 @@ always present; several are conditional (marked below).
 | `memory_recall` | Read the owner's durable chat memory (only when the memory plugin is active and not `--no-memory`) | read-only |
 | `memory_append` | Offer one fact for that memory (memory plugin active, and only with `--memory-write`) | |
 
+### Argument types
+
+A tool's boolean arguments (`yes` on `run_coder_task`, `delete_data` on
+`uninstall_plugin`, `with_deps` on `install_plugin`, `load` on `pull_model`) take
+only a JSON `true` or `false`. Any other value, such as the string `"false"`, a
+number or `null`, is an error that names the argument and its type, and the tool
+does not run. A call's `arguments` must be a JSON object; leaving it out, or
+sending `null`, means no arguments.
+
 ### Tool annotations
 
 Each tool carries MCP annotations: read-only tools are marked `readOnlyHint`, and
@@ -76,6 +85,8 @@ localm mcp --coder-shell     # let run_coder_task auto-approve shell commands (y
 localm mcp --coder-root DIR  # only let run_coder_task work in DIR or below
 localm mcp --share-loaded-models  # use a model another localm instance already has loaded
 ```
+
+`run_coder_task` also takes `language` (`"python@3.13"`, several comma separated; default: detected from the project) and `toolchains` (`{"python": "/usr/bin/python3.13"}`, the interpreter or compiler per language, whose version is read from the program; it needs `--coder-shell`). See [cli.md](cli.md#project-language-and-version).
 
 `run_coder_task` writes files in the folder it is given, but its shell calls are denied unless you start the server with `--coder-shell`; the client's `yes` argument and a project's `auto_approve` only take effect with that flag. `--coder-root` limits which folders a client can name.
 

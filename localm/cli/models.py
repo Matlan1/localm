@@ -1920,10 +1920,15 @@ def _rename_on_running_server(old_name: str, new_name: str):
 
     headers = resolve_bearer_headers(
         entry.get("token") if entry is not None else registry_token(url))
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
-        resp = requests.post(f"{url}/v1/models/rename", headers=headers,
-                             params={"model": old_name, "new_name": new_name},
-                             timeout=60, verify=tls.requests_verify(url))
+        resp = send("POST", f"{url}/v1/models/rename", headers=headers,
+                    params={"model": old_name, "new_name": new_name},
+                    timeout=60, verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        console.print(f"[red]The server refused the rename:[/red] {escape(str(e))}")
+        sys.exit(1)
     except requests.ConnectionError as e:
         # The connection was never established, so the server did not act:
         # report it and fall back to the local rename. ConnectTimeout
@@ -2594,15 +2599,20 @@ def unload_cmd(model, force):
     headers = resolve_bearer_headers(
         entry.get("token") if entry is not None else registry_token(url))
 
+    from ..credential_redirects import CredentialRedirectRefused
+    from ..http_ssl import send
     try:
         params = {}
         if model:
             params["model"] = model
         if force:
             params["force"] = "true"
-        resp = requests.post(f"{url}/v1/models/unload", headers=headers,
-                             params=params or None,
-                             timeout=180, verify=tls.requests_verify(url))
+        resp = send("POST", f"{url}/v1/models/unload", headers=headers,
+                    params=params or None,
+                    timeout=180, verify=tls.requests_verify(url))
+    except CredentialRedirectRefused as e:
+        console.print(f"[red]The server refused the unload:[/red] {escape(str(e))}")
+        sys.exit(1)
     except requests.RequestException as e:
         # show_url() already escapes its own argument; only `e` needs it here.
         console.print(f"[red]Could not reach {show_url(url)}:[/red] {escape(str(e))}")

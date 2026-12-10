@@ -1549,9 +1549,12 @@ export const voice = { rec: null, chunks: [], available: true, reason: "",
 
 /** Grey out the mic up front when the server lacks the [voice] extra,
  *  instead of letting the user record and only then failing. */
-export async function refreshVoiceStatus() {
+/** Read /api/voice/status into ``voice`` and the mic button. *isCurrent* is
+ *  checked after each read; once it returns false nothing is written. */
+export async function refreshVoiceStatus(isCurrent = () => true) {
   try {
     const r = await fetch("/api/voice/status", { headers: authHeaders() });
+    if (!isCurrent()) return;
     if (!r.ok) {
       // 404 = the voice plugin is not installed/active (its routes are
       // unmounted). Grey the mic with an actionable hint instead of leaving it
@@ -1565,6 +1568,7 @@ export async function refreshVoiceStatus() {
       return;
     }
     const data = await r.json();
+    if (!isCurrent()) return;
     voice.available = data.available;
     voice.reason = data.reason || "";
     voice.modelCached = data.model_cached !== false;
@@ -1958,9 +1962,25 @@ export const caps = { fsAccess: "none", fsSave: false, networkBind: false };
 // Resolved in a `finally` so it settles on every exit path, including a non-ok
 // response and an unreachable server: a consumer awaiting a promise that never
 // resolves would hang the page forever, which is a worse failure than the one this
-// fixes.
+// fixes. A failed first attempt also resolves it, before the retries; an answer a
+// retry brings later is applied then and announced with "localm:plugins-changed"
+// (detail.firstAnswer true).
 let _markCapsReady;
 export const capsReady = new Promise((resolve) => { _markCapsReady = resolve; });
+// True when capsReady resolved before any answer, so the first answer, when it
+// comes, changes what the waiting readers decided.
+let _capsReadyUnanswered = false;
+function _capsReadyWithoutAnswer() {
+  if (_capsAnswered) return;
+  _capsReadyUnanswered = true;
+  _markCapsReady();
+}
+
+// Resolves once the first /api/capabilities load has finished, its retries
+// included: only a decision that needs the plugin list itself (a `?view=` deep
+// link to a plugin tab) waits for it.
+let _markCapsLoaded;
+export const capsLoaded = new Promise((resolve) => { _markCapsLoaded = resolve; });
 
 // R50: signal other same-origin tabs that the installed/enabled plugin set
 // changed (a new value is required for the storage event to fire, so use the
@@ -1992,8 +2012,9 @@ function _step(label, fn) {
 }
 
 /** Read /api/capabilities, retrying a failed or non-ok answer. Returns the parsed
- *  body, or null once every attempt failed (each failure is logged). */
-async function _fetchCapabilities() {
+ *  body, or null once every attempt failed (each failure is logged). *onFailure*
+ *  runs after each failed attempt. */
+async function _fetchCapabilities(onFailure = () => {}) {
   const attempts = PLUGIN_REFRESH_RETRY_MS.length + 1;
   for (let i = 0; i < attempts; i++) {
     let why;
@@ -2005,6 +2026,7 @@ async function _fetchCapabilities() {
     } catch (e) {
       why = String((e && e.message) || e);
     }
+    onFailure();
     const last = i === attempts - 1;
     (last ? console.error : console.warn)(
       `plugin list: /api/capabilities failed (${why})` + (last ? "; the sidebar may be missing plugin tabs until a reload"
@@ -2020,7 +2042,7 @@ export async function refreshPluginCommands() {
     // /api/capabilities returns ONLY what THIS key may use (scope-filtered) and
     // the core-tab flags, so the nav shows just the usable tabs without needing
     // plugins:read. The Plugins management page still uses /api/plugins.
-    const data = await _fetchCapabilities();
+    const data = await _fetchCapabilities(_capsReadyWithoutAnswer);
     if (!data) return;
     const map = {};
     for (const p of data.plugins || []) {
@@ -2032,7 +2054,10 @@ export async function refreshPluginCommands() {
     pluginCommands.suggest = data.suggest_plugins !== false;
     const activeKey = (list) => list.filter((p) => p && p.active)
       .map((p) => p.name).sort().join(",");
-    const activeChanged = _capsAnswered && activeKey(pluginState) !== activeKey(data.plugins || []);
+    const wasAnswered = _capsAnswered;
+    const activeChanged = wasAnswered
+      ? activeKey(pluginState) !== activeKey(data.plugins || [])
+      : _capsReadyUnanswered;
     pluginState = data.plugins || [];
     _capsAnswered = true;
     caps.fsAccess = data.fs_access || "none";
@@ -2084,9 +2109,12 @@ export async function refreshPluginCommands() {
     });
     await loadClientPlugins(pluginState);
     _step("render the sidebar", renderNav);
-    if (activeChanged) window.dispatchEvent(new CustomEvent("localm:plugins-changed"));
+    if (activeChanged) {
+      window.dispatchEvent(new CustomEvent("localm:plugins-changed",
+        { detail: { firstAnswer: !wasAnswered } }));
+    }
   } catch (e) { console.error("plugin list: refresh failed", e); }
-  finally { _markCapsReady(); }   // see capsReady: must settle on EVERY exit path
+  finally { _markCapsReady(); _markCapsLoaded(); }   // see capsReady: must settle on EVERY exit path
 }
 
 // One quiet update check per ~6h (a startup auto-surface). Calls the check only -
@@ -2299,11 +2327,14 @@ export const memory = { text: "", writable: false, corrections: [],
                          canDownloadEmbedder: false, embedderModel: null,
                          embedderMissing: null };
 
-export async function refreshMemory() {
+/** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
+ *  once it returns false nothing is written. */
+export async function refreshMemory(isCurrent = () => true) {
   try {
     const r = await fetch("/api/memory", { headers: authHeaders() });
-    if (!r.ok) return;
+    if (!r.ok || !isCurrent()) return;
     const data = await r.json();
+    if (!isCurrent()) return;
     memory.text = data.text || "";
     memory.writable = !!data.writable;
     // Pending supersede proposals: the system spotted a later statement that
@@ -2371,7 +2402,7 @@ export async function rememberFact(fact) {
 export function memoryConversation(conv = currentConv()) {
   const rows = [];
   for (const m of (conv && conv.messages) || []) {
-    if (isToolEvent(m) || m.origin === "tool" || m.bridge) continue;
+    if (isToolEvent(m) || m.origin === "tool" || m.bridge || m.refused) continue;
     if (m.role === "user") {
       if (m.tag === "kb" || m.tag === "doc") continue;
       rows.push({ role: "user", content: msgText(m) });
@@ -2583,9 +2614,12 @@ export const PERSONA_PARAM_IDS = {
 
 export let personaCache = [];
 
-export async function refreshPersonas() {
+/** Read /api/prompts into the persona list. *isCurrent* is checked after each
+ *  read; once it returns false nothing is written or shown. */
+export async function refreshPersonas(isCurrent = () => true) {
   try {
     const r = await fetch("/api/prompts", { headers: authHeaders() });
+    if (!isCurrent()) return;
     if (!r.ok) {
       // A failed LIST must not fall through to an empty dropdown: "(none)"
       // renders a library we could not READ identically to one the user
@@ -2593,10 +2627,13 @@ export async function refreshPersonas() {
       // now refuses (a 500 rather than {"prompts": []}). Say so, or the user
       // concludes their personas are gone and rebuilds them from scratch.
       const detail = await r.json().then((d) => d.detail).catch(() => null);
+      if (!isCurrent()) return;
       toast(t("persona.loadFailed", { message: detail || r.statusText }), true);
       return;
     }
-    personaCache = (await r.json()).prompts;
+    const prompts = (await r.json()).prompts;
+    if (!isCurrent()) return;
+    personaCache = prompts;
     const sel = $("p-persona");
     const current = sel.value;
     sel.replaceChildren();
@@ -2848,8 +2885,12 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // refused are left out of the request (wireParts).
   const askedModel = pinnedModelName(conv) || modelSelect.value || modelCache.active;
   let lastUserIdx = -1;
-  conv.messages.forEach((m, i) => { if (m.role === "user" && !isToolEvent(m)) lastUserIdx = i; });
+  conv.messages.forEach((m, i) => {
+    if (m.role === "user" && !isToolEvent(m) && !m.refused) lastUserIdx = i;
+  });
+  // A message the server refused (markLatestTurnRefused) is never sent again.
   const mapped = conv.messages.map((m, i) => {
+    if (m.refused) return null;
     if (isToolEvent(m)) {
       const { content, untrusted_spans } = toolEventPrompt(m);
       return { role: "user", content, origin: "tool", own: [],
@@ -2895,6 +2936,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // wrote, which is all the server records as the user's words.
   const ownOf = (x) => (x.own === undefined ? [[0, x.content.length]] : x.own);
   for (const m of mapped) {
+    if (!m) continue;
     const prev = messages[messages.length - 1];
     if (prev && prev.role === m.role && prev.role !== "system" &&
         typeof prev.content === "string" && typeof m.content === "string") {
@@ -2985,6 +3027,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let aborted = false;
   let visionRejected = false;
   let audioRejected = false;
+  let inputRefused = false;   // the server refused the text of the turn just sent
   let mediaOffer = null;
   let requestFailed = false;   // a generic (non-vision, non-abort) send failure
   let unreachable = false;   // the request or its stream ended without an answer from the server
@@ -3239,11 +3282,20 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       }
     } else if (pinnedModel && e.status === 404 && /not registered/i.test(e.detail || "")) {
       pinGone = true;
+    } else if (e.status === 400 && e.refusal === "input-latest" && !full.trim()
+               && markLatestTurnRefused(conv, e.detail || e.message)) {
+      // The model's tokenizer refused the text just sent: that turn stays in
+      // the chat, marked, and is left out of every later request.
+      inputRefused = true;
+      saveConversations(conv);
+      toast(t("chat.input.refused", { detail: e.detail || e.message }), true);
     } else {
       requestFailed = true;
       unreachable = e.status === undefined;
       renderMarkdown(liveBody, full + "\n\n*[error: " + localizeServerNotes(e.message) + "]*");
-      toast(t("chat.requestFailed", { message: e.message }), true);
+      toast(e.status === 400 && e.refusal === "input"
+        ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
+        : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
       if (suggest) mediaOffer = { suggest, reason: e.routing.askReason || "" };
     }
@@ -3318,7 +3370,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // VIS-1: a vision reject must NOT persist an empty assistant turn - a blank
   // reply saved every send is the "every turn after the image is empty" wedge.
   // Re-render from history and stop here so the chat recovers.
-  if (visionRejected || audioRejected) {
+  if (visionRejected || audioRejected || inputRefused) {
     renderChat();
     if (mediaOffer) outcome.liveRow = showMediaOffer(conv, mediaOffer);
     return outcome;
@@ -3653,7 +3705,7 @@ function messageText(m) {
  *  document or tool row), cut to KB_CONTEXT_CHARS; "" when there is none. */
 export function previousUserText(conv, query) {
   const typed = ((conv && conv.messages) || []).filter(
-    (m) => m.role === "user" && !m.tag && m.origin !== "tool");
+    (m) => m.role === "user" && !m.tag && m.origin !== "tool" && !m.refused);
   const last = typed[typed.length - 1];
   const current = last ? messageText(last) : "";
   const prev = last && query && current.includes(query)
@@ -3732,10 +3784,13 @@ export function clearKbSelect() {
   sel.replaceChildren(none);
 }
 
-export async function refreshKbSelect() {
+/** Read /api/rag/collections into the chat drawer's collection list. *isCurrent*
+ *  is checked after the read; once it returns false nothing is written. */
+export async function refreshKbSelect(isCurrent = () => true) {
   try {
     const r = await fetch("/api/rag/collections", { headers: authHeaders() });
     const data = r.ok ? await r.json() : { collections: [] };
+    if (!isCurrent()) return;
     const sel = $("p-kb");
     const current = sel.value;
     sel.replaceChildren();

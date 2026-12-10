@@ -10,6 +10,7 @@ from localm.inference.backends.llamacpp import _gpu_targets as gt
 from localm.inference.backends.llamacpp import _loader
 from localm.inference.backends.llamacpp import _runner as runner_mod
 from localm.inference.backends.llamacpp._runner import ModelRunner
+from localm.setup_llama import Card
 
 
 def _runtime_dir(tmp_path, targets):
@@ -33,7 +34,7 @@ class TestRuntimeKernelTargets:
 class TestUnsupportedGpuDetail:
     def test_names_the_card_and_the_command(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1030", "gfx1031"])
-        monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1201"])
+        monkeypatch.setattr(gt, "_cards", lambda _d: [Card("gfx1201", False)])
         text = gt.unsupported_gpu_detail(d)
         assert "gfx1201" in text
         assert "not supported by the installed runtime" in text
@@ -41,17 +42,17 @@ class TestUnsupportedGpuDetail:
 
     def test_a_covered_card_adds_nothing(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1201", "gfx1200"])
-        monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1201"])
+        monkeypatch.setattr(gt, "_cards", lambda _d: [Card("gfx1201", False)])
         assert gt.unsupported_gpu_detail(d) == ""
 
     def test_an_unanswerable_question_adds_nothing(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1030"])
-        monkeypatch.setattr(gt, "_card_archs", lambda _d: [])
+        monkeypatch.setattr(gt, "_cards", lambda _d: [])
         assert gt.unsupported_gpu_detail(d) == ""
 
         def boom(_d):
             raise RuntimeError("probe failed")
-        monkeypatch.setattr(gt, "_card_archs", boom)
+        monkeypatch.setattr(gt, "_cards", boom)
         assert gt.unsupported_gpu_detail(d) == ""
 
 
@@ -76,10 +77,10 @@ class TestLinuxLibraryTree:
         d = self._tree(tmp_path)
         asked = []
 
-        def fake_archs(folder):
+        def fake_gpus(folder):
             asked.append(folder)
-            return ["gfx1201"]
-        monkeypatch.setattr(sl, "hip_gpu_archs", fake_archs)
+            return [sl.Card("gfx1201", False)]
+        monkeypatch.setattr(sl, "hip_gpus", fake_gpus)
         text = gt.unsupported_gpu_detail(d)
         assert asked == [d]
         assert "gfx1201" in text
@@ -102,7 +103,7 @@ class TestWorkerDeathReport:
 
     def test_abort_on_an_unsupported_card_carries_the_fix(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1030", "gfx1031"])
-        monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1201"])
+        monkeypatch.setattr(gt, "_cards", lambda _d: [Card("gfx1201", False)])
         message = self._abort_message(monkeypatch, d)
         assert "Native inference fault" in message
         assert "gfx1201" in message
@@ -110,7 +111,7 @@ class TestWorkerDeathReport:
 
     def test_abort_on_a_supported_card_has_no_runtime_advice(self, tmp_path, monkeypatch):
         d = _runtime_dir(tmp_path, ["gfx1201"])
-        monkeypatch.setattr(gt, "_card_archs", lambda _d: ["gfx1201"])
+        monkeypatch.setattr(gt, "_cards", lambda _d: [Card("gfx1201", False)])
         message = self._abort_message(monkeypatch, d)
         assert "Native inference fault" in message
         assert "setup-llama" not in message

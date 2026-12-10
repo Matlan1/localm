@@ -53,7 +53,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, overload
 
 from localm import __version__ as _LOCALM_VERSION
 from localm.inference.backends.base import LOADING_MODEL_STATUS
@@ -1091,6 +1091,59 @@ def _text_result(text: str, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+class BadArgument(ValueError):
+    """A tool argument has the wrong type; the message names the argument."""
+
+
+def _json_type(value) -> str:
+    """*value* described by its JSON type: ``null``, ``a string "..."`` (cut to
+    40 characters), ``a number 1``, ``an array`` or ``an object``."""
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return f"a string {json.dumps(value[:40])}"
+    if isinstance(value, (int, float)):
+        return f"a number {value!r}"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, dict):
+        return "an object"
+    return type(value).__name__
+
+
+@overload
+def bool_arg(args: dict, name: str) -> Optional[bool]: ...
+@overload
+def bool_arg(args: dict, name: str, default: bool) -> bool: ...
+def bool_arg(args: dict, name: str, default: Optional[bool] = None) -> Optional[bool]:
+    """The boolean tool argument *name*: *default* when absent, the value when it
+    is JSON ``true`` or ``false``. Raises :class:`BadArgument` for anything else,
+    including the strings ``"true"`` and ``"false"``, null, numbers and objects."""
+    if name not in args:
+        return default
+    value = args[name]
+    if isinstance(value, bool):
+        return value
+    raise BadArgument(f"'{name}' must be true or false (a JSON boolean), "
+                      f"not {_json_type(value)}")
+
+
+def check_boolean_args(schema: dict, args: dict) -> Optional[str]:
+    """The error message for the first argument that *schema* declares as
+    ``"type": "boolean"`` and *args* gives as anything but a JSON boolean, or
+    None when every such argument is absent or a boolean."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return None
+    for name, prop in props.items():
+        if isinstance(prop, dict) and prop.get("type") == "boolean":
+            try:
+                bool_arg(args, name)
+            except BadArgument as e:
+                return str(e)
+    return None
+
+
 @contextlib.contextmanager
 def _quiet_stdout():
     """Redirect stdout to stderr for the duration of the block, so a downstream
@@ -1338,12 +1391,26 @@ class MCPStdioServer:
             spec = self.tools.get(name) if isinstance(name, str) else None
             if spec is None:
                 return self._error(mid, -32602, f"Unknown tool: {name}")
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                return self._result(mid, _text_result(
+                    f"'arguments' must be a JSON object, not {_json_type(arguments)}",
+                    is_error=True))
+            bad = check_boolean_args(spec["inputSchema"], arguments)
+            if bad is not None:
+                _log(f"tool {name} refused: {bad}")
+                return self._result(mid, _text_result(bad, is_error=True))
             meta = params.get("_meta")
             token = meta.get("progressToken") if isinstance(meta, dict) else None
             global _progress_sink
             _progress_sink = self._progress_for(token)
             try:
-                result = spec["handler"](params.get("arguments", {}) or {})
+                result = spec["handler"](arguments)
+            except BadArgument as e:
+                _log(f"tool {name} refused: {e}")
+                result = _text_result(str(e), is_error=True)
             except LoadBusyError as e:
                 _log(f"tool {name} refused: {e}")
                 result = _text_result(str(e), is_error=True)
