@@ -29,6 +29,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **A slow model never ends a coder task.** Coder requests (through MCP, the app's Coder page and `localm coder`) are no longer cut off when a GGUF or HuggingFace model takes more than 15 minutes over a prompt or more than 2 minutes between tokens; only the model process exiting ends them, and cancelling is the way to stop one. For other requests 0 in `gguf_first_token_timeout_s`, `gguf_token_timeout_s` or `hf_first_token_timeout_s` now means no limit.
 - **The bundled llama.cpp runtime moved from b12939 to b13029.** Updating localm installs it; a build you pinned yourself or installed with `--from` or `--url` is kept. It adds the Qwen4 tokenizer, so Qwen4 models load on every backend: CPU, Vulkan, CUDA, ROCm and Metal, on Windows, Linux and macOS.
 - **The bundled AMD (ROCm) runtime moved from b1395 to b1400**, built from the same llama.cpp b13029 as the other backends, so Qwen4 models load on AMD GPUs too. Updating localm installs it.
+- **localm's managed ComfyUI moved from v0.46.0 to v0.47.0.** Updating localm installs it, with the Python requirements of the new version; a ComfyUI you chose yourself is kept.
 
 ### Fixed
 
