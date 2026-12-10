@@ -186,7 +186,7 @@ def _load_compile_commands(root: Path) -> dict:
             for entry in json.loads(cc.read_text(encoding="utf-8")):
                 file = Path(entry.get("directory", str(folder))) / entry.get("file", "")
                 entries[os.path.normcase(os.path.realpath(file))] = entry
-        except (OSError, ValueError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
             logger.debug("version check: %s is not readable (%s)", cc, e)
             entries = {}
         with _cache_lock:

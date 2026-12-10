@@ -261,3 +261,8 @@ def test_a_real_javac_flags_a_record_in_a_java_8_project_only(tmp_path):
     broken = "public class A {\n    int x = ;\n}\n"
     other = other_syntax_note(tmp_path / "A.java", broken, ctx)
     assert other is None or "--release 8 reports" not in other
+
+
+def test_a_deeply_nested_compile_commands_file_is_ignored(tmp_path):
+    (tmp_path / "compile_commands.json").write_text("[" * 100000 + "]" * 100000)
+    assert versioncheck._load_compile_commands(tmp_path) == {}
