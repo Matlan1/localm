@@ -1546,13 +1546,15 @@ def test_a_runner_only_in_the_project_is_never_run(tmp_path, monkeypatch, runner
 ])
 def test_a_gradle_include_over_several_lines_lists_every_module(tmp_path, monkeypatch,
                                                                  name, text):
-    from localm.plugins.coder.testrunners import build_plan
+    from localm.plugins.coder.testrunners import NotRunnable, build_plan
     (tmp_path / name).write_text(text)
-    for folder in ("app", "lib"):
+    for folder in ("app", "lib", "stray"):
         (tmp_path / folder).mkdir()
         (tmp_path / folder / "build.gradle").write_text("")
     _fake_tools(monkeypatch, "gradle")
     assert build_plan("gradle", tmp_path, subdir="lib").steps[0][1][1] == ":lib:test"
+    with pytest.raises(NotRunnable, match="stray/build.gradle is not included"):
+        build_plan("gradle", tmp_path, subdir="stray")
 
 
 @pytest.mark.parametrize("text", [
