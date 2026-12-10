@@ -19,6 +19,9 @@ from tests.test_coder_sessions_closed_on_exit import (_audit_records, _coder_app
                                                       _open_session)
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 @pytest.fixture(autouse=True)
 def _loads_allowed():
     MEDIA_CLOSING.clear()

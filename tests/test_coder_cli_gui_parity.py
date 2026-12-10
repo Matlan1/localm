@@ -24,6 +24,9 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
 # Non-routable RFC5737 documentation address: guaranteed never to route anywhere,
 # so even a total guard failure cannot dial a real host.
 _UNC = "\\\\192.0.2.1\\share"

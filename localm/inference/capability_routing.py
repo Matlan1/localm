@@ -278,8 +278,12 @@ class RoutingDecision:
         """This decision with ``suggested`` answering as if the user had said
         yes: ``resolved`` and the only candidate name it, ``unmet`` is what it
         lacks, ``ask_reason`` is kept and ``accepted`` is True. Unchanged when
-        nothing is suggested or the request is pinned."""
+        nothing is suggested, the request is pinned, or the suggested model
+        would read its weights from disk while answering (``FIT_DISK``)."""
         if not self.suggested or self.pinned:
+            return self
+        fit = self.fits.get(self.suggested)
+        if fit is not None and fit.cls == FIT_DISK:
             return self
         return replace(self, resolved=self.suggested, candidates=(self.suggested,),
                        unmet=self.candidate_unmet.get(self.suggested, ()),
