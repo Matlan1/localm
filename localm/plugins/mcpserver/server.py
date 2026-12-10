@@ -1735,9 +1735,9 @@ def _finish_coder_lessons() -> None:
     process as ending so the unload that follows is logged as the stop it is.
     Runs before the engines unload. Never raises; a failure is logged."""
     try:
-        sessions = sys.modules.get("localm.plugins.coder.sessions")
-        if sessions is not None:
-            sessions.finish_lessons_for_exit(_SHUTDOWN_LESSON_BUDGET_S)
+        reflections = sys.modules.get("localm.plugins.coder.agent.session")
+        if reflections is not None:
+            reflections.finish_lessons_for_exit(_SHUTDOWN_LESSON_BUDGET_S)
     except Exception as e:
         _log(f"warning: finishing the coder lessons at shutdown failed: {e}")
     from localm.vram import PROCESS_ENDING

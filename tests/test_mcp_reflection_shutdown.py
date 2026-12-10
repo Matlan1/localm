@@ -6,6 +6,7 @@ the unload that follows is logged as the stop, never as a worker failure."""
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 
@@ -35,7 +36,9 @@ def _clean():
 
 def _serve(monkeypatch, at_stdin_close, at_unload=None) -> None:
     """Run serve_stdio with *at_stdin_close* as the client's last act and
-    *at_unload* run where the engines unload."""
+    *at_unload* run where the engines unload. The GUI's session manager module is
+    not loaded in the `localm mcp` process, so it is hidden here too."""
+    monkeypatch.delitem(sys.modules, "localm.plugins.coder.sessions", raising=False)
     def _run(self, stdin=None, stdout=None):
         at_stdin_close()
 

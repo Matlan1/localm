@@ -1792,31 +1792,12 @@ def close_all_for_exit(timeout_s: Optional[float] = None,
             from localm.debuglog import logger
             logger.warning("coder: live sessions were still closing after %.1fs "
                            "at exit; the exit goes ahead without them", budget)
+        from .agent.session import finish_lessons_for_exit
         finish_lessons_for_exit(lesson_budget)
     except Exception:
         from localm.debuglog import logger
         logger.warning("coder: closing sessions at exit failed", exc_info=True)
     return closed[0]
-
-
-def finish_lessons_for_exit(lesson_budget: float) -> list[str]:
-    """Wait at most *lesson_budget* seconds for the lessons being distilled in
-    the background, then skip every one still running (``abandon_reflections``):
-    its model call ends in a skip, not a stored lesson, and while the process
-    stops a session that closes later starts no reflection. A lesson still
-    unfinished at the budget is named at INFO. Returns the checkpoint ids of the
-    lessons that were still running when the budget ended. Call it before the
-    model unloads."""
-    from .agent.session import abandon_reflections, wait_for_reflections
-    unfinished = wait_for_reflections(time.monotonic() + lesson_budget)
-    abandoned = abandon_reflections()
-    if unfinished:
-        from localm.debuglog import logger
-        logger.info("coder: %d lesson(s) were still being distilled %.1fs after "
-                    "the stop began (sessions %s); each is skipped unless "
-                    "it finishes first", len(abandoned), lesson_budget,
-                    ", ".join(unfinished))
-    return unfinished
 
 
 def follow_model_rename(old_name: str, new_name: str) -> None:
