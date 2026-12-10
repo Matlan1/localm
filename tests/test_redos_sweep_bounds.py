@@ -41,6 +41,9 @@ GROWTH_FACTOR = 4
 MAX_GROWTH_RATIO = 9.0
 # Below this a run is fast enough that its timing is noise, whatever the ratio.
 FAST_ENOUGH = 0.05
+# A parser that has become uniformly slow keeps its ratio, so the largest
+# witness must also finish under this many seconds.
+CEILING_S = 2.0
 _REPEATS = 3
 
 
@@ -85,9 +88,10 @@ def _assert_scales_linearly(fn, make_witness, size, label):
     The bound compares the parser with itself on the same machine in the same
     moment, so it holds on a slow or loaded runner and still fails when the cost
     grows faster than the input. A run under FAST_ENOUGH seconds passes whatever
-    the ratio."""
+    the ratio; a run over CEILING_S seconds fails whatever the ratio."""
     small = _best_seconds(fn, make_witness(size // GROWTH_FACTOR))
     big = _best_seconds(fn, make_witness(size))
+    assert big < CEILING_S, f"{label}: the largest input took {big:.3f}s"
     assert big <= max(MAX_GROWTH_RATIO * small, FAST_ENOUGH), (
         f"{label}: {GROWTH_FACTOR}x the input took {big:.3f}s against "
         f"{small:.3f}s, {big / small:.1f}x (linear is about {GROWTH_FACTOR}x)")
