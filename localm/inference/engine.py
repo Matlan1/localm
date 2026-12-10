@@ -637,25 +637,19 @@ class Engine:
         """Load the current backend. When an inference backend a plugin
         registered built it, raises RuntimeError instead of loading when that
         plugin no longer has the backend registered (disabled or uninstalled),
-        and unloads it again and raises when that happened during the load."""
+        and unloads it again and raises when that happened during the load.
+
+        The load runs inside a ``working_set.RamWatch`` on the load's cancel
+        event (``_load_cancel``, or a new one installed on the backend for this
+        load when it has ``set_load_cancel``); raises
+        ``working_set.LoadOutOfRamError``, logged at WARNING, when the watch
+        stopped the load because available system RAM ran low."""
         plugin = self.backend_plugin
         if plugin is not None and not _plugin_backend_registered(plugin):
             raise RuntimeError(
                 f"{self.display_name} was not loaded: plugin {plugin!r}, whose "
                 f"backend runs it, is disabled")
-        self._load_watching_ram()
-        if plugin is not None and not _plugin_backend_registered(plugin):
-            self._backend.unload()
-            raise RuntimeError(
-                f"{self.display_name} was not kept loaded: plugin {plugin!r}, "
-                f"whose backend runs it, was disabled while it loaded")
 
-    def _load_watching_ram(self) -> None:
-        """``self._backend.load()`` inside a ``working_set.RamWatch`` on the
-        load's cancel event (``_load_cancel``, or a new one installed on the
-        backend for this load when it has ``set_load_cancel``). Raises
-        ``working_set.LoadOutOfRamError``, logged at WARNING, when the watch
-        stopped the load because available system RAM ran low."""
         import threading
 
         from localm.working_set import LoadOutOfRamError, RamWatch
@@ -680,6 +674,11 @@ class Engine:
         finally:
             if own and callable(setter):
                 setter(None)
+        if plugin is not None and not _plugin_backend_registered(plugin):
+            self._backend.unload()
+            raise RuntimeError(
+                f"{self.display_name} was not kept loaded: plugin {plugin!r}, "
+                f"whose backend runs it, was disabled while it loaded")
 
     def _next_load_backend(self, method: str) -> Optional[Callable[..., Any]]:
         """The bound *method* of the backend the next load runs, or None when
