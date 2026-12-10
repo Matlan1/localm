@@ -249,7 +249,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         description="Execute a shell command in the working directory.",
         params={
             "command": {"type": "string", "description": "Shell command",      "required": True},
-            "timeout": {"type": "int",    "description": "Timeout in seconds", "required": False},
+            "timeout": {"type": "int",    "description": "Wall-clock limit in seconds (default 30; a test run has none and is stopped only after 300 s without output)", "required": False},
         },
         destructive=True,
         executes_project_code=True,

@@ -105,7 +105,7 @@ class TestRunTestsTimeout:
         with patch_launch(side_effect=exc):
             r = tool_run_tests(tmp_path, runner="pytest")
         assert r.ok is False
-        assert "timed out after 120s" in r.output
+        assert "Test run timed out: no output for 300s" in r.output
         assert "3 passed, 2 failed so far" in r.output
 
 

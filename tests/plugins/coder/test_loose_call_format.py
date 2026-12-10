@@ -1014,7 +1014,7 @@ def test_the_example_in_localms_own_error_is_no_quotation(tmp_path):
     backend = _Backend([_xml("run_tests", nonsense=1), "Now.\n" + _loose("run_tests"), "Done."])
     agent = _agent(tmp_path, backend)
     with patch.object(TOOL_REGISTRY["run_tests"], "fn",
-                      lambda cwd, path="", extra_args="", _cancel=None: ran.append(1)
+                      lambda cwd, path="", extra_args="", _cancel=None, _changed=None: ran.append(1)
                       or ToolResult.success("ok")):
         agent.run_task("run the tests")
     assert ran, "the example call in the argument error made the real call a quotation"

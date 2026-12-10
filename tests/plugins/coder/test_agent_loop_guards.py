@@ -531,7 +531,7 @@ class TestGroundingFooter:
             result = agent.run_task("write app.py")
         assert result == (
             "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
-            "not tested since they were last changed: app.py]")
+            "no test found for: app.py; not tested since they were last changed: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 1\n"
 
     def test_footer_reports_search_replace_changes(self, tmp_path):
@@ -555,7 +555,7 @@ class TestGroundingFooter:
             result = agent.run_task("bump the constant")
         assert result == (
             "Done.\n\n[session record: 1 file(s) changed: app.py; "
-            "not tested since they were last changed: app.py]")
+            "no test found for: app.py; not tested since they were last changed: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 2\n"
 
     def test_footer_names_multiple_changed_files_sorted(self, tmp_path):
@@ -577,7 +577,7 @@ class TestGroundingFooter:
             result = agent.run_task("write two files")
         assert result == (
             "Done.\n\n[session record: 2 file(s) changed: a.py, b.py; 2 file(s) created: a.py, b.py; "
-            "not tested since they were last changed: a.py, b.py]")
+            "no test found for: a.py, b.py; not tested since they were last changed: a.py, b.py]")
 
     def test_footer_not_stored_in_assistant_history(self, tmp_path):
         """The stored conversation history must stay an ACCURATE record of

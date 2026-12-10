@@ -32,6 +32,7 @@ from ..diffutil import (
 from ..confirm import consume_unanswered, invoke_confirm
 from .. import data_guard, shell_guard
 from ..parser import ToolCall
+from ..testrunners import is_test_command
 from ..tools import ToolResult
 from ..tools.base import restricted_write_refusal
 from ..tools.diagnostics import DIAGNOSED_TOOLS
@@ -125,33 +126,8 @@ if TYPE_CHECKING:
     from ..patch_overlay import PatchOverlay
 
 
-# A shell command that runs a project's tests: a known runner, or a python
-# call of a script named like a test file. Pipes and ';' are excluded by the
-# caller, because the exit code is then not the runner's.
-_RUNNER_PREFIX = r"[\"']?(?:[^\s\"']*[/\\])?"
-_RE_TEST_RUNNER = re.compile(
-    r"^" + _RUNNER_PREFIX + r"(?:"
-    r"pytest|py\.test|tox|nosetests|ctest|rspec|phpunit"
-    r"|python[\d.]*(?:\.exe)?[\"']?\s+-m\s+(?:pytest|unittest|tox)"
-    r"|(?:npm|yarn|pnpm)(?:\.cmd)?\s+(?:run\s+)?test|npm\s+t"
-    r"|cargo\s+test|go\s+test|dotnet\s+test|mvn\s+test|gradle\s+test"
-    r")(?:\.exe)?(?=$|[\s\"'])", re.IGNORECASE)
-_RE_TEST_SCRIPT = re.compile(
-    r"^" + _RUNNER_PREFIX + r"python[\d.]*(?:\.exe)?[\"']?\s+(?:-\w+\s+)*"
-    r"(?:[^\s\"']*[/\\])?(?:tests?|test_[^\s\"'/\\]*|[^\s\"'/\\]*_tests?)\.py"
-    r"(?=$|[\s\"'])", re.IGNORECASE)
 _RE_EXIT_CODE = re.compile(r"<exit_code>\s*(-?\d+)\s*</exit_code>")
 _RE_RUN_STATUS = re.compile(r"<status>([^<]*)</status>")
-
-
-def is_test_command(command: str) -> bool:
-    """True when *command* is one test run whose exit code is the runner's: no
-    pipe or ';' or line break, and the last ``&&`` part runs a test runner."""
-    text = str(command or "").strip()
-    if not text or any(c in text for c in "|;\r\n"):
-        return False
-    last = text.split("&&")[-1].strip()
-    return bool(_RE_TEST_RUNNER.match(last) or _RE_TEST_SCRIPT.match(last))
 
 
 def read_test_run(tool: str, command: str, result) -> Optional[dict]:
@@ -344,7 +320,10 @@ class _ExecutionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         restricted: bool
+        _session_tests: Any
         language_context: Any
+        def _written_files(self, captured: bool = False,
+                           keep_gone: bool = False) -> list[dict]: ...
         _undo_stack: list
         @property
         def stop_pending(self) -> bool: ...
@@ -1625,6 +1604,9 @@ class _ExecutionMixin:
         # process rather than waiting out its timeout.
         if call.name in _CANCELLABLE_SUBPROCESS_TOOLS:
             args["_cancel"] = self._cancel_check
+        # run_tests gets the files this run wrote, whose language picks the runner.
+        if call.name == "run_tests":
+            args["_changed"] = [f["path"] for f in self._written_files()]
 
         # Timed around the invocation ONLY, not the bookkeeping below, so this is
         # how long the tool took - the number the GUI shows next to the card.
@@ -1660,6 +1642,7 @@ class _ExecutionMixin:
             run = read_test_run(call.name, str(call.args.get("command", "")), result)
             if run is not None:
                 self._last_test_run = run
+                self._session_tests.record(call.name, call.args, run, result.output or "")
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
