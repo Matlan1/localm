@@ -219,7 +219,7 @@ def _recover_one(path: Path, complete: Callable[[str], str],
             raise
 
     try:
-        reflect_and_store(store, task=data["task"], diff=data["diff"],
+        episode = reflect_and_store(store, task=data["task"], diff=data["diff"],
                           outcome=data["outcome"], files=data["files"],
                           turns=data["turns"], errors=data["errors"],
                           complete=_watched, ts=data["ts"])
@@ -232,6 +232,11 @@ def _recover_one(path: Path, complete: Callable[[str], str],
                     "failed (%s); it stays for the next start", path.name, failed[0])
         return 0
     discard(path)
+    if not (episode.summary or episode.what_worked or episode.what_failed
+            or episode.lesson):
+        logger.info("episodic memory: the model gave no usable lesson for the pending "
+                    "lesson %s; it is discarded and nothing is stored", path.name)
+        return 1
     logger.info("episodic memory: the pending lesson %s from an earlier run was "
                 "distilled and stored", path.name)
     return 1

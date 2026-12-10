@@ -168,6 +168,7 @@ def _reflection_complete(backend, abandoned: threading.Event | None,
 class _SessionMixin:
     _activated_tools: frozenset
     _activated_lock: threading.Lock
+    backend: Any
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.

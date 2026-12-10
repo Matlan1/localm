@@ -139,6 +139,19 @@ def test_a_lesson_cut_by_the_stop_keeps_its_file_and_the_next_start_stores_it_on
     assert len(EpisodeStore(tmp_path / "proj", root=episodes_root).all()) == 1
 
 
+def test_an_empty_model_reply_discards_the_file_and_logs_its_name(
+        tmp_path, home, caplog):
+    path = _put(tmp_path, "0001-a.json")
+    with caplog.at_level(logging.INFO):
+        assert pending_lessons.recover(lambda prompt: "",
+                                       store_root=tmp_path / "ep") == 1
+    assert not path.exists()
+    assert EpisodeStore(tmp_path / "proj", root=tmp_path / "ep").all() == []
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any("0001-a.json" in m and "no usable lesson" in m for m in messages)
+    assert not any("distilled and stored" in m for m in messages)
+
+
 def test_a_model_call_that_fails_keeps_the_file_and_counts_the_attempt(
         tmp_path, home):
     path = _put(tmp_path, "0001-a.json")
