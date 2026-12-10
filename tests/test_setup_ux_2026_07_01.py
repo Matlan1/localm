@@ -13,6 +13,12 @@ import sys
 import types
 
 import pytest
+from tests._runtime_pkg import as_pip_install
+
+
+@pytest.fixture(autouse=True)
+def _runtime_is_a_pip_install(monkeypatch, tmp_path):
+    as_pip_install(monkeypatch, tmp_path / "site-packages")
 
 
 # --------------------------------------------------------------------------- #
@@ -379,7 +385,7 @@ def test_last_runtime_resolution_warning_clears_when_the_runtime_is_fixed(monkey
     assert _loader.last_runtime_resolution_warning() is not None
 
     fixed = types.ModuleType("localm_llama_runtime")
-    fixed.lib_dir = lambda: None
+    fixed.LIB_DIR = "not-provisioned"
     monkeypatch.setitem(sys.modules, "localm_llama_runtime", fixed)
     _loader.runtime_binary_dir()
     assert _loader.last_runtime_resolution_warning() is None

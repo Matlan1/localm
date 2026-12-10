@@ -17,6 +17,8 @@ from localm import install_manifest, updater, updater_runtime
 from localm.inference.backends.llamacpp import _loader
 from localm.setup_llama import runtime_dir
 
+pytestmark = pytest.mark.real_runtime_update
+
 PROBE_MODULE = "localm.inference.backends.llamacpp._vram_probe"
 win_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows file locks")
 

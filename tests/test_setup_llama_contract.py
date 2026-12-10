@@ -42,6 +42,7 @@ from localm.setup_llama import pins
 from localm import config, cpu_backend_select, hwdetect, sysprog
 from localm.bugreport import LocalmError
 from localm.http_ssl import RedirectDowngradeRefused
+from tests._runtime_pkg import as_pip_install
 
 PIN = sl._PINNED_TAG
 CUDA13 = "%d.%d" % sl._MIN_DRIVER_CUDA["cuda-13"]
@@ -189,6 +190,7 @@ class World:
         mod.LIB_DIR = str(self.lib)
         mod.lib_dir = lambda: str(self.lib)
         monkeypatch.setitem(sys.modules, "localm_llama_runtime", mod)
+        as_pip_install(monkeypatch, tmp_path / "site-packages")
         monkeypatch.delenv("LLAMA_CPP_LIB", raising=False)
         monkeypatch.setattr(sl.console, "_width", 10_000)
         self.routes: dict = {}
