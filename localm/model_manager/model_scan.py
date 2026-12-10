@@ -151,7 +151,7 @@ def result_record(report: ScanReport, stamp: Optional[list], deep: bool) -> dict
     }
 
 
-def stored_result(entry: dict, path: Optional[Path] = None) -> Optional[dict]:
+def stored_result(entry: Optional[dict], path: Optional[Path] = None) -> Optional[dict]:
     """The integrity result stored on registry *entry* when it came from this
     scanner version and, with *path* given, the model's files still have the
     stamps it was computed from; else None."""
@@ -170,7 +170,7 @@ def _record_codes(record: dict) -> set:
     return {f.get("code") for f in record.get("findings") or [] if isinstance(f, dict)}
 
 
-def acknowledgement(entry: dict, path: Path, record: Optional[dict]) -> Optional[dict]:
+def acknowledgement(entry: Optional[dict], path: Path, record: Optional[dict]) -> Optional[dict]:
     """The acknowledgement stored on registry *entry* when it still covers the
     findings of *record*: the model's files have the stamps they had when it
     was given, and every finding code in *record* was acknowledged. None
