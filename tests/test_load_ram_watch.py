@@ -86,6 +86,7 @@ class _RamDrainBackend(_GrowableBackend):
         self.ram = ram
         self.calls = []
         self.drained = False
+        self.cancelled = None
         self._loaded = False
 
     def set_load_cancel(self, event):
@@ -97,7 +98,7 @@ class _RamDrainBackend(_GrowableBackend):
             self.drained = True
             self.ram[0] = 1 * GIB
             try:
-                assert self.cancel is not None and self.cancel.wait(10)
+                self.cancelled = self.cancel is not None and self.cancel.wait(10)
             finally:
                 self.ram[0] = 16 * GIB
             raise ModelLoadCancelled("cancelled")
@@ -127,6 +128,7 @@ def test_a_growth_reload_that_drains_ram_is_stopped_and_the_window_stays(monkeyp
             patch("localm.model_manager.get_model_info", return_value=None), \
             caplog.at_level(logging.WARNING, logger="localm"):
         answering = asyncio.run(_go())
+    assert backend.cancelled is True
     assert answering.loaded and answering.context_capacity() == 100
     assert backend.calls[1:] == [hs._CONTEXT_GROW_STEP, 0]
     codes = [getattr(s, "code", None) for s in said]
@@ -150,6 +152,7 @@ def test_a_first_load_that_drains_ram_fails_with_a_message_naming_ram(monkeypatc
 
     with pytest.raises(hs.LoadOutOfRam) as ei:
         asyncio.run(_go())
+    assert backend.cancelled is True
     assert ei.value.status_code == 503
     assert "available system RAM fell to 1.0 GB" in ei.value.detail
     assert "Close other programs" in ei.value.detail
@@ -201,6 +204,7 @@ def test_a_load_outside_a_switch_stops_with_a_message_naming_ram(monkeypatch, ca
     with caplog.at_level(logging.WARNING, logger="localm"), \
             pytest.raises(working_set.LoadOutOfRamError) as ei:
         engine.load()
+    assert backend.cancelled is True
     assert "available system RAM fell to 1.0 GB" in str(ei.value)
     assert backend.cancel is None, "the engine's own cancel event is removed after the load"
     assert [r for r in caplog.records if "stopped loading" in r.getMessage()]
