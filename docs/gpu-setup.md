@@ -416,10 +416,10 @@ Settings page has the same field ("Memory-map model files").
 
 A GPU model's weights that stay in system RAM (MoE experts kept off the GPU, the
 token embeddings) and are read into memory go to the GPU driver's pinned host
-memory, which is llama.cpp's default, as far as physical RAM can hold them:
-localm pins them only while the machine's commit charge plus the pinned bytes stay
-under physical RAM less 2 GiB, which is as much as pinning could take on a
-machine without a page file. When all of them fit, all are pinned; otherwise the
+memory, which is llama.cpp's default, only as far as pinning would succeed on the
+same machine without a page file: localm pins them only while the machine's commit
+charge plus the pinned bytes stay under the commit limit without page files (the
+commit limit less the size of every page file) less a 250 MB buffer. When all of them fit, all are pinned; otherwise the
 experts of the first layers are pinned while they fit, and the rest stay in normal
 memory, which Windows can page out instead of other programs. The decision and
 its figures are logged at INFO level as a `pinning:` line, and it is the same with

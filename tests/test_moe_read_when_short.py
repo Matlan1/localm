@@ -10,7 +10,8 @@ import pytest
 
 from localm.inference.backends.llamacpp import _sizing
 from localm.inference.backends.llamacpp._sizing import (
-    HOST_RAM_HEADROOM_BYTES, MmapDecision, PinPlan, decide_use_mmap, describe_pin_plan,
+    HOST_RAM_HEADROOM_BYTES, PIN_COMMIT_BUFFER_BYTES, MmapDecision, PinPlan, decide_use_mmap,
+    describe_pin_plan,
     plan_pinning)
 
 GiB = 1024 ** 3
@@ -54,67 +55,68 @@ def test_a_forced_setting_is_kept(setting, expected):
 
 
 # --------------------------------------------------------------------------- #
-#  plan_pinning: pin only what the commit charge leaves under physical RAM      #
+#  plan_pinning: pin only what the commit charge leaves under the limit        #
 # --------------------------------------------------------------------------- #
 
-PHYS = 32 * GiB
+LIMIT = 32 * GiB
 EXPERTS = {layer: 1 * GiB for layer in range(10)}
 
 
 def _room(charge):
-    return PHYS - HOST_RAM_HEADROOM_BYTES - charge
+    return LIMIT - PIN_COMMIT_BUFFER_BYTES - charge
 
 
 def test_everything_fitting_the_room_keeps_the_runtime_default_pinning():
     charge = 10 * GiB
-    plan = plan_pinning(_room(charge), EXPERTS, 10, charge, PHYS)
-    assert plan == PinPlan(None, _room(charge), _room(charge), charge, PHYS)
+    plan = plan_pinning(_room(charge), EXPERTS, 10, charge, LIMIT)
+    assert plan == PinPlan(None, _room(charge), _room(charge), charge, LIMIT)
 
 
 def test_one_byte_over_the_room_pins_by_layer():
     charge = 10 * GiB
     host = _room(charge) + 1
-    plan = plan_pinning(host, EXPERTS, 10, charge, PHYS)
+    plan = plan_pinning(host, EXPERTS, 10, charge, LIMIT)
     assert plan.pinned_layers == 10
     assert plan.pinned_bytes == 10 * GiB
 
 
 @pytest.mark.parametrize("room_gib, layers", [(0, 0), (1, 1), (3.5, 3), (9.99, 9)])
 def test_expert_layers_are_pinned_in_order_while_they_fit(room_gib, layers):
-    charge = PHYS - HOST_RAM_HEADROOM_BYTES - int(room_gib * GiB)
-    plan = plan_pinning(12 * GiB, EXPERTS, 10, charge, PHYS)
+    charge = LIMIT - PIN_COMMIT_BUFFER_BYTES - int(room_gib * GiB)
+    plan = plan_pinning(12 * GiB, EXPERTS, 10, charge, LIMIT)
     assert plan.pinned_layers == layers
     assert plan.pinned_bytes == layers * GiB
 
 
 def test_a_commit_charge_above_physical_ram_pins_nothing():
-    plan = plan_pinning(12 * GiB, EXPERTS, 10, 58 * GiB, PHYS)
+    plan = plan_pinning(12 * GiB, EXPERTS, 10, 58 * GiB, LIMIT)
     assert plan.pinned_layers == 0 and plan.pinned_bytes == 0
 
 
 def test_only_the_layers_kept_in_ram_are_counted():
-    charge = PHYS - HOST_RAM_HEADROOM_BYTES - 20 * GiB
-    plan = plan_pinning(30 * GiB, EXPERTS, 4, charge, PHYS)
+    charge = LIMIT - PIN_COMMIT_BUFFER_BYTES - 20 * GiB
+    plan = plan_pinning(30 * GiB, EXPERTS, 4, charge, LIMIT)
     assert plan.pinned_layers == 4 and plan.pinned_bytes == 4 * GiB
 
 
 def test_a_dense_model_that_does_not_fit_pins_nothing():
-    charge = PHYS - HOST_RAM_HEADROOM_BYTES - 1 * GiB
-    plan = plan_pinning(2 * GiB, {}, 0, charge, PHYS)
+    charge = LIMIT - PIN_COMMIT_BUFFER_BYTES - 1 * GiB
+    plan = plan_pinning(2 * GiB, {}, 0, charge, LIMIT)
     assert plan.pinned_layers == 0 and plan.pinned_bytes == 0
 
 
-@pytest.mark.parametrize("host, charge, phys", [(None, 1, PHYS), (GiB, None, PHYS),
+@pytest.mark.parametrize("host, charge, limit", [(None, 1, LIMIT), (GiB, None, LIMIT),
                                                 (GiB, 1, None)])
 def test_an_unknown_figure_gives_no_plan(host, charge, phys):
     assert plan_pinning(host, EXPERTS, 10, charge, phys) is None
 
 
 def test_the_plan_line_names_the_figures():
-    line = describe_pin_plan(PinPlan(3, 12 * GiB, 3 * GiB, 25 * GiB, PHYS))
+    line = describe_pin_plan(PinPlan(3, 12 * GiB, 3 * GiB, 25 * GiB, LIMIT))
     assert "3.0 GB pinned" in line and "3 layers" in line and "9.0 GB" in line
-    assert "commit charge 25.0 GB" in line and "physical RAM 32.0 GB" in line
-    assert "all 12.0 GB" in describe_pin_plan(PinPlan(None, 12 * GiB, 12 * GiB, 5 * GiB, PHYS))
+    assert "commit charge 25.0 GB" in line and "commit limit without page files 32.0 GB" in line
+    assert "250 MB buffer" in line
+    assert "all 12.0 GB" in describe_pin_plan(PinPlan(None, 12 * GiB, 12 * GiB, 5 * GiB, LIMIT))
 
 
 # --------------------------------------------------------------------------- #
@@ -163,7 +165,7 @@ READ = MmapDecision(False, "fits_commit", 12 * GiB, 32 * GiB, 12 * GiB)
 
 @pytest.mark.parametrize("charge, n_cpu_moe, expected", [
     (5 * GiB, 10, None),
-    (PHYS - HOST_RAM_HEADROOM_BYTES - 3 * GiB, 10, 3),
+    (LIMIT - PIN_COMMIT_BUFFER_BYTES - 3 * GiB, 10, 3),
     (58 * GiB, 10, 0),
     (58 * GiB, 0, 0),
 ])
@@ -215,7 +217,7 @@ def _sent_params(tmp_path, decision, n_cpu_moe, charge, unpin=None, gpu_layers=9
          patch.object(GgufBackend, "_resolve_use_mmap", return_value=decision), \
          patch.object(GgufBackend, "_load_n_cpu_moe", return_value=n_cpu_moe), \
          patch.object(GgufBackend, "_moe_expert_bytes_by_layer", return_value=EXPERTS), \
-         patch.object(GgufBackend, "_commit_charge_reading", return_value=(charge, PHYS)), \
+         patch.object(GgufBackend, "_commit_charge_reading", return_value=(charge, LIMIT)), \
          patch.object(GgufBackend, "_print_mmap_note", lambda self: None), \
          patch("localm.debuglog.logger.info", side_effect=lambda m, *a: info.append(m % a if a else m)), \
          patch("localm.config.load_config", return_value=cfg):
@@ -478,3 +480,60 @@ def test_a_dense_plan_that_pins_nothing_sets_no_host_and_clears_extra_buffers(mo
     mp = _load_params(monkeypatch, getattr(_structs, cls_name), n_gpu_layers=99,
                       pin_expert_layers=0)
     assert mp.no_host is True and mp.use_extra_bufts is False
+
+
+# --------------------------------------------------------------------------- #
+#  the commit limit without page files                                        #
+# --------------------------------------------------------------------------- #
+
+class _Status:
+    def __init__(self, total_page_file, avail_page_file):
+        self.ullTotalPageFile = total_page_file
+        self.ullAvailPageFile = avail_page_file
+
+
+def _plan_on(monkeypatch, page_files, charge, ram_limit=32 * GiB):
+    """The pin plan for a 12 GB expert load on a Windows machine whose commit
+    limit without page files is *ram_limit*, with *page_files* bytes of page
+    file and *charge* bytes committed."""
+    import localm.sysstats as ss
+    total = ram_limit + page_files
+    monkeypatch.setattr(ss.sys, "platform", "win32")
+    monkeypatch.setattr(ss, "_windows_memory_status", lambda: _Status(total, total - charge))
+    monkeypatch.setattr(ss, "_windows_page_file_bytes", lambda: page_files)
+    got_charge, limit = ss.commit_charge()
+    assert (got_charge, limit) == (charge, ram_limit)
+    return plan_pinning(12 * GiB, {layer: GiB for layer in range(12)}, 12, got_charge, limit)
+
+
+@pytest.mark.parametrize("charge", [5 * GiB, 19 * GiB, 25 * GiB, 31 * GiB])
+def test_the_same_commit_charge_pins_the_same_with_or_without_a_page_file(monkeypatch, charge):
+    with_page_file = _plan_on(monkeypatch, 32 * GiB, charge)
+    without = _plan_on(monkeypatch, 0, charge)
+    assert with_page_file == without
+
+
+def test_the_buffer_is_the_only_margin_below_the_limit(monkeypatch):
+    exact = 32 * GiB - PIN_COMMIT_BUFFER_BYTES - 12 * GiB
+    assert _plan_on(monkeypatch, 32 * GiB, exact).pinned_layers is None
+    assert _plan_on(monkeypatch, 32 * GiB, exact + 1).pinned_layers == 11
+
+
+def test_an_unreadable_page_file_size_gives_no_reading(monkeypatch):
+    import localm.sysstats as ss
+    monkeypatch.setattr(ss.sys, "platform", "win32")
+    monkeypatch.setattr(ss, "_windows_memory_status", lambda: _Status(64 * GiB, 30 * GiB))
+    monkeypatch.setattr(ss, "_windows_page_file_bytes", lambda: None)
+    assert ss.commit_charge() == (None, None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="GlobalMemoryStatusEx")
+def test_the_live_limit_is_the_commit_limit_less_the_page_files():
+    import localm.sysstats as ss
+    status = ss._windows_memory_status()
+    page_files = ss._windows_page_file_bytes()
+    charge, limit = ss.commit_charge()
+    assert page_files is not None and page_files >= 0
+    assert limit == int(status.ullTotalPageFile) - page_files
+    assert 0 < limit <= int(status.ullTotalPhys)
+    assert charge > 0
