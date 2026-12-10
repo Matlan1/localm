@@ -1455,6 +1455,8 @@ class HTTPBackend(BaseLLMBackend):
                 if isinstance(meta, dict):
                     self._note_routing(meta)
                     routing_noted = True
+                    if _header(meta, "X-Localm-Context-Compacted") == "1":
+                        self.last_reply_compacted = True
                 refusal = chunk.get("localm_error")
                 if isinstance(refusal, dict):
                     raise CoderServerError(

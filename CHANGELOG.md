@@ -48,6 +48,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - `localm doctor` now checks that an AMD ROCm runtime has GPU kernels for the card in the machine. A runtime built for another card family (after a GPU swap) is a failure line naming the card and the command that installs the right runtime, and the GPU is no longer reported as used for inference. An integrated GPU that is not used for models beside a discrete card is only noted; whether a GPU is integrated comes from the HIP runtime, so a new APU is recognised too.
 - When the process that stops KoboldCpp if localm ends unexpectedly cannot start watching, or ends while KoboldCpp is still running, localm now logs a warning with the reason.
 - Ctrl+C at a setup question stops setup (`setup.bat` and `setup.sh`) with a message saying so, instead of taking the question's default and going on installing. On Windows, answering N at "Terminate batch job (Y/N)?" also stops setup at that question.
+- The coder now also learns that the server compacted a conversation when the reply stream opens early (a slow request preparation), not only when the notice arrives with the response headers, so it no longer takes the compacted request's size for the size of its own history.
 
 ### Security
 

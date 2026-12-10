@@ -21,6 +21,7 @@ risk). Budgets sit orders of magnitude clear of both sides.
 
 from __future__ import annotations
 
+import gc
 import re
 import time
 
@@ -33,6 +34,14 @@ from localm.plugins.coder.tools.files import (
     _WS_FALLBACK_MAX_TEXT, _WS_FALLBACK_MAX_TOKENS, _resolve_edit)
 
 BUDGET = 0.5
+
+# A linear parser takes about 4x as long on 4x the input, a quadratic one about
+# 16x, a cubic one about 64x. The bound sits between linear and quadratic.
+GROWTH_FACTOR = 4
+MAX_GROWTH_RATIO = 9.0
+# Below this a run is fast enough that its timing is noise, whatever the ratio.
+FAST_ENOUGH = 0.05
+_REPEATS = 3
 
 
 def _timed_cpu(fn, *a, **kw):
@@ -49,6 +58,41 @@ def _timed_cpu(fn, *a, **kw):
     return result, time.thread_time() - start
 
 
+def _best_seconds(fn, text):
+    """Fastest of a few runs of ``fn(text)`` in wall-clock seconds, with the
+    garbage collector off so a collection of objects other tests left behind
+    cannot land inside the measurement. The minimum discards runs a busy runner
+    descheduled."""
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        best = None
+        for _ in range(_REPEATS):
+            start = time.perf_counter()
+            fn(text)
+            elapsed = time.perf_counter() - start
+            best = elapsed if best is None else min(best, elapsed)
+        return best
+    finally:
+        if was_enabled:
+            gc.enable()
+
+
+def _assert_scales_linearly(fn, make_witness, size, label):
+    """``fn`` on ``make_witness(size)`` must cost at most MAX_GROWTH_RATIO times
+    what it costs on a witness GROWTH_FACTOR times smaller.
+
+    The bound compares the parser with itself on the same machine in the same
+    moment, so it holds on a slow or loaded runner and still fails when the cost
+    grows faster than the input. A run under FAST_ENOUGH seconds passes whatever
+    the ratio."""
+    small = _best_seconds(fn, make_witness(size // GROWTH_FACTOR))
+    big = _best_seconds(fn, make_witness(size))
+    assert big <= max(MAX_GROWTH_RATIO * small, FAST_ENOUGH), (
+        f"{label}: {GROWTH_FACTOR}x the input took {big:.3f}s against "
+        f"{small:.3f}s, {big / small:.1f}x (linear is about {GROWTH_FACTOR}x)")
+
+
 # ---------------------------------------------------------------------------
 #  jobs/webtool.py - the second copy of the coder's tool-call patterns
 # ---------------------------------------------------------------------------
@@ -58,41 +102,42 @@ def _timed_cpu(fn, *a, **kw):
 # which pytest exports as PYTEST_CURRENT_TEST, and Windows refuses an
 # environment variable over 32,767 characters, so every case would ERROR in
 # teardown with its assertions never evaluated.
-@pytest.mark.parametrize("name, make_witness", [
+_HOSTILE_WITNESSES = [
     # _THINK_RE: openers that never close.
-    ("think_openers", lambda: "<r >" * 8_000),
+    ("think_openers", lambda n: "<r >" * n, 8_000),
     # _WRAP_RE: the adjacent-quantifier cubic.
-    ("wrap_spaces", lambda: "<tool_call>" + " " * 4_000),
+    ("wrap_spaces", lambda n: "<tool_call>" + " " * n, 4_000),
     # _top_level_objects: unmatched braces, one full scan each.
-    ("unmatched_braces", lambda: "{" * 16_000),
+    ("unmatched_braces", lambda n: "{" * n, 16_000),
     # _FENCE_RE: the two adjacent [ \t]* quantifiers.
-    ("fence_tabs", lambda: "```" + "\t" * 50_000),
+    ("fence_tabs", lambda n: "```" + "\t" * n, 50_000),
     # Wrapper markers with no closer anywhere.
-    ("wrap_openers", lambda: "<|tool_call>" * 5_000),
-])
-def test_parse_web_call_is_bounded_on_hostile_model_output(name, make_witness):
+    ("wrap_openers", lambda n: "<|tool_call>" * n, 5_000),
+]
+
+
+# The witnesses are built by a FACTORY and the params are named. Parametrizing
+# over the literal 50,000-character strings puts them in the pytest node id,
+# which pytest exports as PYTEST_CURRENT_TEST, and Windows refuses an
+# environment variable over 32,767 characters, so every case would ERROR in
+# teardown with its assertions never evaluated.
+@pytest.mark.parametrize("name, make_witness, size", _HOSTILE_WITNESSES)
+def test_parse_web_call_is_bounded_on_hostile_model_output(
+        name, make_witness, size):
     """This runs on RAW MODEL OUTPUT in the jobs plugin, so every quantifier is
     reachable by whatever a poisoned page persuaded the model to emit."""
-    _, elapsed = _timed_cpu(parse_web_call, make_witness())
-    assert elapsed < BUDGET, f"parse_web_call took {elapsed:.2f}s on {name}"
+    _assert_scales_linearly(parse_web_call, make_witness, size, name)
 
 
-@pytest.mark.parametrize("name, make_witness", [
-    # The enumeration-level witnesses, re-run with a real call in FRONT of them.
-    ("think_openers", lambda: "<r >" * 8_000),
-    ("wrap_spaces", lambda: "<tool_call>" + " " * 4_000),
-    ("unmatched_braces", lambda: "{" * 16_000),
-    ("fence_tabs", lambda: "```" + "\t" * 50_000),
-    ("wrap_openers", lambda: "<|tool_call>" * 5_000),
+@pytest.mark.parametrize("name, make_witness, size", _HOSTILE_WITNESSES + [
     # 2,000 well-formed but unparseable wrapped bodies AFTER the real call.
     # limit=1 never looks at them; limit=2 runs _lenient_json (4 regex passes)
-    # over every one. At limit=2 the cost is about linear in n, and n=2,000 sits
-    # roughly 5x under BUDGET.
+    # over every one, so the cost is linear in n.
     ("junk_bodies_after_a_real_call",
-     lambda: ("<tool_call>" + "'a" * 200 + "</tool_call>") * 2_000),
+     lambda n: ("<tool_call>" + "'a" * 200 + "</tool_call>") * n, 2_000),
 ])
 def test_parse_web_calls_is_bounded_when_a_real_call_precedes_the_hostile_tail(
-        name, make_witness):
+        name, make_witness, size):
     """``parse_web_call`` stops at the FIRST call, so on input that contains one
     the scan ends before any hostile tail is examined - the limit=1 bound above
     cannot speak for what follows a valid call.
@@ -100,7 +145,7 @@ def test_parse_web_calls_is_bounded_when_a_real_call_precedes_the_hostile_tail(
     ``run_chat_with_web`` now asks for ``limit=2``: it runs the first call and
     needs to know whether ANY further call followed, which deliberately keeps
     scanning past the first hit. That is a new input shape reaching the same
-    quantifiers, on raw model output, so it gets the same budget.
+    quantifiers, on raw model output, so it gets the same bound.
 
     HONEST SCOPE: the first five witnesses are enumerated into ``candidates``
     before any parsing in BOTH limits, so they cost the same either way and are
@@ -108,8 +153,10 @@ def test_parse_web_calls_is_bounded_when_a_real_call_precedes_the_hostile_tail(
     actually adds.
     """
     valid = '<tool_call>{"name": "web_search", "args": {"query": "x"}}</tool_call>'
-    calls, elapsed = _timed_cpu(parse_web_calls, valid + make_witness(), 2)
-    assert elapsed < BUDGET, f"parse_web_calls took {elapsed:.2f}s on {name}"
+    _assert_scales_linearly(
+        lambda text: parse_web_calls(text, 2),
+        lambda n: valid + make_witness(n), size, name)
+    calls = parse_web_calls(valid + make_witness(size), 2)
     assert calls and calls[0]["name"] == "web_search", \
         "the bound must not have cost us the real call that precedes the junk"
 
@@ -187,17 +234,15 @@ _DOCX_RUN_FIND = re.compile(r"<w:t\b[^<>]*>([^<]*)</w:t>")
 
 
 @pytest.mark.parametrize("label, pattern, make_witness", [
-    ("attr_sub_unclosed_br", _DOCX_ATTR_SUB, lambda: "<w:br" * 20_000),
-    ("run_find_unclosed_t", _DOCX_RUN_FIND, lambda: "<w:t" * 20_000),
+    ("attr_sub_unclosed_br", _DOCX_ATTR_SUB, lambda n: "<w:br" * n),
+    ("run_find_unclosed_t", _DOCX_RUN_FIND, lambda n: "<w:t" * n),
 ])
 def test_docx_tag_scans_are_bounded(label, pattern, make_witness):
     """The attribute class ``[^>]*`` is bounded only by ``>``, so a document with
     no ``>`` after an opener runs to end-of-text and backtracks once per opener.
     Excluding ``<`` as well stops each attempt at the next tag, which XML
     guarantees is where an attribute value ends."""
-    witness = make_witness()
-    _, elapsed = _timed_cpu(lambda: pattern.findall(witness))
-    assert elapsed < BUDGET, f"{label} took {elapsed:.2f}s"
+    _assert_scales_linearly(pattern.findall, make_witness, 20_000, label)
 
 
 def test_well_formed_docx_xml_is_parsed_identically():
@@ -218,9 +263,10 @@ def test_well_formed_docx_xml_is_parsed_identically():
 def test_log_line_pattern_is_bounded_on_a_long_space_run():
     """``\\s+([^:]+)`` lets both quantifiers claim the same run, because whitespace
     is a SUBSET of ``[^:]``."""
-    line = "2026-01-01 00:00:00,000 X" + " " * 8_000 + "y" * 8_000
-    _, elapsed = _timed_cpu(_LOG_LINE_RE.match, line)
-    assert elapsed < BUDGET, f"log-line match took {elapsed:.2f}s"
+    _assert_scales_linearly(
+        _LOG_LINE_RE.match,
+        lambda n: "2026-01-01 00:00:00,000 X" + " " * n + "y" * n,
+        8_000, "log-line match")
 
 
 @pytest.mark.parametrize("line, groups", [
