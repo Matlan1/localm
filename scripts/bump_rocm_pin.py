@@ -582,6 +582,8 @@ def checklist(cand: Candidate) -> str:
         "  4. CHANGELOG.md, [Unreleased]: one bullet, the bundled AMD (ROCm) runtime moved",
         "  5. python scripts/check_llama_rocm_pin.py --gate",
         "       must report the pin as current",
+        "  6. python scripts/check_llama_log_contract.py --model <a small .gguf>",
+        "       must pass: the context-growth gate parses llama.cpp's compute buffer line",
     ])
 
 

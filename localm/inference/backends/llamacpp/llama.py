@@ -46,6 +46,7 @@ from localm.textguard import (
 
 from . import _api as api
 from . import _diffusion
+from . import _logtap
 from ._chat_formats import render_known_family
 from ._drafting import (
     SPEC_DRAFT, SPEC_MTP, SPEC_NGRAM, SPEC_OFF, DraftSource, MtpSource, counted_source,
@@ -1380,6 +1381,30 @@ MOE_SKIP_MESSAGES = {
 }
 
 
+def _runtime_name() -> str:
+    """The folder name of the llama.cpp runtime in use, or ``"unknown runtime"``."""
+    from ._loader import runtime_binary_dir
+    try:
+        found = runtime_binary_dir()
+    except Exception:
+        found = None
+    return found.name if found is not None else "unknown runtime"
+
+
+def _probe_model_params(mp):
+    """A copy of the load parameters *mp* for a metadata-only handle of the same
+    model (``no_alloc``, no weights read, no progress callback), which keeps the
+    load's devices, tensor split and expert placement; None when *mp* is not a
+    native parameter struct."""
+    if not isinstance(mp, ctypes.Structure):
+        return None
+    probe = type(mp).from_buffer_copy(mp)
+    probe.no_alloc = True
+    probe.progress_callback = None
+    set_use_mmap(probe, False)
+    return probe
+
+
 def _apply_cpu_moe(mp, n_layers: int, model_path: str):
     """Keep the first *n_layers* layers' EXPERT weights in system RAM.
 
@@ -1614,6 +1639,12 @@ class LlamaCpp:
         self._n_ctx_grow  = max(256, n_ctx_grow)
         self._seed        = seed
         self._verbose     = verbose
+        # Bytes of the device compute buffers llama.cpp logged for the live
+        # context (None until one was parsed), and the measured buffers of
+        # contexts not yet created, by cells (measure_compute_buffer).
+        self._compute_bytes: Optional[int] = None
+        self._compute_measured: Optional[dict] = {}
+        self._compute_unparsed_warned = False
         self._model_ptr   = None   # type: ignore[assignment]
         self._ctx_ptr     = None   # type: ignore[assignment]
         self._mtp_ctx_ptr = None   # Multi-Token Prediction draft context
@@ -1847,10 +1878,14 @@ class LlamaCpp:
         self.mmap_mapped: Optional[bool] = None
         _load_failure_detail = ""
         with _mirror_ctx(), _load_ctx() as captured:
+            _logtap.install()
             api.llama_backend_init()
             if n_cpu_moe > 0:
                 self._moe_override_keepalive, self.moe_skip_reason = _apply_cpu_moe(
                     mp, n_cpu_moe, model_path)
+            self._probe_params = _probe_model_params(mp)
+            self._probe_path = model_path
+            self._probe_keepalive = _tensor_split_keepalive
             from ._weight_pieces import weight_pieces
             with weight_pieces():
                 self._model_ptr = api.llama_model_load_from_file(model_path, mp)
@@ -1981,7 +2016,7 @@ class LlamaCpp:
         # to close, and there is nothing to capture/parse from this call.
         _ctx = _quiet_stderr if not verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = api.llama_init_from_model(self._model_ptr, cp)
+            self._ctx_ptr = self._init_context(self._model_ptr, cp)
             if self._ctx_ptr and self.is_diffusion:
                 api.llama_set_causal_attn(self._ctx_ptr, False)
         if not self._ctx_ptr:
@@ -2446,6 +2481,10 @@ class LlamaCpp:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
         self._free_adapters()
+        if self._probe_ptr:
+            api.llama_model_free(self._probe_ptr)
+            self._probe_ptr = None
+        self._probe_params = None
         if self._model_ptr:
             api.llama_model_free(self._model_ptr)
             self._model_ptr = None
@@ -4264,6 +4303,126 @@ class LlamaCpp:
         self._ctx_capacity = target
         self._place_kv(target, offload_kqv)
 
+    def _main_context_params(self, target: int, offload_kqv: bool):
+        """The ``llama_context_params`` of the main context of *target* cells:
+        one micro-batch holds a whole prefill batch, *offload_kqv* False puts
+        the KV cache in system RAM, plus the parallel-slot, KV cache type, MoE
+        cache and thread settings of this load."""
+        cp = api.llama_context_default_params()
+        cp.n_ctx = target
+        cp.n_batch = min(target, 2048)
+        cp.n_ubatch = cp.n_batch
+        cp.offload_kqv = offload_kqv
+        apply_kv_cache_type(cp, self._kv_cache_type)
+        self._apply_moe_cache(cp)
+        if self._n_threads is not None:
+            cp.n_threads = self._n_threads
+            cp.n_threads_batch = self._n_threads
+        self._apply_parallel_params(cp)
+        return cp
+
+    def measure_compute_buffer(self, n_ctx: int) -> Optional[int]:
+        """The device compute buffer bytes llama.cpp reserves for a main context
+        of *n_ctx* cells with the KV cache in VRAM, before such a context is
+        created: it creates one on a second handle of this model loaded without
+        allocating or reading its weights (``no_alloc``), frees it, and returns
+        the compute buffer it logged (``_logtap.compute_since``). The handle is
+        made on the first call and freed with the model; a size already measured
+        is returned from memory. None when no handle can be made or the creation
+        logged no device compute buffer."""
+        n_ctx = int(n_ctx)
+        if self._compute_measured is None:
+            self._compute_measured = {}
+        if n_ctx in self._compute_measured:
+            return self._compute_measured[n_ctx]
+        probe = self._probe_model()
+        if probe is None:
+            return None
+        cp = self._main_context_params(n_ctx, True)
+        _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
+        with _ctx():
+            position = _logtap.mark()
+            ctx = api.llama_init_from_model(probe, cp)
+            if ctx:
+                api.llama_free(ctx)
+        found = _logtap.compute_since(position) if ctx else None
+        if found is not None:
+            self._compute_measured[n_ctx] = found
+        return found
+
+    def _probe_model(self):
+        """The ``no_alloc`` handle of this model (:meth:`measure_compute_buffer`),
+        loaded with this load's device and expert placement; None when the load
+        recorded no parameters or the handle cannot be made. Failure to make it
+        is logged once at WARNING."""
+        if self._probe_ptr:
+            return self._probe_ptr
+        params, self._probe_params = self._probe_params, None
+        path = self._probe_path
+        if params is None or path is None:
+            return None
+        _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
+        with _ctx():
+            self._probe_ptr = api.llama_model_load_from_file(path, params)
+        if not self._probe_ptr:
+            from localm.debuglog import logger
+            logger.warning("llama.cpp could not load a metadata-only handle of this model, "
+                           "so the compute buffer of a larger context is not measured "
+                           "before it is created.")
+        return self._probe_ptr
+
+    _compute_bytes = None
+    _probe_ptr = None
+    _probe_params = None
+    _probe_path = None
+    _probe_keepalive = None
+    _compute_measured = None
+    _compute_unparsed_warned = False
+
+    def _log_grow_outcome(self, n_ctx: int) -> None:
+        """At DEBUG, ask the context gate's owner (``_vram_check``'s object) to
+        log the free VRAM now beside the prediction of the check that decided
+        this context (``log_grow_outcome``). Does nothing when DEBUG is off or
+        the owner has no such method; never raises."""
+        try:
+            from localm.debuglog import logger as _dbg
+            if not _dbg.isEnabledFor(10):
+                return
+            owner = getattr(getattr(self, "_vram_check", None), "__self__", None)
+            log = getattr(owner, "log_grow_outcome", None)
+            if callable(log):
+                log(n_ctx)
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("ctx-grow outcome not logged (%s)", type(exc).__name__)
+
+    def _init_context(self, model, cp):
+        """``llama_init_from_model(model, cp)`` for the main context, recording
+        the compute buffer llama.cpp logs for it (``compute_buffer_bytes``). A
+        creation that logged no parsable line leaves the previous figure and
+        warns once per load."""
+        position = _logtap.mark()
+        ctx = api.llama_init_from_model(model, cp)
+        if ctx:
+            self._record_compute(position)
+        return ctx
+
+    def _record_compute(self, position: int) -> None:
+        found = _logtap.compute_since(position)
+        self._compute_bytes = found
+        if found is None and not self._compute_unparsed_warned:
+            self._compute_unparsed_warned = True
+            from localm.debuglog import logger
+            logger.warning(
+                "llama.cpp (%s) logged no device compute buffer size for the context it "
+                "created, so the compute buffer of a larger context is not predicted for "
+                "this model.", _runtime_name())
+
+    def compute_buffer_bytes(self) -> Optional[int]:
+        """The device compute buffer bytes llama.cpp logged for the live
+        context; None when that creation logged none."""
+        return self._compute_bytes
+
     def _new_slots_context(self, model, target: int, offload_kqv: bool) -> None:
         """Free the live context and create an empty one of *target* cells for
         the slot scheduler. Raises RuntimeError when it cannot be created; the
@@ -4272,20 +4431,10 @@ class LlamaCpp:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
         self._cached_tokens = []
-        cp = api.llama_context_default_params()
-        cp.n_ctx = target
-        cp.n_batch = min(target, 2048)
-        cp.n_ubatch = cp.n_batch
-        cp.offload_kqv = offload_kqv
-        self._apply_parallel_params(cp)
-        apply_kv_cache_type(cp, self._kv_cache_type)
-        self._apply_moe_cache(cp)
-        if self._n_threads is not None:
-            cp.n_threads = self._n_threads
-            cp.n_threads_batch = self._n_threads
+        cp = self._main_context_params(target, offload_kqv)
         _ctx = _quiet_stderr if not self._verbose else contextlib.nullcontext
         with _ctx():
-            self._ctx_ptr = api.llama_init_from_model(model, cp)
+            self._ctx_ptr = self._init_context(model, cp)
             if self._ctx_ptr:
                 try:
                     self._apply_adapters(self._ctx_ptr)
@@ -5673,9 +5822,11 @@ class LlamaCpp:
         carried = (self._snapshot_cache(prompt_tokens, target)
                    if self._ctx_ptr and keep_prefix else None)
         self._consume_decode_refresh()
+        self._debug_vram_stage("before free", target)
         if self._ctx_ptr:
             api.llama_free(self._ctx_ptr)
             self._ctx_ptr = None
+        self._debug_vram_stage("after free", target)
         self._cached_tokens = []
         self._checkpoints = []
         self.prompt_reused = 0
@@ -5687,23 +5838,13 @@ class LlamaCpp:
             self._free_backend_draft_sampler()
             self._mtp_ctx_capacity = 0
 
-        cp = api.llama_context_default_params()
-        cp.n_ctx       = target
-        cp.n_batch     = min(cp.n_ctx, 2048)
-        cp.n_ubatch    = cp.n_batch   # micro-batch must match so prefill fits in one call
-        cp.offload_kqv = offload_kqv  # False -> KV cache in system RAM (VRAM was tight)
-        apply_kv_cache_type(cp, self._kv_cache_type)
-        self._apply_moe_cache(cp)
-        if self._n_threads is not None:
-            cp.n_threads = self._n_threads
-            cp.n_threads_batch = self._n_threads
-        self._apply_parallel_params(cp)
+        cp = self._main_context_params(target, offload_kqv)
         # The grown context must keep the rollback snapshots too, or speculation
         # stops working the moment a conversation outgrows its first context.
         if self._spec_rollback_wanted() and hasattr(cp, "n_rs_seq"):
             cp.n_rs_seq = self._spec_rollback_snapshots(cp)
 
-        self._ctx_ptr = api.llama_init_from_model(self._model_ptr, cp)
+        self._ctx_ptr = self._init_context(self._model_ptr, cp)
         model = self._model_ptr
         if not self._ctx_ptr and offload_kqv and ram_fallback and model is not None:
             from localm.debuglog import logger
@@ -5711,7 +5852,7 @@ class LlamaCpp:
                         "not be created, keeping the KV cache in system RAM", target)
             offload_kqv = False
             cp.offload_kqv = False
-            self._ctx_ptr = api.llama_init_from_model(model, cp)
+            self._ctx_ptr = self._init_context(model, cp)
         if self._ctx_ptr and self.is_diffusion:
             api.llama_set_causal_attn(self._ctx_ptr, False)
         if self._ctx_ptr:
@@ -5738,6 +5879,8 @@ class LlamaCpp:
             )
         self._ctx_capacity = cp.n_ctx
         self._place_kv(cp.n_ctx, offload_kqv)
+        self._debug_vram_stage("after create", cp.n_ctx)
+        self._log_grow_outcome(cp.n_ctx)
         # Update the tokenizer's ctx reference
         self._tokenizer._ctx = self._ctx_ptr
         if had_draft_context and self._mtp_usable:
@@ -5759,6 +5902,22 @@ class LlamaCpp:
             raise RuntimeError(f"llama_decode failed during prefill (code {ret})")
 
         self._cached_tokens = list(prompt_tokens)
+        self._debug_vram_stage("after prefill", cp.n_ctx)
+
+    def _debug_vram_stage(self, stage: str, n_ctx: int) -> None:
+        """Log this process's Windows video memory budget and usage at DEBUG as
+        ``vram stage: <stage> n_ctx=... budget=... usage=...``. Does nothing
+        unless DEBUG is enabled; never raises."""
+        try:
+            from localm.debuglog import logger as _dbg
+            if not _dbg.isEnabledFor(10):
+                return
+            from localm.gpu_usage import process_vram_budget
+            reading = process_vram_budget()
+            _dbg.debug("vram stage: %s n_ctx=%d budget=%s usage=%s", stage, n_ctx,
+                       reading[0] if reading else None, reading[1] if reading else None)
+        except Exception:
+            return
 
     def _snapshot_cache(self, prompt_tokens: list[int], target: int):
         """Copy sequence 0's whole state (KV cache and recurrent state) to host

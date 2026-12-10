@@ -397,6 +397,8 @@ def checklist(tag: str) -> str:
         "       must report the pin as current",
         "  8. python scripts/gen_models_page.py",
         "       docs/models.md records the pinned tag and its architecture list",
+        "  9. python scripts/check_llama_log_contract.py --model <a small .gguf>",
+        "       must pass: the context-growth gate parses llama.cpp's compute buffer line",
     ])
 
 

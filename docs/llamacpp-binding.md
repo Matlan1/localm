@@ -30,6 +30,7 @@
 | `_gpu_targets.py` | Checks the installed ROCm runtime's GPU kernels against the card's gfx target after a native fault, so the error can name the unsupported card and the `localm setup-llama` command that fixes it |
 | `_budget_drop.py` | `BudgetDropTracker`: whether another program's video memory use lowered a loaded model's Windows video memory budget, and how much of the model Windows moved to system RAM since |
 | `_weight_pieces.py` | `weight_pieces()`: on Windows, loads a model's GPU weights in allocations of at most 1 GiB on CUDA and ROCm, so Windows can move them to system RAM and back one at a time |
+| `_logtap.py` | One `llama_log_set` callback that forwards every native log line to stderr and records each device `compute buffer size` line, so the buffer a context reserves is known before and after it is created |
 | `_vram_probe.py` | Standalone daemon entry point that answers the native ggml backend's VRAM-view query out-of-process, so a native abort inside the query cannot take down the caller |
 | `__init__.py` | Exports `LlamaCpp` |
 
