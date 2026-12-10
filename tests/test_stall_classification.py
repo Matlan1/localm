@@ -322,3 +322,125 @@ def test_a_keeper_that_resumes_with_no_dump_records_a_system_stall(monkeypatch):
     assert recs, "no stall recorded for a keeper that came back late with no dump"
     assert recs[0]["kind"] in ("system", "gil")
     assert recs[0]["threads"], "the live stacks were not kept"
+
+
+def test_each_stall_class_has_its_own_notice_and_log_wording():
+    import re
+    en = open("localm/plugins/gui/static/app/i18n-en.js", encoding="utf-8").read()
+    for key, must, must_not in (
+            ("activity.stall.native", "native code", "Python was busy"),
+            ("activity.stall.unproven", "most likely", "Python was busy")):
+        line = next(row for row in en.splitlines() if f'"{key}"' in row)
+        assert must in line and must_not not in line, line
+        assert "{seconds}" in line and "{where}" in line
+    js = open("localm/plugins/gui/static/app/models-sidebar.js", encoding="utf-8").read()
+    assert re.search(r'blocked-native.{0,40}activity\.stall\.native', js, re.S)
+    assert re.search(r'unproven-thread.{0,40}activity\.stall\.unproven', js, re.S)
+    assert sw._LOG_TEXT["blocked-native"] != sw._LOG_TEXT["thread-cpu"]
+    assert "busy" not in sw._LOG_TEXT["blocked-native"]
+    assert "busy" not in sw._LOG_TEXT["unproven-thread"]
+
+
+def test_a_blocked_native_stall_is_logged_as_a_native_call(caplog):
+    import logging
+    w = _watch()
+    caplog.set_level(logging.WARNING)
+    threads = {0x2222: [("D:/app/localm/native_call.py", 12, "call_into_driver")],
+               0x1111: [("asyncio/windows_events.py", 774, "_poll")]}
+    w._loop_thread = 0x1111
+    w._probe.read = lambda: {"due_s": 1.5, "fired_after_s": 1.5, "age_s": 9.0}
+    w._gil_stall("", 9.0, {}, threads)
+    text = " ".join(r.getMessage() for r in caplog.records)
+    assert "blocked-native" in text and "native code held Python" in text
+    assert "Python was busy" not in text
+
+
+def test_a_gpu_reading_that_cannot_get_the_lock_says_so_and_never_blocks():
+    from localm import gpu_usage
+
+    gpu_usage._lock.acquire()
+    try:
+        t0 = time.monotonic()
+        reading = ev.gpu_sample(wait_s=0.1)
+        reader = ev.GpuReader()
+        got = reader.read(wait_s=0.2)
+        reader.close()
+        took = time.monotonic() - t0
+    finally:
+        gpu_usage._lock.release()
+    assert took < 2.0, took
+    if sys.platform == "win32":
+        assert "GPU reading busy" in reading["note"], reading
+        assert "GPU reading busy" in got["note"], got
+    else:
+        assert "note" in reading and "note" in got
+
+
+def test_a_collection_longer_than_the_threshold_does_not_record_a_second_stall():
+    calls = []
+
+    def slow_server():
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(0.9)
+        return {"loads": [], "engines": {}, "requests": []}
+
+    w = sw.StallWatch(threshold=0.4, poll=0.05, heartbeat_gap=lambda: 5.0,
+                      loop_thread=None, server_activity=slow_server).start()
+    try:
+        deadline = time.monotonic() + 10
+        while not calls and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(2.5)
+    finally:
+        w.stop()
+    kinds = [r["kind"] for r in w.records()]
+    assert kinds == ["loop"], kinds
+
+
+def test_the_schedule_probe_lifecycle_is_safe_under_repeated_start_and_stop():
+    """Start and stop a watch many times with threads busy, and arm against a
+    close from another thread: no exception, no timer left, arm after close does
+    nothing."""
+    import threading
+
+    stop_load = threading.Event()
+
+    def load():
+        while not stop_load.is_set():
+            sum(i * i for i in range(2000))
+
+    hogs = [threading.Thread(target=load, daemon=True) for _ in range(3)]
+    for h in hogs:
+        h.start()
+    try:
+        for _ in range(12):
+            w = sw.StallWatch(threshold=0.3, poll=0.03, heartbeat_gap=lambda: None,
+                              loop_thread=None).start()
+            time.sleep(0.12)
+            w.stop()
+            assert w._probe._timer is None
+            w._probe.arm(0.1)
+            assert w._probe._timer is None
+            w._probe.close()
+        probe = ev.ScheduleProbe()
+        errors = []
+
+        def hammer_arm():
+            try:
+                for _ in range(300):
+                    probe.arm(0.01)
+            except Exception as e:
+                errors.append(e)
+
+        t = threading.Thread(target=hammer_arm)
+        t.start()
+        time.sleep(0.05)
+        probe.close()
+        probe.close()
+        t.join(10)
+        assert not t.is_alive() and not errors, errors
+        assert probe._timer is None
+        assert probe._buf in ev._PROBE_BUFFERS
+    finally:
+        stop_load.set()

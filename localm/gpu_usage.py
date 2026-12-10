@@ -32,6 +32,7 @@ propagating a driver failure into a caller that only wanted a number.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import sys
 import threading
@@ -512,16 +513,39 @@ def _pdh_adapter_used() -> list:
         return []
 
 
-def adapter_memory_usage() -> Optional[list]:
+class GpuReadingBusy(Exception):
+    """Another GPU query held the module lock for the whole wait of a reader
+    that was not willing to wait longer."""
+
+
+@contextlib.contextmanager
+def _held(wait_s: Optional[float]):
+    """Hold ``_lock``: for as long as it takes when *wait_s* is None, else at
+    most *wait_s* seconds, raising ``GpuReadingBusy`` past it."""
+    if wait_s is None:
+        with _lock:
+            yield
+        return
+    if not _lock.acquire(timeout=wait_s):
+        raise GpuReadingBusy(f"another GPU query held the lock for {wait_s:g} s")
+    try:
+        yield
+    finally:
+        _lock.release()
+
+
+def adapter_memory_usage(wait_s: Optional[float] = None) -> Optional[list]:
     """``[{"dedicated": bytes, "shared": bytes}, ...]``, one entry per WDDM
     adapter, from the ``GPU Adapter Memory`` counters ``Dedicated Usage`` (VRAM
     in use across every process) and ``Shared Usage`` (system memory the
     adapter's allocations use). None when the counters or ``win32pdh`` are
-    unavailable. The query is opened once and kept open. Never raises."""
+    unavailable. The query is opened once and kept open. *wait_s* bounds the
+    wait for the module lock (None waits as long as it takes); it raises
+    ``GpuReadingBusy`` when the lock stayed held. Otherwise never raises."""
     global _pdh_mem_state
     if sys.platform != "win32":
         return None
-    with _lock:
+    with _held(wait_s):
         if _pdh_mem_state is not None and not _pdh_mem_state:
             return None
         try:
@@ -650,7 +674,8 @@ def adapter_utilisation() -> dict[str, float]:
 _PROC_ADAPTER_MIN_DEDICATED = 256 * 1024 ** 2
 
 
-def process_gpu_memory(pid: Optional[int] = None) -> Optional[tuple[int, int]]:
+def process_gpu_memory(pid: Optional[int] = None,
+                       wait_s: Optional[float] = None) -> Optional[tuple[int, int]]:
     """``(dedicated, shared)`` bytes of GPU memory that process *pid* (default:
     this process) holds, from the WDDM ``GPU Process Memory`` counters
     ``Dedicated Usage`` and ``Shared Usage``, or None when unavailable.
@@ -662,14 +687,16 @@ def process_gpu_memory(pid: Optional[int] = None) -> Optional[tuple[int, int]]:
     such adapter. ``Shared Usage`` counts the process's allocations Windows
     placed in system memory, including those it moved out of VRAM.
 
-    The query is opened once per *pid* and kept open. Never raises."""
+    The query is opened once per *pid* and kept open. *wait_s* bounds the wait
+    for the module lock (None waits as long as it takes); it raises
+    ``GpuReadingBusy`` when the lock stayed held. Otherwise never raises."""
     global _pdh_proc_state
     if sys.platform != "win32":
         return None
     if pid is None:
         import os
         pid = os.getpid()
-    with _lock:
+    with _held(wait_s):
         if _pdh_proc_state is not None and not _pdh_proc_state:
             return None
         try:

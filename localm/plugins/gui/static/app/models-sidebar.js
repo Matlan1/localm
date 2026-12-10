@@ -357,7 +357,9 @@ function _unseenStall() {
 
 function _stallText(s) {
   const key = s.kind === "loop" ? "activity.stall.loop"
-    : s.kind === "system" ? "activity.stall.system" : "activity.stall.gil";
+    : s.kind === "system" ? "activity.stall.system"
+    : s.cause === "blocked-native" ? "activity.stall.native"
+    : s.cause === "unproven-thread" ? "activity.stall.unproven" : "activity.stall.gil";
   return t(key, { seconds: Math.round(s.seconds), where: s.where });
 }
 

@@ -29,7 +29,7 @@ import os
 import sys
 import threading
 import time
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from localm.debuglog import logger
 
@@ -67,10 +67,11 @@ class _Win:
     def __init__(self) -> None:
         from ctypes import wintypes
         self.wintypes = wintypes
-        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        self.psapi = ctypes.WinDLL("psapi", use_last_error=True)
-        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
-        self.ntdll = ctypes.WinDLL("ntdll")
+        win: Any = ctypes
+        self.k32 = win.WinDLL("kernel32", use_last_error=True)
+        self.psapi = win.WinDLL("psapi", use_last_error=True)
+        self.user32 = win.WinDLL("user32", use_last_error=True)
+        self.ntdll = win.WinDLL("ntdll")
 
         class MemStatus(ctypes.Structure):
             _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD),
@@ -104,7 +105,7 @@ class _Win:
 
         self.MemStatus, self.PerfInfo = MemStatus, PerfInfo
         self.ProcMem, self.PageFileInfo = ProcMem, PageFileInfo
-        self.PageFileCb = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p,
+        self.PageFileCb = win.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p,
                                              ctypes.POINTER(PageFileInfo), wintypes.LPCWSTR)
         self.k32.GetCurrentProcess.restype = wintypes.HANDLE
         self.k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(MemStatus)]
@@ -287,27 +288,91 @@ def process_cpu_between(before: Optional[dict], after: Optional[dict]) -> Option
     return max(0.0, after["proc_cpu_s"] - before["proc_cpu_s"])
 
 
-def gpu_sample() -> dict:
+def gpu_sample(wait_s: Optional[float] = None) -> dict:
     """Dedicated and shared GPU memory in use, per adapter, as
     ``{"adapters": [{"dedicated": n, "shared": n}], "process": {...}}`` in
-    bytes (Windows with ``win32pdh``), else ``{"note": reason}``. Never
+    bytes (Windows with ``win32pdh``), else ``{"note": reason}``. *wait_s*
+    bounds the wait for the GPU module's lock (None waits as long as it takes);
+    past it the result is ``{"note": "GPU reading busy: ..."}``. Never
     raises."""
     if sys.platform != "win32":
         return {"note": "GPU memory is read only on Windows"}
     try:
         from localm import gpu_usage
-        adapters = gpu_usage.adapter_memory_usage()
+    except Exception as e:
+        logger.debug("stall watch: GPU module unavailable", exc_info=True)
+        return _err(e)
+    try:
+        adapters = gpu_usage.adapter_memory_usage(wait_s)
         if adapters is None:
             return {"note": "GPU memory could not be read (the Windows GPU counters or "
                             "win32pdh are not available)"}
         out: dict = {"adapters": adapters}
-        proc = gpu_usage.process_gpu_memory()
+        proc = gpu_usage.process_gpu_memory(wait_s=wait_s)
         if proc is not None:
             out["process"] = {"dedicated": proc[0], "shared": proc[1]}
         return out
+    except gpu_usage.GpuReadingBusy as e:
+        return {"note": f"GPU reading busy: {e}"}
     except Exception as e:
         logger.debug("stall watch: GPU sample failed", exc_info=True)
         return _err(e)
+
+
+class GpuReader:
+    """GPU memory readings taken on a thread of their own, so a driver call that
+    does not return can never stop the thread that asks. ``read`` hands over the
+    newest reading, asking for a fresh one and waiting at most *wait_s* for it."""
+
+    def __init__(self) -> None:
+        self._want = threading.Event()
+        self._done = threading.Event()
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._latest: Optional[dict] = None
+        self._at = 0.0
+        self._thread: Optional[threading.Thread] = None
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._want.wait()
+            if self._stop.is_set():
+                return
+            self._want.clear()
+            reading = gpu_sample(wait_s=1.0)
+            with self._lock:
+                self._latest, self._at = reading, time.time()
+            self._done.set()
+
+    def request(self) -> None:
+        """Ask for a fresh reading without waiting for it."""
+        with self._lock:
+            if self._thread is None and not self._stop.is_set():
+                self._thread = threading.Thread(target=self._run, daemon=True,
+                                                name="localm-stall-gpu")
+                self._thread.start()
+        self._done.clear()
+        self._want.set()
+
+    def read(self, wait_s: float = 0.5) -> dict:
+        """The newest reading after asking for a fresh one: the fresh one when it
+        arrives within *wait_s*, else the previous one with ``stale_s`` (its age),
+        else ``{"note": ...}``."""
+        self.request()
+        self._done.wait(wait_s)
+        with self._lock:
+            latest, at = self._latest, self._at
+        if latest is None:
+            return {"note": f"GPU reading busy: no answer within {wait_s:g} s"}
+        age = time.time() - at
+        return latest if age < wait_s + 1.0 else dict(
+            latest, stale_s=round(age, 1),
+            note=f"GPU reading busy: the values are {age:.0f} s old")
+
+    def close(self) -> None:
+        """Stop the thread; one blocked in a driver call ends when it returns."""
+        self._stop.set()
+        self._want.set()
 
 
 def desktop_probe(timeout_ms: int = _SHELL_TIMEOUT_MS) -> dict:
@@ -337,6 +402,12 @@ def desktop_probe(timeout_ms: int = _SHELL_TIMEOUT_MS) -> dict:
         return _err(e)
 
 
+# The buffers native timers write into. A buffer is never released, so a timer
+# that outlives its probe (a delete that could not be confirmed) writes into
+# memory that is still valid.
+_PROBE_BUFFERS: list = []
+
+
 class ScheduleProbe:
     """Tells whether this process ran while Python was blocked. A one-shot
     native timer (a Windows timer-queue timer whose callback is the system's
@@ -345,20 +416,32 @@ class ScheduleProbe:
     timer still fires on time; when the process was not scheduled (the PC
     stalled, the process was suspended) it fires late, when the process runs
     again. Windows 64-bit only: ``available`` is False elsewhere and ``read``
-    returns None."""
+    returns None.
+
+    ``arm`` and ``close`` are serialised by one lock, so a timer is created and
+    deleted by one caller at a time and never deleted twice; every delete waits
+    for a callback that is running (``INVALID_HANDLE_VALUE``). After ``close``
+    ``arm`` does nothing. A delete that cannot be confirmed within
+    ``_CLOSE_WAIT_S`` is abandoned and the probe stays unusable; the buffer is
+    in ``_PROBE_BUFFERS`` for the life of the process."""
+
+    _CLOSE_WAIT_S = 2.0
 
     def __init__(self) -> None:
         self.available = False
+        self._lock = threading.Lock()
+        self._closed = False
         self._timer = None
-        self._buf = None
+        self._buf = ctypes.c_uint64(0)
+        _PROBE_BUFFERS.append(self._buf)
+        self._addr: Optional[int] = None
         self._armed = 0.0
         self._due = 0.0
         if sys.platform == "win32" and ctypes.sizeof(ctypes.c_void_p) == 8:
             try:
                 w = _winapi()
                 self._addr = ctypes.cast(w.k32.GetSystemTimeAsFileTime, ctypes.c_void_p).value
-                self._buf = ctypes.c_uint64(0)
-                self.available = True
+                self.available = self._addr is not None
             except Exception as e:
                 logger.debug("stall watch: the schedule probe is unavailable: %s", e)
 
@@ -366,27 +449,40 @@ class ScheduleProbe:
         """Cancel the previous timer and arm one that fires after *due_s*."""
         if not self.available:
             return
-        w = _winapi()
-        self._delete(w)
-        self._buf.value = 0
-        self._due = due_s
-        self._armed = time.time()
-        handle = w.wintypes.HANDLE()
-        # WT_EXECUTEINTIMERTHREAD | WT_EXECUTEONLYONCE
-        if not w.k32.CreateTimerQueueTimer(ctypes.byref(handle), None, self._addr,
-                                           ctypes.addressof(self._buf),
-                                           max(1, int(due_s * 1000)), 0, 0x20 | 0x8):
-            self.available = False
-            logger.debug("stall watch: the schedule probe could not arm a timer "
-                         "(error %s)", ctypes.get_last_error())
-            return
-        self._timer = handle
+        with self._lock:
+            if self._closed:
+                return
+            w = _winapi()
+            if not self._delete(w):
+                self._closed = True
+                return
+            self._buf.value = 0
+            self._due = due_s
+            self._armed = time.time()
+            handle = w.wintypes.HANDLE()
+            # WT_EXECUTEINTIMERTHREAD | WT_EXECUTEONLYONCE
+            if not w.k32.CreateTimerQueueTimer(ctypes.byref(handle), None, self._addr,
+                                               ctypes.addressof(self._buf),
+                                               max(1, int(due_s * 1000)), 0, 0x20 | 0x8):
+                self._closed = True
+                logger.debug("stall watch: the schedule probe could not arm a timer "
+                             "(error %s)", getattr(ctypes, "get_last_error", lambda: 0)())
+                return
+            self._timer = handle
 
-    def _delete(self, w: _Win) -> None:
-        if self._timer is not None:
-            # INVALID_HANDLE_VALUE: wait for a callback that is running
-            w.k32.DeleteTimerQueueTimer(None, self._timer, w.wintypes.HANDLE(-1))
-            self._timer = None
+    def _delete(self, w: _Win) -> bool:
+        """Delete the armed timer, waiting for a callback that is running.
+        True when there is no timer afterwards. Caller holds ``_lock``."""
+        if self._timer is None:
+            return True
+        # INVALID_HANDLE_VALUE: wait for a callback that is running
+        ok = w.k32.DeleteTimerQueueTimer(None, self._timer, w.wintypes.HANDLE(-1))
+        if not ok:
+            logger.debug("stall watch: the schedule probe timer was not deleted "
+                         "(error %s)", getattr(ctypes, "get_last_error", lambda: 0)())
+            return False
+        self._timer = None
+        return True
 
     def read(self) -> Optional[dict]:
         """``{"due_s", "fired_after_s", "age_s"}`` for the timer armed last:
@@ -403,8 +499,20 @@ class ScheduleProbe:
                 "age_s": time.time() - self._armed}
 
     def close(self) -> None:
-        if self.available:
+        """Delete the timer and make ``arm`` a no-op. Safe to call more than
+        once and while another thread is in ``arm``."""
+        if not self.available:
+            return
+        if not self._lock.acquire(timeout=self._CLOSE_WAIT_S):
+            self._closed = True
+            logger.debug("stall watch: the schedule probe was busy at close; "
+                         "its timer is left to expire")
+            return
+        try:
+            self._closed = True
             self._delete(_winapi())
+        finally:
+            self._lock.release()
 
 
 def schedule_verdict(info: Optional[dict]) -> Optional[dict]:
@@ -467,14 +575,16 @@ def _line_time(line: str) -> Optional[float]:
 
 def collect(*, before: Optional[dict], at: float, seconds: float,
             verdict: Optional[dict], server: Optional[Callable[[], dict]],
-            probe_desktop: bool = True) -> dict:
+            probe_desktop: bool = True,
+            gpu: Optional[Callable[[], dict]] = None) -> dict:
     """The evidence record for a stall that began at epoch second *at* and
-    lasted *seconds*: ``system`` (``{"before": ..., "after": ...}``), ``gpu``,
+    lasted *seconds*: ``system`` (``{"before": ..., "after": ...}``), ``gpu``
+    (what *gpu* returns, default ``gpu_sample`` bounded to one second),
     ``desktop``, ``schedule`` (*verdict*, a ``schedule_verdict``, or a note
     that it could not be measured), ``server`` (what *server* returns, or its
     error) and ``log``."""
     rec: dict = {"system": {"before": before, "after": system_sample()},
-                 "gpu": gpu_sample()}
+                 "gpu": (gpu or (lambda: gpu_sample(wait_s=1.0)))()}
     rec["desktop"] = desktop_probe() if probe_desktop else {"note": "not probed"}
     rec["schedule"] = verdict if verdict is not None else {
         "note": "whether this process ran during the stall could not be measured"}
@@ -561,9 +671,10 @@ def _system_lines(system: dict, seconds: float) -> list:
 def _gpu_lines(gpu: dict) -> list:
     if "error" in gpu:
         return [f"(not collected: {gpu['error']})"]
-    if "note" in gpu:
+    if "note" in gpu and "adapters" not in gpu:
         return [f"(not collected: {gpu['note']})"]
-    out = [f"GPU adapter {i}: {_gb(a.get('dedicated'))} dedicated (VRAM) in use, "
+    out = [f"(old reading: {gpu['note']})"] if "note" in gpu else []
+    out += [f"GPU adapter {i}: {_gb(a.get('dedicated'))} dedicated (VRAM) in use, "
            f"{_gb(a.get('shared'))} shared (system RAM) in use"
            for i, a in enumerate(gpu.get("adapters", []))]
     if "process" in gpu:

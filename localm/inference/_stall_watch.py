@@ -395,6 +395,7 @@ class StallWatch:
         self._trace_sink = trace_sink
         self._server_activity = server_activity
         self._probe = _ev.ScheduleProbe()
+        self._gpu = _ev.GpuReader()
         self._samples: collections.deque = collections.deque(maxlen=16)
         self._records: collections.deque = collections.deque(maxlen=_KEEP)
         self._lock = threading.Lock()
@@ -424,6 +425,7 @@ class StallWatch:
             faulthandler.cancel_dump_traceback_later()
         finally:
             self._probe.close()
+            self._gpu.close()
             if self._sink is not None:
                 self._sink.close()
                 self._sink = None
@@ -477,7 +479,7 @@ class StallWatch:
         if sink is None:
             return
         try:
-            _ev.gpu_sample()
+            self._gpu.request()
             cur = (time.monotonic(), self._cpu.read())
             self._names = thread_names()
             self._arm(sink)
@@ -485,6 +487,7 @@ class StallWatch:
             while not self._stop.wait(self.poll):
                 now = time.monotonic()
                 text = sink.drain()
+                faulthandler.cancel_dump_traceback_later()
                 if text:
                     time.sleep(0.05)
                     text += sink.drain()
@@ -565,8 +568,8 @@ class StallWatch:
                        if self._loop_thread is not None else None)
         at = time.time() - away
         before = self._sample_before(at)
-        evidence = _ev.collect(before=before, at=at, seconds=away,
-                               verdict=schedule, server=self._server_activity)
+        evidence = _ev.collect(before=before, at=at, seconds=away, verdict=schedule,
+                               server=self._server_activity, gpu=self._gpu.read)
         proc_cpu = _ev.process_cpu_between(before, evidence["system"]["after"])
         kind, cause, frames, where = self._classify(
             threads, entries, holder=holder, proven=proven, ended=ended, others=others,
@@ -582,9 +585,8 @@ class StallWatch:
                    "frames": [_frame_text(f) for f in frames[:_FRAMES_KEPT]],
                    "threads": _short_entries(entries), "evidence": evidence,
                    "ongoing": False})
-        logger.warning("server stall (%s): %s for %.1f s in %s", cause,
-                       "Python was busy" if kind == "gil" else "the server stopped",
-                       seconds, where)
+        logger.warning("server stall (%s): %s for %.1f s: %s", cause,
+                       _LOG_TEXT.get(cause, "the server stopped"), seconds, where)
 
     def _write_trace(self, text: str) -> None:
         """Give *text* to the trace sink, when there is one."""
@@ -690,7 +692,8 @@ class StallWatch:
                    "text": "the stall watch thread kept running, so this process was "
                            "scheduled; only the event loop was blocked"}
         return _ev.collect(before=self._sample_before(at), at=at, seconds=seconds,
-                           verdict=verdict, server=self._server_activity)
+                           verdict=verdict, server=self._server_activity,
+                           gpu=self._gpu.read)
 
     def _check_loop(self) -> None:
         """Open a LOOP record on the second consecutive poll that finds the
@@ -753,6 +756,13 @@ def recent_stalls(*, with_threads: bool = False) -> list:
     return w.records(with_threads=with_threads) if w is not None else []
 
 
+_LOG_TEXT = {
+    "thread-cpu": "Python was busy",
+    "loop-running": "Python was busy",
+    "blocked-native": "a call into native code held Python",
+    "unproven-thread": "Python was blocked",
+}
+
 _CAUSE_TEXT = {
     "thread-cpu": "a thread held the GIL (it used the CPU for the stall)",
     "loop-running": "the event loop thread was running Python code",
@@ -775,7 +785,7 @@ def render_record(rec: dict) -> str:
     head = (f"===== LOCALM STALL WATCH: {rec['kind']} stall of "
             f"{rec['seconds']:.1f} s at {when} =====\n"
             f"{rec['where']}\n")
-    cause = _CAUSE_TEXT.get(rec.get("cause"))
+    cause = _CAUSE_TEXT.get(rec.get("cause") or "")
     if cause:
         head += f"Cause: {cause}\n"
     evidence = rec.get("evidence")
