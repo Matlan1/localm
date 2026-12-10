@@ -1398,6 +1398,8 @@ class MCPStdioServer:
         # the ids of requests cancelled before they were handled; whether the
         # client closed stdin. All guarded by _inflight_lock.
         self._inflight_lock = threading.Lock()
+        # Calls being handled, by request id; a call whose id is not a string
+        # or an integer is kept under a key of its own that no cancel names.
         self._inflight: dict[Any, threading.Event] = {}
         # The thread run_stdio reads and dispatches on; None outside run_stdio.
         self._dispatch_thread: Optional[threading.Thread] = None
@@ -1502,12 +1504,13 @@ class MCPStdioServer:
             _call_local.sink, _call_local.cancel = sink, call_cancel
             if on_dispatch:
                 _progress_sink, _call_cancel = sink, call_cancel
+            key = mid if isinstance(mid, (str, int)) and not isinstance(mid, bool) else object()
             with self._inflight_lock:
-                self._inflight[mid] = cancel
-                if self._client_gone or mid in self._cancelled_ahead:
+                self._inflight[key] = cancel
+                if self._client_gone or key in self._cancelled_ahead:
                     cancel.set()
-                if mid in self._cancelled_ahead:
-                    self._cancelled_ahead.remove(mid)
+                if key in self._cancelled_ahead:
+                    self._cancelled_ahead.remove(key)
             try:
                 result = spec["handler"](arguments)
             except BadArgument as e:
@@ -1525,8 +1528,8 @@ class MCPStdioServer:
                     _progress_sink = None
                     _call_cancel = None
                 with self._inflight_lock:
-                    if self._inflight.get(mid) is cancel:
-                        del self._inflight[mid]
+                    if self._inflight.get(key) is cancel:
+                        del self._inflight[key]
             return self._result(mid, result)
 
         return self._error(mid, -32601, f"Method not found: {method}")

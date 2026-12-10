@@ -79,6 +79,7 @@ VISIBLE_FIELD_GROUP = {
     "diffusion_max_tokens": "Engine", "vram_overhead_mb": "Engine",
     "idle_unload_seconds": "Engine", "hf_trust_remote_code": "Engine",
     "gguf_load_timeout_s": "Timeouts", "gguf_first_token_timeout_s": "Timeouts",
+    "gguf_token_timeout_s": "Timeouts",
     "hf_load_timeout_s": "Timeouts", "hf_first_token_timeout_s": "Timeouts",
     "hf_embed_timeout_s": "Timeouts", "hf_embed_max_texts": "Timeouts",
     "hf_embed_max_chars": "Timeouts",

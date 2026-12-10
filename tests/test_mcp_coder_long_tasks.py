@@ -657,3 +657,16 @@ def test_a_run_that_ended_before_its_cancel_was_seen_keeps_its_result():
     cancel = threading.Event()
     cancel.set()
     assert _wait_for_worker(worker, None, cancel, None, 60.0) is None
+
+
+@pytest.mark.parametrize("mid", [[1], {"a": 1}, True, None, 1.5], ids=repr)
+def test_a_call_whose_id_is_not_a_string_or_integer_is_still_answered(mid):
+    from localm.plugins.mcpserver.server import MCPStdioServer, _text_result
+    server = MCPStdioServer({"t": {"description": "t", "inputSchema": {"type": "object"},
+                                   "handler": lambda args: _text_result("ran")}})
+    server._out = object()
+    reply = server.handle({"jsonrpc": "2.0", "id": mid, "method": "tools/call",
+                           "params": {"name": "t", "arguments": {}}})
+    assert reply["id"] == mid
+    assert reply["result"]["content"][0]["text"] == "ran"
+    assert server._inflight == {}
