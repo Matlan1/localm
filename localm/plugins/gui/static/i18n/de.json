@@ -1460,7 +1460,7 @@
   "activity.stall.loop": "Der Server war {seconds} s blockiert: seine Ereignisschleife war beschäftigt in {where}",
   "activity.stall.native": "Der Server war {seconds} s blockiert: Ein Aufruf in nativen Code hielt Python an ({where})",
   "activity.stall.unproven": "Der Server war {seconds} s blockiert: Python war blockiert, wahrscheinlich in {where}",
-  "activity.stall.system": "Der Server war {seconds} s blockiert: In Python lief nichts, der ganze Prozess oder der PC stand still ({where})",
+  "activity.stall.system": "Der Server stand {seconds} s still: In Python lief nichts, der ganze Prozess oder der PC stand still ({where})",
   "models.pull.disconnectedStatus": "Verbindung verloren - läuft möglicherweise noch",
   "models.pull.disconnectedToast": "Verbindung zum Download verloren - er läuft möglicherweise weiterhin im Hintergrund. Prüfen Sie die Modellliste in einem Moment.",
   "models.pull.done": "fertig",

@@ -160,18 +160,35 @@ def _context_diagnostic_sections(context: Optional[dict]) -> list:
         parts += ["", "## Recent log (tail)",
                   f"(not collected: {_br._scrub_secrets(str(ctx['log_unavailable']))[:200]})"]
     hang = ctx.get("hang_traces")
-    if hang:
+    hang_text, hang_failure = _redacted(str(hang), "the stall text") if hang else ("", "")
+    if hang_failure:
+        parts += ["", "## Server stall (the server stopped answering)",
+                  f"(not collected: {hang_failure})"]
+    elif hang:
         parts += ["", "## Server stall (the server stopped answering)",
                   "The stall watch recorded this when the server froze: what it was "
                   "doing, whether the process itself kept running, the memory, paging "
                   "and GPU state of the PC, the log lines around it, and every thread's "
                   "stack (the event loop thread first; threads with the same stack are "
                   "grouped):",
-                  "```", _clipped(_br._scrub_secrets(str(hang)), _HANG_SECTION_CHARS), "```"]
+                  "```", _clipped(hang_text, _HANG_SECTION_CHARS), "```"]
     elif ctx.get("hang_unavailable"):
         parts += ["", "## Server stall (the server stopped answering)",
                   f"(not collected: {_br._scrub_secrets(str(ctx['hang_unavailable']))[:200]})"]
     return parts
+
+
+def _redacted(text: str, what: str) -> tuple:
+    """``(scrubbed, "")``, or ``("", reason)`` when ``_scrub_secrets`` raised:
+    the reason names *what* and the exception type only, never the text, and the
+    failure is logged. Never raises."""
+    try:
+        return _br._scrub_secrets(text), ""
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("bugreport: %s could not be redacted and is left out", what,
+                       exc_info=True)
+        return "", f"{what} could not be redacted ({type(e).__name__})"
 
 
 def _source_lines(value) -> list:
@@ -250,8 +267,11 @@ def build_report(summary: str, reason: str = "",
     for field, title in (("system_state", "System state"),
                          ("server_activity", "What the server was doing")):
         if field in diag:
+            body, failure = _redacted("\n".join(_source_lines(diag[field])),
+                                      f"the {title.lower()} text")
+            lines = [f"(not collected: {failure})"] if failure else body.split("\n")
             parts += ["", f"## {title} (when this report was made)"] + [
-                f"- {_br._scrub_secrets(line)}" for line in _source_lines(diag[field])]
+                f"- {line}" for line in lines]
 
     config_subset = diag.get("config_subset") or {}
     if config_subset:

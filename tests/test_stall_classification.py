@@ -444,3 +444,101 @@ def test_the_schedule_probe_lifecycle_is_safe_under_repeated_start_and_stop():
         assert probe._buf in ev._PROBE_BUFFERS
     finally:
         stop_load.set()
+
+
+def _fake_winapi(delete_result=1):
+    import types
+    calls = {"delete": 0, "create": 0}
+
+    def delete(*args):
+        calls["delete"] += 1
+        return delete_result
+
+    def create(*args):
+        calls["create"] += 1
+        return 1
+
+    k32 = types.SimpleNamespace(DeleteTimerQueueTimer=delete, CreateTimerQueueTimer=create)
+    fake = types.SimpleNamespace(k32=k32, wintypes=types.SimpleNamespace(HANDLE=lambda *a: object()))
+    return fake, calls
+
+
+def _armed_probe(monkeypatch, delete_result=1):
+    fake, calls = _fake_winapi(delete_result)
+    monkeypatch.setattr(ev, "_winapi", lambda: fake)
+    probe = ev.ScheduleProbe()
+    probe.available = True
+    probe._addr = 1
+    probe._timer = object()
+    return probe, calls
+
+
+def test_the_probe_buffer_is_pinned_beyond_every_container():
+    import gc
+
+    probe = ev.ScheduleProbe()
+    buf = probe._buf
+    ev._PROBE_BUFFERS.clear()
+    if probe in ev._LIVE_PROBES:
+        ev._LIVE_PROBES.remove(probe)
+    del probe
+    gc.collect()
+    assert sys.getrefcount(buf) > 2, "nothing but this test holds the timer buffer"
+
+
+def test_every_probe_still_open_is_closed_at_exit(monkeypatch):
+    probe, calls = _armed_probe(monkeypatch)
+    ev._LIVE_PROBES.append(probe)
+    ev._close_live_probes()
+    assert calls["delete"] == 1 and probe._timer is None and probe._closed
+    assert probe not in ev._LIVE_PROBES
+
+
+def test_the_exit_handler_is_registered_with_atexit():
+    import subprocess
+
+    code = ("import atexit; names = []\n"
+            "atexit.register = lambda f, *a, **k: names.append(f.__name__)\n"
+            "import localm.inference._stall_evidence\n"
+            "print(names)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120).stdout
+    assert "_close_live_probes" in out, out
+
+
+def test_a_probe_busy_at_close_is_closed_for_arming_and_left_for_exit(monkeypatch):
+    import threading
+
+    probe, calls = _armed_probe(monkeypatch)
+    ev._LIVE_PROBES.append(probe)
+    probe._CLOSE_WAIT_S = 0.1
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with probe._lock:
+            held.set()
+            release.wait(5)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    held.wait(5)
+    try:
+        probe.close()
+        assert probe._closed and calls["delete"] == 0 and probe in ev._LIVE_PROBES
+    finally:
+        release.set()
+        t.join(5)
+    probe.arm(1.0)
+    assert calls["create"] == 0
+    ev._close_live_probes()
+    assert calls["delete"] == 1 and probe not in ev._LIVE_PROBES
+
+
+def test_a_timer_that_cannot_be_deleted_closes_the_probe_and_creates_no_other(monkeypatch):
+    probe, calls = _armed_probe(monkeypatch, delete_result=0)
+    old = probe._timer
+    probe.arm(1.0)
+    assert probe._closed and calls["delete"] == 1 and calls["create"] == 0
+    assert probe._timer is old
+    probe.close()
+    assert probe._timer is old and calls["create"] == 0

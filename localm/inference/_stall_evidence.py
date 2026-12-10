@@ -24,6 +24,7 @@ name and other processes' names are never recorded.
 
 from __future__ import annotations
 
+import atexit
 import ctypes
 import os
 import sys
@@ -402,10 +403,31 @@ def desktop_probe(timeout_ms: int = _SHELL_TIMEOUT_MS) -> dict:
         return _err(e)
 
 
-# The buffers native timers write into. A buffer is never released, so a timer
-# that outlives its probe (a delete that could not be confirmed) writes into
-# memory that is still valid.
+# The buffers native timers write into, and the probes that may have a timer
+# armed. A buffer is never released (``_pin`` leaks one reference the interpreter's
+# finalization never drops), so a timer that outlives its probe writes into
+# memory that is still valid; ``_close_live_probes`` runs at exit and deletes
+# every armed timer.
 _PROBE_BUFFERS: list = []
+_LIVE_PROBES: list = []
+
+
+def _pin(obj: object) -> None:
+    """Keep *obj* alive for the life of the process: one reference that is never
+    released, not held by any container finalization clears."""
+    ctypes.pythonapi.Py_IncRef(ctypes.py_object(obj))
+
+
+def _close_live_probes() -> None:
+    """Delete the timer of every probe not yet closed. Registered with ``atexit``."""
+    for probe in list(_LIVE_PROBES):
+        try:
+            probe.close()
+        except Exception:
+            logger.debug("stall watch: a probe did not close at exit", exc_info=True)
+
+
+atexit.register(_close_live_probes)
 
 
 class ScheduleProbe:
@@ -423,7 +445,8 @@ class ScheduleProbe:
     for a callback that is running (``INVALID_HANDLE_VALUE``). After ``close``
     ``arm`` does nothing. A delete that cannot be confirmed within
     ``_CLOSE_WAIT_S`` is abandoned and the probe stays unusable; the buffer is
-    in ``_PROBE_BUFFERS`` for the life of the process."""
+    pinned for the life of the process, and every probe still open at exit is
+    closed by an ``atexit`` handler."""
 
     _CLOSE_WAIT_S = 2.0
 
@@ -434,6 +457,7 @@ class ScheduleProbe:
         self._timer = None
         self._buf = ctypes.c_uint64(0)
         _PROBE_BUFFERS.append(self._buf)
+        _pin(self._buf)
         self._addr: Optional[int] = None
         self._armed = 0.0
         self._due = 0.0
@@ -444,6 +468,8 @@ class ScheduleProbe:
                 self.available = self._addr is not None
             except Exception as e:
                 logger.debug("stall watch: the schedule probe is unavailable: %s", e)
+        if self.available:
+            _LIVE_PROBES.append(self)
 
     def arm(self, due_s: float) -> None:
         """Cancel the previous timer and arm one that fires after *due_s*."""
@@ -513,6 +539,8 @@ class ScheduleProbe:
             self._delete(_winapi())
         finally:
             self._lock.release()
+            if self in _LIVE_PROBES:
+                _LIVE_PROBES.remove(self)
 
 
 def schedule_verdict(info: Optional[dict]) -> Optional[dict]:

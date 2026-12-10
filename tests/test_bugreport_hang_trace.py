@@ -287,3 +287,46 @@ def test_bug_report_route_passes_the_stall_watch_stacks(monkeypatch):
     r = c.post("/api/bug-report", json={"description": "froze"},
                headers={"Authorization": f"Bearer {app.state.shell_token}"})
     assert seen.get("stall_stacks") == "ROUTE-STACKS", (r.status_code, r.text, seen)
+
+
+def _scrub_failing_on(monkeypatch, marker):
+    real = bugreport._scrub_secrets
+
+    def scrub(text):
+        if marker in str(text):
+            raise RuntimeError("scrub failed")
+        return real(text)
+
+    monkeypatch.setattr(bugreport, "_scrub_secrets", scrub)
+
+
+def test_a_stall_text_that_cannot_be_redacted_is_left_out_with_the_reason(monkeypatch):
+    _scrub_failing_on(monkeypatch, "UNREDACTABLE-MARK")
+    text = bugreport.build_report(
+        "x", context={"hang_traces": "UNREDACTABLE-MARK event loop stalled\n frame"})
+    assert "UNREDACTABLE-MARK" not in text
+    section = text.split("## Server stall", 1)[1].split("\n## ", 1)[0]
+    assert "(not collected:" in section and "RuntimeError" in section
+
+
+def test_a_saved_report_with_unredactable_stall_stacks_is_still_saved_without_them(
+        tmp_path, monkeypatch):
+    home = tmp_path / ".localm"
+    (home / "logs").mkdir(parents=True)
+    monkeypatch.setattr(cfg, "HOME_DIR", home)
+    _scrub_failing_on(monkeypatch, "UNREDACTABLE-STACKS")
+    path = bugreport.save_user_report("froze", include_log=False,
+                                      stall_stacks="UNREDACTABLE-STACKS\n frame")
+    assert path is not None
+    text = path.read_text(encoding="utf-8")
+    assert "UNREDACTABLE-STACKS" not in text and "(not collected:" in text
+
+
+def test_a_system_state_text_that_cannot_be_redacted_is_left_out(monkeypatch):
+    from localm.bugreport import diagnostics
+    monkeypatch.setattr(bugreport, "_diagnostic_sources", {})
+    diagnostics.add_source("system_state", lambda: ["RAM: UNREDACTABLE-SYS"])
+    _scrub_failing_on(monkeypatch, "UNREDACTABLE-SYS")
+    text = bugreport.build_report("x")
+    assert "UNREDACTABLE-SYS" not in text
+    assert "## System state" in text and "could not be redacted" in text

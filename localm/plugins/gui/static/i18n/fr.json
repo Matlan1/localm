@@ -7,7 +7,7 @@
   "activity.stall.loop": "Le serveur a été bloqué pendant {seconds} s : sa boucle d'événements était occupée dans {where}",
   "activity.stall.native": "Le serveur a été bloqué pendant {seconds} s : un appel au code natif a bloqué Python ({where})",
   "activity.stall.unproven": "Le serveur a été bloqué pendant {seconds} s : Python était bloqué, probablement dans {where}",
-  "activity.stall.system": "Le serveur a été bloqué pendant {seconds} s : rien ne s'exécutait dans Python, donc tout le processus ou le PC était à l'arrêt ({where})",
+  "activity.stall.system": "Le serveur est resté à l'arrêt pendant {seconds} s : rien ne s'exécutait dans Python, donc tout le processus ou le PC était à l'arrêt ({where})",
   "activity.stallPill": "Serveur bloqué",
   "activity.stallsHead": "Blocages récents du serveur",
   "appearance.language": "Langue de l'interface",
