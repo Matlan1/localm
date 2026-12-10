@@ -270,3 +270,19 @@ def test_an_error_that_is_not_about_weight_scales_is_not_taken_for_one(
     with pytest.raises(RuntimeError) as caught:
         backend.load()
     assert not isinstance(caught.value, ModelRefusedError)
+
+
+@pytest.mark.parametrize("source,build,expected", [
+    ("LLAMA_CPP_LIB", "b1", "the llama.cpp library LLAMA_CPP_LIB names"),
+    ("binary_dir", "b1", "the llama.cpp runtime the binary_dir setting names"),
+    ("provisioned", "b13029", "llama.cpp b13029"),
+    ("provisioned", None, "the llama.cpp runtime"),
+    (None, "b1", "the llama.cpp runtime"),
+])
+def test_the_refusal_names_the_runtime_that_loaded_the_file(
+        monkeypatch, source, build, expected):
+    from localm.inference.backends.gguf import _runtime_label
+    from localm.setup_llama import runtime_dir
+    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"source": source})
+    monkeypatch.setattr(runtime_dir, "installed_build", lambda: build)
+    assert _runtime_label() == expected

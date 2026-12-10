@@ -44,3 +44,10 @@ def test_a_log_without_an_error_line_gives_its_last_whole_lines(tmp_path):
 def test_nothing_captured_gives_no_detail(tmp_path):
     assert _captured(tmp_path, []).failure_detail() == ""
     assert _CapturedStderr(str(tmp_path / "missing.log")).failure_detail() == ""
+
+
+def test_a_last_line_longer_than_the_budget_still_gives_its_end(tmp_path):
+    detail = _captured(
+        tmp_path, ["ggml: out of memory allocating " + "x" * 1600 + "END"]).failure_detail()
+    assert detail.endswith("xxxEND")
+    assert len(detail) <= 1500

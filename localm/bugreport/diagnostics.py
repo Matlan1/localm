@@ -351,9 +351,9 @@ def _config_unreadable() -> bool:
 
 def _dependency_versions() -> dict:
     """Versions of the packages that shape a localm failure (native runtime, HF
-    stack, server stack). Absent packages are omitted. localm itself is the
-    running version (``_localm_version``), not the installed metadata, which an
-    editable install does not refresh on a code-only update. Never raises."""
+    stack, server stack). Absent packages are omitted. localm itself is listed
+    with the running version (``_localm_version``), not the installed metadata.
+    Never raises."""
     out: dict = {}
     try:
         from importlib.metadata import PackageNotFoundError, version

@@ -182,9 +182,8 @@ class _CapturedStderr:
         """The captured native text of a failed model load, at most *max_chars*:
         the loader's own error lines (``error loading model`` and ``failed to
         load model``, the last three) first, then the last whole lines that
-        came before them. The cause leads, so a caller that shows only the
-        start of the message still shows it. Best-effort: "" when nothing was
-        captured."""
+        came before them (the end of the last line when that alone is too long).
+        Best-effort: "" when nothing was captured."""
         lines = [ln.strip() for ln in self._read().splitlines() if ln.strip()]
         cause = [ln for ln in lines
                  if "error loading model" in ln or "failed to load model" in ln]
@@ -193,6 +192,8 @@ class _CapturedStderr:
         context: list = []
         for ln in reversed([ln for ln in lines if ln not in cause]):
             if room < len(ln) + 1:
+                if not context and room > 1:
+                    context.append(ln[-(room - 1):])
                 break
             context.append(ln)
             room -= len(ln) + 1

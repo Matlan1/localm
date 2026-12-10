@@ -115,13 +115,17 @@ def _unopenable_file_reason(exc: BaseException) -> Optional[str]:
 
 
 def _runtime_label() -> str:
-    """A phrase naming the llama.cpp runtime in use: the ``LLAMA_CPP_LIB``
-    library when that is set, else the build ``setup-llama`` recorded
-    (``installed_build``), else "the llama.cpp runtime"."""
-    from localm.setup_llama.runtime_dir import installed_build
-    if os.environ.get("LLAMA_CPP_LIB"):
+    """A phrase naming the llama.cpp runtime localm loads (``runtime_in_use``):
+    the ``LLAMA_CPP_LIB`` library, the ``binary_dir`` setting's runtime, or the
+    build ``setup-llama`` recorded (``installed_build``); "the llama.cpp
+    runtime" when none can be named."""
+    from localm.setup_llama.runtime_dir import installed_build, runtime_in_use
+    source = runtime_in_use().get("source")
+    if source == "LLAMA_CPP_LIB":
         return "the llama.cpp library LLAMA_CPP_LIB names"
-    build = installed_build()
+    if source == "binary_dir":
+        return "the llama.cpp runtime the binary_dir setting names"
+    build = installed_build() if source == "provisioned" else None
     return f"llama.cpp {build}" if build else "the llama.cpp runtime"
 
 

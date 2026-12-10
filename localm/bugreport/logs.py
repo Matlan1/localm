@@ -18,9 +18,8 @@ _LOG_TAIL_READ_BYTES = 2_000_000
 def _find_run_log(home=None, pid=None):
     """The Path to a run's OWN log, matched by the pid embedded in the log
     filename (localm_<date>_<time>_<pid>.log), or None if none is found. For
-    this process's own pid (with no *home*), the file this process writes
-    (``debuglog.log_file_path``) comes first: a server that inherited its parent's
-    log file (a restart) writes to a file named with the parent's pid. With
+    this process's own pid (with no *home*), the file ``debuglog.log_file_path``
+    names comes first, whatever pid its name carries. With
     *pid* None, the newest log that is not this process's own.
     Shared by _recent_log_tail (below) and _classify_prior_death's raw-tail
     truncation check, so the two never disagree about WHICH file a crash's
