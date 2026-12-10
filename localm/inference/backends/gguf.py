@@ -71,9 +71,27 @@ def _count(value) -> int:
 # loaded the weights, then could not create the context.
 _CONTEXT_FAILED_MSG = "Failed to create llama context"
 
-# llama.cpp's own error when a GGUF names an architecture the runtime has no
-# model class for.
-_UNKNOWN_ARCH_RE = re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'")
+# llama.cpp's own errors when a GGUF needs something the runtime does not have:
+# an architecture with no model class, a tokenizer or pre-tokenizer the vocab
+# loader does not know, a tensor type the gguf reader does not know. Each pairs
+# a pattern with the text naming what is missing.
+_NEWER_RUNTIME_NEEDS = (
+    (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
+    (re.compile(r"unknown pre-tokenizer type: '([^'\r\n]{1,64})'"), "the '{}' pre-tokenizer"),
+    (re.compile(r"unknown tokenizer: '([^'\r\n]{1,64})'"), "the '{}' tokenizer"),
+    (re.compile(r"has invalid ggml type (\d{1,10})"), "tensor type {}"),
+)
+
+
+def _newer_runtime_need(reason: str) -> Optional[str]:
+    """What the model needs that this llama.cpp runtime lacks, named for the
+    user ("the 'qwen4' pre-tokenizer"), when *reason* (a load error's text)
+    shows the runtime is too old for the model, else None."""
+    for pattern, what in _NEWER_RUNTIME_NEEDS:
+        match = pattern.search(reason)
+        if match:
+            return what.format(match.group(1))
+    return None
 
 
 # llama.cpp's own reasons for refusing to read a GGUF file: the gguf reader's
@@ -136,14 +154,14 @@ def _load_failure_message(exc: BaseException, hint: str = "") -> str:
         prefix = ("The model failed to load" if exc.phase in ("context", "draft")
                   else "Native llama runtime failed to load")
         return f"{prefix}: {reason}{hint}"
-    unknown_arch = _UNKNOWN_ARCH_RE.search(reason)
-    if unknown_arch:
-        return (f"The model failed to load: this llama.cpp runtime does not know the "
-                f"'{unknown_arch.group(1)}' architecture - the model is newer than "
-                f"the runtime.{hint}\n"
-                f"Update localm, or try a newer llama.cpp build with  "
-                f"localm setup-llama --tag latest  (upstream's newest release, "
-                f"which localm has not tested).")
+    need = _newer_runtime_need(reason)
+    if need:
+        from localm.setup_llama.pins import _PINNED_TAG
+        return (f"The model failed to load: this llama.cpp runtime does not know "
+                f"{need} - the model is newer than the runtime, which works.{hint}\n"
+                f"This localm ships llama.cpp {_PINNED_TAG}; update localm for a newer "
+                f"runtime, or try upstream's newest release with  "
+                f"localm setup-llama --tag latest  (which localm has not tested).")
     if reason.startswith(_CONTEXT_FAILED_MSG):
         return (f"The model failed to load: {reason} The weights loaded, so the "
                 f"runtime itself works; the context did not fit - try a smaller "

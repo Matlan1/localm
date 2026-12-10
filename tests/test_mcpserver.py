@@ -1736,7 +1736,7 @@ class TestModelDiscoveryTools:
             r = self._call(server, "list_model_files", {"repo": "owner/repo"})
         out = json.loads(r["result"]["content"][0]["text"])
         assert out[0]["fit"] == "fits"
-        mock_fit.assert_called_once_with(4_000_000_000, 8_000_000_000)
+        mock_fit.assert_called_once_with(4_000_000_000, 8_000_000_000, False)
 
     def test_list_model_files_fit_reflects_combined_split_capacity(self):
         """The MCP list_model_files tool weighs fit against

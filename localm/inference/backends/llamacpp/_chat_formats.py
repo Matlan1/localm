@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Chat prompt formats localm renders itself for template families that
 llama.cpp's built-in ``llama_chat_apply_template`` matcher does not recognise
-(Gemma 4) or renders differently from the official template (harmony, gpt-oss).
+(Gemma 4) or renders differently from the official template (harmony, gpt-oss;
+Qwen 4, which the matcher renders as plain ChatML).
 
 Each renderer is a plain string builder over ``(role, text)`` pairs: the
 embedded Jinja template is only inspected for its family signature and variant
@@ -156,10 +157,80 @@ def format_harmony(messages: Sequence[tuple[str, str]], today: Optional[str] = N
     return "".join(out)
 
 
+_QWEN4_EFFORT_LINE = "Reasoning effort is set to "
+_QWEN4_THINK_OPEN = "<think>"
+_QWEN4_THINK_CLOSE = "</think>"
+
+
+def is_qwen4_template(template: Optional[str]) -> bool:
+    """True when *template* (a chat template's Jinja source) is a Qwen 4
+    template: ChatML turns, a first system turn that states the reasoning
+    effort, and ``<think>`` reasoning blocks."""
+    if not template:
+        return False
+    return (_QWEN4_EFFORT_LINE in template and "<|im_start|>" in template
+            and _QWEN4_THINK_OPEN in template and "reasoning_effort" in template)
+
+
+def _qwen4_assistant_body(text: str) -> str:
+    """The body of a Qwen 4 assistant turn for the message *text*:
+    ``<think>REASONING</think>CONTENT``, each part trimmed. A reasoning block
+    the text carries (up to its first ``</think>``, an opening ``<think>``
+    removed) is the reasoning; text without one has empty reasoning."""
+    reasoning, content = "", text
+    if _QWEN4_THINK_CLOSE in text:
+        reasoning, content = text.split(_QWEN4_THINK_CLOSE, 1)
+        reasoning = reasoning.strip()
+        if reasoning.startswith(_QWEN4_THINK_OPEN):
+            reasoning = reasoning[len(_QWEN4_THINK_OPEN):]
+    return (_QWEN4_THINK_OPEN + reasoning.strip() + _QWEN4_THINK_CLOSE
+            + content.strip())
+
+
+def format_qwen4(messages: Sequence[tuple[str, str]], thinking: Optional[bool] = None) -> str:
+    """Render *messages*, ``(role, text)`` pairs, as a Qwen 4 prompt with the
+    generation prompt appended, as the official Qwen 4 chat template renders a
+    conversation without tools at its default ``preserve_thinking``.
+
+    - The prompt starts with a system turn ``Reasoning effort is set to
+      EFFORT.``: ``off`` when *thinking* is False, else ``high`` (the
+      template's default).
+    - A ``system`` or ``developer`` message is a ``system`` turn of its own; a
+      ``user`` message a ``user`` turn; text verbatim.
+    - An ``assistant`` message is ``<think>REASONING</think>CONTENT`` (see
+      ``_qwen4_assistant_body``).
+    - A ``tool`` message is ``<|im_start|>tool\\nTEXT\\n<|im_end|>``.
+    - Any other role is a turn of that name with its text verbatim.
+    - The prompt ends ``<|im_start|>assistant\\n<think>``, closed at once
+      (``</think>``) when the effort is ``off``.
+    """
+    effort = "off" if thinking is False else "high"
+    out = [f"<|im_start|>system\n{_QWEN4_EFFORT_LINE}{effort}.<|im_end|>\n"]
+    for role, text in messages:
+        if role == "developer":
+            role = "system"
+        if role == "assistant":
+            out.append("<|im_start|>assistant\n" + _qwen4_assistant_body(text)
+                       + "<|im_end|>\n")
+        elif role == "tool":
+            out.append("<|im_start|>tool\n" + text + "\n<|im_end|>\n")
+        else:
+            out.append(f"<|im_start|>{role}\n" + text + "<|im_end|>\n")
+    out.append("<|im_start|>assistant\n" + _QWEN4_THINK_OPEN)
+    if effort == "off":
+        out.append(_QWEN4_THINK_CLOSE)
+    return "".join(out)
+
+
 def render_known_family(template: Optional[str],
-                        messages: Sequence[tuple[str, str]]) -> Optional[str]:
+                        messages: Sequence[tuple[str, str]],
+                        thinking: Optional[bool] = None) -> Optional[str]:
     """The prompt for *messages* when *template* belongs to a family rendered
-    here, else ``None``."""
+    here, else ``None``. *thinking* False asks for a reply without reasoning
+    where the family's template takes that as a setting (Qwen 4); ``None``
+    keeps the template's default."""
+    if is_qwen4_template(template):
+        return format_qwen4(messages, thinking)
     if is_gemma4_template(template):
         return format_gemma4(messages, template or "")
     if is_harmony_template(template):

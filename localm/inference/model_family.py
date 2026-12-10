@@ -17,7 +17,7 @@ from __future__ import annotations
 # substrings, so a model named e.g. "Llama-3.3-...-Thinking-...-High-Reasoning"
 # is recognised, not just the canonical repos. Lower-cased substring match.
 THINKING_MARKERS = (
-    "deepseek-r1", "deepseek_r1", "qwq", "qwen3",
+    "deepseek-r1", "deepseek_r1", "qwq", "qwen3", "qwen4",
     "thinking", "reasoning", "-r1", "_r1", "cot", "magistral", "gemma-4",
 )
 

@@ -1058,7 +1058,7 @@ export function fmtParamCount(n) {
 
 // Values are catalog key names; t() resolves them at each render site below.
 export const FIT_TEXT = { "fits": "models.fit.fits", "tight": "models.fit.tight",
-                   "too-big": "models.fit.tooBig" };
+                   "too-big": "models.fit.tooBig", "experts-in-ram": "models.fit.expertsInRam" };
 
 // moe: "confirmed" (the model's own architecture header says MoE) or "likely"
 // (a name-pattern guess, e.g. "8x7B"/"A3B" in the repo id - see discover.py's
@@ -1651,7 +1651,7 @@ export async function discoverFiles(repo, filesBox, btn, gpus, detectedType) {
       if (f.fit) row.appendChild(el("span", "fit " + f.fit, t(FIT_TEXT[f.fit])));
       // "fits"/"tight" already account for a configured split, so no split hint.
       const splitHint = (f.fit === "fits" || f.fit === "tight")
-        ? "" : splitFitHint(f.size_bytes, gpus);
+        ? "" : splitFitHint(f.vram_bytes ?? f.size_bytes, gpus);
       if (splitHint) row.appendChild(el("span", "sub split-hint", splitHint));
       row.appendChild(el("span", "fname", f.file));
       const pull = el("button", "btn-secondary", t("models.disc.pullButton"));

@@ -154,10 +154,16 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         vram, total = await _vram_total()
         models = []
         mmprojs = []
+        drafts = []
         for f in files:
-            f["fit"] = fit_label(f["size_bytes"], total)
-            if "mmproj" in f["file"].lower():
+            f["fit"] = fit_label(f.get("vram_bytes", f["size_bytes"]), total,
+                                 f.get("moe", False))
+            role = f.get("role", "model")
+            if role == "mmproj" or "mmproj" in f["file"].lower():
                 mmprojs.append(f)
+            elif role == "draft":
+                drafts.append(f)
             else:
                 models.append(f)
-        return {"repo": repo.strip().strip("/"), "files": models, "mmprojs": mmprojs, "vram": vram}
+        return {"repo": repo.strip().strip("/"), "files": models, "mmprojs": mmprojs,
+                "drafts": drafts, "vram": vram}

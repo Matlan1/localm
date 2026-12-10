@@ -639,13 +639,16 @@ def _warn_chatml_fallback(reason: str) -> None:
         "understand; chat and vision output quality may be degraded", reason)
 
 
-def _apply_model_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optional[str]]:
+def _apply_model_template(model_ptr: int, messages: list[dict],
+                          thinking: Optional[bool] = None) -> tuple[str, Optional[str]]:
     """
     Format *messages* using the model's own embedded Jinja chat template.
 
-    A template of a family listed in ``_chat_formats`` (Gemma 4) is rendered
-    by :func:`render_known_family`; any other goes through llama.cpp's
-    ``llama_chat_apply_template``.
+    A template of a family listed in ``_chat_formats`` (Gemma 4, harmony,
+    Qwen 4) is rendered by :func:`render_known_family`, with *thinking* (False:
+    reply without reasoning, None: the template's default); any other goes
+    through llama.cpp's ``llama_chat_apply_template``, which takes no
+    *thinking*.
 
     Falls back to :func:`_format_chatml` if:
     * The model has no embedded template (``llama_model_chat_template`` returns None).
@@ -660,13 +663,14 @@ def _apply_model_template(model_ptr: int, messages: list[dict]) -> tuple[str, Op
     reason to a channel visible without ``--debug`` once it is back in the
     parent process; see GgufBackend's ``_chatml_fallback`` latch in gguf.py.
     """
-    prompt, reason = _render_template(model_ptr, messages)
+    prompt, reason = _render_template(model_ptr, messages, thinking)
     if reason:
         _warn_chatml_fallback(reason)
     return prompt, reason
 
 
-def _render_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optional[str]]:
+def _render_template(model_ptr: int, messages: list[dict],
+                     thinking: Optional[bool] = None) -> tuple[str, Optional[str]]:
     """Render *messages* exactly as :func:`_apply_model_template` does, without logging.
 
     Returns ``(prompt, fallback_reason)``. Split out so the untrusted-span probe
@@ -681,7 +685,7 @@ def _render_template(model_ptr: int, messages: list[dict]) -> tuple[str, Optiona
     # Families llama.cpp's built-in matcher does not recognise are rendered here.
     known = render_known_family(tmpl_str, [
         (_extract_text(m.get("role", "user")), _extract_text(m.get("content", "")))
-        for m in messages])
+        for m in messages], thinking)
     if known is not None:
         return known, None
 
@@ -722,10 +726,12 @@ def _content_spans_in_prompt(
     messages: list[dict],
     prompt: str,
     fallback_reason: Optional[str],
+    thinking: Optional[bool] = None,
 ) -> Optional[list[tuple[int, int, int]]]:
     """Character ranges in *prompt* holding each message's content, or ``None``.
 
-    Renders *messages* a second time with every content replaced by a unique
+    Renders *messages* a second time, with the *thinking* *prompt* was rendered
+    with, and every content replaced by a unique
     sentinel, then substitutes the real contents back into that skeleton and
     requires the result to equal *prompt*. The ranges are only returned when
     that equality holds, so a template that escapes, reorders, drops or
@@ -739,7 +745,7 @@ def _content_spans_in_prompt(
 
     def render(sentinels):
         probe = [dict(m, content=s) for m, s in zip(messages, sentinels, strict=True)]
-        skeleton, probe_reason = _render_template(model_ptr, probe)
+        skeleton, probe_reason = _render_template(model_ptr, probe, thinking)
         if probe_reason != fallback_reason:
             return None
         return skeleton
@@ -752,8 +758,10 @@ def _untrusted_prompt_ranges(
     messages: list[dict],
     prompt: str,
     fallback_reason: Optional[str],
+    thinking: Optional[bool] = None,
 ) -> tuple[tuple[int, int], ...]:
     """Untrusted character ranges of *prompt*, in prompt coordinates.
+    *thinking* is the setting *prompt* was rendered with.
 
     Empty when no message carries an annotation (the common case, which costs no
     extra render) and also when the spans cannot be located exactly, in which
@@ -764,7 +772,7 @@ def _untrusted_prompt_ranges(
     if not any(per_message):
         return ()
 
-    spans = _content_spans_in_prompt(model_ptr, messages, prompt, fallback_reason)
+    spans = _content_spans_in_prompt(model_ptr, messages, prompt, fallback_reason, thinking)
     if spans is None:
         from localm.debuglog import logger
         logger.warning(
@@ -781,6 +789,36 @@ def _untrusted_prompt_ranges(
 # token in isolation yields U+FFFD at the split (mid-word mojibake); an
 # incremental decoder buffers an incomplete trailing sequence until the next
 # token's bytes complete it.
+
+_THINK_OPEN = "<think>"
+
+
+def reply_opener_of(prompt: str) -> str:
+    """``"<think>"`` when the rendered chat *prompt* ends inside an open
+    ``<think>`` block (only white space after its last ``<think>``), so the
+    reply starts in the reasoning; else ``""``."""
+    _head, sep, tail = prompt.rpartition(_THINK_OPEN)
+    return _THINK_OPEN if sep and not tail.strip() else ""
+
+
+def _after(first: str | Callable[[], str], pieces: Iterator[str]) -> Iterator[str]:
+    """*first* (when not empty), then every piece of *pieces*. A callable
+    *first* is called after the first piece of *pieces* is taken (a generator
+    that renders its prompt before its first piece has then rendered it)."""
+    if not callable(first):
+        if first:
+            yield first
+        yield from pieces
+        return
+    it = iter(pieces)
+    head = next(it, None)
+    text = first()
+    if text:
+        yield text
+    if head is not None:
+        yield head
+    yield from it
+
 
 def _utf8_pieces(token_bytes: Iterator[bytes]) -> Iterator[str]:
     """Decode a stream of per-token byte pieces into text, never splitting a
@@ -3412,9 +3450,14 @@ class LlamaCpp:
         grammar_triggers: Optional[list[str]] = None,
         logprobs: Optional[int] = None,
         cache_prompt: bool = True,
+        thinking: Optional[bool] = None,
+        opener_box: Optional[list] = None,
     ) -> Iterator[int]:
         """Yield generated token ids for a chat whose prompt includes image(s)
-        or audio clip(s).
+        or audio clip(s). *thinking* is passed to the chat template renderer
+        (``_apply_model_template``); *opener_box*, when given, gets the
+        rendered prompt's ``reply_opener_of`` appended before the first token
+        is yielded.
 
         The media+text prompt is evaluated into the KV cache by
         :meth:`_prefill_vision`, which keeps the part of the cache an earlier
@@ -3491,9 +3534,12 @@ class LlamaCpp:
             sampler = None
             scorer = None
             try:
-                prompt, fallback_reason = _apply_model_template(self._model_ptr, text_messages)
+                prompt, fallback_reason = _apply_model_template(
+                    self._model_ptr, text_messages, thinking)
                 if fallback_reason:
                     self.chat_template_fallback_reason = fallback_reason
+                if opener_box is not None:
+                    opener_box.append(reply_opener_of(prompt))
                 bos_markers = ("<bos>", "<s>", "﻿")
                 add_special = not any(prompt.startswith(m) for m in bos_markers)
                 # mtmd_tokenize runs the same pre-tokenizer over the text parts
@@ -5873,6 +5919,8 @@ class LlamaCpp:
                 logprobs=logprobs,
             ), stream, logprob_sink)
 
+        reply_opener: str | Callable[[], str] = ""
+        vision_opener: list[str] = []
         if raw_prompt is not None:
             going_to_vision = False
             tokens = self._loaded_tokenizer().encode(
@@ -5885,7 +5933,7 @@ class LlamaCpp:
         else:
             # Use the model's embedded chat template when available (Gemma, Llama3,
             # Mistral, etc.) so we don't force ChatML on every model.
-            prompt, fallback_reason = _apply_model_template(self._model_ptr, messages)
+            prompt, fallback_reason = _apply_model_template(self._model_ptr, messages, thinking)
             if fallback_reason:
                 self.chat_template_fallback_reason = fallback_reason
 
@@ -5914,11 +5962,13 @@ class LlamaCpp:
                         "text-level defang applies to this request")
             else:
                 untrusted_ranges = _untrusted_prompt_ranges(
-                    self._model_ptr, messages, prompt, fallback_reason)
+                    self._model_ptr, messages, prompt, fallback_reason, thinking)
             if thinking is False and not going_to_vision:
                 from localm.inference.backends.base import no_think_prompt
                 prompt = no_think_prompt(
                     prompt, api.llama_model_chat_template(self._model_ptr))
+            if not going_to_vision:
+                reply_opener = reply_opener_of(prompt)
             tokens = self._tokenizer.encode(
                 prompt, add_bos=add_bos, untrusted_ranges=untrusted_ranges)
 
@@ -5952,6 +6002,8 @@ class LlamaCpp:
                 grammar_triggers=grammar_triggers,
                 logprobs=logprobs,
                 cache_prompt=cache_prompt,
+                thinking=thinking,
+                opener_box=vision_opener,
             )
         else:
             gen = self._generate(
@@ -5971,22 +6023,28 @@ class LlamaCpp:
                 cache_prompt=cache_prompt,
             )
 
-        return self._completion_result(gen, stream, logprob_sink)
+        if going_to_vision:
+            reply_opener = lambda: vision_opener[0] if vision_opener else ""  # noqa: E731
+        return self._completion_result(gen, stream, logprob_sink, reply_opener)
 
     def _completion_result(self, gen: Iterator[int], stream: bool,
-                           logprob_sink: Optional[list] = None):
+                           logprob_sink: Optional[list] = None,
+                           reply_opener: str | Callable[[], str] = ""):
         """The ``create_chat_completion`` result for the token generator *gen*:
         the streaming chunk generator when *stream*, else the whole completion
         dict. With *logprob_sink*, each token's record is appended to it as the
-        token passes (see :func:`._logprobs.tap_records`)."""
+        token passes (see :func:`._logprobs.tap_records`). *reply_opener* is
+        text the reply starts with that the prompt wrote (``reply_opener_of``),
+        put before the generated text, or a function returning it, called once
+        the first generated piece is in (see ``_after``)."""
         if logprob_sink is not None:
             from ._logprobs import tap_records
             gen = tap_records(gen, self._loaded_tokenizer().token_to_piece_bytes,
                               logprob_sink)
         if stream:
-            return self._stream_chunks(gen)
+            return self._stream_chunks(gen, reply_opener)
         else:
-            full_text = "".join(self._decode_stream(gen))
+            full_text = "".join(self._decode_stream(gen, reply_opener))
             return {
                 "id": _make_chunk_id(),
                 "object": "chat.completion",
@@ -6000,11 +6058,14 @@ class LlamaCpp:
                 ],
             }
 
-    def _decode_stream(self, gen: Iterator[int]) -> Iterator[str]:
+    def _decode_stream(self, gen: Iterator[int],
+                       reply_opener: str | Callable[[], str] = "") -> Iterator[str]:
         """Token-ID stream → text stream: stop-string filter, then marker
         scrub.  Chat output is always scrubbed; in debug mode the raw pre-scrub
         text is additionally written to the debug log - EXCEPT in privacy mode,
-        where chat content is never persisted (debug_content_enabled)."""
+        where chat content is never persisted (debug_content_enabled).
+        *reply_opener* (the open ``<think>`` a prompt ended with) is the first
+        text, ahead of the generated text and not in the logged raw output."""
         from localm.debuglog import debug_content_enabled, logger
         # Decode token BYTES through one UTF-8-safe stream so a character split
         # across a token boundary is reassembled, not turned into U+FFFD.
@@ -6022,17 +6083,19 @@ class LlamaCpp:
                     yield p
 
             try:
-                yield from _scrub_stream(_filtered_stream(_tee(raw), stops))
+                yield from _scrub_stream(_filtered_stream(
+                    _after(reply_opener, _tee(raw)), stops))
             finally:
                 if captured:
                     logger.debug("raw model output:\n%s", "".join(captured))
         else:
-            yield from _scrub_stream(_filtered_stream(raw, stops))
+            yield from _scrub_stream(_filtered_stream(_after(reply_opener, raw), stops))
 
-    def _stream_chunks(self, gen: Iterator[int]) -> Generator:
+    def _stream_chunks(self, gen: Iterator[int],
+                       reply_opener: str | Callable[[], str] = "") -> Generator:
         chunk_id = _make_chunk_id()
         created  = int(time.time())
-        for text in self._decode_stream(gen):
+        for text in self._decode_stream(gen, reply_opener):
             yield {
                 "id": chunk_id,
                 "object": "chat.completion.chunk",

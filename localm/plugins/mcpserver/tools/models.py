@@ -88,7 +88,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result(str(e), is_error=True)
         total_vram = vram_capacity().get("total")
         for f in files:
-            f["fit"] = fit_label(f["size_bytes"], total_vram)
+            f["fit"] = fit_label(f.get("vram_bytes", f["size_bytes"]), total_vram,
+                                 f.get("moe", False))
         return _text_result(json.dumps(files))
 
     def pull_model(args: dict) -> dict:
