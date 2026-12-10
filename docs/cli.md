@@ -1250,8 +1250,8 @@ GUI's Install button) offers to install that Python with uv into localm's home f
 only with your yes and only when the network setting allows downloads (uv runs with its
 cache in that folder, without its own configuration files, links or registry entries,
 so nothing is written elsewhere). Java, C, C++,
-C#, TypeScript, JavaScript, Go and Rust files get a note from the tree-sitter parser
-(`gofmt -e` and `rustfmt` when installed); such a note never refuses a change, because
+C#, TypeScript, JavaScript, Go, Rust, Kotlin, PHP, Ruby, Swift and Scala files get a note from the tree-sitter parser
+(`gofmt -e` and `rustfmt` when installed). For Java, C and C++ whose release or standard is known and whose compiler is installed, the file is also compiled without building anything (`javac --release N`, `g++` or `clang++ -fsyntax-only`) and a note names what only the project's own version rejects, such as a `record` in a Java 8 project or C++20 syntax in a C++17 one. Such a note never refuses a change, because
 tree-sitter knows only the newest grammar and can mistake macros for errors. When
 tree-sitter cannot be loaded, the log says so with what stops working, `localm coder
 doctor` shows it on its `syntax` line, and a Python note that could not use it says

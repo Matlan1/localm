@@ -288,6 +288,13 @@ CORE_FIELDS: list = [
                  "allows at load: an oversized model runs some layers on CPU and "
                  "still loads instead of being refused. An explicit value is kept.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
+    SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
+                 "Keep host weights unpinned",
+                 "Stops the GPU driver pinning host-held weights. Turn on if "
+                 "loading a large model freezes the desktop. Costs several "
+                 "times slower prompt processing, not generation speed (see "
+                 "the GPU setup guide).",
+                 group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
                  "Speculative drafting on MTP/next-n-head models. Applies only "
                  "while Speculative drafting is Inherit. Off by default: speeds "

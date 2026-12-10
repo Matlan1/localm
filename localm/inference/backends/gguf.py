@@ -1093,6 +1093,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["kv_cache_type"] = self.kv_cache_type
         if self._MOE_CACHE_BYTES > 0:
             params["moe_cache_size"] = self._MOE_CACHE_BYTES
+        if gpu_layers != 0 and cfg.get("gguf_unpin_host_weights") is True:
+            params["no_host"] = True
         timeout = self._load_timeout_seconds()
 
         cap_label = f"→{ctx_max}" if ctx_max else "→∞"
