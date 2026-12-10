@@ -29,6 +29,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **A slow model never ends a coder task.** Coder requests (through MCP, the app's Coder page and `localm coder`) are no longer cut off when a GGUF or HuggingFace model takes more than 15 minutes over a prompt or more than 2 minutes between tokens; only the model process exiting ends them, and cancelling is the way to stop one. For other requests 0 in `gguf_first_token_timeout_s`, `gguf_token_timeout_s` or `hf_first_token_timeout_s` now means no limit.
 - **The bundled llama.cpp runtime moved from b12939 to b13029.** Updating localm installs it; a build you pinned yourself or installed with `--from` or `--url` is kept. It adds the Qwen4 tokenizer, so Qwen4 models load on every backend: CPU, Vulkan, CUDA, ROCm and Metal, on Windows, Linux and macOS.
 - **The bundled AMD (ROCm) runtime moved from b1395 to b1400**, built from the same llama.cpp b13029 as the other backends, so Qwen4 models load on AMD GPUs too. Updating localm installs it.
+- **localm's managed ComfyUI moved from v0.46.0 to v0.47.0.** Updating localm installs it, with the Python requirements of the new version; a ComfyUI you chose yourself is kept.
 
 ### Fixed
 
@@ -75,6 +76,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - `localm rag add` with a file named on the command line that is not added (an audio file, an empty file) now prints "not added" with the reason and exits 1.
 - The MCP server answers a `tools/call` whose tool name is not a string (a list, an object, a number or null) with an Invalid params error instead of failing on it, and keeps serving the next request.
 - The native runtime is installed, replaced, checked and loaded from one folder, the one of the install running (`runtime/localm_llama_runtime/lib`). A copy of localm that shared another copy's Python environment (a git worktree, for one) used the other copy's runtime folder: `localm setup-llama` run there replaced the other copy's runtime, and an update or restart reported that the release's runtime build was not installed after doing so.
+- Windows, ROCm and CUDA runtimes: a model's GPU weights now load in allocations of at most 1 GiB instead of one, so when another program (a game, say) takes video memory the model was using, Windows can move them to system RAM and back piece by piece. localm notices at once, says so once in the chat and API status, no longer reloads the model onto a full GPU (which could stall the desktop), and learns nothing from it for later loads.
 
 ### Security
 
