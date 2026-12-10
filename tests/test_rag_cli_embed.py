@@ -47,8 +47,6 @@ def test_rag_query_default_is_lexical(cli_runner, monkeypatch):
 def test_cli_embed_fn_uses_persisted_key(monkeypatch):
     """`rag add/query --embed` authenticates to /v1/embeddings with the
     persisted owner key (auth.key), not with LOCALM_API_KEY only."""
-    import requests
-
     from localm import auth
     from localm.cli.rag import _cli_rag_embed_fn
 
@@ -63,20 +61,21 @@ def test_cli_embed_fn_uses_persisted_key(monkeypatch):
         def json(self):
             return {"data": [{"embedding": [0.1, 0.2]}]}
 
-    def fake_post(url, **kwargs):
+    def fake_send(method, url, **kwargs):
+        captured["method"] = method
         captured["url"] = url
         captured.update(kwargs)
         return _Resp()
 
-    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr("localm.http_ssl.send", fake_send)
     embed_fn = _cli_rag_embed_fn("http://127.0.0.1:8642/v1")
     out = embed_fn(["hello"])
     assert out == [[0.1, 0.2]]
+    assert captured["method"] == "POST"
     assert captured["headers"]["Authorization"] == "Bearer cli-file-key-123"
 
 
 def _capture_embed_post(monkeypatch):
-    import requests
     captured = {}
 
     class _Resp:
@@ -86,11 +85,11 @@ def _capture_embed_post(monkeypatch):
         def json(self):
             return {"data": [{"embedding": [0.1]}]}
 
-    def fake_post(url, **kwargs):
+    def fake_send(method, url, **kwargs):
         captured.update(kwargs)
         return _Resp()
 
-    monkeypatch.setattr(requests, "post", fake_post)
+    monkeypatch.setattr("localm.http_ssl.send", fake_send)
     return captured
 
 

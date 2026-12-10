@@ -53,7 +53,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, overload
 
 from localm import __version__ as _LOCALM_VERSION
 from localm.inference.backends.base import LOADING_MODEL_STATUS
@@ -1095,7 +1095,27 @@ class BadArgument(ValueError):
     """A tool argument has the wrong type; the message names the argument."""
 
 
-def bool_arg(args: dict, name: str, default=None):
+def _json_type(value) -> str:
+    """*value* described by its JSON type: ``null``, ``a string "..."`` (cut to
+    40 characters), ``a number 1``, ``an array`` or ``an object``."""
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return f"a string {json.dumps(value[:40])}"
+    if isinstance(value, (int, float)):
+        return f"a number {value!r}"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, dict):
+        return "an object"
+    return type(value).__name__
+
+
+@overload
+def bool_arg(args: dict, name: str) -> Optional[bool]: ...
+@overload
+def bool_arg(args: dict, name: str, default: bool) -> bool: ...
+def bool_arg(args: dict, name: str, default: Optional[bool] = None) -> Optional[bool]:
     """The boolean tool argument *name*: *default* when absent, the value when it
     is JSON ``true`` or ``false``. Raises :class:`BadArgument` for anything else,
     including the strings ``"true"`` and ``"false"``, null, numbers and objects."""
@@ -1105,7 +1125,7 @@ def bool_arg(args: dict, name: str, default=None):
     if isinstance(value, bool):
         return value
     raise BadArgument(f"'{name}' must be true or false (a JSON boolean), "
-                      f"not {type(value).__name__} {value!r:.40}")
+                      f"not {_json_type(value)}")
 
 
 def check_boolean_args(schema: dict, args: dict) -> Optional[str]:
@@ -1371,10 +1391,13 @@ class MCPStdioServer:
             spec = self.tools.get(name) if isinstance(name, str) else None
             if spec is None:
                 return self._error(mid, -32602, f"Unknown tool: {name}")
-            arguments = params.get("arguments", {}) or {}
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
             if not isinstance(arguments, dict):
                 return self._result(mid, _text_result(
-                    "'arguments' must be a JSON object", is_error=True))
+                    f"'arguments' must be a JSON object, not {_json_type(arguments)}",
+                    is_error=True))
             bad = check_boolean_args(spec["inputSchema"], arguments)
             if bad is not None:
                 _log(f"tool {name} refused: {bad}")

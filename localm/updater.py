@@ -489,37 +489,15 @@ def _refuse_downgrade(new_version: str) -> None:
             reason="anti-rollback blocked a downgrade or a replayed old build")
 
 
-_UNSENT_UPDATE_TOKEN_WARNED = False
-
-
 def endpoint() -> tuple:
-    """(base_url, token) for the update channel. (None, None) when not configured.
-    Never raises.
-
-    The URL is ``update_url`` when set, else ``bugreport_upload_url`` (one Worker
-    hosts report + issues + update). Each token goes only to its own service:
-    ``update_token`` is sent only when ``update_url`` is set, and
-    ``bugreport_upload_token`` only when the URL in use has the same scheme, host
-    and port as ``bugreport_upload_url``. Any other pairing returns no token. An
-    ``update_token`` set without ``update_url`` logs one WARNING per process."""
-    global _UNSENT_UPDATE_TOKEN_WARNED
+    """(base_url, token) for the update channel: ``update_url``/``update_token`` if
+    set, else the shared ``bugreport_upload_url``/``_token`` (one Worker hosts report
+    + issues + update). (None, None) when not configured. Never raises."""
     try:
-        from localm.bugreport.transport import same_origin
         from localm.config import load_config
         cfg = load_config()
-        update_url = (cfg.get("update_url") or "").strip()
-        report_url = (cfg.get("bugreport_upload_url") or "").strip()
-        url = update_url or report_url or None
-        token = None
-        update_token = (cfg.get("update_token") or "").strip() or None
-        if update_url:
-            token = update_token
-        elif update_token and not _UNSENT_UPDATE_TOKEN_WARNED:
-            _UNSENT_UPDATE_TOKEN_WARNED = True
-            _apply_warn("update_token is set but update_url is blank: the update "
-                        "token is not sent; set update_url to the server it is for")
-        if token is None and url and report_url and same_origin(url, report_url):
-            token = (cfg.get("bugreport_upload_token") or "").strip() or None
+        url = (cfg.get("update_url") or cfg.get("bugreport_upload_url") or "").strip() or None
+        token = (cfg.get("update_token") or cfg.get("bugreport_upload_token") or "").strip() or None
         return url, token
     except Exception:
         return None, None

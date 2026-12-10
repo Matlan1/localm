@@ -95,22 +95,6 @@ def test_a_redirect_on_the_same_host_keeps_caller_headers():
     assert {k.lower() for k in new.headers} == {k.lower() for k in _CREDS}
 
 
-@pytest.mark.parametrize("url,newurl", [
-    ("https://proxy.example/dl", "https://proxy.example:8443/f"),
-    ("https://proxy.example:8443/dl", "https://proxy.example/f"),
-    ("http://127.0.0.1:8990/dl", "http://127.0.0.1:8991/f"),
-    ("http://proxy.example/dl", "https://proxy.example/f"),
-])
-def test_a_redirect_to_another_port_drops_caller_credentials(url, newurl):
-    new = _redirect(url, newurl, _CREDS)
-    assert {k.lower() for k in new.headers} == {"user-agent"}
-
-
-def test_a_redirect_to_the_explicit_default_port_keeps_caller_headers():
-    new = _redirect("https://proxy.example/dl", "https://PROXY.example:443/f", _CREDS)
-    assert {k.lower() for k in new.headers} == {k.lower() for k in _CREDS}
-
-
 def test_a_downgrade_is_still_refused():
     with pytest.raises(http_ssl.RedirectDowngradeRefused):
         _redirect("https://proxy.example/dl", "http://cdn.example/f", _CREDS)
@@ -302,3 +286,82 @@ def test_the_voice_and_cors_regexes_use_the_one_pattern():
     from localm.inference.app_assembly import security
     assert security._LOCAL_ORIGIN_RE.pattern == (
         f"^{bindhost.LOCAL_ORIGIN_PATTERN}$")
+
+
+# --------------------------------------------------------------------------- #
+#  CLI clients of a user-named server (LOCALM_URL, rag --url)                 #
+# --------------------------------------------------------------------------- #
+
+def _redirect_pair(code):
+    """A loopback server answering every request with *code* to a second
+    loopback server on another port, which records each request's headers.
+    Returns (redirector origin, recorded headers, stop)."""
+    seen = []
+
+    class _Target(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(dict(self.headers))
+            body = b'{"data": [{"embedding": [0.5]}]}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Target)
+    target_origin = f"http://127.0.0.1:{target.server_address[1]}"
+
+    class _Redirector(http.server.BaseHTTPRequestHandler):
+        def _answer(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(code)
+            self.send_header("Location", target_origin + self.path)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *a):
+            pass
+
+    redirector = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Redirector)
+    for s in (target, redirector):
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+
+    def stop():
+        target.shutdown()
+        redirector.shutdown()
+
+    return f"http://127.0.0.1:{redirector.server_address[1]}", seen, stop
+
+
+@pytest.mark.parametrize("code", [302, 307])
+def test_server_call_sends_no_key_to_a_redirect_on_another_port(code):
+    from localm.cli._core import server_call
+    origin, seen, stop = _redirect_pair(code)
+    try:
+        server_call(origin, {"Authorization": "Bearer owner-key"}, "POST", "/v1/x",
+                    json_body={"a": 1})
+    finally:
+        stop()
+    assert len(seen) == 1, seen
+    assert not any(k.lower() == "authorization" for k in seen[0])
+
+
+@pytest.mark.parametrize("code", [302, 307])
+def test_rag_url_embedding_sends_no_key_to_a_redirect_on_another_port(monkeypatch, code):
+    from localm.cli.rag import _cli_rag_embed_fn
+    monkeypatch.setenv("LOCALM_API_KEY", "owner-key-0123456789abcdef")
+    origin, seen, stop = _redirect_pair(code)
+    try:
+        assert _cli_rag_embed_fn(origin)(["text"]) == [[0.5]]
+    finally:
+        stop()
+    assert len(seen) == 1, seen
+    assert not any(k.lower() == "authorization" for k in seen[0])

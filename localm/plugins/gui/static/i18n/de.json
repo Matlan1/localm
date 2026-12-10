@@ -1756,6 +1756,8 @@
   "settings.bug.sendButton": "An Maintainer senden",
   "settings.bug.sent": "Gesendet.",
   "settings.bug.sentToast": "Fehlerbericht gesendet",
+  "settings.field.credentialRedirects.help": "Schlüssel oder Passwort bei einer Weiterleitung von einem Server, den Sie angegeben haben (--url, LOCALM_URL, Musik): same_origin = gleiches Schema, Host, Port; same_host = auch http zu https; any = immer. Nicht für Updates und Fehlerberichte.",
+  "settings.field.credentialRedirects.label": "Zugangsdaten bei Weiterleitungen",
   "settings.field.privacyKeep.help": "Was der Privatmodus behält. Mit media bleiben erzeugte Bilder, Musik und Videos in ihrem Verlauf. Ohne (Standard) können sie angesehen und gespeichert werden, solange localm läuft, und werden dann entfernt.",
   "settings.field.privacyKeep.label": "Im Privatmodus behalten",
   "settings.field.privacyKeep.option.media": "Erzeugte Bilder, Musik und Videos",

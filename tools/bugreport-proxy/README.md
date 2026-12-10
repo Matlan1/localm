@@ -74,9 +74,8 @@ This keeps users account-less, which a baked-in token cannot do safely.
    GUI shows **Report a bug**, **Feedback**, **Suggestion**, an **Issues** view, and the **Update** check, and the
    CLI has `localm issues` / `localm update`, out of the box. One Worker hosts all
    three surfaces, so those two defaults also drive the issues list and the updater
-   (`update_url` falls back to the URL; set `update_url` and `update_token` only to host
-   updates on a different Worker. The bug-report token is never sent to an
-   `update_url` on another host).
+   (`update_url`/`update_token` fall back to them; set those only to host updates on a
+   different Worker).
 
    The token is a PUBLIC, low-value client token (like a Sentry DSN), not a secret: it
    only gates the endpoint against drive-by spam and can never read the repo. If you

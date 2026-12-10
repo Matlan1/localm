@@ -9,6 +9,7 @@ POST https://other.example.invalid/r
 timeout: 3.0
 Content-type: application/json
 User-agent: localm-bugreport
+X-localm-token: Arch08UploadSharedSecret
 
 {"title": "localm bug report", "body": "body without newline"}
 POST https://other.example.invalid/r

@@ -519,15 +519,37 @@ class TestBooleanArgumentsAreStrict:
         effect.assert_not_called()
         assert f"'{arg}'" in str(ei.value)
 
-    @pytest.mark.parametrize("arguments", [["yes"], "yes", 1])
+    @pytest.mark.parametrize("arguments", [["yes"], "yes", 1, False, 0, "", []],
+                             ids=repr)
     def test_non_object_arguments_are_a_tool_error(self, all_tools, arguments):
-        server, handler = _server_with_mock_handler(all_tools, "install_plugin")
+        server, handler = _server_with_mock_handler(all_tools, "list_plugins")
         resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                              "params": {"name": "install_plugin",
+                              "params": {"name": "list_plugins",
                                          "arguments": arguments}})
         handler.assert_not_called()
         assert resp["result"]["isError"] is True
         assert "'arguments' must be a JSON object" in _text(resp["result"])
+
+    @pytest.mark.parametrize("params", [{}, {"arguments": None}, {"arguments": {}}],
+                             ids=["absent", "null", "empty"])
+    def test_absent_or_null_arguments_are_no_arguments(self, all_tools, params):
+        server, handler = _server_with_mock_handler(all_tools, "list_plugins")
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "list_plugins", **params}})
+        assert resp["result"]["isError"] is False
+        handler.assert_called_once_with({})
+
+    @pytest.mark.parametrize("bad,named", [
+        (None, "not null"), ("false", 'not a string "false"'), (0, "not a number 0"),
+        ([], "not an array"), ({}, "not an object")], ids=repr)
+    def test_the_error_names_the_json_type(self, all_tools, bad, named):
+        server, _handler = _server_with_mock_handler(all_tools, "uninstall_plugin")
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "uninstall_plugin",
+                                         "arguments": {"plugin": "p", "delete_data": bad}}})
+        text = _text(resp["result"])
+        assert named in text, text
+        assert "NoneType" not in text and "str " not in text
 
 
 # --------------------------------------------------------------------- #

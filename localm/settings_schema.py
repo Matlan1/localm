@@ -657,6 +657,12 @@ CORE_FIELDS: list = [
                  "folder. Off refuses them, for keeping localm confined to "
                  "local disks.",
                  group="Security", tier=Tier.OWNER),
+    SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
+                 "Key or password on a redirect from a server you named (--url, LOCALM_URL, "
+                 "music): same_origin = same scheme, host, port; same_host = also http to "
+                 "https; any = always. Not updates, bug reports.",
+                 group="Security", tier=Tier.OWNER,
+                 options=["same_origin", "same_host", "any"]),
     # ---- Interface ----
     # HIDDEN: chosen with the logo picker in the GUI (Settings > System > Logo
     # style), not a form control. Accepted by PATCH /v1/config so the launcher
@@ -909,10 +915,8 @@ CORE_FIELDS: list = [
                  "URL when blank). Set in config.json, not here.",
                  group="Updates", tier=Tier.OWNER),
     SettingField("update_token", Widget.HIDDEN, "Update endpoint token",
-                 "Shared secret for the update endpoint, sent only to update_url. "
-                 "When blank, the bug-report token is sent only if update_url is "
-                 "blank or on the same host as the bug-report URL. Set in "
-                 "config.json, not here.",
+                 "Override shared secret for the updater (defaults to the bug-report "
+                 "token when blank). Set in config.json, not here.",
                  group="Updates", tier=Tier.OWNER),
     # admin_only: this decides WHICH BUILDS the updater will suggest installing on
     # this machine - the same "widens trust reach" reasoning as update_url/

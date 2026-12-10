@@ -467,8 +467,11 @@ def _refuse_peer_redirect(resp) -> None:
     """Raise PeerCredentialError when *resp* is a redirect (3xx): a peer
     never sends this instance anywhere else."""
     if 300 <= resp.status_code < 400:
+        from localm.credential_redirects import never_follows_message
         raise PeerCredentialError(
-            f"the peer answered with a redirect (HTTP {resp.status_code})")
+            f"the peer answered HTTP {resp.status_code}: "
+            + never_follows_message(
+                (getattr(resp, "headers", None) or {}).get("Location", "?")))
 
 
 class PeerWouldRecord(Exception):

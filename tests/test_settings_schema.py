@@ -281,6 +281,7 @@ GUARD_OWNER_KEYS = {
     "net_deny",                     # clearing it un-blocks every denied host
     "net_search_url",               # where every web search is sent
     "coder_untrusted_provenance",   # indirect-prompt-injection hardening
+    "credential_redirects",         # whether a key goes along on a redirect
 }
 
 # The GUI-settable server bind. bind_host decides WHICH NETWORK can reach the

@@ -481,6 +481,31 @@ nothing about whether the content that comes back is trustworthy. Fetched pages
 and search snippets are untrusted input to the model, and
 [docs/network.md](network.md) is explicit about that.
 
+### Credentials on redirects
+
+When a request to a server you named carries your key or a password and follows
+a redirect, the `credential_redirects` setting (Settings > Security, owner only)
+decides whether the credential goes along. It covers the key sent to a server
+named with `--url` or `LOCALM_URL` (including `localm rag --url`) and the music
+runtime's password:
+
+| Value | The credential goes along to |
+|---|---|
+| `same_origin` | the same scheme, host and port only |
+| `same_host` (default) | the same scheme, host and port, and an `http` to `https` upgrade on the same host with the default ports |
+| `any` | every redirect target; each send to another origin is logged at WARNING with both addresses |
+
+A redirect the setting does not allow is still followed, without the
+credential. If that target answers 401 or 403, the error names the redirect
+target and the setting: use the final address, or change `credential_redirects`.
+
+The coder's `--url` backend, remote coder jobs and peer routing never follow a
+redirect, whatever this setting says. A redirect there is an error that names
+its target: put that final address in `--url` (or the server entry) instead.
+
+The update check, the update download and the bug-report upload are not
+governed by this setting; they keep their own handling.
+
 ## Transport security on a network bind
 
 - **Automatic past loopback, not before it.** A bind beyond loopback generates a
