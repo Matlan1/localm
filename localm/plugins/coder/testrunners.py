@@ -467,7 +467,7 @@ def _not_a_module(cwd: Path, kind: str, subdir: str) -> Optional[str]:
     folder = target.parent
     while True:
         if kind == "maven" and (folder / "pom.xml").is_file():
-            for value in re.findall(r"<module>\\s*([^<]+?)\\s*</module>",
+            for value in re.findall(r"<module>\s*([^<]+?)\s*</module>",
                                     _read(folder / "pom.xml")):
                 if (folder / value).resolve() == target:
                     return None

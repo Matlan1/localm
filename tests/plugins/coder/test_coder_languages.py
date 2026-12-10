@@ -1491,7 +1491,8 @@ def test_cmake_modules_come_from_the_expanded_add_subdirectory(tmp_path, monkeyp
         (tmp_path / name).mkdir(parents=True)
         (tmp_path / name / "CMakeLists.txt").write_text("")
     (tmp_path / "build").mkdir()
-    (tmp_path / "build" / "CMakeCache.txt").write_text("")
+    (tmp_path / "build" / "CMakeCache.txt").write_text(
+        f"CMAKE_HOME_DIRECTORY:INTERNAL={tmp_path}\n")
     _fake_tools(monkeypatch, "cmake", "ctest")
     assert build_plan("cmake", tmp_path, subdir="src/lib").steps
     with pytest.raises(NotRunnable, match="other/CMakeLists.txt is not a module"):
