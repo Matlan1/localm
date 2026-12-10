@@ -25,8 +25,10 @@ Tools exposed (always, unless noted):
     uninstall_plugin - uninstall a plugin (and its data with delete_data) (destructive)
 Conditional:
     embed            - embedding vectors (only when the backend can embed)
-    run_coder_task   - delegate a coding task to the coder agent
-                       (coder plugin active, unless --no-coder)
+    run_coder_task   - delegate a coding task to the coder agent and wait for it
+    start_coder_task / coder_task_status / cancel_coder_task - the same task
+                       in the background, asked about until it ends
+                       (all four: coder plugin active, unless --no-coder)
     generate_image   - local image generation through the image plugin's
                        backend (unless --no-images)
     memory_recall    - read the owner's durable chat memory, read-only
@@ -47,13 +49,15 @@ above.
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import json
+import queue
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, overload
 
 from localm import __version__ as _LOCALM_VERSION
 from localm.inference.backends.base import LOADING_MODEL_STATUS
@@ -74,11 +78,6 @@ BUSY_POLL_SECONDS = 1.0
 # BUSY_WAIT_SECONDS, so an evictor whose thread pins an engine gives up before a
 # load waiting on that pin does. See test_evict_lock_wait_is_below_busy_wait.
 EVICT_LOCK_WAIT_SECONDS = 10.0
-
-# Longest run_coder_task budget a client may ask for; the budget covers the
-# model load and the agent's construction as well as the run.
-MAX_CODER_TIMEOUT_SECONDS = 3600.0
-
 
 class ModelBusyError(RuntimeError):
     """A load was refused because every evictable resident is still serving a
@@ -107,19 +106,90 @@ def _log(msg: str) -> None:
 
 
 _progress_sink: Optional[Callable[[str], None]] = None
+_thread_progress = threading.local()
+# The progress sink (``sink``) and cancel event (``cancel``) of the tools/call
+# the current thread handles, set on the thread that handles it.
+_call_local = threading.local()
+
+
+@contextlib.contextmanager
+def progress_to(sink: Callable[[str], None]):
+    """Within the block, ``report_progress`` on this thread calls *sink*
+    instead of notifying the client about the tool call being handled."""
+    before = getattr(_thread_progress, "sink", None)
+    _thread_progress.sink = sink
+    try:
+        yield
+    finally:
+        _thread_progress.sink = before
+
+
+def _current_call_sink() -> Optional[Callable[[str], None]]:
+    """The progress sink of the tools/call this thread handles, else the one
+    the dispatch thread handles."""
+    if hasattr(_call_local, "sink"):
+        return _call_local.sink
+    return _progress_sink
+
+
+def call_progress_reporter() -> Callable[[str], None]:
+    """``report_progress`` bound to the tools/call this thread handles now, to
+    hand to work that runs on other threads. Never raises."""
+    sink = _current_call_sink()
+
+    def report(text: str) -> None:
+        if sink is None:
+            return
+        try:
+            sink(text)
+        except Exception as e:
+            _log(f"warning: could not send a progress notification: {e}")
+    return report
 
 
 def report_progress(text: str) -> None:
     """Report *text* (what the tool call being handled is doing) to the
     client as an MCP progress notification, when the call asked for progress.
-    No-op otherwise. Callable from any thread; never raises."""
-    sink = _progress_sink
+    No-op otherwise. On a thread inside ``progress_to``, calls that block's
+    sink instead. Callable from any thread; never raises."""
+    sink = getattr(_thread_progress, "sink", None) or _current_call_sink()
     if sink is None:
         return
     try:
         sink(text)
     except Exception as e:
         _log(f"warning: could not send a progress notification: {e}")
+
+
+_call_cancel: Optional[threading.Event] = None
+
+
+def call_cancel_event() -> Optional[threading.Event]:
+    """The event set when the client cancels the tool call being handled (an
+    MCP ``notifications/cancelled`` for its request id), or None when no call
+    is being handled over the stdio transport. Read it on the thread that
+    handles the call, at the start of the handler."""
+    if hasattr(_call_local, "cancel"):
+        return _call_local.cancel
+    return _call_cancel
+
+
+_shutdown_hooks: list[Callable[[], None]] = []
+
+
+def on_shutdown(hook: Callable[[], None]) -> None:
+    """Run *hook* when the stdio server stops, before its engines are unloaded.
+    A hook that raises is logged and the others still run."""
+    _shutdown_hooks.append(hook)
+
+
+def _run_shutdown_hooks() -> None:
+    while _shutdown_hooks:
+        hook = _shutdown_hooks.pop(0)
+        try:
+            hook()
+        except Exception as e:
+            _log(f"warning: a shutdown step failed: {e}")
 
 
 def _redirect_consoles_to_stderr() -> None:
@@ -1091,6 +1161,59 @@ def _text_result(text: str, is_error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
+class BadArgument(ValueError):
+    """A tool argument has the wrong type; the message names the argument."""
+
+
+def _json_type(value) -> str:
+    """*value* described by its JSON type: ``null``, ``a string "..."`` (cut to
+    40 characters), ``a number 1``, ``an array`` or ``an object``."""
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        return f"a string {json.dumps(value[:40])}"
+    if isinstance(value, (int, float)):
+        return f"a number {value!r}"
+    if isinstance(value, list):
+        return "an array"
+    if isinstance(value, dict):
+        return "an object"
+    return type(value).__name__
+
+
+@overload
+def bool_arg(args: dict, name: str) -> Optional[bool]: ...
+@overload
+def bool_arg(args: dict, name: str, default: bool) -> bool: ...
+def bool_arg(args: dict, name: str, default: Optional[bool] = None) -> Optional[bool]:
+    """The boolean tool argument *name*: *default* when absent, the value when it
+    is JSON ``true`` or ``false``. Raises :class:`BadArgument` for anything else,
+    including the strings ``"true"`` and ``"false"``, null, numbers and objects."""
+    if name not in args:
+        return default
+    value = args[name]
+    if isinstance(value, bool):
+        return value
+    raise BadArgument(f"'{name}' must be true or false (a JSON boolean), "
+                      f"not {_json_type(value)}")
+
+
+def check_boolean_args(schema: dict, args: dict) -> Optional[str]:
+    """The error message for the first argument that *schema* declares as
+    ``"type": "boolean"`` and *args* gives as anything but a JSON boolean, or
+    None when every such argument is absent or a boolean."""
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return None
+    for name, prop in props.items():
+        if isinstance(prop, dict) and prop.get("type") == "boolean":
+            try:
+                bool_arg(args, name)
+            except BadArgument as e:
+                return str(e)
+    return None
+
+
 @contextlib.contextmanager
 def _quiet_stdout():
     """Redirect stdout to stderr for the duration of the block, so a downstream
@@ -1234,6 +1357,9 @@ def build_tools(engines: EngineCache, enable_images: bool = True,
     gates = {
         "embed": can_embed,
         "run_coder_task": coder_on,
+        "start_coder_task": coder_on,
+        "coder_task_status": coder_on,
+        "cancel_coder_task": coder_on,
         "generate_image": enable_images,
         "memory_recall": memory_on,
         "memory_append": memory_on and enable_memory_write,
@@ -1248,18 +1374,36 @@ def build_tools(engines: EngineCache, enable_images: bool = True,
 #  JSON-RPC dispatch
 # ---------------------------------------------------------------------------
 
+# Request ids cancelled before their call was handled that are remembered.
+_CANCELLED_AHEAD_MAX = 256
+
+
 class MCPStdioServer:
     """Dispatches MCP JSON-RPC messages to tool handlers.
 
     A ``tools/call`` whose ``params._meta.progressToken`` is a string or an
     integer gets a ``notifications/progress`` message, carrying the text as
     ``message``, for each new status its handler passes to
-    ``report_progress`` while ``run_stdio`` serves it."""
+    ``report_progress`` while ``run_stdio`` serves it. A client's
+    ``notifications/cancelled`` sets the ``call_cancel_event`` of the call it
+    names, at once while that call is handled, or when it starts if it is still
+    queued; the end of stdin sets it for the call being handled and every later
+    one."""
 
     def __init__(self, tools: dict[str, dict]) -> None:
         self.tools = tools
         self._out = None
         self._write_lock = threading.Lock()
+        # The cancel event of each tools/call being handled, by request id;
+        # the ids of requests cancelled before they were handled; whether the
+        # client closed stdin. All guarded by _inflight_lock.
+        self._inflight_lock = threading.Lock()
+        # Calls being handled, by request id (a string or an integer).
+        self._inflight: dict[Any, threading.Event] = {}
+        # The thread run_stdio reads and dispatches on; None outside run_stdio.
+        self._dispatch_thread: Optional[threading.Thread] = None
+        self._cancelled_ahead: collections.deque = collections.deque(maxlen=_CANCELLED_AHEAD_MAX)
+        self._client_gone = False
 
     def _write(self, msg: dict) -> None:
         with self._write_lock:
@@ -1288,7 +1432,9 @@ class MCPStdioServer:
 
     def handle(self, msg: dict) -> Optional[dict]:
         """Process one message. Returns the response dict, or None for
-        notifications (which get no reply)."""
+        notifications (a message without an ``id`` member, which gets no
+        reply). A request whose id is not a string or an integer (null
+        included) is answered Invalid Request (-32600) with a null id."""
         if not isinstance(msg, dict):
             # A JSON-RPC batch array, a bare scalar, or null all parse fine but
             # are not a request object - reply Invalid Request instead of
@@ -1303,8 +1449,11 @@ class MCPStdioServer:
             return self._error(mid if isinstance(mid, (str, int)) else None, -32600,
                                "Invalid Request: a request object needs a 'method' string")
 
-        if mid is None:
+        if "id" not in msg:
             return None   # notification (e.g. notifications/initialized)
+        if isinstance(mid, bool) or not isinstance(mid, (str, int)):
+            return self._error(None, -32600, "Invalid Request: a request id must be a "
+                                             "string or an integer")
 
         if method == "initialize":
             return self._result(mid, {
@@ -1338,12 +1487,39 @@ class MCPStdioServer:
             spec = self.tools.get(name) if isinstance(name, str) else None
             if spec is None:
                 return self._error(mid, -32602, f"Unknown tool: {name}")
+            arguments = params.get("arguments")
+            if arguments is None:
+                arguments = {}
+            if not isinstance(arguments, dict):
+                return self._result(mid, _text_result(
+                    f"'arguments' must be a JSON object, not {_json_type(arguments)}",
+                    is_error=True))
+            bad = check_boolean_args(spec["inputSchema"], arguments)
+            if bad is not None:
+                _log(f"tool {name} refused: {bad}")
+                return self._result(mid, _text_result(bad, is_error=True))
             meta = params.get("_meta")
             token = meta.get("progressToken") if isinstance(meta, dict) else None
-            global _progress_sink
-            _progress_sink = self._progress_for(token)
+            global _progress_sink, _call_cancel
+            sink = self._progress_for(token)
+            cancel = threading.Event()
+            call_cancel = cancel if self._out is not None else None
+            on_dispatch = self._dispatch_thread in (None, threading.current_thread())
+            _call_local.sink, _call_local.cancel = sink, call_cancel
+            if on_dispatch:
+                _progress_sink, _call_cancel = sink, call_cancel
+            key = mid
+            with self._inflight_lock:
+                self._inflight[key] = cancel
+                if self._client_gone or key in self._cancelled_ahead:
+                    cancel.set()
+                if key in self._cancelled_ahead:
+                    self._cancelled_ahead.remove(key)
             try:
-                result = spec["handler"](params.get("arguments", {}) or {})
+                result = spec["handler"](arguments)
+            except BadArgument as e:
+                _log(f"tool {name} refused: {e}")
+                result = _text_result(str(e), is_error=True)
             except LoadBusyError as e:
                 _log(f"tool {name} refused: {e}")
                 result = _text_result(str(e), is_error=True)
@@ -1351,7 +1527,13 @@ class MCPStdioServer:
                 _log(f"tool {name} crashed: {e}")
                 result = _text_result(f"Tool failed: {e}", is_error=True)
             finally:
-                _progress_sink = None
+                del _call_local.sink, _call_local.cancel
+                if on_dispatch:
+                    _progress_sink = None
+                    _call_cancel = None
+                with self._inflight_lock:
+                    if self._inflight.get(key) is cancel:
+                        del self._inflight[key]
             return self._result(mid, result)
 
         return self._error(mid, -32601, f"Method not found: {method}")
@@ -1367,8 +1549,50 @@ class MCPStdioServer:
 
     # ------------------------------------------------------------------ #
 
+    def _take_cancel(self, msg) -> bool:
+        """When *msg* is a ``notifications/cancelled``, set the cancel event of
+        the call it names if that call is being handled, else remember the id
+        so that call starts cancelled, and return True. Called on the stdin
+        reader thread."""
+        if not isinstance(msg, dict) or msg.get("method") != "notifications/cancelled" \
+                or "id" in msg:
+            return False
+        params = msg.get("params")
+        rid = params.get("requestId") if isinstance(params, dict) else None
+        if rid is None or isinstance(rid, bool) or not isinstance(rid, (str, int)):
+            return True
+        with self._inflight_lock:
+            inflight = self._inflight.get(rid)
+            if inflight is not None:
+                inflight.set()
+            elif rid not in self._cancelled_ahead:
+                self._cancelled_ahead.append(rid)
+        _log(f"the client cancelled request {rid!r}")
+        return True
+
+    def _client_closed(self) -> None:
+        """The client closed stdin (or it could not be read), or the loop
+        ended: cancel every call being handled and every call handled after
+        this. Called on the stdin reader thread, and by :meth:`run_stdio` on
+        its way out."""
+        with self._inflight_lock:
+            self._client_gone = True
+            for cancel in self._inflight.values():
+                cancel.set()
+
     def run_stdio(self, stdin=None, stdout=None) -> None:
-        """Blocking loop: read newline-delimited JSON until EOF."""
+        """Blocking loop: read newline-delimited JSON until EOF. A reader thread
+        takes the lines off *stdin*, so a cancellation reaches the call being
+        handled while it runs. A lone ``tools/call`` of a tool in
+        ``RUNS_OFF_THREAD`` is handled on a thread of its own, which writes its
+        reply, so the loop goes on answering other messages (``ping``, the task
+        tools, a cancel) while it runs; every other message is handled in order
+        on the calling thread. The end of *stdin* (the client is gone) cancels
+        every call being handled and every call still queued, which are then
+        answered; the loop returns once the calls on threads of their own have
+        ended. An error reading *stdin* is raised here, after the same cancel.
+        A loop left any other way (an error, KeyboardInterrupt) cancels the
+        calls still running the same way before it waits for them."""
         stdin = stdin or sys.stdin
         stdout = stdout or sys.stdout
         self._out = stdout
@@ -1376,13 +1600,74 @@ class MCPStdioServer:
         if reconfigure is not None:
             reconfigure(errors="replace")
         _log("ready - waiting for MCP client")
-        for line in stdin:
-            line = line.strip()
-            if not line:
-                continue
+        inbox: queue.Queue = queue.Queue()
+
+        def _read() -> None:
             try:
-                msg = json.loads(line)
-            except (ValueError, RecursionError):
+                for line in stdin:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except (ValueError, RecursionError):
+                        inbox.put(("unparsed", None))
+                        continue
+                    if isinstance(msg, list) and msg:
+                        msg = [m for m in msg if not self._take_cancel(m)]
+                        if not msg:
+                            continue
+                    elif self._take_cancel(msg):
+                        continue
+                    inbox.put(("message", msg))
+            except BaseException as e:      # noqa: BLE001
+                self._client_closed()
+                inbox.put(("raise", e))
+                return
+            self._client_closed()
+            inbox.put(("eof", None))
+
+        threading.Thread(target=_read, name="mcp-stdin", daemon=True).start()
+        self._dispatch_thread = threading.current_thread()
+        own_threads: list[threading.Thread] = []
+        try:
+            self._dispatch(inbox, own_threads)
+        finally:
+            self._client_closed()
+            for thread in own_threads:
+                thread.join()
+            self._dispatch_thread = None
+        _log("stdin closed - shutting down")
+
+    RUNS_OFF_THREAD = frozenset({"run_coder_task"})
+
+    def _runs_off_thread(self, msg) -> bool:
+        """Whether *msg* is a ``tools/call`` of a tool in ``RUNS_OFF_THREAD``."""
+        if not isinstance(msg, dict) or msg.get("method") != "tools/call":
+            return False
+        params = msg.get("params")
+        return isinstance(params, dict) and params.get("name") in self.RUNS_OFF_THREAD
+
+    def _handle_and_reply(self, msg: dict) -> None:
+        """Handle *msg* and write its reply. Never raises."""
+        try:
+            response = self.handle(msg)
+            if response is not None:
+                self._write(response)
+        except Exception as e:
+            _log(f"warning: a tool call on its own thread failed: {e}")
+
+    def _dispatch(self, inbox: queue.Queue, own_threads: list) -> None:
+        """Handle what the reader puts in *inbox* until its end (see
+        :meth:`run_stdio`); a call that runs off this thread is started on a
+        thread of its own, added to *own_threads*."""
+        while True:
+            kind, msg = inbox.get()
+            if kind == "eof":
+                break
+            if kind == "raise":
+                raise msg
+            if kind == "unparsed":
                 _log("replying -32700 to an input line that is not parseable JSON")
                 self._write(self._error(None, -32700, "Parse error: the line is not valid JSON"))
                 continue
@@ -1393,11 +1678,70 @@ class MCPStdioServer:
                 batch = msg or [None]      # empty batch -> one Invalid Request
             else:
                 batch = [msg]
+            if len(batch) == 1 and self._runs_off_thread(batch[0]):
+                thread = threading.Thread(target=self._handle_and_reply,
+                                          args=(batch[0],), name="mcp-tool-call",
+                                          daemon=True)
+                thread.start()
+                own_threads.append(thread)
+                own_threads[:] = [t for t in own_threads if t.is_alive()]
+                continue
             for one in batch:
                 response = self.handle(one)
                 if response is not None:
                     self._write(response)
-        _log("stdin closed - shutting down")
+
+
+def _private_stdin():
+    """The protocol's input: a non-inheritable copy of stdin. The process's
+    own stdin (fd 0, and the standard input handle on Windows) is pointed at
+    an empty pipe that reads as end of input and is not a terminal, so a child
+    process (a model worker, a coder tool's command) never inherits the
+    protocol pipe. Returns ``sys.stdin`` itself, with a warning, when stdin is
+    not file descriptor 0 or cannot be copied or replaced. Never raises."""
+    import os
+    try:
+        if sys.stdin.fileno() != 0:
+            raise ValueError("stdin is not file descriptor 0")
+        fd = os.dup(0)
+    except (AttributeError, OSError, ValueError) as e:
+        _log(f"warning: stdin could not be copied ({e}); a child process started "
+             "while the server waits for input may hang until the next message")
+        return sys.stdin
+    try:
+        empty, writer = os.pipe()
+        os.close(writer)
+        try:
+            os.dup2(empty, 0)
+        finally:
+            os.close(empty)
+    except OSError as e:
+        os.close(fd)
+        _log(f"warning: stdin could not be replaced ({e}); a child process started "
+             "while the server waits for input may hang until the next message")
+        return sys.stdin
+    return open(fd, encoding=getattr(sys.stdin, "encoding", None) or "utf-8",
+                errors="replace")
+
+
+#: Seconds the stdio server's shutdown waits for the coder lessons still being
+#: distilled in the background before it skips them and unloads the models.
+_SHUTDOWN_LESSON_BUDGET_S = 60.0
+
+
+def _finish_coder_lessons() -> None:
+    """Shutdown step: give the coder lessons being distilled up to
+    ``_SHUTDOWN_LESSON_BUDGET_S`` to finish, skip the rest, then mark the
+    process as ending so the unload that follows is logged as the stop it is.
+    Runs before the engines unload. Never raises; a failure is logged."""
+    try:
+        reflections = sys.modules.get("localm.plugins.coder.agent.session")
+        if reflections is not None:
+            reflections.finish_lessons_for_exit(_SHUTDOWN_LESSON_BUDGET_S)
+    except Exception as e:
+        _log(f"warning: finishing the coder lessons at shutdown failed: {e}")
+    from localm.vram import PROCESS_ENDING
+    PROCESS_ENDING.set()
 
 
 def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
@@ -1424,11 +1768,17 @@ def serve_stdio(model: Optional[str] = None, enable_images: bool = True,
     from localm.vram import register_embedder_evictor
     unregister_evictor = register_embedder_evictor(engines.evict_for_embedder)
     try:
-        server.run_stdio(stdout=protocol_out)
+        protocol_in = _private_stdin()
+        server.run_stdio(stdin=protocol_in, stdout=protocol_out)
     finally:
-        unregister_evictor()
-        sys.stdout = protocol_out
-        # Every resident engine, not just the most recent one: freeing one of N
-        # would leave the rest holding VRAM past exit.
-        engines.unload_all()
-        held.discard_all()
+        try:
+            _run_shutdown_hooks()
+            _finish_coder_lessons()
+            unregister_evictor()
+            # Every resident engine, not just the most recent one: freeing one of N
+            # would leave the rest holding VRAM past exit.
+            engines.unload_all()
+            held.discard_all()
+        finally:
+            # Prints during the shutdown steps above go to stderr.
+            sys.stdout = protocol_out

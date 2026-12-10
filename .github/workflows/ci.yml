@@ -1303,6 +1303,79 @@ jobs:
   # A PyAV or faster-whisper release that breaks decoding shows up here on the
   # next nightly run. On a pull request it runs only when the pull request changes
   # a voice file, pyproject.toml, uv.lock or this workflow. It is
+  # A real prompt decode through the slot scheduler on the pinned CPU runtime,
+  # with llama.cpp's abort callback installed and removed around it, on both
+  # hosts. On a pull request its steps run only when the change touches the GGUF
+  # backend; a skipped test fails the step.
+  native-decode:
+    name: native decode (${{ matrix.os }}, real GGUF through the slot scheduler)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Does this pull request touch the GGUF backend?
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if git diff --name-only HEAD^1 HEAD | grep -qE '^(localm/inference/backends/llamacpp/|localm/inference/backends/gguf\.py|localm/inference/backends/base\.py|tests/test_abort_callback_real_gguf\.py|tests/_real_gguf\.py|pyproject\.toml|uv\.lock|\.github/workflows/ci\.yml)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No GGUF backend file changed in this pull request; the native decode runs nightly."
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        if: steps.scope.outputs.run == 'true'
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        if: steps.scope.outputs.run == 'true'
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+      - name: Install
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project --extra monitor --extra dev -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install --no-deps --no-build-isolation -e .
+
+      - name: Provision the pinned cpu runtime
+        if: steps.scope.outputs.run == 'true'
+        run: python -m localm setup-llama --backend cpu --yes
+
+      - name: A real prompt decode survives the abort callback
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          python -m pytest tests/test_abort_callback_real_gguf.py -m integration \
+            -q -rs -p no:cacheprovider --junitxml="$RUNNER_TEMP/native-decode.xml"
+          python - "$RUNNER_TEMP/native-decode.xml" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+          root = ET.parse(sys.argv[1]).getroot()
+          suite = root if root.tag == "testsuite" else root[0]
+          tests, skipped = int(suite.get("tests", 0)), int(suite.get("skipped", 0))
+          print(f"{tests} tests, {skipped} skipped")
+          sys.exit(1 if tests == 0 or skipped else 0)
+          PY
+
   # deliberately not one of the jobs merge-policy requires: an upstream break
   # must be visible, but must not block an unrelated change.
   voice-stack:

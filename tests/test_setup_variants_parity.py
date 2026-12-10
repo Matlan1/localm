@@ -64,7 +64,9 @@ def _is_prompt(name: str, line: str) -> bool:
     if s.startswith(("rem ", "#", "::")) or not s:
         return False
     if name.endswith(".bat"):
-        return bool(re.search(r"\bset /p\b", s, re.I))
+        if re.search(r'\bset "ASKQ=.*&\s*call :ask [A-Z]+\s*$', s, re.I):
+            return True
+        return bool(re.search(r"\bset /p\b", s, re.I)) and "%~1" not in s and "<" not in s
     if s.startswith(("ask()", "ask() {", "ask_pick()")):
         return False
     if 'read -r -p "$prompt"' in s or 'ask "$prompt"' in s:
@@ -212,7 +214,8 @@ def _effective_default(name: str, i: int, prompt: str):
     prompt does not name a variable (setup.sh ask(), checked by its argument)."""
     lines = _lines(name)
     if name.endswith(".bat"):
-        m = re.search(r'set /p "([A-Za-z_]+)=', prompt, re.I)
+        m = (re.search(r'call :ask ([A-Za-z_]+)\s*$', prompt.strip(), re.I)
+             or re.search(r'set /p "([A-Za-z_]+)=', prompt, re.I))
         if not m:
             return None
         var = m.group(1)

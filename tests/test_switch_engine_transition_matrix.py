@@ -1228,6 +1228,28 @@ class TestBusyResidentModel:
                    for r in caplog.records)
         assert res == {"status": "loaded", "model": "model-b", **_FULL}
 
+    def test_a_load_that_spares_busy_models_never_waits_for_or_unloads_one(
+            self, monkeypatch):
+        monkeypatch.setattr(hs, "_BUSY_VICTIM_IDLE_WAIT_S", 5.0)
+        a = GatedEngine("model-a")
+        b = _SizedEngine("model-b")
+        env = _install(monkeypatch, {"model-a": a, "model-b": b})
+        _seat("model-a", a, active=True, busy=1)
+        waited = []
+
+        async def _wait(engine, **kwargs):
+            waited.append(engine.display_name)
+            return True
+
+        monkeypatch.setattr(hs, "_wait_for_pin_clear", _wait)
+
+        asyncio.run(hs.switch_engine("model-b", env.factory, preempt=False,
+                                     activate=False, spare_busy=True))
+
+        assert waited == [], "a busy model was waited for"
+        assert a.loaded and a.unload_calls == 0 and env.cancelled == []
+        assert "model-a" in hs._engines and "model-b" in hs._engines
+
     def test_a_model_still_busy_after_the_wait_is_kept_and_recorded_as_a_blocker(
             self, monkeypatch):
         a, b, env = _degraded_beside(monkeypatch)

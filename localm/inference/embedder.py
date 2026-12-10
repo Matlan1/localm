@@ -1481,6 +1481,8 @@ class IsolatedEmbedder(VramSizingMixin):
                  n_ctx: Optional[int] = None,
                  pooling_type: object = _POOLING_DEFAULT,
                  gpu_fallback_reason: Optional[str] = None) -> None:
+        from localm.model_manager.model_scan import unchecked_load_warning
+        unchecked_load_warning(model_path)
         self.model_path = model_path
         self.n_gpu_layers = n_gpu_layers
         self.effective_gpu_layers = None    # no auto-sizing for the embedder

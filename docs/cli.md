@@ -413,6 +413,25 @@ localm unload [MODEL] [--force] # free VRAM on the running server: all models, o
 
 `localm rm` only deletes the file when the last alias pointing at it is removed and the file lives in `<data dir>/models`; a model registered in place is only unregistered. The confirmation prompt states exactly what will happen. When the removal would delete the file, it also refuses while a running localm server that uses this data directory (whichever folder it serves) still has that file loaded - checked regardless of `--yes`, before the confirmation prompt, since this one-shot process shares no memory with a server and has to ask over HTTP; a server it cannot reach counts as "cannot rule it out", not as a green light. `localm unload` talks to the server serving the current directory (or `LOCALM_URL`); with no argument it unloads every model that is not busy with a request and stops the image, video and music runtimes no job is using; a model still busy after a short wait is left loaded and named in the output (exit code 1 when nothing could be unloaded for that reason). A named model that is still busy after the wait is left loaded and the command exits 1. `--force` stops the requests running on a busy model (the reply being written is cut off) and unloads it. A named model that is not loaded is a no-op.
 
+### Scan models for hidden data and poisoned chat templates
+
+```bash
+localm scan                     # every registered model
+localm scan MODEL|PATH [--deep] [-v] [--json]
+localm scan MODEL --sanitize [--chat-template-file FILE | --drop-chat-template]
+localm scan MODEL --keep-anyway # keep a flagged model as it is
+```
+
+A downloaded GGUF can carry more than weights: data after the last tensor, data in the alignment padding or behind zero-scale Q8_0 blocks, and a chat template that makes the model print a command for you to run or tells a tool-using agent to download and run a script. `localm scan` checks every GGUF part for those hiding places and lints every chat template (in the GGUF, or a Hugging Face folder's `tokenizer_config.json` and `chat_template.jinja`) for commands, downloads, file access, decompression and injected directives, including directives that only appear when a message contains a trigger phrase. It reads the file header, the padding and a sample of the Q8_0 data, never the whole file; `--deep` reads every Q8_0 block and all padding. It runs on its own after `localm pull` and `localm add`, and `localm doctor` reports every registered model.
+
+A scan that cannot check everything (for example a tensor type this localm does not know) says so and is never reported as clean. Exit code 1 means a finding or an incomplete scan. Nothing is changed unless you pass `--sanitize`, which writes `<name>.sanitized.gguf` beside the file: the same weights, nothing after the last tensor, zeroed padding, hidden Q8_0 data cleared. When the chat template is suspicious, the copy takes the reviewed template you pass with `--chat-template-file` (for example the original model's), or none with `--drop-chat-template`. Register the copy with `localm add` and remove the old entry with `localm rm`.
+
+It is your file and your call: `--keep-anyway` keeps a flagged model as it is. The findings are then shown as kept (acknowledged), never as clean, and flagged again when the file changes or a new kind of finding appears. `localm pull` and `localm add` ask at a terminal whether to keep a flagged model as it is, and take `--keep-anyway` to answer yes without asking; the GUI's model list offers Keep anyway on the badge. Over MCP, `pull_model` reports the findings and does not load a flagged model, or one whose scan could not check everything, unless you pass `keep_anyway: true`, which records the same acknowledgement for findings. That is the only place a scan result stops a load: `localm run`, `localm serve` and the GUI load any registered model you pick, and when its scan found something you did not acknowledge, could not check everything or did not finish, the load prints and logs a warning that names the model and the problem.
+
+A model whose data was only partly read is reported as partly checked, never as clean; one that was never scanned or changed since its scan is marked not scanned, and a scan that was interrupted is run again by the next `localm scan` or `localm doctor`.
+
+The scan finds what known attacks use, not everything a determined author could hide. Data behind zero-scale Q8_0 blocks is found when it does not look like real quantized weights (`--sanitize` clears every such block either way). The template lint matches text after folding fullwidth and compatibility letters to plain ones and removing zero-width characters, and it reads at most 256 KiB of each template and 16 templates per model (a longer template is itself flagged, and what was not read is reported as not checked). Every Unicode default-ignorable character (zero-width characters, joiners, Hangul fillers, variation selectors) and every format character is removed before matching, and a template that holds any is flagged. It can still be avoided by a template that builds its text at render time: letters from other scripts that look Latin, pieces joined in a different order than they appear, the `reverse` filter or a slice applied to a variable rather than a string, or other string filters and methods. See [Model safety](models.md#model-safety).
+
 ---
 
 ## Media generation
@@ -523,7 +542,8 @@ localm rag add NAME PATH... [--embed] [--force] [-y]   # index files/folders int
                                  # (--force without --embed asks before dropping a collection's embeddings;
                                  # with no embedder reachable it stops, exit 1, and drops nothing)
                                  # (prints a count of skipped files and runtime folders, by reason;
-                                 # exits 1 when a file failed, 0 when files were only skipped)
+                                 # exits 1 when a file failed or a file named on the command line
+                                 # was not added, 0 when files found in a folder were only skipped)
 localm rag list                  # collections with doc/chunk counts
 localm rag docs NAME             # list a collection's documents: path, chunks, status
 localm rag query NAME "text" [--embed] [-k N] [--relevant-only] [--context "previous message"] [--rerank|--no-rerank]   # show the top matching excerpts (-k: how many, default 4)
@@ -860,6 +880,19 @@ Privileged scopes (`config:write`, `plugins:admin`, `keys:admin`, `admin`, `code
 
 ---
 
+## The local CA
+
+On a network bind localm serves HTTPS with a certificate from its own local CA in `<data dir>/tls` (see [docs/tls.md](tls.md)). To replace that CA on purpose (it is damaged, or its key may have leaked):
+
+```bash
+localm tls regenerate-ca        # asks first
+localm tls regenerate-ca --yes  # does not ask
+```
+
+The old `ca.crt` and `ca.key` are kept in an `old-ca-<date>` folder in `<data dir>/tls`. Every device that trusted the old CA must trust the new one (open `https://<this computer>:<port>/localm-ca.crt` on it); a running localm uses the new CA after it restarts. localm never replaces a damaged or unreadable CA on its own: a network bind names the problem and this command.
+
+---
+
 ## Shell completion
 
 ```bash
@@ -1180,9 +1213,15 @@ The interpreter or compiler comes from this machine: the Windows `py` launcher, 
 the Pythons uv manages, and Pythons installed into localm's home folder. A program
 inside the project folder is never picked up or run by itself (a Python on PATH there
 is not even asked its version), and PATH is searched only in its absolute folders,
-never the current folder; the same holds for the build tools `run_tests` runs (cmake,
-ctest, meson, mvn, gradle, dotnet, make), except the project's own `mvnw` or `gradlew`
-wrapper, which is its pinned build tool. Name one with `--toolchain
+never the current folder; the same holds for the build tools `run_tests` and the
+verify check run (cargo, go, npm, yarn, cmake, ctest, meson, mvn, gradle, dotnet, make),
+except the project's own `mvnw` or `gradlew` wrapper, which is its pinned build tool. A
+PATH folder that is a link or junction into the project counts as inside it, and so does
+one that cannot be resolved. When such a program is not on PATH outside the project,
+`run_tests` says it is not installed and runs nothing. The `mvnw` and `gradlew` wrappers
+are project code, trusted like the project's tests that `run_tests` runs anyway: they run
+wherever `run_tests` is allowed, and a restricted session, which has no `run_tests`, never
+runs them. Name one with `--toolchain
 LANG=PATH` (or `FOLDER/LANG=PATH` for one part, such as `frontend/node=...`), the GUI's interpreter field (it shows the version it reads), the MCP
 `toolchains` parameter (needs the server's `--coder-shell`; without it an MCP task runs
 no toolchain program at all, so a project's `[toolchains]` table is not used and `.py`
@@ -1236,11 +1275,16 @@ tests with the runner's own option in `extra_args` (`-Dtest=Name`, `--tests Name
 a `.cmd` or `.bat` script on Windows. In a multi-module build, `run_tests path=<folder>`
 for a module (a folder with its own `pom.xml`, `build.gradle` or `CMakeLists.txt` under
 the root's) runs only that module from the root build: `mvn -pl <folder> -am` (which
-also builds and tests the modules it depends on), `gradle :<folder>:test`, or ctest in
-that folder of the root's build folder. Such a module is not a separate part of the
+also builds and tests the modules it depends on), `gradle <project>:test` (the project
+path the root `settings.gradle` gives that folder, also through `projectDir`), or ctest
+in that folder of the root's build folder. Such a module is not a separate part of the
 project. A folder whose build file no build file above it lists as a module (no
-`<module>`, no `settings.gradle` include, no `add_subdirectory`) gets an answer naming
-that file instead of a run.
+`<module>`, no `settings.gradle` include, no `add_subdirectory` that leads to it, with
+`${CMAKE_CURRENT_SOURCE_DIR}` and variables set in the same file expanded) gets an
+answer naming that file instead of a run. When a settings file or `CMakeLists.txt` names
+its modules in code that cannot be read as text (an `include` of a variable, a
+`projectDir` outside the project, a variable set in another file), every folder is
+accepted.
 
 **Lint after an edit.** When `ruff` is on your PATH (an activated virtualenv puts it
 there), a `write_file`, `edit_file`, `edit_files` or `patch_file` on a Python file runs
@@ -1405,7 +1449,7 @@ scheduled job without `--allow-shell`) never runs hooks.
 localm mcp --print-config     # JSON block for Claude Desktop and friends
 localm mcp                    # run as an MCP server over stdio (launched by the client)
 localm mcp --no-images        # do not expose generate_image
-localm mcp --no-coder         # do not expose run_coder_task
+localm mcp --no-coder         # do not expose the coder tools (run_coder_task, start_coder_task, coder_task_status, cancel_coder_task)
 localm mcp --no-memory        # do not expose memory_recall
 localm mcp --memory-write     # also expose memory_append (off by default; both memory tools refuse in privacy mode)
 localm mcp -m mymodel         # default model for chat/embed tools (default: LOCALM_MODEL env, else first registered)
@@ -1510,7 +1554,9 @@ shown (no desktop), the update goes on without it.
 `--to VERSION` installs the release you name, including an older one. It says when
 that is a downgrade and asks first; before a downgrade it copies your settings, model
 registry, coder sessions, memory and plugins to `updates/data-before-<version>-<date>-<time>-<8 hex>/`
-in the data directory, and `localm update --rollback` returns to the version you had.
+in the data directory (a folder only your user account can read; on a drive without
+permissions, such as FAT or exFAT, it says so and the copy is as readable as the data
+directory), and `localm update --rollback` returns to the version you had.
 That copy is not restored automatically; to restore it, stop localm and copy its files
 back into the data directory.
 The build must be the version you named. When its signature does not verify (for

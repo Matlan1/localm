@@ -465,6 +465,9 @@ class Agent(
         # turn and a destructive tool would launch straight into the
         # still-running peer.
         self._abandoned_peers: list = []
+        # Approval questions of this agent waiting for an answer, and its lock.
+        self._asks_open = 0
+        self._asks_lock = threading.Lock()
         # Per-run: tool calls denied because they needed a confirmation the run
         # could not obtain, as (tool name, canonical args, reason). An entry is
         # removed when the identical call later runs. _loop re-arms it.
@@ -793,7 +796,8 @@ class Agent(
         except Exception:
             _episodic_cfg = True
             _recall_in_privacy = False
-        _privacy_ok = self.mode != SessionMode.PRIVACY or _recall_in_privacy
+        _private = self.mode == SessionMode.PRIVACY
+        _privacy_ok = not _private or _recall_in_privacy
         self._episodic: bool = _episodic_cfg and not self.restricted and _privacy_ok
         if self._episodic:
             try:
@@ -802,6 +806,8 @@ class Agent(
             except Exception:
                 self._episode_store = None
                 self._episodic = False
+        if self._episodic and self._episode_store is not None and not _private:
+            self._start_pending_lessons()
 
     def _init_provenance(self) -> None:
         # Provenance tagging: re-frame results from untrusted (network / MCP)
@@ -1421,6 +1427,10 @@ class Agent(
         self._stop_requested = True
 
     detached = False
+
+    # Class defaults, used by an Agent built without __init__.
+    _asks_open = 0
+    _asks_lock = threading.Lock()
 
     @property
     def stop_pending(self) -> bool:

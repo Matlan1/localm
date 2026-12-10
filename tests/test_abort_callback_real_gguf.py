@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""REAL abort callback: llama.cpp's abort callback installed and removed around
+prompt decodes of the slot scheduler, on the native runtime with a small GGUF
+on the CPU.
+
+@integration: needs the native runtime (localm setup-llama) and the model on
+disk or reachable; their absence is a skip, any later failure is real.
+"""
+from __future__ import annotations
+
+import threading
+
+import pytest
+
+from tests._real_gguf import fetch_gguf, require_native_runtime
+
+pytestmark = [pytest.mark.integration, pytest.mark.real_gguf]
+
+_REPO = "bartowski/SmolLM2-135M-Instruct-GGUF"
+_FILE = "SmolLM2-135M-Instruct-Q4_K_M.gguf"
+
+_PROMPT = "Count from 1 to 30, separated by spaces."
+
+
+@pytest.fixture(scope="module")
+def model_path():
+    require_native_runtime()
+    return fetch_gguf(_REPO, _FILE)
+
+
+def _logits_row(llm, row):
+    import ctypes
+
+    from localm.inference.backends.llamacpp import _api as api
+    n_vocab = api.llama_vocab_n_tokens(llm._tokenizer._vocab)
+    ptr = api.llama_get_logits_ith(llm._ctx_ptr, row)
+    return list(ctypes.cast(ptr, ctypes.POINTER(ctypes.c_float * n_vocab)).contents)
+
+
+def test_an_aborted_prompt_decode_leaves_the_context_usable(model_path):
+    from localm.inference.backends.llamacpp._slots import LlamaSlotOps
+    from localm.inference.backends.llamacpp.llama import LlamaCpp
+    llm = LlamaCpp(model_path, n_ctx=2048, n_gpu_layers=0, n_parallel=2)
+    try:
+        ops = LlamaSlotOps(llm)
+        tokens = llm._tokenizer.encode(" ".join(str(i) for i in range(400)))
+        entries = [(t, i, 0, i == len(tokens) - 1) for i, t in enumerate(tokens)]
+        with llm._gen_lock:
+            ops.clear_memory()
+            assert ops.decode(entries, lambda: False) == 0
+            before = _logits_row(llm, len(entries) - 1)
+            ops.clear_memory()
+            assert ops.decode(entries, lambda: True) != 0
+            ops.clear_memory()
+            assert ops.decode(entries, lambda: False) == 0
+            after = _logits_row(llm, len(entries) - 1)
+            ops.clear_memory()
+        assert max(abs(a - b) for a, b in zip(before, after, strict=True)) < 1e-3
+    finally:
+        llm.close()
+
+
+@pytest.fixture(scope="module")
+def slots2(model_path):
+    from localm.inference.backends.gguf import GgufBackend
+    be = GgufBackend(model_path, n_ctx=2048, n_gpu_layers=0, parallel_slots=2)
+    be.load()
+    yield be
+    be.unload()
+
+
+def _reply(be, stop=None):
+    from localm.inference.backends.base import stream_stop_check
+    messages = [{"role": "user", "content": _PROMPT}]
+    with stream_stop_check(stop or (lambda: False)):
+        text = "".join(be.chat_stream(messages, max_tokens=24, temperature=0.0, seed=1))
+    return text, be.last_finish_reason
+
+
+def test_replies_through_the_slot_scheduler_survive_a_stopped_prompt(slots2):
+    assert slots2._runner.multiplexed is True
+    first, finish = _reply(slots2)
+    assert first.strip() and finish == "length"
+    assert _reply(slots2) == (first, "length")
+    stop = threading.Event()
+    threading.Timer(0.01, stop.set).start()
+    stopped, _ = _reply(slots2, stop.is_set)
+    assert len(stopped) < len(first)
+    assert _reply(slots2) == (first, "length")

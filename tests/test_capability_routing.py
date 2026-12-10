@@ -1049,12 +1049,15 @@ class TestServerCompactionHeader:
         assert r.status_code == 200
         assert r.headers.get("X-Localm-Context-Compacted") == "1"
 
-    def test_a_compacted_stream_carries_the_header(self, server, monkeypatch):
+    @pytest.mark.parametrize("grace_s", [0.0, 30.0], ids=["early-stream", "fast-path"])
+    def test_a_compacted_stream_carries_the_header(self, server, monkeypatch, grace_s):
+        monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", grace_s)
         client, _engines = server
         self._force_compaction(monkeypatch, changed=True)
         r = _ask(client, messages=self.LONG, stream=True)
         assert r.status_code == 200
-        assert r.headers.get("X-Localm-Context-Compacted") == "1"
+        assert _stream_headers(r).get("X-Localm-Context-Compacted") == "1"
+        assert ("X-Localm-Context-Compacted" in r.headers) is (grace_s > 0)
 
     def test_an_uncompacted_reply_has_no_header(self, server, monkeypatch):
         client, _engines = server
@@ -1108,6 +1111,22 @@ class TestAutoswitchModes:
         assert plain.accept_suggestion() is plain
         pinned = _rf.plan_route("plain", TOOLS, pinned=True, reg=TOOLS_ONLY, mode="ask")
         assert pinned.accept_suggestion() is pinned
+
+    def test_a_suggestion_that_reads_weights_from_disk_is_never_accepted(self):
+        disk = lambda names: {n: cr.Fit(cr.FIT_DISK, disk_read_bytes=8 * 1024 ** 3)  # noqa: E731
+                              for n in names}
+        asked = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY,
+                               mode="auto", fit=disk)
+        assert asked.suggested == "tooly"
+        assert asked.accept_suggestion() is asked
+
+    def test_a_suggestion_that_runs_on_the_cpu_only_is_accepted(self):
+        cpu = lambda names: {n: cr.Fit(cr.FIT_CPU_ONLY) for n in names}  # noqa: E731
+        asked = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY,
+                               mode="auto", fit=cpu)
+        d = asked.accept_suggestion()
+        assert (d.resolved, d.accepted) == ("tooly", True)
+        assert "CPU only" in d.ask_reason
 
     def test_ask_has_no_suggestion_when_nothing_qualifies(self):
         reg = _reg(a={"tool_use": False}, b={"tool_use": False})

@@ -34,24 +34,31 @@ from .agent.persistence import drop_created_and_deleted
 from .parser import strip_tool_calls
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
-# How long a confirmation may sit unanswered before it is auto-rejected.
-# Overridable via the "coder_confirm_timeout" config key (seconds).
-_CONFIRM_TIMEOUT_S = 600
-
-
 def _confirm_timeout() -> Optional[float]:
-    """Seconds to wait for a confirmation before auto-rejecting it, or None to
-    block forever. A configured 0 means "wait forever" and MUST map to None:
-    `threading.Event.wait(timeout=0)` is a non-blocking poll, not a block."""
+    """Seconds an approval card waits for an answer before it is rejected, or
+    None to wait until it is answered or the session is stopped or closed.
+    Reads the "coder_confirm_timeout" config key; 0 (the default) means wait.
+    It MUST map to None: `threading.Event.wait(timeout=0)` is a non-blocking
+    poll, not a block."""
     try:
         from localm.config import load_config
         val = load_config().get("coder_confirm_timeout")
-        if val is None:
-            return float(_CONFIRM_TIMEOUT_S)
-        val = float(val)
-        return None if val == 0 else val
     except Exception:
-        return float(_CONFIRM_TIMEOUT_S)
+        from localm.debuglog import logger
+        logger.warning("coder: the config could not be read for "
+                       "coder_confirm_timeout; approval cards wait for an answer",
+                       exc_info=True)
+        return None
+    if val is None:
+        return None
+    try:
+        val = float(val)
+    except (TypeError, ValueError):
+        from localm.debuglog import logger
+        logger.warning("coder: coder_confirm_timeout=%r is not a number; approval "
+                       "cards wait for an answer", val)
+        return None
+    return None if val <= 0 else val
 
 # Queue size: generous, but bounded so a disconnected client can't grow memory
 # without limit. When full, oldest events are dropped (tokens are recoverable -
@@ -505,6 +512,29 @@ class CoderSession:
             if q in self._subscribers:
                 self._subscribers.remove(q)
 
+    def _register_pending(self, pending: _PendingConfirm) -> None:
+        """Put *pending* where answer_confirm and stop() find it."""
+        with self._lock:
+            self._pending[pending.id] = pending
+
+    def _await_answer(self, pending: _PendingConfirm, *, own: bool) -> bool:
+        """Block until *pending* is answered, the session is stopped or closed,
+        or the configured coder_confirm_timeout (none by default) runs out.
+        Returns False only when that timeout ran out; a stop or a close answers
+        the card as rejected. A stop that came before the card was registered
+        is seen through ``closed`` or through the asking agent's pending stop:
+        the agent :func:`confirm.current_asker` names, else this session's own
+        agent when *own* (it asked)."""
+        from .confirm import current_asker
+        asker = current_asker() or (self.agent if own else None)
+        if self.closed or bool(getattr(asker, "stop_pending", False)):
+            pending.approved = False
+            pending.answered.set()
+        answered = pending.answered.wait(timeout=_confirm_timeout())
+        with self._lock:
+            self._pending.pop(pending.id, None)
+        return answered
+
     def _confirm(self, call, agent: Optional[str] = None) -> bool:
         """
         Block the agent thread until the browser approves or rejects this
@@ -536,8 +566,7 @@ class CoderSession:
             diff=self._diff_preview(call),
             exact=exact,
         )
-        with self._lock:
-            self._pending[pending.id] = pending
+        self._register_pending(pending)
         self._push({
             "type": "confirm_request",
             "confirm_id": pending.id,
@@ -551,9 +580,7 @@ class CoderSession:
             # What this exact call does, for the card's banner; None for most.
             "exact_reason": exact_approval_reason() if exact else None,
         })
-        answered = pending.answered.wait(timeout=_confirm_timeout())
-        with self._lock:
-            self._pending.pop(pending.id, None)
+        answered = self._await_answer(pending, own=agent is None)
         # Always record the outcome in the event stream, so a reloaded page
         # does not replay the confirm_request with live approve/reject buttons
         # for a confirmation that was already answered, timed out, or was
@@ -580,15 +607,15 @@ class CoderSession:
         limit (the asker protocol of turn_limit.py): sends a confirm_request
         for the ``turn_limit`` question and blocks the agent thread until it is
         answered. Returns the turns to add (0: no limit), ``turn_limit.STOP``
-        when the user stopped the task (also by stopping the session), or None
-        when nobody answered before the confirmation timeout."""
+        when the user stopped the task (also by stopping or closing the session,
+        also before the question was asked), or None when a configured
+        coder_confirm_timeout ran out first."""
         from .turn_limit import STOP
         pending = _PendingConfirm(
             id=uuid.uuid4().hex[:8], tool="turn_limit",
             args={"turns": used, "max_turns": limit, "extend_by": default},
             diff=None)
-        with self._lock:
-            self._pending[pending.id] = pending
+        self._register_pending(pending)
         self._push({
             "type": "confirm_request",
             "confirm_id": pending.id,
@@ -599,9 +626,7 @@ class CoderSession:
             "exact": False,
             "exact_reason": None,
         })
-        answered = pending.answered.wait(timeout=_confirm_timeout())
-        with self._lock:
-            self._pending.pop(pending.id, None)
+        answered = self._await_answer(pending, own=True)
         approved = answered and pending.approved
         extend_by = (pending.extend_by if pending.extend_by is not None
                      else default) if approved else None
@@ -1767,15 +1792,8 @@ def close_all_for_exit(timeout_s: Optional[float] = None,
             from localm.debuglog import logger
             logger.warning("coder: live sessions were still closing after %.1fs "
                            "at exit; the exit goes ahead without them", budget)
-        from .agent.session import abandon_reflections, wait_for_reflections
-        unfinished = wait_for_reflections(time.monotonic() + lesson_budget)
-        abandoned = abandon_reflections()
-        if unfinished:
-            from localm.debuglog import logger
-            logger.info("coder: %d lesson(s) were still being distilled %.1fs after "
-                        "the sessions closed (sessions %s); each is skipped unless "
-                        "it finishes first", len(abandoned), lesson_budget,
-                        ", ".join(unfinished))
+        from .agent.session import finish_lessons_for_exit
+        finish_lessons_for_exit(lesson_budget)
     except Exception:
         from localm.debuglog import logger
         logger.warning("coder: closing sessions at exit failed", exc_info=True)

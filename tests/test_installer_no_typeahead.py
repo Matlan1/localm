@@ -32,10 +32,25 @@ def _sh() -> str:
 
 
 def _is_prompt(line: str) -> bool:
+    """A line that reads an answer from the console: a ``set /p`` that does not
+    read a file, or a ``choice``."""
     s = line.strip().lower()
     if s.startswith("rem"):
         return False
+    if s.startswith("set /p ") and "<" in s:
+        return False
     return s.startswith("set /p ") or s.startswith("choice /c ")
+
+
+def _is_ask(line: str) -> bool:
+    s = line.strip().lower()
+    return not s.startswith("rem") and bool(re.search(r"\bcall :ask [a-z]+\s*$", s))
+
+
+def _sub(name: str, size: int = 2500) -> str:
+    body = "\n".join(_bat_lines())
+    start = body.index(f"\n:{name}\n")
+    return body[start:start + size]
 
 
 class TestBatchFlushesBeforeEveryPrompt:
@@ -77,9 +92,24 @@ class TestBatchFlushesBeforeEveryPrompt:
         assert ">nul 2>nul" in sub, "a flush must not print noise into the install"
 
     def test_there_is_at_least_one_prompt_to_guard(self):
-        """Guards the guard: if the greps ever stop matching, the test above would
-        pass vacuously over zero prompts."""
-        assert sum(1 for ln in _bat_lines() if _is_prompt(ln)) >= 10
+        """Guards the guard: if the greps ever stop matching, the tests here would
+        pass vacuously over zero questions."""
+        assert sum(1 for ln in _bat_lines() if _is_ask(ln)) >= 10
+        assert sum(1 for ln in _bat_lines() if _is_prompt(ln)) >= 1
+
+    def test_every_question_goes_through_ask(self):
+        """Every console read outside :ask is a question that skips its drain and
+        its Ctrl+C handling."""
+        lines = _bat_lines()
+        start = next(i for i, ln in enumerate(lines) if ln.strip() == ":ask")
+        end = next(i for i, ln in enumerate(lines) if ln.strip() == ":ask_read")
+        outside = [f"  line {i + 1}: {ln.strip()[:70]}" for i, ln in enumerate(lines)
+                   if _is_prompt(ln) and not start < i < end]
+        assert not outside, "these setup.bat prompts bypass :ask:\n" + "\n".join(outside)
+
+    def test_ask_drains_the_queue_before_it_reads(self):
+        sub = _sub("ask")
+        assert sub.index("FlushInputBuffer") < sub.index("Read-Host")
 
 
 class TestShellDrainsBeforeEveryPrompt:

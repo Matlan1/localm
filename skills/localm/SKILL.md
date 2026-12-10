@@ -72,12 +72,16 @@ to touch files or run commands.
 
 `run_coder_task` delegates a whole, self-contained coding task (reading and
 editing files, running shell commands, git, tests) to localm's own offline
-agent and blocks until it finishes or times out. Use it to hand off a
+agent and blocks until it finishes. Use it to hand off a
 describable chunk of work rather than driving each step yourself. It needs
 `task` and `cwd` (a real project directory); shell commands inside the
 delegated task are denied by default, since there is no terminal to confirm
 them, unless the call sets `yes: true`. `max_turns` (default 40; 0 is no
-turn limit) and `timeout_seconds` (default 900) bound a run that goes wrong.
+turn limit) bounds a run that goes wrong; there is no time limit unless you pass `timeout_seconds`, since
+a local model can be slow. When the task may outlast your own tool-call
+timeout, call `start_coder_task` with the same arguments instead: it returns a
+task id at once; poll `coder_task_status` (with `wait_seconds` below your
+timeout) until it reports the result, and `cancel_coder_task` stops it.
 
 ## `generate_image`
 

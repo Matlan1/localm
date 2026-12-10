@@ -18,6 +18,9 @@ from localm.plugins.coder.audit import SessionMode
 from tests.conftest import final_answer as _final_answer
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))

@@ -240,7 +240,8 @@ def tool_exit_plan_mode(cwd: Path, plan=None,
         from ..parser import ToolCall
         call = ToolCall(name="exit_plan_mode", args={"plan": plan},
                         raw="", start=0, end=0)
-        approved = invoke_confirm(_session.confirm_handler, call, agent=None)
+        approved = invoke_confirm(_session.confirm_handler, call, agent=None,
+                                  asker=_session)
         from ..confirm import consume_plan_verdict, consume_unanswered
         detail = consume_plan_verdict()
         if not approved and consume_unanswered():

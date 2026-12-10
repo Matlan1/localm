@@ -29,6 +29,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._setup_bat import ask_routine
+
 ROOT = Path(__file__).resolve().parents[1]
 BAT = ROOT / "setup.bat"
 
@@ -184,6 +186,7 @@ class TestBangSurvivesEveryStructuralShape:
         subroutine = text[sub_start:text.index("\nrem ====", sub_start + 1)]
         stubbed += ("\r\ngoto :after_flush_stub\r\n:flush\r\nexit /b 0\r\n"
                     ":offer_report\r\nexit /b 0\r\n:step_done\r\nexit /b 0\r\n"
+                    + ask_routine(text).replace("\n", "\r\n") + "\r\n"
                     + subroutine.replace("\n", "\r\n") + "\r\n:after_flush_stub\r\n")
         out = self._run(tmp_path, 'set "BACKEND=own"\r\n', stubbed,
                         stdin_input="C:\\some\\bang!path\r\nn\r\n")
