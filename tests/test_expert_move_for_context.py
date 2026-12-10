@@ -149,6 +149,20 @@ class TestThePlan:
         plan = hs.expert_move_plan(_engine(backend), 24000)
         assert plan.floor == _plan_floor(backend)
 
+    def test_a_busy_worker_never_yields_a_kv_alone_plan(self):
+        backend = _MoeBackend()
+        assert hs.expert_move_plan(_engine(backend), 24000) is not None
+        backend.compute_buffers = lambda windows: None
+        assert hs.expert_move_plan(_engine(backend), 24000) is None
+
+    def test_a_measurement_that_raises_plans_nothing(self):
+        backend = _MoeBackend()
+
+        def boom(windows):
+            raise RuntimeError("worker gone")
+        backend.compute_buffers = boom
+        assert hs.expert_move_plan(_engine(backend), 24000) is None
+
     def test_a_backend_that_cannot_measure_is_charged_its_kv_alone(self):
         backend = _MoeBackend()
         backend.compute_buffers = None
@@ -650,9 +664,9 @@ class TestTheWorkerReport:
         b._runner.compute_buffers.return_value = {24576: 5}
         assert b.compute_buffers([24576]) == {24576: 5}
         b._runner.compute_buffers.side_effect = RunnerBusy()
-        assert b.compute_buffers([24576]) == {}
+        assert b.compute_buffers([24576]) is None
         b._runner = None
-        assert b.compute_buffers([24576]) == {}
+        assert b.compute_buffers([24576]) is None
 
 
 @pytest.mark.parametrize("status", [

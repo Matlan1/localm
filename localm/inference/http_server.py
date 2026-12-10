@@ -9237,7 +9237,9 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     live context while its KV cache is in VRAM, else the whole target, plus
     the growth of the compute buffer over ``compute_live``, as the backend's
     worker measures it for that window (``compute_buffers``; none is charged
-    for a window it cannot measure). None when the charge fits the reported free VRAM
+    for a window the worker answered it cannot measure). None when that
+    measurement was not asked (the worker is busy or the model is not
+    loaded): nothing is planned from a guess. None when the charge fits the reported free VRAM
     (``_sizing.grow_fits``, the rule the worker's context gate keeps), or when
     the model has no routed experts. For a configured
     n_cpu_moe (above 0) the plan has no floor and names it. For a load that
@@ -9273,12 +9275,16 @@ def expert_move_plan(engine, tokens: int) -> Optional[ExpertMove]:
     if isinstance(capacity, int) and capacity > 0:
         ahead = min(ahead, capacity)
     measure = getattr(backend, "compute_buffers", None)
-    try:
-        measured = measure([target, ahead]) if callable(measure) else {}
-    except Exception as exc:
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("expert move: compute buffers not measured (%s)", type(exc).__name__)
-        measured = {}
+    measured: Optional[dict] = {}
+    if callable(measure):
+        try:
+            measured = measure([target, ahead])
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("expert move: compute buffers not measured (%s)", type(exc).__name__)
+            measured = None
+        if measured is None:
+            return None
     live_compute = live["compute_live"] if isinstance(live.get("compute_live"), int) else 0
 
     def charge_for(window: int) -> int:
