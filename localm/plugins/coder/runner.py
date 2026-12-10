@@ -215,7 +215,8 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
                 browser_enabled: bool = False, on_event=None,
                 max_tokens_explicit: bool = False,
                 server_side: bool = False,
-                allow_network: bool = False) -> Agent:
+                allow_network: bool = False,
+                language_context=None) -> Agent:
     """Construct the Agent for a session the way the CLI does.
 
     A one-shot task auto-approves file writes; without ``auto_approve``
@@ -237,7 +238,11 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
     without asking under net_mode "ask" when nobody can be asked. The agent's
     ``unattended_network`` is that flag OR the ``coder_unattended_network``
     setting being "allow" (:func:`unattended_network_setting`). net_mode "off"
-    still refuses them, and a run that can ask still asks."""
+    still refuses them, and a run that can ask still asks.
+
+    ``language_context`` is the session's ``toolchains.LanguageContext``
+    (``toolchains.session_context``); None resolves it from the project on
+    first use."""
     always_confirm = set(always_confirm or ())
     if unattended_shell_gated(task, auto_approve):
         always_confirm = set(always_confirm) | {EXECUTES_PROJECT_CODE}
@@ -260,6 +265,7 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
         server_side=server_side,
         # Only the interactive REPL (no task) can answer a question or approve a plan.
         interactive_tools=not task,
+        language_context=language_context,
         **(gen_kw or {}),
     )
     agent.taint_rearms_confirm = not auto_approve

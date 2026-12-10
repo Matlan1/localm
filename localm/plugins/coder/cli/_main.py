@@ -123,6 +123,39 @@ class _CoderCommand(click.Command):
             return jobs.invoke(sub)
 
 
+def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
+                       interactive: bool):
+    """The session's language context (``toolchains.session_context``), its
+    notes printed as warnings. A bad --language/--toolchain value, a toolchain
+    path that cannot be used, or an unreadable project config ends the run with
+    the reason. In an interactive session, a project Python version that is not
+    installed is offered for install with uv; nothing is installed without a
+    yes."""
+    from ..project_config import ProjectConfigUnreadable
+    from ..toolchains import (ToolchainError, install_python, missing_python,
+                              python_install_refusal, session_context)
+    try:
+        ctx = session_context(work_dir, languages, toolchains)
+    except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+        print_error(f"Language settings: {e}")
+        sys.exit(2 if ci else 1)
+    for note in ctx.notes:
+        print_warning(note)
+    version = missing_python(ctx) if interactive else None
+    if version and python_install_refusal() is None and click.confirm(
+            f"Python {version} is not installed, so .py files cannot be checked "
+            f"against it. Install it with uv (a download of about 30 MB, into "
+            f"localm's home folder)?", default=False):
+        try:
+            tool = install_python(version)
+        except ToolchainError as e:
+            print_warning(str(e))
+        else:
+            print_warning(f"Installed Python {tool.version}; .py files are now "
+                          f"checked against it.")
+    return ctx
+
+
 @click.command("coder", cls=_CoderCommand,
                context_settings={"help_option_names": ["-h", "--help"]})
 @click.argument("task", default="", required=False, metavar="[TASK]")
@@ -282,6 +315,16 @@ class _CoderCommand(click.Command):
                    "finishes, even if the project has an obvious one.")
 @click.option("--resume", "-r", "resume", default=None, is_flag=False, flag_value="",
               help="Resume the last saved session (or specify checkpoint ID) with the chosen model.")
+@click.option("--language", "languages", multiple=True, metavar="[FOLDER/=]NAME[@VERSION]",
+              help="The project's language and version, for example python@3.13 or "
+                   "cpp@20, or one part's: frontend/=typescript@5.6 (repeatable; "
+                   "default: detected from the build files nearest each file). It "
+                   "goes into the model's context and picks the syntax check and "
+                   "test runner.")
+@click.option("--toolchain", "toolchains", multiple=True, metavar="[FOLDER/]LANG=PATH",
+              help="The interpreter or compiler to use for a language, for example "
+                   "python=/usr/bin/python3.13 or frontend/node=<path to node> "
+                   "(repeatable). Its version is read from the binary.")
 @click.option("--trust-hooks", "trust_hooks", is_flag=True,
               help="Trust this project's .localcoder folder (its tool hooks, MCP "
                    "servers, auto_approve, verify, model and mode settings, "
@@ -295,7 +338,8 @@ def main(
     native_tools, provider, mode, scope, system_instructions,
     show_episodes, forget_episodes, forget_episode_id, show_archive,
     restore_episode_id, consolidate_episodes,
-    until_cmd, goal_max_iters, verify_cmd, no_verify, resume, trust_hooks,
+    until_cmd, goal_max_iters, verify_cmd, no_verify, resume, languages, toolchains,
+    trust_hooks,
 ):
     """
     Offline AI coding agent powered by local LLMs.
@@ -386,13 +430,16 @@ def main(
             work_dir, model, max_turns, max_tokens, temperature, seed, yes,
             interactive_confirm, mode, ci, provider))
     _warn_if_url_leaves_machine(session_mode, provider, url)
+    language_context = _resolve_languages(
+        work_dir, languages, toolchains, ci,
+        interactive=(not task and not ci and sys.stdin.isatty() and sys.stdout.isatty()))
 
     # The in-loop exit-code oracle is for INTERACTIVE sessions (this REPL and the
     # GUI). A one-shot TASK keeps its own outer loop (--until, below), so the two
     # never both run.
     session_verify = None
     if not task and not no_verify:
-        session_verify = verify_cmd or _detect_verify(work_dir)
+        session_verify = verify_cmd or _detect_verify(work_dir, language_context)
     elif task and verify_cmd and not until_cmd:
         # Name the flag that does run a one-shot task's check, rather than
         # accepting this one and quietly not using it.
@@ -477,6 +524,7 @@ def main(
         max_tokens_explicit=max_tokens_explicit,
         on_event=events,
         allow_network=allow_network,
+        language_context=language_context,
     )
     if events is not None:
         # The close-time reflection runs synchronously, so a one-shot process
@@ -824,7 +872,7 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
         print_warning(rep["warning"])
 
 
-def _detect_verify(work_dir: Path):
+def _detect_verify(work_dir: Path, language_context=None):
     """The project's obvious check command for an interactive session, or None.
 
     Best-effort: detection reads project files, and a failure to read them is a
@@ -834,8 +882,8 @@ def _detect_verify(work_dir: Path):
     time."""
     try:
         from ..verify import command_text, detect_verify_command, no_check_reason
-        cmd = detect_verify_command(work_dir)
-        reason = None if cmd else no_check_reason(work_dir)
+        cmd = detect_verify_command(work_dir, language_context)
+        reason = None if cmd else no_check_reason(work_dir, language_context)
     except Exception as exc:                                   # noqa: BLE001
         print_warning(f"Could not detect a project check ({exc}); "
                       "no exit-code verification will run this session.")

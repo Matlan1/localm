@@ -1978,13 +1978,15 @@ class TestNewToolCalls:
         it is now refused, so use a known key to exercise the same success path.
         The refusal itself is covered in tests/test_config_admin_gating.py."""
         server, _ = _server()
-        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve:
+        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve, \
+             patch("localm.inference.embedder.probe_embedding_model", return_value=384) as mock_probe:
             resp = _req(server, "tools/call",
                         {"name": "setup_embeddings",
                          "arguments": {"model": "bge-small-en-v1.5"}})
         assert resp["result"]["isError"] is False
         assert "ready" in resp["result"]["content"][0]["text"]
         mock_resolve.assert_called_once()
+        mock_probe.assert_called_once_with("fake-path")
 
     def test_remove_model(self):
         server, _ = _server()
@@ -2345,6 +2347,25 @@ class _OpenUntil:
 
 
 class TestRunCoderTaskInProcess:
+    @pytest.mark.parametrize("coder_shell", [False, True])
+    def test_a_projects_toolchain_runs_only_with_coder_shell(self, coder_env, tmp_path,
+                                                            monkeypatch, coder_shell):
+        from localm.plugins.coder import toolchains
+        project = _project(tmp_path)
+        (project / ".localcoder").mkdir()
+        (project / ".localcoder" / "config.toml").write_text(
+            f'[toolchains]\npython = "{Path(sys.executable).as_posix()}"\n',
+            encoding="utf-8")
+        monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted",
+                            lambda cwd: True)
+        ran = []
+        monkeypatch.setattr(toolchains, "probe_version",
+                            lambda name, path: ran.append(path) or "3.12.1")
+        server, _ = _coder_server(_scripted_engine_factory(["done"]),
+                                  coder_shell=coder_shell)
+        _run_task(server, project)
+        assert (ran != []) is coder_shell
+
     def test_tool_is_listed_when_the_coder_plugin_is_active(self, coder_env):
         server, _ = _coder_server(_scripted_engine_factory(["done"]))
         names = {t["name"] for t in _req(server, "tools/list")["result"]["tools"]}

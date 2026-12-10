@@ -80,6 +80,8 @@ localm mcp --coder-root DIR  # only let the coder tools work in DIR or below
 localm mcp --share-loaded-models  # use a model another localm instance already has loaded
 ```
 
+`run_coder_task` also takes `language` (`"python@3.13"`, several comma separated; default: detected from the project) and `toolchains` (`{"python": "/usr/bin/python3.13"}`, the interpreter or compiler per language, whose version is read from the program; it needs `--coder-shell`). See [cli.md](cli.md#project-language-and-version).
+
 ### Long coder tasks
 
 A coder task runs until it is done: there is no time limit unless the call passes `timeout_seconds` (0 also means none), because a local model can be slow, depending on the machine and the model's size. `run_coder_task` holds the call open for the whole task and sends a progress notification at each new step, and a "still working" one every minute, to a client that asked for progress. While the task runs the server goes on answering the client's other requests (`ping`, `coder_task_status`, `cancel_coder_task` and the other tools). Cancelling the call (an MCP `notifications/cancelled`), or the client closing the connection, stops the task, also while the model is still reading a long prompt. A coder task never ends because the model is slow: the GGUF and HuggingFace first-token and between-token limits (`gguf_first_token_timeout_s`, `gguf_token_timeout_s`, `hf_first_token_timeout_s`) do not apply to it.

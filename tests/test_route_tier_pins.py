@@ -145,6 +145,9 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/coder/hooks/forget'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/hooks/trust'): ('scope:coder', '_require_owner'),
     ('api', 'GET', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
+    ('api', 'GET', '/api/coder/languages'): ('scope:coder',),
+    ('api', 'POST', '/api/coder/languages/install-python'): ('scope:coder', '_require_owner'),
+    ('api', 'POST', '/api/coder/languages/probe'): ('scope:coder',),
     ('api', 'POST', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'DELETE', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/jobs/lease'): ('scope:coder', '_require_coder_full'),
@@ -346,6 +349,8 @@ _CODER_ANSWERS_NON_OWNER_ITSELF = {
     ("GET", "/api/coder/episodes"),
     ("GET", "/api/coder/episodes/archive"),
     ("GET", "/api/coder/hooks"),
+    ("GET", "/api/coder/languages"),
+    ("POST", "/api/coder/languages/probe"),
 }
 
 

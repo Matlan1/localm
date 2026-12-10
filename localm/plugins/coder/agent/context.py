@@ -1136,6 +1136,7 @@ class _ContextMixin:
         current project map."""
         changed = self._compact_to_inner(target_tokens, window, summarise=summarise)
         if changed:
+            self._forget_language_notes()
             self._rebuild_system_prompt()
         return changed
 
@@ -1172,8 +1173,16 @@ class _ContextMixin:
         """
         changed = self._compact_history()
         if changed:
+            self._forget_language_notes()
             self._rebuild_system_prompt()
         return changed
+
+    def _forget_language_notes(self) -> None:
+        """Let the file tools give each project part's language note again: the
+        compacted history may no longer hold the earlier one."""
+        ctx = self.__dict__.get("_language_context")
+        if ctx is not None:
+            ctx.forget_notes()
 
     # GBNF grammar for structured compaction output.
     # Produces: {"summary":"...","changed_files":["..."],"open_tasks":["..."]}

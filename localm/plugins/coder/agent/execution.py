@@ -54,6 +54,11 @@ from .constants import (
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
 from .scope import _scope_pattern
 
+# The file tools whose result carries the language note of the project part a
+# file sits in.
+_LANGUAGE_NOTE_TOOLS = frozenset({"read_file", "write_file", "edit_file", "edit_files",
+                                  "patch_file"})
+
 # Held while an agent's _session_allowed set is changed or copied.
 _SESSION_ALLOWED_LOCK = threading.Lock()
 _CALL_CONTEXT = threading.local()
@@ -339,6 +344,7 @@ class _ExecutionMixin:
         # Set by Agent (core.py), which this class is mixed into.
         cwd: Path
         restricted: bool
+        language_context: Any
         _undo_stack: list
         @property
         def stop_pending(self) -> bool: ...
@@ -885,13 +891,42 @@ class _ExecutionMixin:
             self._audit.notice("data_guard_error", msg)
             return "localm's data folder (the check could not run)"
 
+    def _with_language_note(self, call: ToolCall, result: ToolResult) -> ToolResult:
+        """*result* with the language note of each project part the call's
+        files sit in (``LanguageContext.file_note``: once per part until the
+        context is compacted, only where the part's languages differ from the
+        project folder's)."""
+        args = call.args if isinstance(call.args, dict) else {}
+        paths = [args.get("path")]
+        if isinstance(args.get("edits"), list):
+            paths += [e.get("path") for e in args["edits"] if isinstance(e, dict)]
+        notes: list[str] = []
+        for path in paths:
+            if not isinstance(path, str) or not path:
+                continue
+            try:
+                note = self.language_context.file_note(Path(self.cwd) / path)
+            except Exception as e:                             # noqa: BLE001
+                from localm.debuglog import logger
+                logger.warning("coder languages: no language note for %s: %s", path, e)
+                note = ""
+            if note and note not in notes:
+                notes.append(note)
+        if not notes:
+            return result
+        from dataclasses import replace as _replace
+        from localm.textguard import compose
+        return _replace(result, output=compose(result.output, "\n", "\n".join(notes)))
+
     def _execute_tool(self, call: ToolCall, interactive: bool) -> ToolResult:
         previous = getattr(_CALL_CONTEXT, "call_id", None)
         previous_audit = getattr(_CALL_CONTEXT, "audit", None)
         _CALL_CONTEXT.call_id = f"c{next(_CALL_SEQUENCE)}"
         audit_state = _CALL_CONTEXT.audit = {"called": False, "resulted": False}
+        from ..toolchains import using_context
         try:
-            result = self._execute_tool_body(call, interactive)
+            with using_context(self.language_context):
+                result = self._execute_tool_body(call, interactive)
         except BaseException as exc:
             self._audit_unanswered_call(call, audit_state, False,
                                         f"aborted: {type(exc).__name__}")
@@ -1626,6 +1661,8 @@ class _ExecutionMixin:
             if run is not None:
                 self._last_test_run = run
 
+        if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
+            result = self._with_language_note(call, result)
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:
@@ -1661,7 +1698,9 @@ class _ExecutionMixin:
         patch overlay in patch mode), in a few words for the model
         (``tools.files.syntax_problem``), or "" when it parses, is empty or
         cannot be read (an OSError, or a ValueError for a path with a NUL; logged
-        at DEBUG with the path)."""
+        at DEBUG with the path). The check runs with the session's language
+        context, also when called outside a tool call."""
+        from ..toolchains import using_context
         from ..tools.files import syntax_problem
         text = self._patch_overlay.current(path) if self.patch_mode else None
         if text is None:
@@ -1671,7 +1710,10 @@ class _ExecutionMixin:
                 from localm.debuglog import logger
                 logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
                 text = ""
-        return syntax_problem(path, text) if text else ""
+        if not text:
+            return ""
+        with using_context(self.language_context):
+            return syntax_problem(path, text)
 
     def _unchanged_read(self, call: ToolCall, result: ToolResult) -> ToolResult:
         """*result*, a successful read_file, as it goes to the model when this

@@ -48,6 +48,7 @@ _INT = ("integer", None)
 _NUM = ("number", None)
 _BOOL = ("boolean", None)
 _STR_ARRAY = ("array", "string")
+_OBJ = ("object", None)
 
 _READ_ONLY = {"readOnlyHint": True}
 _DESTRUCTIVE = {"destructiveHint": True}
@@ -95,11 +96,11 @@ CONTRACTS = {
         ("prompt",), None),
     "run_coder_task": (
         {"task": _STR, "cwd": _STR, "model": _MODEL, "max_turns": _INT, "yes": _BOOL,
-         "timeout_seconds": _NUM},
+         "language": _STR, "toolchains": _OBJ, "timeout_seconds": _NUM},
         ("task", "cwd"), None),
     "start_coder_task": (
         {"task": _STR, "cwd": _STR, "model": _MODEL, "max_turns": _INT, "yes": _BOOL,
-         "timeout_seconds": _NUM},
+         "language": _STR, "toolchains": _OBJ, "timeout_seconds": _NUM},
         ("task", "cwd"), None),
     "coder_task_status": ({"task_id": _STR, "wait_seconds": _NUM}, None, _READ_ONLY),
     "cancel_coder_task": ({"task_id": _STR}, ("task_id",), None),

@@ -174,7 +174,20 @@ class _SessionMixin:
             role_brief=self._role_brief(),
             native_tools=getattr(self, "_native_tools_effective", False) is True,
             tool_format=self.tool_format,
+            language_line=self._language_line(),
         )
+
+    def _language_line(self) -> str:
+        """The project-language line of the system prompt, "" when none is known."""
+        ctx = getattr(self, "language_context", None)
+        if ctx is None:
+            return ""
+        try:
+            return ctx.context_line()
+        except Exception as e:                                 # noqa: BLE001
+            from localm.debuglog import logger
+            logger.warning("coder languages: no language line in the prompt: %s", e)
+            return ""
 
     def _role_brief(self) -> str:
         """The role section for a spawned sub-agent; empty for a main agent.
