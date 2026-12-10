@@ -16,6 +16,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
+
 @pytest.fixture(autouse=True)
 def _close_coder_sessions_left_open(monkeypatch):
     """Records every CoderSession the test creates and closes the ones still

@@ -42,6 +42,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
+import time
 from pathlib import Path
 
 from typing import Any, Callable, Optional
@@ -267,6 +269,11 @@ def _make_self_classify(self_url: str, active_model):
 # Seconds an image description may take end to end, including any wait for a
 # vision model to load. See test_the_waits_leave_an_image_description_a_minute_for_load_and_reply.
 _DESCRIBE_TIMEOUT_S = 180
+_DESCRIBE_MAX_TOKENS = 1000
+_DESCRIBE_CONTINUATIONS = 4
+_CONTINUE_PROMPT = ("Your answer stopped early. Continue it: begin by writing the last "
+                    "word of your answer so far again, in full, then go on without "
+                    "repeating anything else.")
 
 # Longest previous-message context a Knowledge query uses, in characters.
 _QUERY_CONTEXT_CHARS = 600
@@ -326,10 +333,115 @@ def _routing_note(response) -> Optional[tuple[str, str]]:
     return model, line
 
 
+_IN_USE_RETRY_DEFAULT_S = 15.0
+_IN_USE_RETRY_MAX_S = 300.0
+
+
+def _wait_retry_after(response, on_wait: Optional[Callable[[str], None]]) -> None:
+    """Sleep for *response*'s ``Retry-After`` seconds (15 when absent or not a
+    number, at most 300), calling ``on_wait("")`` about once a second."""
+    try:
+        delay = float(response.headers.get("Retry-After") or _IN_USE_RETRY_DEFAULT_S)
+    except (TypeError, ValueError):
+        delay = _IN_USE_RETRY_DEFAULT_S
+    deadline = time.monotonic() + min(max(delay, 1.0), _IN_USE_RETRY_MAX_S)
+    while True:
+        if on_wait is not None:
+            on_wait("")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(1.0, left))
+
+
+_IMAGE_WAIT = ("describing images loads a vision model", "images are described",
+               "describing images")
+_AUDIO_WAIT = ("transcribing audio loads an audio model", "audio is transcribed",
+               "transcribing audio")
+
+
+def _send_while_in_use(send, on_wait: Optional[Callable[[str], None]], wording):
+    """``send()`` (a self request), repeated after each ``Retry-After`` while
+    it answers 503 with ``X-Localm-Model-In-Use``; returns the first other
+    response. *wording* is ``(what loads, what then happens, the task)``:
+    ``on_wait`` gets one line naming the model in use when the first wait
+    starts, "" about once a second while waiting (``_wait_retry_after``), and
+    one line when the wait is over."""
+    loads, outcome, task = wording
+    waited_for = ""
+    while True:
+        r = send()
+        in_use = (r.headers.get("X-Localm-Model-In-Use") or ""
+                  if r.status_code == 503 else "")
+        if not in_use:
+            break
+        if not waited_for and on_wait is not None:
+            on_wait(f"waiting: {loads}, which unloads {in_use}; it is in use, so "
+                    f"{outcome} once it is idle")
+        waited_for = in_use
+        _wait_retry_after(r, on_wait)
+    if waited_for and on_wait is not None:
+        on_wait(f"{waited_for} is idle; {task} goes on")
+    return r
+
+
+_TRANSCRIBE_TIMEOUT_S = 1800
+
+
+def _make_self_transcribe_audio(self_url: str):
+    """Transcribe audio through this server's own ``/v1/audio/transcriptions``
+    (Whisper, or an installed model that hears audio), sent with
+    ``spare_models_in_use`` so a model in use is not unloaded for it.
+
+    The returned ``transcribe(data, filename, on_wait=None)`` gives the
+    transcript text. It raises ``NoTextToIndex`` with
+    ``AUDIO_NO_SPEECH_MODEL_REASON`` when the server has no speech model (501),
+    with ``AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON`` when the network mode
+    keeps its speech model from being downloaded (409), and ``RuntimeError``
+    with the server's message for any other error. While
+    the server answers that a model is in use it waits (``_send_while_in_use``,
+    *on_wait*)."""
+    def _transcribe(data: bytes, filename: str,
+                    on_wait: Optional[Callable[[str], None]] = None) -> str:
+        from localm.audit import request_privacy_headers
+        from localm.jsonreply import response_json
+        from localm.rag.extract import (AUDIO_NO_SPEECH_MODEL_REASON,
+                                        AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON,
+                                        NoTextToIndex)
+        from localm.selfclient import self_request
+        r = _send_while_in_use(
+            lambda: self_request(
+                "POST", "/audio/transcriptions",
+                files={"file": (Path(filename).name, data)},
+                data={"response_format": "json", "spare_models_in_use": "true"},
+                timeout=_TRANSCRIBE_TIMEOUT_S, base_url=self_url,
+                headers=request_privacy_headers()),
+            on_wait, _AUDIO_WAIT)
+        if r.ok:
+            answer = response_json(r)
+            if not isinstance(answer, dict):
+                raise RuntimeError("the transcription route answered with "
+                                   f"{type(answer).__name__}, not a JSON object")
+            return str(answer.get("text") or "")
+        try:
+            body = r.json()
+        except (ValueError, RecursionError):
+            body = None
+        detail = str(body.get("detail") or "") if isinstance(body, dict) else r.text[:500]
+        if r.status_code == 409:
+            raise NoTextToIndex(f"{filename} was not transcribed: {detail}",
+                                AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON)
+        if r.status_code == 501:
+            raise NoTextToIndex(f"{filename} was not transcribed: {detail}",
+                                AUDIO_NO_SPEECH_MODEL_REASON)
+        raise RuntimeError(detail or f"HTTP {r.status_code}")
+    return _transcribe
+
+
 def _describer_with_notes(describe, say):
     """*describe* (a ``_make_self_describe_image`` function) as a plain
     ``DescribeImageFn`` that calls ``say(line)`` the first time each other model
-    describes an image (``_routing_note``)."""
+    describes an image (``_routing_note``) and passes *say* as its ``on_wait``."""
     if describe is None:
         return None
     seen: set = set()
@@ -340,8 +452,28 @@ def _describer_with_notes(describe, say):
             say(line)
 
     def _describe(image_bytes: bytes, mime_type: str) -> Optional[str]:
-        return describe(image_bytes, mime_type, on_note=_note)
+        return describe(image_bytes, mime_type, on_note=_note, on_wait=say)
     return _describe
+
+
+def _joined(parts: list) -> str:
+    """The pieces of one answer given over several requests, as one text. A
+    piece whose first word starts with the last word of the text before it
+    (``_CONTINUE_PROMPT`` asks for that word again, also when it was cut in the
+    middle) replaces that word; otherwise a space goes between two pieces that
+    would run two words together."""
+    out = ""
+    for piece in parts:
+        if out and piece:
+            tail = re.search(r"\S+$", out)
+            head = re.match(r"\s*(\S+)", piece)
+            if tail and head and head.group(1).startswith(tail.group(0)):
+                out = out[:tail.start()] + piece.lstrip()
+                continue
+            if not out[-1].isspace() and not piece[0].isspace():
+                out += " "
+        out += piece
+    return out.strip()
 
 
 def _make_self_describe_image(self_url: str, active_model):
@@ -352,50 +484,86 @@ def _make_self_describe_image(self_url: str, active_model):
     setting is, and without asking when loading that model unloads the chat
     model (``route_without_asking``); the chat model stays the one an unnamed
     request resolves to. ``on_note(model, line)``, when given, is called with
-    ``_routing_note``'s answer when another model described the image."""
+    ``_routing_note``'s answer when another model described the image.
+
+    While the server answers 503 with ``X-Localm-Model-In-Use`` (loading the
+    vision model would unload a model that is in use), the request is repeated
+    after each ``Retry-After``; ``on_wait(line)``, when given, is called once
+    with a line naming that model, then with "" about once a second while
+    waiting (an exception it raises ends the wait), and once more with a line
+    when the wait is over.
+
+    An answer the model's output limit stopped (``finish_reason`` "length") is
+    continued with up to ``_DESCRIBE_CONTINUATIONS`` follow-up requests; one
+    still cut short, or whose follow-up request failed, is returned as a
+    ``PartialDescription``."""
     def _self_describe_image(image_bytes: bytes, mime_type: str,
-                             on_note: Optional[Callable[[str, str], None]] = None
+                             on_note: Optional[Callable[[str, str], None]] = None,
+                             on_wait: Optional[Callable[[str], None]] = None
                              ) -> Optional[str]:
         from localm.selfclient import self_request
         from localm.audit import request_privacy_headers
         b64 = base64.b64encode(image_bytes).decode("utf-8")
         data_url = f"data:{mime_type};base64,{b64}"
+        from localm.jsonreply import response_json
+        from localm.rag.extract import PartialDescription
         prompt = "Describe this image in detail. Extract any visible text, handwriting, diagram structure, or code verbatim."
-        r = self_request("POST", "/chat/completions",
-                         json={
-                             "model": active_model() or "localm",
-                             "pin_model": False,
-                             "model_autoswitch": "image",
-                             "route_without_asking": True,
-                             "messages": [{
-                                 "role": "user",
-                                 "content": [
-                                     {"type": "text", "text": prompt},
-                                     {"type": "image_url", "image_url": {"url": data_url}}
-                                 ]
-                             }],
-                             "temperature": 0.2,
-                             "max_tokens": 1000,
-                         },
-                         timeout=_DESCRIBE_TIMEOUT_S, base_url=self_url,
-                         headers=request_privacy_headers())
-        if r.ok:
-            from localm.jsonreply import response_json
-            body = response_json(r)["choices"][0]
-            note = _routing_note(r) if on_note is not None else None
-            if note is not None and on_note is not None:
-                on_note(*note)
-            if body.get("finish_reason") == "error":
+        question = {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
+        body = {
+            "model": active_model() or "localm",
+            "pin_model": False,
+            "model_autoswitch": "image",
+            "route_without_asking": True,
+            "messages": [question],
+            "temperature": 0.2,
+            "max_tokens": _DESCRIBE_MAX_TOKENS,
+        }
+        parts: list[str] = []
+        for _ in range(_DESCRIBE_CONTINUATIONS + 1):
+            if parts:
+                body["messages"] = [question,
+                                    {"role": "assistant", "content": _joined(parts)},
+                                    {"role": "user", "content": _CONTINUE_PROMPT}]
+            r = _send_while_in_use(
+                lambda: self_request("POST", "/chat/completions", json=body,
+                                     timeout=_DESCRIBE_TIMEOUT_S, base_url=self_url,
+                                     headers=request_privacy_headers()),
+                on_wait, _IMAGE_WAIT)
+            if not r.ok:
+                if parts:
+                    logger.info("rag: continuing a cut-short image description failed "
+                                "(HTTP %s); it is indexed as cut short", r.status_code)
+                    return PartialDescription(_joined(parts))
+                break
+            choice = response_json(r)["choices"][0]
+            if not parts and on_note is not None:
+                note = _routing_note(r)
+                if note is not None:
+                    on_note(*note)
+            if choice.get("finish_reason") == "error":
+                if parts:
+                    logger.info("rag: continuing a cut-short image description failed; "
+                                "it is indexed as cut short")
+                    return PartialDescription(_joined(parts))
                 # The backend caught a generation crash (e.g. the vision worker
                 # died on undecodable image bytes) and rendered it as a normal
                 # 200 (http_server._complete's design, for the chat UI) - the
                 # content is an internal error message, never a real
                 # description. Raise so extract_bytes records a clean per-file
                 # failure instead of indexing the crash text as content.
-                raise RuntimeError(body["message"]["content"].strip())
-            # "" means the model answered with an empty description. A request
-            # failure propagates below.
-            return body["message"]["content"].strip()
+                raise RuntimeError(choice["message"]["content"].strip())
+            parts.append(choice["message"]["content"] or "")
+            if choice.get("finish_reason") != "length":
+                # "" means the model answered with an empty description.
+                return _joined(parts)
+        else:
+            return PartialDescription(_joined(parts))
         # Not OK: surface the endpoint's real error. A transport error from
         # self_request propagates rather than being swallowed to None.
         err_detail = ""
@@ -580,6 +748,39 @@ def _kernel_self_services(request: Request):
     return self_url, _active
 
 
+def _self_coordinates(request: Request):
+    """``(self_url, active_model)`` for this server's own API: what the GUI
+    shell published via ``attach_gui``, else the kernel's advertised
+    coordinates (``_kernel_self_services``); either may be None."""
+    self_url = getattr(request.app.state, "self_url", None)
+    active_model = getattr(request.app.state, "active_model", None)
+    if not self_url or active_model is None:
+        derived_url, derived_active = _kernel_self_services(request)
+        self_url = self_url or derived_url
+        if active_model is None:
+            active_model = derived_active
+    return self_url, active_model
+
+
+def _self_transcriber(request: Request):
+    """``_make_self_transcribe_audio`` over this server's own URL, or None when
+    that URL is not known."""
+    self_url, _ = _self_coordinates(request)
+    return _make_self_transcribe_audio(self_url) if self_url else None
+
+
+def _transcriber_reporting(transcribe, say):
+    """*transcribe* (a ``_make_self_transcribe_audio`` function, or None) as a
+    plain ``TranscribeAudioFn`` that reports waits through *say*; None when
+    *transcribe* is None."""
+    if transcribe is None:
+        return None
+
+    def _transcribe(data: bytes, filename: str) -> str:
+        return transcribe(data, filename, on_wait=say)
+    return _transcribe
+
+
 def _self_services(request: Request):
     """Best-effort self_embed/self_classify/self_describe helpers built from this
     server's own /v1/* endpoints, or a matching trio of ``None`` when neither the
@@ -599,13 +800,7 @@ def _self_services(request: Request):
     whether the GUI shell or kernel coordinates are present. ``self_classify``
     and ``self_describe`` are unaffected: both key off ``active_model``, the
     chat model, not the embedder."""
-    self_url = getattr(request.app.state, "self_url", None)
-    active_model = getattr(request.app.state, "active_model", None)
-    if not self_url or active_model is None:
-        derived_url, derived_active = _kernel_self_services(request)
-        self_url = self_url or derived_url
-        if active_model is None:
-            active_model = derived_active
+    self_url, active_model = _self_coordinates(request)
     if not self_url or active_model is None:
         return None, None, None
     from localm.inference.embedder import resolve_embedding_model_path
@@ -708,6 +903,19 @@ def _push_index_summary(job, result: dict) -> None:
     if len(result["failed"]) > 10:
         job.push({"type": "line",
                   "text": f"  ... and {len(result['failed']) - 10} more failed"})
+    truncated = result.get("truncated") or []
+    if truncated:
+        job.push({"type": "line", "text": (
+            f"  cut short ({len(truncated)}): indexed with part of a description "
+            "missing, the vision model's output limit was reached:")})
+        for t in truncated[:10]:
+            parts = t.get("parts") or []
+            more = f" and {len(parts) - 5} more" if len(parts) > 5 else ""
+            job.push({"type": "line",
+                      "text": f"    {t['path']}: {', '.join(parts[:5])}{more}"})
+        if len(truncated) > 10:
+            job.push({"type": "line",
+                      "text": f"    ... and {len(truncated) - 10} more cut short"})
 
 
 async def _write_off_loop(call):
@@ -937,6 +1145,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
         raise HTTPException(400, f"Not found: {', '.join(missing[:5])}")
     embed = req.embed
     self_embed, self_classify, self_describe = _self_services(request)
+    self_transcribe = _self_transcriber(request)
     embed_fn = self_embed if embed else None
     unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
     if unconfirmed is not None:
@@ -950,6 +1159,7 @@ async def rag_add(name: str, req: RagAddRequest, request: Request):
             result = coll.add_paths(
                 paths, embed_fn=embed_fn, classify_fn=self_classify,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
+                transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 policy=policy, force=req.reindex, allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
@@ -1016,6 +1226,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
 
     embed = req.embed
     self_embed, self_classify, self_describe = _self_services(request)
+    self_transcribe = _self_transcriber(request)
     embed_fn = self_embed if embed else None
     unconfirmed = await _unconfirmed_vector_loss(name, req, embed_fn)
     if unconfirmed is not None:
@@ -1030,6 +1241,7 @@ async def rag_upload(name: str, req: RagUploadRequest, request: Request):
             result = coll.add_uploads(
                 uploads, embed_fn=embed_fn, classify_fn=self_classify,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
+                transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 force=req.reindex, allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
         except (ValueError, CollectionLockedError) as e:
@@ -1222,6 +1434,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
             "Re-upload the affected file(s) to restore them.")
 
     self_embed, self_classify, self_describe = _self_services(request)
+    self_transcribe = _self_transcriber(request)
     embed_fn = self_embed if req.embed else None
     would_lose_embeddings = embed_fn is None and bool(coll.stats().get("has_vectors"))
     if would_lose_embeddings and not req.confirm:
@@ -1271,6 +1484,7 @@ async def rag_repair(name: str, req: RagRepairRequest, request: Request):
                 sources, force=True, embed_fn=embed_fn,
                 classify_fn=self_classify,
                 describe_image_fn=_describer_with_notes(self_describe, _job_progress(job)),
+                transcribe_audio_fn=_transcriber_reporting(self_transcribe, _job_progress(job)),
                 policy=policy,
                 allow_vector_loss=req.confirm,
                 on_progress=_job_progress(job))
