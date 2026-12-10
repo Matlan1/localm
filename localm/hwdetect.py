@@ -415,9 +415,9 @@ def _windows_amd_archs() -> list:
         return []
     out: list = []
     for line in r.stdout.splitlines():
-        arch = line.strip()
-        if arch and arch not in out:
-            out.append(arch)
+        fields = line.split()
+        if fields and fields[0] not in out:
+            out.append(fields[0])
     return out
 
 

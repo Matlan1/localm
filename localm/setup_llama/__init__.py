@@ -152,8 +152,8 @@ from localm.setup_llama.native_deps import (
     vc_runtime_missing,
 )
 from localm.setup_llama.hip_libraries import (
-    HIP_LIBRARIES_MARKER, HipLibrariesError, needs_hip_libraries, rocm_release, hip_gpu_archs,
-    supply_hip_libraries,
+    HIP_LIBRARIES_MARKER, Card, HipLibrariesError, needs_hip_libraries, rocm_release,
+    hip_gpu_archs, hip_gpus, supply_hip_libraries,
 )
 from localm.setup_llama.load_probe import (
     _EXC_HEADER_RE, _informative_error_line, _KNOWN_SHARED_LIB_PACKAGES, _MISSING_SO_RE,
@@ -243,5 +243,5 @@ __all__ = [
     "_ver_tuple", "verified_urlopen", "_require_network_allowed", "_verify",
     "_warn_off_profile", "_HIP_SDK_INDEX", "_HIP_SDK_WHEELS", "HIP_LIBRARIES_DIR",
     "RUNTIME_SUBDIRS", "HIP_LIBRARIES_MARKER", "HipLibrariesError", "needs_hip_libraries",
-    "rocm_release", "hip_gpu_archs", "supply_hip_libraries",
+    "rocm_release", "hip_gpu_archs", "hip_gpus", "Card", "supply_hip_libraries",
 ]

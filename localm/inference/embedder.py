@@ -293,6 +293,17 @@ def _current_spec() -> str:
     return str(load_config().get("embedding_model") or DEFAULT_EMBEDDING_MODEL).strip()
 
 
+def _current_spec_if_readable() -> Optional[str]:
+    """``_current_spec()``, or None when config.json exists but could not be
+    read (``load_config_checked`` then returns the defaults, which do not say
+    what the user configured)."""
+    from localm.config import load_config_checked
+    cfg, read_ok = load_config_checked()
+    if not read_ok:
+        return None
+    return str(cfg.get("embedding_model") or DEFAULT_EMBEDDING_MODEL).strip()
+
+
 def _nonlocal_spec_reason(spec: str) -> Optional[str]:
     """Why *spec* is not something this module may hand to the filesystem, or
     None if it is fine. Purely LEXICAL - no syscall - so it can run first.
@@ -459,8 +470,12 @@ def _record_resolve_success(spec: str) -> None:
 
 
 def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
-                                  on_progress=None) -> Optional[str]:
+                                  on_progress=None,
+                                  spec: Optional[str] = None) -> Optional[str]:
     """Resolve the configured embedding model to a GGUF path, or None.
+
+    *spec*, when given, is resolved instead of the ``embedding_model`` config
+    value (stripped), without reading or writing the config.
 
     ``on_progress(text)``, when given, receives a line every few seconds while
     a known model downloads, naming the bytes received so far.
@@ -480,7 +495,7 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
     registered model that names something real but is not a single GGUF file
     (almost always a HuggingFace-format pull: a directory of safetensors shards,
     not a file)."""
-    spec = _current_spec()
+    spec = _current_spec() if spec is None else spec.strip()
     if not spec:
         return None
 
@@ -1457,11 +1472,17 @@ class IsolatedEmbedder(VramSizingMixin):
     effective_pooling: Optional[int] = None
     # Set by stop(): no call starts, respawns or falls back to CPU afterwards.
     _stopped: bool = False
+    # The embedding_model config value (stripped) this embedder was loaded for,
+    # set by get_embedder. get_embedder compares it with the config on every
+    # call; vectors it produces are labelled with it (EmbeddedVectors).
+    loaded_spec: Optional[str] = None
 
     def __init__(self, model_path: str, *, n_gpu_layers: int = 99,
                  n_ctx: Optional[int] = None,
                  pooling_type: object = _POOLING_DEFAULT,
                  gpu_fallback_reason: Optional[str] = None) -> None:
+        from localm.model_manager.model_scan import unchecked_load_warning
+        unchecked_load_warning(model_path)
         self.model_path = model_path
         self.n_gpu_layers = n_gpu_layers
         self.effective_gpu_layers = None    # no auto-sizing for the embedder
@@ -2052,6 +2073,31 @@ def _emit_stage(on_progress: Optional[Callable[[str], None]], msg: str) -> None:
         logger.debug("embedder progress sink raised (ignored)", exc_info=True)
 
 
+def _same_file(a: str, b: str) -> bool:
+    """Whether paths *a* and *b* name the same file; False when either cannot
+    be stat'ed."""
+    import os
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _loaded_embedder_is(configured: str) -> bool:
+    """Whether the loaded embedder is the file *configured* resolves to now
+    (without downloading); when it is, records *configured* as its
+    ``loaded_spec``. Caller must hold ``_LOCK`` with an embedder loaded."""
+    emb = _EMBEDDER
+    if emb is None:
+        return False
+    path = resolve_embedding_model_path(allow_download=False, spec=configured)
+    loaded = getattr(emb, "model_path", None)
+    if path and loaded and _same_file(path, loaded):
+        emb.loaded_spec = configured
+        return True
+    return False
+
+
 def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                   ) -> Optional[IsolatedEmbedder]:
     """The shared embedder, loading the configured model on first use. Returns None
@@ -2060,6 +2106,17 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     ``localm setup-embeddings`` is picked up without a restart); only a genuine
     load FAILURE is cached. Loading holds the engine's process-global load lock so
     it cannot race a chat-model load onto the GPU.
+
+    Every call reads the ``embedding_model`` config. When it no longer names the
+    loaded model's file (another process, such as ``localm setup-embeddings``,
+    or ``PATCH /v1/config`` changed it), the configured model is loaded and,
+    once it has loaded, replaces the old one, which is then unloaded
+    (``_retire``: an embed() in flight on it raises RuntimeError). When the
+    configured model cannot be found or loaded, the old embedder keeps serving
+    and the failure is reported (``last_error()``, a WARNING); a failed load is
+    latched for that ``embedding_model`` value. An unreadable config.json, or a
+    config read that is slow on the event loop (``ConfigReadSlow``), keeps the
+    loaded embedder; with none loaded, ``ConfigReadSlow`` propagates.
 
     *on_progress*, if given, receives coarse human-readable stage announcements
     (resolving/downloading/evicting/loading/ready). A cold first load can span
@@ -2083,139 +2140,261 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
     when the lease or ``_LOAD_LOCK`` is still held elsewhere after
     ``load_lease.LOAD_WAIT_TIMEOUT_S``."""
     global _EMBEDDER, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD, _LAST_ERROR
-    cur_spec = None   # computed lazily, only once _EMBEDDER is confirmed unset;
-                       # the "already loaded" path does no I/O.
+    from localm.config import ConfigReadSlow
+    slow = None
+    try:
+        configured = _current_spec_if_readable()
+    except ConfigReadSlow as e:
+        configured, slow = None, e
+    stale = None
     with _LOCK:
         if _EMBEDDER is not None:
-            return _EMBEDDER
-        if _LOAD_FAILED_SPEC is not None:
-            # The identity a latched load failure is compared against. Reused
-            # below, not re-derived, for the second latch test.
-            cur_spec = _current_spec()
-            if _LOAD_FAILED_SPEC == cur_spec:
-                return None
-            # The config has moved on since this was latched, so it no longer
-            # blocks the load.
-            _LOAD_FAILED_SPEC = None
-            _LAST_ERROR = None
-        _emit_stage(on_progress, "Resolving the embedding model...")
-        # Cheap filesystem-only re-check every call (NO download): finds a model a
-        # user just installed into this running server.
-        path = resolve_embedding_model_path(allow_download=False)
-        from localm.netpolicy import automatic_download_allowed
-        automatic = automatic_download_allowed()
-        if not path and not _TRIED_DOWNLOAD and automatic:
-            # First miss under net_mode allow: one auto-download attempt.
-            # Latched so a batch of embed calls does not re-attempt the download on
-            # every chunk; under ask or off nothing is latched, so a later switch
-            # to allow still downloads on first use.
-            _TRIED_DOWNLOAD = True
-            _emit_stage(on_progress, "Not found locally - attempting a download...")
-            path = resolve_embedding_model_path(
-                on_progress=(lambda t: _emit_stage(on_progress, t))
-                if on_progress is not None else None)
-        if not path:
-            if not automatic:
-                _note_download_skipped()
-            _emit_stage(on_progress, last_error()
-                        or "No embedding model is configured or available.")
-            return None
-        from localm.config import load_config
-        _cfg = load_config()
-        pooling = resolve_pooling_setting(_cfg.get("embedding_pooling"))
-        # GPU INTENT for the pre-load eviction check below: an explicit user
-        # choice, else full offload. The FINAL placement is chosen after the
-        # swap runs, against post-eviction free VRAM (see
-        # _choose_embedder_gpu_layers).
-        explicit = _explicit_embedder_gpu_layers(_cfg)
-        intent_ngl = explicit if explicit is not None else 99
-
-    from localm.inference import load_lease
-    lease = load_lease.acquire(load_lease.lease_keys(n_gpu_layers=intent_ngl),
-                               purpose="loading the embedding model")
+            if configured is None:
+                if slow is not None:
+                    logger.debug("embedder: the config read was slow (%s); keeping "
+                                 "the loaded embedding model", slow)
+                return _EMBEDDER
+            if configured == getattr(_EMBEDDER, "loaded_spec", None):
+                return _EMBEDDER
+            if _loaded_embedder_is(configured):
+                return _EMBEDDER
+            if _LOAD_FAILED_SPEC == configured:
+                return _EMBEDDER
+            stale = _EMBEDDER
+    if slow is not None:
+        raise slow
+    cur_spec = configured if configured is not None else _current_spec()
+    retired = None
     try:
-        # OUTSIDE _LOCK: this blocks on the cross-thread eviction round trip.
-        # Another thread may reach the same window and run its own swap check;
-        # evict_chat_for_embedder() and decide_embedder_swap() are idempotent, and
-        # the load below re-checks the singleton state.
-        _emit_stage(on_progress, "Checking VRAM (may evict a resident chat model)...")
-        swap_status = _maybe_swap_for_embedder(path, intent_ngl)
-        if swap_status in _SWAP_DEGRADED:
-            _emit_stage(on_progress, f"Could not free VRAM: {_SWAP_DEGRADED[swap_status]}.")
-        ngl, placement_reason = _choose_embedder_gpu_layers(path, _cfg)
-        if placement_reason is not None:
-            logger.warning("embedder placement: %s", placement_reason)
+        with _LOCK:
+            if _EMBEDDER is not None and _EMBEDDER is not stale:
+                return _EMBEDDER
+            if _LOAD_FAILED_SPEC is not None:
+                if _LOAD_FAILED_SPEC == cur_spec:
+                    return _EMBEDDER
+                # The config has moved on since this was latched, so it no longer
+                # blocks the load.
+                _LOAD_FAILED_SPEC = None
+                _LAST_ERROR = None
+            _emit_stage(on_progress, "Resolving the embedding model...")
+            # Cheap filesystem-only re-check every call (NO download): finds a model
+            # a user just installed into this running server.
+            path = resolve_embedding_model_path(allow_download=False, spec=cur_spec)
+            from localm.netpolicy import automatic_download_allowed
+            automatic = automatic_download_allowed()
+            if not path and not _TRIED_DOWNLOAD and automatic:
+                # First miss under net_mode allow: one auto-download attempt.
+                # Latched so a batch of embed calls does not re-attempt the download
+                # on every chunk; under ask or off nothing is latched, so a later
+                # switch to allow still downloads on first use.
+                _TRIED_DOWNLOAD = True
+                _emit_stage(on_progress, "Not found locally - attempting a download...")
+                path = resolve_embedding_model_path(
+                    on_progress=(lambda t: _emit_stage(on_progress, t))
+                    if on_progress is not None else None, spec=cur_spec)
+            if not path:
+                if not automatic:
+                    _note_download_skipped()
+                _emit_stage(on_progress, last_error()
+                            or "No embedding model is configured or available.")
+                return _EMBEDDER
+            from localm.config import load_config
+            _cfg = load_config()
+            pooling = resolve_pooling_setting(_cfg.get("embedding_pooling"))
+            # GPU INTENT for the pre-load eviction check below: an explicit user
+            # choice, else full offload. The FINAL placement is chosen after the
+            # swap runs, against post-eviction free VRAM (see
+            # _choose_embedder_gpu_layers).
+            explicit = _explicit_embedder_gpu_layers(_cfg)
+            intent_ngl = explicit if explicit is not None else 99
 
-        # LOCK ORDER: the engine's process-global load lock is acquired FIRST,
-        # strictly OUTSIDE _LOCK. Engine.load() holds _LOAD_LOCK across an entire
-        # model load, and its ctx sizing calls loaded_path(), which takes _LOCK, via
-        # _sizing.embedder_ctx_reservation_bytes. The only permitted nesting is
-        # _LOAD_LOCK (outer) -> _LOCK (inner); see both lock definitions. Waiting
-        # here for a running chat load therefore does not hold _LOCK.
-        from localm.inference.engine import _LOAD_LOCK
-        with load_lease.bounded(_LOAD_LOCK, what="loading the embedding model"):
-            with _LOCK:
-                # Re-check: another thread may have completed or failed the load
-                # while this thread was outside the lock running the swap check,
-                # including latching a NEW failure for whatever spec is current now,
-                # which is re-derived here rather than read from the local above.
-                if _EMBEDDER is not None:
-                    return _EMBEDDER
-                if _LOAD_FAILED_SPEC is not None:
-                    if cur_spec is None:
-                        cur_spec = _current_spec()
-                    if _LOAD_FAILED_SPEC == cur_spec:
-                        return None
-                    _LOAD_FAILED_SPEC = None
-                    _LAST_ERROR = None
-                try:
-                    # The stated bound is the deadline this stage runs under:
-                    # _embedder_runner.LOAD_TIMEOUT_DEFAULT (300s), since _reload's
-                    # spawn_and_load() passes no override.
-                    _emit_stage(on_progress,
-                               "Loading into memory (this can take up to five minutes)...")
-                    _EMBEDDER = IsolatedEmbedder(
-                        path, n_gpu_layers=ngl, pooling_type=pooling,
-                        gpu_fallback_reason=placement_reason)
-                    if getattr(_EMBEDDER, "effective_pooling", None) == _POOLING_RANK:
-                        rejected, _EMBEDDER = _EMBEDDER, None
-                        rejected.close()
-                        raise RuntimeError(
-                            f"{Path(path).name} is a reranker (rank pooling), not an "
-                            "embedding model: it scores query and document pairs "
-                            "(POST /v1/rerank). Choose an embedding model for "
-                            "embedding_model.")
-                    # getattr, not attribute access: this line runs inside the try,
-                    # so anything it raised would be caught as a LOAD failure.
-                    logger.info("embedding model ready: %s (dim=%d, pooling=%s)", path,
-                                _EMBEDDER.dim,
-                                pooling_name(getattr(_EMBEDDER, "effective_pooling", None)))
-                    _LAST_ERROR = None
-                    _emit_stage(on_progress, f"Ready ({_EMBEDDER.dim}-dim).")
-                    _livefeed.kick("embedding model loaded")
-                    return _EMBEDDER
-                except Exception as e:
-                    # Latch by SPEC: what just failed to load is whatever
-                    # embedding_model names right now, and a later call compares
-                    # against that identity.
-                    _LOAD_FAILED_SPEC = cur_spec if cur_spec is not None else _current_spec()
-                    _LAST_ERROR = str(e)
-                    logger.warning("could not load embedding model %s (%s); lexical-only",
-                                   path, e)
-                    _emit_stage(on_progress, f"Load failed: {e}")
-                    return None
+        from localm.inference import load_lease
+        lease = load_lease.acquire(load_lease.lease_keys(n_gpu_layers=intent_ngl),
+                                   purpose="loading the embedding model")
+        try:
+            # OUTSIDE _LOCK: this blocks on the cross-thread eviction round trip.
+            # Another thread may reach the same window and run its own swap check;
+            # evict_chat_for_embedder() and decide_embedder_swap() are idempotent,
+            # and the load below re-checks the singleton state.
+            _emit_stage(on_progress, "Checking VRAM (may evict a resident chat model)...")
+            swap_status = _maybe_swap_for_embedder(path, intent_ngl)
+            if swap_status in _SWAP_DEGRADED:
+                _emit_stage(on_progress,
+                            f"Could not free VRAM: {_SWAP_DEGRADED[swap_status]}.")
+            ngl, placement_reason = _choose_embedder_gpu_layers(path, _cfg)
+            if placement_reason is not None:
+                logger.warning("embedder placement: %s", placement_reason)
+
+            # LOCK ORDER: the engine's process-global load lock is acquired FIRST,
+            # strictly OUTSIDE _LOCK. Engine.load() holds _LOAD_LOCK across an
+            # entire model load, and its ctx sizing calls loaded_path(), which takes
+            # _LOCK, via _sizing.embedder_ctx_reservation_bytes. The only permitted
+            # nesting is _LOAD_LOCK (outer) -> _LOCK (inner); see both lock
+            # definitions. Waiting here for a running chat load therefore does not
+            # hold _LOCK.
+            from localm.inference.engine import _LOAD_LOCK
+            with load_lease.bounded(_LOAD_LOCK, what="loading the embedding model"):
+                with _LOCK:
+                    # Re-check: another thread may have completed or failed the load
+                    # while this thread was outside the lock running the swap check,
+                    # including latching a NEW failure for whatever spec is current
+                    # now.
+                    if _EMBEDDER is not None and _EMBEDDER is not stale:
+                        return _EMBEDDER
+                    if _LOAD_FAILED_SPEC is not None:
+                        if _LOAD_FAILED_SPEC == cur_spec:
+                            return _EMBEDDER
+                        _LOAD_FAILED_SPEC = None
+                        _LAST_ERROR = None
+                    try:
+                        # The stated bound is the deadline this stage runs under:
+                        # _embedder_runner.LOAD_TIMEOUT_DEFAULT (300s), since
+                        # _reload's spawn_and_load() passes no override.
+                        _emit_stage(on_progress,
+                                   "Loading into memory (this can take up to five minutes)...")
+                        new = IsolatedEmbedder(
+                            path, n_gpu_layers=ngl, pooling_type=pooling,
+                            gpu_fallback_reason=placement_reason)
+                        if getattr(new, "effective_pooling", None) == _POOLING_RANK:
+                            new.close()
+                            raise RuntimeError(
+                                f"{Path(path).name} is a reranker (rank pooling), not "
+                                "an embedding model: it scores query and document "
+                                "pairs (POST /v1/rerank). Choose an embedding model "
+                                "for embedding_model.")
+                        new.loaded_spec = cur_spec
+                        retired, _EMBEDDER = _EMBEDDER, new
+                        # getattr, not attribute access: this line runs inside the
+                        # try, so anything it raised would be caught as a LOAD
+                        # failure.
+                        logger.info("embedding model ready: %s (dim=%d, pooling=%s)",
+                                    path, new.dim,
+                                    pooling_name(getattr(new, "effective_pooling", None)))
+                        if retired is not None:
+                            logger.info("embedding_model changed from %s to %s: "
+                                        "switched the embedding model",
+                                        getattr(retired, "loaded_spec", None), cur_spec)
+                        _LAST_ERROR = None
+                        _emit_stage(on_progress, f"Ready ({new.dim}-dim).")
+                        _livefeed.kick("embedding model loaded")
+                        return new
+                    except Exception as e:
+                        # Latch by SPEC: what just failed to load is whatever
+                        # embedding_model names right now, and a later call compares
+                        # against that identity.
+                        _LOAD_FAILED_SPEC = cur_spec
+                        _LAST_ERROR = str(e)
+                        kept = getattr(_EMBEDDER, "loaded_spec", None)
+                        logger.warning(
+                            "could not load embedding model %s (%s); %s", path, e,
+                            f"still embedding with {kept}" if _EMBEDDER is not None
+                            else "lexical-only")
+                        _emit_stage(on_progress, f"Load failed: {e}")
+                        return _EMBEDDER
+        finally:
+            load_lease.release(lease)
     finally:
-        load_lease.release(lease)
+        if retired is not None:
+            _retire(retired)
 
 
-def embed_texts(texts: list[str]) -> Optional[list[list[float]]]:
-    """Embed *texts* with the shared embedder, or None when unavailable.
-    Raises :class:`~localm.inference.load_lease.LoadBusyError` as
-    :func:`get_embedder`."""
+def _retire(model) -> None:
+    """Unload *model*, an embedder get_embedder replaced. Called holding no
+    lock: an embed() in flight on it is stopped (``_stop_busy``), and it then
+    raises RuntimeError."""
+    if _in_flight(model):
+        _stop_busy(model)
+    else:
+        model._stopped = True
+        model.close()
+    _livefeed.kick("embedding model unloaded")
+
+
+class EmbeddingProbeFailed(Exception):
+    """Raised by :func:`probe_embedding_model`; the message says why the model
+    cannot produce embeddings."""
+
+
+def probe_embedding_model(path: str) -> int:
+    """Load the GGUF at *path* on the CPU in its own worker process, embed one
+    test string with the configured ``embedding_pooling``, and unload it.
+    Leaves the shared embedder untouched. Returns the vector dimension.
+
+    Raises :class:`EmbeddingProbeFailed` when the model does not load, is a
+    reranker (rank pooling), raises while embedding, or returns no vector, an
+    empty one, or one with a NaN/inf component."""
+    from localm.config import load_config
+    pooling = resolve_pooling_setting(load_config().get("embedding_pooling"))
+    try:
+        emb = IsolatedEmbedder(path, n_gpu_layers=0, pooling_type=pooling)
+    except Exception as e:
+        raise EmbeddingProbeFailed(f"it could not be loaded ({e})") from e
+    try:
+        if getattr(emb, "effective_pooling", None) == _POOLING_RANK:
+            raise EmbeddingProbeFailed(
+                "it is a reranker (rank pooling): it scores query and document "
+                "pairs and does not produce embeddings")
+        try:
+            vecs = emb.embed(["localm embedding self-test"])
+        except Exception as e:
+            raise EmbeddingProbeFailed(f"it failed to embed a test string ({e})") from e
+        vec = vecs[0] if vecs else None
+        if not vec:
+            raise EmbeddingProbeFailed("it returned an empty vector for a test string")
+        if not all(math.isfinite(x) for x in vec):
+            raise EmbeddingProbeFailed(
+                "it returned non-finite (NaN/inf) values for a test string")
+        return len(vec)
+    finally:
+        emb._stopped = True
+        emb.close()
+
+
+class EmbeddedVectors(list):
+    """A list of vectors that knows which embedding model produced them:
+    ``model`` is the ``embedding_model`` value the embedder was loaded for, or
+    None when that is not known. A RAG collection labels the vectors it stores
+    with ``model``."""
+
+    def __init__(self, vectors=(), model: Optional[str] = None) -> None:
+        super().__init__(vectors)
+        self.model = model
+
+    def names_model(self, label: str) -> bool:
+        """Whether *label* names the model that made these vectors
+        (:func:`same_embedding_model`); False when ``model`` is None."""
+        return bool(self.model) and same_embedding_model(self.model or "", label)
+
+
+def same_embedding_model(a: str, b: str) -> bool:
+    """Whether ``embedding_model`` values *a* and *b* name the same model: equal
+    after stripping, or resolving (without downloading) to the same file. Reads
+    the registry and stats files; records resolve outcomes like
+    :func:`resolve_embedding_model_path`."""
+    a, b = (a or "").strip(), (b or "").strip()
+    if a == b:
+        return True
+    pa = resolve_embedding_model_path(allow_download=False, spec=a)
+    pb = resolve_embedding_model_path(allow_download=False, spec=b)
+    return bool(pa and pb and _same_file(pa, pb))
+
+
+def embed_with(emb, texts: list[str]) -> EmbeddedVectors:
+    """``emb.embed(texts)`` as :class:`EmbeddedVectors` labelled with the
+    ``loaded_spec`` *emb* had when the call started."""
+    spec = getattr(emb, "loaded_spec", None)
+    return EmbeddedVectors(emb.embed(list(texts)), model=spec)
+
+
+def embed_texts(texts: list[str]) -> Optional[EmbeddedVectors]:
+    """Embed *texts* with the shared embedder, or None when unavailable. The
+    result carries the name of the model that produced it
+    (:class:`EmbeddedVectors`). Raises
+    :class:`~localm.inference.load_lease.LoadBusyError` as :func:`get_embedder`."""
     emb = get_embedder()
     if emb is None:
         return None
-    return emb.embed(list(texts))
+    return embed_with(emb, texts)
 
 
 def loaded_dim() -> Optional[int]:
@@ -2361,7 +2540,8 @@ def reset_embedder(*, force: bool = True) -> bool:
     ``_LAST_ERROR``/``_LAST_RESOLVE_WARNED`` are always cleared alongside
     ``_EMBEDDER``, even when no embedder was loaded at all and only a cached
     load FAILURE was latched, so the next ``get_embedder()`` retries fresh."""
-    global _EMBEDDER, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD, _LAST_ERROR, _LAST_RESOLVE_WARNED
+    global _EMBEDDER, _LOAD_FAILED_SPEC, _TRIED_DOWNLOAD
+    global _LAST_ERROR, _LAST_RESOLVE_WARNED
     with _LOCK:
         busy = _EMBEDDER is not None and _in_flight(_EMBEDDER)
         if not force and busy:

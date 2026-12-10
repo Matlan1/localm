@@ -278,6 +278,76 @@ def _blas_findings(binary_dir) -> list:
             for p in blas_kernel_problems(binary_dir)]
 
 
+_KERNELS_LABEL = "GPU kernels"
+
+
+def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[CheckResult]:
+    """Does the ROCm/HIP runtime localm loads carry GPU kernels for every card
+    the HIP runtime reports in this machine that llama.cpp loads models on
+    (``_gpu_targets.used_cards``: an integrated GPU only when there is no
+    discrete one). An unused integrated GPU without kernels is a hint line under
+    OK. When the HIP runtime did not say whether a card is integrated, its
+    architecture name decides (``hwdetect.AMD_INTEGRATED_ARCHS``) and a hint line
+    says so. None when
+    that runtime has no ggml-hip library (another backend, or nothing
+    provisioned) or the HIP runtime reports no card.
+
+    A runtime built for another card family (after a GPU swap) loads, lists the
+    card as a device, and aborts the process at the first kernel launch ("device
+    kernel image is invalid"). FAIL names the cards and the command that installs
+    the runtime for them; WARN when the cards could not be read. The library is
+    read off the filesystem and the cards are asked in a child interpreter, so
+    this check loads nothing itself. *find_binary_dir* as for
+    :func:`check_llama_lib`, whose ``LLAMA_CPP_LIB`` rule it follows."""
+    if find_binary_dir is None:
+        from localm.config import find_binary_dir as _fbd
+        find_binary_dir = _fbd
+    binary_dir = find_binary_dir()
+    override = _llama_cpp_lib_override()
+    if override and override[0] is not None:
+        binary_dir = override[0]
+    if not binary_dir:
+        return None
+    from localm.inference.backends.llamacpp._gpu_targets import (SETUP_COMMAND,
+                                                                 cards_and_kernels,
+                                                                 is_integrated,
+                                                                 used_cards)
+    from localm.setup_llama import HipLibrariesError
+    try:
+        found = cards_and_kernels(Path(binary_dir))
+    except (HipLibrariesError, OSError) as e:
+        return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+            WARN, f"could not check that the ROCm runtime has kernels for your GPU: {e}")])
+    except Exception as e:  # noqa: BLE001 - reported as the warning below
+        return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+            WARN, f"could not check that the ROCm runtime has kernels for your GPU: "
+                  f"{type(e).__name__}: {e}")])
+    if found is None or not found[0]:
+        return None
+    cards, have = found
+    used = used_cards(cards)
+    missing = [a for a in used if a not in have]
+    unused = list(dict.fromkeys(c.arch for c in cards
+                                if c.arch not in used and c.arch not in have))
+    guessed = list(dict.fromkeys(
+        f"{c.arch} ({'integrated' if is_integrated(c) else 'discrete'})"
+        for c in cards if c.integrated is None))
+    hints = [f"{a}: no kernels in this runtime; an integrated GPU, not used for models "
+             f"while a discrete GPU is present" for a in unused]
+    if guessed:
+        hints.append("the HIP runtime did not report which GPUs are integrated; taken from "
+                     f"the architecture name: {', '.join(guessed)}")
+    if not missing:
+        return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+            OK, f"the ROCm runtime has kernels for your GPU ({', '.join(used)})",
+            hints=tuple(hints))])
+    return _result("gpu_kernels", _KERNELS_LABEL, [Finding(
+        FAIL, f"the ROCm runtime has no GPU kernels for your GPU ({', '.join(missing)}); "
+              f"it was built for {', '.join(sorted(have))}, so a model load on this GPU "
+              f"aborts. Install the runtime for your card with: {SETUP_COMMAND}",
+        hints=tuple(hints[len(unused):]))])
+
+
 def check_llama_lib(find_binary_dir: Optional[Callable] = None) -> CheckResult:
     """Is a provisioned llama library present, non-empty and complete.
 

@@ -947,6 +947,26 @@ def native_stderr_target() -> Optional[int]:
         return None
 
 
+# Words in native output, an exit reason or a fault trace that name a GPU
+# memory or device fault.
+GPU_FAULT_RE = re.compile(
+    r"out of (?:device |gpu |video )?memory|outofmemory|insufficient (?:gpu|video|device) memory"
+    r"|errormemoryallocation|error_out_of_device_memory|device[ _]lost|device[ _]removed"
+    r"|device[ _]hung|device[ _]reset|driver reset|\btdr\b", re.IGNORECASE)
+
+# File the native lines matching GPU_FAULT_RE are appended to
+# (set_native_fault_sink), or None.
+_native_fault_sink: Optional[str] = None
+
+
+def set_native_fault_sink(path: Optional[str]) -> None:
+    """Append every later native line :func:`record_native_line` gets that
+    matches :data:`GPU_FAULT_RE` to the file *path* (at most 400 characters a
+    line); None stops it."""
+    global _native_fault_sink
+    _native_fault_sink = path
+
+
 def record_native_line(text: str) -> None:
     """Append a (possibly already-grouped) native log line straight into the
     recent-activity ring buffer, so the GUI status window's live log tail
@@ -958,7 +978,17 @@ def record_native_line(text: str) -> None:
     routing native text through the same logger would print it a second time
     there. dedup_native_stderr() below writes the terminal copy itself
     directly, so this function's only job is the ring buffer / GUI side.
+    A line matching :data:`GPU_FAULT_RE` is also appended to the file
+    :func:`set_native_fault_sink` named, when one is set (a failed write is
+    logged at DEBUG).
     """
+    sink = _native_fault_sink
+    if sink is not None and GPU_FAULT_RE.search(text):
+        try:
+            with open(sink, "a", encoding="utf-8") as fh:
+                fh.write(text[:400].rstrip("\n") + "\n")
+        except OSError as exc:
+            logger.debug("native fault sink %s not written (%s)", sink, exc)
     if _ring_handler is None:
         return
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")

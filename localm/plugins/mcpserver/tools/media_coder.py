@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """MCP tools that run a local generation pipeline: ``generate_image`` (the
-image plugin's backend: built-in stable-diffusion.cpp or ComfyUI) and
-``run_coder_task`` (the coder agent, in this process).
+image plugin's backend: built-in stable-diffusion.cpp or ComfyUI) and the coder
+agent, in this process: ``run_coder_task`` (one call that returns the result),
+and ``start_coder_task``, ``coder_task_status`` and ``cancel_coder_task`` (a
+task that runs on while the client asks for its state).
 
-``run_coder_task`` reads the timeout cap and the server log function from the
+The coder tools read the server's log, progress and cancel functions from the
 server module at call time, so they resolve to whatever that module currently
 binds.
 """
@@ -15,13 +17,14 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from localm import pathsafe
 from localm.pathsafe import is_unc_or_device_path
 
 from .. import server as _srv
 from ..server import (EngineCache, ModelEvictedError, ModelLoadSkipped, _quiet_stdout,
-                      _text_result)
+                      _text_result, bool_arg)
 from ._common import MODEL_PARAM
 
 
@@ -211,10 +214,174 @@ def _inside(path: Path, root: Path) -> bool:
     return True
 
 
+# Seconds between two "still working" progress messages of a run_coder_task
+# call that asked for progress.
+_HEARTBEAT_S = 60.0
+
+# Ended tasks of start_coder_task kept for coder_task_status; the oldest ended
+# one is dropped past this.
+_KEPT_ENDED_JOBS = 50
+
+
+def _minutes(seconds: float) -> str:
+    """*seconds* as ``12m`` or ``1h 05m``."""
+    m = int(seconds // 60)
+    return f"{m // 60}h {m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+class _CoderRun:
+    """One prepared coder task: its agent (built and on a pinned engine), the
+    task text, the caller's timeout in seconds (None: no limit) counted from
+    *started* (``time.monotonic``), the routing decision, and *release*, which
+    unpins the engine."""
+
+    def __init__(self, *, agent, task: str, cwd: str, timeout, started: float,
+                 release, decision) -> None:
+        self.agent = agent
+        self.task = task
+        self.cwd = cwd
+        self.timeout = timeout
+        self.started = started
+        self.release = release
+        self.decision = decision
+
+    def remaining(self):
+        """Seconds left of the timeout, or None when there is none."""
+        if self.timeout is None:
+            return None
+        return self.timeout - (time.monotonic() - self.started)
+
+
+class _CoderJob:
+    """A coder task started by start_coder_task. ``cancel`` is set to give it
+    up; ``ended`` is set once its result is in. Thread-safe."""
+
+    def __init__(self, job_id: str, task: str) -> None:
+        self.id = job_id
+        self.task = task
+        self._agent = None
+        self._turns = 0
+        self.started_at = time.monotonic()
+        self._ended_at: float | None = None
+        self.cancel = threading.Event()
+        self.ended = threading.Event()
+        self._lock = threading.Lock()
+        self._progress = ""
+        self._text = ""
+        self.is_error = False
+        self._loading = True
+
+    def note_progress(self, text: str) -> None:
+        with self._lock:
+            self._progress = text
+
+    def attach(self, agent) -> None:
+        """The task's agent, once it is built; its turns count from then on."""
+        with self._lock:
+            self._agent = agent
+            self._loading = False
+
+    def loading(self) -> bool:
+        """Whether the task is still loading its model."""
+        with self._lock:
+            return self._loading
+
+    def finish(self, text: str, is_error: bool) -> None:
+        """Record the result and let go of the agent."""
+        with self._lock:
+            self._text = text
+            self.is_error = is_error
+            if self._agent is not None:
+                self._turns = self._agent.turns
+            self._agent = None
+            self._loading = False
+            self._ended_at = time.monotonic()
+        self.ended.set()
+
+    def _counts(self) -> tuple[str, int]:
+        """How long the task has run (or ran) and its turns so far."""
+        with self._lock:
+            end = self._ended_at if self._ended_at is not None else time.monotonic()
+            turns = self._agent.turns if self._agent is not None else self._turns
+        return _minutes(end - self.started_at), turns
+
+    def state(self) -> str:
+        """"running", "cancelling", "done", "failed" or "cancelled"."""
+        if not self.ended.is_set():
+            return "cancelling" if self.cancel.is_set() else "running"
+        if self.cancel.is_set():
+            return "cancelled"
+        return "failed" if self.is_error else "done"
+
+    def summary(self) -> str:
+        """One line: id, state, time, turns and the start of the task."""
+        task = " ".join(self.task.split())
+        if len(task) > 80:
+            task = task[:77] + "..."
+        took, turns = self._counts()
+        return f"{self.id}: {self.state()}, {took}, {turns} turns - {task}"
+
+    def report(self) -> str:
+        """The task's state and, once it has ended, its result; while it runs,
+        its latest progress."""
+        with self._lock:
+            progress, text = self._progress, self._text
+        took, turns = self._counts()
+        head = f"Coder task {self.id}: {self.state()} after {took}, {turns} turns."
+        if self.ended.is_set():
+            return f"{head}\n\n{text}"
+        return head + (f"\nNow: {progress}" if progress else "")
+
+
+class _CoderJobs:
+    """The tasks started by start_coder_task in this server, by id."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, _CoderJob] = {}
+
+    def add(self, task: str) -> _CoderJob:
+        with self._lock:
+            ended = [j for j in self._jobs.values() if j.ended.is_set()]
+            for old in ended[:max(0, len(ended) - _KEPT_ENDED_JOBS + 1)]:
+                del self._jobs[old.id]
+            job_id = secrets.token_hex(4)
+            while job_id in self._jobs:
+                job_id = secrets.token_hex(4)
+            job = self._jobs[job_id] = _CoderJob(job_id, task)
+        return job
+
+    def get(self, job_id: str):
+        with self._lock:
+            return self._jobs.get(job_id)
+
+    def drop(self, job_id: str) -> None:
+        with self._lock:
+            self._jobs.pop(job_id, None)
+
+    def list(self) -> list:
+        with self._lock:
+            return list(self._jobs.values())
+
+    def cancel_all(self, grace_s: float = 30.0) -> None:
+        """Cancel every running task and wait up to *grace_s* seconds in all
+        for them to end. A task still running then is logged."""
+        running = [j for j in self.list() if not j.ended.is_set()]
+        for job in running:
+            job.cancel.set()
+        deadline = time.monotonic() + grace_s
+        for job in running:
+            if not job.ended.wait(max(0.0, deadline - time.monotonic())):
+                _srv._log(f"warning: coder task {job.id} was still winding down "
+                          "when the server stopped")
+
+
 def build(engines: EngineCache, coder_shell: bool = False,
           coder_root: Path | None = None) -> dict[str, dict]:
-    """``generate_image`` and ``run_coder_task``. The coder agent runs on an
-    engine from *engines*, pinned for the length of the run.
+    """``generate_image`` and the coder tools (``run_coder_task``,
+    ``start_coder_task``, ``coder_task_status``, ``cancel_coder_task``). The
+    coder agent runs on an engine from *engines*, pinned for the length of the
+    run.
 
     *coder_shell*: the operator allowed the coder to run shell commands
     unattended; without it ``run_coder_task`` never auto-approves shell, whatever
@@ -362,26 +529,29 @@ def build(engines: EngineCache, coder_shell: bool = False,
                         "stops; copy it, or pass output_path, to keep it.")
         return _text_result(message, is_error=not ok)
 
-    def run_coder_task(args: dict) -> dict:
+    def _check_coder_args(args: dict):
+        """Check *args* of one coder task without loading anything. Returns
+        ``(checked, None)``, or ``(None, error_result)``; *checked* is what
+        :func:`_load_coder_run` takes."""
         task = args.get("task", "")
         if not task:
-            return _text_result("'task' is required", is_error=True)
+            return None, _text_result("'task' is required", is_error=True)
         cwd = args.get("cwd", "")
         if not cwd:
-            return _text_result("'cwd' is required (the project directory to work in)",
-                                 is_error=True)
+            return None, _text_result(
+                "'cwd' is required (the project directory to work in)", is_error=True)
         # `cwd` is MCP-client-supplied, same as pull_model's `repo` above:
         # refuse UNC/device syntax unconditionally, BEFORE is_dir() below ever
         # runs. is_dir() dials SMB for a UNC target exactly like exists() does.
         if is_unc_or_device_path(cwd):
-            return _text_result(
+            return None, _text_result(
                 "'cwd' must be a local directory path, not a UNC or device path.",
                 is_error=True)
         cwd_path = Path(cwd).expanduser()
         if not cwd_path.is_dir():
-            return _text_result(f"cwd is not a directory: {cwd_path}", is_error=True)
+            return None, _text_result(f"cwd is not a directory: {cwd_path}", is_error=True)
         if coder_root is not None and not _inside(cwd_path.resolve(), coder_root):
-            return _text_result(
+            return None, _text_result(
                 "'cwd' must be inside the folder this server was started with "
                 "(--coder-root).", is_error=True)
 
@@ -390,7 +560,6 @@ def build(engines: EngineCache, coder_shell: bool = False,
         # coder task, and no per-project server is spawned. The project's own
         # .localcoder/config.toml is honoured exactly as `localm coder` does.
         from localm.plugins.coder import runner as coder_runner
-        from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
         from localm.plugins.coder.project_config import ProjectConfigUnreadable
 
         work_dir = cwd_path.resolve()
@@ -399,7 +568,10 @@ def build(engines: EngineCache, coder_shell: bool = False,
             try:
                 max_turns = int(max_turns)
             except (TypeError, ValueError):
-                return _text_result("'max_turns' must be an integer", is_error=True)
+                return None, _text_result("'max_turns' must be an integer", is_error=True)
+            if max_turns < 0:
+                return None, _text_result("'max_turns' must be 0 (no turn limit) or more",
+                                          is_error=True)
         # Shell approval is the operator's launch decision (--coder-shell):
         # without it `yes` is not honoured, an unattended run ignores the
         # project's auto_approve, and file writes still happen while run_shell
@@ -407,24 +579,57 @@ def build(engines: EngineCache, coder_shell: bool = False,
         try:
             cfg = coder_runner.resolve_task_config(
                 work_dir, model=args.get("model") or None, max_turns=max_turns,
-                yes=bool(args.get("yes")) and coder_shell, unattended=True)
+                yes=bool_arg(args, "yes", False) and coder_shell, unattended=True)
         except ProjectConfigUnreadable as e:
-            return _text_result(f"Project config could not be read: {e}", is_error=True)
+            return None, _text_result(f"Project config could not be read: {e}",
+                                      is_error=True)
         except coder_runner.InvalidSessionMode as e:
-            return _text_result(str(e), is_error=True)
-        timeout = args.get("timeout_seconds") or 900
-        if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
-                or timeout <= 0):
-            return _text_result("'timeout_seconds' must be a positive number",
-                                is_error=True)
-        if timeout > _srv.MAX_CODER_TIMEOUT_SECONDS:
-            return _text_result(
-                f"'timeout_seconds' must be at most {_srv.MAX_CODER_TIMEOUT_SECONDS:g}",
-                is_error=True)
-        timeout = float(timeout)
-        # One deadline for the whole call: the model load and the agent's
-        # construction below spend from the same budget as the run.
+            return None, _text_result(str(e), is_error=True)
+        toolchains = args.get("toolchains")
+        if toolchains is not None and not isinstance(toolchains, dict):
+            return None, _text_result("'toolchains' must be an object mapping a "
+                                      "language to a path", is_error=True)
+        if toolchains and not coder_shell:
+            return None, _text_result(
+                "'toolchains' runs the named programs, so it needs the server to allow "
+                "the coder's shell (--coder-shell).", is_error=True)
+        if any(is_unc_or_device_path(str(v)) for v in (toolchains or {}).values()):
+            return None, _text_result("A toolchain path must be a local file, not a "
+                                      "UNC or device path.", is_error=True)
+        language = args.get("language")
+        if language is not None and not isinstance(language, (str, list)):
+            return None, _text_result(
+                "'language' must be a string such as \"python@3.13\"", is_error=True)
+        from localm.plugins.coder.toolchains import ToolchainError, session_context
+        try:
+            language_context = session_context(work_dir, language or (), toolchains,
+                                               restricted=not coder_shell)
+        except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
+            return None, _text_result(f"Language settings: {e}", is_error=True)
+        timeout = args.get("timeout_seconds")
+        if timeout is not None:
+            if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+                    or timeout < 0):
+                return None, _text_result(
+                    "'timeout_seconds' must be a number of seconds, or 0 for no "
+                    "time limit", is_error=True)
+            timeout = float(timeout) or None
+        # One deadline for the whole task: the model load and the agent's
+        # construction spend from the same budget as the run.
         started = time.monotonic()
+        return SimpleNamespace(task=task, work_dir=work_dir, cfg=cfg, timeout=timeout,
+                               started=started, language_context=language_context), None
+
+    def _load_coder_run(checked):
+        """Pick and pin the engine and build the agent for *checked* (from
+        :func:`_check_coder_args`). Returns ``(run, None)``, or
+        ``(None, error_result)`` when the task cannot start; on that path
+        nothing stays pinned."""
+        from localm.plugins.coder import runner as coder_runner
+        from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
+        task, work_dir, cfg = checked.task, checked.work_dir, checked.cfg
+        timeout, started = checked.timeout, checked.started
+        language_context = checked.language_context
 
         # A model name from the client or the project config is registry-gated
         # by resolve_model; the operator's own --model default is the only path
@@ -436,13 +641,13 @@ def build(engines: EngineCache, coder_shell: bool = False,
             decision = engines.route(cfg.model, [{"role": "user", "content": task}],
                                      required=("tool_use",), pinned=bool(cfg.model))
         except ValueError as e:
-            return _text_result(str(e), is_error=True)
+            return None, _text_result(str(e), is_error=True)
         try:
             engine, model_name, decision = coder_engine(engines, decision)
         except ValueError as e:
-            return _text_result(str(e), is_error=True)
+            return None, _text_result(str(e), is_error=True)
         except Exception as e:
-            return _text_result(f"coder task failed to start: {e}", is_error=True)
+            return None, _text_result(f"coder task failed to start: {e}", is_error=True)
         peer_backend = None
         if engines.is_peer(engine):
             # Another localm instance's loaded copy, reached over its own API;
@@ -475,7 +680,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         try:
             engines.pin(engine)
         except ModelEvictedError as e:
-            return _text_result(f"coder task failed to start: {e}", is_error=True)
+            return None, _text_result(f"coder task failed to start: {e}", is_error=True)
         try:
             with _quiet_stdout():
                 agent = coder_runner.build_agent(
@@ -485,47 +690,182 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     session_mode=cfg.session_mode, gen_kw=cfg.gen_kw,
                     browser_enabled=coder_runner.browser_enabled(),
                     max_tokens_explicit=cfg.max_tokens_explicit,
-                    server_side=True)
+                    server_side=True, language_context=language_context)
+            from localm.plugins.coder.turn_limit import FOR_MCP
+            agent.turn_limit_reader = FOR_MCP
         except Exception as e:
             _release()
-            return _text_result(f"coder task failed to start: {e}", is_error=True)
-        # Progress goes to this call's client, and only while the call is open: a
-        # run abandoned at its timeout must not report into a later call.
-        call_open = threading.Event()
-        call_open.set()
-        agent.report_progress = True
-        agent.progress_sink = (
-            lambda text: _srv.report_progress(text) if call_open.is_set() else None)
-        remaining = timeout - (time.monotonic() - started)
-        if remaining <= 0:
+            return None, _text_result(f"coder task failed to start: {e}", is_error=True)
+        run = _CoderRun(agent=agent, task=task, cwd=str(work_dir), timeout=timeout,
+                        started=started, release=_release, decision=decision)
+        left = run.remaining()
+        if left is not None and left <= 0:
             try:
                 with _quiet_stdout():
                     coder_runner.finish_agent(agent)
             finally:
                 _release()
-            return _text_result(
+            return None, _text_result(
                 f"coder task timed out after {timeout:g}s before it could start: "
                 "loading the model and preparing the agent used the whole budget",
                 is_error=True)
+        return run, None
+
+    def _prepare_coder_run(args: dict):
+        """:func:`_check_coder_args`, then :func:`_load_coder_run`."""
+        checked, error = _check_coder_args(args)
+        if error is not None:
+            return None, error
+        return _load_coder_run(checked)
+
+    def _execute(run: _CoderRun, cancel, tick=None):
+        """Run *run* to its end, its timeout or *cancel*; the result text and
+        whether it is an error."""
+        from localm.plugins.coder import runner as coder_runner
         try:
             with _quiet_stdout():
                 result = coder_runner.run_task_with_timeout(
-                    agent, task, remaining, on_finished=_release,
-                    requested_timeout=timeout)
+                    run.agent, run.task, run.remaining(), on_finished=run.release,
+                    requested_timeout=run.timeout, cancel=cancel, tick=tick,
+                    tick_s=_HEARTBEAT_S)
         except Exception as e:
-            return _text_result(f"coder task failed to run: {e}", is_error=True)
-        finally:
-            call_open.clear()
-
+            return f"coder task failed to run: {e}", True
         denied = coder_runner.describe_denied(result.denied)
         meta = (f"\n\n[turns={result.turns} tokens={result.total_tokens} "
                 f"success={result.success} denied={len(result.denied)}]")
         from .chat import routing_note
-        note = routing_note(decision)
+        note = routing_note(run.decision)
         if note:
             meta += "\n" + note
         text = result.response + ("\n\n[denied] " + denied if denied else "") + meta
-        return _text_result(text, is_error=not result.success)
+        return text, not result.success
+
+    def run_coder_task(args: dict) -> dict:
+        cancel = _srv.call_cancel_event()
+        if cancel is not None and cancel.is_set():
+            return _text_result("coder task cancelled by the caller before it started",
+                                is_error=True)
+        run, error = _prepare_coder_run(args)
+        if error is not None:
+            return error
+        assert run is not None
+        # Progress goes to this call's client, and only while the call is open: a
+        # run abandoned at its timeout must not report into a later call.
+        call_open = threading.Event()
+        call_open.set()
+        report = _srv.call_progress_reporter()
+        run.agent.report_progress = True
+        run.agent.progress_sink = (
+            lambda text: report(text) if call_open.is_set() else None)
+
+        def _heartbeat(waited: float) -> None:
+            if call_open.is_set():
+                report(f"still working: {_minutes(waited)} so far, {run.agent.turns} turns")
+
+        try:
+            text, is_error = _execute(run, cancel, _heartbeat)
+        finally:
+            call_open.clear()
+        return _text_result(text, is_error=is_error)
+
+    jobs = _CoderJobs()
+    _srv.on_shutdown(jobs.cancel_all)
+
+    def start_coder_task(args: dict) -> dict:
+        checked, error = _check_coder_args(args)
+        if error is not None:
+            return error
+        assert checked is not None
+        job = jobs.add(checked.task)
+        job.note_progress("loading the model")
+
+        def _run_job() -> tuple[str, bool]:
+            with _srv.progress_to(job.note_progress):
+                run, error = _load_coder_run(checked)
+            if error is not None:
+                return error["content"][0]["text"], True
+            assert run is not None
+            if job.cancel.is_set():
+                try:
+                    with _quiet_stdout():
+                        from localm.plugins.coder import runner as coder_runner
+                        coder_runner.finish_agent(run.agent)
+                finally:
+                    run.release()
+                return "coder task cancelled by the caller before it started", True
+            job.attach(run.agent)
+            run.agent.report_progress = True
+            run.agent.progress_sink = job.note_progress
+            return _execute(run, job.cancel)
+
+        def _work() -> None:
+            text, is_error = "coder task ended without a result", True
+            try:
+                text, is_error = _run_job()
+            except BaseException as e:
+                _srv._log(f"coder task {job.id} failed: {e!r}")
+                text, is_error = f"coder task failed: {e}", True
+                if not isinstance(e, Exception):
+                    raise
+            finally:
+                job.finish(text, is_error)
+
+        try:
+            threading.Thread(target=_work, name=f"coder-job-{job.id}",
+                             daemon=True).start()
+        except Exception as e:
+            jobs.drop(job.id)
+            return _text_result(f"coder task failed to start: {e}", is_error=True)
+        return _text_result(
+            f"Started coder task {job.id}. Ask coder_task_status with task_id "
+            f"\"{job.id}\" for its progress and, once it has ended, its result; "
+            "cancel_coder_task stops it. Loading the model counts as part of the task.")
+
+    def coder_task_status(args: dict) -> dict:
+        task_id = args.get("task_id")
+        if task_id in (None, ""):
+            listed = jobs.list()
+            if not listed:
+                return _text_result("No coder tasks were started on this server.")
+            return _text_result("\n".join(j.summary() for j in listed))
+        if not isinstance(task_id, str):
+            return _text_result("'task_id' must be a string", is_error=True)
+        wait = args.get("wait_seconds", 0)
+        if (isinstance(wait, bool) or not isinstance(wait, (int, float)) or wait < 0):
+            return _text_result("'wait_seconds' must be 0 or more", is_error=True)
+        job = jobs.get(task_id)
+        if job is None:
+            return _text_result(f"No coder task {task_id!r} on this server.",
+                                is_error=True)
+        cancel = _srv.call_cancel_event()
+        deadline = time.monotonic() + float(wait)
+        while not job.ended.is_set():
+            left = deadline - time.monotonic()
+            if left <= 0 or (cancel is not None and cancel.is_set()):
+                break
+            job.ended.wait(min(left, 0.25))
+        return _text_result(job.report(), is_error=job.is_error)
+
+    def cancel_coder_task(args: dict) -> dict:
+        task_id = args.get("task_id")
+        if not isinstance(task_id, str) or not task_id:
+            return _text_result("'task_id' is required", is_error=True)
+        job = jobs.get(task_id)
+        if job is None:
+            return _text_result(f"No coder task {task_id!r} on this server.",
+                                is_error=True)
+        if job.ended.is_set():
+            return _text_result(f"Coder task {task_id} has already ended.\n\n"
+                                + job.report(), is_error=job.is_error)
+        job.cancel.set()
+        if job.loading():
+            return _text_result(
+                f"Coder task {task_id} is being cancelled. Its model is still "
+                "loading: the task ends once the load has finished, before any "
+                "tool call runs. coder_task_status reports when it has ended.")
+        return _text_result(
+            f"Coder task {task_id} is being cancelled: no further tool call runs. "
+            "coder_task_status reports when it has ended.")
 
     if coder_shell:
         yes_description = (
@@ -537,6 +877,43 @@ def build(engines: EngineCache, coder_shell: bool = False,
             "Accepted for compatibility. This server was started without "
             "--coder-shell, so shell calls are always denied and file writes "
             "are the only thing auto-approved")
+
+    coder_task_schema = {
+        "type": "object",
+        "properties": {
+            "task": {"type": "string", "description": "The task to perform"},
+            "cwd":  {"type": "string",
+                     "description": "Project directory the agent should work in"},
+            "model": MODEL_PARAM,
+            "max_turns": {"type": "integer",
+                          "description": ("Turn limit: the most agent turns the task makes "
+                                          "(default: 40); 0 is no turn limit")},
+            "yes": {"type": "boolean", "description": yes_description},
+            "language": {"type": "string",
+                         "description": ("The project's language and version, "
+                                         "such as python@3.13 or cpp@20, or one "
+                                         "folder's: frontend/=typescript@5.6; "
+                                         "several comma separated. Default: "
+                                         "detected from the build files nearest "
+                                         "each file.")},
+            "toolchains": {"type": "object",
+                           "additionalProperties": {"type": "string"},
+                           "description": ("Interpreter or compiler path per "
+                                           "language or folder/language, such as "
+                                           "{\"python\": \"/usr/bin/python3.13\", "
+                                           "\"frontend/node\": \"<path to node>\"}; "
+                                           "its version is read from the binary. "
+                                           "Needs the server's --coder-shell.")},
+            "timeout_seconds": {"type": "number",
+                                "description": ("Give up after this many seconds (default: "
+                                                "no time limit; 0 also means none). Loading "
+                                                "the model and preparing the agent count "
+                                                "against it: a load that outlasts it ends the "
+                                                "task as soon as the load finishes. On expiry "
+                                                "during the run, the run is cancelled")},
+        },
+        "required": ["task", "cwd"],
+    }
 
     return {
         "generate_image": {
@@ -562,33 +939,70 @@ def build(engines: EngineCache, coder_shell: bool = False,
             "description": (
                 "Delegate a whole coding task (read/edit files, run shell commands, "
                 "git, tests) to localm's own offline agent, running entirely on a "
-                "local model. Blocks until the task finishes or times out, then "
-                "returns the agent's final result - use this to hand off a "
-                "self-contained sub-task instead of doing it turn-by-turn yourself. "
-                "Nobody can confirm a tool call during the run: a call the agent "
-                "makes that needs a confirmation is denied, the result names it "
-                "and reports success=False."
+                "local model. Blocks until the task finishes, then returns the "
+                "agent's final result - use this to hand off a self-contained "
+                "sub-task instead of doing it turn-by-turn yourself. There is no "
+                "time limit unless you pass timeout_seconds; a slow model can take "
+                "a long time, so a client whose own tool-call timeout is short "
+                "should use start_coder_task instead. The server answers other "
+                "requests while the task runs. Cancelling the call stops the task. "
+                "Nobody can confirm a tool call during the run: a call "
+                "the agent makes that needs a confirmation is denied, the result "
+                "names it and reports success=False."
+            ),
+            "inputSchema": coder_task_schema,
+            "handler": run_coder_task,
+        },
+        "start_coder_task": {
+            "description": (
+                "Start the same coding task as run_coder_task in the background and "
+                "return its task id at once. Ask coder_task_status for its progress "
+                "and its result; cancel_coder_task stops it. Use this when the task "
+                "may outlast your own tool-call timeout. The task runs until it "
+                "ends, its timeout_seconds pass, it is cancelled, or this server "
+                "stops."
+            ),
+            "inputSchema": coder_task_schema,
+            "handler": start_coder_task,
+        },
+        "coder_task_status": {
+            "description": (
+                "The state of a task started with start_coder_task (running, "
+                "cancelling, done, failed or cancelled), its latest progress, and "
+                "once it has ended its result, in the same form run_coder_task "
+                "returns. Without task_id: one line per task started on this server."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "task": {"type": "string", "description": "The task to perform"},
-                    "cwd":  {"type": "string",
-                             "description": "Project directory the agent should work in"},
-                    "model": MODEL_PARAM,
-                    "max_turns": {"type": "integer",
-                                  "description": "Safety cap on agent iterations (default: 40)"},
-                    "yes": {"type": "boolean", "description": yes_description},
-                    "timeout_seconds": {"type": "integer",
-                                        "description": ("Give up after this long (default 900, "
-                                                        "at most 3600). Loading the model and "
-                                                        "preparing the agent count against it: "
-                                                        "a load that outlasts it ends the call "
-                                                        "as soon as the load finishes. On expiry "
-                                                        "during the run, the run is cancelled")},
+                    "task_id": {"type": "string",
+                                "description": "The id start_coder_task returned"},
+                    "wait_seconds": {"type": "number",
+                                     "description": ("Wait up to this long for the task "
+                                                     "to end before answering (default 0: "
+                                                     "answer at once). Keep it below your "
+                                                     "own tool-call timeout")},
                 },
-                "required": ["task", "cwd"],
             },
-            "handler": run_coder_task,
+            "annotations": {"readOnlyHint": True, "title": "Coder task status"},
+            "handler": coder_task_status,
+        },
+        "cancel_coder_task": {
+            "description": (
+                "Cancel a task started with start_coder_task: no further tool call "
+                "runs, and the model stops the reply it is generating, also while "
+                "it is still reading the prompt. A task whose model "
+                "is still loading ends once the load has finished. "
+                "coder_task_status reports when it has ended and what it did."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "string",
+                                "description": "The id start_coder_task returned"},
+                },
+                "required": ["task_id"],
+            },
+            "handler": cancel_coder_task,
         },
     }

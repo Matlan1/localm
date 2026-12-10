@@ -5,7 +5,7 @@ uninstall."""
 from __future__ import annotations
 
 
-from ..server import _quiet_stdout, _text_result
+from ..server import _quiet_stdout, _text_result, bool_arg
 
 
 def _run_mgr_action(mgr, fn, *, plugin: str):
@@ -45,6 +45,7 @@ def build() -> dict[str, dict]:
         plugin = args.get("plugin", "")
         if not plugin:
             return _text_result("'plugin' is required", is_error=True)
+        with_deps = bool_arg(args, "with_deps")
         from localm.plugins.engine import PluginManager
         mgr = PluginManager(None)
         err = _run_mgr_action(
@@ -55,7 +56,6 @@ def build() -> dict[str, dict]:
         note_line = f"\n{note}" if note else ""
         dep_result = None
         with _quiet_stdout():
-            with_deps = args.get("with_deps")
             if with_deps is None:
                 from localm.config import load_config
                 with_deps = bool(load_config().get("auto_install_plugin_deps", True))
@@ -76,6 +76,10 @@ def build() -> dict[str, dict]:
                 f"Plugin '{plugin}' installed and enabled, but its dependencies "
                 f"failed to install ({failed}): {dep_result.error}{note_line}",
                 is_error=True)
+        if mgr.install_unfinished(plugin):
+            return _text_result(
+                f"Plugin '{plugin}' installed and enabled, but its install step did not "
+                f"finish; installing it again retries it.{note_line}", is_error=True)
         return _text_result(
             f"Plugin '{plugin}' successfully installed and enabled.{note_line}")
 
@@ -107,7 +111,7 @@ def build() -> dict[str, dict]:
         plugin = args.get("plugin", "")
         if not plugin:
             return _text_result("'plugin' is required", is_error=True)
-        delete_data = args.get("delete_data", False)
+        delete_data = bool_arg(args, "delete_data", False)
         from localm.plugins.engine import PluginManager
         mgr = PluginManager(None)
         # Bypasses _run_mgr_action (unlike install/enable/disable above):

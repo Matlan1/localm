@@ -215,6 +215,50 @@ class RequestPrivacyMiddleware:
             await self.app(scope, receive, send)
 
 
+class CoderRequestMiddleware:
+    """Run a request from the coder (an owner caller whose ``X-Client-Id`` is
+    ``coder``, see ``http_server._owner_caller_headers``) inside
+    ``backends.base.no_stall_limits``, from the route handler to the last byte
+    of the response: a slow model never ends its reply. The caller is resolved
+    off the event loop, and only for a request that names the coder in
+    ``X-Client-Id``."""
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    @staticmethod
+    def _names_coder(scope) -> bool:
+        from localm.audit import CLIENT_ID_HEADER
+        client_name = CLIENT_ID_HEADER.lower().encode()
+        return any(name == client_name and value.decode("latin-1").strip() == "coder"
+                   for name, value in scope.get("headers") or ())
+
+    @staticmethod
+    def _is_coder(scope) -> bool:
+        from starlette.requests import Request
+        return _hs._owner_caller_headers(Request(scope))[0] == "coder"
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not self._names_coder(scope):
+            await self.app(scope, receive, send)
+            return
+        from fastapi.concurrency import run_in_threadpool
+
+        from localm.inference.backends.base import no_stall_limits
+        if not await run_in_threadpool(self._is_coder, scope):
+            await self.app(scope, receive, send)
+            return
+        with no_stall_limits():
+            await self.app(scope, receive, send)
+
+
+def add_coder_requests(app: FastAPI) -> None:
+    """Add :class:`CoderRequestMiddleware`. Call before any other middleware
+    is added, so it runs in the task that runs the route handler and sends the
+    response body."""
+    app.add_middleware(CoderRequestMiddleware)
+
+
 def add_request_privacy(app: FastAPI) -> None:
     """Add :class:`RequestPrivacyMiddleware`. Call before any other middleware
     is added, so it runs in the task that runs the route handler and sends the

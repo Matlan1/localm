@@ -8,7 +8,7 @@ Values are merged under CLI options - CLI flags always win.
 Supported keys
 --------------
 model           = "gemma4-4b"
-max_turns       = 20
+max_turns       = 20                      # turns per task; 0 is no turn limit
 auto_approve    = false
 always_confirm  = ["run_shell", "run_shell_background"]  # prompt even under auto_approve
 memory_file     = ".localcoder/memory.md" # replaces the default memory search order;
@@ -28,6 +28,14 @@ compaction_flush = false                  # skip the durable-notes pass before
                                           # compaction (on by default)
 auto_allow_read_only_shell = true         # run provably read-only shell commands
                                           # inside the project without asking
+language        = "python@3.13"           # the project's language and version
+                                          # (a list for several); overrides
+                                          # detection; for the same folder the
+                                          # CLI's --language wins, and a choice
+                                          # for a deeper folder wins over both
+
+[toolchains]                              # interpreter or compiler per language;
+python = "/usr/bin/python3.13"            # used only once the project is trusted
 
 ``auto_approve``, ``verify``, ``model``, ``memory_file`` and a ``mode`` that records more than
 the user's own coder mode take effect only once the project is trusted
@@ -166,8 +174,18 @@ def _load_with_trust(cwd: Path, trusted: bool | None):
     _KNOWN = {"model", "max_turns", "auto_approve", "always_confirm",
               "memory_file", "max_tokens", "temperature", "repeat_penalty", "mode",
               "seed", "verify", "diagnostics", "auto_allow_read_only_shell",
-              "compaction_flush", "model_refs"}
+              "compaction_flush", "model_refs", "language", "toolchains"}
     cfg = {k: v for k, v in raw.items() if k in _KNOWN}
+    if "max_turns" in cfg:
+        from .turn_limit import validate_max_turns
+        try:
+            cfg["max_turns"] = validate_max_turns(cfg["max_turns"])
+        except ValueError:
+            from localm.debuglog import logger
+            logger.warning(
+                "project config %s: max_turns must be a whole number, 0 for no "
+                "turn limit, got %r; using the default", path, cfg["max_turns"])
+            del cfg["max_turns"]
     if "repeat_penalty" in cfg:
         rp = cfg["repeat_penalty"]
         if (isinstance(rp, bool) or not isinstance(rp, (int, float))

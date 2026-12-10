@@ -124,7 +124,7 @@ def test_the_job_summary_counts_skipped_apart_from_failed(tmp_path, mixed):
     ragplug._push_index_summary(job, res)
     assert job.lines[0].startswith("done: 1 added, 0 updated, 0 unchanged, "
                                    "5 skipped, 1 failed")
-    assert job.lines[1] == "  skipped, no text to index (5):"
+    assert job.lines[1] == "  skipped, nothing to index (5):"
     assert job.lines[2:6] == ["    2 empty file",
                               "    1 binary or unsupported format (.kpack)",
                               "    1 binary or unsupported format (.mp3)",
@@ -150,6 +150,6 @@ def test_cli_add_exits_zero_when_files_are_only_skipped(tmp_path, monkeypatch):
     (d / ".gitkeep").write_bytes(b"")
     r = CliRunner().invoke(ragcli.rag_group, ["add", "kb", str(d)])
     assert r.exit_code == 0, r.output
-    assert "2 file(s) skipped, no text to index" in r.output
+    assert "2 skipped (nothing to index):" in r.output
     assert "1 binary or unsupported format (.opus)" in r.output
     assert "failed" not in r.output

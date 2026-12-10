@@ -84,6 +84,19 @@ class TestHTTPBackend:
         list(backend.chat_stream([{"role": "user", "content": "hi"}]))
         assert backend.routing_note == "b was skipped: its last load failed"
 
+    @pytest.mark.parametrize("compacted", ["1", None])
+    @patch("requests.post")
+    def test_a_compaction_in_a_headers_chunk_sets_last_reply_compacted(
+            self, mock_post, compacted):
+        meta = {"X-Localm-Context-Compacted": compacted} if compacted else {}
+        mock_post.return_value = _stream_response([
+            {"choices": [{"delta": {}, "finish_reason": None}],
+             "localm_headers": meta},
+            _delta(content="x"), STOP])
+        backend = HTTPBackend("http://127.0.0.1:8080/v1", "m")
+        list(backend.chat_stream([{"role": "user", "content": "hi"}]))
+        assert backend.last_reply_compacted is (compacted == "1")
+
     @patch("requests.post")
     def test_an_in_stream_refusal_raises_like_the_http_error(self, mock_post):
         from localm.inference.http_server import _prep_error_lines

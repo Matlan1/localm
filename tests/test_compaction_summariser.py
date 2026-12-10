@@ -186,6 +186,7 @@ class TestEngineForwarding:
 
         eng = object.__new__(Engine)
         eng._backend = _Backend()
+        eng.display_name = "m"
         list(eng.chat_stream([{"role": "user", "content": "x"}], thinking=False))
         list(eng.chat_stream([{"role": "user", "content": "x"}]))
         assert seen[0]["thinking"] is False

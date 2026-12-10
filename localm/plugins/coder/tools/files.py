@@ -5,6 +5,7 @@ edits, and content/glob search-and-replace. All paths are confined to cwd."""
 from __future__ import annotations
 
 import ast
+import contextvars
 import difflib
 import glob as _glob
 import io
@@ -31,6 +32,11 @@ from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
+from ..pycheck import CheckUnavailable
+from ..syntaxcheck import (CHECKED_SUFFIXES, MAX_TREE_SITTER_BYTES, compile_python,
+                           current_python_judge, other_syntax_note, python_fallback_error,
+                           python_fallback_note)
+
 
 def _render_notebook(nb: dict) -> str:
     """Convert a parsed .ipynb dict to a human-readable text representation."""
@@ -103,11 +109,22 @@ def _verify_syntax(path: Path, content: str) -> Optional[str]:
     """
     suffix = path.suffix.lower()
     if suffix == ".py":
-        # compile() parses to a code object in memory and writes nothing to disk.
-        try:
-            compile(content, str(path), "exec")
-        except SyntaxError as e:
-            return f"Python syntax error: {e}"
+        judge = current_python_judge(path=path)
+        if judge.refuses:
+            try:
+                compile_python(content, str(path), judge)
+                return None
+            except SyntaxError as e:
+                return f"Python syntax error: {e}"
+            except CheckUnavailable as e:
+                from localm.debuglog import logger
+                logger.warning("syntax check of %s with Python %s gave no answer (%s); "
+                               "checking with tree-sitter and localm's own Python",
+                               path.name, judge.target or "?", e)
+        error = python_fallback_error(content, str(path))
+        if error:
+            return (f"Python syntax error: {error} (the tree-sitter Python grammar "
+                    "reports an error here too)")
     elif suffix == ".json":
         try:
             json.loads(content)
@@ -144,6 +161,23 @@ def _parse_stand_in(line: str) -> str:
     return indent + ("if True:" if code.endswith(":") else "pass")
 
 
+# The Python judge the parses of a failing-lines note use; None compiles with
+# localm's own Python.
+_CHECK_JUDGE: contextvars.ContextVar = contextvars.ContextVar("coder_check_judge",
+                                                              default=None)
+
+
+def _compile_py(text: str) -> None:
+    """Compile *text* as the Python of :data:`_CHECK_JUDGE` would
+    (``syntaxcheck.compile_python``), or localm's own when none is set.
+    Raises like ``compile``; ``pycheck.CheckUnavailable`` is a ``ValueError``."""
+    judge = _CHECK_JUDGE.get()
+    if judge is None or judge.interpreter is None:
+        compile(text, "<syntax check>", "exec")
+    else:
+        compile_python(text, "<syntax check>", judge)
+
+
 def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
                           ) -> list[tuple[int, str]]:
     """``(line number, line text)`` of up to *limit* lines of the Python source
@@ -162,7 +196,7 @@ def _python_failing_lines(text: str, limit: int = _FAILING_LINES_LIMIT
     parsed = 0
     while len(found) < limit and parsed <= _FAILING_LINES_PARSE_BUDGET:
         try:
-            compile("\n".join(lines), "<syntax check>", "exec")
+            _compile_py("\n".join(lines))
             break
         except SyntaxError as e:
             number = e.lineno
@@ -190,7 +224,7 @@ def _first_error_line(text: str) -> Optional[int]:
     """None when the Python source *text* parses, else the line number of its
     first syntax error (0 when the error names no line). Never raises."""
     try:
-        compile(text, "<syntax check>", "exec")
+        _compile_py(text)
         return None
     except SyntaxError as e:
         return e.lineno or 0
@@ -210,15 +244,16 @@ def _dot_pattern(text: str, names: list[str]) -> str:
     return rf"\b({head}) {guard}(?=[A-Za-z_])"
 
 
-def _literal_spans(text: str) -> Optional[list[tuple[int, int]]]:
+def _string_and_comment_spans(text: str) -> Optional[list[tuple[int, int]]]:
     """The ``(start, end)`` offsets in *text* of its string literals (f-string
-    text included), from the tokenizer; None when *text* cannot be tokenized."""
+    text included) and its comments, from the tokenizer; None when *text*
+    cannot be tokenized."""
     import io
     import tokenize
     starts = [0]
     for line in text.split("\n"):
         starts.append(starts[-1] + len(line) + 1)
-    kinds = {tokenize.STRING}
+    kinds = {tokenize.STRING, tokenize.COMMENT}
     kinds |= {getattr(tokenize, "FSTRING_MIDDLE", tokenize.STRING)}
     spans = []
     try:
@@ -240,18 +275,18 @@ def _dot_repair(text: str, found: list[tuple[int, str]]) -> Optional[tuple[str, 
     Python source *text* parse by putting a dot back between a name and the
     name after it (``self x`` -> ``self.x``), or None. The candidate names are
     those that stand before a space and another name outside a string literal
-    on the failing lines *found*, keywords and ``_REPAIR_SKIP_NAMES`` left out,
+    or comment on the failing lines *found*, keywords and ``_REPAIR_SKIP_NAMES`` left out,
     the ``_REPAIR_CANDIDATES`` most frequent first. Each round adds one name to
     the pattern: the first candidate whose pattern moves the first syntax error
     of the repaired text later, else the first one usable at all (so the names
     of a chain such as ``self root title`` are kept one per round). At most
     ``_REPAIR_NAMES_LIMIT`` names. A pattern that matches inside a string literal
-    is never used. The call is returned only when applying it to *text* gives a
+    or a comment is never used. The call is returned only when applying it to *text* gives a
     source that parses. Never raises."""
     import keyword
     if not found:
         return None
-    spans = _literal_spans(text)
+    spans = _string_and_comment_spans(text)
     if spans is None:
         return None
     starts = [0]
@@ -309,6 +344,16 @@ def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> st
     the working directory: a search_replace call is suggested only with it."""
     if path.suffix.lower() != ".py":
         return ""
+    token = _CHECK_JUDGE.set(current_python_judge(path=path))
+    try:
+        return _failing_lines_body(path, text, rel)
+    finally:
+        _CHECK_JUDGE.reset(token)
+
+
+def _failing_lines_body(path: Path, text: str, rel: Optional[Path]) -> str:
+    """:func:`_failing_lines_note` for a ``.py`` *path*, with the file's
+    Python judge active (``_CHECK_JUDGE``)."""
     file_glob = (_glob.escape(rel.as_posix())
                  if rel is not None and not rel.is_absolute() else None)
     found = _python_failing_lines(text, _FAILING_LINES_COUNT_LIMIT)
@@ -319,7 +364,7 @@ def _failing_lines_note(path: Path, text: str, rel: Optional[Path] = None) -> st
     for n, line in found:
         rest[n - 1] = _parse_stand_in(line)
     try:
-        compile("\n".join(rest), "<syntax check>", "exec")
+        _compile_py("\n".join(rest))
         complete = True
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         complete = False
@@ -426,10 +471,16 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
 
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
                       restricted: bool) -> ToolResult:
-    """*result* with the ruff block for the Python files in *paths* appended.
+    """*result* with the syntax notes for *paths* (:func:`_syntax_notes`) and
+    the ruff block for the Python files among them appended.
 
-    Unchanged for a restricted session (no process may be spawned) and when there is
-    nothing to report."""
+    The ruff block is left out for a restricted session (no process may be
+    spawned). Unchanged when there is nothing to report."""
+    notes = _syntax_notes(paths)
+    if notes:
+        result = ToolResult.success(result.output + "\n\n" + "\n".join(notes),
+                                    summary=result.summary + " ⚠ syntax note",
+                                    changes=result.changes)
     if restricted:
         return result
     block = run_diagnostics(cwd, paths)
@@ -439,6 +490,34 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
     return ToolResult.success(result.output + "\n\n" + block,
                               summary=result.summary + flag,
                               changes=result.changes)
+
+
+def _syntax_notes(paths: list[Path]) -> list[str]:
+    """Notes for the written files in *paths* whose syntax check cannot refuse
+    a change: a ``.py`` file of a project whose Python version is not installed
+    (:func:`python_fallback_note`), and other source files
+    (:func:`other_syntax_note`). The text is read from disk; a file that cannot
+    be read gets no note."""
+    notes: list[str] = []
+    for p in paths:
+        if p.suffix.lower() not in CHECKED_SUFFIXES:
+            continue
+        try:
+            if p.stat().st_size > MAX_TREE_SITTER_BYTES:
+                continue
+            text = _EOL_RE.sub("\n", p.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        if p.suffix.lower() == ".py":
+            judge = current_python_judge(path=p)
+            note = None if judge.refuses else python_fallback_note(p, text, judge)
+            if note:
+                notes.append(f"[syntax check] {note}")
+        else:
+            note = other_syntax_note(p, text)
+            if note:
+                notes.append(note)
+    return notes
 
 
 def _truncation_note(text: str, first_line: int, total_lines: int,
@@ -541,7 +620,11 @@ def _read_syntax_note(path: Path, raw: str, rel: Optional[Path] = None) -> str:
     if path.suffix.lower() != ".py":
         return ""
     text = _EOL_RE.sub("\n", raw)
+    judge = current_python_judge(path=path)
     warn = _verify_syntax(path, text)
+    if not judge.refuses and not warn:
+        note = python_fallback_note(path, text, judge)
+        return f"\n[syntax check] {note}" if note else ""
     if not warn:
         return ""
     return f"\n[syntax check] {path.name} does not parse: {warn}" + _failing_lines_note(path, text, rel)
@@ -1084,7 +1167,9 @@ def _write_refusal(rel, existed: bool, reason: str, content: str = "") -> str:
     state = "is unchanged" if existed else "was not created"
     return (
         f"write_file NOT applied - {rel} {state}: the content would have a "
-        f"{reason}. " + _refusal_advice(reason, content, "write"))
+        f"{reason}. " + _refusal_advice(reason, content, "write")
+        + f" Nothing was written: {rel} " + ("still has its old content."
+                                             if existed else "does not exist."))
 
 
 def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
@@ -1095,13 +1180,18 @@ def _syntax_refusal(rel, warn: str, after: str, start: int, new: str) -> str:
     return (
         f"Edit NOT applied - {rel} is unchanged: the result would have a {warn}. "
         + _refusal_advice(warn, after, "edit")
-        + " The edited region would have read:\n"
+        + " The edited region would have read as below; this text is NOT in the "
+          "file:\n"
         + _numbered_region(after, line - 2, line + span + 2)
+        + f"\n{rel} still has its old text there. A next edit must match the old "
+          "text, not the text above."
     )
 
 
 # Most lines of an edited region shown after an edit.
 _EDITED_REGION_LIMIT = 40
+# Most old-by-new line pairs compared line by line to find the changed runs.
+_DIFF_CELLS_LIMIT = 250_000
 _SEARCH_REPLACE_NOTE_FILES = 5
 # Most joined lines named for one file by a search_replace.
 _JOINED_LINES_LIMIT = 5
@@ -1168,16 +1258,51 @@ def _joined_lines_note(rel, text: str, new_text: str,
             "lines were not meant to be joined, put the line breaks back.")
 
 
+def _changed_runs(old_lines: list[str], new_lines: list[str]) -> list[tuple[int, int]]:
+    """``(first, last)`` line numbers in *new_lines* of each run that differs
+    from *old_lines* (``last`` is ``first - 1`` for lines only removed). The
+    lines both share at the start and at the end are set aside first; the rest
+    is matched by ``difflib`` when it holds at most ``_DIFF_CELLS_LIMIT``
+    old-by-new line pairs, compared line by line when both hold as many lines,
+    and otherwise returned as one run."""
+    end = min(len(old_lines), len(new_lines))
+    head = 0
+    while head < end and old_lines[head] == new_lines[head]:
+        head += 1
+    tail = 0
+    while (tail < end - head
+           and old_lines[len(old_lines) - 1 - tail] == new_lines[len(new_lines) - 1 - tail]):
+        tail += 1
+    old_mid = old_lines[head:len(old_lines) - tail]
+    new_mid = new_lines[head:len(new_lines) - tail]
+    if not old_mid and not new_mid:
+        return []
+    if len(old_mid) * len(new_mid) <= _DIFF_CELLS_LIMIT:
+        return [(head + j1 + 1, head + j2) for tag, _i1, _i2, j1, j2
+                in difflib.SequenceMatcher(None, old_mid, new_mid,
+                                           autojunk=False).get_opcodes()
+                if tag != "equal"]
+    if len(old_mid) == len(new_mid):
+        runs: list[tuple[int, int]] = []
+        for i, (a, b) in enumerate(zip(old_mid, new_mid, strict=True)):
+            if a == b:
+                continue
+            number = head + i + 1
+            if runs and runs[-1][1] == number - 1:
+                runs[-1] = (runs[-1][0], number)
+            else:
+                runs.append((number, number))
+        return runs
+    return [(head + 1, head + len(new_mid))]
+
+
 def _changed_lines_note(rel, before: str, after: str) -> str:
     """The lines of *after* that differ from *before* (both ``\\n`` line ends),
     each changed run with one line around it, numbered, as *rel* now reads; at
     most ``_EDITED_REGION_LIMIT`` lines, the rest named by count. "" when no
     line changed."""
-    old_lines, new_lines = before.split("\n"), after.split("\n")
-    runs = [(j1 + 1, j2) for tag, _i1, _i2, j1, j2
-            in difflib.SequenceMatcher(None, old_lines, new_lines,
-                                       autojunk=False).get_opcodes()
-            if tag != "equal"]
+    runs = _changed_runs(before.split("\n"), after.split("\n"))
+    new_lines = after.split("\n")
     if not runs:
         return ""
     shown: list[str] = []
@@ -1194,7 +1319,7 @@ def _changed_lines_note(rel, before: str, after: str) -> str:
             last = first + left - 1
         shown.append(_numbered_region(after, first, last))
         left -= last - first + 1
-    tail = f"\n  ({hidden} more changed line(s) not shown)" if hidden else ""
+    tail = f"\n  ({hidden} more line(s) of the changed regions not shown)" if hidden else ""
     return (f"{rel} now reads (copy `old` for a next edit from these lines, "
             "not from an earlier read):\n" + "\n  ...\n".join(shown) + tail)
 

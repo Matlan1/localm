@@ -149,6 +149,49 @@ def decide_use_mmap(setting, full_offload: bool, host_bytes: Optional[int],
     return MmapDecision(None, "exceeds_ram", *reading)
 
 
+# Shared video memory a load must leave free beyond the weights it keeps in
+# pinned host memory for them to be pinned.
+HOST_BUFFER_MARGIN_BYTES = 1536 * 1024 ** 2
+
+# Dedicated video memory a context must leave free below the lowest Windows
+# video memory budget its process has read, until a context creation that
+# pushed memory out of VRAM raises it (VramSizingMixin._vram_margin).
+VRAM_MARGIN_BYTES = 0
+
+# Added to the gap between the budget and the usage read right after a context
+# creation that pushed memory out of VRAM, to give the learned margin.
+VRAM_MARGIN_STEP_BYTES = 256 * 1024 ** 2
+
+# Largest share of a GPU's total video memory a learned margin may take.
+VRAM_MARGIN_MAX_SHARE = 0.25
+
+
+def vram_margin_cap(total: Optional[int]) -> Optional[int]:
+    """The largest learned margin for a GPU with *total* bytes of video
+    memory: ``VRAM_MARGIN_MAX_SHARE`` of it; None when *total* is not a
+    positive int."""
+    if not isinstance(total, int) or total <= 0:
+        return None
+    return int(total * VRAM_MARGIN_MAX_SHARE)
+
+
+def capped_vram_margin(margin: int, cap: Optional[int]) -> tuple[int, bool]:
+    """``(margin, capped)``: *margin* lowered to *cap* (:func:`vram_margin_cap`)
+    when it is larger, and whether it was. *margin* unchanged when *cap* is
+    None."""
+    if not isinstance(cap, int):
+        return int(margin), False
+    return (cap, True) if margin > cap else (int(margin), False)
+
+
+def learned_vram_margin(margin: int, budget: int, usage: int) -> int:
+    """*margin* raised, when it is smaller, to the gap between *budget* and
+    *usage* (the Windows video memory budget the context gate read before a
+    context creation that pushed memory out of VRAM, and the usage that
+    creation was to reach) plus :data:`VRAM_MARGIN_STEP_BYTES`."""
+    return max(int(margin), int(budget) - int(usage) + VRAM_MARGIN_STEP_BYTES)
+
+
 def describe_mmap_decision(setting, decision: MmapDecision) -> str:
     """One plain line saying what *decision* does with memory-mapping and why,
     for the debug log. Sizes are in GB of 1024**3 bytes."""
@@ -2035,6 +2078,41 @@ class VramSizingMixin:
                 return n
         return None
 
+    def _vram_margin(self) -> int:
+        """The dedicated video memory a context must leave free below the
+        Windows video memory budget: the ``vram_margin`` this load was given or
+        learned since (``learned_vram_margin``), at least
+        :data:`VRAM_MARGIN_BYTES`. 0 means none was learned: the budget is not
+        checked."""
+        given = getattr(self, "vram_margin", None)
+        return max(VRAM_MARGIN_BYTES, given if isinstance(given, int) else 0)
+
+    def _free_within_budget(self, free: int, total: Optional[int] = None) -> int:
+        """*free* bytes, lowered to the Windows video memory budget of the
+        adapter whose dedicated memory matches the device's *total* VRAM
+        (``gpu_usage.adapter_vram_budget``, read now) less :meth:`_vram_margin`,
+        so a load leaves a learned margin free. *free* unchanged when no margin
+        was learned or the budget is unknown; never below 0. The bytes it
+        lowers *free* by are kept as ``_sizing_margin_held``. Logs a lowering
+        at INFO."""
+        margin = self._vram_margin()
+        if margin <= 0:
+            return free
+        from localm.gpu_usage import adapter_vram_budget
+        budget = adapter_vram_budget(total)
+        if not isinstance(budget, int):
+            return free
+        allowed = max(0, budget - margin)
+        if allowed >= free:
+            return free
+        self._sizing_margin_held = free - allowed
+        from localm.debuglog import logger as _dbg
+        _dbg.info("gpu sizing: %.2f GB of video memory free, sized against %.2f GB: localm "
+                  "keeps %.2f GB free below the %.2f GB Windows video memory budget, learned "
+                  "when a context pushed this model out of VRAM", free / 1024 ** 3,
+                  allowed / 1024 ** 3, margin / 1024 ** 3, budget / 1024 ** 3)
+        return allowed
+
     def _check_context_fit(self, n_ctx: int, current_ctx: int = 0,
                            hint: bool = True) -> Optional[bool]:
         """Decide WHERE the KV cache for a context of *n_ctx* tokens must live -
@@ -2048,6 +2126,17 @@ class VramSizingMixin:
         not fit free VRAM it moves to RAM and generation runs slower. A genuine
         can't-fit-even-in-RAM case is still surfaced by
         ``_prefill_fresh_context``'s NULL-pointer check on the native context.
+
+        Once a margin was learned (:meth:`_vram_margin` above 0), a growth
+        (charge above zero) that fits free VRAM is also checked against this
+        process's Windows video memory budget read now
+        (``gpu_usage.process_vram_budget``): when usage + charge comes within
+        that margin of it, the answer is False, also for a process already over
+        its budget. The budget, usage and charge of every check that read the
+        budget are kept as ``_last_vram_fit``.
+        A charge of zero or less (a shrink, or a same-size recreate with the KV
+        cache in VRAM) answers True without reading the budget. No budget
+        reading (not Windows, DXGI unreadable) leaves the free-VRAM answer.
 
         The charge depends on WHERE the currently-resident KV lives. When it is
         in VRAM, only the NET growth is charged: recreation frees that KV back to
@@ -2080,35 +2169,54 @@ class VramSizingMixin:
         if parts is None:
             return None
         charge, per_token, kv_in_ram = parts
-        # State the decision - nothing else in the worker surfaces it. The
-        # placement is decided on free VRAM alone; the Windows budget is only
-        # reported here. See test_budget_overrun_keeps_the_kv_cache_in_vram.
         from localm.debuglog import logger as _dbg
-        if _dbg.isEnabledFor(logging.DEBUG):
+        debug = _dbg.isEnabledFor(logging.DEBUG)
+        budget = None
+        if debug or 0 < charge <= free:
             from localm.gpu_usage import process_vram_budget
             budget = process_vram_budget()
-            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s usage=%s per_token=%d "
-                       "charge=%d kv_in_ram=%s -> KV in %s", n_ctx, free,
-                       budget[0] if budget else None, budget[1] if budget else None,
-                       per_token, charge, kv_in_ram,
-                       "VRAM" if charge <= free else "system RAM")
-        if charge <= free:
-            return True                                # KV cache fits VRAM - keep it there
-        # Does not fit VRAM: keep the FULL window and put the KV cache in system
-        # RAM. The hint is emitted once per loaded-model session.
+        margin = self._vram_margin()
+        past_budget = False
+        if budget is not None:
+            past_budget = (margin > 0 and 0 < charge <= free
+                           and charge > budget[0] - budget[1] - margin)
+            self._last_vram_fit = (int(budget[0]), int(budget[1]), int(charge))
+        in_vram = charge <= free and not past_budget
+        if debug:
+            _dbg.debug("ctx-grow fit: target=%d free=%d budget=%s usage=%s "
+                       "margin=%d per_token=%d charge=%d kv_in_ram=%s -> KV in %s", n_ctx,
+                       free, budget[0] if budget else None,
+                       budget[1] if budget else None, margin, per_token, charge, kv_in_ram,
+                       "VRAM" if in_vram else
+                       "system RAM (past the video memory budget)" if past_budget else
+                       "system RAM")
+        if in_vram:
+            return True
+        # The FULL window is kept with the KV cache in system RAM. The hint is
+        # emitted once per loaded-model session.
         if hint and not self._ram_kv_hint_shown:
             self._ram_kv_hint_shown = True
-            from localm.debuglog import logger as _dbg
-            # The quoted GB figure can still be the raw, cross-process-blind
-            # reading when the device-global correction declined.
-            blind_note = (" (this reading may not see other processes' VRAM use)"
-                          if self._free_reading_may_be_blind() else "")
-            _dbg.warning(
-                "large context (%s tokens): the KV cache does not fit free VRAM "
-                "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
-                "generation will be slower. Free VRAM or lower n_ctx_max for "
-                "full-speed GPU KV cache.",
-                f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
+            if past_budget and budget is not None:
+                _dbg.warning(
+                    "large context (%s tokens): growing the KV cache in VRAM by %.2f GB "
+                    "would take this process within %.2f GB of its Windows video memory "
+                    "budget (%.2f GB budget, %.2f GB in use), where Windows pages its GPU memory "
+                    "and the GPU driver can fail, so the KV cache is kept in system RAM and "
+                    "generation will be slower. Close other programs that use the GPU or "
+                    "lower n_ctx_max for full-speed GPU KV cache.",
+                    f"{n_ctx:,}", charge / 1024**3, margin / 1024**3, budget[0] / 1024**3,
+                    budget[1] / 1024**3)
+            else:
+                # The quoted GB figure can still be the raw, cross-process-blind
+                # reading when the device-global correction declined.
+                blind_note = (" (this reading may not see other processes' VRAM use)"
+                              if self._free_reading_may_be_blind() else "")
+                _dbg.warning(
+                    "large context (%s tokens): the KV cache does not fit free VRAM "
+                    "(need %.2f GB > %.2f GB free)%s, so it is kept in system RAM and "
+                    "generation will be slower. Free VRAM or lower n_ctx_max for "
+                    "full-speed GPU KV cache.",
+                    f"{n_ctx:,}", charge / 1024**3, free / 1024**3, blind_note)
         return False
 
     def _ctx_grow_charge(self, n_ctx: int, current_ctx: int,
@@ -2136,42 +2244,6 @@ class VramSizingMixin:
         current = max(int(current_ctx), self.n_ctx)
         charge = n_ctx * per_token if kv_in_ram else (n_ctx - current) * per_token
         return charge, per_token, kv_in_ram
-
-    def _context_fits_budget(self, n_ctx: int, current_ctx: int = 0) -> Optional[bool]:
-        """Whether growing the live context to *n_ctx* tokens with the KV cache
-        in VRAM stays within this process's Windows video memory budget
-        (``gpu_usage.process_vram_budget``) - wired as LlamaCpp's
-        ``budget_check``.
-
-        True when the growth (charged as in ``_check_context_fit``) fits
-        budget - usage; False when it does not, so Windows would move part of
-        this process's video memory to shared system memory; None off Windows,
-        when the budget cannot be read, for a CPU-only run, or when the model
-        keeps no per-token KV on the GPU. Never raises."""
-        gpu_layers = getattr(self, "effective_gpu_layers", None)
-        if gpu_layers is None:
-            gpu_layers = self.n_gpu_layers
-        if gpu_layers == 0:
-            return None
-        from localm.gpu_usage import process_vram_budget
-        budget = process_vram_budget()
-        if budget is None:
-            return None
-        try:
-            parts = self._ctx_grow_charge(n_ctx, current_ctx, gpu_layers)
-        except Exception as e:
-            from localm.debuglog import logger as _dbg
-            _dbg.debug("ctx-grow budget: charge unavailable (%s)", type(e).__name__)
-            return None
-        if parts is None:
-            return None
-        charge = parts[0]
-        room = budget[0] - budget[1]
-        from localm.debuglog import logger as _dbg
-        _dbg.debug("ctx-grow budget: target=%d charge=%d budget=%d usage=%d -> %s",
-                   n_ctx, charge, budget[0], budget[1],
-                   "fits" if charge <= room else "would be paged to shared memory")
-        return charge <= room
 
     # Bounds for VRAM-derived context ceilings
     _AUTO_CTX_MIN = 4096
@@ -2472,6 +2544,21 @@ class VramSizingMixin:
             want = min(want, limit)
         return max(n_ctx, want)
 
+    def _apply_moe_cpu_floor(self, budget: _AutoLayerBudget) -> _AutoLayerBudget:
+        """*budget* with ``moe_cpu_layers`` raised to the backend's
+        ``moe_cpu_floor`` (at most the model's routed-expert layers) when this
+        load chooses its own n_cpu_moe (:meth:`_trades_experts_for_context`)
+        and keeps every layer on the GPU; *budget* unchanged otherwise."""
+        floor = int(getattr(self, "moe_cpu_floor", 0) or 0)
+        if (floor <= budget.moe_cpu_layers or budget.layers < self._DEFAULT_GPU_LAYERS
+                or not self._trades_experts_for_context()):
+            return budget
+        by_layer = self._moe_expert_bytes_by_layer()
+        floor = min(floor, max(by_layer) + 1)
+        if floor <= budget.moe_cpu_layers:
+            return budget
+        return budget._replace(moe_cpu_layers=floor)
+
     def _trades_experts_for_context(self) -> bool:
         """True when this load chooses its n_cpu_moe itself for a model with
         routed experts: ``n_gpu_layers_auto`` on with ``n_gpu_layers`` left at
@@ -2599,6 +2686,9 @@ class VramSizingMixin:
                 return None                   # unmeasurable - honest fallback (A0)
             total = self._total_vram_bytes()
             split_devices = 1                 # single-device reading - the flat overhead
+        self._sizing_margin_held = 0
+        if split_devices == 1 and reading is None:
+            free = self._free_within_budget(free, total)
         if self._model_bytes() <= 0:
             # Can't size - attempt full offload. model/kv/overhead are left 0:
             # nothing that reaches this needs them (auto >= 99 skips the notice).
@@ -2689,6 +2779,11 @@ class VramSizingMixin:
         (d) none of the above: the KV cache for the configured context is
             what tips an otherwise-fitting model over the free budget.
 
+        Before (b): when the Windows video memory budget, less the learned
+        margin, lowered the free reading (``_sizing_margin_held``) and the model
+        with its KV cache would fit without that, the learned margin is named
+        as the cause, with the file that keeps it.
+
         Mirrors the same total-vs-free distinction ``_check_vram()`` already
         draws between "can never fit" and "something else is using the GPU",
         extended with the KV-specific case _check_vram has no need to separate
@@ -2714,6 +2809,15 @@ class VramSizingMixin:
                 else:
                     need += " with every expert on the GPU"
             return need, False
+        held = int(getattr(self, "_sizing_margin_held", 0) or 0)
+        if (held > 0 and total is not None
+                and budget.model + budget.kv <= budget.free + held):
+            from localm.inference.vram_margins import FILE_NAME
+            return (f"localm keeps {self._vram_margin() / 1024**3:.1f} GB free below the "
+                    f"Windows video memory budget for this model, learned when a context "
+                    f"pushed it out of VRAM, so {budget.free / 1024**3:.1f} of "
+                    f"{total / 1024**3:.1f} GB are used for it (deleting {FILE_NAME} in "
+                    f"the data folder resets it from the next load)"), False
         if (total is not None and budget.free < total
                 and budget.model + budget.kv > budget.free):
             hint = self._vram_holder_hint().rstrip(".")
@@ -3071,6 +3175,7 @@ class VramSizingMixin:
                        "n_gpu_layers=%s", self.n_gpu_layers)
             self._record_gpu_sizing("unmeasurable", self.n_gpu_layers)
             return self.n_gpu_layers
+        budget = self._apply_moe_cpu_floor(budget)
         if budget.moe_cpu_layers > 0:
             self.effective_n_cpu_moe = budget.moe_cpu_layers
         auto = budget.layers

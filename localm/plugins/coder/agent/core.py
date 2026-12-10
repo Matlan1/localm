@@ -115,7 +115,9 @@ class Agent(
     name:
         Display name (shown in the terminal and sub-agent logs).
     max_turns:
-        Hard cap on LLM calls per task to prevent infinite loops.
+        The turn limit: the most LLM calls one task makes before the run asks
+        the user for more turns (``turn_limit_asker``, or the terminal of an
+        interactive run) or, with nobody to ask, ends. 0 is no limit.
     verbose:
         Print full tool outputs (not just summaries).
     auto_approve:
@@ -173,6 +175,7 @@ class Agent(
         max_tokens_explicit: Optional[bool] = None,
         interactive_tools: bool = False,
         server_side: bool = False,
+        language_context=None,
         **gen_kwargs,
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
@@ -184,7 +187,18 @@ class Agent(
         self.backend        = backend
         self.cwd            = cwd
         self.name           = name
-        self.max_turns      = max_turns
+        from ..turn_limit import validate_max_turns
+        self.max_turns      = max_turns = validate_max_turns(max_turns)
+        # The running task's turn limit, None for none: max_turns when a task
+        # starts, raised when the user gives the task more turns.
+        self._task_turn_cap = max_turns or None
+        # Asks the user for more turns when a non-interactive run of this
+        # agent reaches its turn limit (see turn_limit.py); None: nobody to ask.
+        self.turn_limit_asker: Any = None
+        # Who is told how to raise the limit when a run ends at it with nobody
+        # asked (turn_limit.raise_hint); a sub-agent always tells its parent.
+        from ..turn_limit import FOR_USER
+        self.turn_limit_reader: str = FOR_USER
         self.verbose        = verbose
         self._auto_approve  = auto_approve
         self.always_confirm = always_confirm or set()
@@ -235,6 +249,9 @@ class Agent(
         # network, env, or sub-agents) and given no external (MCP/plugin/skill)
         # tools. The effective disabled set is finalised after tool registration.
         self.restricted = restricted
+        # The project's languages and toolchains (toolchains.LanguageContext);
+        # resolved on first use when the caller passed none.
+        self._language_context = language_context
         # Browser automation is OFF unless the caller both holds the 'browser'
         # capability and has the setting switched on. tools/browser.py re-reads
         # this per call; _apply_browser_toolset removes the tools from the
@@ -281,8 +298,11 @@ class Agent(
         # this command and iteration cap.
         self.goal_cmd: Optional[str] = None
         self.goal_max_iters: int = 5
-        # Per-task turn budget for uncertainty escalation. None -> 2/3 of max_turns.
-        self.turn_budget    = turn_budget if turn_budget is not None else max(3, (max_turns * 2) // 3)
+        # Per-task turn budget for uncertainty escalation. None -> 2/3 of
+        # max_turns, and no budget when there is no turn limit.
+        if turn_budget is None and max_turns:
+            turn_budget = max(3, (max_turns * 2) // 3)
+        self.turn_budget = turn_budget
         # Structured event sink (GUI/web sessions). Called with a dict per event:
         # token, reasoning, tool_call, tool_result, turn, info. None -> terminal-only
         # display. "reasoning" is a thinking model's reasoning text, kept
@@ -445,6 +465,9 @@ class Agent(
         # turn and a destructive tool would launch straight into the
         # still-running peer.
         self._abandoned_peers: list = []
+        # Approval questions of this agent waiting for an answer, and its lock.
+        self._asks_open = 0
+        self._asks_lock = threading.Lock()
         # Per-run: tool calls denied because they needed a confirmation the run
         # could not obtain, as (tool name, canonical args, reason). An entry is
         # removed when the identical call later runs. _loop re-arms it.
@@ -683,6 +706,42 @@ class Agent(
     @auto_approve.setter
     def auto_approve(self, value: bool) -> None:
         self._auto_approve = bool(value)
+
+    @property
+    def language_context(self):
+        """The session's ``toolchains.LanguageContext``.
+
+        When none was passed in, it is resolved on first use from the project's
+        ``.localcoder/config.toml`` (``language`` and a trusted
+        ``[toolchains]``). A config toolchain that cannot be used is then left
+        out and logged at WARNING; a caller that must refuse to start on it
+        resolves the context itself first (``toolchains.resolve_context``)."""
+        ctx = self.__dict__.get("_language_context")
+        if ctx is not None:
+            if Path(ctx.cwd) != Path(self.cwd):
+                from ..toolchains import for_child
+                ctx = for_child(ctx, Path(self.cwd), self.restricted)
+                self.__dict__["_language_context"] = ctx
+            return ctx
+        from ..toolchains import (LanguageSettings, ToolchainError, resolve_context,
+                                  settings_from_config)
+        from ..project_config import ProjectConfigUnreadable, load_project_config
+        from localm.debuglog import logger
+        try:
+            langs, chains = settings_from_config(load_project_config(self.cwd))
+        except (ProjectConfigUnreadable, ValueError) as e:
+            logger.warning("coder languages: project config not used: %s", e)
+            langs, chains = (), ()
+        settings = LanguageSettings(config_languages=langs, config_toolchains=chains)
+        try:
+            ctx = resolve_context(self.cwd, settings, restricted=self.restricted)
+        except ToolchainError as e:
+            logger.warning("coder languages: %s; the project's [toolchains] entry is "
+                           "not used", e)
+            ctx = resolve_context(self.cwd, LanguageSettings(config_languages=langs),
+                                  restricted=self.restricted)
+        self.__dict__["_language_context"] = ctx
+        return ctx
 
     @property
     def scope(self):
@@ -1365,6 +1424,10 @@ class Agent(
         self._stop_requested = True
 
     detached = False
+
+    # Class defaults, used by an Agent built without __init__.
+    _asks_open = 0
+    _asks_lock = threading.Lock()
 
     @property
     def stop_pending(self) -> bool:

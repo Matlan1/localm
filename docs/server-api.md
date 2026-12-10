@@ -90,7 +90,7 @@ plus localm request extras:
 
 | Field | Notes |
 |---|---|
-| `top_k`, `repeat_penalty`, `min_p` | extra sampling controls; `min_p` (0 to 1) drops tokens less likely than `min_p` times the most likely one |
+| `top_k`, `repeat_penalty`, `min_p` | extra sampling controls; `min_p` (0 to 1) drops tokens less likely than `min_p` times the most likely one. With no `repeat_penalty` a request uses the Repeat penalty setting (`repeat_penalty`, 1.1 by default), except a coding request, which uses the Coding repeat penalty setting (`coding_repeat_penalty`, 1.0 by default): any request with `tools` and a `tool_choice` other than `"none"`, from any client (chat clients included), or one answered by a code model (a name with `coder`, such as `*-Coder-*`, `deepseek-coder` or `starcoder`, or `codellama`, `codestral`, `devstral`, `codegemma`, `*-code-*`). A `repeat_penalty` the request sends is always used. Also on `POST /v1/completions` (by the model) and the Ollama, Anthropic and Responses routes. |
 | `seed` | the sampling seed: the same seed repeats the same random choices (see [Behaviour notes](#behaviour-notes) for why a reply can still differ) |
 | `stop` | A string or a list of up to 16 strings (each up to 1024 characters). The reply is cut before the first match, the generation ends there, and `finish_reason` is `stop`. A stop sequence inside a model's `<think>` block is not applied. Also accepted by `POST /v1/completions`. |
 | `tools`, `tool_choice`, `parallel_tool_calls` | OpenAI function tools; see [Tool calling](#tool-calling). |
@@ -130,8 +130,12 @@ models), `loading_routed` (capability routing loads another model for this reque
 current one lacks what it needs; its delta also carries `status_args` with `model`, the model being
 loaded, `current`, the model that lacks it, and `needs`, what it lacks in words),
 `load_degraded` (a load that just finished runs partly on the CPU or reads its weights from disk, so generation is slow; its delta also
-carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all) and
-`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted). A streaming request that is compacted
+carries `status_args` with `model`, `offloaded` and `total`, the layers on the GPU and in all),
+`window_short` (the context window could not grow to what the request needs; `status_args` `have` and `wanted` are the tokens it holds and the request wanted),
+`kv_in_ram` (the KV cache of a context of `status_args` `tokens` tokens is kept in system RAM, so replies run slower),
+`moving_experts` and `moving_experts_timed` (a Mixture-of-Experts model reloads with the routed experts of `layers` more layers in system RAM so the KV cache of a `tokens`-token context stays in VRAM; the timed form also carries `seconds`, how long the model's last load took),
+`kv_in_ram_moe_set` (a configured `n_cpu_moe` leaves no room, so the KV cache of a `tokens`-token context goes to system RAM) and
+`evicted_reload` and `evicted_reload_timed` (Windows moved `mib` MB of the model's GPU memory to system RAM and the model reloads to bring it back; the timed form also carries `seconds`). A streaming request that is compacted
 carries `X-Localm-Context-Compacted: 1`; if the conversation still does not fit
 after compaction, the refusal arrives in the stream as the reply text with
 `finish_reason: "error"` instead of an HTTP 413.
@@ -1028,7 +1032,7 @@ Read and update `<data dir>/config.json`. PATCH accepts only known keys and
 persists immediately; engine values (context sizes, GPU layers) apply on the
 next model load. These settings widen a trust boundary and are hidden from, and refused for, a
 non-owner `config:write` key - only an `admin`-scoped key or the open-mode
-owner may read or change them: `allow_network_drives`, `allowed_hosts`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
+owner may read or change them: `allow_network_drives`, `allowed_hosts`, `binary_dir`, `bind_host`, `browser_allow`, `browser_custom_domain_rules`, `browser_deny`, `browser_enabled`, `browser_engine`, `bugreport_upload_token`, `bugreport_upload_url`, `canvas_allow_navigation`, `chat_mode`, `civitai_api_key`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server`, `coder_background_servers`, `coder_mode`, `coder_reviewer`, `coder_reviewer_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `comfy_api_url`, `comfy_launch_cmd`, `comfy_output_dir`, `comfy_workdir`, `cors_origins`, `credential_redirects`, `embedding_model`, `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `hf_token`, `hf_trust_remote_code`, `keep_diagnostics`, `llama_runtime_history`, `llama_runtime_pin`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `metrics_enabled`, `mode`, `net_allow`, `net_allow_model_downloads`, `net_allow_private`, `net_deny`, `net_mode`, `net_search_url`, `privacy_keep`, `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode`, `require_auth`, `spec_draft_model`, `temp_location`, `tls_cert`, `tls_enabled`, `tls_key`, `update_allow_prerelease`, `update_ignore_net_policy`, `update_token`, `update_url`.
 
 Two further keys, `plugins` and `plugins_enabled`, are plugin STATE rather than
 settings: this endpoint cannot validate what is inside them, and their own write
@@ -1230,6 +1234,16 @@ Takes `{"kind": "feedback" | "suggestion", "text": ...}`. It saves the text with
 the localm version, and nothing else, as `<kind>-<stamp>.md` and never files it
 anywhere. Another `kind` or an empty `text` is a `400`. The response, its path
 scrubbing and the `500`/`504` failures are those of `POST /api/bug-report`.
+
+With `"edited": true`, `text` is the whole text edited on review, saved as it is
+with its closing note, and the response adds `text_changed`, true when a secret
+or a path was removed from it (review it again before sending). An edited text
+may name the draft it replaces, `"replaces": {"filename": ..., "sha256": ...}`
+(a saved file of the same kind and the `report_sha256` it was shown with): once
+the edit is saved that draft is deleted, so text edited out of it does not stay
+on disk. The response then carries `replaced`, and `replace_error` with the
+reason when the draft was left in place (another kind, a changed text, or a
+file that could not be deleted). A `replaces` that is not an object is a `400`.
 
 ### `POST /api/bug-report/send`
 

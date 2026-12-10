@@ -307,6 +307,6 @@ def test_a_source_that_is_now_empty_is_reported_as_skipped(repair_app):
         job = _await_job(app, r.json()["job_id"])
         assert job.status == "done", f"job ended {job.status}"
         lines = [e.get("text", "") for e in job._history if e.get("type") == "line"]
-        assert "  skipped, no text to index (1):" in lines, lines
+        assert "  skipped, nothing to index (1):" in lines, lines
         assert "    1 empty file" in lines, lines
         assert not any(ln.startswith("  failed:") for ln in lines), lines
