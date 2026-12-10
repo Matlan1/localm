@@ -79,6 +79,29 @@ _CHANNEL_LOCKS_GUARD = threading.Lock()
 _WAIT_SLICE_S = 0.5
 
 
+# Statuses of a child the parent stopped waiting for while it ran; its
+# worktree is left in place.
+_ABANDONED = ("timeout", "interrupted")
+
+
+def _abandon_interrupted(futures: dict) -> None:
+    """Parent thread, when its wait for *futures* (future -> outcome) was left
+    by an exception (Ctrl+C): every child still running is stopped and sealed
+    ``interrupted``; its worktree is left in place."""
+    for fut, outcome in futures.items():
+        if outcome.sealed:
+            continue
+        if fut.cancel():
+            outcome.seal("not_started", "never started: the dispatch was interrupted.")
+            continue
+        if fut.done():
+            continue
+        outcome.stop("interrupted by Ctrl+C")
+        outcome.seal("interrupted", (
+            "interrupted while it ran; it was told to stop and its worktree, still "
+            "held by the running thread, was left in place rather than removed."))
+
+
 def _wait_in_slices(fut, deadline: Optional[float]) -> None:
     """Wait for *fut* until the ``time.monotonic()`` *deadline* (None: no
     limit) in ``_WAIT_SLICE_S`` slices, so Ctrl+C (which Windows delivers only
@@ -306,9 +329,11 @@ class _ChildOutcome:
 
     def __init__(self, name: str) -> None:
         self.name = name
-        # ok | error | timeout | not_started | rejected. "timeout" means the child
-        # was RUNNING when the batch deadline expired and was abandoned;
-        # "not_started" means it never ran at all (see the wait loop).
+        # ok | error | timeout | interrupted | not_started | rejected. "timeout"
+        # means the child was RUNNING when the batch deadline expired and was
+        # abandoned; "interrupted" means it was running when Ctrl+C ended the
+        # parent's wait, and was stopped and abandoned; "not_started" means it
+        # never ran at all (see the wait loop).
         self.status = "pending"
         self.detail = ""
         self.errors: list = []   # the child's own _error_trace, folded into the
@@ -328,6 +353,33 @@ class _ChildOutcome:
         self._lock = threading.Lock()
         self._sealed = False
         self._sealed_at = 0.0
+        self._agent: Any = None
+        self._stop_reason: Optional[str] = None
+
+    @property
+    def sealed(self) -> bool:
+        """Whether the parent has given its verdict (:meth:`seal`)."""
+        with self._lock:
+            return self._sealed
+
+    def attach(self, agent: Any) -> None:
+        """Worker thread: *agent* is this child's agent. Cancelled at once when
+        :meth:`stop` came first."""
+        with self._lock:
+            self._agent = agent
+            reason = self._stop_reason
+        if reason is not None:
+            agent.cancel(reason)
+
+    def stop(self, reason: str) -> None:
+        """Parent thread: cancel this child's agent (now, or when it is
+        attached): no further tool call of it runs and it ends at its next
+        check."""
+        with self._lock:
+            self._stop_reason = reason
+            agent = self._agent
+        if agent is not None:
+            agent.cancel(reason)
 
     def seal(self, status: str, detail: str) -> None:
         """Record the PARENT's terminal verdict and lock out later worker writes.
@@ -441,6 +493,7 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
         return built
 
     child = _build(backend)
+    outcome.attach(child)
     try:
         result_text = child.run_task(spec["task"])
     except Exception as exc:
@@ -451,6 +504,7 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
         backend = parent.backend
         outcome.publish(model=getattr(backend, "model_id", "") or "", detail=detail)
         child = _build(backend)
+        outcome.attach(child)
         result_text = child.run_task(spec["task"])
     if result_text:
         from localm.textguard import compose, untrusted_span
@@ -689,42 +743,46 @@ def tool_dispatch_parallel(
             # future: waiting `timeout_s` on each in turn would let two hung
             # children block the parent for twice the budget the caller asked for.
             deadline = None if timeout_s is None else time.monotonic() + timeout_s
-            for fut, outcome in futures.items():
-                try:
-                    _wait_in_slices(fut, deadline)
-                except _FuturesTimeout:
-                    # cancel() SUCCEEDS only on a future that never started. With
-                    # fewer slots than tasks the pool runs them in turn, so an
-                    # earlier child can burn the whole batch deadline while a later
-                    # one is still QUEUED. That one is not a timeout: it never ran,
-                    # it holds no worktree and it burned no turns, so it is
-                    # reported as never started and torn down normally.
-                    if fut.cancel():
-                        outcome.seal("not_started", (
-                            f"never started: the batch's {timeout_s:g}s budget was "
-                            "already spent by the other child(ren) before a slot "
-                            "freed up. It ran no turns and changed nothing. Re-run "
-                            "it on its own, or raise timeout_s."
-                        ))
-                    else:
-                        # Running, and a thread cannot be killed, only abandoned.
-                        # It writes into its OWN worktree, so an abandoned child
-                        # corrupts only its own checkout.
-                        #
-                        # SEALED, not assigned: cancel() returning False is
-                        # positive proof that worker is still alive and still
-                        # holding this object, so a bare assignment here is a write
-                        # it can overwrite a moment later.
-                        outcome.seal("timeout", (
-                            f"exceeded the {timeout_s:g}s batch budget and was "
-                            "abandoned. Its worktree is still held by the running "
-                            "thread, so it was left in place rather than "
-                            "force-removed."
-                        ))
-                except Exception as exc:
-                    # The future raised, so its worker has stopped - but seal for
-                    # the same reason: the parent's verdict is the one reported.
-                    outcome.seal("error", f"{type(exc).__name__}: {exc}")
+            try:
+                for fut, outcome in futures.items():
+                    try:
+                        _wait_in_slices(fut, deadline)
+                    except _FuturesTimeout:
+                        # cancel() SUCCEEDS only on a future that never started. With
+                        # fewer slots than tasks the pool runs them in turn, so an
+                        # earlier child can burn the whole batch deadline while a later
+                        # one is still QUEUED. That one is not a timeout: it never ran,
+                        # it holds no worktree and it burned no turns, so it is
+                        # reported as never started and torn down normally.
+                        if fut.cancel():
+                            outcome.seal("not_started", (
+                                f"never started: the batch's {timeout_s:g}s budget was "
+                                "already spent by the other child(ren) before a slot "
+                                "freed up. It ran no turns and changed nothing. Re-run "
+                                "it on its own, or raise timeout_s."
+                            ))
+                        else:
+                            # Running, and a thread cannot be killed, only abandoned.
+                            # It writes into its OWN worktree, so an abandoned child
+                            # corrupts only its own checkout.
+                            #
+                            # SEALED, not assigned: cancel() returning False is
+                            # positive proof that worker is still alive and still
+                            # holding this object, so a bare assignment here is a write
+                            # it can overwrite a moment later.
+                            outcome.seal("timeout", (
+                                f"exceeded the {timeout_s:g}s batch budget and was "
+                                "abandoned. Its worktree is still held by the running "
+                                "thread, so it was left in place rather than "
+                                "force-removed."
+                            ))
+                    except Exception as exc:
+                        # The future raised, so its worker has stopped - but seal for
+                        # the same reason: the parent's verdict is the one reported.
+                        outcome.seal("error", f"{type(exc).__name__}: {exc}")
+            except BaseException:
+                _abandon_interrupted(futures)
+                raise
         finally:
             pool.shutdown(wait=False)
 
@@ -743,7 +801,7 @@ def tool_dispatch_parallel(
         #    that never started has nothing to commit and no diff to read; running
         #    the commit anyway would only manufacture a "could not commit" warning.
         for worktree, _branch, outcome in created:
-            if outcome.status in ("timeout", "not_started"):
+            if outcome.status in ("timeout", "interrupted", "not_started"):
                 continue
             msg = f"coder child '{outcome.name}' ({run_id})"
             out, ok = git_commit_all_in(worktree, msg)
@@ -786,7 +844,7 @@ def tool_dispatch_parallel(
         # 4. Tear down every worktree we created, on success AND on failure, and
         #    release the concurrency budget no matter what happened.
         for worktree, branch, outcome in created:
-            if outcome.status == "timeout":
+            if outcome.status in _ABANDONED:
                 # A live thread still holds it; removing would fail "busy" anyway.
                 outcome.cleanup_warning = (
                     f"worktree left in place at {worktree} (a live process still "
@@ -927,7 +985,7 @@ def _render_report(outcomes: list[_ChildOutcome], repo: Path):
     # non-empty list means an earlier dispatch was hard-killed between creating a
     # worktree and removing it.
     live = [p for p in git_list_child_worktrees(repo)
-            if str(p) not in {o.worktree for o in outcomes if o.status == "timeout"}]
+            if str(p) not in {o.worktree for o in outcomes if o.status in _ABANDONED}]
     if live:
         lines.append("Worktrees from this or an earlier dispatch are still on disk "
                      "(a hard kill can orphan one):")

@@ -70,7 +70,11 @@ class FakeAgent:
         self.cwd = Path(kwargs["cwd"])
         self.name = kwargs.get("name", "child")
         self.turns = 1
+        self.cancelled = threading.Event()
         FakeAgent.seen_cwds.append(self.cwd)
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        self.cancelled.set()
 
     def run_task(self, task: str) -> str:
         hook = FakeAgent.behaviour.get(self.name)
@@ -1062,3 +1066,27 @@ def test_a_childs_denied_calls_reach_the_parent_and_the_report(repo):
     assert folded == [("child1", [("write_file", '{"path": "a"}', "lenient")])]
     assert "DENIED: 1 tool call was denied and did not run" in res.output
     assert "write_file: the call was not written in the <tool_call> format" in res.output
+
+
+def test_ctrl_c_stops_the_running_children_and_leaves_their_worktrees(repo, monkeypatch):
+    started, stopped = threading.Event(), threading.Event()
+
+    def hang(agent):
+        started.set()
+        if agent.cancelled.wait(30):
+            stopped.set()
+        return "stopped"
+
+    FakeAgent.behaviour = {"child1": hang}
+
+    def interrupted_wait(fut, deadline):
+        assert started.wait(10)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(par, "_wait_in_slices", interrupted_wait)
+    with pytest.raises(KeyboardInterrupt):
+        par.tool_dispatch_parallel(repo, tasks=[{"name": "child1", "task": "hang"}],
+                                   _parent_agent=DummyParent(repo))
+    assert stopped.wait(10), "Ctrl+C left the child running"
+    assert len(git_list_child_worktrees(repo)) == 1, \
+        "the worktree of a child that was still running was removed under it"
