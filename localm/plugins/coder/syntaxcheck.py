@@ -10,9 +10,11 @@ order a rewrite.
 
 Other languages get a note, never a refusal: ``gofmt -e`` for Go and
 ``rustfmt`` for Rust when installed (parse only, nothing built or run), else
-the tree-sitter parser for Java, C, C++, C#, TypeScript, JavaScript, Go and
-Rust. tree-sitter knows only the newest grammar and mis-parses some macros, so
-its note says the code may be valid.
+the tree-sitter parser for Java, C, C++, C#, TypeScript, JavaScript, Go, Rust,
+Kotlin, PHP, Ruby, Swift and Scala. tree-sitter knows only the newest grammar and mis-parses some macros, so
+its note says the code may be valid. For Java, C and C++ with the project's
+compiler installed and a release or standard known, ``versioncheck`` first
+reports what only the project's own release or standard rejects.
 """
 
 from __future__ import annotations
@@ -47,6 +49,10 @@ _GRAMMARS = {
     ".mjs": ("javascript", "javascript"), ".cjs": ("javascript", "javascript"),
     ".jsx": ("javascript", "javascript"), ".go": ("go", "go"), ".rs": ("rust", "rust"),
     ".py": ("python", "python"),
+    ".kt": ("kotlin", "kotlin"), ".kts": ("kotlin", "kotlin"),
+    ".php": ("php", "php"), ".rb": ("ruby", "ruby"), ".rake": ("ruby", "ruby"),
+    ".gemspec": ("ruby", "ruby"), ".swift": ("swift", "swift"),
+    ".scala": ("scala", "scala"),
 }
 
 # The extensions :func:`other_syntax_note` and the Python checks look at.
@@ -54,7 +60,9 @@ CHECKED_SUFFIXES = frozenset(_GRAMMARS)
 
 _DISPLAY = {"java": "Java", "c": "C", "cpp": "C++", "csharp": "C#",
             "typescript": "TypeScript", "tsx": "TypeScript (TSX)",
-            "javascript": "JavaScript", "go": "Go", "rust": "Rust", "python": "Python"}
+            "javascript": "JavaScript", "go": "Go", "rust": "Rust", "python": "Python",
+            "kotlin": "Kotlin", "php": "PHP", "ruby": "Ruby", "swift": "Swift",
+            "scala": "Scala"}
 
 
 # --------------------------------------------------------------------------- #
@@ -208,6 +216,21 @@ def _grammar(key: str):
         return m.language()
     if key == "python":
         import tree_sitter_python as m
+        return m.language()
+    if key == "kotlin":
+        import tree_sitter_kotlin as m
+        return m.language()
+    if key == "php":
+        import tree_sitter_php as m
+        return m.language_php()
+    if key == "ruby":
+        import tree_sitter_ruby as m
+        return m.language()
+    if key == "swift":
+        import tree_sitter_swift as m
+        return m.language()
+    if key == "scala":
+        import tree_sitter_scala as m
         return m.language()
     raise ImportError(f"no tree-sitter grammar for {key}")
 
@@ -393,6 +416,11 @@ def other_syntax_note(path: Path, text: str,
             note = _toolchain_note(language, path, text, ctx)
             if note is not None:
                 return f"[syntax check] {note}" if note else None
+            if language in ("java", "c", "cpp"):
+                from .versioncheck import version_note
+                note = version_note(language, path, text, ctx)
+                if note:
+                    return note
         errors = _tree_sitter_errors(key, text)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("syntax check of %s failed: %s", path.name, e)

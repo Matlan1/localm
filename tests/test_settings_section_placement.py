@@ -74,6 +74,7 @@ VISIBLE_FIELD_GROUP = {
     "ctx_reserve": "Engine", "unload_for_room": "Engine",
     "n_cpu_moe": "Engine", "moe_cache_mib": "Engine", "use_mmap": "Engine",
     "kv_cache_type": "Engine", "n_gpu_layers_auto": "Engine", "mtp_enabled": "Engine",
+    "gguf_unpin_host_weights": "Engine",
     "mtp_draft_tokens": "Engine", "spec_source": "Engine", "spec_draft_tokens": "Engine",
     "spec_draft_model": "Engine", "parallel_slots": "Engine", "diffusion_steps": "Engine",
     "diffusion_max_tokens": "Engine", "vram_overhead_mb": "Engine",

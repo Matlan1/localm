@@ -301,6 +301,11 @@ def test_the_checker_answers_the_same_as_compile(tmp_path):
      "int main() { return 0 }\n"),
     ("P.cs", "class P { static void Main() { var x = 1; } }\n", "class P { void M() { var x = ; } }\n"),
     ("a.ts", "const x: number = 1;\nfunction f(a: string): void {}\n", "let x: number = ;\n"),
+    ("A.kt", "fun main() {\n    println(\"hi\")\n}\n", "fun main() {\n    val x = \n}\n"),
+    ("a.php", "<?php\nfunction f($a) { return $a + 1; }\n", "<?php\nfunction f($a) { $x = ; }\n"),
+    ("a.rb", "def f(a)\n  a + 1\nend\n", "def f(a\n  a + \nend end\n"),
+    ("a.swift", "func f(a: Int) -> Int {\n    return a + 1\n}\n", "func f(a: Int) -> Int {\n    let x = \n}\n"),
+    ("A.scala", "object A { def f(a: Int): Int = a + 1 }\n", "object A { def f(a: Int: Int = a + \n"),
 ])
 def test_other_languages_get_a_note_never_a_refusal(tmp_path, name, good, bad):
     ok = tool_write_file(tmp_path, name, good)
@@ -1509,7 +1514,7 @@ def test_the_tree_sitter_requirements_take_patch_releases_of_the_locked_version(
             tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]}
     reqs = [Requirement(d) for d in deps["project"]["dependencies"]
             if d.startswith("tree-sitter")]
-    assert len(reqs) == 10
+    assert len(reqs) == 15
     for req in reqs:
         locked = Version(lock[req.name])
         patch = f"{locked.major}.{locked.minor}.{locked.micro + 1}"
