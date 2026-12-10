@@ -917,21 +917,6 @@ def _command(root: Path, backend: str) -> list:
     return cmd
 
 
-def _provisions_elsewhere(lib: Path, sl) -> Optional[Path]:
-    """The runtime folder ``setup-llama`` run from this interpreter installs into
-    (``localm_llama_runtime.LIB_DIR``) when it is not *lib*, else None. They differ
-    when the interpreter's ``localm_llama_runtime`` belongs to another tree, such
-    as a git worktree that shares the main checkout's venv. *sl* is the
-    ``localm.setup_llama`` module."""
-    try:
-        target = Path(sl._repo_runtime_lib())
-        if target.resolve() == Path(lib).resolve():
-            return None
-        return target
-    except OSError:
-        return None
-
-
 def finish_pending(*, root=None, runner: Optional[Callable] = None,
                    env: Optional[dict] = None, wait: float = RELEASE_WAIT_S,
                    say: Optional[Callable] = None) -> Optional[dict]:
@@ -956,9 +941,7 @@ def finish_pending(*, root=None, runner: Optional[Callable] = None,
       pending for the next start;
     - ``"kept"``: the re-provision did not produce the release's build for the
       same backend; the previous runtime is in place, it loads, and it stays in
-      use. Without a *runner*, nothing is run and the previous runtime is left
-      untouched when setup-llama would install into another folder than the
-      runtime folder of *root* (:func:`_provisions_elsewhere`). When the release's build does not work here (setup-llama says so, or
+      use. When the release's build does not work here (setup-llama says so, or
       installed another backend or build), that is recorded for
       :func:`kept_runtime` and later checks treat the kept build as current for
       this release, like a build the user pinned; otherwise (setup-llama failed
@@ -1006,18 +989,6 @@ def finish_pending(*, root=None, runner: Optional[Callable] = None,
         clear_pending()
         status.update(state="current", note=f"the {installed or backend} runtime was left as "
                                             "it is (it is current or was changed since)")
-        _write_status(status)
-        return status
-
-    elsewhere = None if runner is not None else _provisions_elsewhere(lib, sl)
-    if elsewhere is not None:
-        clear_pending()
-        previous = sl._provisioned_build(lib) or pending.get("from") or "build"
-        why = (f"setup-llama would install into {elsewhere}, not into this install's runtime "
-               f"folder {lib}: this process imports localm_llama_runtime from there")
-        status.update(state="kept", error=why, why=why,
-                      note=(f"kept the {backend} runtime {previous}: this release's {target} was "
-                            f"not installed, {why}. Nothing was changed."))
         _write_status(status)
         return status
 

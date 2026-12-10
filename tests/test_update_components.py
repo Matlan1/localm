@@ -291,6 +291,7 @@ def test_the_server_defers_the_components_to_its_restart(tmp_path, install, home
         defer=True)
     assert res["components"] is None
     assert uc.read_pending()["components"] == ["sdcpp"]
+    assert updater_runtime.read_pending() is None
     import localm.inference.http_server as hs
     monkeypatch.setattr(updater, "repo_root", lambda: install)
     fake = _fake_children(home)

@@ -28,6 +28,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localm.inference.http_server import create_app
+from tests._runtime_pkg import as_pip_install
 
 OWNER_KEY = "owner-admin-key-ws7-abc123"
 
@@ -494,9 +495,11 @@ def test_loader_is_silent_for_the_bundled_wheel_dir(tmp_path, caplog, monkeypatc
     from localm.inference.backends.llamacpp import _loader
     bundled = tmp_path / "wheel-lib"
     bundled.mkdir()
+    (bundled / _loader.lib_filename()).write_bytes(b"x")
     fake = types.ModuleType("localm_llama_runtime")
-    fake.lib_dir = lambda: str(bundled)          # type: ignore[attr-defined]
+    fake.LIB_DIR = bundled                       # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "localm_llama_runtime", fake)
+    as_pip_install(monkeypatch, tmp_path / "site-packages")
     monkeypatch.setattr(_loader, "_warned_foreign_binary_dir", False)
     with caplog.at_level("WARNING"):
         _loader._warn_if_not_bundled(bundled)

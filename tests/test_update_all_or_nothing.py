@@ -221,6 +221,7 @@ def test_the_restart_rollback_puts_every_part_back(install, home, monkeypatch):
     data, sig = _release_032()
     old_client_update(inst, data, runner=_deps_step(site), defer=True)
     assert _state(site)["localm"] == "0.3.2"
+    assert updater_runtime.read_pending() is None
     import localm.inference.http_server as hs
     monkeypatch.setattr(updater, "repo_root", lambda: inst)
     run = _children(home, site, sd_rc=1)
