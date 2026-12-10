@@ -26,6 +26,8 @@ from tests._net_config import set_config
 from tests._update_signing import envelope, keyset
 from localm.setup_llama import card_family
 
+pytestmark = pytest.mark.real_runtime_update
+
 _PRIV = Ed25519PrivateKey.generate()
 _RECOVERY = [Ed25519PrivateKey.generate() for _ in range(3)]
 

@@ -17,15 +17,22 @@ _LOG_TAIL_READ_BYTES = 2_000_000
 
 def _find_run_log(home=None, pid=None):
     """The Path to a run's OWN log, matched by the pid embedded in the log
-    filename (localm_<date>_<time>_<pid>.log), or None if none is found. With
+    filename (localm_<date>_<time>_<pid>.log), or None if none is found. For
+    this process's own pid (with no *home*), the file ``debuglog.log_file_path``
+    names comes first, whatever pid its name carries. With
     *pid* None, the newest log that is not this process's own.
     Shared by _recent_log_tail (below) and _classify_prior_death's raw-tail
     truncation check, so the two never disagree about WHICH file a crash's
     evidence comes from. Records this process has queued for its debug log
     file are written first (``debuglog.drain_debug_log``). Never raises."""
+    import os as _os
     from pathlib import Path as _P
-    from localm.debuglog import drain_debug_log
+    from localm.debuglog import drain_debug_log, log_file_path
     drain_debug_log()
+    if home is None and pid is not None and pid == _os.getpid():
+        own = log_file_path()
+        if own is not None and own.is_file():
+            return own
     if home is None:
         from localm.debuglog import logs_dir
         d = logs_dir()
@@ -47,6 +54,8 @@ def _find_run_log(home=None, pid=None):
 # FAILURES to collect and the third is a clean result, so a caller attaches one
 # of these reasons and the report SAYS which happened.
 _LOG_UNAVAILABLE_NO_FILE = "no log file was found for that run"
+_LOG_UNAVAILABLE_CONSOLE_ONLY = ("debug logging is on but this run writes no log file "
+                                 "(console only)")
 
 
 def _log_failure_reason(exc: BaseException) -> str:
@@ -84,6 +93,17 @@ def _log_failure_reason(exc: BaseException) -> str:
     return _br._scrub_secrets(reason)[:200]
 
 
+def _no_log_reason(home, pid) -> str:
+    """Why no log file was found for the run: it writes none (debug logging
+    names no file) when that run is this process, else no file matched."""
+    import os as _os
+    from localm.debuglog import debug_enabled, log_file_path
+    if (home is None and pid == _os.getpid() and debug_enabled()
+            and log_file_path() is None):
+        return _LOG_UNAVAILABLE_CONSOLE_ONLY
+    return _LOG_UNAVAILABLE_NO_FILE
+
+
 def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple:
     """``(digest, unavailable_reason)`` - the digest _recent_log_tail returns,
     plus WHY it is empty when it is empty.
@@ -94,7 +114,7 @@ def _recent_log_tail_result(home=None, pid=None, max_chars: int = 6000) -> tuple
     try:
         chosen = _find_run_log(home, pid)
         if chosen is None:
-            return "", _LOG_UNAVAILABLE_NO_FILE
+            return "", _no_log_reason(home, pid)
         raw = chosen.read_text(encoding="utf-8", errors="replace")
         from localm._log_digest import build_digest, latest_header_epoch
         truncated = len(raw) > _br._LOG_TAIL_READ_BYTES
@@ -139,12 +159,13 @@ def _recent_log_tail(home=None, pid=None, max_chars: int = 6000) -> str:
 _HANG_TRACE_MAX_AGE_S = 24 * 3600
 
 
-def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
+def _recent_hang_traces_result(home=None, max_chars: int = 8000, *, pid=None) -> tuple:
     """The event-loop hang trace captured by the run being reported
     (``<logs>/hang_<date>_<pid>.log``), if the always-on stall watchdog captured
     one - every thread's stack at the moment the server froze, which is exactly
-    what diagnoses an intermittent "it hung" report. Kept HEAD-first (the first
-    snapshot names where the loop first stuck). Frame lines are shortened by
+    what diagnoses an intermittent "it hung" report. A trace longer than
+    *max_chars* keeps its first two thirds (where the loop first stuck) and its
+    last third (the evidence block). Frame lines are shortened by
     pathscrub.compact_stack_text, then home paths are scrubbed. Empty when
     that run captured no freeze. Never raises.
 
@@ -156,7 +177,7 @@ def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
         build, VRAM pressure) writes a trace, and nothing ever prunes them. With
         no filter, an ordinary report about something else entirely ("the model
         gave a wrong answer") would attach whatever freeze happened to be
-        newest, rendered under "## Server hang trace" asserting "the server
+        newest, rendered under "## Server stall" asserting "the server
         froze".
       * A pid alone is not an identity (pids get reused), so an ancient trace
         carrying this run's pid would still slip through; the age bound stops it.
@@ -164,7 +185,12 @@ def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
         instance is not this report's problem; the pid match stops that.
 
     A caller that cannot name the run (no pid) gets nothing rather than a
-    guess."""
+    guess.
+
+    Returns ``(trace, unavailable)``: *unavailable* is "" unless the trace
+    could not be read or scrubbed, then a reason naming the error type only,
+    and *trace* is "" (a trace is never returned unscrubbed). Never raises.
+    ``_recent_hang_traces`` returns the trace alone."""
     try:
         import time as _time
         from pathlib import Path as _P
@@ -174,23 +200,32 @@ def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
         else:
             d = _P(home) / "logs"
         if not d.is_dir() or pid is None:
-            return ""
+            return "", ""
         cutoff = _time.time() - _HANG_TRACE_MAX_AGE_S
         traces = sorted(
             (p for p in d.glob(f"hang_*_{pid}.log") if p.stat().st_mtime >= cutoff),
             key=lambda p: p.stat().st_mtime, reverse=True)
         if not traces:
-            return ""
+            return "", ""
         text = traces[0].read_text(encoding="utf-8", errors="replace").strip()
         if not text:
-            return ""
+            return "", ""
         scrubbed = _br._scrub_secrets(compact_stack_text(text))
         if len(scrubbed) > max_chars:
-            scrubbed = scrubbed[:max_chars] + \
-                "\n... (trace truncated - full stacks in the hang_*.log file)"
-        return scrubbed
-    except Exception:
-        return ""
+            head = max_chars * 2 // 3
+            scrubbed = (scrubbed[:head]
+                        + "\n... (trace truncated - full stacks in the hang_*.log file) ...\n"
+                        + scrubbed[-(max_chars - head):])
+        return scrubbed, ""
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("bugreport: the hang trace could not be read or scrubbed", exc_info=True)
+        return "", f"the hang trace could not be read or scrubbed ({type(e).__name__})"
+
+
+def _recent_hang_traces(home=None, max_chars: int = 8000, *, pid=None) -> str:
+    """The trace of ``_recent_hang_traces_result`` alone."""
+    return _recent_hang_traces_result(home, max_chars, pid=pid)[0]
 
 
 def live_server_hang_trace(home=None) -> str:

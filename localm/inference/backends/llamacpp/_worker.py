@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional, cast
 
 from localm.inference.backends.base import PerThread
 
+from ._budget_drop import BudgetDropTracker
 from ._sizing import VramSizingMixin
 
 
@@ -518,7 +519,6 @@ class GgufWorker(VramSizingMixin):
         if sys.platform != "win32" or not self.effective_gpu_layers or self._llm is None:
             return
         from localm.gpu_usage import BudgetWatch
-        from localm.inference.backends.llamacpp._budget_drop import BudgetDropTracker
         from localm.inference.backends.llamacpp.llama import LlamaCpp
         self._budget_tracker = BudgetDropTracker(LlamaCpp._KV_SPILL_BYTES)
         self._budget_ctx = None

@@ -14,8 +14,9 @@ from click.testing import CliRunner
 
 from localm.cli import _GracefulGroup
 from localm.inference.backends.base import (
-    AdapterLoadError, ModelFileDamagedError, ModelFileUnreadableError, ModelRefusedError,
-    PretokenizerUnusableModelError, UnsupportedModelRoleError)
+    AdapterLoadError, ModelFileDamagedError, ModelFileNeedsReconversionError,
+    ModelFileUnreadableError, ModelRefusedError, PretokenizerUnusableModelError,
+    UnsupportedModelRoleError)
 from localm.inference.backends.gguf import (GgufBackend, _damaged_file_reason,
                                             _unopenable_file_reason)
 
@@ -40,7 +41,7 @@ _ALIGNMENT_FAILURE = (
 
 @pytest.mark.parametrize("exc_type", [
     UnsupportedModelRoleError, AdapterLoadError, PretokenizerUnusableModelError,
-    ModelFileDamagedError])
+    ModelFileDamagedError, ModelFileNeedsReconversionError])
 def test_every_typed_load_refusal_is_a_model_refusal(exc_type):
     assert issubclass(exc_type, ModelRefusedError)
     assert issubclass(exc_type, RuntimeError)
@@ -211,3 +212,77 @@ def test_list_names_a_safetensors_file_by_its_format(tmp_path, monkeypatch):
             for name in entries if name in line}
     assert "safetensors" in rows["my-vae"] and "gguf" not in rows["my-vae"]
     assert "gguf" in rows["my-chat"]
+
+
+_NO_SCALE_FAILURE = (
+    "Failed to load model: {path}\n"
+    "llama_model_load: error loading model: tensor 'blk.0.ssm_beta.weight' of type "
+    "nvfp4 requires a weight scale, but 'blk.0.ssm_beta.scale' is missing; "
+    "re-convert the model\n"
+    "llama_model_load_from_file_impl: failed to load model")
+
+
+def test_a_gguf_without_weight_scales_is_refused_as_needing_reconversion(
+        tmp_path, monkeypatch):
+    backend = _backend_failing_with(
+        tmp_path, monkeypatch, _NO_SCALE_FAILURE.format(path="bad-model.gguf"))
+    with pytest.raises(ModelFileNeedsReconversionError) as caught:
+        backend.load()
+    text = str(caught.value)
+    assert text.startswith("bad-model.gguf cannot be loaded by ")
+    assert "nvfp4 tensor blk.0.ssm_beta.weight" in text
+    assert "weight scale" in text and "re-converted" in text
+    assert "setup-llama" not in text and "damaged" not in text
+    assert "Provision" not in text
+
+
+def test_a_tensor_type_that_takes_no_scale_is_refused_the_same_way(tmp_path, monkeypatch):
+    backend = _backend_failing_with(
+        tmp_path, monkeypatch,
+        "Failed to load model: bad-model.gguf\n"
+        "llama_model_load: error loading model: tensor 'token_embd.weight' takes no "
+        "weight scale, so type nvfp4 is not supported; re-convert the model")
+    with pytest.raises(ModelFileNeedsReconversionError) as caught:
+        backend.load()
+    text = str(caught.value)
+    assert "tensor token_embd.weight is stored as nvfp4" in text
+    assert "without the weight scale" not in text
+
+
+def test_a_gguf_without_weight_scales_prints_as_a_refusal(tmp_path, monkeypatch):
+    monkeypatch.setattr("localm.config.home_dir", lambda: tmp_path)
+    monkeypatch.setenv("LOCALM_KEEP_DIAGNOSTICS", "1")
+    res = CliRunner().invoke(
+        _group(ModelFileNeedsReconversionError("m.gguf cannot be loaded")), ["load"])
+    assert res.exit_code == 1
+    assert "m.gguf cannot be loaded" in res.output
+    assert "Sorry -" not in res.output
+    assert not (tmp_path / "bug-reports").exists()
+
+
+def test_an_error_that_is_not_about_weight_scales_is_not_taken_for_one(
+        tmp_path, monkeypatch):
+    backend = _backend_failing_with(
+        tmp_path, monkeypatch,
+        "Failed to load model: bad-model.gguf\n"
+        "llama_model_load: error loading model: tensor 'blk.0.attn_q.weight' has "
+        "wrong shape")
+    with pytest.raises(RuntimeError) as caught:
+        backend.load()
+    assert not isinstance(caught.value, ModelRefusedError)
+
+
+@pytest.mark.parametrize("source,build,expected", [
+    ("LLAMA_CPP_LIB", "b1", "the llama.cpp library LLAMA_CPP_LIB names"),
+    ("binary_dir", "b1", "the llama.cpp runtime the binary_dir setting names"),
+    ("provisioned", "b13029", "llama.cpp b13029"),
+    ("provisioned", None, "the llama.cpp runtime"),
+    (None, "b1", "the llama.cpp runtime"),
+])
+def test_the_refusal_names_the_runtime_that_loaded_the_file(
+        monkeypatch, source, build, expected):
+    from localm.inference.backends.gguf import _runtime_label
+    from localm.setup_llama import runtime_dir
+    monkeypatch.setattr(runtime_dir, "runtime_in_use", lambda: {"source": source})
+    monkeypatch.setattr(runtime_dir, "installed_build", lambda: build)
+    assert _runtime_label() == expected

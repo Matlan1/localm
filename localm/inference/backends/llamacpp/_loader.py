@@ -104,8 +104,8 @@ def _candidate_dirs() -> list[Path]:
     # localm-llama-runtime wheel (populated by `localm setup-llama`).
     global _last_broken_runtime_warning, _last_warned_broken_runtime
     try:
-        import localm_llama_runtime
-        d = localm_llama_runtime.lib_dir()
+        from localm import runtime_location
+        d = runtime_location.provisioned_lib_dir()
         if d:
             dirs.append(Path(d))
         _last_broken_runtime_warning = None    # this resolution was clean
@@ -573,8 +573,8 @@ def _warn_if_not_bundled(binary_dir: Path) -> None:
     if _warned_foreign_binary_dir:
         return
     try:
-        import localm_llama_runtime
-        bundled = localm_llama_runtime.lib_dir()
+        from localm import runtime_location
+        bundled = runtime_location.provisioned_lib_dir()
         # Compared WITHOUT Path.resolve(): normcase + abspath is pure string
         # work and makes no filesystem syscall on a config-supplied directory.
         # A symlinked-but-equivalent directory therefore compares UNEQUAL and
@@ -619,8 +619,8 @@ def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     (``update_mechanism.steps``). Raises RuntimeError while its files are incomplete."""
     found = runtime_binary_dir()
     try:
-        import localm_llama_runtime
-        bundled = Path(os.path.realpath(localm_llama_runtime.LIB_DIR))
+        from localm import runtime_location
+        bundled = Path(os.path.realpath(runtime_location.runtime_lib_dir()))
     except (ImportError, AttributeError, TypeError):
         return found
     if Path(os.path.realpath(found)) != bundled if found else explicit:

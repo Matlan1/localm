@@ -233,6 +233,13 @@ class ModelFileUnreadableError(ModelRefusedError):
     The message names the file and the operating system's reason."""
 
 
+class ModelFileNeedsReconversionError(ModelRefusedError):
+    """Raised by a load when llama.cpp refused a tensor of the model file for its
+    weight scale (a quantised tensor stored without the scale this runtime
+    requires, or in a type that cannot take one). Only a re-converted file
+    loads. The message names the file and the tensor."""
+
+
 class PretokenizerUnusableModelError(ModelRefusedError):
     """Raised by a load when the model declares a pre-tokenizer whose safe
     input bound falls inside ordinary prose, so the model could not hold a
