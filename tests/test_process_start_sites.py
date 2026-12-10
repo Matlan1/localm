@@ -51,7 +51,7 @@ LOCALM_ELSEWHERE = {
     "localm/inference/http_server.py:_execv_restart:execve": "python -m localm gui, same process",
     "localm/update_mechanism/steps_update.py:run_child:Popen":
         "python -m localm, waited for; or python -c import torch, waited for",
-    "localm/update_mechanism/applier.py:Applier._relaunch:Popen":
+    "localm/update_mechanism/applier.py:Applier._launch:Popen":
         "the command line of the server, python -m localm",
     "localm/setup_llama/repair.py:_run:Popen": "python -m localm setup-llama, waited for",
     "scripts/crash_recovery_watchdog.py:relaunch:Popen": "python -m localm gui",
@@ -99,10 +99,11 @@ RECORDED = "localm/procs.py:start:Popen"
 STARTED = {
     "launcher.pyw": 1,
     "localm/media/comfy_client.py": 1,
-    "localm/media/koboldcpp/_proc.py": 3,
+    "localm/media/koboldcpp/_proc.py": 4,
     "localm/media/koboldcpp/runtime.py": 1,
     "localm/plugins/coder/background.py": 1,
     "localm/plugins/coder/mcp.py": 1,
+    "localm/plugins/coder/pycheck.py": 1,
     "localm/portmux.py": 1,
     "localm/updater_handoff.py": 1,
     "localm/updater_old_clients.py": 1,
@@ -267,7 +268,7 @@ def test_a_localm_child_is_started_as_localm():
             continue
         text = ast.unparse(fn if what != "Popen" or "." not in where
                            else _function(path, where.rsplit(".", 1)[0]))
-        assert "'-m', 'localm" in text, key
+        assert "'-m', 'localm" in text or "selfcmd.argv(" in text, key
 
 
 def test_a_program_of_the_user_is_opened_as_one():

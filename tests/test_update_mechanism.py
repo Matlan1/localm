@@ -199,6 +199,32 @@ def test_a_folder_with_a_user_file_in_the_place_of_a_new_file_is_refused(root):
 
 # ------------------------------------------------------------- killed anywhere
 
+def test_drivers_started_together_each_update_their_own_install(run_dir, tmp_path, monkeypatch):
+    """The second of two drivers for installs in one folder starts after the job of the
+    first is written and before the first reads it: each still updates its own."""
+    first, second = (um.install(tmp_path / name) for name in ("first", "second"))
+    jobs = [job_for(first), job_for(second)]
+    real = um.run
+    ended = []
+
+    def second_in_between(argv, **kw):
+        monkeypatch.setattr(um, "run", real)
+        ended.append(um.drive(run_dir, jobs[1], -1))
+        ended.append(real(argv, **kw))
+        return ended[-1]
+    monkeypatch.setattr(um, "run", second_in_between)
+    um.drive(run_dir, jobs[0], -1)
+    assert [e.returncode for e in ended] == [0, 0], [e.stderr for e in ended]
+    new = um.new_tree(tmp_path / "fresh")
+    assert um.tree(first) == new and um.tree(second) == new
+
+
+def test_a_driver_that_fails_before_its_point_is_not_taken_for_killed(run_dir, root):
+    with job.Lock(root), pytest.raises(AssertionError, match="Busy"):
+        um.drive(run_dir, job_for(root), 1)
+    assert um.phase(root) is None
+
+
 def test_a_kill_at_every_operation_leaves_the_old_or_the_new_version(run_dir, tmp_path):
     """Every rename, replace, flush, folder and delete of a whole update, phase
     writes included."""

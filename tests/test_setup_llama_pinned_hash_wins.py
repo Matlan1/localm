@@ -120,7 +120,7 @@ def test_linux_cudart_resolver_refuses_a_disagreeing_digest(machine):
 
 def test_amd_rocm_resolver_refuses_a_disagreeing_digest(machine, monkeypatch):
     monkeypatch.setattr(sl.assets.sys, "platform", "win32")
-    monkeypatch.setattr(hwdetect, "amd_gfx_family", lambda names: "gfx103X")
+    monkeypatch.setattr(hwdetect, "amd_family", lambda det=None: "gfx103x")
     monkeypatch.setattr(hwdetect, "detect", lambda: hwdetect.Detection(vendors=["amd"], gpu_names="rx 6900"))
     name = f"llama-{sl._ROCM_TAG}-windows-rocm-gfx103X-x64.zip"
     assert name in sl._PINNED_FALLBACK_SHA256

@@ -883,6 +883,24 @@ def _process(ctx, batch: LlamaBatch, encode: bool) -> Optional[int]:
 #  Inference
 # ---------------------------------------------------------------------------
 
+# ``ggml_abort_callback``: called with its user data while a graph computes on
+# the CPU backend; returning True stops the computation.
+LLAMA_ABORT_CALLBACK = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_void_p)
+
+
+def llama_set_abort_callback(ctx: ctypes.c_void_p, callback) -> bool:
+    """Install *callback* (a :data:`LLAMA_ABORT_CALLBACK`, or None to remove
+    it) as *ctx*'s abort callback. A ``llama_decode`` it stops returns 2.
+    False when the runtime does not export ``llama_set_abort_callback``."""
+    if not hasattr(load_lib(), "llama_set_abort_callback"):
+        return False
+    if callback is None:
+        callback = LLAMA_ABORT_CALLBACK()
+    _bind("llama_set_abort_callback", None, LlamaContext, LLAMA_ABORT_CALLBACK,
+          ctypes.c_void_p)(ctx, callback, None)
+    return True
+
+
 def llama_decode(ctx: ctypes.c_void_p, batch: LlamaBatch) -> int:
     """
     Run the model on *batch*.  Returns 0 on success, 1 if no KV slot available,
@@ -1067,6 +1085,33 @@ def llama_sampler_sample(sampler: ctypes.c_void_p, ctx: ctypes.c_void_p, idx: in
 
 def llama_sampler_accept(sampler: ctypes.c_void_p, token: int) -> None:
     _bind("llama_sampler_accept", None, LlamaSampler, llama_token)(sampler, token)
+
+
+_REJECTION_SAMPLING_SYMBOLS = ("llama_sampler_apply", "llama_sampler_clone",
+                               "llama_sampler_chain_remove")
+
+
+def has_rejection_sampling() -> bool:
+    """True when this llama.dll exports every call a grammar sampler kept
+    outside its chain needs (``llama.py``'s ``_GrammarSampler``). False on a
+    build without them."""
+    lib = load_lib()
+    return all(hasattr(lib, fn) for fn in _REJECTION_SAMPLING_SYMBOLS)
+
+
+def llama_sampler_clone(sampler: ctypes.c_void_p) -> ctypes.c_void_p:
+    """A new sampler with *sampler*'s parameters and state (a chain clones each
+    of its samplers). The caller owns and frees it. Only call after
+    has_rejection_sampling()."""
+    return _bind("llama_sampler_clone", LlamaSampler, LlamaSampler)(sampler)
+
+
+def llama_sampler_chain_remove(chain: ctypes.c_void_p, i: int) -> ctypes.c_void_p:
+    """Detach and return the *i*-th sampler of *chain* (NULL for an index out of
+    range). The chain no longer owns it, so freeing the chain leaves it alive.
+    Only call after has_rejection_sampling()."""
+    return _bind("llama_sampler_chain_remove", LlamaSampler, LlamaSampler,
+                 ctypes.c_int32)(chain, i)
 
 
 def llama_sampler_apply(sampler: ctypes.c_void_p, cur_p) -> None:
@@ -1412,7 +1457,7 @@ def llama_kv_cache_seq_rm(
 # Derived mechanically from upstream at MTP_ARCH_SOURCE_TAG, which must track
 # localm.setup_llama._PINNED_TAG. scripts/check_mtp_arch_allowlist.py is the gate
 # that fails when the two drift apart, and can re-derive this set from upstream.
-MTP_ARCH_SOURCE_TAG = "b12676"
+MTP_ARCH_SOURCE_TAG = "b12939"
 
 MTP_GRAPH_ARCHITECTURES = frozenset({
     "bailingmoe3",

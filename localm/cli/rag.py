@@ -110,6 +110,82 @@ def _note_vector_gap(console, name, *, had_vectors, embedded, result):
         f"chunks. Close the gap with 'localm rag repair {escape(name)} --embed'.[/yellow]")
 
 
+def _progress_printer(console):
+    """An ``on_progress`` sink that prints each non-empty line dimmed and
+    ignores the structured keywords."""
+    from rich.markup import escape
+
+    def _say(text, **_):
+        if text:
+            console.print(f"  [dim]{escape(text)}[/dim]")
+    return _say
+
+
+def _report_not_indexed(console, result):
+    """Say how many files and runtime folders were skipped, by reason."""
+    from rich.markup import escape
+    from localm.rag.store import not_indexed_summary
+    lines = not_indexed_summary(result.get("not_indexed") or [])
+    if not lines:
+        return
+    n = len(result["not_indexed"])
+    console.print(f"[dim]{n} skipped (nothing to index):[/dim]")
+    for line in lines:
+        console.print(f"  [dim]{escape(line)}[/dim]")
+
+
+def _transcribe_audio(data: bytes, filename: str) -> str:
+    """The Whisper transcript of audio *data* (``localm.voice``). Raises
+    ``NoTextToIndex`` with ``AUDIO_NO_SPEECH_MODEL_REASON`` when faster-whisper
+    is not installed, with ``AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON`` when the
+    network mode keeps the Whisper model from being downloaded, and
+    ``VoiceError`` for any other failure."""
+    from localm.rag.extract import (AUDIO_NO_SPEECH_MODEL_REASON,
+                                    AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON, NoTextToIndex)
+    from localm.voice import VoiceError, transcribe_detailed
+    try:
+        return str(transcribe_detailed(data).get("text") or "")
+    except VoiceError as e:
+        code = getattr(e, "code", "")
+        if code == "needs-faster-whisper":
+            raise NoTextToIndex(f"{filename} was not transcribed: {e}",
+                                AUDIO_NO_SPEECH_MODEL_REASON) from e
+        if code == "download-blocked":
+            raise NoTextToIndex(f"{filename} was not transcribed: {e}",
+                                AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON) from e
+        raise
+
+
+def _audio_transcriber():
+    """``_transcribe_audio`` when faster-whisper is installed, else None, so audio
+    files are skipped by name without being read."""
+    import importlib.util
+    return _transcribe_audio if importlib.util.find_spec("faster_whisper") is not None else None
+
+
+def _report_named_not_added(console, paths, result) -> bool:
+    """Print each file named in *paths* that *result* left out as having no text
+    to index, with its reason. Returns whether there was one."""
+    import os
+    from rich.markup import escape
+
+    from ..pathsafe import resolve_keeping_mapped_drive
+    named = {}
+    for p in paths:
+        path = Path(p).expanduser()
+        try:
+            if path.is_file():
+                named[os.path.normcase(str(resolve_keeping_mapped_drive(path)))] = p
+        except OSError:
+            continue
+    left_out = [(named[os.path.normcase(item["path"])], item.get("reason") or "")
+                for item in result.get("not_indexed") or []
+                if os.path.normcase(str(item.get("path", ""))) in named]
+    for p, reason in left_out:
+        console.print(f"[yellow]not added:[/yellow] {escape(str(p))}: {escape(reason)}")
+    return bool(left_out)
+
+
 def _report_not_found(console, name, result):
     """Say which named paths no longer exist, and what to do about the
     documents indexed from them."""
@@ -244,23 +320,14 @@ def rag_add(collection, paths, force, embed, url, yes):
             console, coll, collection, embed=embed, yes=yes,
             doing="Re-indexing with --force", doing_short="Re-indexing")
     embed_fn = _cli_rag_embed_fn(url) if embed else None
-    # The configured embedding model's name, so a fresh collection ends up with
-    # embedding_model() on record. None (never embedded) is fine: the store only
-    # records the name the first time embedding actually succeeds.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     created_here = not coll.exists()
     with _refuse_if_locked(console), _refuse_bad_path(console):
         coll.create()             # a write too: takes the same lock
         try:
             result = coll.add_paths(
-                list(paths), force=force, embed_fn=embed_fn, model_name=model_name,
-                allow_vector_loss=allow_loss,
-                on_progress=lambda t, **_: console.print(f"  [dim]{escape(t)}[/dim]"))
+                list(paths), force=force, embed_fn=embed_fn,
+                allow_vector_loss=allow_loss, transcribe_audio_fn=_audio_transcriber(),
+                on_progress=_progress_printer(console))
         except ValueError:
             if created_here:
                 _discard_if_empty(console, collection)
@@ -268,11 +335,15 @@ def rag_add(collection, paths, force, embed, url, yes):
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}'")
+    _report_not_indexed(console, result)
+    named_left_out = _report_named_not_added(console, paths, result)
     _report_not_found(console, collection, result)
     if not force:
         _note_vector_gap(console, collection, had_vectors=had_vectors,
                          embedded=embed, result=result)
     _report_add_paths_result(result)
+    if named_left_out:
+        sys.exit(1)
 
 
 
@@ -368,21 +439,15 @@ def rag_repair(collection, embed, url, yes):
         console, coll, collection, embed=embed, yes=yes,
         doing="Repairing", doing_short="Repairing")
     embed_fn = _cli_rag_embed_fn(url) if embed else None
-    # See `rag add`: record the model this repair actually re-embeds with.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.add_paths(
-            paths, force=True, embed_fn=embed_fn, model_name=model_name,
-            allow_vector_loss=allow_loss,
-            on_progress=lambda t, **_: console.print(f"  [dim]{escape(t)}[/dim]"))
+            paths, force=True, embed_fn=embed_fn,
+            allow_vector_loss=allow_loss, transcribe_audio_fn=_audio_transcriber(),
+            on_progress=_progress_printer(console))
     console.print(f"[green]repaired: {result['updated']} re-indexed, "
                   f"{result['added']} added[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}'")
+    _report_not_indexed(console, result)
     _report_not_found(console, collection, result)
     _report_add_paths_result(result)
 
@@ -440,13 +505,6 @@ def rag_resync(collection, embed, url, prune_missing):
             f"Index a folder (localm rag add {escape(collection)} <folder>) to have new "
             f"files in it picked up.[/yellow]")
     embed_fn = _cli_rag_embed_fn(url) if embed else None
-    # See `rag add`: record the model any newly-embedded document used.
-    model_name = None
-    if embed:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     # policy=None, like `rag add` from the CLI: a local operator stays
     # unconfined (the credential-dir hard floor still applies inside
     # confine_index_path). The SCHEDULED job path passes indexing_policy()
@@ -454,8 +512,8 @@ def rag_resync(collection, embed, url, prune_missing):
     with _refuse_if_locked(console), _refuse_bad_path(console):
         result = coll.resync(
             embed_fn=embed_fn, policy=None, prune_missing=prune_missing,
-            model_name=model_name,
-            on_progress=lambda t, **_: console.print(f"  [dim]{escape(t)}[/dim]"))
+            transcribe_audio_fn=_audio_transcriber(),
+            on_progress=_progress_printer(console))
     console.print(f"[green]{result['added']} added, {result['updated']} updated, "
                   f"{result['skipped']} unchanged[/green] - "
                   f"{count_noun(result['chunks'], 'chunk')} in '{escape(collection)}' over "
@@ -463,6 +521,7 @@ def rag_resync(collection, embed, url, prune_missing):
     if result["restored"]:
         console.print(f"[green]{len(result['restored'])} previously missing "
                       f"document(s) are back.[/green]")
+    _report_not_indexed(console, result)
     still_gone = sorted(set(result["missing"])
                         | set(result.get("still_missing") or ()))
     if still_gone:
@@ -539,7 +598,7 @@ def rag_reembed(collection, url, yes):
 
     with _refuse_if_locked(console):
         try:
-            res = coll.reembed(embed_fn=_cli_rag_embed_fn(url), model_name=model,
+            res = coll.reembed(embed_fn=_cli_rag_embed_fn(url),
                                on_progress=lambda m, **_: console.print(f"[dim]{escape(m)}[/dim]"))
         except Exception as e:
             # reembed only swaps the new index in after the whole set is
@@ -549,7 +608,7 @@ def rag_reembed(collection, url, yes):
             raise SystemExit(1) from e
     console.print(
         f"[green]Done.[/green] {count_noun(res['chunks'], 'chunk')} re-embedded at "
-        f"{res['dim']} dimensions with {escape(model)}.")
+        f"{res['dim']} dimensions with {escape(str(res['model']))}.")
 
 
 def _cli_rag_embed_fn(url):
@@ -587,7 +646,6 @@ def _cli_rag_embed_fn(url):
     _emb_model = str(_lc().get("embedding_model") or DEFAULT_EMBEDDING_MODEL).strip() or "localm"
 
     def _embed(texts: list) -> list:
-        import requests
         from localm import tls as _tls
         from localm.auth import get_api_key
         headers = {}
@@ -596,12 +654,16 @@ def _cli_rag_embed_fn(url):
         key = get_api_key()
         if key:
             headers["Authorization"] = f"Bearer {key}"
-        r = requests.post(embeddings_url, json={"input": texts, "model": _emb_model},
-                          headers=headers, timeout=120,
-                          verify=_tls.requests_verify(embeddings_url))
+        from localm.http_ssl import send
+        r = send("POST", embeddings_url, json={"input": texts, "model": _emb_model},
+                 headers=headers, timeout=120,
+                 verify=_tls.requests_verify(embeddings_url))
         r.raise_for_status()
         from localm.jsonreply import response_json
-        return [d["embedding"] for d in response_json(r)["data"]]
+        from localm.inference.embedder import EmbeddedVectors
+        body = response_json(r)
+        return EmbeddedVectors([d["embedding"] for d in body["data"]],
+                               model=body.get("model") or None)
     return _embed
 
 

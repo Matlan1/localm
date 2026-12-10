@@ -690,9 +690,9 @@ def _rag_embed_fn():
     Runs on the runner's worker thread, never the event loop: resolving the
     embedder can trigger a VRAM swap, which must not block the loop."""
     try:
-        from localm.inference.embedder import get_embedder
+        from localm.inference.embedder import embed_with, get_embedder
         emb = get_embedder()
-        return emb.embed if emb is not None else None
+        return (lambda texts: embed_with(emb, texts)) if emb is not None else None
     except Exception as e:
         from localm.inference.load_lease import LoadBusyError
         if isinstance(e, LoadBusyError):
@@ -753,14 +753,6 @@ def _run_rag(job: Job) -> str:
 
     had_vectors = bool(coll.stats().get("has_vectors"))
     embed_fn = _rag_embed_fn()
-    # The same configured-name lookup the CLI's `rag add`/`rag resync` use, so a
-    # scheduled re-sync that embeds also leaves the model on record.
-    model_name = None
-    if embed_fn is not None:
-        from localm.config import load_config
-        from localm.inference.embedder import DEFAULT_EMBEDDING_MODEL
-        model_name = str(load_config().get("embedding_model")
-                          or DEFAULT_EMBEDDING_MODEL).strip()
     lines: list = []
 
     def _progress(t, **_) -> None:
@@ -770,7 +762,6 @@ def _run_rag(job: Job) -> str:
     try:
         result = coll.resync(embed_fn=embed_fn,
                              policy=indexing_policy(key_roots=key_roots),
-                             model_name=model_name,
                              on_progress=_progress)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
@@ -827,6 +818,11 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     for r in result["unavailable_roots"] + result["blocked_roots"]:
         out.append(f"skipped folder {r['root']}: {r['reason']} "
                    f"(nothing under it was indexed or flagged)")
+    not_indexed = result.get("not_indexed") or []
+    if not_indexed:
+        from localm.rag._store.types import not_indexed_summary
+        out.append(f"{len(not_indexed)} skipped (nothing to index):")
+        out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
     if result["failed"]:
         out.append(f"{len(result['failed'])} file(s) failed:")
         out.extend(f"  {f['path']}: {f['error']}" for f in result["failed"][:10])
@@ -1113,6 +1109,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
     )
     from localm.plugins.coder.runner import unattended_network_setting
     agent.unattended_network = unattended_network_setting()
+    # A scheduled run has nobody to ask about its background jobs.
+    agent.job_questions = False
+    ended = False
     live = _current_live_run()
     if live is not None:
         live.agent = agent
@@ -1145,6 +1144,12 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if notes:
             joined = "\n\n".join(notes)
             out = f"{joined}\n\n{out}" if out else joined
+        from localm.plugins.coder.runner import end_background_jobs
+        ended = True
+        job_lines = end_background_jobs(agent)
+        if job_lines:
+            text = "\n".join(f"[background job] {line}" for line in job_lines)
+            out = f"{out}\n\n{text}" if out else text
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
         if denied or getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
@@ -1152,6 +1157,9 @@ def _run_coder(job: Job, *, engine=None) -> str:
                 part for part in (out, describe_denied(denied)) if part))
         return out
     finally:
+        if not ended:
+            from localm.plugins.coder.runner import end_background_jobs
+            end_background_jobs(agent)
         close = getattr(agent, "close", None)
         if callable(close):
             try:

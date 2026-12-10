@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-import difflib
 import re
 import threading
 import time
@@ -45,6 +44,8 @@ _offer_session_allow: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "coder_offer_session_allow", default=False)
 _exact_approval: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "coder_exact_approval", default=False)
+_exact_reason: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "coder_exact_reason", default=None)
 
 
 def consume_confirm_always() -> bool:
@@ -575,12 +576,8 @@ def print_diff_preview(
     from_label = f"a/{path_label}" if path_label else "a/current"
     to_label   = f"b/{path_label}" if path_label else "b/proposed"
 
-    diff_lines = list(difflib.unified_diff(
-        old_text.splitlines(keepends=True),
-        new_text.splitlines(keepends=True),
-        fromfile=from_label,
-        tofile=to_label,
-    ))
+    from .diffutil import unified_diff_lines
+    diff_lines = unified_diff_lines(old_text, new_text, from_label, to_label)
 
     if not diff_lines:
         _last_diff_preview = None
@@ -650,20 +647,30 @@ def offering_session_allow(offer: bool):
 
 
 @contextlib.contextmanager
-def requiring_exact_approval(required: bool):
+def requiring_exact_approval(required: bool, reason: str | None = None):
     """Within the block, an approval with *required* true covers only the call
     being asked about: a confirm handler must not answer it from, or add it
-    to, an allow-list kept by tool name. See exact_approval_required."""
+    to, an allow-list kept by tool name. See exact_approval_required. *reason*
+    says what this exact call does, for a handler to show the person
+    (exact_approval_reason)."""
     token = _exact_approval.set(bool(required))
+    reason_token = _exact_reason.set(reason if required else None)
     try:
         yield
     finally:
+        _exact_reason.reset(reason_token)
         _exact_approval.reset(token)
 
 
 def exact_approval_required() -> bool:
     """True inside a ``requiring_exact_approval(True)`` block."""
     return _exact_approval.get()
+
+
+def exact_approval_reason() -> str | None:
+    """The *reason* of the ``requiring_exact_approval(True, reason)`` block
+    this runs in, or None."""
+    return _exact_reason.get()
 
 
 def _answer_hint(full: bool = False) -> str:
@@ -776,6 +783,8 @@ HELP_TEXT = """\
   [bold]/changes[/bold]              list every file this session has changed
   [bold]/diff \\[path][/bold]          cumulative diff of session changes (all or one file)
   [bold]/bg[/bold]                   list this session's background shell jobs and sub-agents
+  [bold]/bg stop|keep|unkeep <id>[/bold]  stop a background shell job, keep it until
+                        localm stops, or let it stop with its run
   [bold]/undo[/bold]                 revert the last file write or edit
   [bold]/sessions[/bold]             list this project's saved (interrupted) sessions
   [bold]/resume \\[id][/bold]          resume the most recent interrupted session, or a

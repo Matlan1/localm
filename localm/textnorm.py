@@ -10,8 +10,8 @@ not content.
 
 Thinking-channel markers are not dropped but normalised to canonical
 ``<think> ... </think>`` so every frontend handles reasoning one way, a harmony
-function call (``to=functions.NAME``) becomes a canonical ``<tool_call>`` block,
-and the rest are removed. This lives in one place and is applied once at the engine boundary
+function call (``to=functions.NAME``) and each call of a Kimi tool-call section
+become a canonical ``<tool_call>`` block, and the rest are removed. This lives in one place and is applied once at the engine boundary
 (:meth:`localm.inference.engine.Engine.chat_stream`) so every backend - GGUF, HF,
 or any future one - inherits it instead of each re-implementing (or forgetting)
 it. The functions are idempotent: a second pass over already-scrubbed text is a
@@ -57,7 +57,72 @@ _HARMONY_CALL_NAME_RE = re.compile(r"to=(functions\.)?([A-Za-z0-9_.-]{1,64})")
 _HARMONY_BUILTIN_RE = re.compile(r"python|(?:browser|container)\.[A-Za-z0-9_.-]*")
 # Markers that end an open harmony call message.
 _HARMONY_BOUNDARY_RE = re.compile(r"<\|(?:call|end|return|start)\|>|<\|?\s{0,4}channel")
+# Markers that end a harmony message; a <|start|> after one starts the next.
+_HARMONY_END_RE = re.compile(r"<\|(?:call|end|return)\|>")
+# The special markers of a header written inside a message, removed when that
+# header is kept as text.
+_HARMONY_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,16}\|>")
 _CALL_CLOSE = "}\n</tool_call>"
+# The harmony markers whose text ends a message or switches its channel.
+HARMONY_RESERVED_MARKERS = ("<|start|>", "<|end|>", "<|call|>", "<|return|>", "<|channel|>",
+                            "<|message|>", "<|constrain|>")
+
+# The Kimi tool-call section (Kimi K2, Kimi-Linear):
+# <|tool_calls_section_begin|><|tool_call_begin|>functions.NAME:0
+# <|tool_call_argument_begin|>{...}<|tool_call_end|>...<|tool_calls_section_end|>.
+# A backend that drops its special tokens from the reply text keeps these.
+KIMI_CALL_MARKERS = ("<|tool_calls_section_begin|>", "<|tool_calls_section_end|>",
+                     "<|tool_call_begin|>", "<|tool_call_argument_begin|>",
+                     "<|tool_call_end|>")
+# The header of one call of a section, up to its arguments.
+_KIMI_CALL_RE = re.compile(
+    r"<\|tool_call_begin\|>\s{0,4}(?:functions\.)?[A-Za-z0-9_.-]{1,64}(?::\d{1,8})?"
+    r"\s{0,4}<\|tool_call_argument_begin\|>")
+_KIMI_CALL_NAME_RE = re.compile(r"<\|tool_call_begin\|>\s{0,4}(?:functions\.)?([A-Za-z0-9_.-]{1,64})")
+# Every other marker of a section.
+_KIMI_MARK_RE = re.compile(
+    r"<\|tool_calls_section_(?:begin|end)\|>|<\|tool_call_(?:begin|end|argument_begin)\|>")
+_KIMI_SECTION_BEGIN = "<|tool_calls_section_begin|>"
+_KIMI_SECTION_END = "<|tool_calls_section_end|>"
+_KIMI_CALL_END = "<|tool_call_end|>"
+_KIMI_SPECIAL_RE = re.compile(r"<\|[a-z_]{1,24}\|>")
+# The end of a Kimi role header: inside an open Kimi call, a message boundary.
+_KIMI_ROLE_END = "<|im_middle|>"
+# The Kimi role markers that open a turn, and every Kimi marker whose text ends
+# or redirects the reply: the call markers and the role markers.
+KIMI_TURN_MARKERS = ("<|im_user|>", "<|im_assistant|>", "<|im_system|>")
+KIMI_RESERVED_MARKERS = (*KIMI_CALL_MARKERS, *KIMI_TURN_MARKERS, _KIMI_ROLE_END,
+                         "<|im_start|>", "<|im_end|>")
+
+# Turn openers (any role) that this module removes wherever they stand, in the
+# first marker pass or, before an inert marker, a later one. A backend that drops
+# its special tokens from the reply text keeps these, so they reach this module.
+TURN_OPENERS = ("<|im_start|>", "<start_of_turn>", "<|turn>")
+
+# Scrubbed markers that end the model's turn in some chat format: a role header
+# or a turn opener (any role), a turn close, a harmony message start that does
+# not name the assistant, the end of a harmony reply, a Kimi role marker. One
+# inside an open call's arguments leaves that call unfinished (_ScrubState).
+_TURN_RE = re.compile(
+    "|".join(re.escape(m) for m in TURN_OPENERS)
+    + r"|<\|start_header_id\|>|<turn\|>|<\|start\|>(?!assistant)|<\|return\|>|"
+    + "|".join(re.escape(m) for m in KIMI_TURN_MARKERS))
+# A turn opener, or a harmony message start, that the first marker pass leaves
+# in the text (an inert marker follows it) for a later pass to remove.
+_DEFERRED_TURN_RE = re.compile("|".join(re.escape(m) for m in (*TURN_OPENERS, "<|start|>")))
+
+# The opening of a call the model writes itself, matched where it ends: a call
+# wrapper tag (then the arguments' object, or a native <function=NAME> call,
+# whose values may hold its closing tags, so it is open to the end of the text),
+# the Llama 3 tag, an object whose first key is a call key, or a Gemma 4
+# "call:NAME{".
+_OPENER_RE = re.compile(
+    r"(?:(?P<wrap><\|(?i:tool_call)\|?>|<(?i:tool_call)(?:\s{1,8}name=['\"][^'\"<>]{1,64}['\"])?>"
+    r"|\[(?i:tool_call)\]|<\|python_tag\|>)"
+    r"|(?P<obj>\{\s{0,32}[\"'](?:name|args|arguments|parameters)[\"']\s{0,32}:)"
+    r"|(?P<gemma>call:[A-Za-z0-9_.-]{1,64}\s{0,8}\{))\Z")
+_OPENER_END_RE = re.compile(r"[>\]:{]")
+_OPENER_HOLD = _sre_parser.parse(_OPENER_RE.pattern).getwidth()[1]
 
 # Native reasoning tags emitted without the harmony/Gemma channel wrapper.
 # "think" alone is excluded so canonical <think>/</think> tags pass through
@@ -112,6 +177,8 @@ _MARKER_RE = re.compile(
     r"|<\|start_header_id\|>"
     r"(?:user|model|assistant|system|tool|ipython)?"
     r"<\|end_header_id\|>\n?"                                 # Llama 3 role header
+    r"|<\|im_(?:user|assistant|system)\|>(?:[A-Za-z0-9_.-]{0,64}<\|im_middle\|>)?"  # Kimi role
+    r"|<\|im_middle\|>"                                       # Kimi role end
 )
 
 # Longest text a partial marker could span across two stream pieces. Stays at or
@@ -129,6 +196,8 @@ _MARKER_HOLD = 168
 _SCRUB_SUBS = (
     (re.compile(re.escape('<|"|>')), '"'),            # Gemma 4 quote token
     (_HARMONY_CALL_RE, None),                          # harmony function call
+    (_KIMI_CALL_RE, None),                             # Kimi call header
+    (_KIMI_MARK_RE, None),                             # Kimi section markers
     (_THINK_OPEN_RE, "<think>\n"),
     (_THINK_CLOSE_RE, "\n</think>\n"),
     (_THINK_BARE_OPEN_RE, "<think>"),                  # native <reasoning> etc.
@@ -151,11 +220,41 @@ _SCRUB_REPLACEMENTS = {f"s{i}": replacement
 _SCRUB_NO_CALL_RE = re.compile("|".join(
     f"(?P<s{i}>{'(?i:' + rx.pattern + ')' if rx.flags & re.IGNORECASE else rx.pattern})"
     for i, (rx, _replacement) in enumerate(_SCRUB_SUBS) if rx is not _HARMONY_CALL_RE))
-_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE = (
+_G_CALL, _G_KIMI_CALL, _G_KIMI_MARK, _G_THINK_OPEN, _G_THINK_CLOSE = (
     f"s{i}" for i, (rx, _r) in enumerate(_SCRUB_SUBS)
-    if rx in (_HARMONY_CALL_RE, _THINK_OPEN_RE, _THINK_CLOSE_RE))
+    if rx in (_HARMONY_CALL_RE, _KIMI_CALL_RE, _KIMI_MARK_RE, _THINK_OPEN_RE, _THINK_CLOSE_RE))
 _THINK_OPEN = "<think>"
 _THINK_CLOSE = "</think>"
+
+
+def call_headers_as_objects(text: str) -> str:
+    """*text* with every Kimi and harmony call header written as the opening of
+    a call object ``{"name": NAME, "arguments": `` and the marker that ends
+    such a call as the object's close; other Kimi section markers removed. For
+    a reader that looks for calls written anywhere in a text (quoted in a file
+    or a tool result), whatever the notation; the scrub rules do not apply."""
+    def head(m: re.Match[str], name_rx: re.Pattern[str], group: int) -> str:
+        found = name_rx.search(m.group())
+        return '{"name": "' + (found.group(group) if found else "") + '", "arguments": '
+
+    text = _KIMI_CALL_RE.sub(lambda m: head(m, _KIMI_CALL_NAME_RE, 1), text)
+    text = _HARMONY_CALL_RE.sub(lambda m: head(m, _HARMONY_CALL_NAME_RE, 2), text)
+    text = text.replace("<|tool_call_end|>", "}").replace("<|call|>", "}")
+    return _KIMI_MARK_RE.sub("", text)
+
+
+def _kimi_header_text(source: str) -> str:
+    """A Kimi call header kept as text: its markers removed."""
+    return " ".join(_KIMI_SPECIAL_RE.sub(" ", source).split()) + " "
+
+
+def _inert_replacement(m: re.Match[str]) -> str:
+    """The replacement for scrub match *m* in a pass that rewrites no call: a
+    Kimi call header or section marker stays as it is."""
+    group = str(m.lastgroup)
+    if group in (_G_KIMI_CALL, _G_KIMI_MARK):
+        return m.group()
+    return _SCRUB_REPLACEMENTS.get(group, "")
 
 
 class _ScrubState:
@@ -169,11 +268,53 @@ class _ScrubState:
     model's arguments; an open think block is closed first. The block is closed
     right after the arguments' JSON object or array ends, or at the next harmony
     boundary marker. A think-close marker after a call header closed the think
-    block is rewritten to a line break. Every output character depends only on
-    the text before it."""
+    block is rewritten to a line break. A harmony final-channel switch at the
+    start of the text closes nothing, so it leaves no lone close. Every output
+    character depends only on the text before it.
+
+    A call header is a call only where a harmony message starts: at the start of
+    the text, or at a ``<|start|>`` that follows the end marker of the message
+    before it (``<|end|>``, ``<|call|>``, ``<|return|>``) with only white space
+    between. A header written inside a message (in prose, a code block or the
+    analysis text) is kept as text, its special markers removed, and is no
+    call. A marker that ends a call, standing inside the arguments of an open
+    call (in a string, or before the object closes), is removed and the call is
+    never closed, so it never runs.
+
+    Calls the model writes itself are followed too: from an opening
+    (``_OPENER_RE``) to the end of its object; a native ``<function=NAME>``
+    call after a wrapper tag to the end of the text, as its values may hold its
+    closing tags. A turn marker (``_TURN_RE``, or a turn opener this pass leaves
+    for a later one) ends every call: one inside such a call's arguments (in a
+    string, before the object closes, or between the wrapper tag and the
+    object) leaves that call unfinished. As the model writes that call's close
+    itself, the text ends at the marker: it and everything after it are
+    removed (``dead``).
+
+    A Kimi tool-call section is rewritten the same way: each call of the
+    section becomes a ``<tool_call>`` block with ``"arguments"``, closed right
+    after its arguments' object, and the section's markers are removed. A call
+    header is a call only where a call of an open section starts: right after
+    ``<|tool_calls_section_begin|>``, or after the ``<|tool_call_end|>`` of
+    the call before it, with only white space between. A section opens at a
+    ``<|tool_calls_section_begin|>`` that stands outside code (a code fence or
+    an inline code span of the answer text written so far, reasoning left
+    out) and outside a call the model writes itself; like a harmony call
+    header, it closes an open think block. Once text, or a header that is not
+    at a call start, stands in a section, no later header of it is at a call
+    start. A header anywhere else outside code and reasoning (a call written
+    without its section) becomes a bare call object ``{"name": NAME,
+    "arguments": {...}}`` with no wrapper, which is read as a lenient call; a
+    header in code or reasoning is kept as text, its markers removed. Inside a
+    call the model writes itself, Kimi markers stay as they are: they are text
+    of that call's values. A section marker inside an open call's arguments
+    leaves that call unfinished, and every later header of that section is
+    removed: none of them is a call."""
 
     __slots__ = ("think", "call", "_tail", "_scan", "_depth", "_quote", "_escape",
-                 "_call_ended_think")
+                 "_call_ended_think", "_msg_start", "_ended", "_tainted",
+                 "_stopped", "_xml", "_otail", "dead", "_section", "_sect_start",
+                 "_sect_dead", "_sect_ok", "_kimi", "_bare", "_split")
 
     def __init__(self) -> None:
         self.think = False
@@ -184,17 +325,36 @@ class _ScrubState:
         self._quote = False
         self._escape = False
         self._call_ended_think = False   # a call header closed the last think block
+        self._msg_start = True   # a harmony message may start here
+        self._ended = False      # a message end marker, then only white space
+        self._tainted = False    # a marker stood inside the open call's arguments
+        self._stopped = -1       # where _args_end found no arguments' object
+        self._xml = False        # reading a <function=NAME> call the model writes
+        self._otail = ""         # text written since the last call, for an opening
+        self.dead = False        # a turn marker stood inside a call the model writes
+        self._section = False    # a Kimi tool-call section is open
+        self._sect_start = False  # a call of the open section may start here
+        self._sect_dead = False  # a marker stood inside a call of the open section
+        self._sect_ok = False    # the open section holds only calls so far
+        self._kimi = False       # the open call is a Kimi call
+        self._bare = False       # the open Kimi call was written without its section
+        # The text written outside calls, split into reasoning and answer, for
+        # the code spans of the answer (ThinkSplitter._code).
+        self._split = ThinkSplitter()
 
     def copy(self) -> _ScrubState:
         other = _ScrubState()
         for slot in self.__slots__:
             setattr(other, slot, getattr(self, slot))
+        other._split = self._split.copy()
         return other
 
     def see(self, out: str) -> None:
         """Note *out*, the next text written."""
         if not out:
             return
+        if not self.call:
+            self._split.feed(out)
         window = self._tail + out
         opened, closed = window.rfind(_THINK_OPEN), window.rfind(_THINK_CLOSE)
         if opened > closed:
@@ -206,14 +366,84 @@ class _ScrubState:
 
     def text(self, seg: str) -> int:
         """Note *seg*, the next text copied unchanged, up to the end of an open
-        call's arguments. Returns how many characters that is (call
-        :meth:`close` next) or -1 when all of *seg* was noted."""
-        end = self._args_end(seg) if self._scan else -1
-        self.see(seg if end < 0 else seg[:end])
+        harmony call's arguments. Returns how many characters that is (call
+        :meth:`close` next) or -1 when all of *seg* was noted. Once
+        :attr:`dead`, the text is removed instead of copied."""
+        end = -1
+        in_call = self.call
+        if self.call:
+            end = self._args_end(seg) if self._scan else -1
+        elif not self.dead:
+            end = self._written(seg)
+        noted = seg if end < 0 else seg[:end]
+        self.see(noted)
+        if not noted.isspace() and noted:
+            self._msg_start = self._ended = self._sect_start = False
+            if not in_call:
+                self._sect_ok = False
         return end
 
-    def _args_end(self, seg: str) -> int:
-        for i, ch in enumerate(seg):
+    def _written(self, seg: str) -> int:
+        """Follow the calls the model writes itself through *seg*, the next
+        text written outside a harmony call. Returns where a turn opener left in
+        the text for a later pass (``_DEFERRED_TURN_RE``) cuts *seg* inside an
+        open call (the state is then :attr:`dead`), or -1. Reads one character
+        past a ``<``: a caller cutting the text in pieces never cuts after a
+        ``<`` it could still read on from (see :meth:`ScrubMap.spans`)."""
+        pos, n = 0, len(seg)
+        while pos < n:
+            if self._scan or self._xml:
+                turn = _DEFERRED_TURN_RE.search(seg, pos)
+                if self._scan:
+                    self._stopped = -1
+                    end = self._args_end(seg, pos, n if turn is None else turn.start())
+                    if end < 0 and not self._scan:
+                        end = self._stopped
+                        self._xml = (seg[end] == "<"
+                                     and seg[end + 1:end + 2] not in ("", "/"))
+                    if end >= 0:
+                        self._otail = ""
+                        pos = end
+                        continue
+                if turn is None:
+                    return -1
+                self.dead = True
+                return turn.start()
+            end, kind = self._ending(seg, pos, _OPENER_RE, _OPENER_END_RE, _OPENER_HOLD)
+            if end < 0:
+                return -1
+            self._scan = True
+            self._depth = 0 if kind == "wrap" else 1
+            self._quote = self._escape = False
+            self._otail = ""
+            pos = end
+        return -1
+
+    def _ending(self, seg: str, pos: int, rx: re.Pattern[str], end_rx: re.Pattern[str],
+                hold: int) -> tuple[int, Optional[str]]:
+        """``(end, group)`` of the first match of *rx* (anchored at its end by
+        ``\\Z``, at most *hold* characters long) that ends in ``seg[pos:]`` and
+        starts at or after *pos*, or in the text written before *seg* since the
+        last call (``_otail``, only when *pos* is 0); *group* is the match's
+        last named group. ``(-1, None)`` when there is none, and the end of the
+        text is kept in ``_otail`` for the next segment."""
+        tail = self._otail if pos == 0 else ""
+        for m in end_rx.finditer(seg, pos):
+            e = m.end()
+            if tail and e < hold:
+                window = tail + seg[:e]
+                found = rx.search(window, max(0, len(window) - hold), len(window))
+            else:
+                found = rx.search(seg, max(pos, e - hold), e)
+            if found is not None:
+                return e, found.lastgroup
+        rest = seg[max(pos, len(seg) - hold):]
+        self._otail = (tail + rest)[-hold:]
+        return -1, None
+
+    def _args_end(self, seg: str, start: int = 0, stop: Optional[int] = None) -> int:
+        for i in range(start, len(seg) if stop is None else stop):
+            ch = seg[i]
             if self._quote:
                 if self._escape:
                     self._escape = False
@@ -226,6 +456,7 @@ class _ScrubState:
                     self._depth = 1
                 elif not ch.isspace():
                     self._scan = False
+                    self._stopped = i
                     return -1
             elif ch == '"':
                 self._quote = True
@@ -239,39 +470,129 @@ class _ScrubState:
         return -1
 
     def close(self) -> str:
-        """The close of the open call, noted as written."""
+        """The close of the open call, noted as written; nothing for a call
+        whose arguments held a marker, and after :attr:`dead`."""
+        if self.dead:
+            return ""
         self.call = self._scan = False
-        self.see(_CALL_CLOSE)
-        return _CALL_CLOSE
+        self._otail = ""
+        bare, self._bare, self._kimi = self._bare, False, False
+        if self._tainted:
+            self._tainted = False
+            return ""
+        out = "}" if bare else _CALL_CLOSE
+        self.see(out)
+        return out
 
     def marker(self, m: re.Match[str]) -> str:
-        """The replacement for scrub match *m*, noted as written."""
+        """The replacement for scrub match *m*, noted as written. A marker that
+        ends a call, inside the arguments of an open call, is removed, and that
+        call is never closed (:meth:`close`): its arguments are unfinished."""
+        if self.dead:
+            return ""
         group = str(m.lastgroup)
+        turn = _TURN_RE.match(m.group()) is not None
+        kimi = group in (_G_KIMI_CALL, _G_KIMI_MARK)
+        ends_call = (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE) or kimi
+                     or (self._kimi and m.group() == _KIMI_ROLE_END)
+                     or _HARMONY_BOUNDARY_RE.match(m.group()) is not None)
+        if self.call:
+            if (ends_call or turn) and self._scan and (self._quote or self._depth > 0):
+                self._tainted = True
+                if self._kimi:
+                    self._sect_dead = True
+                return ""
+        elif turn and (self._scan or self._xml):
+            self.dead = True
+            return ""
+        quoted = not self.call and (self._scan or self._xml)
         out = ""
-        if self.call and (group in (_G_CALL, _G_THINK_OPEN, _G_THINK_CLOSE)
-                          or _HARMONY_BOUNDARY_RE.match(m.group())):
+        if self.call and ends_call:
             out = self.close()
+        if kimi:
+            replacement = self._kimi_marker(m.group(), group, quoted)
+            if not self.call:
+                self._written(replacement)
+            self.see(replacement)
+            self._msg_start = self._ended = False
+            return out + replacement
         name_match = _HARMONY_CALL_NAME_RE.search(m.group()) if group == _G_CALL else None
         name = name_match.group(2) if name_match else ""
         builtin = (name_match is not None and not name_match.group(1)
                    and _HARMONY_BUILTIN_RE.fullmatch(name) is not None)
+        source = m.group()
+        opens = self._msg_start or (self._ended and source.startswith("<|start|>"))
         if builtin:
             replacement = _SCRUB_NO_CALL_RE.sub(
-                lambda inner: _SCRUB_REPLACEMENTS[str(inner.lastgroup)], m.group())
+                _inert_replacement, m.group())
+        elif group == _G_CALL and not opens:
+            replacement = " ".join(_HARMONY_SPECIAL_RE.sub(" ", source).split()) + " "
         elif group == _G_CALL:
             replacement = "\n" + _THINK_CLOSE if self.think else ""
+            self._split.feed(replacement)
             self._call_ended_think = self.think
             replacement += '<tool_call>\n{"name": "' + name + '", "arguments": '
             self.call = self._scan = True
+            self._xml = False
             self._depth = 0
             self._quote = self._escape = False
         elif group == _G_THINK_CLOSE and not self.think and self._call_ended_think:
             replacement = "\n"
             self._call_ended_think = False
+        elif (group == _G_THINK_CLOSE and not self.think and "final" in source
+              and not self._tail):
+            replacement = ""
         else:
             replacement = _SCRUB_REPLACEMENTS[group]
+        if not self.call:
+            self._written(replacement)
         self.see(replacement)
+        if _HARMONY_END_RE.fullmatch(source):
+            self._msg_start, self._ended = False, True
+        elif source.startswith("<|start|>") and group != _G_CALL:
+            self._msg_start, self._ended = self._msg_start or self._ended, False
+        else:
+            self._msg_start = self._ended = False
         return out + replacement
+
+    def _kimi_marker(self, source: str, group: str, quoted: bool) -> str:
+        """The replacement for the Kimi section marker or call header *source*
+        (scrub group *group*), with no call open; *quoted* when it stands inside
+        a call the model writes itself."""
+        if quoted:
+            return source
+        if group == _G_KIMI_CALL:
+            if self._section and self._sect_dead:
+                return ""
+            if self.think or self._split.in_code():
+                return _kimi_header_text(source)
+            name_match = _KIMI_CALL_NAME_RE.match(source)
+            name = name_match.group(1) if name_match else ""
+            wrapped = self._section and self._sect_start
+            self._sect_start = False
+            self._sect_ok = wrapped
+            self.call = self._scan = self._kimi = True
+            self._bare = not wrapped
+            self._xml = False
+            self._depth = 0
+            self._quote = self._escape = False
+            head = '{"name": "' + name + '", "arguments": '
+            return "<tool_call>\n" + head if wrapped else head
+        if source == _KIMI_SECTION_BEGIN:
+            if self._split.in_code():
+                return ""
+            replacement = "\n" + _THINK_CLOSE if self.think else ""
+            self._call_ended_think = self.think
+            self._section = self._sect_start = self._sect_ok = True
+            self._sect_dead = False
+            return replacement
+        if source == _KIMI_SECTION_END:
+            self._section = self._sect_start = False
+        elif source == _KIMI_CALL_END:
+            self._sect_start = self._section and self._sect_ok and not self._sect_dead
+        else:
+            self._sect_start = False
+        return ""
 
 
 def _scrub_part(text: str, state: _ScrubState, rx: re.Pattern[str] = _SCRUB_RE) -> str:
@@ -280,7 +601,7 @@ def _scrub_part(text: str, state: _ScrubState, rx: re.Pattern[str] = _SCRUB_RE) 
     out: list[str] = []
 
     def copied(seg: str) -> None:
-        while seg:
+        while seg and not state.dead:
             k = state.text(seg)
             if k < 0:
                 out.append(seg)
@@ -308,8 +629,8 @@ _MAX_SCRUB_PASSES = 32
 
 def _scrub_once(text: str) -> str:
     """One marker pass after the first. A harmony call header is scrubbed like
-    one addressed to a built-in tool."""
-    return _SCRUB_NO_CALL_RE.sub(lambda m: _SCRUB_REPLACEMENTS[str(m.lastgroup)], text)
+    one addressed to a built-in tool, and Kimi markers stay as they are."""
+    return _SCRUB_NO_CALL_RE.sub(_inert_replacement, text)
 
 
 def _scrub_all(text: str, state: _ScrubState) -> str:
@@ -380,6 +701,9 @@ class ScrubMap:
         def copied(s0: int, s1: int) -> int:
             o = out
             while s0 < s1:
+                if state.dead:
+                    tail.append(((s0, s1, o, o, ""), state.copy(), state.copy()))
+                    break
                 before = state.copy()
                 k = state.text(text[s0:s1])
                 stop = s1 if k < 0 else s0 + k
@@ -411,12 +735,12 @@ class ScrubMap:
                     else (s0 <= settled) if s0 == s1 else (s0 < settled)):
                 _join_span(self._final, span)
                 self._state = after
-            elif replacement is None and s0 < settled:
-                cut = settled - s0
-                _join_span(self._final, (s0, settled, o0, o0 + cut, None))
-                before.text(text[s0:settled])
+            elif replacement is None and s0 < (split := _split_point(text, s0, settled)):
+                cut = split - s0
+                _join_span(self._final, (s0, split, o0, o0 + cut, None))
+                before.text(text[s0:split])
                 self._state = before
-                rest = [(settled, s1, o0 + cut, o1, None)] + [t[0] for t in tail[i + 1:]]
+                rest = [(split, s1, o0 + cut, o1, None)] + [t[0] for t in tail[i + 1:]]
                 break
             else:
                 rest = [t[0] for t in tail[i:]]
@@ -429,6 +753,23 @@ class ScrubMap:
         self._spans = spans
         self._seen = n
         return self._spans
+
+
+_DEFERRED_TURN_HOLD = _sre_parser.parse(_DEFERRED_TURN_RE.pattern).getwidth()[1]
+
+
+def _split_point(text: str, s0: int, settled: int) -> int:
+    """Where copied text ``text[s0:]`` can be cut at or before *settled* so
+    that the piece before the cut is read as it is read inside the whole
+    text: before a ``<`` that a deferred turn opener or the character after it
+    could still follow (:meth:`_ScrubState._written`)."""
+    if settled <= s0:
+        return settled
+    lt = text.find("<", max(s0, settled - _DEFERRED_TURN_HOLD), settled)
+    cut = settled if lt < 0 else lt
+    while cut > s0 and text[cut - 1] == "<":
+        cut -= 1
+    return cut
 
 
 def _join_span(spans: list, span: tuple[int, int, int, int, Optional[str]]) -> None:
@@ -515,6 +856,8 @@ def _could_become_marker(text: str) -> bool:
 
 
 _CODE_TOKEN_RE = re.compile(r"`+|\n[ \t]*\n")
+# A line break with only blanks after it at the end of the text.
+_OPEN_LINE_RE = re.compile(r"\n[ \t]*\Z")
 
 
 class _CodeState:
@@ -523,21 +866,31 @@ class _CodeState:
     opener.
 
     A run of three or more backticks opens a fence that a run at least as long
-    closes; a shorter run opens an inline span that a run of the same length
+    closes, unless a word follows that run (an info string, as in a fence
+    opened with ``python``, closes none: ``_fence_close``); a shorter run
+    opens an inline span that a run of the same length
     closes, and a blank line ends an unclosed span. A backtick run at the end of
-    the text fed is held until the next character settles it, so the state does
-    not depend on how the text is cut into pieces."""
+    the text fed, and a line break with only blanks after it, are held until the
+    next text settles them, so the state does not depend on how the text is cut
+    into pieces."""
 
-    __slots__ = ("fence", "span", "run")
+    __slots__ = ("fence", "span", "run", "line")
 
     def __init__(self) -> None:
         self.fence = 0
         self.span = 0
         self.run = 0
+        self.line = False       # the text fed ends in a line break and blanks
 
-    def _settle(self, n: int) -> None:
+    def copy(self) -> _CodeState:
+        other = _CodeState()
+        other.fence, other.span, other.run, other.line = (
+            self.fence, self.span, self.run, self.line)
+        return other
+
+    def _settle(self, n: int, word: bool = False) -> None:
         if self.fence:
-            if n >= self.fence:
+            if n >= self.fence and not word:
                 self.fence = 0
         elif self.span:
             if n == self.span:
@@ -551,8 +904,9 @@ class _CodeState:
         """Note *text*, the next visible text."""
         if not text:
             return
-        data = "`" * self.run + text
+        data = ("\n" if self.line else "") + "`" * self.run + text
         self.run = 0
+        self.line = _OPEN_LINE_RE.search(data) is not None
         for m in _CODE_TOKEN_RE.finditer(data):
             tok = m.group()
             if tok[0] != "`":
@@ -560,7 +914,8 @@ class _CodeState:
             elif m.end() == len(data):
                 self.run = len(tok)
             else:
-                self._settle(len(tok))
+                after = data[m.end()]
+                self._settle(len(tok), after.isascii() and (after.isalnum() or after == "_"))
 
     def in_code(self) -> bool:
         """True when the next character, which is not a backtick, is in code."""
@@ -570,27 +925,61 @@ class _CodeState:
         return bool(self.fence or self.span)
 
 
-def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]:
+@functools.lru_cache(maxsize=16)
+def _fence_close_re(fence: int) -> re.Pattern:
+    return re.compile(r"(?<!`)`{%d,}(?![`\w])" % fence, re.ASCII)
+
+
+def _fence_close(text: str, start: int, fence: int) -> Optional[re.Match]:
+    """The first run of at least *fence* backticks after *start* in *text* that
+    closes a fence open at *start* (``_CodeState``'s rule), or None. A run a
+    word follows (an info string, as in a fence opened with ``python``) closes
+    none."""
+    return _fence_close_re(fence).search(text, start)
+
+
+def _exit_markers(exit_marker) -> tuple[str, ...]:
+    """*exit_marker* (a text, several texts, or None) as a tuple of texts."""
+    if isinstance(exit_marker, str):
+        return (exit_marker,) if exit_marker else ()
+    return tuple(m for m in (exit_marker or ()) if isinstance(m, str) and m)
+
+
+def _find_exit(text: str, markers: tuple[str, ...], start: int = 0) -> int:
+    """Where the first of *markers* in *text* from *start* begins, or -1."""
+    found = [i for i in (text.find(m, start) for m in markers) if i != -1]
+    return min(found) if found else -1
+
+
+def split_think(text: str, exit_marker=None) -> tuple[str, str]:
     """Split *text* (already scrubbed to canonical ``<think>...</think>``) into
     ``(content, reasoning)``: the visible answer with the think block(s) removed,
     and the concatenated reasoning with the tags removed. An unclosed ``<think>``
-    runs to the end, except that with *exit_marker* set, an unclosed block that
-    contains the marker ends where the marker begins and the rest is content
-    (see ``gbnf.think_exit_marker``). Multiple blocks are concatenated.
+    runs to the end, except that with *exit_marker* set (a text or several), an
+    unclosed block that contains a marker ends where the first one begins and
+    the rest is content (see ``gbnf.think_exit_marker``). Multiple blocks are
+    concatenated. A ``<think>`` in a code span, or in a fence that a later
+    run of backticks closes (``_fence_close``), is text of that code;
+    in a fence nothing closes it opens a block: a model that left its fence
+    open writes its reasoning there.
 
     Linear single pass: scans with ``str.find`` and slices each segment exactly
-    once, so it stays O(n) even on pathologically interleaved tags.
+    once, and looks for the close of an open fence once per fence, so it stays
+    O(n) even on pathologically interleaved tags.
     ThinkSplitter, which re-slices its whole buffer per tag, is used for the
     streaming path, where each piece is small."""
     content: list[str] = []
     reasoning: list[str] = []
     i, n, in_think = 0, len(text), False
     code = _CodeState()
+    markers = _exit_markers(exit_marker)
+    close_at = -1         # where the run that closes the open fence starts
+    never = False         # nothing after it closes the open fence
     while i < n:
         if in_think:
             j = text.find(_THINK_CLOSE, i)
             if j == -1:
-                m = text.find(exit_marker, i) if exit_marker else -1
+                m = _find_exit(text, markers, i)
                 if m != -1:
                     reasoning.append(text[i:m])
                     content.append(text[m:])
@@ -606,14 +995,99 @@ def split_think(text: str, exit_marker: Optional[str] = None) -> tuple[str, str]
                 content.append(text[i:])
                 break
             code.advance(text[i:j])
-            if code.in_code():
+            opens = not code.in_code()
+            if code.fence and not never and close_at < j + len(_THINK_OPEN):
+                found = _fence_close(text, j + len(_THINK_OPEN), code.fence)
+                close_at = found.start() if found else -1
+                never = found is None
+            if code.fence and never:
+                opens = True
+            if not opens:
                 content.append(text[i:j + len(_THINK_OPEN)])
+                code.advance(_THINK_OPEN)
                 i = j + len(_THINK_OPEN)
                 continue
             content.append(text[i:j])
             i = j + len(_THINK_OPEN)
             in_think = True
     return "".join(content), "".join(reasoning)
+
+
+_THINK_TAG_RE = re.compile(r"</?think>")
+
+
+class LoneThinkClose:
+    """Finds, in an answer text streamed piece by piece (its think blocks
+    already split off), each ``</think>`` that no ``<think>`` opened, that
+    starts its line and that stands outside code: a model whose template opens
+    its reasoning for it, or that left its opening marker out, ends its
+    reasoning with such a close (Gemma 4's ``<channel|>`` scrubs to one on a
+    line of its own), so the answer text before it is reasoning. A close
+    written within a line of text is a mention of the tag.
+
+    :meth:`feed` returns the piece as ``(text, lone)`` parts in order: text
+    parts with ``lone`` False, and each lone close as its tag with ``lone``
+    True. A tail that may begin a tag is held until the next piece settles it;
+    :meth:`flush` releases it at the end. The parts do not depend on how the
+    text is cut into pieces."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._code = _CodeState()
+        self._open = False
+        self._line_start = True   # only blanks since the last line break
+
+    def _text(self, text: str, out: list[tuple[str, bool]]) -> None:
+        if text:
+            out.append((text, False))
+            self._code.advance(text)
+            rest = text.rstrip(" \t")
+            if rest:
+                self._line_start = rest.endswith("\n")
+
+    def feed(self, piece: str) -> list[tuple[str, bool]]:
+        self._buf += piece
+        out: list[tuple[str, bool]] = []
+        while True:
+            m = _THINK_TAG_RE.search(self._buf)
+            if m is None:
+                hold = max(_held_tag_suffix(self._buf, _THINK_OPEN),
+                           _held_tag_suffix(self._buf, _THINK_CLOSE))
+                self._text(self._buf[:len(self._buf) - hold], out)
+                self._buf = self._buf[len(self._buf) - hold:]
+                return out
+            self._text(self._buf[:m.start()], out)
+            tag, self._buf = m.group(), self._buf[m.end():]
+            if self._code.in_code():
+                self._text(tag, out)
+            elif tag == _THINK_OPEN:
+                self._open = True
+                self._text(tag, out)
+            elif self._open or not self._line_start:
+                self._open = False
+                self._text(tag, out)
+            else:
+                out.append((tag, True))
+                self._line_start = False
+
+    def flush(self) -> list[tuple[str, bool]]:
+        out: list[tuple[str, bool]] = []
+        self._text(self._buf, out)
+        self._buf = ""
+        return out
+
+
+def lone_think_end(text: str) -> int:
+    """Where the answer starts in *text*, an answer text with its think blocks
+    already split off: the end of its last lone ``</think>``
+    (:class:`LoneThinkClose`), or 0 when it has none."""
+    finder = LoneThinkClose()
+    end = pos = 0
+    for part, lone in finder.feed(text) + finder.flush():
+        pos += len(part)
+        if lone:
+            end = pos
+    return end
 
 
 ASR_MARKER = "<asr_text>"
@@ -662,25 +1136,72 @@ class ThinkSplitter:
     tail until the next piece arrives; call :meth:`flush` at end of stream to
     release any held tail (an unterminated think block flushes as reasoning).
 
-    With *exit_marker* set, the marker inside a think block starts a held
-    stretch: if the block then closes, the stretch was reasoning; if the stream
+    With *exit_marker* set (a text or several), a marker inside a think block
+    starts a held stretch: if the block then closes, the stretch was reasoning; if the stream
     ends with the block still open, it flushes as content. The result always
-    equals ``split_think(text, exit_marker)`` over the whole stream.
+    equals ``split_think(text, exit_marker)`` over the whole stream: a
+    ``<think>`` in an open fence is held, with all that follows it, until the
+    fence closes (it was text of the code) or the stream ends (it opened a
+    block).
 
     After each :meth:`feed` or :meth:`flush`, ``spans`` holds the
     ``(start, end)`` offsets, in the whole stream fed so far, of the slices that
     call's content was cut from, in order.
     """
 
-    def __init__(self, exit_marker: Optional[str] = None) -> None:
+    def __init__(self, exit_marker=None) -> None:
         self._buf = ""
         self._pos = 0            # stream offset of _buf[0]
         self._in_think = False
         self._exit_marker = exit_marker or None
+        self._exits = _exit_markers(exit_marker)
         self._marked = False     # holding from exit_marker until </think> or the end
         self._scan = 0           # where the next </think> search in a held stretch starts
         self._code = _CodeState()
+        self._fence_scan = 0     # where the search for the close of a held fence resumes
+        self._close_at = -1      # stream offset where the run that closes the open fence starts
+        self._never = False      # nothing after it closes the open fence
+        self._final = False      # the stream has ended: nothing more can close a fence
         self.spans: list[tuple[int, int]] = []
+
+    def copy(self) -> ThinkSplitter:
+        other = ThinkSplitter(self._exit_marker)
+        other._buf, other._pos, other._in_think = self._buf, self._pos, self._in_think
+        other._marked, other._scan = self._marked, self._scan
+        other._fence_scan, other._final = self._fence_scan, self._final
+        other._close_at, other._never = self._close_at, self._never
+        other._code = self._code.copy()
+        return other
+
+    def in_code(self) -> bool:
+        """True when the next character of the answer text fed so far, which is
+        not a backtick, stands in code. Reasoning is no answer text, so it
+        never opens code. Text held from a ``<think>`` in an open fence counts
+        as the code it is while that fence may still close."""
+        if self._fence_scan:
+            code = self._code.copy()
+            code.advance(self._buf)
+            return code.in_code()
+        return self._code.in_code()
+
+    def _fence_opens(self) -> Optional[bool]:
+        """Whether the ``<think>`` the buffer starts with, in an open fence,
+        opens a block: False when a later run closes the fence, True when the
+        stream ended with none, None while that is not settled."""
+        start = self._pos + len(_THINK_OPEN)
+        if self._never:
+            return True
+        if self._close_at >= start:
+            return False
+        found = _fence_close(self._buf, max(len(_THINK_OPEN), self._fence_scan),
+                             self._code.fence)
+        if found is not None and (found.end() < len(self._buf) or self._final):
+            self._close_at = self._pos + found.start()
+            return False
+        if self._final:
+            self._never = True
+            return True
+        return None
 
     def _skip(self, n: int) -> None:
         self._buf = self._buf[n:]
@@ -711,7 +1232,7 @@ class ThinkSplitter:
                 self._scan = 0
             elif self._in_think:
                 i = self._buf.find(_THINK_CLOSE)
-                m = self._buf.find(self._exit_marker) if self._exit_marker else -1
+                m = _find_exit(self._buf, self._exits)
                 if m != -1 and (i == -1 or m < i):
                     self._take(m, out_r, False)
                     self._marked = True
@@ -719,8 +1240,8 @@ class ThinkSplitter:
                     continue
                 if i == -1:
                     hold = _held_tag_suffix(self._buf, _THINK_CLOSE)
-                    if self._exit_marker:
-                        hold = max(hold, _held_tag_suffix(self._buf, self._exit_marker))
+                    for marker in self._exits:
+                        hold = max(hold, _held_tag_suffix(self._buf, marker))
                     self._take(len(self._buf) - hold, out_r, False)
                     break
                 self._take(i, out_r, False)
@@ -733,7 +1254,14 @@ class ThinkSplitter:
                     self._take(len(self._buf) - hold, out_c, True)
                     break
                 self._take(i, out_c, True)
-                if self._code.in_code():
+                opens: Optional[bool] = not self._code.in_code()
+                if self._code.fence:
+                    opens = self._fence_opens()
+                if opens is None:
+                    self._fence_scan = max(len(_THINK_OPEN), len(self._buf.rstrip("`")))
+                    break
+                self._fence_scan = 0
+                if not opens:
                     self._take(len(_THINK_OPEN), out_c, True)
                     continue
                 self._skip(len(_THINK_OPEN))
@@ -743,14 +1271,16 @@ class ThinkSplitter:
     def flush(self) -> tuple[str, str]:
         """Release the held tail at end of stream. A still-open think block
         flushes its remainder as reasoning, unless it is held from the exit
-        marker; otherwise as content."""
-        self.spans = []
+        marker; otherwise as content. A ``<think>`` held in a fence that never
+        closed opens a block."""
+        self._final = True
+        content, reasoning = self.feed("")
         out: list[str] = []
         if self._in_think and not self._marked:
             self._take(len(self._buf), out, False)
-            return "", "".join(out)
+            return content, reasoning + "".join(out)
         self._take(len(self._buf), out, True)
-        return "".join(out), ""
+        return content + "".join(out), reasoning
 
 
 # How many ``[TOOL_CALLS]`` tokens one reply may emit before the stream is cut.

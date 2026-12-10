@@ -48,13 +48,15 @@ SHIPPED_MODULES = frozenset({
 })
 
 # Modules of SHIPPED_MODULES that the [hf] and [gpu] extras leave out on some
-# platforms, mapped to whether a ``(sys.platform, platform.machine())`` pair gets
-# them. Must agree with the extras' markers: see
+# platforms, and the on-demand modules (model_packages.ON_DEMAND) that have no
+# build on some platform, mapped to whether a ``(sys.platform, platform.machine())``
+# pair gets them. Must agree with the extras' markers: see
 # test_platform_gaps_match_the_extras_markers.
 _WINDOWS_X64_OR_LINUX_X64 = frozenset({("linux", "x86_64"), ("win32", "AMD64")})
 PLATFORM_GAPS: dict[str, Callable[[str, str], bool]] = {
     "decord": lambda plat, machine: (plat, machine) in _WINDOWS_X64_OR_LINUX_X64,
     "tiktoken": lambda plat, machine: (plat, machine) != ("win32", "ARM64"),
+    "open_clip": lambda plat, machine: (plat, machine) != ("win32", "ARM64"),
     "cv2": lambda plat, machine: (plat, machine) != ("win32", "ARM64"),
     "librosa": lambda plat, machine: (plat, machine) != ("win32", "ARM64"),
     "datasets": lambda plat, machine: (plat, machine) != ("win32", "ARM64"),

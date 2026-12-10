@@ -63,6 +63,12 @@ class TestScrub:
         out = scrub_text(HEADER + ARGS + "<|end|><|start|>assistant<|channel|>final<|message|>Done.")
         assert out == CALL_BLOCK + "\n</think>\nDone."
 
+    def test_a_final_message_at_the_start_of_the_reply_closes_nothing(self):
+        assert scrub_text("<|channel|>final<|message|>Done.") == "Done."
+        assert split_think(scrub_text("<|channel|>final<|message|>Done.")) == ("Done.", "")
+        assert scrub_text(ANALYSIS + "<|start|>assistant<|channel|>final<|message|>Done.") == (
+            "<think>\nNeed to use function get_weather.\n</think>\nDone.")
+
     def test_a_final_message_after_a_call_does_not_close_think_again(self):
         text = ANALYSIS + HEADER + ARGS + "<|end|><|start|>assistant<|channel|>final<|message|>Done."
         out = scrub_text(text)

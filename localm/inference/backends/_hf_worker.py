@@ -193,8 +193,8 @@ def _require_torch():
         # child process (see the module docstring), whose stdout is not the
         # server's own console. The raise below carries this message back to
         # the parent as the RPC error envelope.
-        logger.error("torch not installed. Install for AMD GPU: "
-                     "uv pip install -e '.[gpu]'")
+        logger.error("torch not installed. 'python -m localm.hwdetect torch-args <backend>' "
+                     "prints the install arguments for this GPU (docs/gpu-setup.md)")
         raise
 
 
@@ -600,8 +600,8 @@ def _require_transformers():
         return transformers
     except ImportError:
         # logger.error, not console.print - see _require_torch's identical note.
-        logger.error("transformers not installed. Install: "
-                     "uv pip install -e '.[gpu]'")
+        logger.error("transformers not installed. Install it with the PyTorch stack for this "
+                     "GPU: see docs/gpu-setup.md")
         raise
 
 
@@ -772,7 +772,11 @@ def _on_demand_experts_device(torch, model_path: str, device: str, device_map_kw
     if device != "cuda":
         return None
     budget = device_map_kwargs.get("max_memory")
-    gpus = sorted(i for i in budget if isinstance(i, int)) if isinstance(budget, dict) else [0]
+    pinned = device_map_kwargs.get("device_map")
+    if isinstance(pinned, dict) and isinstance(pinned.get(""), int):
+        gpus = [pinned[""]]
+    else:
+        gpus = sorted(i for i in budget if isinstance(i, int)) if isinstance(budget, dict) else [0]
     if len(gpus) != 1:
         return None
     try:
@@ -805,20 +809,125 @@ def _cpu_device_map(model_path: str) -> tuple[dict, bool]:
     return {"device_map": "auto", "max_memory": {"cpu": int(available * 0.8)}}, True
 
 
+_DEVICE_TYPES = ("cuda", "xpu", "mps", "cpu")
+_DEVICE_ALIASES = {"metal": "mps"}
+
+
+def _device_choice(override: Optional[str]) -> tuple[Optional[str], Optional[int]]:
+    """``(device type, device index)`` an explicit device names: ``cuda``, ``cuda:N``,
+    ``xpu``, ``xpu:N``, ``mps`` (also spelled ``metal``) or ``cpu``. ``(None, None)``
+    for no device or ``auto``. Raises ModelRefusedError naming the accepted values for
+    any other text."""
+    from .base import ModelRefusedError
+    text = (override or "").strip().lower()
+    if text in ("", "auto"):
+        return None, None
+    kind, sep, index = text.partition(":")
+    kind = _DEVICE_ALIASES.get(kind, kind)
+    if kind not in _DEVICE_TYPES or (sep and not index.isdigit()) or (sep and kind in ("mps", "cpu")):
+        raise ModelRefusedError(f"unknown device {override!r}: use auto, cpu, cuda, cuda:N, xpu, xpu:N or mps")
+    return kind, (int(index) if sep else None)
+
+
+def _mps_backend(torch):
+    """``torch.backends.mps``, or None on a PyTorch that has none."""
+    return getattr(getattr(torch, "backends", None), "mps", None)
+
+
+def _mps_unavailable_reason(torch) -> Optional[str]:
+    """None when PyTorch can run on the Apple GPU (MPS), else why it cannot."""
+    mps = _mps_backend(torch)
+    if mps is None or not mps.is_built():
+        return "this PyTorch build has no Apple GPU (MPS) support"
+    if not mps.is_available():
+        return "PyTorch reports the Apple GPU (MPS) as not available on this machine"
+    return None
+
+
 def _auto_device(torch, override: Optional[str] = None) -> str:
-    """Pick the HF inference device: an explicit *override*, else the best available
-    GPU, else CPU. CUDA (which also covers AMD ROCm via PyTorch) is preferred, then
-    Intel XPU (torch.xpu) so an Intel Arc/Xe GPU is used instead of silently falling
-    back to CPU. torch.xpu is absent on older PyTorch, hence the getattr guard.
+    """Pick the HF inference device type: the type an explicit *override* names (see
+    :func:`_device_choice`), else the best available GPU, else CPU. CUDA (which also
+    covers AMD ROCm via PyTorch) is preferred, then Intel XPU (torch.xpu), then the
+    Apple GPU (MPS). torch.xpu is absent on older PyTorch, hence the getattr guard.
     Pure + torch-injected so it is testable without a GPU."""
-    if override:
-        return override
+    kind, _index = _device_choice(override)
+    if kind:
+        return kind
     if torch.cuda.is_available():
         return "cuda"
     xpu = getattr(torch, "xpu", None)
     if xpu is not None and xpu.is_available():
         return "xpu"
+    if _mps_unavailable_reason(torch) is None:
+        return "mps"
     return "cpu"
+
+
+def _resolve_device(torch, override: Optional[str]) -> tuple[str, Optional[int], list]:
+    """``(device type, device index, load notes)`` of a load asked for *override*.
+    A load on the Apple GPU sets ``PYTORCH_ENABLE_MPS_FALLBACK=1`` unless the
+    environment already sets it, so an operation MPS lacks runs on the CPU; an
+    explicit ``mps`` that PyTorch cannot use raises ModelRefusedError with the reason.
+    An automatic pick that lands on the CPU of an Apple Silicon Mac logs a WARNING
+    and returns a note naming why the Apple GPU is not used."""
+    from localm import hwdetect
+    chosen, index = _device_choice(override)
+    device = _auto_device(torch, override)
+    notes: list = []
+    if device == "mps":
+        reason = _mps_unavailable_reason(torch)
+        if reason:
+            from .base import ModelRefusedError
+            raise ModelRefusedError(f"cannot load on the Apple GPU (mps): {reason}")
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        logger.debug("hf load: PYTORCH_ENABLE_MPS_FALLBACK=%s", os.environ["PYTORCH_ENABLE_MPS_FALLBACK"])
+    elif device == "cpu" and chosen is None and hwdetect.on_apple_silicon():
+        reason = _mps_unavailable_reason(torch)
+        if reason:
+            logger.warning("hf load: the Apple GPU is not used (%s); the model runs on the CPU", reason)
+            notes.append(f"the Apple GPU is not used ({reason}); the model runs on the CPU")
+    return device, index, notes
+
+
+def _placement(torch, model_path: str, device: str, index: Optional[int]) -> tuple[dict, bool]:
+    """``(device_map kwargs, keep the checkpoint's dtype)`` of a load on *device*:
+    an explicit CUDA index pins the whole model to that GPU; CUDA otherwise follows
+    :func:`_cuda_device_map`, the CPU :func:`_cpu_device_map`; the Apple GPU loads
+    straight onto ``mps``; XPU loads on the CPU and is moved after the load."""
+    if device == "cuda" and index is not None:
+        return {"device_map": {"": index}}, False
+    if device == "cuda":
+        return _cuda_device_map(torch), False
+    if device == "cpu":
+        return _cpu_device_map(model_path)
+    if device == "mps":
+        return {"device_map": "mps"}, False
+    return {"device_map": "cpu"}, False
+
+
+def _mps_runs_bfloat16(torch) -> bool:
+    """Whether MPS runs bfloat16: on macOS 14 or newer, the test transformers and
+    accelerate apply (``torch.backends.mps.is_macos_or_newer(14, 0)``). False when
+    the PyTorch build cannot say."""
+    check = getattr(_mps_backend(torch), "is_macos_or_newer", None)
+    if check is None:
+        logger.debug("hf load: this PyTorch cannot report the macOS version; using float16 on MPS")
+        return False
+    try:
+        return bool(check(14, 0))
+    except Exception as e:
+        logger.debug("hf load: the macOS version check failed (%s); using float16 on MPS", e)
+        return False
+
+
+def _load_dtype(torch, device: str):
+    """The weight dtype of a load on *device*: bfloat16 on CUDA and XPU; on MPS
+    bfloat16 where it runs it, else float16; float32 on the CPU."""
+    if device in ("cuda", "xpu"):
+        return torch.bfloat16
+    if device == "mps":
+        return torch.bfloat16 if _mps_runs_bfloat16(torch) else torch.float16
+    return torch.float32
 
 
 def _bitmask_backend(device_type: str) -> Literal["torch_native", "cpu"]:
@@ -1194,6 +1303,124 @@ class _FinishReasonObserver:
         return torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
 
 
+class _StopTokenizer:
+    """A transformers tokenizer as ``base.split_stop_strings`` and
+    ``base.model_stop_strings`` read one: ``encode`` parses the vocabulary's
+    added tokens and adds no special tokens, and a token ends generation when
+    it is one of *eos_ids*."""
+
+    def __init__(self, tokenizer, eos_ids: set) -> None:
+        self._tokenizer = tokenizer
+        self._eos_ids = eos_ids
+
+    def encode(self, text: str, add_bos: bool = False) -> list:
+        return list(self._tokenizer.encode(text, add_special_tokens=add_bos))
+
+    def is_eog(self, token: int) -> bool:
+        return token in self._eos_ids
+
+
+def _chat_template_text(*owners) -> Optional[str]:
+    """Every chat template of *owners* (a tokenizer, a processor) as one text,
+    named templates included; None when none of them has one."""
+    texts: list[str] = []
+    for owner in owners:
+        template = getattr(owner, "chat_template", None)
+        if isinstance(template, str):
+            texts.append(template)
+        elif isinstance(template, dict):
+            texts.extend(t for t in template.values() if isinstance(t, str))
+    return "\n".join(texts) if texts else None
+
+
+def _reply_stops(tokenizer, processor, eos_ids: set) -> tuple[frozenset, frozenset]:
+    """``(stop_token_ids, text_stops)`` of a model: the stop strings every
+    backend uses (``base.STOP_STRINGS``), split by the GGUF backend's own rule
+    (``base.split_stop_strings``) against this tokenizer and chat template."""
+    from .base import model_stop_strings, split_stop_strings
+    stop_tok = _StopTokenizer(tokenizer, eos_ids)
+    return split_stop_strings(stop_tok, model_stop_strings(stop_tok),
+                              _chat_template_text(tokenizer, processor))
+
+
+def _decode_drops(tokenizer) -> Optional[frozenset]:
+    """The special token ids a reply's text leaves out: every special token of
+    the vocabulary but the turn openers (``textnorm.TURN_OPENERS``) and the
+    markers of a Kimi tool-call section (``textnorm.KIMI_CALL_MARKERS``), which
+    stay in the text for textnorm, as the GGUF backend's text keeps them. None when
+    the tokenizer's special tokens cannot be read (logged); the reply then
+    leaves every special token out."""
+    from localm.textnorm import KIMI_CALL_MARKERS, TURN_OPENERS
+    try:
+        special = {int(i) for i in (getattr(tokenizer, "all_special_ids", None) or [])}
+        for i, token in dict(getattr(tokenizer, "added_tokens_decoder", None) or {}).items():
+            if getattr(token, "special", False):
+                special.add(int(i))
+        keep = set()
+        for marker in (*TURN_OPENERS, *KIMI_CALL_MARKERS):
+            ids = list(tokenizer.encode(marker, add_special_tokens=False))
+            if len(ids) == 1 and int(ids[0]) in special:
+                keep.add(int(ids[0]))
+    except Exception as exc:
+        logger.warning("hf chat: the tokenizer's special tokens could not be read (%s: %s); "
+                       "the reply text leaves every special token out, turn openers included",
+                       type(exc).__name__, exc)
+        return None
+    return frozenset(special - keep)
+
+
+class _StopTokenCriteria:
+    """Duck-typed transformers StoppingCriteria (see :class:`_CancelCriteria`)
+    that ends generation once the newest token is one of *stop_ids*."""
+
+    def __init__(self, stop_ids: frozenset) -> None:
+        self._stop_ids = stop_ids
+
+    def __call__(self, input_ids, scores, **kwargs):
+        import torch
+        last = input_ids[:, -1].tolist()
+        return torch.tensor([int(t) in self._stop_ids for t in last],
+                            dtype=torch.bool, device=input_ids.device)
+
+
+class _StopTokenStreamer:
+    """The streamer generate() writes to: passes the prompt (its first
+    ``put``) to *inner* whole, then every generated token up to, not including,
+    the first of *stop_ids*, and nothing after it, leaving out the tokens in
+    *drop_ids*."""
+
+    def __init__(self, inner, stop_ids: frozenset, drop_ids: frozenset = frozenset()) -> None:
+        self._inner = inner
+        self._stop_ids = stop_ids
+        self._drop_ids = drop_ids
+        self._prompt = True
+        self._stopped = False
+
+    def put(self, value) -> None:
+        if self._prompt:
+            self._prompt = False
+            self._inner.put(value)
+            return
+        if self._stopped:
+            return
+        flat = value[0] if len(value.shape) > 1 else value
+        tokens = [int(t) for t in flat.tolist()]
+        kept: list[int] = []
+        for token in tokens:
+            if token in self._stop_ids:
+                self._stopped = True
+                break
+            if token not in self._drop_ids:
+                kept.append(token)
+        if kept == tokens:
+            self._inner.put(value)
+        elif kept:
+            self._inner.put(flat.new_tensor(kept))
+
+    def end(self) -> None:
+        self._inner.end()
+
+
 def _penalty_offset(model, prompt_len: int) -> int:
     """How many leading ids of what transformers hands a logits processor are
     not generated text: the *prompt_len* prompt ids for a decoder-only model,
@@ -1425,6 +1652,46 @@ class _CancelCriteria:
 
 # Shown when audio is attached to a model whose processor has no audio
 # capability.
+def _prompt_length(input_ids) -> int:
+    """The token count of the last row of *input_ids* (a tensor, or nested
+    lists of token ids); 0 when it is None or has no rows."""
+    if input_ids is None:
+        return 0
+    shape = getattr(input_ids, "shape", None)
+    if shape is not None:
+        return int(shape[-1])
+    row = input_ids[-1] if len(input_ids) else []
+    return len(row) if isinstance(row, (list, tuple)) else len(input_ids)
+
+
+class _TextStopCriteria:
+    """Duck-typed transformers StoppingCriteria (see :class:`_CancelCriteria`)
+    that ends generation at the token that completes one of *text_stops* in
+    the reply: the last tokens generated after the *prompt_len* prompt tokens
+    are decoded with *tokenizer*, special tokens kept, and checked on the
+    generation thread at every token. A hit sets *stopped*; a *stopped* set
+    elsewhere (the reply stream's own text check) also ends generation.
+    Returns a torch.BoolTensor of shape (batch_size,)."""
+
+    def __init__(self, tokenizer, text_stops, prompt_len: int,
+                 stopped: threading.Event):
+        self._tokenizer = tokenizer
+        self._stops = tuple(text_stops)
+        self._start = int(prompt_len)
+        self._tail = max(len(stop) for stop in self._stops) + 8
+        self._stopped = stopped
+
+    def __call__(self, input_ids, scores, **kwargs):
+        import torch
+        if not self._stopped.is_set():
+            tail = input_ids[0, self._start:][-self._tail:].tolist()
+            text = self._tokenizer.decode(tail, skip_special_tokens=False)
+            if any(stop in text for stop in self._stops):
+                self._stopped.set()
+        return torch.full((input_ids.shape[0],), self._stopped.is_set(), dtype=torch.bool,
+                          device=input_ids.device)
+
+
 _AUDIO_UNSUPPORTED_MESSAGE = (
     "This model cannot accept audio input, so the attached clip would be "
     "ignored. Load a HuggingFace-format model whose processor exposes a "
@@ -1768,6 +2035,9 @@ class HFWorker:
         self._model = None
         self._processor = None     # AutoProcessor (multimodal)
         self._tokenizer = None     # AutoTokenizer fallback
+        # (stop_token_ids, text_stops, special ids the reply text leaves out) of
+        # the loaded model, read on its first reply.
+        self._stops: Optional[tuple[frozenset, frozenset, Optional[frozenset]]] = None
         self._is_multimodal = False
         self._supports_image = False
         self._supports_audio = False
@@ -1780,7 +2050,7 @@ class HFWorker:
         self._st_plan = None
         self._st_cache: dict = {}
         self._vision_cache: Optional[_VisionFeatureCache] = None
-        # The RESOLVED device ("cuda"/"xpu"/"cpu"), set once load() picks
+        # The RESOLVED device ("cuda"/"xpu"/"mps"/"cpu", with ":N" for an explicit index), set once load() picks
         # one - None beforehand ("auto" was requested and not decided yet).
         # Reported back to the parent proxy for its post-load status line
         # (the child cannot print it directly - see load()'s own note).
@@ -1823,16 +2093,10 @@ class HFWorker:
         self._st_plan = (_st_plan.load_plan(self.model_path)
                          if self.task == "chat" else None)
 
-        device = _auto_device(torch, self._device)
-        self.resolved_device = device
-        dtype = torch.bfloat16 if device in ("cuda", "xpu") else torch.float32
-        keep_checkpoint_dtype = False
-        if device == "cuda":
-            device_map_kwargs = _cuda_device_map(torch)
-        elif device == "cpu":
-            device_map_kwargs, keep_checkpoint_dtype = _cpu_device_map(self.model_path)
-        else:
-            device_map_kwargs = {"device_map": "cpu"}
+        device, index, self.load_notes = _resolve_device(torch, self._device)
+        self.resolved_device = device if index is None else f"{device}:{index}"
+        dtype = _load_dtype(torch, device)
+        device_map_kwargs, keep_checkpoint_dtype = _placement(torch, self.model_path, device, index)
         on_demand_device = _on_demand_experts_device(torch, self.model_path, device, device_map_kwargs)
         if on_demand_device is not None:
             device_map_kwargs = {"device_map": {"": on_demand_device}}
@@ -1853,13 +2117,13 @@ class HFWorker:
         if fp8 is not None and fp8.native:
             fp8 = _load_fp8_kernel(self.model_path, fp8)
         if fp8 is not None and not fp8.native:
-            dtype = torch.bfloat16
+            if device != "mps":
+                dtype = torch.bfloat16
             _refuse_fp8_too_big(self.model_path, fp8, torch, device, device_map_kwargs)
         if fp8 is None and _is_compressed_tensors(self.model_path):
             _refuse_compressed_too_big(self.model_path, torch, dtype, device,
                                        device_map_kwargs)
         self.fp8_plan = fp8
-        self.load_notes = []
         if kernel_note:
             self.load_notes.append(kernel_note)
         if without_own_code:
@@ -1904,6 +2168,8 @@ class HFWorker:
                 logger.debug("hf load: gpu=%s", torch.xpu.get_device_name(0))
             except Exception:
                 pass
+        elif device == "mps":
+            logger.debug("hf load: gpu=Apple GPU (mps)")
         logger.debug("hf load: dtype=%s", dtype)
 
         # --- Processor / tokenizer ---
@@ -2036,7 +2302,7 @@ class HFWorker:
             # A single-device "cpu" map attaches no accelerate hook, so this .to()
             # moves the whole model.
             try:
-                self._model = self._model.to("xpu")
+                self._model = self._model.to("xpu" if index is None else f"xpu:{index}")
             except Exception as e:
                 raise RuntimeError(
                     f"loaded the model but could not place it on the Intel GPU (xpu): "
@@ -2094,6 +2360,13 @@ class HFWorker:
             except Exception as e:
                 # Some consumer Arc parts do not implement the memory query; cosmetic.
                 logger.debug("could not read XPU VRAM after load (%s)", type(e).__name__)
+        elif device == "mps":
+            try:
+                logger.debug("hf load: memory (mps) = %.2f GB allocated / %.2f GB held by the driver",
+                             torch.mps.current_allocated_memory() / 1024**3,
+                             torch.mps.driver_allocated_memory() / 1024**3)
+            except Exception as e:
+                logger.debug("could not read MPS memory after load (%s)", type(e).__name__)
 
     def unload(self) -> None:
         import gc
@@ -2106,6 +2379,7 @@ class HFWorker:
             self._expert_store = None
         self._processor = None
         self._tokenizer = None
+        self._stops = None
         self._loaded = False
         gc.collect()
         try:
@@ -2122,6 +2396,12 @@ class HFWorker:
                 xpu.empty_cache()
         except Exception as e:
             logger.debug("xpu empty_cache failed (%s); cache may not be cleared", type(e).__name__)
+        try:
+            import torch
+            if _mps_unavailable_reason(torch) is None:
+                torch.mps.empty_cache()
+        except Exception as e:
+            logger.debug("mps empty_cache failed (%s); cache may not be cleared", type(e).__name__)
 
     @property
     def loaded(self) -> bool:
@@ -2681,9 +2961,18 @@ class HFWorker:
         effective_max_new_tokens = _resolve_max_new_tokens(
             max_tokens, self.context_capacity, n_prompt)
 
+        eos_ids = _eos_token_ids(model, tokenizer)
+        stops = getattr(self, "_stops", None)
+        if stops is None:
+            stops = self._stops = (*_reply_stops(tokenizer, self._processor, eos_ids),
+                                   _decode_drops(tokenizer))
+        stop_ids, text_stops, drop_ids = stops
+
         # --- Streaming generation ---
+        # With drop_ids the streamer decodes special tokens and the stop streamer
+        # below leaves out all but the turn openers.
         streamer = TextIteratorStreamer(
-            tokenizer, skip_special_tokens=True, skip_prompt=True
+            tokenizer, skip_special_tokens=drop_ids is None, skip_prompt=True
         )
 
         if seed is not None:
@@ -2692,14 +2981,22 @@ class HFWorker:
 
         self.last_finish_reason = "stop"
         self.grammar_dropped = False
-        finish_observer = _FinishReasonObserver(_eos_token_ids(model, tokenizer))
+        finish_observer = _FinishReasonObserver(eos_ids | stop_ids)
+        criteria = StoppingCriteriaList([finish_observer])
+        if stop_ids:
+            criteria.append(_StopTokenCriteria(stop_ids))
+        # Set when a text stop ends the reply; generate() stops at the token that completes it.
+        text_stopped = threading.Event()
+        if text_stops:
+            criteria.append(_TextStopCriteria(
+                tokenizer, text_stops, _prompt_length(inputs.get("input_ids")), text_stopped))
 
         gen_kwargs: dict = {
             **inputs,
-            "streamer": streamer,
+            "streamer": _StopTokenStreamer(streamer, stop_ids, drop_ids or frozenset()),
             "max_new_tokens": effective_max_new_tokens,
             "repetition_penalty": repeat_penalty,
-            "stopping_criteria": StoppingCriteriaList([finish_observer]),
+            "stopping_criteria": criteria,
         }
         if temperature > 0:
             gen_kwargs.update(
@@ -2776,7 +3073,7 @@ class HFWorker:
         thread = threading.Thread(target=_run_generate, daemon=True)
         thread.start()
 
-        try:
+        def _generated() -> Iterator[str]:
             first_token = True
             for token_text in streamer:
                 if first_token:
@@ -2790,6 +3087,12 @@ class HFWorker:
                             logger.debug("chat_stream on_status callback raised (ignored)", exc_info=True)
                 yield token_text
 
+        pieces = _generated()
+        if text_stops:
+            from .base import filtered_stream
+            pieces = filtered_stream(pieces, text_stops, on_stop=text_stopped.set)
+        try:
+            yield from pieces
             thread.join()
         finally:
             if prefill_progress is not None:
@@ -2806,7 +3109,7 @@ class HFWorker:
         # (mirrors llama.py's _generate - see _FinishReasonObserver above);
         # "length" only when the budget ran out with no EOS ever produced.
         self.grammar_dropped = bool(grammar_guard is not None and grammar_guard.failed)
-        if finish_observer.ended_on_eos:
+        if finish_observer.ended_on_eos or text_stopped.is_set():
             self.last_finish_reason = "stop"
         elif finish_observer.generated >= effective_max_new_tokens:
             self.last_finish_reason = "length"

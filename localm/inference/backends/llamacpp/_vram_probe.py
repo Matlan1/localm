@@ -37,7 +37,59 @@ loader.gpu_memory_isolated().
 
 from __future__ import annotations
 
+import ctypes
+import math
 import sys
+from typing import Optional
+
+
+def _opaque_tokens() -> Optional[bool]:
+    """Whether the loaded llama.cpp keeps a token named in a token rule out of
+    every character rule, asked of the runtime itself with a vocabulary-only load
+    of a few-kilobyte model. ``None`` when the check cannot tell: the model does
+    not load, or a character rule does not take the token's own text even when no
+    token rule names it. ``False`` on a build whose grammar parser refuses token
+    rules."""
+    import tempfile
+    from pathlib import Path
+
+    from localm.inference.backends.llamacpp import _api as api
+    from localm.inference.backends.llamacpp._structs import (
+        LlamaTokenData, LlamaTokenDataArray, llama_token)
+    from localm.setup_llama import tiny_model
+
+    byte_a = 3 + ord("a")
+    with tempfile.TemporaryDirectory(prefix="localm-grammar-probe-") as folder:
+        model_path = tiny_model.write(Path(folder) / "probe.gguf")
+        api.llama_backend_init()
+        params = api.llama_model_default_params()
+        params.vocab_only = True
+        no_devices = (ctypes.c_void_p * 1)(None)
+        params.devices = ctypes.cast(no_devices, ctypes.c_void_p).value
+        model = api.llama_model_load_from_file(str(model_path), params)
+        if not model:
+            return None
+        try:
+            vocab = api.llama_model_get_vocab(model)
+
+            def takes(grammar: str):
+                sampler = api.llama_sampler_init_grammar(vocab, grammar.encode(), b"root")
+                if not sampler:
+                    return None
+                data = (LlamaTokenData * 1)()
+                data[0].id, data[0].logit, data[0].p = llama_token(byte_a), 0.0, 0.0
+                arr = LlamaTokenDataArray(ctypes.cast(data, ctypes.POINTER(LlamaTokenData)),
+                                          1, -1, False)
+                api.llama_sampler_apply(sampler, ctypes.byref(arr))
+                api.llama_sampler_free(sampler)
+                return not math.isinf(arr.data[0].logit)
+
+            if takes('root ::= "a" "b"') is not True:
+                return None
+            named = takes(f'root ::= "a" "b" | "c" <[{byte_a}]>')
+            return False if named is None else not named
+        finally:
+            api.llama_model_free(model)
 
 
 def main() -> int:
@@ -63,8 +115,10 @@ def main() -> int:
     # startup failure is remembered and carried in the ERR reply on a SINGLE
     # line - the protocol is one line per reply.
     load_err = ""
+    loaded_identity = ""
     try:
         _loader.load_lib()
+        loaded_identity = _loader.runtime_identity()
     except Exception as e:
         load_err = " ".join(f"load_lib failed: {e!r}"[:300].split())
 
@@ -72,6 +126,18 @@ def main() -> int:
         return f"ERR {load_err}" if load_err else "ERR"
 
     for line in sys.stdin:
+        if line.strip() == "opaque":
+            try:
+                verdict = None if load_err else _opaque_tokens()
+                cause = "the check could not tell"
+            except Exception as e:
+                verdict = None
+                cause = " ".join(f"opaque check failed: {e!r}"[:300].split())
+            if verdict is None:
+                print(_err_reply() if load_err else f"ERR {cause}", flush=True)
+            else:
+                print(f"{'1' if verdict else '0'} {loaded_identity}", flush=True)
+            continue
         if line.strip() == "devices":
             # Native device inventory: the vulkan build's selectors need the
             # ggml registry's own index space. Same per-query posture as the

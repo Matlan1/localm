@@ -84,6 +84,19 @@ class TestHTTPBackend:
         list(backend.chat_stream([{"role": "user", "content": "hi"}]))
         assert backend.routing_note == "b was skipped: its last load failed"
 
+    @pytest.mark.parametrize("compacted", ["1", None])
+    @patch("requests.post")
+    def test_a_compaction_in_a_headers_chunk_sets_last_reply_compacted(
+            self, mock_post, compacted):
+        meta = {"X-Localm-Context-Compacted": compacted} if compacted else {}
+        mock_post.return_value = _stream_response([
+            {"choices": [{"delta": {}, "finish_reason": None}],
+             "localm_headers": meta},
+            _delta(content="x"), STOP])
+        backend = HTTPBackend("http://127.0.0.1:8080/v1", "m")
+        list(backend.chat_stream([{"role": "user", "content": "hi"}]))
+        assert backend.last_reply_compacted is (compacted == "1")
+
     @patch("requests.post")
     def test_an_in_stream_refusal_raises_like_the_http_error(self, mock_post):
         from localm.inference.http_server import _prep_error_lines
@@ -242,6 +255,38 @@ class TestOneShotProgress:
                           lambda name, args: calls.append((name, args))):
             agent._execute_tool(call, interactive=False)
         assert calls == [("read_file", {"path": "a.py"})]
+
+
+def _make_child(tmp_path: Path, parent, name: str):
+    from localm.plugins.coder.agent import Agent
+    with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
+         patch("localm.plugins.coder.agent.make_audit_log"), \
+         patch("localm.plugins.coder.agent.load_memory", return_value=""):
+        MockPM.build.return_value.file_count.return_value = 0
+        return Agent(backend=parent.backend, cwd=tmp_path, parent=parent, name=name)
+
+
+class TestSubAgentEvents:
+    def test_a_jsonl_parent_gets_its_childrens_events_named(self, tmp_path):
+        events = []
+        parent = _make_agent(tmp_path, on_event=events.append)
+        parent.share_child_events = True
+        child = _make_child(tmp_path, parent, "worker")
+        grandchild = _make_child(tmp_path, child, "helper")
+        events.clear()
+        child._emit("tool_call", tool="read_file", args={"path": "a.py"})
+        grandchild._emit("tool_result", tool="read_file", ok=True)
+        assert [(e["agent"], e["type"], e["tool"]) for e in events] == [
+            ("worker", "tool_call", "read_file"), ("worker/helper", "tool_result", "read_file")]
+
+    def test_a_session_parent_does_not_get_its_childrens_events(self, tmp_path):
+        events = []
+        parent = _make_agent(tmp_path, on_event=events.append)
+        child = _make_child(tmp_path, parent, "worker")
+        events.clear()
+        assert child.on_event is None
+        child._emit("tool_call", tool="read_file", args={"path": "a.py"})
+        assert events == []
 
 
 class TestSubAgentProgress:

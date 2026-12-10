@@ -129,14 +129,19 @@ def _window_openers(source: str) -> list[str]:
         if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
         and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)
     }
+    called = {ast.unparse(n.func).rsplit(".", 1)[-1] for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    pseudo_console = {"CreatePseudoConsole", "UpdateProcThreadAttribute"} <= called
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             name = ast.unparse(node.func)
-            if name == "os.startfile" or name.rsplit(".", 1)[-1] in {
+            short = name.rsplit(".", 1)[-1]
+            in_pseudo_console = (pseudo_console and short in {"CreateProcessW", "CreateProcessA"}
+                                 and len(node.args) > 5 and not _console_flag_uses(node.args[5], node.lineno))
+            if (name == "os.startfile" or short in {
                 "ShellExecute", "ShellExecuteW", "ShellExecuteExW", "CreateProcessW", "CreateProcessA", "WinExec",
                 "CreateProcess", "CreateProcessAsUserW", "CreateProcessAsUserA", "CreateProcessWithLogonW",
                 "CreateProcessWithTokenW",
-            }:
+            }) and not in_pseudo_console:
                 found.append(f"line {node.lineno}: {name}()")
             for kw in node.keywords:
                 if kw.arg == "creationflags":
@@ -179,6 +184,19 @@ class TestWindowOpenersSentinel:
     def test_the_scan_passes_a_detached_spawn_of_the_base_interpreter(self):
         script = "kw['creationflags'] = 0x00000008\\nsubprocess.Popen([sys._base_executable, '-c', code], **kw)"
         assert not _window_openers(f"SCRIPT = {script!r}\n")
+
+    def test_the_scan_sees_a_create_process_without_a_pseudo_console(self):
+        assert _window_openers("k32.CreateProcessW(None, cmd, None, None, False, 0x80000, None, None, si, pi)\n")
+
+    def test_the_scan_sees_a_new_console_beside_a_pseudo_console(self):
+        src = ("k32.CreatePseudoConsole(size, r, w, 0, h)\nk32.UpdateProcThreadAttribute(a, 0, 0x20016, h, 8, None, None)\n"
+               "k32.CreateProcessW(None, cmd, None, None, False, CREATE_NEW_CONSOLE, None, None, si, pi)\n")
+        assert _window_openers(src)
+
+    def test_the_scan_passes_a_process_in_a_pseudo_console(self):
+        src = ("k32.CreatePseudoConsole(size, r, w, 0, h)\nk32.UpdateProcThreadAttribute(a, 0, 0x20016, h, 8, None, None)\n"
+               "k32.CreateProcessW(None, cmd, None, None, False, EXTENDED_STARTUPINFO_PRESENT, None, None, si, pi)\n")
+        assert not _window_openers(src)
 
     def test_the_scan_passes_an_ordinary_spawn(self):
         assert not _window_openers("import subprocess\nsubprocess.run(['git', 'init'], creationflags=0x200)\n")

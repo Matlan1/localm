@@ -23,7 +23,9 @@ from __future__ import annotations
 import json
 from typing import Callable, Iterator, Optional
 
-from localm.inference.backends.base import UnsupportedInputError
+from localm.inference.backends.base import UnsupportedInputError, stall_limits_apply
+
+_CHAT_TIMEOUT_S = 300
 
 
 def _error_detail(resp) -> str:
@@ -133,17 +135,34 @@ class HttpEngine:
 
     # --- chat --------------------------------------------------------------- #
     def _headers(self) -> dict:
+        """Request headers. Inside :func:`no_stall_limits` the request names
+        itself a coder request (``X-Client-Id: coder``), which an owner
+        credential's server runs with no stall limits."""
         h = {"Content-Type": "application/json"}
         if self._token:
             h["Authorization"] = f"Bearer {self._token}"
-        if self._client_id or self._session_mode:
+        client_id = self._client_id if stall_limits_apply() else "coder"
+        if client_id or self._session_mode:
             from localm.audit import CLIENT_ID_HEADER, SESSION_MODE_HEADER
-            if self._client_id:
-                h[CLIENT_ID_HEADER] = self._client_id
+            if client_id:
+                h[CLIENT_ID_HEADER] = client_id
             if self._session_mode:
                 h[SESSION_MODE_HEADER] = str(
                     getattr(self._session_mode, "value", self._session_mode))
         return h
+
+    def _chat_timeout(self):
+        """The ``requests`` timeout of a chat: 300 s (connect, and each read),
+        or ``(300, None)``, no read limit, inside :func:`no_stall_limits` for a
+        server on this machine (a loopback address)."""
+        if stall_limits_apply():
+            return _CHAT_TIMEOUT_S
+        from urllib.parse import urlsplit
+
+        from localm.bindhost import is_loopback_host
+        if is_loopback_host(urlsplit(self._base).hostname or ""):
+            return (_CHAT_TIMEOUT_S, None)
+        return _CHAT_TIMEOUT_S
 
     def chat_stream(self, messages: list[dict], *,
                     max_tokens: Optional[int] = None,
@@ -205,7 +224,8 @@ class HttpEngine:
         try:
             resp = requests.post(f"{self._base}/chat/completions",
                                  json=body, headers=self._headers(),
-                                 stream=True, timeout=300, allow_redirects=False)
+                                 stream=True, timeout=self._chat_timeout(),
+                                 allow_redirects=False)
         except requests.RequestException as e:
             raise RuntimeError(
                 f"Could not reach the localm server at {self._base}: {e}") from e

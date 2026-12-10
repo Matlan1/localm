@@ -213,6 +213,12 @@ def plan(staged_root, installed_root) -> dict:
                                         release_tag=pins["pinned_tag"],
                                         rocm_build_id=pins["rocm_build"])
         out.update(backend=backend, current=current, target=target, source=source, pins=pins)
+        moved = sl.moved_card(lib, backend)
+        if moved and source == "release" and target:
+            out["reprovision"] = True
+            out["note"] = (f"re-provisions the {backend} runtime: "
+                           f"{sl.moved_card_note(backend, moved)}")
+            return out
         if source == "pin":
             if release_build and release_build != pin:
                 out["note"] = (f"kept your pinned llama.cpp build {pin}; this release ships "
@@ -977,8 +983,9 @@ def finish_pending(*, root=None, runner: Optional[Callable] = None,
                                 release_tag=pins.get("pinned_tag"),
                                 rocm_build_id=pins.get("rocm_build"))
     installed = sl._provisioned_backend(lib)
-    if source != "release" or installed != backend or _is_current(
-            lib, backend, sl._provisioned_build(lib), target, pins):
+    if source != "release" or installed != backend or (_is_current(
+            lib, backend, sl._provisioned_build(lib), target, pins)
+            and not sl.moved_card(lib, backend)):
         clear_pending()
         status.update(state="current", note=f"the {installed or backend} runtime was left as "
                                             "it is (it is current or was changed since)")

@@ -23,7 +23,7 @@ See the table below for what each backend needs and when to pick it.
 |---|---|---|
 | `vulkan` | any AMD / NVIDIA / Intel GPU | the universal fallback - only the normal display driver, no CUDA/ROCm/oneAPI toolkit; auto-picked for Intel on Linux and for AMD with no ROCm/HIP toolkit detected |
 | `cuda` | NVIDIA | auto-picked on every OS (peak performance); setup fetches the CUDA runtime for you (no Toolkit) on both Windows and Linux, then load-tests and offers vulkan/cpu if it cannot load |
-| `amd-rocm` | AMD RX 6000/7000/9000 (gfx103X/110X/120X), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked for RX 6000 (gfx103X), the best-tested family - request it explicitly (`--backend amd-rocm`) on RX 7000/9000 too, since auto-detect still defaults those to `hip`/`vulkan`; on Linux use `hip` or `--from` instead |
+| `amd-rocm` | AMD RX 6000/7000/9000, Radeon PRO W6000/W7000, Radeon AI PRO R9700, Radeon 8060S/890M/860M/780M, Instinct MI100/MI200 (gfx103X/110X/1150/1151/1152/1153/120X/908/90a), Windows only | self-contained ROCm build matched to your card's family (bundles its runtime, no toolkit needed); auto-picked on Windows for those cards; on Linux use `hip` or `--from` instead |
 | `hip` | AMD (any gfx) | upstream ROCm build; on Windows setup also fetches the ROCm libraries it links (hipBLAS, rocBLAS and their kernels for your GPU) from AMD's own packages, so no HIP SDK install is needed; on Linux it needs a system ROCm; auto-picked when a system ROCm/HIP toolkit is detected present, else `vulkan` |
 | `sycl` | Intel GPU (Arc/Battlemage, or an 11th-gen+ Core integrated GPU) | self-contained on Windows (bundles the oneAPI runtime) and auto-picked there; needs a system oneAPI install on Linux, so it stays opt-in there |
 | `metal` | Apple Silicon | auto-picked on Apple Silicon (Intel Macs get `cpu`); experimental, Metal inference unverified - see the note below |
@@ -109,10 +109,16 @@ without touching a terminal.
 
 localm uses the native llama.cpp HIP (ROCm) build for AMD GPUs (`llama.dll` on Windows, `libllama.so` on Linux). No Python GPU packages are needed for GGUF inference: only the prebuilt native libraries.
 
-`--backend amd-rocm` detects your card's family from its name and fetches the
-matching self-contained build automatically: gfx103X for RX 6000, gfx110X for RX
-7000, gfx120X for RX 9000. An unrecognised AMD card falls back to the gfx103X
-build. This is Windows only; on Linux use `--backend hip` (needs a system
+`--backend amd-rocm` reads your card's chip (for example `gfx1201`) from the
+HIP runtime the AMD display driver installs, or from the card's name when that
+cannot be read, and fetches the matching self-contained build automatically:
+gfx103X for RX 6000 and Radeon PRO W6000, gfx110X for RX 7000, Radeon PRO W7000
+and the Radeon 780M/760M/740M, gfx120X for RX 9000 and Radeon AI PRO R9700,
+gfx1151, gfx1150 and gfx1152 for the Radeon 8060S, 890M and 860M, and the
+gfx1153, gfx908 and gfx90a builds for those chips. Setup recommends it for those
+cards. An AMD card of another family (RX 5000 and older) is not given this
+build: setup recommends vulkan, and an explicit `--backend amd-rocm` stops with
+a message naming the backends that run on it. This is Windows only; on Linux use `--backend hip` (needs a system
 ROCm/HIP toolkit) instead.
 
 That build's own CPU backend uses no SIMD instructions, so setup also installs
@@ -406,6 +412,35 @@ swap, and the GUI load toast and the load response (`mmap_ram_short`,
 `mmap_note`) carry the same warning. The
 Settings page has the same field ("Memory-map model files").
 
+## Unpinned host weights: when loading a large model freezes the desktop
+
+A GPU model's weights that stay in system RAM (MoE experts kept off the GPU, the
+token embeddings) are held in the GPU driver's pinned host memory, which is
+llama.cpp's default and what localm does. Pinned memory is locked in RAM, so a
+large amount of it can make Windows page other programs out, which can freeze the
+desktop for seconds while a large model loads, typically on a machine with a
+Windows pagefile. `gguf_unpin_host_weights` avoids the pinning:
+
+```bash
+localm config gguf_unpin_host_weights true    # unpinned
+localm config gguf_unpin_host_weights false   # pinned - the default
+```
+
+Turn it on only if loading a large model freezes the desktop. It avoids the
+pinning that causes that paging; it does not cure a freeze with another cause, and
+how much it shortens a freeze on a given machine is not measured.
+
+The cost: prompt processing of such a model is several times slower. Measured on
+a 16 GB Radeon RX 9070 XT, reading a 2,000-token prompt took 2 to 3 times as long
+for Qwen3-Coder-30B-A3B (Q6_K, experts in system RAM: about 1,500 tokens a second
+pinned, 450 to 780 unpinned) and about 20 times as long for a dense 14B model
+with half its layers on the CPU (about 700 tokens a second, then about 33). A
+model whose host weights are memory-mapped, as that dense model's were, is not
+pinned in the first place, so there the setting only costs. Generating tokens is
+not slower. The setting changes nothing for a model fully on the GPU or a
+CPU-only load, and applies at the next model load. A load that runs unpinned says
+so in the log at INFO level.
+
 ## Vision projector (image understanding) placement
 
 Loading an image runs the vision projector (mtmd) on the GPU by default,
@@ -463,28 +498,51 @@ uv pip install -p .venv torch torchvision --torch-backend=cu130
 # Intel (Arc / Xe), any OS - the wheels carry the oneAPI runtime:
 uv pip install -p .venv torch torchvision --torch-backend=xpu
 
-# AMD on Linux - upstream ROCm wheels (broad gfx support):
-uv pip install -p .venv torch torchvision --torch-backend=rocm6.2
-
 # AMD on Windows, RX 6000 / RDNA2 (gfx103X) - localm's bundled self-contained build.
 # Needs a source checkout: the wheels come from AMD's package index, which only
 # the checkout's uv configuration names (a plain `pip install "localm[gpu]"`
 # cannot find them).
 uv pip install -p .venv -e ".[gpu]"
 
-# AMD on Windows, RX 7000 (RDNA3, gfx110X) - AMD's Windows ROCm wheels:
+# AMD, every other family in the table below, Windows or Linux - AMD's ROCm
+# wheels of the card's family, from that family's index alone. LIBRARIES and
+# INDEX come from the table; --reinstall-package replaces the build of another
+# family (they share one version number), for example after a card swap:
 uv pip install -p .venv torch==2.11.0+rocm7.13.0 torchvision==0.26.0+rocm7.13.0 \
-    rocm==7.13.0 rocm-sdk-core==7.13.0 rocm-sdk-libraries-gfx110x-all==7.13.0 \
-    --index-url https://repo.amd.com/rocm/whl/gfx110X-all/ --no-config
+    rocm==7.13.0 rocm-sdk-core==7.13.0 LIBRARIES --index-url INDEX --no-config \
+    --reinstall-package=torch --reinstall-package=torchvision \
+    --reinstall-package=rocm --reinstall-package=rocm-sdk-core
 
-# AMD on Windows, RX 9000 (RDNA4, gfx120X) - AMD's Windows ROCm wheels:
-uv pip install -p .venv torch==2.11.0+rocm7.13.0 torchvision==0.26.0+rocm7.13.0 \
-    rocm==7.13.0 rocm-sdk-core==7.13.0 rocm-sdk-libraries-gfx120x-all==7.13.0 \
-    --index-url https://repo.amd.com/rocm/whl/gfx120X-all/ --no-config
+# AMD on Linux, a card of no family below - upstream ROCm wheels:
+uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
+
+# Apple Silicon Mac - PyPI's build runs on the Apple GPU (MPS):
+uv pip install -p .venv torch torchvision
 
 # CPU (any machine):
 uv pip install -p .venv torch torchvision --torch-backend=cpu
 ```
+
+On Apple Silicon, HF models load on the Apple GPU (`mps`) when no `--device` is
+given (or with `--device mps`): in bfloat16 on macOS 14 and newer, in float16
+on older macOS, with `PYTORCH_ENABLE_MPS_FALLBACK=1` so an operation MPS lacks
+runs on the CPU instead of failing (set it to `0` yourself to turn that off).
+When PyTorch cannot use the Apple GPU, the load says why and runs on the CPU.
+
+| Cards (chip) | LIBRARIES | INDEX | Platforms |
+|---|---|---|---|
+| RX 7000, Radeon PRO W7000, Radeon 780M/760M/740M (gfx1100-gfx1103) | `rocm-sdk-libraries-gfx110x-all==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx110X-all/` | Windows, Linux |
+| RX 9000, Radeon AI PRO R9700 (gfx1200, gfx1201) | `rocm-sdk-libraries-gfx120x-all==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx120X-all/` | Windows, Linux |
+| Radeon 8060S/8050S/8040S (gfx1151) | `rocm-sdk-libraries-gfx1151==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx1151/` | Windows, Linux |
+| Radeon 890M/880M (gfx1150) | `rocm-sdk-libraries-gfx1150==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx1150/` | Windows, Linux |
+| Radeon 860M/840M (gfx1152) | `rocm-sdk-libraries-gfx1152==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx1152/` | Windows, Linux |
+| RX 6000 on Linux (gfx1030-gfx1036) | `rocm-sdk-libraries-gfx103x-all==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx103X-all/` | Linux |
+| Instinct MI200 (gfx90a) | `rocm-sdk-libraries-gfx90a==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx90a/` | Linux |
+| Instinct MI100 (gfx908) | `rocm-sdk-libraries-gfx908==7.13.0` | `--index-url https://repo.amd.com/rocm/whl/gfx908/` | Linux |
+
+`.venv/bin/python -m localm.hwdetect torch-args amd-rocm` (Windows:
+`.venv\Scripts\python -m localm.hwdetect torch-args amd-rocm`) prints the full line
+for the card in this machine.
 
 Setup then adds transformers and the other packages HF models need (einops,
 tiktoken and more), held to the PyTorch just installed; by hand, after any line
@@ -493,15 +551,18 @@ above except `-e ".[gpu]"` (which already includes them):
 ```bash
 .venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
 uv pip install -p .venv -e ".[hf]" -c .venv/localm-torch-pins.txt
+.venv/bin/python -m localm.hwdetect torch-coupled --out .venv/localm-torch-coupled.txt
+uv pip install -p .venv -r .venv/localm-torch-coupled.txt -c .venv/localm-torch-pins.txt
 ```
+
+The last two add timm and open_clip_torch, which image and CLIP models need, held to the same PyTorch.
 
 On Windows the first command starts with `.venv\Scripts\python`. The second one
 needs a source checkout; in a `pip install localm` environment it is
 `uv pip install "localm[hf]"`.
 
 The `[gpu]` extra is the gfx103X (RX 6000) self-contained build (Windows, Python
-3.12) - on other AMD Windows cards use the ROCm preview wheels above, and on
-Linux use the upstream ROCm index. AMD ROCm on Windows is a recent **public
+3.12) - on other AMD cards use the family wheels above. AMD ROCm on Windows is a recent **public
 preview**, so expect rough edges there. GPU is selected automatically; override
 with `--device cuda` / `--device xpu` / `--device cpu`.
 

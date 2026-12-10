@@ -7,7 +7,7 @@
 
 // --- ES module imports ---
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
-import { t } from "./i18n.js";
+import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
 
 export const $ = (id) => document.getElementById(id);
@@ -499,6 +499,8 @@ marked.setOptions({ breaks: true });
  *  Handles a still-open block during streaming. */
 export function splitThink(text) {
   const src = text || "";
+  const lone = splitLoneClose(src);
+  if (lone) return { think: lone.think.trim(), open: false, rest: lone.rest };
   const b = findThinkBlock(src, 0);
   if (!b) return { think: null, open: false, rest: src };
   return {
@@ -511,11 +513,17 @@ export function splitThink(text) {
 /** The text renderMarkdown draws while a reply streams: the reasoning wrapped
  *  as a <think> block that stays open until the answer's first character
  *  arrives, so the box reads "Thinking..." (and open) while the model reasons
- *  and "Thoughts" once it answers. */
-export function liveThinkText(reasoning, content) {
+ *  and "Thoughts" once it answers. `ended` closes the block for a turn that is
+ *  over without having answered. */
+export function liveThinkText(reasoning, content, ended = false) {
+  const lone = splitLoneClose(content || "");
+  if (lone) {
+    reasoning = [reasoning, lone.think.trim()].filter(Boolean).join("\n");
+    content = lone.rest.replace(/^\s+/, "");
+  }
   if (!reasoning) return content;
   const open = "<think>\n" + reasoning;
-  return content ? open + "\n</think>\n" + content : open;
+  return content || ended ? open + "\n</think>\n" + (content || "") : open;
 }
 
 /** *text* with every fenced block and inline code span overwritten by spaces
@@ -550,10 +558,34 @@ function findThinkBlock(src, from) {
   return null;
 }
 
+/** A reply whose reasoning the model ended with a `</think>` it never opened
+ *  (its template opens the reasoning for it, or it left the opening marker out):
+ *  {think, rest} split at the last such close that starts its line and stands
+ *  outside code, before any `<think>`; null when there is none. A close within
+ *  a line of text is a mention. The rule of textnorm.LoneThinkClose, with
+ *  maskCode's code spans: an inline span here needs its closing backticks,
+ *  where the server, reading a stream, holds an unclosed one open until a
+ *  blank line. */
+export function splitLoneClose(src) {
+  const masked = maskCode(src);
+  const opener = masked.indexOf("<think>");
+  const head = opener < 0 ? masked : masked.slice(0, opener);
+  const closes = [];
+  for (let i = head.indexOf("</think>"); i >= 0; i = head.indexOf("</think>", i + 8)) {
+    if (/^[ \t]*$/.test(src.slice(src.lastIndexOf("\n", i - 1) + 1, i))) closes.push(i);
+  }
+  if (!closes.length) return null;
+  let think = "";
+  let last = 0;
+  for (const i of closes) { think += src.slice(last, i); last = i + 8; }
+  return { think, rest: src.slice(last) };
+}
+
 /** Reply text with reasoning blocks removed - what gets sent back to the
  *  model on later turns. */
 export function stripThink(text) {
-  const src = text || "";
+  const lone = splitLoneClose(text || "");
+  const src = lone ? lone.rest : (text || "");
   let out = "";
   let last = 0;
   for (let b = findThinkBlock(src, 0); b; b = findThinkBlock(src, last)) {
@@ -1964,6 +1996,73 @@ export async function cancelJob(jobId) {
   } catch { /* best-effort - the stream will still end */ }
 }
 
+// Lines a job log keeps on screen; earlier ones are counted, not shown.
+export const JOB_LOG_MAX_LINES = 500;
+
+/** A job's log in the element *pre* that stays responsive however many lines a
+ *  job sends: `line(text)` only buffers, the element is rewritten at most once
+ *  per animation frame, only the last JOB_LOG_MAX_LINES lines are shown after
+ *  a line counting the hidden ones, and `progress(ev)` (a streamJob progress
+ *  event with done/total, and the unit it counts in) keeps one "N of M" line
+ *  above them. The text *pre* holds when this is called stays at the top.
+ *  `flush()` writes any buffered lines now; call it before writing to *pre*
+ *  directly. */
+export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
+  const head = pre.textContent;
+  let lines = [];
+  let hidden = 0;
+  let status = "";
+  let queued = false;
+  const render = () => {
+    queued = false;
+    if (lines.length > maxLines) {
+      hidden += lines.length - maxLines;
+      lines = lines.slice(-maxLines);
+    }
+    pre.textContent = head
+      + (status ? status + "\n" : "")
+      + (hidden ? t("jobLog.hidden", { count: hidden }) + "\n" : "")
+      + (lines.length ? lines.join("\n") + "\n" : "");
+    pre.scrollTop = pre.scrollHeight;
+  };
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { if (queued) render(); });
+  };
+  return {
+    line(text) {
+      lines.push(text);
+      if (lines.length > 2 * maxLines) {
+        hidden += lines.length - maxLines;
+        lines = lines.slice(-maxLines);
+      }
+      schedule();
+    },
+    progress(ev) {
+      if (!ev || ev.done == null || !ev.total) return;
+      const params = { done: ev.done, total: ev.total,
+                       pct: Math.floor((ev.done * 100) / ev.total) };
+      status = ev.unit
+        ? t("jobLog.progressUnit", { ...params, unit: tOr(`jobLog.unit.${ev.unit}`, ev.unit) })
+        : t("jobLog.progress", params);
+      schedule();
+    },
+    flush() { if (queued) render(); },
+  };
+}
+
+/** streamJob(*jobId*) into the element *pre* through createJobLog, flushed
+ *  when the job ends. Resolves with streamJob's end event. */
+export async function streamJobToLog(jobId, pre) {
+  const log = createJobLog(pre);
+  try {
+    return await streamJob(jobId, log.line, log.progress);
+  } finally {
+    log.flush();
+  }
+}
+
 // Reconnect tuning for streamJob, below - overridable by a test so it does not
 // have to wait out the real delay. Same 1500ms shape as coder.js's
 // streamSession, the proven precedent for this exact reconnect pattern.
@@ -1971,48 +2070,37 @@ export let JOB_RECONNECT_DELAY_MS = 1500;
 export let JOB_RECONNECT_MAX_ATTEMPTS = 20;   // ~30s of reconnect budget
 
 export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
-  // GET /api/jobs/{id}/events can end WITHOUT an "end" frame (a network
-  // blip, laptop sleep/wake, a backgrounded tab) while the job keeps running
-  // server-side regardless of whether anyone is subscribed (JobManager.Job.
-  // push() fans out to whoever is listening; it does not know or care).
-  // Verified live 2026-08-05: aborting the SSE connection ~5ms after opening
-  // it produced exactly this - the reader either threw (AbortError) or
-  // resolved {done:true} with no "end" event - while the job went on to
-  // finish successfully several seconds later. The OLD code here returned
-  // {status:"failed"} (or let the exception propagate to the caller's own
-  // try/catch, which renders "Pull failed: <message>") for BOTH shapes,
-  // telling the user their model download failed when it had not - a
-  // transport-level disconnect rendered as an application-level outcome.
-  //
-  // Reconnect instead, matching coder.js's streamSession (the proven shape
-  // for exactly this problem: 1500ms backoff, retry until the operation is
-  // confirmed over). GET /api/jobs/{id}/events has no "since"/replay=false
-  // mode (unlike the coder session route) - job.subscribe() always replays
-  // the FULL history - so `seen` tracks how many events this call has
-  // already delivered to onLine/onProgress and skips that many on every
-  // reconnect, or a resumed stream would double-print every line already
-  // shown. Only a genuinely exhausted retry budget, or a 404 (the job is
-  // provably gone, not just unreachable), returns a distinct "disconnected"
-  // status - never "failed", which must stay reserved for the job's OWN
-  // end event saying so.
-  let seen = 0;
+  // Reads GET /api/jobs/{id}/events until the job's "end" event. A stream that
+  // ends without one (a dropped connection) is reopened after
+  // JOB_RECONNECT_DELAY_MS, with ?after=<last seq received> when one was received, so the server
+  // replays only later events. A connection whose first event is numbered at or
+  // below the last seq is a job renumbered from 1 (rebuilt after a server
+  // restart) and is read from that event on. Otherwise an event whose seq is not
+  // above the last one is a repeat and is skipped, except "end". A jump in seq is
+  // shown as a line saying how many lines were not kept. Returns the "end" event, or
+  // {status: "disconnected"} after a 404 or JOB_RECONNECT_MAX_ATTEMPTS failed
+  // attempts; never "failed", which only the job's own "end" event reports.
+  let lastSeq = 0;
   for (let attempt = 0; attempt < JOB_RECONNECT_MAX_ATTEMPTS; attempt++) {
     let endEvent = null;
     try {
-      const r = await fetch(`/api/jobs/${jobId}/events`, { headers: authHeaders() });
+      const resume = lastSeq > 0 ? `?after=${lastSeq}` : "";
+      const r = await fetch(`/api/jobs/${jobId}/events${resume}`, { headers: authHeaders() });
       if (r.status === 404) return { status: "disconnected", reason: "job not found" };
       if (!r.ok) throw new Error(r.statusText);
-      let indexThisAttempt = 0;
+      let firstNumbered = true;
       await readSSE(r, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        // A frame is not part of the job's replayed history, so it is not
-        // counted: the server resends only the latest one after a reconnect.
         if (ev.type === "frame") { if (onFrame) onFrame(ev); return; }
-        const isNew = indexThisAttempt >= seen;
-        indexThisAttempt++;
-        if (isNew) seen++;
-        if (!isNew) return;
+        if (Number.isInteger(ev.seq)) {
+          if (firstNumbered && ev.seq <= lastSeq) lastSeq = ev.seq - 1;
+          firstNumbered = false;
+          if (ev.seq <= lastSeq && ev.type !== "end") return;
+          const missed = ev.seq - lastSeq - 1;
+          if (missed > 0 && onLine) onLine(t("jobLog.missed", { count: missed }));
+          lastSeq = Math.max(lastSeq, ev.seq);
+        }
         if (ev.type === "line" && onLine) onLine(ev.text);
         if (ev.type === "progress" && onProgress) onProgress(ev);
         if (ev.type !== "line" && ev.type !== "progress" && ev.type !== "end" && onEvent) onEvent(ev);

@@ -24,6 +24,16 @@ def test_each_event_is_one_line_written_unchanged():
     ]
 
 
+def test_the_final_line_is_the_last_line():
+    buf = io.StringIO()
+    w = JsonlEventWriter(buf)
+    w({"type": "token", "text": "a"})
+    w.write({"type": "final", "success": True})
+    w({"type": "tool_call", "agent": "late", "tool": "read_file"})
+    rows = [json.loads(ln) for ln in buf.getvalue().splitlines()]
+    assert [r["type"] for r in rows] == ["token", "final"]
+
+
 def test_output_is_ascii_even_for_non_ascii_and_lone_surrogates():
     buf = io.StringIO()
     JsonlEventWriter(buf)({"type": "token", "text": "é\ud800"})

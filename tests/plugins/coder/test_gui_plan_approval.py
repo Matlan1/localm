@@ -14,6 +14,9 @@ from fastapi.testclient import TestClient
 from localm.plugins.coder.tools.interact import tool_exit_plan_mode
 from tests.test_coder_session_controls import _owner, _start
 
+
+pytestmark = pytest.mark.usefixtures("close_coder_sessions")
+
 PLAN = "1. write hello.txt\n2. run the tests"
 
 

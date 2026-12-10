@@ -125,6 +125,11 @@ permissive (MIT / BSD / Apache-2.0 / HPND / ISC / PSF / OLDAP-2.8), with these e
   absent or fails to start), and not installed by either `setup.sh` or
   `setup.bat` by default.
 
+The coder's syntax-check parsers, `tree-sitter` and its grammar packages
+(`tree-sitter-c`, `-c-sharp`, `-cpp`, `-go`, `-java`, `-javascript`, `-kotlin`,
+`-php`, `-python`, `-ruby`, `-rust`, `-scala`, `-swift`, `-typescript`), are MIT
+licensed.
+
 MPL-2.0 and the LGPL are both weak copyleft: each library above is
 imported unmodified as a separate package installed from PyPI, at arm's length,
 and imposes no obligation on localm beyond preserving the upstream license

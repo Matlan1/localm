@@ -243,9 +243,10 @@ def hold_marker_path(home: Path, instance_id: str) -> Path:
 
 
 def register_hold_marker(home: Path, *, instance_id: str, port: int,
-                         host: str, token: str, scheme: str = "http") -> Path:
-    """Write the hold-check-only marker of an ``--isolated`` server. It lets a
-    CLI sharing this home ask the server which model files it holds, and is
+                         host: str, token: str, scheme: str = "http",
+                         root_dir: str = "") -> Path:
+    """Write the marker of an ``--isolated`` server. It lets a CLI sharing this
+    home ask the server which model files it holds and stop it by id, and is
     invisible to discovery: it is not a ``.json`` registry entry, so
     ``list_entries``, ``snapshot`` and attach never see it."""
     d = run_dir(home)
@@ -257,7 +258,11 @@ def register_hold_marker(home: Path, *, instance_id: str, port: int,
         "host": host,
         "scheme": scheme,
         "token": token,
+        "pid_space": pid_space_id(),
+        "start_identity": process_start_identity(os.getpid()),
     }
+    if root_dir:
+        entry["root_dir"] = root_dir
     path = hold_marker_path(home, instance_id)
     _write_entry(path, entry)
     return path
@@ -554,15 +559,59 @@ def entry_process_state(entry: dict) -> tuple[str, str]:
 #: How long ``localm stop`` and the GUI wait for a clean stop.
 STOP_TIMEOUT_S = 10.0
 
+#: The longest a stop waits for cancelled generations to clear before it
+#: unloads the model.
+EXIT_GENERATION_CLEAR_S = 1.0
+
+_extra_wait_providers: dict = {}
+
+
+def register_extra_wait(step: str, provider) -> None:
+    """Count the exit step *step* in the stop: *provider* returns the seconds that
+    step can take right now beyond ``STOP_TIMEOUT_S`` (0.0 for none). The stop
+    reply's ``wait_s`` is the sum, so ``localm stop`` never ends the process while
+    a step is still inside its own budget."""
+    _extra_wait_providers[step] = provider
+
+
+def counted_steps() -> frozenset:
+    """The names of the exit steps counted by ``extra_wait_s``."""
+    return frozenset(_extra_wait_providers)
+
+
+def extra_wait_s() -> float:
+    """The seconds every counted exit step can take right now."""
+    total = 0.0
+    for step, provider in list(_extra_wait_providers.items()):
+        try:
+            total += float(provider())
+        except Exception:
+            from localm.debuglog import logger
+            logger.warning("the stop wait of %s could not be read; it is not added",
+                           step, exc_info=True)
+    return total
+
+
+#: The most a stop waits for the exit steps the server counted (``extra_wait_s``).
+MAX_EXIT_STEPS_WAIT_S = 300.0
+
+
+def _reply_seconds(reply, key: str, cap: float) -> float:
+    try:
+        seconds = float(reply.json()[key])
+    except (AttributeError, ValueError, KeyError, TypeError, RecursionError):
+        return 0.0
+    return min(cap, max(0.0, seconds))
+
 
 def shutdown_wait(reply) -> float:
     """How many seconds to wait for the server whose ``POST /v1/server/shutdown``
-    answered *reply* (a ``requests.Response``): ``STOP_TIMEOUT_S``, and the
-    ``wait_s`` it says it needs for private generations (60 at most)."""
-    try:
-        return STOP_TIMEOUT_S + min(60.0, max(0.0, float(reply.json()["wait_s"])))
-    except (AttributeError, ValueError, KeyError, TypeError, RecursionError):
-        return STOP_TIMEOUT_S
+    answered *reply* (a ``requests.Response``): ``STOP_TIMEOUT_S``, the ``wait_s``
+    it says it needs for private generations (60 at most), and the
+    ``exit_wait_s`` it says its exit steps need (``MAX_EXIT_STEPS_WAIT_S`` at
+    most)."""
+    return (STOP_TIMEOUT_S + _reply_seconds(reply, "wait_s", 60.0)
+            + _reply_seconds(reply, "exit_wait_s", MAX_EXIT_STEPS_WAIT_S))
 
 
 def kill_pid(pid: int, *, timeout: float = STOP_TIMEOUT_S,
@@ -1001,7 +1050,7 @@ def advertise(app, home: Path, *, host: str, port: int, mode: str,
     else:
         path = register_hold_marker(
             home, instance_id=instance_id, port=port, host=host,
-            token=token, scheme=scheme)
+            token=token, scheme=scheme, root_dir=root_dir)
         _OWN_PATHS[instance_id] = path
     try:
         yield {"instance_id": instance_id, "root_dir": root_dir, "port": port,

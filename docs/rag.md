@@ -48,6 +48,25 @@ cannot be re-embedded (no embedder reachable, or one that fails part way) the
 command stops with exit 1 and changes nothing: the collection keeps every
 embedding it had. Only `--yes` without `--embed`, or an answered yes, drops them.
 
+An add reports what it left out apart from what failed. A file with no text to
+index (binary data such as audio or compiled kernels, a format localm does not
+read, an empty file) is **skipped**: the result counts it under skipped, by reason
+("200 binary or unsupported format (.opus)", "80 empty file"). Below the folder you
+picked, a folder walk does not enter the usual tool folders (`.git`, `.venv`,
+`node_modules`, `__pycache__`, `dist`, `build` and the like), counted by kind
+("3 __pycache__ folder (not searched)"), or program runtime folders (localm's
+`localm_llama_runtime`, the `runtimes` folder of a localm data directory, a Python
+environment's `site-packages`), each listed once as "runtime folder not searched".
+Only folders below the one you picked are matched: a folder you pick inside one
+named `build` or `dist` is indexed.
+A file that could not be read or parsed (a corrupt document, a permission error)
+is **failed** and listed with its error. `localm rag add` and `localm rag repair`
+exit 1 when any file failed and 0 when files found in a folder were only skipped, so
+a script can tell a real failure from a folder that holds files with nothing to
+index. A file you name on the `rag add` command line that is not added (an audio
+file, an empty file) is printed as "not added" with its reason, and the command
+exits 1.
+
 `rag repair` and `rag resync` say so when a document's source file is gone:
 `repair` lists the vanished sources and leaves their chunks in the index,
 `resync` flags them as missing on every run until the file returns or
@@ -158,7 +177,16 @@ machine's terminal; the owner's own reach, and open mode
 - Plain text & code (stdlib): `.txt .md .rst .csv .json .yaml .toml .py .js
   .ts .java .c .cpp .go .rs .sh .sql …`
 - `.html` / `.htm` (tags stripped), `.docx` (stdlib zip+xml), `.ipynb` (cells)
-- `.pdf` - read with `pypdf`, part of the core install
+- `.pdf` - read with `pypdf`, part of the core install. A scanned page (no text
+  layer, only an image) is read like an image file below when a model that can
+  read images is installed, up to 200 scanned pages per PDF. Without one, a PDF
+  that is scanned throughout is skipped as "scanned PDF, no text layer", and a
+  PDF with some text keeps its text and notes which scanned pages were not read.
+  The job log names each page as it is described ("describing page 3 of 120"),
+  and cancelling the job stops between two pages. A page whose text is longer
+  than one answer of the vision model is continued with follow-up requests; a
+  page still cut short is indexed with a note saying so and listed under "cut
+  short" in the job's summary.
 - **Archives** `.zip` / `.tar` (and `.gz .bz2 .xz .tgz .tbz .txz`) are unpacked in
   memory and each text member is indexed.
 - **Images** `.png .jpg .jpeg .webp .gif` are indexed by their description: localm
@@ -166,7 +194,32 @@ machine's terminal; the owner's own reach, and open mode
   vision-capable model (or one with an mmproj projector) when the active one
   cannot read images. Only when no installed model can read images is the
   image skipped, with a message to pull a vision model or give a model its
-  projector.
+  projector. A vision model that would read its weights from disk is not used.
+  When loading the vision model would unload your chat model while you are
+  using it (it is answering, or answered in the last two minutes), the job
+  waits until it is idle and says so in its log; a reply is never cut off.
+  Images, PDFs and audio are read before the collection is locked for writing,
+  so a long description or transcription does not hold up other changes to it.
+- **Audio** `.mp3 .wav .ogg .oga .opus .flac .m4a .aac` is indexed by its
+  transcript. From the Knowledge page the transcript comes from Whisper or an
+  installed model that hears audio (the same engines as
+  `/v1/audio/transcriptions`), and, as with images, the job waits instead of
+  unloading your chat model while you are using it. `localm rag add`, `repair`
+  and `resync` use Whisper only. A recording is decoded and transcribed in
+  five-minute parts, so its length does not matter; decoding needs PyAV (part of
+  the `voice` extra), and without it a file over 25 MB is skipped without being
+  read; a PyAV that is installed but cannot load skips audio files with one
+  warning in the log. Without a speech model the file is skipped without being
+  read (from the command line: when faster-whisper is not installed), and when
+  the network mode keeps the Whisper model from being downloaded it is skipped
+  with how to download it. A recording with no speech is skipped as "audio with
+  no speech". A recording with no speech, or one that cannot be decoded, is
+  remembered by its content and not transcribed again until the file changes or
+  you repair the collection; a transcription that failed (a timeout, the speech
+  model not loading) is tried again on the next add or re-sync. A scheduled
+  re-sync does not transcribe: audio it indexed before stays indexed and counts
+  as unchanged, and audio inside an archive is not transcribed.
+  Video files are not indexed.
 - A file with an unfamiliar extension is content-sniffed: if its bytes decode as
   text it is indexed as text, otherwise a genuinely binary file is refused rather
   than indexed as mojibake.

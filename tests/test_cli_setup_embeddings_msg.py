@@ -19,7 +19,9 @@ def test_setup_embeddings_message_scopes_the_rag_claim(monkeypatch, tmp_path):
     # Stub the DOWNLOADER (the environment), not the message logic under test.
     monkeypatch.setattr(
         "localm.inference.embedder.resolve_embedding_model_path",
-        lambda allow_download=True: str(fake))
+        lambda **_: str(fake))
+    monkeypatch.setattr("localm.inference.embedder.probe_embedding_model",
+                        lambda path: 384)
 
     result = CliRunner().invoke(setup_embeddings, [])
     assert result.exit_code == 0, result.output
@@ -51,7 +53,9 @@ def _stub_install(monkeypatch, tmp_path, name="new-model.gguf"):
     fake.write_bytes(b"x")
     monkeypatch.setattr(
         "localm.inference.embedder.resolve_embedding_model_path",
-        lambda allow_download=True: str(fake))
+        lambda **_: str(fake))
+    monkeypatch.setattr("localm.inference.embedder.probe_embedding_model",
+                        lambda path: 384)
     return fake
 
 

@@ -361,7 +361,8 @@ class _CollectionSearch:
             return None
         stored_dim = next(iter(dims))
         try:
-            qvec = embed_fn([text])[0]
+            qvecs = embed_fn([text])
+            qvec = qvecs[0]
         except Exception as e:
             # The embedder raised: a real failure (backend down, model unloaded),
             # not an expected transient like partial coverage. The note is
@@ -377,6 +378,17 @@ class _CollectionSearch:
                 f"embedding model changed (query dim {len(qvec)} != stored "
                 f"{stored_dim}); using BM25 lexical retrieval only - rebuild the "
                 f"collection to restore semantic search", warn=True)
+            return None
+        built_with = self.embedding_model()
+        query_model = getattr(qvecs, "model", None)
+        names_model = getattr(qvecs, "names_model", None)
+        if (query_model and built_with and callable(names_model)
+                and not self.embedding_model_mixed() and not names_model(built_with)):
+            self._note_vector_degrade(
+                f"embedding model changed (the query is embedded with {query_model}, "
+                f"the collection was built with {built_with}); using BM25 lexical "
+                f"retrieval only - run 'localm rag reembed {self.name}' to restore "
+                f"semantic search", warn=True)
             return None
         if not _vectors_finite([qvec]):
             # A non-finite query embedding would make every cosine nan and empty

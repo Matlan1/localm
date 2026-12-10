@@ -144,6 +144,8 @@ def test_self_describe_image_raises_on_a_crashed_generation(monkeypatch):
     ExtractError handling for a per-file failure - see extract.py)."""
     class FakeResp:
         ok = True
+        status_code = 200
+        headers: dict = {}
         def json(self):
             return {"choices": [{"finish_reason": "error", "message": {
                 "content": "[inference error: worker exit 1]"}}]}

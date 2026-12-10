@@ -5,6 +5,7 @@ and message assembly. Mixed into Agent."""
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import re
@@ -19,7 +20,8 @@ from ..display import (
     print_streaming_token, print_thinking, spinner_available,
 )
 from ..parser import (
-    _EXPLICIT_FENCE_LANGS, _try_parse_body, invented_result_at, unfinished_call)
+    _EXPLICIT_FENCE_LANGS, _try_parse_body, call_head_fragment, call_remnant_end,
+    invented_result_at, unfinished_call)
 from .constants import (
     _COMPACT_AUTO_RATIO, _COMPACT_KEEP_OUTPUT_RATIO, _COMPACT_TARGET_RATIO,
     _DEFAULT_CTX_TOKENS,
@@ -28,10 +30,77 @@ from localm.textguard import compose, slice_guarded
 
 _JSON_WS = " \t\r\n"
 
-_TOOL_NAME_PROGRESS_RE = re.compile(r'"name"\s*:\s*"([A-Za-z0-9_]+)"')
-_TOOL_TARGET_PROGRESS_RE = re.compile(
-    r'"(?:path|command|pattern|url|task)"\s*:\s*"([^"\\]{1,48})'
-)
+
+# The head of a native call written without its wrapper, and its longest length.
+_BARE_FN_HEAD_RE = re.compile(r"<function=([A-Za-z0-9_.-]{1,64})>")
+_MAX_FN_HEAD = len("<function=") + 64 + 1
+_NATIVE_BODY = "<function="
+
+
+def _follows_fn_head(buf: str, at: int) -> Optional[bool]:
+    """Whether a ``<parameter=`` or ``</function>`` follows the ``<function=NAME>``
+    head that ends at *at* in *buf* (after white space), as a call's body does;
+    None while *buf* ends before that is known."""
+    j = at
+    while j < len(buf) and buf[j] in _JSON_WS:
+        j += 1
+    rest = buf[j:j + 12]
+    for item in ("<parameter=", "</function>"):
+        if rest.startswith(item):
+            return True
+        if len(rest) < len(item) and item.startswith(rest):
+            return None
+    return False
+
+
+def _tagged_body_kind(buf: str) -> Optional[str]:
+    """"native" when the <tool_call>-family block at the start of *buf* holds a
+    ``<function=`` call, "json" for any other body, None while *buf* ends before
+    that is known."""
+    close = buf.find(">")
+    if close < 0:
+        return "json" if len(buf) > _MAX_FN_HEAD else None
+    j = close + 1
+    while j < len(buf) and buf[j] in _JSON_WS:
+        j += 1
+    rest = buf[j:j + len(_NATIVE_BODY)]
+    if len(rest) < len(_NATIVE_BODY) and _NATIVE_BODY.startswith(rest):
+        return None
+    return "native" if rest == _NATIVE_BODY else "json"
+
+def _other_format(fmt):
+    """The format a reply may drift into from the session's *fmt*: the native
+    one for a json session, json for a native one."""
+    from localm.inference import tool_formats as tf
+    return tf.QWEN3_CODER_XML if fmt.name == tf.TOOL_FORMAT_JSON else tf.JSON
+
+
+def _call_progress(pending: str, fmt, tool_names) -> Optional[tuple[str, str]]:
+    """``(label, detail)`` for a tool call still being written at the end of
+    *pending*, read in the session's *fmt* first and then the other format;
+    None when *pending* holds no call. A bare ``` fence or a bare
+    ``<function=`` is reported only once it names one of *tool_names*; so is
+    a call object that starts the reply in a Llama 3 session."""
+    from localm.inference import tool_formats as tf
+    other = _other_format(fmt)
+    tagged = "<tool_call" in pending or "<|tool_call" in pending
+    if fmt.name == tf.TOOL_FORMAT_LLAMA3_JSON and fmt.owns(pending):
+        tagged = True
+    native = "<function=" in pending
+    if not (tagged or native or "```" in pending):
+        return None
+    name = fmt.progress_name(pending) or other.progress_name(pending)
+    if not ((name in tool_names) or (tagged and not name)):
+        return None
+    target = fmt.progress_target(pending) or other.progress_target(pending)
+    lines = pending.count("\\n") + pending.count("\n")
+    details = []
+    if target:
+        details.append(target)
+    if lines >= 2:
+        details.append(f"{lines} lines")
+    return (f"Preparing {name}" if name else "Preparing tool call", " · ".join(details))
+
 
 # First line of the block _compact_history appends after the prose summary.
 _WORKING_STATE_HEADER = "[Working state, recorded by the harness]"
@@ -46,9 +115,26 @@ _TOOL_RESULT_HEAD_RE = re.compile(
 # assistant message once its turn is dropped from the context.
 _MAX_KEPT_ARG_CHARS = 400
 
-_LONG_ARG_RE = re.compile(
-    r'("(?:content|new_string|old_string|patch|diff|text)"\s*:\s*")((?:[^"\\]|\\.){%d,})"'
-    % (_MAX_KEPT_ARG_CHARS + 1))
+
+
+def _call_targets(text: str) -> list[str]:
+    """Every path, command, pattern, url or task value of the calls in *text*,
+    in json and in the native format, in order."""
+    from localm.inference import tool_formats as tf
+    found = []
+    for fmt in (tf.JSON, tf.QWEN3_CODER_XML):
+        found += [(text.find(t), t) for t in fmt.targets(text)]
+    return [t for _at, t in sorted(found, key=lambda x: x[0])]
+
+
+def _shorten_call_args(text: str, schemas: Optional[dict] = None) -> str:
+    """*text*, an old assistant message, with every call argument value longer
+    than ``_MAX_KEPT_ARG_CHARS`` cut, in json and in the native format (its
+    values typed by *schemas*)."""
+    from localm.inference import tool_formats as tf
+    for fmt in (tf.QWEN3_CODER_XML, tf.JSON):
+        text = fmt.shorten_args(text, _MAX_KEPT_ARG_CHARS, schemas=schemas)
+    return text
 
 # Requests from the user carried verbatim into every summary: the newest kept,
 # each cut to this many characters.
@@ -202,6 +288,17 @@ class _TerminalReply:
             self._at_line_start = self._reasoning_ended_nl
         print_reasoning_token(piece)
 
+    def reasoning_end(self) -> None:
+        """The model ended its reasoning with a close it never opened
+        (``textnorm.LoneThinkClose``): the text shown since the label was
+        reasoning, and the answer follows."""
+        self._spinner.stop()
+        self._label()
+        if not self._at_line_start:
+            console.print()
+        print_reasoning_token("(the text above was reasoning)\n")
+        self._at_line_start = True
+
     def tool_progress(self, label: str, detail: str = "") -> None:
         if not self._at_line_start:
             console.print()
@@ -226,6 +323,8 @@ _ASIDE_MAX_TOKENS = 512
 _MAX_CALLS_ASKED = 12
 # Calls of one tool remembered as standing in text that is not the user's.
 _MAX_FOREIGN_CALLS = 500
+# Assistant messages whose rendering in the session's format is kept.
+_MAX_RERENDERED = 512
 
 
 def _answer_grammar(answers: tuple) -> str:
@@ -286,12 +385,15 @@ def _without_lines(text: str, typed: str) -> str:
 
 
 def _without_tool_docs(text: str) -> str:
-    """*text* without the documentation localm itself shows of its tools."""
+    """*text* without the documentation localm itself shows of its tools, in
+    either tool-call format."""
     if "## " in text:
+        from localm.inference import tool_formats as tf
         from ..prompts import tool_doc_block
         for name, tool in list(_agent.TOOL_REGISTRY.items()):
             if f"## {name} - " in text:
-                text = text.replace(tool_doc_block(name, tool), "")
+                for fmt in (tf.JSON, tf.QWEN3_CODER_XML):
+                    text = text.replace(tool_doc_block(name, tool, fmt), "")
     return text
 
 
@@ -303,10 +405,6 @@ def _texts_in(value) -> list:
         return [t for part in value for t in _texts_in(part)]
     return [value] if isinstance(value, str) else []
 
-
-# The key the arguments of one call object stand under in tool_grammar's output.
-_RE_ARGUMENTS_KEY = re.compile(
-    r'^(root-body(?:-\d+)?-arguments-kv ::= )"\\"arguments\\""', re.MULTILINE)
 
 # Seconds between two reports of a call that is still being written.
 _CALL_PROGRESS_INTERVAL_S = 10.0
@@ -324,13 +422,163 @@ _RUNAWAY_REPEAT_STEP = 100
 _log = logging.getLogger(__name__)
 
 
-class _RunawayGuard:
-    """Spots a reply that has fallen into a loop inside an open tool call: a
-    long run of blank characters, or one short unit repeated, with the call
-    still unfinished. ``feed`` returns a reason once it sees one, else ""."""
+def _grammar_route(session):
+    """The grammar route of *session*'s backend: its marker tokens named in token
+    rules when its runtime keeps them out of character rules
+    (``BaseLLMBackend.grammar_marker_tokens``), the text route otherwise."""
+    from localm.inference import tool_formats as tf
+    try:
+        tokens = session.backend.grammar_marker_tokens() is True
+    except Exception as e:
+        _log.warning("coder: the backend's grammar route could not be read "
+                     "(%s: %s); the text route is used", type(e).__name__, e)
+        tokens = False
+    return tf.token_route(tokens)
+
+# Complete tool calls one reply may hold before the stream is stopped, and how
+# often one same call (tool and arguments) may stand in it.
+_FLOOD_MAX_CALLS = 16
+_FLOOD_MAX_SAME_CALL = 3
+# Closing tags seen before the first count; the calls are counted again at
+# each closing tag for the first _FLOOD_EVERY_TAG counts, then at every
+# _FLOOD_COUNT_STEP closing tags.
+_FLOOD_FIRST_COUNT = 3
+_FLOOD_EVERY_TAG = 64
+_FLOOD_COUNT_STEP = 8
+_FLOOD_CLOSERS = ("</tool_call>", "</function>", "<tool_call|>", "<|/tool_call>")
+
+
+class _CallFloodGuard:
+    """Spots a reply that goes on writing tool call after tool call instead of
+    ending: ``_FLOOD_MAX_CALLS`` complete calls, or one same call written
+    ``_FLOOD_MAX_SAME_CALL`` times. ``feed`` returns a reason once it sees one,
+    else "". The calls are counted with ``parse_tool_calls`` once
+    ``_FLOOD_FIRST_COUNT`` closing tags stand in the reply, and again at each
+    later closing tag (at every ``_FLOOD_COUNT_STEP`` after
+    ``_FLOOD_EVERY_TAG`` counts). With *llama3* the calls are counted as a
+    Llama 3 session reads them; *schemas* reads typed native values by their
+    JSON."""
+
+    def __init__(self, tool_names: set, *, llama3: bool = False,
+                 schemas: Optional[dict] = None) -> None:
+        self._tool_names = tool_names
+        self._llama3 = llama3
+        self._schemas = schemas
+        self._seen = ""
+        self._closers = 0
+        self._next_count = _FLOOD_FIRST_COUNT
+        self._counts = 0
+
+    def feed(self, chunk: str) -> str:
+        tail = self._seen[-16:] + chunk
+        before = sum(tail[:len(tail) - len(chunk)].count(c) for c in _FLOOD_CLOSERS)
+        self._seen += chunk
+        self._closers += sum(tail.count(c) for c in _FLOOD_CLOSERS) - before
+        if self._closers < self._next_count:
+            return ""
+        self._counts += 1
+        self._next_count = self._closers + (
+            1 if self._counts < _FLOOD_EVERY_TAG else _FLOOD_COUNT_STEP)
+        from ..parser import parse_tool_calls
+        try:
+            calls = parse_tool_calls(self._seen, tool_names=self._tool_names,
+                                     llama3=self._llama3, schemas=self._schemas)
+        except Exception:
+            _log.debug("call flood guard: the count failed", exc_info=True)
+            return ""
+        if len(calls) >= _FLOOD_MAX_CALLS:
+            return f"{len(calls)} tool calls in one reply"
+        counts: dict = {}
+        for c in calls:
+            try:
+                key = (c.name, json.dumps(c.args, sort_keys=True, default=str))
+            except (TypeError, ValueError):
+                key = (c.name, repr(c.args))
+            counts[key] = counts.get(key, 0) + 1
+            if counts[key] >= _FLOOD_MAX_SAME_CALL:
+                return f"the same {c.name} call {counts[key]} times in one reply"
+        return ""
+
+
+# Characters of a reply's opening read before _InventedCallStop stops watching.
+_INVENTED_WATCH_CHARS = 65536
+
+
+class _InventedCallStop:
+    """Spots, in a Llama 3 session, a reply that opens with a complete call of a
+    tool that does not exist (``parser.invented_opening``). In that format a
+    call is the whole message and the grammar ends the reply after a call of a
+    real tool; a call of an invented one never engages the grammar, so the model
+    may write on and on after it. ``feed`` returns that call's name once the
+    call is complete, else "". Only the reply's opening is watched: once it is
+    known not to be such a call (another opening, a call of a real tool, or more
+    than ``_INVENTED_WATCH_CHARS`` characters), nothing more is read."""
+
+    _OPENINGS = ("<think>", "<|python_tag|>", "{")
 
     def __init__(self, tool_names: set) -> None:
         self._tool_names = tool_names
+        self._seen = ""
+        self._done = not tool_names
+
+    def feed(self, chunk: str) -> str:
+        if self._done:
+            return ""
+        self._seen += chunk
+        head = self._seen.lstrip()
+        if not head:
+            return ""
+        if not any(head.startswith(o) or o.startswith(head) for o in self._OPENINGS):
+            self._done = True
+            return ""
+        if len(self._seen) > _INVENTED_WATCH_CHARS:
+            self._done = True
+            return ""
+        if "}" not in chunk:
+            return ""
+        from localm.inference.tool_formats import read_llama3_call
+        from ..parser import invented_opening
+        reading = read_llama3_call(self._seen)
+        if reading.start >= 0 and reading.name in self._tool_names:
+            self._done = True
+            return ""
+        if reading.end < 0:
+            return ""
+        self._done = True
+        found = invented_opening(self._seen, self._tool_names)
+        return found.name if found is not None else ""
+
+
+_NATIVE_CLOSER_RE = re.compile(r"</parameter>|</function>|</tool_call>")
+
+
+def _closer_outside(text: str, calls: list) -> bool:
+    """Whether a closing tag of the native format stands in *text* outside the
+    spans of *calls*: what a value read too short leaves behind."""
+    spans = sorted((c.start, c.end) for c in calls)
+    return any(not any(s <= m.start() < e for s, e in spans)
+               for m in _NATIVE_CLOSER_RE.finditer(text))
+
+
+def _finish_reason(backend) -> str:
+    """Why *backend*'s most recent reply ended (``last_finish_reason``, such as
+    "length" for the token limit), or "" when it does not say."""
+    reason = getattr(backend, "last_finish_reason", "")
+    return reason if isinstance(reason, str) else ""
+
+
+class _RunawayGuard:
+    """Spots a reply that has fallen into a loop inside an open tool call: a
+    long run of blank characters, or one short unit repeated, with the call
+    still unfinished. ``feed`` returns a reason once it sees one, else "".
+    With *llama3*, a Llama 3 call object that starts the reply is a call too;
+    *schemas* reads typed native values by their JSON."""
+
+    def __init__(self, tool_names: set, *, llama3: bool = False,
+                 schemas: Optional[dict] = None) -> None:
+        self._tool_names = tool_names
+        self._llama3 = llama3
+        self._schemas = schemas
         self._blank = 0
         self._escape = False
         self._next_blank_check = _RUNAWAY_BLANK_CHARS
@@ -365,7 +613,8 @@ class _RunawayGuard:
 
     def _in_open_call(self) -> bool:
         try:
-            return bool(unfinished_call(self._seen, self._tool_names))
+            return bool(unfinished_call(self._seen, self._tool_names, llama3=self._llama3,
+                                        schemas=self._schemas))
         except Exception:
             _log.debug("runaway guard: call check failed", exc_info=True)
             return False
@@ -373,15 +622,31 @@ class _RunawayGuard:
 
 class _CallProgress:
     """Reports a tool call that is still being generated through *say*, at most
-    once per ``_CALL_PROGRESS_INTERVAL_S``."""
+    once per ``_CALL_PROGRESS_INTERVAL_S``.
 
-    def __init__(self, say) -> None:
+    Timed (the default): from the second report on, as ``say(text)`` with the
+    seconds since the first report at the end of *text*. Untimed: from the
+    first report on, as ``say(text, phase)`` without seconds, *phase* being the
+    call's label and target, the same for every report of one call, for a
+    caller that counts the time of each phase itself."""
+
+    def __init__(self, say, timed: bool = True) -> None:
         self._say = say
+        self._timed = timed
         self._started = None
         self._next = 0.0
 
     def __call__(self, label: str, detail: str = "") -> None:
         now = time.monotonic()
+        if not self._timed:
+            if now < self._next:
+                return
+            self._next = now + _CALL_PROGRESS_INTERVAL_S
+            pieces = detail.split(" · ") if detail else []
+            target = "" if not pieces or _RE_LINE_COUNT.fullmatch(pieces[0]) else pieces[0]
+            self._say(" - ".join([label] + pieces),
+                      " - ".join([label] + ([target] if target else [])))
+            return
         if self._started is None:
             self._started = now
             self._next = now + _CALL_PROGRESS_INTERVAL_S
@@ -391,6 +656,9 @@ class _CallProgress:
         self._next = now + _CALL_PROGRESS_INTERVAL_S
         parts = [label] + ([detail] if detail else [])
         self._say(f"{' - '.join(parts)} ({now - self._started:.0f}s)")
+
+
+_RE_LINE_COUNT = re.compile(r"\d+ lines")
 
 
 class _ProgressLines:
@@ -647,6 +915,8 @@ class _ContextMixin:
     # later loose calls are not asked about, and the format is re-taught once.
     _loose_run_confirmed: bool = False
     _format_reminder_due: bool = False
+    # True once _call_gen_kwargs has filled the backend's code sampling defaults.
+    _gen_defaults_settled: bool = False
 
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -793,8 +1063,9 @@ class _ContextMixin:
         ones that fit *keep_tokens* (the newest one always stays) with a short
         note naming the tool, its targets and the size dropped, and shorten
         long argument values in the assistant messages before them. A message
-        already dropped is left as it is. Returns the number of tool-result
-        messages dropped by this call."""
+        already dropped, or one no longer than its note would be, is left as it
+        is. The reported prompt count is forgotten when any message changed.
+        Returns the number of tool-result messages dropped by this call."""
         from localm.inference.compact import token_meter
         from localm.textguard import neutralise
         measure = token_meter()
@@ -820,7 +1091,7 @@ class _ContextMixin:
             prev = msgs[i - 1] if i > 0 and msgs[i - 1].get("role") == "assistant" else None
             targets = []
             if prev is not None:
-                for t in _TOOL_TARGET_PROGRESS_RE.findall(str(prev.get("content", ""))):
+                for t in _call_targets(str(prev.get("content", ""))):
                     t = " ".join(neutralise(t).split())
                     if t and t not in targets:
                         targets.append(t)
@@ -835,21 +1106,23 @@ class _ContextMixin:
                     "</tool_result>")
             if len(heads) > 8:
                 stubs.append(f"({len(heads) - 8} more result(s) dropped)")
-            msgs[i] = {**m, "content": "\n\n".join(stubs)}
+            stub = "\n\n".join(stubs)
+            if measure(stub) >= size:
+                continue
+            msgs[i] = {**m, "content": stub}
             dropped += 1
+        shortened_any = False
         if cutoff is not None:
+            schemas = self._call_schemas()
             for i in range(cutoff):
                 m = msgs[i]
                 content = m.get("content", "")
                 if m.get("role") == "assistant" and isinstance(content, str):
-                    shortened = _LONG_ARG_RE.sub(
-                        lambda mo: (f'{mo.group(1)}{mo.group(2)[:120]}'
-                                    f' ...[{len(mo.group(2)):,} characters dropped from '
-                                    'the context]"'),
-                        content)
+                    shortened = _shorten_call_args(content, schemas)
                     if shortened != content:
                         msgs[i] = {**m, "content": shortened}
-        if dropped:
+                        shortened_any = True
+        if dropped or shortened_any:
             self._usage_base = None
         return dropped
 
@@ -863,23 +1136,29 @@ class _ContextMixin:
         current project map."""
         changed = self._compact_to_inner(target_tokens, window, summarise=summarise)
         if changed:
+            self._forget_language_notes()
             self._rebuild_system_prompt()
         return changed
 
     def _compact_to_inner(self, target_tokens: int, window: int, *, summarise: bool) -> bool:
+        before = list(self._messages)
         dropped = self._drop_old_tool_output(int(window * _COMPACT_KEEP_OUTPUT_RATIO))
         if self._prompt_tokens_estimate() > target_tokens:
             dropped += self._drop_old_tool_output(0)
+        # True when _drop_old_tool_output replaced any message (a dropped result
+        # or shortened call arguments).
+        changed = (len(before) != len(self._messages)
+                   or any(a is not b for a, b in zip(before, self._messages, strict=True)))
         if self._prompt_tokens_estimate() <= target_tokens:
             if dropped:
                 self._compaction_say(
                     f"Dropped the output of {dropped} earlier tool call(s) from the "
                     "context to free space; the model runs a tool again when it "
                     "needs that output.")
-            return bool(dropped)
+            return changed
         if not summarise:
-            return bool(dropped)
-        return self._compact_history(target_tokens=target_tokens) or bool(dropped)
+            return changed
+        return self._compact_history(target_tokens=target_tokens) or changed
 
     def compact(self) -> bool:
         """
@@ -894,8 +1173,16 @@ class _ContextMixin:
         """
         changed = self._compact_history()
         if changed:
+            self._forget_language_notes()
             self._rebuild_system_prompt()
         return changed
+
+    def _forget_language_notes(self) -> None:
+        """Let the file tools give each project part's language note again: the
+        compacted history may no longer hold the earlier one."""
+        ctx = self.__dict__.get("_language_context")
+        if ctx is not None:
+            ctx.forget_notes()
 
     # GBNF grammar for structured compaction output.
     # Produces: {"summary":"...","changed_files":["..."],"open_tasks":["..."]}
@@ -1584,7 +1871,7 @@ ws     ::= [ \t\n\r]*
     _MAX_PENDING_FENCE_BODY = 2_000_000
 
     @classmethod
-    def _stream_hiding_tool_calls(cls, pieces, tool_names=None):
+    def _stream_hiding_tool_calls(cls, pieces, tool_names=None, schemas=None):
         """
         Yield displayable text tokens from a stream, silently buffering
         tool-call blocks so raw call syntax never hits the terminal or the
@@ -1616,15 +1903,28 @@ ws     ::= [ \t\n\r]*
         character is ``{``, so an ordinary ```python/```diff fence is released
         immediately.
 
-        A bare, un-fenced top-level JSON object is NOT hidden here: with no
-        fence marker to anchor on, every ``{`` in prose or code would have to be
-        treated as a candidate. loop.py's post-parse "assistant_text" correction
-        is the GUI backstop for that shape; a CLI terminal has no equivalent, so
-        that one shape can still flash raw in the CLI.
+        Hides, only when *tool_names* is given:
+          - a native call written without its wrapper, ``<function=NAME>``
+            with NAME one of them, to its ``</function>``
+          - a bare, un-fenced JSON object that starts a line and whose FIRST
+            key is ``"name"`` with a value that matches one of them (the same
+            _NameKeyGate scan), to the end of the object, when
+            ``_try_parse_body`` reads it as a call of one of them. Any other
+            ``{`` is released as soon as its first key is known not to be
+            ``"name"``.
+
+        A ``<tool_call>`` whose body opens with ``<function=`` (the native
+        format) ends where ``tool_formats.parse_native_calls`` reads the call
+        to end (with *schemas*, typed values read by their JSON), so a
+        ``</tool_call>`` inside one of its values does not end the hidden part.
+        loop.py's post-parse "assistant_text" correction stays
+        the GUI backstop for any shape this misses.
 
         Yields (token, is_hidden) pairs where is_hidden=True means the token
         belongs to a tool-call block and should not be displayed.
         """
+        from localm.inference.tool_formats import parse_native_calls, typed_json_open
+        from ..parser import _object_end_from
         def _find_first(haystack, needles, offset=0):
             best = -1
             best_len = 0
@@ -1636,18 +1936,108 @@ ws     ::= [ \t\n\r]*
 
         _FENCE = "```"
 
+        _FN_OPEN = "<function="
+        _TC_CLOSE = "</tool_call>"
+        _NAME_KEY = '"name"'
+        openers = cls._TC_OPENERS + ((_FN_OPEN,) if tool_names else ())
+
         def _partial_opener_at_end(haystack):
             """Length of a trailing fragment that could grow into a
-            <tool_call>-family opener OR a bare ``` fence marker, whichever is
+            <tool_call>-family opener, a ``<function=`` opener (with
+            *tool_names*) OR a bare ``` fence marker, whichever is
             longer - a chunk boundary landing mid-marker must never be misread
             as ordinary text."""
-            max_keep = max(max(len(n) for n in cls._TC_OPENERS), len(_FENCE)) - 1
+            max_keep = max(max(len(n) for n in openers), len(_FENCE)) - 1
             for k in range(min(max_keep, len(haystack)), 0, -1):
                 tail = haystack[-k:]
-                if (any(needle.startswith(tail) for needle in cls._TC_OPENERS)
+                if (any(needle.startswith(tail) for needle in openers)
                         or _FENCE.startswith(tail)):
                     return k
             return 0
+
+        line_start = True      # the text yielded so far ends at a line start
+
+        def _out(text, hidden):
+            nonlocal line_start
+            if "\n" in text:
+                line_start = text.rsplit("\n", 1)[1].strip(" \t") == ""
+            elif text.strip(" \t"):
+                line_start = False
+            return text, hidden
+
+        def _brace_state(haystack, i):
+            """For the ``{`` at *i*: "call" when its first key is ``"name"``,
+            "more" when the text ends before that is known, else "no"."""
+            j = i + 1
+            limit = min(len(haystack), j + 40)
+            while j < limit and haystack[j] in _JSON_WS:
+                j += 1
+            if j >= len(haystack):
+                return "more"
+            if j >= limit:
+                return "no"
+            head = haystack[j:j + len(_NAME_KEY)]
+            if head == _NAME_KEY:
+                return "call"
+            if _NAME_KEY.startswith(head) and j + len(head) == len(haystack):
+                return "more"
+            return "no"
+
+        def _bare_candidates(haystack):
+            """``(kind, start)`` of the first bare call candidate in *haystack*
+            ("fn" for ``<function=``, "brace" for a ``{`` that starts a line and
+            whose first key may be ``"name"``), or None. Only with
+            *tool_names*."""
+            if not tool_names:
+                return None
+            best = None
+            fn = haystack.find(_FN_OPEN)
+            if fn != -1:
+                best = ("fn", fn)
+            i = haystack.find("{")
+            while i != -1 and (best is None or i < best[1]):
+                before = haystack[:i]
+                at_line_start = (before.rsplit("\n", 1)[1].strip(" \t") == ""
+                                 if "\n" in before
+                                 else line_start and not before.strip(" \t"))
+                if at_line_start and _brace_state(haystack, i) != "no":
+                    return ("brace", i)
+                i = haystack.find("{", i + 1)
+            return best
+
+        def _native_end(haystack, closer):
+            """Where the native call at the start of *haystack* ends: its end,
+            or -1 while no valid reading of it has arrived (a closing tag inside
+            a value being written, or inside the JSON array or object a typed
+            value opened and has not closed, does not end it), or while a call
+            without its
+            wrapper may still take a ``</tool_call>`` that has not fully
+            arrived. The call is read again only when a *closer* arrived since
+            the last read (``native_seen``). Once the stream has ended
+            (``native_seen["final"]``), the call ends where the whole text
+            reads it to, open JSON or not."""
+            if native_seen["tail"] >= 0:
+                end = native_seen["tail"]
+                rest = haystack[end:].lstrip(" \t\r\n")
+                if rest.startswith(_TC_CLOSE):
+                    return len(haystack) - len(rest) + len(_TC_CLOSE)
+                return -1 if _TC_CLOSE.startswith(rest) else end
+            fresh = max(0, native_seen["upto"] - len(closer) + 1)
+            native_seen["upto"] = len(haystack)
+            if haystack.find(closer, fresh) < 0:
+                return -1
+            found = parse_native_calls(haystack, tool_names, schemas)
+            if not (found.calls and found.calls[0].start == 0):
+                return -1
+            call = found.calls[0]
+            if not native_seen["final"] and typed_json_open(call, haystack, schemas):
+                return -1
+            if not call.tagged and not call.raw.endswith(_TC_CLOSE):
+                rest = haystack[call.end:].lstrip(" \t\r\n")
+                if _TC_CLOSE.startswith(rest):
+                    native_seen["tail"] = call.end
+                    return -1
+            return call.end
 
         def _fence_header(buf, fence_start):
             """(lang, body_start) once buf[fence_start:] holds a COMPLETE
@@ -1668,6 +2058,7 @@ ws     ::= [ \t\n\r]*
 
         buf = ""
         in_call = False        # inside a <tool_call>-family block (always hidden)
+        trail = False          # a call just ended: its remnant is hidden too
         # None | "explicit" (unconditional fence) | "gating" (incremental
         # name-key scan in progress) | "confirmed" (name matched; buffering
         # to the fence close for the real decision) | "buffer_to_close"
@@ -1676,23 +2067,80 @@ ws     ::= [ \t\n\r]*
         fence_state = None
         body_start = 0         # buf index where the current fence's BODY starts
         gate = None             # active _NameKeyGate while fence_state == "gating"
-        for piece in pieces:
+        # Inside a call: "tagged" (a <tool_call>-family wrapper whose body is
+        # not yet known), "json" (closed by the first closer), "native" (a
+        # <tool_call> holding a <function= call) or "bare" (a <function= call
+        # without the wrapper).
+        call_mode = None
+        # A bare JSON object being judged: "gating" (first key "name", value
+        # being read), "object" (waiting for the object to close).
+        bare_state = None
+        bare_gate = _NameKeyGate(1)
+        names = frozenset(tool_names or ())
+        # For the native call being hidden: how much of it _native_end has read,
+        # and where it ended while a "</tool_call>" may still follow it.
+        native_seen = {"upto": 0, "tail": -1, "final": False}
+        for piece in itertools.chain(pieces, (None,)):
+            if piece is None:
+                native_seen.update(upto=0, final=True)
+                piece = ""
             buf += piece
             while True:
-                if not in_call and fence_state is None:
+                if trail:
+                    # What follows a call and is still the call's (call_remnant_end):
+                    # a further closing tag, the closing quote and braces of its object.
+                    end, more = call_remnant_end(buf, 0, final=native_seen["final"])
+                    if end:
+                        yield _out(buf[:end], True)
+                        buf = buf[end:]
+                    if more:
+                        break
+                    trail = False
+                    continue
+                if not in_call and fence_state is None and bare_state is None:
                     tc_start, _ = _find_first(buf, cls._TC_OPENERS)
                     fence_start = buf.find(_FENCE)
+                    bare = _bare_candidates(buf)
+                    if bare is not None and all(
+                            s == -1 or bare[1] < s for s in (tc_start, fence_start)):
+                        kind, at = bare
+                        if at > 0:
+                            yield _out(buf[:at], False)
+                            buf = buf[at:]
+                        if kind == "brace":
+                            state = _brace_state(buf, 0)
+                            if state == "more":
+                                break
+                            bare_state = "gating"
+                            bare_gate = _NameKeyGate(1)
+                            continue
+                        m = _BARE_FN_HEAD_RE.match(buf)
+                        if m is None:
+                            if len(buf) < _MAX_FN_HEAD and ">" not in buf:
+                                break
+                            yield _out(buf[:len(_FN_OPEN)], False)
+                            buf = buf[len(_FN_OPEN):]
+                            continue
+                        follows = _follows_fn_head(buf, m.end())
+                        if follows is None:
+                            break
+                        if m.group(1) not in names or not follows:
+                            yield _out(buf[:m.end()], False)
+                            buf = buf[m.end():]
+                            continue
+                        in_call, call_mode = True, "bare"
+                        continue
                     if tc_start != -1 and (fence_start == -1 or tc_start <= fence_start):
                         if tc_start > 0:
-                            yield buf[:tc_start], False
+                            yield _out(buf[:tc_start], False)
                         buf = buf[tc_start:]
-                        in_call = True
+                        in_call, call_mode = True, "tagged"
                         continue
                     if fence_start == -1:
                         # Hold back a tail that might be a split opener
                         keep = _partial_opener_at_end(buf)
                         if len(buf) > keep:
-                            yield buf[:len(buf) - keep], False
+                            yield _out(buf[:len(buf) - keep], False)
                             buf = buf[len(buf) - keep:]
                         break
                     lang, bstart = _fence_header(buf, fence_start)
@@ -1701,25 +2149,25 @@ ws     ::= [ \t\n\r]*
                         # the fence marker, hold the marker itself back for more
                         # data.
                         if fence_start > 0:
-                            yield buf[:fence_start], False
+                            yield _out(buf[:fence_start], False)
                             buf = buf[fence_start:]
                         break
                     if bstart == -2:
                         # Not a real fence opener - release the marker and resume
                         # scanning right after it, never retrying it.
                         resume = fence_start + len(_FENCE)
-                        yield buf[:resume], False
+                        yield _out(buf[:resume], False)
                         buf = buf[resume:]
                         continue
                     if fence_start > 0:
-                        yield buf[:fence_start], False
+                        yield _out(buf[:fence_start], False)
                     buf = buf[fence_start:]
                     bstart -= fence_start
                     if lang.lower() in _EXPLICIT_FENCE_LANGS:
                         fence_state, body_start = "explicit", bstart
                     elif not tool_names:
                         # No registry to gate against - never worth waiting.
-                        yield buf[:bstart], False
+                        yield _out(buf[:bstart], False)
                         buf = buf[bstart:]
                     elif bstart >= len(buf):
                         # The header line just completed but the body's FIRST
@@ -1732,8 +2180,55 @@ ws     ::= [ \t\n\r]*
                         # Not gate-able (the body plainly is not JSON) - release
                         # the header line and go back to plain scanning, so an
                         # ordinary code fence is never delayed.
-                        yield buf[:bstart], False
+                        yield _out(buf[:bstart], False)
                         buf = buf[bstart:]
+                    continue
+
+                if bare_state == "gating":
+                    if len(buf) > cls._MAX_PENDING_FENCE_BODY:
+                        yield _out(buf, False)
+                        buf, bare_state = "", None
+                        continue
+                    verdict = _advance_name_key_gate(bare_gate, buf, names)
+                    if verdict is None:
+                        break
+                    if verdict == "release":
+                        yield _out(buf[:1], False)
+                        buf, bare_state = buf[1:], None
+                        continue
+                    bare_state = "object"
+                    continue
+
+                if bare_state == "object":
+                    end = _object_end_from(buf, 0, buf.rfind("}"))
+                    if end < 0:
+                        if len(buf) > cls._MAX_PENDING_FENCE_BODY:
+                            yield _out(buf, False)
+                            buf, bare_state = "", None
+                            continue
+                        break
+                    parsed = _try_parse_body(buf[:end], None)
+                    hide = parsed is not None and parsed[0] in names
+                    yield _out(buf[:end], hide)
+                    buf, bare_state = buf[end:], None
+                    continue
+
+                if in_call and call_mode == "tagged":
+                    kind = _tagged_body_kind(buf)
+                    if kind is None:
+                        break
+                    call_mode = kind
+                    continue
+
+                if in_call and call_mode in ("native", "bare"):
+                    closer = "</tool_call>" if call_mode == "native" else "</function>"
+                    end = _native_end(buf, closer)
+                    if end == -1:
+                        break
+                    yield _out(buf[:end], True)
+                    buf = buf[end:]
+                    in_call, call_mode, trail = False, None, True
+                    native_seen.update(upto=0, tail=-1)
                     continue
 
                 if in_call:
@@ -1743,9 +2238,9 @@ ws     ::= [ \t\n\r]*
                     if end == -1:
                         break
                     end += end_len
-                    yield buf[:end], True
+                    yield _out(buf[:end], True)
                     buf = buf[end:]
-                    in_call = False
+                    in_call, call_mode, trail = False, None, True
                     continue
 
                 if fence_state == "gating":
@@ -1753,7 +2248,7 @@ ws     ::= [ \t\n\r]*
                         # A structure that keeps returning "need more data"
                         # without ever resolving is released rather than
                         # buffered without limit.
-                        yield buf, False
+                        yield _out(buf, False)
                         buf = ""
                         fence_state = None
                         continue
@@ -1761,7 +2256,7 @@ ws     ::= [ \t\n\r]*
                     if verdict is None:
                         break
                     if verdict == "release":
-                        yield buf, False
+                        yield _out(buf, False)
                         buf = ""
                         fence_state = None
                         continue
@@ -1781,7 +2276,7 @@ ws     ::= [ \t\n\r]*
                     if len(buf) - body_start > cls._MAX_PENDING_FENCE_BODY:
                         # Never resolved - give up and show what was buffered
                         # rather than withholding it forever.
-                        yield buf, False
+                        yield _out(buf, False)
                         buf = ""
                         fence_state = None
                     break
@@ -1791,23 +2286,127 @@ ws     ::= [ \t\n\r]*
                 else:
                     parsed = _try_parse_body(buf[body_start:close], None)
                     hide = parsed is not None and parsed[0] in tool_names
-                yield buf[:end], hide
+                yield _out(buf[:end], hide)
                 buf = buf[end:]
                 fence_state = None
         if buf:
-            # Unclosed at stream end: a <tool_call>-family marker or an explicit
-            # fence keeps whatever hidden state it was in, while an unclosed
-            # name-gated fence is released.
-            yield buf, in_call or (fence_state == "explicit")
+            # Unclosed at stream end: a <tool_call>-family marker, a bare native
+            # call or an explicit fence keeps whatever hidden state it was in,
+            # while an unclosed name-gated fence or bare object is released.
+            yield _out(buf, in_call or (fence_state == "explicit")
+                       or call_head_fragment(buf))
+
+    @property
+    def tool_format(self):
+        """The ``tool_formats.ToolFormat`` this session's calls are written in:
+        the json format until :meth:`_refresh_tool_format` resolves another."""
+        fmt = self.__dict__.get("_tool_format")
+        if fmt is None:
+            from localm.inference.tool_formats import JSON
+            return JSON
+        return fmt
+
+    def _tool_format_signals(self) -> tuple:
+        """``(detected format, template reasoning, model name)`` the backend
+        reports for its current model (``backend.tool_format_signals``);
+        ``(None, None, model id)`` for a backend that reports none."""
+        model = str(getattr(self.backend, "model_id", "") or "")
+        get = getattr(self.backend, "tool_format_signals", None)
+        if not callable(get):
+            return None, None, model
+        try:
+            got = get()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the backend could not report the "
+                         "model's format (%s: %s); json is used", type(e).__name__, e)
+            return None, None, model
+        if not (isinstance(got, tuple) and len(got) == 3):
+            return None, None, model
+        detected, reasoning, name = got
+        return (detected if isinstance(detected, str) else None,
+                reasoning if isinstance(reasoning, bool) else None,
+                name if isinstance(name, str) and name else model)
+
+    def _call_markers(self) -> tuple:
+        """``(openers, closers)``: the model's own tool-call openings and
+        closings the backend reports (``backend.tool_call_markers``);
+        ``((), ())`` for a backend that reports none."""
+        get = getattr(self.backend, "tool_call_markers", None)
+        if not callable(get):
+            return (), ()
+        try:
+            got = get()
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.debug("coder tool format: the backend could not report the "
+                         "model's call markers (%s: %s); none are held",
+                         type(e).__name__, e)
+            return (), ()
+        if not (isinstance(got, tuple) and len(got) == 2):
+            return (), ()
+        return tuple(t for t in got[0] if isinstance(t, str) and t), \
+            tuple(t for t in got[1] if isinstance(t, str) and t)
+
+    def _refresh_tool_format(self) -> bool:
+        """Resolve the session's tool format for the backend's current model from
+        the ``coder_tool_format`` setting, the model's template and the family
+        gate (``tool_formats.resolve_tool_format``). When it differs from the one
+        in use, switch to it, rebuild the system prompt, write the format and
+        its source to the debug log and the audit, and return True."""
+        from localm.debuglog import logger
+        from localm.inference import tool_formats as tf
+        try:
+            from localm.config import load_config
+            setting = load_config().get("coder_tool_format", tf.SETTING_AUTO)
+        except Exception as e:
+            logger.debug("coder tool format: the config could not be read (%s: %s); "
+                         "auto is used", type(e).__name__, e)
+            setting = tf.SETTING_AUTO
+        detected, reasoning, model = self._tool_format_signals()
+        resolved = tf.resolve_tool_format(setting, detected, model=model)
+        self._template_reasoning = reasoning
+        fmt = tf.get_format(resolved.name, resolved.batch)
+        openers: tuple = ()
+        closers: tuple = ()
+        if resolved.name == tf.TOOL_FORMAT_JSON:
+            openers, closers = self._call_markers()
+            fmt = tf.JSON.holding(openers, closers)
+        key = (resolved.name, resolved.batch, openers, closers)
+        if self.__dict__.get("_tool_format_key") == key:
+            return False
+        first = "_tool_format_key" not in self.__dict__
+        self._tool_format_key = key
+        self._tool_format = fmt
+        self._tool_format_resolved = resolved
+        held = ""
+        if resolved.name == tf.TOOL_FORMAT_JSON:
+            held = ("; a call the model opens with its own "
+                    + " or ".join(openers) + " is held to json" if openers else
+                    "; the model's template names no call opening of its own, so "
+                    "only <tool_call> starts the call grammar")
+        what = (f"tool-call format {resolved.name} for {model or 'the model'} "
+                f"(source: {resolved.source}"
+                + (f"; {resolved.note}" if resolved.note else "") + held + ")")
+        logger.info("coder: %s", what)
+        self._audit.notice("tool_format", what)
+        if not (first and resolved.name == tf.TOOL_FORMAT_JSON):
+            self._rebuild_system_prompt()
+        return True
 
     def _tool_call_grammar(self, *, forced: bool = False) -> Optional[tuple]:
         """(grammar, trigger_patterns) for tool-call enforcement, or None.
 
-        Returns ``(gbnf.TOOL_CALLS_ONLY, [gbnf.TOOL_CALL_TRIGGER])`` when the
+        Returns the session format's lazy grammar and triggers
+        (``tool_format.lazy_grammar(...)``, with the session's callable tools
+        when the format holds calls to their schemas, and
+        ``tool_format.triggers(...)``, with the names of those same tools then;
+        for the
+        json format ``(gbnf.TOOL_CALLS_ONLY, [gbnf.TOOL_CALL_TRIGGER])``) when the
         ``coder_tool_grammar`` config flag is on AND the backend can enforce
         grammar. LAZY semantics: thinking and prose flow unconstrained; the
-        grammar engages only when the model itself starts a <tool_call>, from
-        which point the call must be structurally valid JSON. External API
+        grammar engages only when the model itself starts a call, from
+        which point the call must be structurally valid. External API
         backends report supports_grammar=False and are unaffected.
 
         With *forced*, returns ``(grammar, None)`` with no trigger instead, so
@@ -1832,44 +2431,98 @@ ws     ::= [ \t\n\r]*
                 return None
             if forced:
                 return self._forced_call_grammar(), None
-            from localm.inference.gbnf import TOOL_CALL_TRIGGER, TOOL_CALLS_ONLY
-            return TOOL_CALLS_ONLY, [TOOL_CALL_TRIGGER]
+            fmt = self.tool_format
+            names = sorted(set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+            tools = self._callable_tools() if fmt.lazy_reads_tools else ()
+            if fmt.lazy_reads_tools:
+                names = [t.name for t in tools]
+            with _grammar_route(self):
+                lazy = fmt.lazy_grammar(tools)
+            return lazy, fmt.triggers(
+                names, reasoning=getattr(self, "_template_reasoning", None))
         except Exception:
             return None
 
-    def _forced_call_grammar(self) -> str:
-        """The grammar of a turn that must be a tool call: an optional reasoning
-        block, then calls that name one of this session's tools, without those in
-        ``_force_not``, and carry its arguments. ``gbnf.TOOL_CALLS_AFTER_THINK``, which takes any name and any
-        arguments, when the tools' own schemas give no usable grammar."""
-        from localm.inference.backends.base import InvalidGrammarError
-        from localm.inference.gbnf import (
-            TOOL_CALLS_AFTER_THINK, check_grammar_structure)
-        from localm.inference.tool_calling import (
-            Tool, ToolChoice, ToolsError, tool_grammar)
+    def _callable_tools(self, but_not=frozenset()) -> list:
+        """The session's tools as ``tool_calling.Tool`` objects with their
+        parameter schemas: every built tool definition, without the disabled and
+        always-denied tools and those in *but_not*."""
+        from localm.inference.tool_calling import Tool
         from .tooldefs import _build_openai_tool_defs
-        skip = (self.disabled_tools | frozenset(self._always_denied())
-                | getattr(self, "_force_not", frozenset()))
-        tools = [Tool(name=f["name"], description="", parameters=f["parameters"])
-                 for f in (d["function"] for d in _build_openai_tool_defs())
-                 if f["name"] not in skip]
-        if not tools:
-            return TOOL_CALLS_AFTER_THINK
-        try:
-            grammar, _lazy, _triggers = tool_grammar(tools, ToolChoice(kind="required"))
-            grammar = _RE_ARGUMENTS_KEY.sub(r'\1"\\"args\\""', grammar)
-            root, _, rest = grammar.partition("\n")
-            if not root.startswith("root ::= "):
-                return TOOL_CALLS_AFTER_THINK
-            grammar = (f"root ::= opt-think tc-ws {root.removeprefix('root ::= ')}\n"
-                       + _OPT_THINK_RULES + rest)
-            check_grammar_structure(grammar)
-        except (ToolsError, InvalidGrammarError) as e:
-            from localm.debuglog import logger
-            logger.info("coder: the tools' schemas gave no usable grammar (%s); a "
-                        "forced call is not held to them", e)
-            return TOOL_CALLS_AFTER_THINK
-        return grammar
+        skip = (self.disabled_tools | frozenset(self._always_denied()) | frozenset(but_not))
+        return [Tool(name=f["name"], description="", parameters=f["parameters"])
+                for f in (d["function"] for d in _build_openai_tool_defs())
+                if f["name"] not in skip]
+
+    def _forced_call_grammar(self) -> str:
+        """The grammar of a turn that must be a tool call, in the session's
+        format (``tool_format.forced_grammar``): an optional reasoning block,
+        then calls that name one of this session's tools, without those in
+        ``_force_not``, and carry its arguments. A static grammar that takes any
+        name and any arguments when the tools' own schemas give no usable
+        grammar."""
+        with _grammar_route(self):
+            return self.tool_format.forced_grammar(
+                self._callable_tools(getattr(self, "_force_not", frozenset())))
+
+    def _call_schemas(self) -> dict:
+        """``{tool name: parameters schema}`` of every built tool definition,
+        which types the values of a native call."""
+        from .tooldefs import _build_openai_tool_defs
+        return {f["name"]: f["parameters"]
+                for f in (d["function"] for d in _build_openai_tool_defs())}
+
+    def _parse_options(self) -> dict:
+        """Keyword arguments of ``parse_tool_calls`` for the reply just made: the
+        tools' schemas, the reading of that reply (:meth:`_reply_reading`), and
+        ``grammar_closed`` when it was made under the JSON call grammar and not
+        cut (``_reply_cut``): that grammar may end the reply after the object of
+        its last call, without the closing tag. ``llama3`` when the session
+        writes calls in the Llama 3 format, ``kimi`` when it writes them in a
+        Kimi tool-call section."""
+        from localm.inference.tool_formats import TOOL_FORMAT_JSON
+        grammar = getattr(self, "_reply_grammar", None)
+        closed = (bool(grammar) and grammar[0] == TOOL_FORMAT_JSON
+                  and not getattr(self, "_reply_cut", False))
+        return {"schemas": self._call_schemas(), **self._reply_reading(),
+                "grammar_closed": closed, "kimi": self._kimi_session()}
+
+    def _llama3_session(self) -> bool:
+        """Whether this session writes calls in the Llama 3 format."""
+        from localm.inference.tool_formats import TOOL_FORMAT_LLAMA3_JSON
+        return self.tool_format.name == TOOL_FORMAT_LLAMA3_JSON
+
+    def _kimi_session(self) -> bool:
+        """Whether this session writes calls in a Kimi tool-call section."""
+        from localm.inference.tool_formats import TOOL_FORMAT_KIMI_K2
+        return self.tool_format.name == TOOL_FORMAT_KIMI_K2
+
+    def _note_dropped_grammar(self) -> None:
+        """Clear ``_reply_grammar`` when the backend reports that the reply just
+        made was generated without its grammar (``last_grammar_dropped``), so it
+        is read as a reply made without one, and record an audit notice."""
+        if getattr(self, "_reply_grammar", None) is None:
+            return
+        if getattr(self.backend, "last_grammar_dropped", False) is not True:
+            return
+        from localm.debuglog import logger
+        self._reply_grammar = None
+        logger.warning("coder: the reply was generated without its tool-call grammar; "
+                       "its calls are read as written without one")
+        self._audit.notice("grammar_dropped",
+                           "the server generated this reply without the tool-call "
+                           "grammar; its calls are read as written without one")
+
+    def _reply_reading(self) -> dict:
+        """``{"strict", "bare_trigger", "llama3"}`` for the reply just made: the
+        strict native reading when it was made under a native grammar
+        (``_reply_grammar``), with the bare opener when its trigger was armed,
+        and the Llama 3 reading when the session writes calls in that format."""
+        from localm.inference.tool_formats import TOOL_FORMAT_QWEN3_CODER_XML
+        grammar = getattr(self, "_reply_grammar", None)
+        native = bool(grammar) and grammar[0] == TOOL_FORMAT_QWEN3_CODER_XML
+        return {"strict": native, "bare_trigger": native and bool(grammar and grammar[1]),
+                "llama3": self._llama3_session()}
 
     def _ask_if_calls_meant(self, calls: list, response: str = "",
                             parsed=()) -> dict:
@@ -1881,7 +2534,10 @@ ws     ::= [ \t\n\r]*
         not asked about and has no answer; its reason is put into
         ``_loose_unasked``. Where the backend can enforce a grammar the reply is
         held to those two answers; elsewhere it counts only when it is exactly
-        one of them. The exchange is not kept in the conversation."""
+        one of them. A call is not asked about once the model answered [run]
+        for a loose call earlier in the session and the request asks for an
+        action, unless it is ``always_ask`` (``parse_tool_calls``). The
+        exchange is not kept in the conversation."""
         from .loop import demands_action
         answers: dict = {}
         request = getattr(self, "_last_user_request", "") or ""
@@ -1895,7 +2551,8 @@ ws     ::= [ \t\n\r]*
                 answers[id(call)] = None
             elif i >= _MAX_CALLS_ASKED:
                 answers[id(call)] = None
-            elif confirmed_before and demands_action(request):
+            elif (confirmed_before and demands_action(request)
+                  and not getattr(call, "always_ask", False)):
                 answers[id(call)] = True
                 self._audit.notice(
                     "loose_call_check",
@@ -1914,8 +2571,10 @@ ws     ::= [ \t\n\r]*
         from .execution import _call_key
         request = (getattr(self, "_last_user_request", "") or "").strip()[:600]
         asked = f"\nThe user's request was: {request}" if request else ""
+        what = ("JSON text" if getattr(call, "native", None) is None else
+                "a call written without its <tool_call> wrapper")
         answer = self._ask_aside(
-            "[tool-call check] Your reply contains JSON text that names a tool:\n"
+            f"[tool-call check] Your reply contains {what} that names a tool:\n"
             f"- {call.name} {_call_key(call)[:600]}\nIt has not run." + asked
             + "\nAnswer [run] if you wrote this one for me to execute now, to do "
             "what the request asks. Answer [example] if you only show, quote or "
@@ -1960,27 +2619,35 @@ ws     ::= [ \t\n\r]*
         if reply and messages[-1].get("role") == "assistant":
             messages = [*messages[:-1], {"role": "assistant", "content": reply}]
         messages.append({"role": "user", "content": question})
-        kw = {k: v for k, v in self.gen_kwargs.items() if k != "max_tokens"}
-        if self.can_force_tool_calls():
-            kw["grammar"] = _answer_grammar(answers)
-            kw["temperature"] = 0.0
-        else:
-            if "temperature" in kw:
-                kw["temperature"] = 0.0
-            kw["max_tokens"] = _ASIDE_MAX_TOKENS
         self._emit("status", code=None, text=(
             "asking the model whether it meant its tool calls to run"))
-        try:
-            said = self.backend.chat(messages, **kw)
-            self._accumulate_usage()
-        except Exception as e:
-            from ..backends.http import CoderServerError
-            if not (isinstance(e, CoderServerError)
-                    and self._disable_grammar_on_unsupported(e)):
-                from localm.debuglog import logger
-                logger.warning("coder: %s: the question failed: %r", what, e)
-            self._audit.notice(kind, f"{what}: the question failed: {e}")
-            return ""
+        while True:
+            kw = {k: v for k, v in self._call_gen_kwargs().items()
+                  if k != "max_tokens"}
+            if self.can_force_tool_calls():
+                kw["grammar"] = _answer_grammar(answers)
+                kw["temperature"] = 0.0
+            else:
+                if "temperature" in kw:
+                    kw["temperature"] = 0.0
+                kw["max_tokens"] = _ASIDE_MAX_TOKENS
+            try:
+                said = self.backend.chat(messages, **kw)
+                self._accumulate_usage()
+                break
+            except Exception as e:
+                from ..backends.http import CoderServerError
+                turned_off = (isinstance(e, CoderServerError)
+                              and self._disable_grammar_on_unsupported(e))
+                # A refused grammar is turned off and the question asked again
+                # without it.
+                if turned_off and "grammar" in kw and not self.can_force_tool_calls():
+                    continue
+                if not turned_off:
+                    from localm.debuglog import logger
+                    logger.warning("coder: %s: the question failed: %r", what, e)
+                self._audit.notice(kind, f"{what}: the question failed: {e}")
+                return ""
         answer = said.strip() if isinstance(said, str) else ""
         if "grammar" in kw:
             answer = answer.rpartition("</think>")[2].strip()
@@ -1988,6 +2655,82 @@ ws     ::= [ \t\n\r]*
         if self.stop_pending or answer not in answers:
             return ""
         return answer
+
+    def _ask_call_choice(self, call, reply: str, covered=()) -> tuple[str, list]:
+        """The model's answer to ``tool_formats.choice_message`` for the native
+        *call* (a ``NativeCall``) of its *reply*, naming the *covered* calls its
+        later reading takes in: ``("A" or "B", [])``, or
+        ``("", calls)`` with the calls of a reply that writes the call again,
+        or ``("", [])`` for any other reply, a failed request or a stop. Held to
+        the session format's choice grammar where the backend can force one
+        (read then as the native grammar wrote it; a grammar the server refuses
+        outright is turned off and the question asked once more without it),
+        and not kept in the
+        conversation. The calls written again are taken as written, each with
+        its earliest reading, when no closing tag of the format stands outside
+        them: the model wrote them as separate calls when asked how its reply
+        was meant. One that leaves such a tag behind counts as no answer."""
+        from localm.inference import tool_formats as tf
+        from ..parser import parse_tool_calls
+        if self.stop_pending:
+            return "", []
+        question = tf.choice_message(call, covered)
+        messages = self._build_messages()
+        if messages[-1].get("role") != "assistant":
+            messages.append({"role": "assistant", "content": reply})
+        messages.append({"role": "user", "content": question})
+        self._emit("status", code=None, text=(
+            f"asking the model which reading of its {call.name} call it meant"))
+        while True:
+            kw = self._call_gen_kwargs()
+            if self.can_force_tool_calls():
+                with _grammar_route(self):
+                    kw["grammar"] = self.tool_format.choice_grammar(
+                        self._callable_tools(), with_b=call.alternative is not None)
+            kw["temperature"] = 0.0
+            try:
+                said = self.backend.chat(messages, **kw)
+                self._accumulate_usage()
+                break
+            except Exception as e:
+                from ..backends.http import CoderServerError
+                turned_off = (isinstance(e, CoderServerError)
+                              and self._disable_grammar_on_unsupported(e))
+                # A refused grammar is turned off and the question asked again
+                # without it.
+                if turned_off and "grammar" in kw and not self.can_force_tool_calls():
+                    continue
+                if not turned_off:
+                    from localm.debuglog import logger
+                    logger.warning("coder: the choice for an ambiguous %s call failed: %r",
+                                   call.name, e)
+                self._audit.notice("ambiguous_call",
+                                   f"asking about {call.name} failed: {e}")
+                return "", []
+        said = said if isinstance(said, str) else ""
+        if self.stop_pending:
+            return "", []
+        answer = tf.read_choice(said)
+        if answer == "B" and call.alternative is None:
+            answer = None
+        if answer:
+            return answer, []
+        names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        forced = ("grammar" in kw
+                  and self.tool_format.name == tf.TOOL_FORMAT_QWEN3_CODER_XML)
+        calls = [c for c in parse_tool_calls(said, tool_names=names,
+                                             schemas=self._call_schemas(), strict=forced,
+                                             llama3=self._llama3_session(),
+                                             kimi=self._kimi_session())
+                 if not c.lenient and not c.in_reasoning]
+        if not calls or _closer_outside(said, calls):
+            return "", []
+        from dataclasses import replace
+        for c in calls:
+            if c.native is not None and c.native.open_reading:
+                c.native = replace(c.native, alternative=None, contingent_on=None,
+                                   unchecked=False, stopped=False, overrun="")
+        return "", calls
 
     def _never_meant(self, call) -> str:
         """Why *call*, written as plain JSON, never counts as meant whatever the
@@ -2006,7 +2749,7 @@ ws     ::= [ \t\n\r]*
         from ..parser import calls_standing_in
         calls, unread = calls_standing_in(
             _without_tool_docs(str(text or "")),
-            set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+            set(_agent.TOOL_REGISTRY) - self.disabled_tools, self._call_schemas())
         self._foreign_unread |= unread
         for call in calls:
             known = self._foreign_calls.setdefault(call.name, [])
@@ -2062,15 +2805,16 @@ ws     ::= [ \t\n\r]*
         own tools nor the example localm writes for a foreign tool says."""
         from ..parser import calls_standing_in
         from .execution import _QUOTED, _UNREAD
+        schemas = self._call_schemas()
         calls, unread = calls_standing_in(
-            _without_tool_docs(str(self._system_prompt)), {call.name})
+            _without_tool_docs(str(self._system_prompt)), {call.name}, schemas)
         same = [c for c in calls if same_call(call, c)]
         if not same:
             return _UNREAD if unread else ""
         from ..prompts import build_system_prompt
         own, _unread = calls_standing_in(str(build_system_prompt(
             self.cwd, agent_name=self.name,
-            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name})
+            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name}, schemas)
         documented = [_comparable_args(c) for c in own]
         if any(_comparable_args(c) not in documented for c in same):
             return _QUOTED
@@ -2090,8 +2834,9 @@ ws     ::= [ \t\n\r]*
                 return _QUOTED
             if call.name in agent._foreign_unread:
                 reason = _UNREAD
+            schemas = agent._call_schemas()
             for text in agent._prompt_texts():
-                calls, unread = calls_standing_in(text, {call.name})
+                calls, unread = calls_standing_in(text, {call.name}, schemas)
                 if any(same_call(call, c) for c in calls):
                     return _QUOTED
                 if unread:
@@ -2129,7 +2874,8 @@ ws     ::= [ \t\n\r]*
         from a trigger may still apply one from the first token.
 
         A diffusion-model refusal is a blanket refusal: such a model cannot
-        follow a grammar in either form.
+        follow a grammar in either form. So is the refusal of a GGUF model whose
+        grammar sampler faulted earlier (``GRAMMAR_FAULTED_MESSAGE``).
 
         Matched on the exact refusal messages rather than on exception type,
         since CoderServerError also wraps InvalidGrammarError. The lazy message
@@ -2137,6 +2883,7 @@ ws     ::= [ \t\n\r]*
         mutually non-containing."""
         from localm.inference.backends.base import (
             GRAMMAR_DIFFUSION_UNSUPPORTED_MESSAGE,
+            GRAMMAR_FAULTED_MESSAGE,
             GRAMMAR_LAZY_UNSUPPORTED_HEAD,
             GRAMMAR_UNSUPPORTED_MESSAGE,
         )
@@ -2153,8 +2900,9 @@ ws     ::= [ \t\n\r]*
             return True
         if getattr(self, "_grammar_confirmed_unsupported", False):
             return False   # already disabled; a repeat means something else is wrong
-        if (GRAMMAR_UNSUPPORTED_MESSAGE not in str(e)
-                and GRAMMAR_DIFFUSION_UNSUPPORTED_MESSAGE not in str(e)):
+        if not any(m in str(e) for m in (GRAMMAR_UNSUPPORTED_MESSAGE,
+                                         GRAMMAR_DIFFUSION_UNSUPPORTED_MESSAGE,
+                                         GRAMMAR_FAULTED_MESSAGE)):
             return False
         self._grammar_confirmed_unsupported = True
         self._force_tool_grammar = False
@@ -2165,25 +2913,53 @@ ws     ::= [ \t\n\r]*
             "tool-call sampling for the rest of this session")
         return True
 
+    def _call_gen_kwargs(self) -> dict:
+        """A copy of gen_kwargs for one model call.
+
+        The first call asks the backend to identify its server (``identify``,
+        which contacts an explicit ``--url`` server that has not answered yet)
+        and then fills the backend's code sampling defaults
+        (``harness_profiles.backend_gen_defaults``) into gen_kwargs for every
+        key it does not hold; a caller or model-profile value is kept. Later
+        calls only copy. See test_url_server_identified_late_gets_code_sampling."""
+        if not self._gen_defaults_settled:
+            identify = getattr(self.backend, "identify", None)
+            if callable(identify):
+                identify()
+            from ..harness_profiles import backend_gen_defaults
+            for key, value in backend_gen_defaults(self.backend).items():
+                self.gen_kwargs.setdefault(key, value)
+            self._gen_defaults_settled = True
+        return dict(self.gen_kwargs)
+
     def _llm_kwargs(self) -> dict:
         """gen_kwargs for an LLM call, adding the tool-call grammar when enabled
         (see :meth:`_tool_call_grammar`).
 
         ``_force_tool_grammar`` selects the FORCED variant for a single turn.
-        Reading it here is side-effect free: the flag is set and cleared by the
-        escalation ladder in loop.py, which owns the one-shot semantics."""
-        kw = dict(self.gen_kwargs)
+        The flag is set and cleared by the escalation ladder in loop.py, which
+        owns the one-shot semantics. Records in ``_reply_grammar`` the format of
+        the grammar the request carries and whether a second trigger (the native
+        opener) was armed, or None for a request without a grammar
+        (see :meth:`_parse_options`)."""
+        kw = self._call_gen_kwargs()
         pair = self._tool_call_grammar(
             forced=bool(getattr(self, "_force_tool_grammar", False)))
+        self._reply_grammar = None
         if pair and "grammar" not in kw:
             grammar, triggers = pair
             kw["grammar"] = grammar
             if triggers:
                 kw["grammar_triggers"] = triggers
                 kw["grammar_lazy"] = True
+            self._reply_grammar = (self.tool_format.name, len(triggers or ()) > 1)
         limit = getattr(self, "_reply_limit", None)
-        if isinstance(limit, int) and isinstance(kw.get("max_tokens"), int):
-            kw["max_tokens"] = max(kw["max_tokens"], limit)
+        if isinstance(limit, int) and not isinstance(limit, bool):
+            current = kw.get("max_tokens")
+            if isinstance(current, int) and not isinstance(current, bool):
+                kw["max_tokens"] = max(current, limit)
+            else:
+                kw["max_tokens"] = limit
         native = getattr(getattr(self, "backend", None), "native_tools", False) is True
         defs = getattr(self, "_native_tool_defs", None)
         if native and defs is not None and "tool_defs" not in kw:
@@ -2192,11 +2968,18 @@ ws     ::= [ \t\n\r]*
 
     def _stream_and_record(self, messages: list[dict], *, on_token, on_reasoning,
                            on_interrupt=None, on_status=None,
-                           on_tool_progress=None) -> str:
+                           on_tool_progress=None, on_reasoning_end=None) -> str:
         """
         Consume backend.chat_stream, hiding tool-call blocks from *on_token*,
         routing reasoning deltas to *on_reasoning*, honouring a mid-stream stop
         request, then recording usage/audit.
+
+        *on_reasoning_end*, when given, is called in place of passing a lone
+        ``</think>`` of the shown text to *on_token* (``textnorm.LoneThinkClose``),
+        for a surface that cannot take back the text it already showed. Without
+        it the tag is passed on, for a surface that re-reads the whole text.
+        Either way the reasoning before it is kept out of the history
+        (``_without_lone_reasoning``).
 
         Shared by ``_call_llm``'s event-sink and interactive branches, so the
         tool-call hiding applies to the terminal and the GUI alike.
@@ -2214,6 +2997,14 @@ ws     ::= [ \t\n\r]*
         # not. The loop reads it to tell a looping call from one that ran out
         # of room; it does not depend on the audit log (a no-op in privacy mode).
         self._runaway_reason = ""
+        # Why the stream was stopped after a run of complete calls, "" when it
+        # was not (_CallFloodGuard); the loop tells the model.
+        self._call_flood_reason = ""
+        # True when the stream was stopped at a tool result the model began to
+        # write itself.
+        self._invented_stop = False
+        self._reply_finish = ""
+        stopped_early = False
         reasoning_parts: list[str] = []
         status_kw = {"on_status": on_status} if on_status is not None else {}
 
@@ -2224,48 +3015,78 @@ ws     ::= [ \t\n\r]*
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
         # hider hides are exactly the set parse_tool_calls will later execute.
         tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        schemas = self._call_schemas()
 
         raw_stream = self.backend.chat_stream(
             messages, on_reasoning=_capture_reasoning, **status_kw,
             **self._llm_kwargs())
 
         def _tapped_stream():
+            nonlocal stopped_early
             raw_seen = ""
-            guard = _RunawayGuard(tool_names)
+            guard = _RunawayGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
+            flood = _CallFloodGuard(tool_names, llama3=self._llama3_session(), schemas=schemas)
+            invented = _InventedCallStop(tool_names) if self._llama3_session() else None
+            reading = self._reply_reading()
             for chunk in raw_stream:
                 raw_seen += chunk
                 yield chunk
+                name = invented.feed(chunk) if invented is not None else ""
+                if name:
+                    stopped_early = True
+                    _log.info("coder reply stopped after a call of a tool that does not "
+                              "exist: %s", name[:80])
+                    self._audit.notice("invented_tool_stop", "the reply was stopped after "
+                                       f"a call of a tool that does not exist: {name[:80]}")
+                    return
+                flooded = flood.feed(chunk)
+                if flooded:
+                    self._call_flood_reason = flooded
+                    stopped_early = True
+                    _log.info("coder reply stopped after its calls: %s", flooded)
+                    self._audit.notice("call_flood",
+                                       f"the reply was stopped after its calls: {flooded}")
+                    return
                 runaway = guard.feed(chunk)
                 if runaway:
                     self._runaway_reason = runaway
+                    stopped_early = True
                     _log.info("coder reply stopped inside a tool call: %s", runaway)
                     self._audit.notice(
                         "runaway_generation",
                         f"the reply was stopped inside a tool call: {runaway}")
                     return
-                if self.stop_pending or (
-                        "<tool_result" in chunk or "<tool_result" in raw_seen[-60:]
-                        ) and invented_result_at(raw_seen, tool_names) >= 0:
+                if self.stop_pending:
+                    stopped_early = True
+                    return
+                if ("<tool_res" in chunk or "<tool_res" in raw_seen[-60:]
+                        ) and invented_result_at(raw_seen, tool_names, **reading,
+                                                 schemas=schemas) >= 0:
+                    self._invented_stop = stopped_early = True
                     return
                 if on_tool_progress is not None and len(raw_seen) - len(full) >= 12:
-                    pending = raw_seen[len(full):]
-                    tagged = "<tool_call" in pending or "<|tool_call" in pending
-                    if tagged or "```" in pending:
-                        m_name = _TOOL_NAME_PROGRESS_RE.search(pending)
-                        t_name = m_name.group(1) if m_name else ""
-                        # A bare ``` fence is reported only once it names a
-                        # tool; an ordinary code block is just held text.
-                        if (t_name in tool_names) or (tagged and not t_name):
-                            m_tgt = _TOOL_TARGET_PROGRESS_RE.search(pending)
-                            tgt = m_tgt.group(1) if m_tgt else ""
-                            lines = pending.count("\\n") + pending.count("\n")
-                            lbl = f"Preparing {t_name}" if t_name else "Preparing tool call"
-                            details = []
-                            if tgt:
-                                details.append(tgt)
-                            if lines >= 2:
-                                details.append(f"{lines} lines")
-                            on_tool_progress(lbl, " · ".join(details))
+                    progress = _call_progress(raw_seen[len(full):], self.tool_format,
+                                              tool_names)
+                    if progress is not None:
+                        on_tool_progress(*progress)
+
+        from localm.textguard import ProvenanceTagScrubber
+        from localm.textnorm import LoneThinkClose
+        shown = ProvenanceTagScrubber()
+        closes = LoneThinkClose() if on_reasoning_end is not None else None
+        self._lone_reasoning = ""
+        read: list[tuple[str, bool]] = []
+
+        def _show(parts: list[tuple[str, bool]]) -> None:
+            for part, lone in parts:
+                if lone and on_reasoning_end is not None:
+                    on_reasoning_end()
+                elif part:
+                    on_token(part)
+
+        def _visible(text: str) -> None:
+            if text:
+                _show([(text, False)] if closes is None else closes.feed(text))
 
         try:
             # _llm_kwargs, not raw gen_kwargs: every dispatch branch gets the lazy
@@ -2273,12 +3094,17 @@ ws     ::= [ \t\n\r]*
             for piece, hidden in self._stream_hiding_tool_calls(
                 _tapped_stream(),
                 tool_names=tool_names,
+                schemas=schemas,
             ):
                 full += piece
+                read.append((piece, hidden))
                 if not hidden:
-                    on_token(piece)
+                    _visible(shown.feed(piece))
                 if self.stop_pending:
                     break
+            _visible(shown.finish())
+            if closes is not None:
+                _show(closes.flush())
         except KeyboardInterrupt:
             if on_interrupt is None:
                 raise
@@ -2287,6 +3113,9 @@ ws     ::= [ \t\n\r]*
             close = getattr(raw_stream, "close", None)
             if callable(close):
                 close()
+            self._reply_finish = "" if stopped_early else _finish_reason(self.backend)
+            self._note_dropped_grammar()
+            self._note_lone_reasoning(read)
             # Whatever the text streamed so far (on_token/on_reasoning are
             # caller-supplied and can raise), the turn is recorded before any
             # exception continues past this point - see
@@ -2318,7 +3147,9 @@ ws     ::= [ \t\n\r]*
                             "status", text=str(text), code=code,
                             args=getattr(text, "args", None)),
                         on_tool_progress=_CallProgress(
-                            lambda text: self._emit("status", text=text, code=None)),
+                            lambda text, phase: self._emit(
+                                "status", text=text, code=None, phase=phase),
+                            timed=False),
                     )
                     self._record_prompt_usage(messages)
                     return reply
@@ -2347,6 +3178,7 @@ ws     ::= [ \t\n\r]*
                             on_interrupt=_on_interrupt,
                             on_status=terminal.status,
                             on_tool_progress=terminal.tool_progress,
+                            on_reasoning_end=terminal.reasoning_end,
                         )
                     finally:
                         terminal.finish()
@@ -2375,6 +3207,12 @@ ws     ::= [ \t\n\r]*
                     # No live display, but last_reasoning (when the backend
                     # supports it) still records a separate audit trail.
                     result = self.backend.chat(messages, **self._llm_kwargs())
+                    self._reply_finish = _finish_reason(self.backend)
+                    self._note_dropped_grammar()
+                    self._note_lone_reasoning(list(self._stream_hiding_tool_calls(
+                        iter([result]),
+                        tool_names=set(_agent.TOOL_REGISTRY) - self.disabled_tools,
+                        schemas=self._call_schemas())))
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
                     reasoning = getattr(self.backend, "last_reasoning", "") or ""
@@ -2485,10 +3323,50 @@ ws     ::= [ \t\n\r]*
         compaction (see ``_compact_to``), so every turn of a session shares the
         same prompt prefix.
         """
+        fmt = self.tool_format
         return [
             {"role": "system", "content": self._system_prompt},
-            *self._messages,
+            *(self._in_session_format(m, fmt) for m in self._messages),
         ]
+
+    def _in_session_format(self, message: dict, fmt) -> dict:
+        """*message* as it is sent: an assistant message whose calls are written
+        in another format than *fmt* gets those calls written in *fmt*
+        (``tool_formats.rerender_calls``); every other message, and a call
+        already in *fmt*, stays as it is. In a json session only native calls
+        are rewritten. A call inside reasoning, and a loosely written call, stay
+        as written. The calls of a message whose native calls the model chose a
+        reading for are the chosen ones (``_settled_calls``, by text); every
+        call of any other message whose native calls can be read more than one
+        way stays as written. Answers are kept per format and text."""
+        content = message.get("content")
+        if message.get("role") != "assistant" or not isinstance(content, str) or not content:
+            return message
+        from localm.inference import tool_formats as tf
+        if fmt.name == tf.TOOL_FORMAT_JSON and tf.gbnf.NATIVE_OPENER not in content:
+            return message
+        cache = self.__dict__.setdefault("_rerendered", {})
+        key = (fmt.name, content)
+        new = cache.get(key)
+        if new is None:
+            settled = self.__dict__.get("_settled_calls", {}).get(content)
+            if settled is None:
+                from ..parser import parse_tool_calls
+                calls = parse_tool_calls(content, tool_names=set(_agent.TOOL_REGISTRY),
+                                         schemas=self._call_schemas(),
+                                         kimi=fmt.name == tf.TOOL_FORMAT_KIMI_K2)
+                if any(c.native is not None and c.native.open_reading for c in calls):
+                    calls = []
+            else:
+                calls = settled
+            spans = [(c.start, c.end, c.name, c.args) for c in calls
+                     if c.raw and c.end > c.start and not c.lenient and not c.in_reasoning
+                     and (fmt.name != tf.TOOL_FORMAT_JSON or c.native is not None)]
+            new = tf.rerender_calls(content, spans, fmt) if spans else content
+            if len(cache) >= _MAX_RERENDERED:
+                cache.clear()
+            cache[key] = new
+        return message if new == content else {**message, "content": new}
 
     def _add_user(self, content: str) -> None:
         self._messages.append({"role": "user", "content": content})
@@ -2504,7 +3382,26 @@ ws     ::= [ \t\n\r]*
         if not content.startswith("<tool_result"):
             self._audit.user(content)
 
+    def _note_lone_reasoning(self, read: list[tuple[str, bool]]) -> None:
+        """Keep the start of the reply just read that is reasoning, ended by a
+        lone ``</think>`` (``textnorm.lone_think_end``), from its ``(piece,
+        hidden)`` parts (``_stream_hiding_tool_calls``): a tag inside a call is
+        text of that call, never a close."""
+        from localm.textnorm import lone_think_end
+        shown = "".join(" " * len(piece) if hidden else piece for piece, hidden in read)
+        self._lone_reasoning = "".join(piece for piece, _ in read)[:lone_think_end(shown)]
+
+    def _without_lone_reasoning(self, text: str) -> str:
+        """*text* without the reasoning the reply just read starts with
+        (``_note_lone_reasoning``), when it starts with it: what the history and
+        the run's answer keep, as for reasoning in a think block."""
+        lone = getattr(self, "_lone_reasoning", "")
+        if lone and isinstance(text, str) and text.startswith(lone):
+            return text[len(lone):].lstrip()
+        return text
+
     def _add_assistant(self, content: str) -> None:
+        content = self._without_lone_reasoning(content)
         self._messages.append({"role": "assistant", "content": content})
 
     def context_chars(self) -> int:

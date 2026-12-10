@@ -507,13 +507,26 @@ class TestRoutingOverHTTP:
         from localm.inference.protocol import WAITING_FOR_MODEL_STATUS
         client, engines = server
         real_get_engine = hs.get_engine
+        real_stream_after_prep = hs.stream_after_prep
+        status_sent = asyncio.Event()
 
         async def waiting_get_engine(*args, **kwargs):
             kwargs["on_status"](WAITING_FOR_MODEL_STATUS)
-            await asyncio.sleep(hs.PREP_STATUS_GRACE_S + 0.5)
+            try:
+                await asyncio.wait_for(status_sent.wait(), timeout=10)
+            except TimeoutError:  # the assertion below reports a status that never arrived
+                pass
             return await real_get_engine(*args, **kwargs)
 
+        async def stream_that_reports_the_status(*args, **kwargs):
+            async for line in real_stream_after_prep(*args, **kwargs):
+                yield line
+                if WAITING_FOR_MODEL_STATUS in line:
+                    status_sent.set()
+
+        monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", 0.05)
         monkeypatch.setattr(hs, "get_engine", waiting_get_engine)
+        monkeypatch.setattr(hs, "stream_after_prep", stream_that_reports_the_status)
         body = {"required_capabilities": ["tool_use"]} if routed else {}
         r = _ask(client, stream=True, **body)
         assert WAITING_FOR_MODEL_STATUS in r.text
@@ -1049,12 +1062,15 @@ class TestServerCompactionHeader:
         assert r.status_code == 200
         assert r.headers.get("X-Localm-Context-Compacted") == "1"
 
-    def test_a_compacted_stream_carries_the_header(self, server, monkeypatch):
+    @pytest.mark.parametrize("grace_s", [0.0, 30.0], ids=["early-stream", "fast-path"])
+    def test_a_compacted_stream_carries_the_header(self, server, monkeypatch, grace_s):
+        monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", grace_s)
         client, _engines = server
         self._force_compaction(monkeypatch, changed=True)
         r = _ask(client, messages=self.LONG, stream=True)
         assert r.status_code == 200
-        assert r.headers.get("X-Localm-Context-Compacted") == "1"
+        assert _stream_headers(r).get("X-Localm-Context-Compacted") == "1"
+        assert ("X-Localm-Context-Compacted" in r.headers) is (grace_s > 0)
 
     def test_an_uncompacted_reply_has_no_header(self, server, monkeypatch):
         client, _engines = server
@@ -1089,6 +1105,41 @@ class TestAutoswitchModes:
         assert d.suggested == "tooly"
         assert d.candidates == ()
         assert "tooly would answer if you switch" in d.describe()
+
+    def test_accepting_a_suggestion_answers_with_it_and_keeps_the_reason(self):
+        evicts = lambda names: {n: cr.Fit(cr.FIT_GPU, evicts_user=("plain",))  # noqa: E731
+                                for n in names}
+        asked = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY,
+                               mode="auto", fit=evicts)
+        assert (asked.resolved, asked.suggested) == ("plain", "tooly")
+        d = asked.accept_suggestion()
+        assert (d.resolved, d.routed, d.accepted, d.candidates, d.suggested) == (
+            "tooly", True, True, ("tooly",), None)
+        assert d.ask_reason == "loading it unloads plain"
+        assert d.describe() == ("routed plain -> tooly (tool_use=absent); used "
+                                "without asking: loading it unloads plain")
+
+    def test_accepting_changes_nothing_without_a_suggestion_or_when_pinned(self):
+        plain = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY, mode="auto")
+        assert plain.accept_suggestion() is plain
+        pinned = _rf.plan_route("plain", TOOLS, pinned=True, reg=TOOLS_ONLY, mode="ask")
+        assert pinned.accept_suggestion() is pinned
+
+    def test_a_suggestion_that_reads_weights_from_disk_is_never_accepted(self):
+        disk = lambda names: {n: cr.Fit(cr.FIT_DISK, disk_read_bytes=8 * 1024 ** 3)  # noqa: E731
+                              for n in names}
+        asked = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY,
+                               mode="auto", fit=disk)
+        assert asked.suggested == "tooly"
+        assert asked.accept_suggestion() is asked
+
+    def test_a_suggestion_that_runs_on_the_cpu_only_is_accepted(self):
+        cpu = lambda names: {n: cr.Fit(cr.FIT_CPU_ONLY) for n in names}  # noqa: E731
+        asked = _rf.plan_route("plain", TOOLS, pinned=False, reg=TOOLS_ONLY,
+                               mode="auto", fit=cpu)
+        d = asked.accept_suggestion()
+        assert (d.resolved, d.accepted) == ("tooly", True)
+        assert "CPU only" in d.ask_reason
 
     def test_ask_has_no_suggestion_when_nothing_qualifies(self):
         reg = _reg(a={"tool_use": False}, b={"tool_use": False})

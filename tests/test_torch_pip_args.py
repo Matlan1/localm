@@ -137,9 +137,8 @@ def test_cpu_and_neutral_picks_install_nothing():
 
 def test_amd_rocm_on_linux_uses_upstream_index(monkeypatch):
     monkeypatch.setattr(hwdetect.sys, "platform", "linux")
-    args = hwdetect.torch_pip_args("hip", _det("amd radeon rx 7900 xtx"))
-    # Linux uses upstream wheels (broad gfx) regardless of the exact card.
-    assert args == "torch torchvision --torch-backend=rocm6.2"
+    args = hwdetect.torch_pip_args("hip", _det("amd radeon rx 5700 xt"))
+    assert args == "torch torchvision --torch-backend=rocm7.2"
 
 
 def test_amd_rocm_on_windows_gfx103x_uses_bundled_extra(monkeypatch):
@@ -158,9 +157,10 @@ def test_amd_rocm_on_windows_rdna3_4_uses_its_family_index(monkeypatch, name, fa
     args = hwdetect.torch_pip_args("amd-rocm", _det(name))
     torch, torchvision, _ = hwdetect.amd_rocm_win_torch_packages()
     sdk = " ".join(hwdetect.amd_rocm_win_sdk_packages(family))
+    again = " ".join(f"--reinstall-package={p}" for p in hwdetect.AMD_FAMILY_BUILT)
     assert args == (f"{torch} {torchvision} {sdk} --index-url "
                     f"https://repo.amd.com/rocm/whl/{family[:5]}{family[5:].upper()}-all/ "
-                    "--no-config")
+                    f"--no-config {again}")
     assert "--find-links" not in args and "--torch-backend" not in args
 
 

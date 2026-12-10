@@ -148,7 +148,7 @@ test("Send back rejects the plan and carries the typed note", async () => {
   const s = seed(win);
   win.handleCoderEvent(s, planRequest());
   s.feedEl.querySelector(".plan-feedback").value = "  also add a test  ";
-  s.feedEl.querySelector(".plan-card .btn-danger").click();
+  s.feedEl.querySelector(".plan-card .plan-actions button:last-of-type").click();
   await ticks();
   assert.deepEqual(calls[0].body,
     { confirm_id: "p1", approved: false, verdict: "revise", feedback: "also add a test" });

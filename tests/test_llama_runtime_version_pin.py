@@ -101,6 +101,9 @@ def test_amd_rocm_provision_makes_no_upstream_lookup_at_all(monkeypatch, tmp_pat
                         lambda: (calls.append("latest"), "b10361")[1])
     monkeypatch.setattr(sl, "_release_assets", lambda tag, repo=None: [])
     monkeypatch.setattr(sl, "_fetch_verified", lambda url, target, sha, what: None)
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "detect", lambda: hwdetect.Detection(
+        vendors=["amd"], gpu_names="amd radeon rx 6900 xt", gpu_archs=["gfx1030"]))
 
     tag = sl._provision_backend("amd-rocm", tmp_path, None, False)
 

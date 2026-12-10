@@ -10,7 +10,9 @@ single one-size default.
 
 It tunes generation kwargs only:
   - small models: a steadier ``temperature``.
-  - a localm server: ``repeat_penalty`` 1.0 (see ``backend_gen_defaults``).
+  - a localm server: ``repeat_penalty`` from the ``coding_repeat_penalty``
+    setting (1.0 by default) and ``temperature`` 0.2 (see
+    ``backend_gen_defaults``).
   - thinking models: a larger ``max_tokens`` so the answer is not truncated after
     a long <think> scratchpad.
 
@@ -39,8 +41,10 @@ _PROFILES: dict = {
 # max_tokens is intentionally NOT here - see the module docstring.
 _AGENT_SAFE_GEN_KEYS = ("temperature",)
 
-# No repeat penalty: source code legitimately repeats tokens.
-CODE_REPEAT_PENALTY = 1.0
+
+# Sampling temperature for code on a localm engine when nothing else sets one.
+# See test_localm_server_body_carries_a_low_temperature.
+CODE_TEMPERATURE = 0.2
 
 # The CLI's prior hardcoded default, kept here so the baseline lives in one place.
 CLI_DEFAULT_MAX_TOKENS = 2048
@@ -61,12 +65,16 @@ def family_profile(model_name: str) -> dict:
 
 def backend_gen_defaults(backend) -> dict:
     """Sampling defaults for code, filled only for a backend that takes localm's
-    sampling extensions (``supports_grammar``): the server's own
-    ``repeat_penalty`` (1.1 by default) penalises tokens repeated within the
-    last 64, which strips the dots and brackets that recur in source code. Any
+    sampling extensions (``supports_grammar``): ``repeat_penalty`` from the
+    ``coding_repeat_penalty`` setting (``code_sampling.coding_repeat_penalty``,
+    1.0 by default) in place of the server's general one (1.1 by default, which
+    penalises tokens repeated within the last 64), and ``temperature``
+    ``CODE_TEMPERATURE`` in place of the server's chat default (0.8). A model
+    family profile and an explicit caller value win over both. Any
     other server is sent nothing it might reject."""
     if getattr(backend, "supports_grammar", False) is True:
-        return {"repeat_penalty": CODE_REPEAT_PENALTY}
+        from localm.inference.code_sampling import coding_repeat_penalty
+        return {"repeat_penalty": coding_repeat_penalty(), "temperature": CODE_TEMPERATURE}
     return {}
 
 

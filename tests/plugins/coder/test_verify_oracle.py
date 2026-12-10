@@ -112,8 +112,8 @@ def runners_installed(monkeypatch):
     of TestDetectionConfirmsTheRunnerCanRun; these tests are about which branch
     wins and what shape it returns."""
     monkeypatch.setattr(
-        "localm.plugins.coder.tools.shell.resolve_runner",
-        lambda name: _FAKE_BIN % name)
+        "localm.plugins.coder.tools.shell.resolve_tool",
+        lambda name, project=None: _FAKE_BIN % name)
 
 
 # --------------------------------------------------------------------------- #
@@ -305,8 +305,8 @@ class TestDetectionConfirmsTheRunnerCanRun:
     def _fake_which(monkeypatch, table):
         """Patch runner resolution at its single source (tools/shell)."""
         monkeypatch.setattr(
-            "localm.plugins.coder.tools.shell.resolve_runner",
-            lambda name: table.get(name))
+            "localm.plugins.coder.tools.shell.resolve_tool",
+            lambda name, project=None: table.get(name))
 
     @pytest.mark.parametrize("marker,body,runner", [
         ("Cargo.toml", "[package]\nname='x'\n", "cargo"),
@@ -777,7 +777,7 @@ class TestSelfVerifyNudge:
     def test_nudge_falls_back_when_no_command_is_known(self, tmp_path):
         agent = _make_agent(tmp_path)
         text = self._nudge_text(agent)
-        assert "run_tests" in text and "re-read the changed files" in text
+        assert "run_tests" in text and "run the program" in text and "run_shell" in text
 
 
 class TestCliWiring:

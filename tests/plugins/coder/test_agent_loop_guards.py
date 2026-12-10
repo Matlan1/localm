@@ -84,8 +84,16 @@ class TestUnverifiedWriteTracking:
     def test_run_tests_clears_tracking(self, tmp_path):
         agent = _make_agent(tmp_path)
         agent._unverified_writes = {"a.py"}
-        self._run_tool(agent, "run_tests")
+        self._run_tool(agent, "run_tests",
+                       result=ToolResult(ok=True, output="passed", tests_ran=True))
         assert agent._unverified_writes == set()
+
+    def test_a_run_that_found_no_tests_keeps_tracking(self, tmp_path):
+        agent = _make_agent(tmp_path)
+        agent._unverified_writes = {"a.py"}
+        self._run_tool(agent, "run_tests",
+                       result=ToolResult(ok=True, output="<status>no tests found</status>"))
+        assert agent._unverified_writes == {"a.py"}
 
     def test_pytest_shell_command_clears_tracking(self, tmp_path):
         agent = _make_agent(tmp_path)
@@ -522,7 +530,8 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write app.py")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py]")
+            "Done.\n\n[session record: 1 file(s) changed: app.py; 1 file(s) created: app.py; "
+            "not tested since they were last changed: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 1\n"
 
     def test_footer_reports_search_replace_changes(self, tmp_path):
@@ -545,7 +554,8 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("bump the constant")
         assert result == (
-            "Done.\n\n[session record: 1 file(s) changed: app.py]")
+            "Done.\n\n[session record: 1 file(s) changed: app.py; "
+            "not tested since they were last changed: app.py]")
         assert (tmp_path / "app.py").read_text(encoding="utf-8") == "x = 2\n"
 
     def test_footer_names_multiple_changed_files_sorted(self, tmp_path):
@@ -566,7 +576,8 @@ class TestGroundingFooter:
                           side_effect=lambda *a, **k: next(responses)):
             result = agent.run_task("write two files")
         assert result == (
-            "Done.\n\n[session record: 2 file(s) changed: a.py, b.py; 2 file(s) created: a.py, b.py]")
+            "Done.\n\n[session record: 2 file(s) changed: a.py, b.py; 2 file(s) created: a.py, b.py; "
+            "not tested since they were last changed: a.py, b.py]")
 
     def test_footer_not_stored_in_assistant_history(self, tmp_path):
         """The stored conversation history must stay an ACCURATE record of
@@ -797,7 +808,7 @@ class TestTurnBudgetEscalation:
 
         budget_msgs = [
             m for m in agent._messages
-            if m["role"] == "user" and "[turn budget]" in str(m.get("content", ""))
+            if m["role"] == "user" and "If you are stuck" in str(m.get("content", ""))
         ]
         assert len(budget_msgs) == 1
 

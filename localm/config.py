@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, comgr_temp, mgmt_events
+from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -513,7 +513,7 @@ def user_command_env(base: Optional[dict] = None) -> dict:
         pin = env.pop(_gpu_pin_marker(var), None)
         if pin is not None and env.get(var) == pin:
             del env[var]
-    return env
+    return hiprtc_std.without(env)
 
 
 TEMP_DIR_ENV = "LOCALM_TMPDIR"
@@ -623,8 +623,13 @@ def contain_temp_dir() -> None:
 
 
 def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
-    """:func:`temp_dir`, or None when that folder could not be created at start-up
-    (:func:`contain_temp_dir` then left the system temp folder in use)."""
+    """The folder temporary files go to: the data folder's ``tmp`` when
+    :func:`comgr_temp.ensure_usable_temp_folder` replaced a folder that could not be
+    written to; else :func:`temp_dir`, or None when that folder could not be created
+    at start-up (:func:`contain_temp_dir` then left the system temp folder in use)."""
+    replaced = comgr_temp.fallback_in_use()
+    if replaced is not None:
+        return Path(replaced[0])
     target = temp_dir(home, warn=False)
     if target is not None and os.path.abspath(str(target)) in _unusable_temp_dirs:
         return None
@@ -637,6 +642,7 @@ REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
 contain_gpu_caches()
+hiprtc_std.contain()
 contain_temp_dir()
 comgr_temp.set_home(home_dir)
 
@@ -687,6 +693,10 @@ DEFAULT_CONFIG: dict = {
     # available RAM can run from disk-backed memory, first tokens slower) or
     # "off" (the whole model is read into memory first).
     "use_mmap": "auto",
+    # True keeps a GPU model's weights that sit in system RAM out of the GPU
+    # backend's pinned host memory. Off = pinned, the llama.cpp default.
+    # Applies at the next model load.
+    "gguf_unpin_host_weights": False,
     # Element type of the KV cache: "f16" (llama.cpp's default) or "q8_0"
     # (1.0625 bytes per element instead of 2, so about 1.88x the context fits
     # in the same VRAM; needs flash attention). Applies at the next model load.
@@ -756,8 +766,13 @@ DEFAULT_CONFIG: dict = {
     # is sized like the load timeout rather than the per-token ceiling: on CPU,
     # under heavy partial offload, or with a very long prompt, prefill can
     # legitimately take minutes. Raise this only if a genuinely slow box needs
-    # longer than the generous default.
+    # longer than the generous default. 0 means no limit. Coder requests never
+    # have this limit.
     "gguf_first_token_timeout_s": 900.0,
+    # How long a reply may go without a token once its first token came before
+    # the worker is treated as hung. 0 means no limit. Coder requests never have
+    # this limit.
+    "gguf_token_timeout_s": 120.0,
     # Ceiling (seconds) for an HF (HuggingFace-transformers) model load in its
     # isolated worker process (see backends/_hf_runner.py) before it is
     # treated as hung and killed. Same rationale as gguf_load_timeout_s: a
@@ -837,6 +852,7 @@ DEFAULT_CONFIG: dict = {
     "top_p": 0.95,
     "top_k": 40,
     "repeat_penalty": 1.1,
+    "coding_repeat_penalty": 1.0,
     # Generation budget per reply. Thinking models (qwen3, deepseek-r1) spend
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.
@@ -1087,8 +1103,9 @@ DEFAULT_CONFIG: dict = {
     # cosine/keyword floor for any other reranker.
     "rag_rerank_min_score": None,
     # Seconds a GUI coder approval card may sit unanswered before it is
-    # auto-rejected and the agent moves on.
-    "coder_confirm_timeout": 600,
+    # rejected and the agent moves on; 0 waits until it is answered or the
+    # session is stopped or closed.
+    "coder_confirm_timeout": 0,
     # Wall-clock cap on the coder's startup project-map scan. <= 0 disables
     # the deadline (scan to completion however long it takes).
     "coder_index_timeout": 20,
@@ -1113,6 +1130,14 @@ DEFAULT_CONFIG: dict = {
     # Whether an unattended coder run (no one to ask) may use network tools
     # while net_mode is "ask": "deny" or "allow". net_mode "off" still refuses them.
     "coder_unattended_network": "deny",
+    # What happens to a coder background job when its run ends: "ask" (a job
+    # that opens a port is asked about; the rest stop), "keep" (until the localm
+    # server stops) or "stop". A session's or project's own answer wins.
+    "coder_background_servers": "ask",
+    # How many coder background jobs one run or session, and the whole server,
+    # may have running at once.
+    "coder_background_jobs_per_run": 4,
+    "coder_background_jobs_per_server": 12,
     # Pre-done self-review: before the coder declares done, a reviewer model reads
     # the diff and feeds blocking issues back for one more fix pass. Off by default
     # (adds a model round-trip per task that changed files).
@@ -1192,6 +1217,7 @@ DEFAULT_CONFIG: dict = {
     #           model-initiated request (default)
     #   allow = no confirmation
     "net_mode": "ask",
+    "credential_redirects": "same_host",
     "net_allow": [],            # domains; empty = any. "x.com" covers *.x.com
     "net_deny": [],             # domains always refused (wins over allow)
     "net_allow_private": False, # True = permit loopback/private targets (SSRF guard off)

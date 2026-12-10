@@ -25,6 +25,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._setup_bat import ask_routine
+
 from tests._exe_stub import write_exe_stub
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -629,7 +631,7 @@ def _flush_block(bat_text):
     m = re.search(r"(?m)^:flush\s*$", bat_text)
     assert m, "the :flush label moved or was renamed"
     end = bat_text.index('goto :eof', m.start()) + len('goto :eof')
-    return bat_text[m.start():end]
+    return bat_text[m.start():end] + "\n" + ask_routine(bat_text)
 
 
 def _check_pick_block(bat_text):

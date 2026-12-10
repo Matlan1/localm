@@ -297,6 +297,34 @@ class TestToolCalls:
         resp = _req(server, "tools/call", {"name": "nope", "arguments": {}})
         assert resp["error"]["code"] == -32602
 
+    @pytest.mark.parametrize("name", [["chat"], {"chat": 1}, None, 7, 1.5, True, ""],
+                             ids=["list", "dict", "none", "int", "float", "bool", "empty"])
+    def test_a_tool_name_that_is_not_a_known_string_is_invalid_params(self, name):
+        server, _ = _server()
+        resp = _req(server, "tools/call", {"name": name, "arguments": {}})
+        assert resp["error"]["code"] == -32602
+        assert resp["id"] == 1
+
+    def test_a_missing_tool_name_is_invalid_params(self):
+        server, _ = _server()
+        resp = _req(server, "tools/call", {"arguments": {}})
+        assert resp["error"]["code"] == -32602
+
+    @pytest.mark.parametrize("params", [[1], "chat", 5, True])
+    def test_params_that_are_not_an_object_are_invalid_params(self, params):
+        server, _ = _server()
+        resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": params})
+        assert resp["error"]["code"] == -32602
+
+    @pytest.mark.parametrize("meta", [["x"], {"progressToken": ["x"]}, {"progressToken": {}},
+                                      "tok", 3])
+    def test_a_malformed_meta_does_not_fail_the_call(self, meta):
+        server, _ = _server()
+        resp = _req(server, "tools/call",
+                    {"name": "chat", "arguments": {"prompt": "hi"}, "_meta": meta})
+        assert resp["result"]["isError"] is False
+
     def test_handler_crash_becomes_tool_error_not_protocol_error(self):
         server, engines = _server()
         server.tools["chat"]["handler"] = MagicMock(side_effect=RuntimeError("boom"))
@@ -958,6 +986,33 @@ class TestStdioLoop:
         assert responses[1]["id"] is None and responses[1]["error"]["code"] == -32700
         assert responses[2]["id"] == 2
         assert responses[2]["result"]["content"][0]["text"] == "reply-from-stub-model"
+
+    @pytest.mark.parametrize("name", [["run_coder_task"], {"run_coder_task": 1}, None, 7,
+                                      1.5, True],
+                             ids=["list", "dict", "none", "int", "float", "bool"])
+    def test_a_tool_name_that_is_not_a_string_is_answered_and_the_loop_keeps_serving(self, name):
+        server, _ = _server()
+        lines = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                        "params": {"name": name, "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        ]
+        stdout = io.StringIO()
+        server.run_stdio(stdin=io.StringIO("\n".join(lines) + "\n"), stdout=stdout)
+        responses = [json.loads(l) for l in stdout.getvalue().splitlines()]
+        assert [r["id"] for r in responses] == [1, 2]
+        assert responses[0]["error"]["code"] == -32602
+        assert responses[1]["result"] == {}
+
+    def test_a_batch_with_a_non_string_tool_name_is_answered_per_member(self):
+        server, _ = _server()
+        batch = [{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                  "params": {"name": ["x"]}},
+                 {"jsonrpc": "2.0", "id": 2, "method": "ping"}]
+        stdout = io.StringIO()
+        server.run_stdio(stdin=io.StringIO(json.dumps(batch) + "\n"), stdout=stdout)
+        replies = [json.loads(l) for l in stdout.getvalue().splitlines()]
+        assert replies[0]["error"]["code"] == -32602 and replies[1]["result"] == {}
 
     def test_stdout_is_pure_jsonrpc(self):
         """Every stdout line must parse as JSON - no log contamination."""
@@ -1978,13 +2033,15 @@ class TestNewToolCalls:
         it is now refused, so use a known key to exercise the same success path.
         The refusal itself is covered in tests/test_config_admin_gating.py."""
         server, _ = _server()
-        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve:
+        with patch("localm.inference.embedder.resolve_embedding_model_path", return_value="fake-path") as mock_resolve, \
+             patch("localm.inference.embedder.probe_embedding_model", return_value=384) as mock_probe:
             resp = _req(server, "tools/call",
                         {"name": "setup_embeddings",
                          "arguments": {"model": "bge-small-en-v1.5"}})
         assert resp["result"]["isError"] is False
         assert "ready" in resp["result"]["content"][0]["text"]
         mock_resolve.assert_called_once()
+        mock_probe.assert_called_once_with("fake-path")
 
     def test_remove_model(self):
         server, _ = _server()
@@ -2317,7 +2374,53 @@ def _wait_until(pred, timeout=10.0) -> bool:
     return pred()
 
 
+class _ReplyWatch(io.StringIO):
+    """A stdout that sets ``answered`` once the reply to request *mid* is written."""
+
+    def __init__(self, mid):
+        super().__init__()
+        self._mark = f'"id": {mid},'
+        self.answered = __import__("threading").Event()
+
+    def write(self, text):
+        n = super().write(text)
+        if self._mark in text:
+            self.answered.set()
+        return n
+
+
+class _OpenUntil:
+    """A stdin that yields *text* and stays open (a client still connected)
+    until *event* is set."""
+
+    def __init__(self, text, event):
+        self._text, self._event = text, event
+
+    def __iter__(self):
+        yield from io.StringIO(self._text)
+        assert self._event.wait(60), "the call was never answered"
+
+
 class TestRunCoderTaskInProcess:
+    @pytest.mark.parametrize("coder_shell", [False, True])
+    def test_a_projects_toolchain_runs_only_with_coder_shell(self, coder_env, tmp_path,
+                                                            monkeypatch, coder_shell):
+        from localm.plugins.coder import toolchains
+        project = _project(tmp_path)
+        (project / ".localcoder").mkdir()
+        (project / ".localcoder" / "config.toml").write_text(
+            f'[toolchains]\npython = "{Path(sys.executable).as_posix()}"\n',
+            encoding="utf-8")
+        monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted",
+                            lambda cwd: True)
+        ran = []
+        monkeypatch.setattr(toolchains, "probe_version",
+                            lambda name, path: ran.append(path) or "3.12.1")
+        server, _ = _coder_server(_scripted_engine_factory(["done"]),
+                                  coder_shell=coder_shell)
+        _run_task(server, project)
+        assert (ran != []) is coder_shell
+
     def test_tool_is_listed_when_the_coder_plugin_is_active(self, coder_env):
         server, _ = _coder_server(_scripted_engine_factory(["done"]))
         names = {t["name"] for t in _req(server, "tools/list")["result"]["tools"]}
@@ -2359,13 +2462,13 @@ class TestRunCoderTaskInProcess:
             params["_meta"] = meta
         req = json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call",
                           "params": params}) + "\n"
-        out = io.StringIO()
+        out = _ReplyWatch(5)
         with patch("localm.plugins.coder.agent.ProjectMap") as MockPM, \
              patch("localm.plugins.coder.agent.make_audit_log"), \
              patch("localm.plugins.coder.agent.load_memory", return_value=""), \
              patch("localm.plugins.coder.agent.context._CALL_PROGRESS_INTERVAL_S", 0):
             MockPM.build.return_value.file_count.return_value = 0
-            server.run_stdio(stdin=io.StringIO(req), stdout=out)
+            server.run_stdio(stdin=_OpenUntil(req, out.answered), stdout=out)
         return [json.loads(line) for line in out.getvalue().splitlines()]
 
     def _char_engine_factory(self):
@@ -2547,6 +2650,23 @@ class TestRunCoderTaskInProcess:
         assert not marker.exists(), "yes=true approved shell on a server without --coder-shell"
         assert "[denied]" in text and "run_shell" in text
 
+    @pytest.mark.parametrize("yes", ["false", "true", "0", 1, None])
+    def test_a_non_boolean_yes_runs_nothing_under_coder_shell(
+            self, coder_env, tmp_path, yes):
+        project = _project(tmp_path)
+        marker = project / "marker.txt"
+        cmd = f'"{sys.executable}" -c "open(\'marker.txt\', \'w\').close()"'
+        factory = _scripted_engine_factory([_tool_call("run_shell", command=cmd), "finished"])
+        server, engines = _coder_server(factory, coder_shell=True)
+        loads_before = list(factory.loads)
+        engine = engines._engines["stub-model"]
+        result = _run_task(server, project, yes=yes)["result"]
+        assert not marker.exists(), f"yes={yes!r} ran a shell command"
+        assert factory.loads == loads_before, "a model loaded for a refused call"
+        engine.chat_stream.assert_not_called()
+        assert result["isError"] is True
+        assert "'yes' must be true or false" in result["content"][0]["text"]
+
     def test_project_auto_approve_does_not_approve_shell_without_coder_shell(
             self, coder_env, tmp_path):
         project = _project(tmp_path)
@@ -2604,6 +2724,15 @@ class TestRunCoderTaskInProcess:
         assert "success=False" in text
         assert "turns=2" in text
         assert engines._engines["stub-model"].active_requests == 0
+
+    def test_a_capped_run_tells_the_mcp_caller_how_to_raise_the_limit(
+            self, coder_env, tmp_path):
+        script = [_tool_call("read_file", path="a.py")]
+        server, engines = _coder_server(_scripted_engine_factory(script))
+        resp = _run_task(server, _project(tmp_path), max_turns=2)
+        text = resp["result"]["content"][0]["text"]
+        assert "call run_coder_task (or start_coder_task) again with a higher max_turns" in text
+        assert "--max-turns" not in text
 
     def test_explicit_model_argument_selects_the_engine(self, coder_env, tmp_path):
         factory = _scripted_engine_factory(["done"])
@@ -2889,18 +3018,42 @@ class TestRunCoderTaskInProcess:
         time.sleep(1.0)
         assert beat.stat().st_size == size, "the shell command outlived the timeout"
 
-    def test_a_timeout_above_the_cap_is_refused_before_anything_is_pinned(
-            self, coder_env, tmp_path):
-        import localm.plugins.mcpserver.server as srv
+    def test_without_timeout_seconds_the_run_has_no_time_limit(
+            self, coder_env, tmp_path, monkeypatch):
+        from localm.plugins.coder import runner as coder_runner
         factory = _scripted_engine_factory(["done"])
-        server, engines = _coder_server(factory)
-        engine = engines._engines["stub-model"]
-        resp = _run_task(server, _project(tmp_path),
-                         timeout_seconds=srv.MAX_CODER_TIMEOUT_SECONDS + 1)
-        assert resp["result"]["isError"] is True
-        assert "at most" in resp["result"]["content"][0]["text"]
-        assert engine.active_requests == 0
-        assert engine.calls == []
+        server, _ = _coder_server(factory)
+        seen = {}
+        real_run = coder_runner.run_task_with_timeout
+
+        def recording(agent, task, timeout, **kw):
+            seen["timeout"] = timeout
+            return real_run(agent, task, timeout, **kw)
+
+        monkeypatch.setattr(coder_runner, "run_task_with_timeout", recording)
+        resp = _run_task(server, _project(tmp_path))
+        assert resp["result"]["isError"] is False, resp
+        assert seen["timeout"] is None
+        resp = _run_task(server, _project(tmp_path, "zero"), timeout_seconds=0)
+        assert resp["result"]["isError"] is False, resp
+        assert seen["timeout"] is None
+
+    def test_a_timeout_far_above_the_old_cap_is_taken(
+            self, coder_env, tmp_path, monkeypatch):
+        from localm.plugins.coder import runner as coder_runner
+        factory = _scripted_engine_factory(["done"])
+        server, _ = _coder_server(factory)
+        seen = {}
+        real_run = coder_runner.run_task_with_timeout
+
+        def recording(agent, task, timeout, **kw):
+            seen["timeout"] = timeout
+            return real_run(agent, task, timeout, **kw)
+
+        monkeypatch.setattr(coder_runner, "run_task_with_timeout", recording)
+        resp = _run_task(server, _project(tmp_path), timeout_seconds=7 * 24 * 3600)
+        assert resp["result"]["isError"] is False, resp
+        assert seen["timeout"] > 3600
 
 
 # Every client-supplied argument whose name says it is a path, a file, a folder
@@ -2916,6 +3069,7 @@ _PATH_ARG_GUARDS = {
     ("generate_image", "output_path"): "new-image-in-media-folders",
     ("generate_image", "input_image"): "input-image-allowlist",
     ("run_coder_task", "cwd"): "unc-refused-and-coder-root",
+    ("start_coder_task", "cwd"): "unc-refused-and-coder-root",
 }
 
 
@@ -2946,11 +3100,13 @@ class TestToolTablePathArguments:
     @pytest.mark.parametrize("tool,arg", [
         ("generate_image", "output_path"),
         ("run_coder_task", "cwd"),
+        ("start_coder_task", "cwd"),
         ("pull_model", "repo"),
     ])
     def test_a_device_path_is_refused_by_the_guard(self, tool, arg, tmp_path):
         base = {"generate_image": {"prompt": "x"},
                 "run_coder_task": {"task": "x"},
+                "start_coder_task": {"task": "x"},
                 "pull_model": {"name": "m"}}[tool]
         server = MCPStdioServer(self._table())
         resp = _req(server, "tools/call",
@@ -2958,7 +3114,7 @@ class TestToolTablePathArguments:
         assert resp["result"]["isError"] is True, resp
         text = " ".join(c.get("text", "") for c in resp["result"]["content"])
         assert "not a directory" not in text, text
-        if tool in ("run_coder_task", "pull_model"):
+        if tool in ("run_coder_task", "start_coder_task", "pull_model"):
             assert "UNC or device" in text, text
 
 

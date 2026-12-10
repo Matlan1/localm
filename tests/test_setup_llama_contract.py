@@ -208,7 +208,7 @@ class World:
         monkeypatch.setattr(subprocess, "run", self._run)
         monkeypatch.setattr(shutil, "which", lambda cmd, *args, **kwargs: None)
         monkeypatch.setattr(sysprog, "find", lambda name: f"/usr/bin/{name}")
-        monkeypatch.setattr(hwdetect, "detect", lambda: SimpleNamespace(
+        monkeypatch.setattr(hwdetect, "detect", lambda: hwdetect.Detection(
             vendors=list(self.vendors), gpu_names=self.gpu_names))
         monkeypatch.setattr(hwdetect, "recommended_install_backend",
                             lambda det=None: self.recommended)
@@ -380,9 +380,11 @@ def _rocm_cpu_overlay(world, *, scores=None, digest_ok=True, files=None):
 def _upstream_win_vulkan(world, tag=PIN, digest="ok", body=None):
     body = _zip(WIN_VULKAN) if body is None else body
     name = f"llama-{tag}-bin-win-vulkan-x64.zip"
+    cpu = f"llama-{tag}-bin-win-cpu-x64.zip"
+    served = world.routes.get(f"https://github.com/{UPSTREAM}/releases/download/{tag}/{cpu}")
     urls = world.release(UPSTREAM, tag, [
         ("cudart-llama-bin-win-cuda-12.4-x64.zip", _zip(WIN_CUDART, 9), "ok"),
-        (f"llama-{tag}-bin-win-cpu-x64.zip", _zip(WIN_CPU, 3), "ok"),
+        (cpu, served[0], None) if served else (cpu, _zip(WIN_CPU, 3), "ok"),
         (name, body, digest),
     ])
     return urls[name], body
@@ -431,11 +433,12 @@ Options:
                                   Which prebuilt to fetch. 'auto' detects your GPU and picks the
                                   best-performing backend it can run out of the box: cuda for NVIDIA
                                   on both Windows and Linux (self-contained, falls back to vulkan if
-                                  the driver is too old); the self-contained ROCm build for AMD RX
-                                  6000 on Windows; hip for AMD elsewhere when a system ROCm/HIP
-                                  toolkit is detected; sycl for Intel on Windows (self-contained);
-                                  vulkan for Intel on Linux and for AMD with no toolkit detected;
-                                  cpu if no GPU.
+                                  the driver is too old); the self-contained ROCm build for AMD on
+                                  Windows (RX 6000, 7000, 9000 and the other families it is built
+                                  for); hip for AMD elsewhere when a system ROCm/HIP toolkit is
+                                  detected; sycl for Intel on Windows (self-contained); vulkan for
+                                  Intel on Linux and for AMD with no toolkit detected; cpu if no
+                                  GPU.
   --url TEXT                      Override with an explicit prebuilt archive URL.
   --sha256 TEXT                   Expected sha256 of the downloaded archive. When given, the
                                   download is refused unless its digest matches (opt-in integrity
@@ -704,7 +707,7 @@ def test_windows_amd_rocm_provision_keeps_blas_kernel_layout(world, pin, note):
     assert json.loads((world.lib / ".localm-cpu-overlay").read_text(encoding="utf-8")) == {
         "tag": sl._ROCM_CPU_TAG, "variant": "ggml-cpu-haswell.dll"}
     assert (world.lib / "LICENSE.llama-cpp").read_text(encoding="utf-8") == sl._LLAMA_CPP_MIT_NOTICE
-    assert world.marker() == f"amd-rocm {sl._ROCM_BUILD}\n"
+    assert world.marker() == f"amd-rocm {sl._ROCM_BUILD} for=gfx103x\n"
     assert world.history() == [("amd-rocm", sl._ROCM_BUILD)]
     assert world.requests == [f"{API}/{LEMONADE}/releases/tags/{ROCM}", urls[name], cpu_url]
     assert world.probe_calls == 2
@@ -728,7 +731,7 @@ def _assert_kept_the_amd_rocm_cpu_backend(world, r, why):
     assert not (world.lib / "libomp140.x86_64.dll").exists()
     assert not (world.lib / "ggml-cpu.dll.amd-rocm").exists()
     assert not (world.lib / ".localm-cpu-overlay").is_file()
-    assert world.marker() == f"amd-rocm {ROCM}\n"
+    assert world.marker() == f"amd-rocm {ROCM} for=gfx103x\n"
     assert sl.cpu_overlay_failed(world.lib)
     assert sl.check_runtime_update()["newer"] is False
 
@@ -742,7 +745,7 @@ def test_amd_rocm_cpu_overlay_keeps_the_openmp_license(world):
     assert r.exit_code == 0, r.output
     assert (world.lib / "libomp.dll").read_bytes() == b"openmp"
     assert (world.lib / "LICENSE.llvm-openmp").read_bytes() == b"LLVM OPENMP"
-    assert world.marker() == f"amd-rocm {sl._ROCM_BUILD}\n"
+    assert world.marker() == f"amd-rocm {sl._ROCM_BUILD} for=gfx103x\n"
 
 
 def test_amd_rocm_cpu_overlay_rollback_removes_the_openmp_license(world):
@@ -754,7 +757,7 @@ def test_amd_rocm_cpu_overlay_rollback_removes_the_openmp_license(world):
     assert r.exit_code == 0, r.output
     assert not (world.lib / "libomp.dll").exists()
     assert not (world.lib / "LICENSE.llvm-openmp").exists()
-    assert world.marker() == f"amd-rocm {ROCM}\n"
+    assert world.marker() == f"amd-rocm {ROCM} for=gfx103x\n"
 
 
 def test_amd_rocm_cpu_overlay_copies_the_legacy_openmp_runtime_name(world):
@@ -767,7 +770,7 @@ def test_amd_rocm_cpu_overlay_copies_the_legacy_openmp_runtime_name(world):
     assert (world.lib / "ggml-cpu.dll").read_bytes() == b"cpu-haswell"
     assert (world.lib / "libomp140.x86_64.dll").read_bytes() == b"openmp-legacy"
     assert not (world.lib / "libomp.dll").exists()
-    assert world.marker() == f"amd-rocm {sl._ROCM_BUILD}\n"
+    assert world.marker() == f"amd-rocm {sl._ROCM_BUILD} for=gfx103x\n"
 
 
 def test_amd_rocm_cpu_overlay_rollback_keeps_an_openmp_runtime_the_build_ships(world):
@@ -782,7 +785,7 @@ def test_amd_rocm_cpu_overlay_rollback_keeps_an_openmp_runtime_the_build_ships(w
     assert (world.lib / "ggml-cpu.dll").read_bytes() == b"ggml-cpu@rocm"
     assert (world.lib / "libomp.dll").read_bytes() == b"omp@rocm"
     assert not (world.lib / ".localm-cpu-overlay").is_file()
-    assert world.marker() == f"amd-rocm {ROCM}\n"
+    assert world.marker() == f"amd-rocm {ROCM} for=gfx103x\n"
 
 
 def test_amd_rocm_cpu_overlay_that_does_not_load_is_rolled_back(world):
@@ -821,11 +824,12 @@ def test_amd_rocm_build_that_does_not_load_gets_no_cpu_overlay(world):
 def test_amd_rocm_cpu_overlay_download_failure_keeps_the_build(world):
     _amd_rocm_release(world)
     r = world.invoke("--backend", "amd-rocm")
+    cpu = sl._ROCM_CPU_TAG
     _assert_kept_the_amd_rocm_cpu_backend(world, r, "ArtifactError: the server has no file at "
                                                     "https://github.com/ggml-org/llama.cpp/"
-                                                    "releases/download/b12617/llama-b12617-bin-"
+                                                    f"releases/download/{cpu}/llama-{cpu}-bin-"
                                                     "win-cpu-x64.zip (HTTP 404: Not Found): "
-                                                    "b12617 is a release localm pins")
+                                                    f"{cpu} is a release localm pins")
     assert world.probe_calls == 2
 
 
@@ -910,7 +914,7 @@ def test_windows_cuda_pairs_the_build_with_its_cudart_bundle(world, cap, cuda, l
     assert (world.lib / "LICENSE.llvm-openmp").read_bytes() == b"LLVM OPENMP LICENSE TEXT"
     assert ((world.lib / "LICENSE.nvidia-cuda").read_text(encoding="utf-8")
             == sl.NVIDIA_CUDA_LICENSE_NOTICE)
-    assert world.marker() == f"cuda {PIN}\n"
+    assert world.marker() == f"cuda {PIN} for={line}\n"
 
 
 def test_linux_cuda_uses_the_third_party_build_and_pypi_runtime_wheels(world, monkeypatch):
@@ -962,7 +966,7 @@ def test_linux_cuda_uses_the_third_party_build_and_pypi_runtime_wheels(world, mo
                              "libllama.so"]
     for pkg in wheels:
         assert (world.lib / f"LICENSE.{pkg}").read_bytes() == f"EULA {pkg}".encode()
-    assert world.marker() == f"cuda {PIN}\n"
+    assert world.marker() == f"cuda {PIN} for=cuda-12\n"
     from localm.setup_llama import cuda as _cuda
     rec = _cuda.read_cuda_runtime(world.lib)
     assert rec["line"] == "cuda-12"
@@ -1007,7 +1011,7 @@ def test_linux_arm64_cuda_uses_the_upstream_build_and_runtime_bundle(world):
     assert world.files() == [".localm-backend", "LICENSE.llama-cpp", "LICENSE.nvidia-cuda",
                              "libcublas.so.13", "libcublasLt.so.13", "libcudart.so.13",
                              "libggml-cuda.so", "libggml.so", "libllama.so"]
-    assert world.marker() == f"cuda {PIN}\n"
+    assert world.marker() == f"cuda {PIN} for=cuda-13\n"
 
 
 def test_linux_arm64_cuda_12_line_gpu_gets_vulkan_without_downloading_cuda(world):
@@ -1063,7 +1067,7 @@ def test_staging_the_13_line_on_arm64_fetches_the_build_and_runtime_bundle(world
     listing = f"{API}/{UPSTREAM}/releases/tags/{PIN}"
     assert world.requests == [listing, listing, urls[build], urls[cudart]]
     assert {"libllama.so", "libcudart.so.13", "libcublas.so.13"} <= set(world.files())
-    assert world.marker() == f"cuda {PIN}\n"
+    assert world.marker() == f"cuda {PIN} for=cuda-13\n"
 
 
 @pytest.mark.parametrize("sha_matches", [True, False])
@@ -1903,10 +1907,9 @@ def test_the_pinned_linux_cuda_tag_with_no_listing_resolves_the_pinned_build(wor
     ("amd radeon rx 6900 xt", "gfx103X"),
     ("amd radeon rx 7900 xtx", "gfx110X"),
     ("amd radeon rx 9070 xt", "gfx120X"),
-    ("amd radeon vii", "gfx103X"),
 ])
 def test_offline_amd_rocm_resolution_per_gpu_family(world, gpu, family):
-    world.gpu_names = gpu
+    world.vendors, world.gpu_names = ["amd"], gpu
     url, sha, tag = sl._resolve_backend_asset("amd-rocm")
     if family == "gfx103X":
         assert (url, sha) == (sl.DEFAULT_URL, sl.DEFAULT_URL_SHA256)

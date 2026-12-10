@@ -98,9 +98,12 @@ def test_test_files_that_collect_nothing_are_not_ok(tmp_path, python_with_pytest
 
 def test_a_project_with_no_test_files_keeps_no_tests_found_ok(
         tmp_path, python_with_pytest):
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n')
     result = tool_run_tests(tmp_path)
     assert result.ok
     assert "<status>no tests found</status>" in result.output
+    assert result.tests_ran is False
+    assert "checked nothing" in result.output and "run_shell" in result.output
 
 
 def test_test_underscore_files_keep_pytest(tmp_path, python_with_pytest):

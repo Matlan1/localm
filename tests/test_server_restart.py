@@ -39,8 +39,8 @@ def test_restart_route_registered_and_gated():
 def test_restart_argv_is_canonical_python_m_localm():
     argv = http_server._restart_argv()
     assert argv[0] == sys.executable
-    assert argv[1:3] == ["-m", "localm"]
-    assert argv[3:] == sys.argv[1:]      # original subcommand + args preserved
+    assert argv[1:4] == ["-P", "-m", "localm"]
+    assert argv[4:] == sys.argv[1:]      # original subcommand + args preserved
 
 
 def test_execv_argv_is_identity_off_windows(monkeypatch):

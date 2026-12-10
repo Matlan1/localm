@@ -6627,7 +6627,8 @@ def add_local(
                        "is already in the models folder)" if conflicts else "")
             _mm._import_status(
                 f"Done: {added} registered, {already} already registered, "
-                f"{declined} skipped or refused{because}, {refused} not usable")
+                f"{declined} skipped or refused{because}, {refused} not usable",
+                summary=True)
             return registered_any
 
     if not (is_gguf or is_hf or is_blob or media_type):

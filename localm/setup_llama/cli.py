@@ -23,6 +23,7 @@ from localm.setup_llama.runtime_dir import (_exit_provisioning_busy, _exit_runti
                                             ProvisioningBusyError, RuntimeInUseError)
 from localm.setup_llama.versions import (_apply_version_request, _pin_note_for_backend,
                                          _record_runtime_history)
+from localm.setup_llama.card_family import current_family, moved_card, moved_card_note
 from localm.setup_llama.cuda import _ARM64_CUDA_LINES, _CUDA_LINE
 from localm.setup_llama.provision import (BUILD_UNUSABLE_EXIT, _provision_with_fallback,
                                           _refuse_other_backend)
@@ -49,7 +50,8 @@ BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
                    "the best-performing backend it can run out of the box: cuda "
                    "for NVIDIA on both Windows and Linux (self-contained, falls "
                    "back to vulkan if the driver is too old); the self-contained "
-                   "ROCm build for AMD RX 6000 on Windows; hip for AMD elsewhere "
+                   "ROCm build for AMD on Windows (RX 6000, 7000, 9000 and the other "
+                   "families it is built for); hip for AMD elsewhere "
                    "when a system ROCm/HIP toolkit is detected; sycl for Intel on "
                    "Windows (self-contained); vulkan for Intel on Linux and for "
                    "AMD with no toolkit detected; cpu if no GPU.")
@@ -415,7 +417,7 @@ def _provision_staged_cuda(cuda_line: str, target: Path, lib_name: str,
         console.print(f"[red]The {cuda_line} archive did not contain {lib_name}.[/red]")
         sys.exit(1)
     _sl._install_runtime_wheel(_sl._runtime_pkg_dir())
-    _record_provisioned_backend(target, "cuda", build=used_tag)
+    _record_provisioned_backend(target, "cuda", build=used_tag, family=cuda_line)
     _record_backend_choice(target, None)
     try:
         _sl.record_staged_cuda(target, cuda_line)
@@ -448,7 +450,11 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
         # actually fetch CUDA, instead of keeping the old runtime silently.
         want = backend.lower()
         have = _sl._provisioned_backend(target)
-        if want == "auto" or (have is not None and have == want):
+        moved = moved_card(target, have) if want in ("auto", have) else None
+        if moved:
+            console.print(f"[yellow]Not keeping it: {moved_card_note(have or "", moved)}. "
+                          f"Installing the runtime for this GPU.[/yellow]")
+        if not moved and (want == "auto" or (have is not None and have == want)):
             # Name the BUILD as well as the backend when it is recorded, so
             # "which llama.cpp is on this box" is answerable without inspecting
             # library filenames.
@@ -745,7 +751,9 @@ def _provision_release(backend: str, target: Path, sha256: Optional[str],
     # is not resolved from an upstream tag at all (used_tag is None for it):
     # _ROCM_BUILD with the SIMD CPU backend installed over it, else _ROCM_TAG.
     build = _sl.rocm_build(target) if result == "amd-rocm" else used_tag
-    _record_provisioned_backend(target, result, build=build)
+    _record_provisioned_backend(target, result, build=build,
+                                family=(cuda_line if result == "cuda"
+                                        else current_family(result)))
     if keep_choice and _read_backend_choice(target) is not None:
         if not_used_reason:
             console.print(f"[yellow]{result} installed:[/yellow] {escape(not_used_reason)}")

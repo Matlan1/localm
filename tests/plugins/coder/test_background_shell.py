@@ -267,7 +267,8 @@ def test_registry_shutdown_kills_running_jobs(tmp_path, _py):
 
 def test_concurrency_cap_rejects_with_a_clear_error(tmp_path, _py):
     reg = get_registry()
-    assert reg.cap_for("shell") == 4, "default shell cap changed - update this test"
+    assert reg.cap_for("shell") == 12, "default shell cap changed - update this test"
+    assert reg.owner_cap_for("shell") == 4, "default per-run cap changed - update this test"
 
     ids = []
     for _ in range(4):
@@ -1276,7 +1277,9 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
     monkeypatch.setattr(ShellJob, "_surviving_descendants",
                         lambda self: [_Zombie()])
 
-    assert job.kill() == "killed"
+    outcome = job.kill()
+    assert outcome.startswith("killed; ") and "still running" in outcome and "4242" in outcome, (
+        f"the kill's outcome hid a surviving descendant: {outcome!r}")
     assert any("survived the kill" in w and "4242" in w for w in job.warnings), (
         f"a surviving descendant went unreported; warnings: {job.warnings}")
 
@@ -1302,7 +1305,9 @@ def test_kill_says_so_when_it_cannot_verify_the_tree(
                                       tmp_path, label="tree"), kind="shell")
     monkeypatch.setattr(ShellJob, "_surviving_descendants", lambda self: None)
 
-    assert job.kill() == "killed"
+    outcome = job.kill()
+    assert outcome.startswith("killed; its descendants could not be checked"), (
+        f"the kill's outcome claimed a checked tree: {outcome!r}")
     assert any("could not verify" in w for w in job.warnings), job.warnings
 
 
@@ -1691,15 +1696,17 @@ def test_a_turn_boundary_drain_takes_only_the_jobs_this_agent_spawned(
 def test_background_tool_texts_tell_the_job_lifetime(tmp_path, _py):
     from localm.plugins.coder.tools.registry import TOOL_REGISTRY
 
-    for name in ("run_shell_background", "spawn_agent_background"):
-        assert "localm exits" in TOOL_REGISTRY[name].description, name
-    assert "never tell" in TOOL_REGISTRY["run_shell_background"].description
+    assert "localm exits" in TOOL_REGISTRY["spawn_agent_background"].description
+    shell = TOOL_REGISTRY["run_shell_background"].description
+    assert "stops when this run ends unless the user chooses to keep it" in shell
+    assert "Never say a job keeps running" in shell
 
     res = tool_run_shell_background(tmp_path, _py("import time; time.sleep(120)"))
     job_id = res.output.split("<job>")[1].split("</job>")[0]
     try:
         assert res.ok
-        assert "stopped when localm exits" in res.output
-        assert "do not tell the user it keeps running" in res.output
+        assert "stops when this run ends unless the user chooses to keep it" in res.output
+        assert "Never say a job keeps running unless a tool result says the user kept it" \
+            in res.output
     finally:
         tool_kill_shell_job(tmp_path, job_id)

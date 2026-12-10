@@ -916,7 +916,7 @@ NOT_MEASURED_BY_DESIGN = (
      "never fetched or run here; only their pinned digests are checked against the release"),
     ("koboldcpp CUDA and Metal builds, Linux and macOS archives", "installed and run on this platform only"),
     ("stable-diffusion.cpp CUDA and Metal builds, Linux and macOS archives", "installed and run on this platform only"),
-    ("AMD ROCm builds for gfx110X, gfx120X and other families", "only this machine's gfx103X family can be run"),
+    ("AMD ROCm builds for the families this machine's GPU is not", "only the family of this machine's GPU can be run"),
     ("Linux CUDA runtime wheels, the Docker image, the ComfyUI-GGUF node under load",
      "loaded or built only on other machines; a pull request is opened and CI runs"),
     ("vendored browser libraries", "no runtime check beyond the GUI test suite and CI"),

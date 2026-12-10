@@ -346,6 +346,16 @@ _MAX_TOOL_REPAIRS = 2
 # failing calls. Any success resets it.
 _GLOBAL_ERROR_ABORT = 6
 
+# The write-loop breaker: of the last _WRITE_LOOP_WINDOW calls of the write tools,
+# _WRITE_LOOP_FIRE failed on one file while that file stayed exactly as it was.
+# Catches a model that goes on retrying one failing change with successful
+# calls in between, which resets the in-a-row breakers. Reads and searches do
+# not count.
+_WRITE_LOOP_TOOLS: frozenset[str] = frozenset({"edit_file", "edit_files", "patch_file",
+                                               "write_file"})
+_WRITE_LOOP_WINDOW = 12
+_WRITE_LOOP_FIRE = 6
+
 # --- zero-tool-call escalation ---------------------------------------------
 #
 # The ladder for a turn that emits NO tool call at all. Rung 1 is the same format
@@ -437,6 +447,12 @@ _REPEAT_HISTORY_MAX = 12
 # calls) and the repair path (malformed call) miss. Kept above the error and
 # repair thresholds so those more-specific guards fire first.
 _REPEAT_RESPONSE_ABORT = 5
+
+# A read_file of an unchanged file whose earlier result is still in the
+# conversation gets its text again, with one line saying it is unchanged, while
+# that result measures at most this many tokens (localm.inference.compact
+# .token_meter); a larger one gets a short note in place of its text.
+_UNCHANGED_READ_RESEND_TOKENS = 512
 
 # Max entries kept in the per-session tool/command failure trace that feeds the
 # close-time episode reflection. Bounded so a long spin-loop cannot grow it

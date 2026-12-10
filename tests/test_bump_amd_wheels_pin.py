@@ -54,8 +54,11 @@ torchvision = [
 torchaudio = [
   {{ url = "{BASE}/torchaudio-2.10.0%2Brocm7.13.0-cp312-cp312-win_amd64.whl", marker = "sys_platform == 'win32' and python_version == '3.12'" }},
 ]
+rocm = [
+  {{ url = "{BASE}/rocm-7.13.0.tar.gz", marker = "sys_platform == 'win32'" }},
+]
 rocm-sdk-core = [
-  {{ index = "rocm-gfx1030", marker = "sys_platform == 'win32'" }},
+  {{ url = "{BASE}/rocm_sdk_core-7.13.0-py3-none-win_amd64.whl", marker = "sys_platform == 'win32'" }},
 ]
 '''
 
@@ -175,14 +178,15 @@ class FakeIndex:
 
     def __call__(self, url):
         self.requested.append(url)
-        m = re.fullmatch(r"https://repo\.amd\.com/rocm/whl/(gfx1\d\dX-all)/([^/]+)/", url)
+        m = re.fullmatch(r"https://repo\.amd\.com/rocm/whl/(gfx[0-9a-f]+(?:X-all)?)/([^/]+)/", url)
         assert m, url
         family, package = m.group(1), m.group(2)
         if family == "gfx103X-all":
             return index_page(self.pages[package])
         if package == f"rocm-sdk-libraries-{family.lower()}":
             libs = self.pages["rocm-sdk-libraries-gfx103x-all"]
-            return index_page([n.replace("gfx103x", family.lower()[:7]) for n in libs
+            folder = family.lower().replace("-", "_")
+            return index_page([n.replace("gfx103x_all", folder) for n in libs
                                if n not in self.other_drop])
         return index_page([n for n in self.pages[package] if n not in self.other_drop])
 
@@ -361,6 +365,13 @@ def test_the_rewrite_moves_the_six_regions_and_nothing_else(bump):
     assert "2.10.0" not in new and "0.25.0" not in new
 
 
+def test_an_sdk_move_rewrites_the_rocm_and_rocm_sdk_core_source_urls(bump):
+    new = bump.rewrite_pyproject(PYPROJECT, dict(NEW, **{"rocm-sdk-core": "7.14.0"}))
+    assert f"{BASE}/rocm-7.14.0.tar.gz" in new
+    assert f"{BASE}/rocm_sdk_core-7.14.0-py3-none-win_amd64.whl" in new
+    assert "7.13.0.tar.gz" not in new and "core-7.13.0" not in new
+
+
 def test_changed_packages_lists_every_locked_difference(bump):
     new = LOCK.replace("2.10.0+rocm7.13.0", "2.11.0+rocm7.13.0").replace("sympy", "sympyx")
     lines = bump.changed_packages(LOCK, new)
@@ -389,9 +400,9 @@ def test_a_wheel_the_index_does_not_list_is_refused(bump, drop, fragment):
 
 
 @pytest.mark.parametrize("drop, fragment", [
-    ("torchaudio-2.11.0+rocm7.13.0-cp312-cp312-win_amd64.whl", "gfx110X-all index lists no torchaudio"),
+    ("torchaudio-2.11.0+rocm7.13.0-cp312-cp312-win_amd64.whl", "gfx120X-all index lists no torchaudio"),
     ("rocm_sdk_libraries_gfx103x_all-7.13.0-py3-none-win_amd64.whl",
-     "gfx110X-all index lists no rocm_sdk_libraries_gfx110x_all-7.13.0"),
+     "gfx120X-all index lists no rocm_sdk_libraries_gfx120x_all-7.13.0"),
 ])
 def test_a_wheel_another_family_index_does_not_list_is_refused(bump, drop, fragment):
     with pytest.raises(bump.Refused, match=fragment):

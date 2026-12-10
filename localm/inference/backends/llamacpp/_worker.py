@@ -73,12 +73,15 @@ class GgufWorker(VramSizingMixin):
         spec_draft_model: Optional[str] = None,
         spec_draft_gpu: bool = True,
         use_mmap: Optional[bool] = None,
+        vram_margin: Optional[int] = None,
+        vram_margin_cap: Optional[int] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
         n_parallel: int = 1,
         kv_cache_type: Optional[str] = None,
         moe_cache_size: int = 0,
+        no_host: bool = False,
     ) -> None:
         self.model_path = model_path
         self.mmproj_path = mmproj_path
@@ -119,6 +122,8 @@ class GgufWorker(VramSizingMixin):
         # The parent's mmap decision: True or False forces it, None keeps the
         # build's default.
         self.use_mmap = use_mmap
+        self.vram_margin = vram_margin
+        self.vram_margin_cap = vram_margin_cap if isinstance(vram_margin_cap, int) else None
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
@@ -130,6 +135,9 @@ class GgufWorker(VramSizingMixin):
         # The parent's KV cache element type, None for llama.cpp's default (f16).
         self.kv_cache_type = kv_cache_type
         self._MOE_CACHE_BYTES = max(0, int(moe_cache_size or 0))
+        # True keeps weights held in system RAM out of the GPU backend's pinned
+        # host buffer (the gguf_unpin_host_weights setting).
+        self.no_host = bool(no_host)
         self._llm = None
         self._loaded = False
         self._ram_kv_hint_shown = False
@@ -199,18 +207,102 @@ class GgufWorker(VramSizingMixin):
         """Why the last call could not draft at all ("grammar", "image"), or ""."""
         return str(getattr(self._llm, "mtp_skipped", "") or "") if self._llm is not None else ""
 
+    def _vram_margin(self) -> int:
+        """VramSizingMixin._vram_margin, after learning once from each context
+        creation of the loaded model that pushed memory out of VRAM
+        (``LlamaCpp.pushed_out_events`` above the events learned from):
+        ``vram_margin`` is raised by ``learned_vram_margin`` from the context
+        gate's last budget check before it (``_last_vram_fit``: the budget,
+        against the usage plus the charge it allowed), or, with no such check,
+        by the bytes that creation moved (``LlamaCpp.pushed_out_last``), at most
+        ``vram_margin_cap`` (a cap that applies is logged at WARNING).
+        ``_last_vram_fit`` is cleared after learning, so a later check never
+        learns from the same push-out. Logs a raise at INFO."""
+        from localm.inference.backends.llamacpp._sizing import (
+            VRAM_MARGIN_BYTES, capped_vram_margin, learned_vram_margin)
+        llm = self._llm
+        events = int(getattr(llm, "pushed_out_events", 0) or 0) if llm is not None else 0
+        if events > getattr(self, "_learned_events", 0):
+            self._learned_events = events
+            fit = getattr(self, "_last_vram_fit", None)
+            self._last_vram_fit = None
+            old = max(VRAM_MARGIN_BYTES, self.vram_margin or 0)
+            if isinstance(fit, tuple):
+                new = learned_vram_margin(old, fit[0], fit[1] + fit[2])
+            else:
+                new = old + int(getattr(llm, "pushed_out_last", 0) or 0)
+            new, capped = capped_vram_margin(new, getattr(self, "vram_margin_cap", None))
+            if capped:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("gguf worker: the margin learned below the Windows video memory "
+                             "budget is capped at %.2f GB, a quarter of this GPU's video "
+                             "memory", new / 1024 ** 3)
+            if new > old:
+                from localm.debuglog import logger as _dbg
+                _dbg.info("gguf worker: a context creation pushed memory out of VRAM; "
+                          "keeping %.2f GB free below the video memory budget from now on "
+                          "(was %.2f GB)", new / 1024 ** 3, old / 1024 ** 3)
+                self.vram_margin = new
+        return super()._vram_margin()
+
     @property
     def live_context(self) -> Optional[dict]:
         """``{"n_ctx": int, "kv_in_vram": bool}`` for the loaded model's live
         context: its size in tokens and whether its KV cache is in VRAM (False
         for a load with no layer on the GPU). None with no model or no live
-        context."""
+        context.
+
+        On a load with layers on the GPU it also carries ``kv_per_token``, the
+        KV bytes per token the GPU keeps (as ``_check_context_fit`` charges
+        them), and, when this process's Windows video memory budget is
+        readable (``gpu_usage.process_vram_budget``), ``vram_budget`` and
+        ``vram_usage`` in bytes.
+
+        It always carries ``vram_margin`` (:meth:`_vram_margin`), ``evicted``,
+        the bytes a context creation of this load pushed out of VRAM
+        (``LlamaCpp.memory_pushed_out``, 0 when none), and, when it is a
+        positive int, ``ctx_grow``, the step the context grows in. When the model's KV bytes per token are
+        known it carries them as ``kv_ram_per_token`` (what a KV cache in
+        system RAM takes), and with ``vram_budget`` also ``vram_ctx``: the
+        tokens whose KV cache fits that budget less the usage and the margin
+        (the live context's own cells counted when its KV cache is in
+        VRAM)."""
         llm = self._llm
         if llm is None or not getattr(llm, "_ctx_ptr", None):
             return None
-        return {"n_ctx": int(getattr(llm, "_ctx_capacity", 0) or 0),
-                "kv_in_vram": (self.effective_gpu_layers != 0
-                               and getattr(llm, "_offload_kqv", True) is not False)}
+        live: dict = {"n_ctx": int(getattr(llm, "_ctx_capacity", 0) or 0),
+                      "kv_in_vram": (self.effective_gpu_layers != 0
+                                     and getattr(llm, "_offload_kqv", True) is not False),
+                      "vram_margin": self._vram_margin(),
+                      "evicted": int(getattr(llm, "memory_pushed_out", 0) or 0)}
+        grow = getattr(self, "n_ctx_grow", None)
+        if isinstance(grow, int) and grow > 0:
+            live["ctx_grow"] = grow
+        per_ram = int(getattr(llm, "kv_bytes_per_token", 0) or 0)
+        if per_ram > 0:
+            live["kv_ram_per_token"] = per_ram
+        gpu_layers = (self.effective_gpu_layers if self.effective_gpu_layers is not None
+                      else self.n_gpu_layers)
+        if gpu_layers:
+            try:
+                parts = self._ctx_grow_charge(live["n_ctx"] + 1, live["n_ctx"], gpu_layers)
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("live context: KV bytes per token unavailable (%s)",
+                           type(exc).__name__)
+                parts = None
+            if parts is not None:
+                live["kv_per_token"] = int(parts[1])
+            from localm.gpu_usage import process_vram_budget
+            budget = process_vram_budget()
+            if budget is not None:
+                live["vram_budget"], live["vram_usage"] = int(budget[0]), int(budget[1])
+                per_vram = live.get("kv_per_token")
+                if isinstance(per_vram, int) and per_vram > 0:
+                    room = live["vram_budget"] - live["vram_usage"] - live["vram_margin"]
+                    own = live["n_ctx"] if live["kv_in_vram"] else 0
+                    live["vram_ctx"] = own + max(0, room) // per_vram
+        return live
 
     @property
     def spec_report(self) -> Optional[dict]:
@@ -311,6 +403,8 @@ class GgufWorker(VramSizingMixin):
             optional["n_parallel"] = self.n_parallel
         if self._MOE_CACHE_BYTES > 0:
             optional["moe_cache_size"] = self._MOE_CACHE_BYTES
+        if self.no_host:
+            optional["no_host"] = True
         self._llm = LlamaCpp(
             model_path=self.model_path,
             n_ctx=self.n_ctx,
@@ -320,7 +414,6 @@ class GgufWorker(VramSizingMixin):
             mmproj_path=self.mmproj_path,        # C1: in-process vision via mtmd
             cancel_event=self.cancel_event,       # abort mid-load if superseded
             vram_check=self._check_context_fit,   # guard context GROWTH too
-            budget_check=self._context_fits_budget,
             gpu_split_ratios=self.gpu_split_ratios,
             main_gpu=self.main_gpu,
             gpu_devices=self.gpu_devices,

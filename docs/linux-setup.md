@@ -75,12 +75,14 @@ models; GGUF chat through the llama.cpp backend needs none of it. There is no
 separate yes/no prompt for it - `setup.sh` installs a matching PyTorch build
 (and the `hf` and `audio` extras) automatically when the llama.cpp backend you
 pick maps to one: CUDA wheels for `cuda`, ROCm wheels for `hip`, XPU wheels for
-`sycl`. For `vulkan`, `metal` or your own build it follows the GPU it finds
-instead: CUDA wheels with an NVIDIA GPU, XPU wheels with an Intel GPU, never
-ROCm. It skips PyTorch for the `cpu` backend (which also gives up
-GPU-accelerated GGUF chat) and for those vendor-neutral picks on a machine with
-neither GPU, such as an AMD or Apple Silicon box, and prints how to add PyTorch
-yourself. If you want GPU-accelerated GGUF chat but not PyTorch, uninstall it
+`sycl`, and PyPI's PyTorch, which runs on the Apple GPU (MPS), for `metal` on
+Apple Silicon. For `vulkan` or your own build it follows the GPU it finds
+instead: CUDA wheels with an NVIDIA GPU, XPU wheels with an Intel GPU, the MPS
+build on Apple Silicon, never ROCm. It skips PyTorch for the `cpu` backend
+(which also gives up GPU-accelerated GGUF chat), for those vendor-neutral picks
+on a machine with none of these GPUs, such as an AMD box, and on an Intel Mac
+(the newest PyTorch PyPI has for it, 2.2.2, is older than the transformers it
+would run needs), and prints how to add PyTorch yourself. If you want GPU-accelerated GGUF chat but not PyTorch, uninstall it
 after setup finishes (`uv pip uninstall -p .venv torch torchvision`) - or add it
 back later yourself (see the README extras).
 
@@ -192,7 +194,10 @@ matching PyTorch index (CUDA, ROCm or XPU), and none for `cpu`. If the version
 it picks does not suit your setup, install torch yourself, e.g.:
 
 ```sh
-uv pip install -p .venv torch torchvision --torch-backend=rocm6.2
+uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
+# AMD cards AMD publishes wheels for (RX 6000/7000/9000, Ryzen AI APUs,
+# Instinct): .venv/bin/python -m localm.hwdetect torch-args hip prints the
+# line for yours (see docs/gpu-setup.md).
 # or cu126 (CUDA, most cards) or cu130 (CUDA, Blackwell and newer - cu126 has
 # no kernels for these) or xpu (Intel) or cpu (CPU). --torch-backend, not
 # --index-url: the latter replaces PyPI outright for the whole install, and

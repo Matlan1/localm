@@ -20,6 +20,7 @@ from localm import hwdetect
 from localm.media import managed_comfy_fresh as fresh
 
 ROOT = Path(__file__).resolve().parent.parent
+OTHER_FAMILIES = [f for f in hwdetect._AMD_ROCM_WIN_INDEX if f != "gfx103x"]
 
 _SCANNED = ("localm", "docs", "scripts", "installer", "docker")
 _SCANNED_FILES = ("README.md", "pyproject.toml", "uv.lock", "setup.bat", "setup.sh",
@@ -92,9 +93,9 @@ def test_the_rx_7000_9000_instructions_in_the_docs_name_the_hwdetect_wheels():
     doc = (ROOT / "docs" / "gpu-setup.md").read_text(encoding="utf-8")
     torch, torchvision, _ = hwdetect.amd_rocm_win_torch_packages()
     assert torch in doc and torchvision in doc
-    for family in ("gfx110x", "gfx120x"):
+    for family in OTHER_FAMILIES:
         assert hwdetect.amd_rocm_win_index(family) in doc
-        assert f"rocm-sdk-libraries-{family}-all" in doc
+        assert hwdetect.amd_rocm_win_sdk_packages(family)[2] in doc
 
 
 def test_the_wheels_bump_checks_every_family_hwdetect_installs_from():
@@ -169,7 +170,7 @@ def test_the_amd_torch_args_resolve_without_the_project_configuration(monkeypatc
 
 def test_the_manual_amd_commands_in_the_docs_use_the_family_index_alone():
     doc = (ROOT / "docs" / "gpu-setup.md").read_text(encoding="utf-8")
-    for family in ("gfx110x", "gfx120x"):
+    for family in OTHER_FAMILIES:
         index = hwdetect.amd_rocm_win_index(family)
         assert f"--index-url {index}" in doc
         assert f"--extra-index-url {index}" not in doc

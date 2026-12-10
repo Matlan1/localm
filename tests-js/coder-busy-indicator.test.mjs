@@ -176,6 +176,25 @@ test("a status event shows in the busy pill until the next event", () => {
     "statuses are not kept in the exported event log");
 });
 
+test("the reports of one call share one phase clock; the next call starts its own", () => {
+  const { window } = loadApp({ fetchImpl: okFetch() });
+  runScript(window, `
+    coder.activeId = "sid1";
+    window.__s = { info: { id: "sid1" }, busy: true, phaseStartedAt: Date.now(), lastEventAt: Date.now() };
+    coder.sessions.set("sid1", window.__s);
+  `);
+  const phase = "Preparing write_file - game.py";
+  window.handleCoderEvent(window.__s, { type: "status", text: `${phase} - 3 lines`, code: null, phase });
+  window.__s.phaseStartedAt -= 30000;
+  const started = window.__s.phaseStartedAt;
+  window.handleCoderEvent(window.__s, { type: "status", text: `${phase} - 250 lines`, code: null, phase });
+  assert.equal(window.__s.phaseStartedAt, started, "a new line count is the same call: the clock keeps running");
+  assert.equal(window.__s.statusText, `${phase} - 250 lines`);
+  window.handleCoderEvent(window.__s, { type: "status", text: "Preparing read_file - a.py", code: null,
+    phase: "Preparing read_file - a.py" });
+  assert.ok(window.__s.phaseStartedAt > started, "another call starts its own clock");
+});
+
 test("a parameterised status is localized from its args and takes the warning style", async () => {
   const { window } = loadApp({ fetchImpl: okFetch() });
   runScript(window, `

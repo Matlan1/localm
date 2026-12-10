@@ -27,9 +27,11 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from localm import livefeed as _livefeed
+from localm.cancellation import Cancelled
+from localm import selfcmd
 from localm.model_manager import PROGRESS_SENTINEL
 
-# Bound on the replay backlog and on each subscriber's queue.
+# Bound on the replay backlog; a subscriber's queue holds it plus the latest frame.
 _HISTORY_MAX = 10_000
 
 #: Event type carrying one live-view frame. Only the most recent is kept.
@@ -69,7 +71,7 @@ def _safe_put(q: asyncio.Queue, event: dict) -> None:
             pass
 
 
-class JobCancelled(Exception):
+class JobCancelled(Cancelled):
     """Raised by ``Job.raise_if_cancelled`` inside a cancelled job's own work."""
 
 
@@ -101,8 +103,15 @@ class Job:
     # gets its OWN asyncio.Queue in _subscribers, fed live by push().
     _history: collections.deque = field(
         default_factory=lambda: collections.deque(maxlen=_HISTORY_MAX))
+    # (queue, loop, numbered): a numbered subscriber receives (seq, event) pairs.
     _subscribers: list = field(default_factory=list)
     _sub_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Number of the last non-frame event pushed; events are numbered from 1.
+    # Written under _sub_lock in push().
+    _seq: int = 0
+    # True for a job rebuilt from a persisted row: its events are numbered from
+    # 1 again, so a number a client got before the restart does not apply.
+    renumbered: bool = False
     # The most recent {"type": "progress", ...} event. Written under _sub_lock in
     # push(), alongside the history append it is derived from.
     _last_progress: Optional[dict] = None
@@ -242,22 +251,26 @@ class Job:
         """Record *event* and hand it to every subscriber. A subscriber whose event
         loop is closed is dropped."""
         with self._sub_lock:
+            seq: Optional[int] = None
             if event.get("type") == FRAME_EVENT:
-                # A live-view frame REPLACES the last one instead of joining the
-                # history: frames are large and arrive many times a second, and a
-                # new subscriber wants the current picture, not a replay of every
-                # picture since the job started.
+                # A live-view frame replaces the last one and is not numbered.
                 self._last_frame = event
             else:
+                self._seq += 1
+                seq = self._seq
                 self._history.append(event)
                 if event.get("type") == "progress":
                     self._last_progress = event
-            subs = list(self._subscribers)
-        for q, loop in subs:
-            try:
-                loop.call_soon_threadsafe(_safe_put, q, event)
-            except RuntimeError:
-                self.unsubscribe(q)
+            closed = []
+            # Handed over under the lock, so every subscriber gets events in seq order.
+            for q, loop, numbered in self._subscribers:
+                try:
+                    loop.call_soon_threadsafe(_safe_put, q,
+                                              (seq, event) if numbered else event)
+                except RuntimeError:
+                    closed.append(q)
+        for q in closed:
+            self.unsubscribe(q)
 
     def progress(self, *, phase: Optional[str] = None,
                  done: Optional[int] = None, total: Optional[int] = None,
@@ -303,19 +316,45 @@ class Job:
         event push() fans out from here on. Call unsubscribe() when the
         connection closes, or the subscriber leaks for the job's lifetime."""
         loop = asyncio.get_running_loop()
-        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX)
+        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX + 1)
         with self._sub_lock:
             backlog = list(self._history)
             if self._last_frame is not None:
                 backlog.append(self._last_frame)
-            self._subscribers.append((q, loop))
+            self._subscribers.append((q, loop, False))
         for event in backlog:
             q.put_nowait(event)
         return q
 
+    def subscribe_numbered(self, after: int = 0) -> asyncio.Queue:
+        """Like ``subscribe``, for a stream that resumes: the queue holds
+        ``(seq, event)`` pairs. ``seq`` numbers the job's non-frame events from
+        1 in push order and is None for a frame. The preload holds the kept
+        events numbered above *after*, then the latest frame. A rebuilt job
+        (``renumbered``), or an *after* above the last number pushed, preloads
+        every kept event.
+
+        Events older than the kept history are not in the preload, and a
+        subscriber that falls ``_HISTORY_MAX`` events behind loses the oldest
+        queued ones: a gap in ``seq`` is how a reader sees either loss."""
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue = asyncio.Queue(maxsize=_HISTORY_MAX + 1)
+        with self._sub_lock:
+            if self.renumbered or after > self._seq:
+                after = 0
+            first = self._seq - len(self._history) + 1
+            backlog: list[tuple[Optional[int], dict]] = [
+                (first + i, e) for i, e in enumerate(self._history) if first + i > after]
+            if self._last_frame is not None:
+                backlog.append((None, self._last_frame))
+            self._subscribers.append((q, loop, True))
+        for item in backlog:
+            q.put_nowait(item)
+        return q
+
     def unsubscribe(self, q: asyncio.Queue) -> None:
         with self._sub_lock:
-            self._subscribers[:] = [(sq, sl) for sq, sl in self._subscribers if sq is not q]
+            self._subscribers[:] = [sub for sub in self._subscribers if sub[0] is not q]
 
     def cancel(self) -> None:
         """Request cancellation. Sets the cooperative flag (polled by in-thread
@@ -914,6 +953,20 @@ def _live_store_paths() -> set:
 # How long a child gets to exit after a graceful signal before it is killed.
 _CHILD_GRACE_S = 3.0
 
+# The longest taskkill may take to end one child's tree.
+_TASKKILL_TIMEOUT_S = 10.0
+
+
+def exit_budget_s() -> float:
+    """The seconds ending the job children running now can take at exit."""
+    live = 0
+    for manager in list(_MANAGERS):
+        with manager._lock:
+            procs = [j._proc for j in manager._jobs.values()
+                     if j.status == "running" and j._proc is not None]
+        live += sum(1 for p in procs if p.poll() is None)
+    return live * max(_CHILD_GRACE_S, _TASKKILL_TIMEOUT_S)
+
 
 def _terminate_process_tree(proc, *, grace: float = _CHILD_GRACE_S) -> None:
     """Terminate *proc* and, where the platform allows it, its descendants.
@@ -941,7 +994,7 @@ def _terminate_process_tree(proc, *, grace: float = _CHILD_GRACE_S) -> None:
         from localm import sysprog as _sysprog
         try:
             done = subprocess.run([_sysprog.require("taskkill"), "/F", "/T", "/PID", str(pid)],
-                                  capture_output=True, timeout=10)
+                                  capture_output=True, timeout=_TASKKILL_TIMEOUT_S)
             if done.returncode == 0:
                 return
             if logger is not None:
@@ -1034,6 +1087,11 @@ def terminate_children_for_exit(*, grace: float = _CHILD_GRACE_S) -> int:
             except Exception:
                 pass
     return total
+
+
+from localm import instances as _instances  # noqa: E402
+
+_instances.register_extra_wait("terminate_children_for_exit", exit_budget_s)
 
 
 class JobManager:
@@ -1285,6 +1343,7 @@ class JobManager:
                 # A terminal row with no stamp cannot be swept: give it the same
                 # detection stamp.
                 job.finished_at = now
+            job.renumbered = True
             self._seed_recovered_history(job)
             recovered.append(job)
         with self._lock:
@@ -1375,7 +1434,7 @@ class JobManager:
         job = Job(
             id=uuid.uuid4().hex[:12],
             kind=kind,
-            argv=[sys.executable, "-X", "utf8", "-m", "localm", *cli_args],
+            argv=selfcmd.argv(*cli_args, flags=("-X", "utf8")),
             result=result_path,
             owner=owner,
             label=host_label,

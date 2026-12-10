@@ -10,7 +10,7 @@ Backends (``--backend``), so any machine has a working out-of-the-box path:
   * ``auto`` (default) - detect the GPU and pick the fastest backend that works
     with no user-installed toolkit: NVIDIA, any OS -> ``cuda`` (self-contained
     build + runtime fetch on both Windows and Linux, see below); AMD on Windows
-    (RX 6000 / unknown) -> the self-contained ROCm build; AMD elsewhere with a
+    (RX 6000 / 7000 / 9000) -> the self-contained ROCm build; AMD elsewhere with a
     system ROCm/HIP toolkit detected present -> ``hip``; Intel on Windows ->
     ``sycl`` (self-contained); Intel on Linux, and AMD with no toolkit detected
     -> ``vulkan`` (runs on NVIDIA/Intel/AMD through the normal display driver,
@@ -110,9 +110,11 @@ from localm.setup_llama.library_files import (
     LLAMA_CPP_LICENSE, _license_dest_name, _place_license_file, HIP_LIBRARIES_DIR,
     RUNTIME_SUBDIRS,
 )
+from localm.setup_llama.card_family import moved_card, moved_card_note
 from localm.setup_llama.runtime_dir import (
     _platform_key, _machine_arch, _lib_name, _BACKEND_MARKER, _record_provisioned_backend,
-    _read_marker, _provisioned_backend, _provisioned_build, installed_backend,
+    _read_marker, _provisioned_backend, _provisioned_build, _provisioned_family,
+    installed_backend,
     _CHOICE_MARKER, _record_backend_choice, _read_backend_choice, backend_choice,
     runtime_in_use, _backend_from_files,
     _KEPT_ON_CLEAR,
@@ -150,8 +152,8 @@ from localm.setup_llama.native_deps import (
     vc_runtime_missing,
 )
 from localm.setup_llama.hip_libraries import (
-    HIP_LIBRARIES_MARKER, HipLibrariesError, needs_hip_libraries, rocm_release, hip_gpu_archs,
-    supply_hip_libraries,
+    HIP_LIBRARIES_MARKER, Card, HipLibrariesError, needs_hip_libraries, rocm_release,
+    hip_gpu_archs, hip_gpus, supply_hip_libraries,
 )
 from localm.setup_llama.load_probe import (
     _EXC_HEADER_RE, _informative_error_line, _KNOWN_SHARED_LIB_PACKAGES, _MISSING_SO_RE,
@@ -225,7 +227,8 @@ __all__ = [
     "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",
     "_PROVISION_LOCK_OWNER", "_provision_lock_path", "_provision_with_fallback",
-    "_provisioned_backend", "_provisioned_build", "_provisioning_lock",
+    "moved_card", "moved_card_note", "_provisioned_backend", "_provisioned_build",
+    "_provisioned_family", "_provisioning_lock",
     "ProvisioningBusyError", "_pypi_wheel_url_and_sha", "_read_ar_archive",
     "_read_marker", "_recent_tags", "_record_provisioned_backend",
     "_record_runtime_history", "_refresh_install_record", "_release_assets",
@@ -240,5 +243,5 @@ __all__ = [
     "_ver_tuple", "verified_urlopen", "_require_network_allowed", "_verify",
     "_warn_off_profile", "_HIP_SDK_INDEX", "_HIP_SDK_WHEELS", "HIP_LIBRARIES_DIR",
     "RUNTIME_SUBDIRS", "HIP_LIBRARIES_MARKER", "HipLibrariesError", "needs_hip_libraries",
-    "rocm_release", "hip_gpu_archs", "supply_hip_libraries",
+    "rocm_release", "hip_gpu_archs", "hip_gpus", "Card", "supply_hip_libraries",
 ]

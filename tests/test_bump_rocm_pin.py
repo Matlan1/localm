@@ -17,6 +17,7 @@ Properties that make a scripted bump safe:
 from __future__ import annotations
 
 import copy
+import dataclasses
 import difflib
 import hashlib
 import importlib
@@ -301,6 +302,23 @@ def test_github_get_refuses_a_url_outside_the_api():
 #  Rewriting pins.py                                                           #
 # --------------------------------------------------------------------------- #
 
+_PINNED = re.search(r'^_PINNED_TAG = "([^"]+)"', REAL_PINS, re.M).group(1)
+# The line a rewrite to a candidate with another CPU tag gives back to the
+# upstream block when the real pins hold the CPU archive in the CPU entry alone
+# (_ROCM_CPU_TAG is _PINNED_TAG); None otherwise.
+_PARTED = (
+    "    \"{}\": \"{}\",\n".format(*next(iter(REAL_VIEW.cpu_table.items())))
+    if REAL_VIEW.cpu_tag == _PINNED else None)
+
+
+def _without_parted(text: str) -> str:
+    """*text* less the CPU archive line the rewrite gave back to the upstream block."""
+    if _PARTED is None:
+        return text
+    assert text.count(_PARTED) == 1
+    return text.replace(_PARTED, "", 1)
+
+
 def _changed_lines(old: str, new: str) -> tuple[list[str], list[str]]:
     removed, added = [], []
     for line in difflib.unified_diff(old.splitlines(), new.splitlines(), lineterm="", n=0):
@@ -313,7 +331,7 @@ def _changed_lines(old: str, new: str) -> tuple[list[str], list[str]]:
 
 def test_rewrite_moves_exactly_the_rocm_pin_regions_of_the_real_pins_file(cand):
     new = bump.rewrite_pins(REAL_PINS, cand)
-    removed, added = _changed_lines(REAL_PINS, new)
+    removed, added = _changed_lines(REAL_PINS, _without_parted(new))
     assert all(
         any(k in line for k in (REAL_VIEW.tag, REAL_VIEW.cpu_tag, REAL_VIEW.url_sha256,
                                 "rocm-gfx", "win-cpu-x64"))
@@ -330,7 +348,7 @@ def test_rewrite_moves_exactly_the_rocm_pin_regions_of_the_real_pins_file(cand):
 
 
 def test_rewrite_leaves_everything_outside_the_rocm_regions_byte_identical(cand):
-    new = bump.rewrite_pins(REAL_PINS, cand)
+    new = _without_parted(bump.rewrite_pins(REAL_PINS, cand))
     start = REAL_PINS.index(re.search(r"# tag \S+ upstream assets \(_PINNED_TAG\)", REAL_PINS).group(0))
     end = REAL_PINS.index("    # tag " + REAL_VIEW.tag + " ROCm assets")
     assert REAL_PINS[start:end] in new, "the ggml-org block, which bump_llama_pin.py owns, is untouched"
@@ -393,12 +411,43 @@ def test_rewrite_refuses_when_a_region_is_not_found_exactly_once(name, mutate, c
 
 def test_the_llama_bump_still_finds_its_own_block_after_a_rocm_rewrite(cand):
     llama = _load("bump_llama_pin")
-    new = bump.rewrite_pins(REAL_PINS, cand)
+    new = _without_parted(bump.rewrite_pins(REAL_PINS, cand))
     old_block = llama._SHA_BLOCK_RE.search(REAL_PINS)
     new_block = llama._SHA_BLOCK_RE.search(new)
     assert len(list(llama._SHA_BLOCK_RE.finditer(new))) == 1
     assert old_block.group("entries") == new_block.group("entries")
     assert llama._PIN_RE.search(new).group(2) == llama._PIN_RE.search(REAL_PINS).group(2)
+
+
+def _pinned_at(tag: str, cpu_sha: str) -> str:
+    """REAL_PINS with _PINNED_TAG set to *tag* and the upstream block holding
+    that release's Windows CPU archive at *cpu_sha*."""
+    llama = _load("bump_llama_pin")
+    text = llama._PIN_RE.sub(lambda m: m.group(1) + tag + m.group(3), REAL_PINS)
+    m = llama._SHA_BLOCK_RE.search(text)
+    entry = f'{m.group("indent")}"llama-{tag}-bin-win-cpu-x64.zip": "{cpu_sha}",\n'
+    return text[:m.end()] + entry + text[m.end():]
+
+
+def test_a_cpu_tag_equal_to_the_llama_pin_is_held_once_and_handed_back(cand):
+    """When _ROCM_CPU_TAG becomes _PINNED_TAG, the CPU archive entry alone holds
+    that archive (no key is written twice); when the two part again, the
+    upstream block gets it back."""
+    llama = _load("bump_llama_pin")
+    name = f'"llama-{CPU_TAG}-bin-win-cpu-x64.zip"'
+    shared = bump.rewrite_pins(_pinned_at(CPU_TAG, "c" * 64), cand)
+    assert shared.count(name) == 1
+    assert f"llama-{CPU_TAG}-bin-win-cpu-x64.zip" in bump.read_pins(shared).cpu_table
+    assert name not in llama._SHA_BLOCK_RE.search(shared).group("entries")
+
+    later = dataclasses.replace(cand, cpu_tag="b99001", cpu_asset="llama-b99001-bin-win-cpu-x64.zip",
+                                cpu_sha256="d" * 64)
+    parted = bump.rewrite_pins(shared, later)
+    assert f'{name}: "{"c" * 64}",' in llama._SHA_BLOCK_RE.search(parted).group("entries")
+    assert parted.count(name) == 1 and parted.count('"llama-b99001-bin-win-cpu-x64.zip"') == 1
+
+    with pytest.raises(bump.Refused, match="release publishes"):
+        bump.rewrite_pins(_pinned_at(CPU_TAG, "e" * 64), cand)
 
 
 def test_the_currency_gate_reads_the_rewritten_tag(cand, tmp_path):
