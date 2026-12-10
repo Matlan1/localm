@@ -93,9 +93,8 @@ def finish_lessons_for_exit(lesson_budget: float) -> list[str]:
     return unfinished
 
 
-# Token caps of a reflection call: each is tried when the one before it ended
-# in the length limit before any answer text.
-REFLECTION_TOKEN_CAPS = (1024, 4096, 16384)
+# Token cap of a reflection call (four short fields of a JSON object).
+REFLECTION_MAX_TOKENS = 1024
 
 
 def _reflection_complete(backend, abandoned: threading.Event | None,
@@ -111,17 +110,18 @@ def _reflection_complete(backend, abandoned: threading.Event | None,
     def _complete(prompt: str) -> str:
         def _call() -> str:
             # Thinking is off for the reflection (a short JSON summary). A
-            # reply the token cap cut before any answer is asked again with the
-            # next cap; strip_think keeps the scratchpad out of the stored lesson.
-            text = ""
-            for cap in REFLECTION_TOKEN_CAPS:
-                if abandoned is not None and abandoned.is_set():
-                    raise ReflectionAbandoned()
-                text = backend.chat([{"role": "user", "content": prompt}],
-                                    max_tokens=cap, thinking=False) or ""
-                cut = getattr(backend, "last_finish_reason", "") == "length"
-                if strip_think(text).strip() or not cut:
-                    break
+            # reply the token cap cut is logged with its token count.
+            text = backend.chat([{"role": "user", "content": prompt}],
+                                max_tokens=REFLECTION_MAX_TOKENS,
+                                thinking=False) or ""
+            if getattr(backend, "last_finish_reason", "") == "length":
+                usage = getattr(backend, "last_usage", None)
+                used = usage.get("completion_tokens") if isinstance(usage, dict) else None
+                from localm.debuglog import logger
+                logger.warning(
+                    "reflection reply was cut by the token limit: %s tokens "
+                    "generated, cap %d", used if used is not None else "unknown",
+                    REFLECTION_MAX_TOKENS)
             return text
 
         if abandoned is not None:

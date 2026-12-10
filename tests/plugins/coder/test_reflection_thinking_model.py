@@ -1,16 +1,17 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The end-of-run reflection of the coder yields a lesson from a thinking model:
-the call asks for no thinking, and a reply the token limit cut before any answer
-is asked again with the next limit."""
+the call asks for no thinking, and a reply the token limit cut is logged with its
+token count."""
 
 from __future__ import annotations
 
 import json
+import logging
 import threading
 
 import pytest
 
-from localm.plugins.coder.agent.session import REFLECTION_TOKEN_CAPS, _reflection_complete
+from localm.plugins.coder.agent.session import REFLECTION_MAX_TOKENS, _reflection_complete
 from localm.plugins.coder.episodes import EpisodeStore, ReflectionAbandoned, reflect_and_store
 
 ANSWER = json.dumps({"summary": "added divide", "what_worked": "a zero guard",
@@ -24,11 +25,13 @@ class _Backend:
         self.script = list(script)
         self.calls: list[dict] = []
         self.last_finish_reason = ""
+        self.last_usage: dict = {}
 
     def chat(self, messages, **kwargs):
         self.calls.append(kwargs)
         text, finish = self.script.pop(0)
         self.last_finish_reason = finish
+        self.last_usage = {"completion_tokens": REFLECTION_MAX_TOKENS if finish == "length" else 80}
         return text
 
 
@@ -44,39 +47,34 @@ def _reflect(tmp_path, backend):
 def test_the_reflection_asks_for_no_thinking(tmp_path):
     backend = _Backend([(ANSWER, "stop")])
     _, episode, _ = _reflect(tmp_path, backend)
-    assert backend.calls == [{"max_tokens": REFLECTION_TOKEN_CAPS[0], "thinking": False}]
+    assert backend.calls == [{"max_tokens": REFLECTION_MAX_TOKENS, "thinking": False}]
     assert episode.lesson == "guard the divisor first"
 
 
-def test_a_reply_cut_before_any_answer_is_asked_again_with_a_larger_limit(tmp_path):
-    backend = _Backend([("<think>still reasoning", "length"), ("", "length"), (ANSWER, "stop")])
-    store, episode, failed = _reflect(tmp_path, backend)
-    assert [c["max_tokens"] for c in backend.calls] == list(REFLECTION_TOKEN_CAPS)
-    assert episode.lesson == "guard the divisor first" and store.path.exists()
-    assert failed == []
-
-
-def test_an_empty_reply_that_was_not_cut_is_not_asked_again(tmp_path):
-    backend = _Backend([("", "stop")])
-    store, episode, _ = _reflect(tmp_path, backend)
+def test_a_reply_cut_by_the_limit_is_logged_with_its_token_count(tmp_path, caplog):
+    backend = _Backend([("<think>still reasoning", "length")])
+    with caplog.at_level(logging.WARNING):
+        store, _, _ = _reflect(tmp_path, backend)
     assert len(backend.calls) == 1
-    assert not store.path.exists() and not episode.lesson
-
-
-def test_the_largest_limit_is_the_last_one_tried(tmp_path):
-    backend = _Backend([("", "length")] * len(REFLECTION_TOKEN_CAPS))
-    store, _, _ = _reflect(tmp_path, backend)
-    assert len(backend.calls) == len(REFLECTION_TOKEN_CAPS)
+    cut = [r.getMessage() for r in caplog.records if "token limit" in r.getMessage()]
+    assert cut and f"{REFLECTION_MAX_TOKENS} tokens generated, cap {REFLECTION_MAX_TOKENS}" in cut[0]
     assert not store.path.exists()
 
 
-def test_a_cut_reply_with_an_answer_is_used_without_another_call(tmp_path):
+def test_a_reply_that_ended_normally_logs_no_cut_warning(tmp_path, caplog):
+    backend = _Backend([(ANSWER, "stop")])
+    with caplog.at_level(logging.WARNING):
+        _reflect(tmp_path, backend)
+    assert not [r for r in caplog.records if "token limit" in r.getMessage()]
+
+
+def test_a_cut_reply_with_an_answer_is_used(tmp_path):
     backend = _Backend([(ANSWER, "length")])
     _, episode, _ = _reflect(tmp_path, backend)
     assert len(backend.calls) == 1 and episode.lesson == "guard the divisor first"
 
 
-def test_a_reflection_abandoned_between_attempts_asks_no_more(tmp_path):
+def test_a_reflection_abandoned_during_the_call_stores_nothing(tmp_path):
     abandoned = threading.Event()
 
     class _Abandoning(_Backend):
@@ -85,9 +83,9 @@ def test_a_reflection_abandoned_between_attempts_asks_no_more(tmp_path):
             abandoned.set()
             return text
 
-    backend = _Abandoning([("", "length"), (ANSWER, "stop")])
+    backend = _Abandoning([(ANSWER, "stop")])
     store = EpisodeStore(tmp_path / "proj", root=tmp_path)
     with pytest.raises(ReflectionAbandoned):
         reflect_and_store(store, task="t", diff="d", outcome="success", files=[], turns=1,
                           complete=_reflection_complete(backend, abandoned, None, []))
-    assert len(backend.calls) == 1
+    assert not store.path.exists()

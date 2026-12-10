@@ -247,3 +247,17 @@ def test_a_compiler_that_cannot_run_is_warned_about_once_and_not_cached(tmp_path
                 and "version check" in r.getMessage()]
     assert len(warnings) == 1
     assert "/fake/javac" not in versioncheck._javac_major
+
+
+@pytest.mark.skipif(shutil.which("javac") is None, reason="no javac on this machine")
+def test_a_real_javac_flags_a_record_in_a_java_8_project_only(tmp_path):
+    ctx = _java_project(tmp_path, "8")
+    exe = ctx.tool("java", "javac", tmp_path / "A.java")
+    if exe is None or (versioncheck._javac_major_of(exe) or 0) < 16:
+        pytest.skip("the javac found here is older than Java 16 (no record)")
+    note = other_syntax_note(tmp_path / "A.java", JAVA_OLD, ctx)
+    assert note is not None and "javac --release 8 reports in A.java: line 2" in note
+    assert "accepts this" in note
+    broken = "public class A {\n    int x = ;\n}\n"
+    other = other_syntax_note(tmp_path / "A.java", broken, ctx)
+    assert other is None or "--release 8 reports" not in other

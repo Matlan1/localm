@@ -260,6 +260,7 @@ def _c_family_note(language: str, path: Path, text: str,
         if rejected or not mine:
             return None
         newest = None
+        theirs: list[tuple[int, str]] = []
         for candidate in _NEWEST_STD[language]:
             theirs, rejected = compile_for(candidate)
             if not rejected:
